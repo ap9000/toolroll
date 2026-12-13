@@ -133,7 +133,7 @@ describe("one Needs-you engine", () => {
       const home = homeView({ store, now: WIRE_NOW, access, evidenceRoot: world.evidenceRoot, project: null, projects, chat: false, canAnswer: true, closedDoor: () => null });
       const deck = buildDecideDeck({ store, now: WIRE_NOW, evidenceRoot: world.evidenceRoot, project: null, projects, surface: "web",
         viewer: { name: "alex", role: "approver", via: "cookie", localOwner: false, freshAt: null, repos: null, includeUnscoped: true } });
-      const tray = trayOf({ store, now: WIRE_NOW, deck, project: null, viewer: { name: "alex", role: "approver", access: null } });
+      const tray = trayOf({ store, now: WIRE_NOW, deck, project: null, viewer: { name: "alex", role: "approver", access: null, repos: null, includeUnscoped: true, visible: () => true } });
       const needs = home.counts.find(one => one.key === "needs")!.value;
       expect(needs).toBeGreaterThan(0);
       expect(deck.needsYouCount).toBe(needs);

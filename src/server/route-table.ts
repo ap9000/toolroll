@@ -1176,8 +1176,9 @@ post("chat", "chat.send", "/chat", { scope: "step-up", project: "conversation", 
 post("chat", "chat.attachments", "/chat/attachments", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", bodyCap: 16 * 1024 * 1024, jsonBody: true, ...anyApprover("Sign in as an approver to attach files in Lead chat.", "/chat") });
 post("chat", "engine.chat.send", "/engine/chat/send", { callers: ["cookie", "bearer"], project: "conversation", bodyCap: 16 * 1024 * 1024, jsonBody: true, ...anyApprover("Sign in as an approver to message the Lead.", "/chat") });
 post("chat", "engine.chat.take-back", "/engine/chat/take-back", { callers: ["cookie", "bearer"], project: "conversation", jsonBody: true, ...anyApprover("Sign in as an approver to message the Lead.", "/chat") });
-// The lead's question answered or dismissed from the tray: the asked person's own message through the send door.
-for (const one of ["answer", "dismiss"]) post("chat", `engine.chat.ask-${one}`, `^\\/engine\\/chat\\/ask\\/${ID}\\/${one}$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, sample: `/engine/chat/ask/1/${one}`, ...anyApprover("Sign in as an approver to answer the Lead.", "/chat") });
+// The lead's question answered or dismissed from the tray: the asked person's own message through the send door,
+// admitted exactly as /engine/chat/send is (its conversation binding; a project-limited person is refused).
+for (const one of ["answer", "dismiss"]) post("chat", `engine.chat.ask-${one}`, `^\\/engine\\/chat\\/ask\\/${ID}\\/${one}$`, { callers: ["cookie", "bearer"], project: "conversation", jsonBody: true, sample: `/engine/chat/ask/1/${one}`, ...anyApprover("Sign in as an approver to answer the Lead.", "/chat") });
 // "Save & next": a question's answer kept for later, never an approval's; no flush route exists.
 post("chat", "engine.chat.tray-draft", "/engine/chat/tray/draft", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, ...anyApprover("Sign in as an approver to save an answer.", "/chat") });
 post("chat", "engine.chat.tray-draft-remove", "/engine/chat/tray/draft/remove", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, ...anyApprover("Sign in as an approver to save an answer.", "/chat") });

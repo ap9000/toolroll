@@ -1464,9 +1464,14 @@ export function createChatHandlers(
     }
     return { name: who.name };
   }
-  /** The question named in the path as this caller may act on it, or null after the refusal was sent. */
+  /** The thread's project: its project scope, or its task's project; null for the central thread. */
+  const threadProjectOf = (thread: LeadThread): string | null =>
+    thread.scope.kind === "project" ? thread.scope.key : thread.scope.kind === "task" ? store.lookupRef(thread.scope.key)?.repo ?? null : null;
+  /** The question named in the path as this caller may act on it, or null after the refusal was sent. The route admits
+   * as /engine/chat/send does; the same is proved again here, at the moment of use: no project-limited person or
+   * project-limited token, and the thread's project visible to this caller and within their access now. */
   function askOf(ctx: HandlerContext, person: { name: string }): { turn: number; found: ReturnType<Store["leadAskState"]>; thread: LeadThread } | null {
-    const { url, response, now } = ctx;
+    const { url, response, now, who } = ctx;
     const turn = Number(url.pathname.split("/")[4]);
     const leadTurn = Number.isSafeInteger(turn) ? store.getLeadTurn(turn) : null;
     const ask = leadTurn === null ? null : store.leadAsk(turn);
@@ -1474,6 +1479,12 @@ export function createChatHandlers(
     if (leadTurn === null || ask === null || leadTurn.approver !== person.name) { askSaid(response, 404, "No such question."); return null; }
     const thread = store.getLeadThread(ask.thread);
     if (thread === null) { askSaid(response, 404, "No such question."); return null; }
+    const project = threadProjectOf(thread);
+    const limited = runtime.restricted() || store.accountOf(person.name)?.projects !== null || (who.via === "bearer" && who.principal?.projects != null);
+    if (limited || (project !== null && (!visible(project) || !managedRepos().includes(project) || !store.accountCanAccess(person.name, project)))) {
+      askSaid(response, 403, "This area requires instance access. Your account operates within its assigned projects.");
+      return null;
+    }
     return { turn, found: store.leadAskState(turn, now), thread };
   }
   async function engineChatAskAnswer(ctx: HandlerContext): Promise<void> {

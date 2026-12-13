@@ -75,7 +75,15 @@ export type Tray = {
   staleDrafts: string[];
 };
 
-export type TrayViewer = { name: string; role: "approver" | "viewer"; access: ProjectAccess };
+/** The viewer as the deck sees them: their account access, the admission list (`repos`, null for every project), whether
+ * unscoped items are theirs to see, and the console's own visibility (a project it does not manage is invisible). */
+export type TrayViewer = { name: string; role: "approver" | "viewer"; access: ProjectAccess; repos: readonly string[] | null; includeUnscoped: boolean; visible: (repo: string | null) => boolean };
+
+/** Whether an item of `project` (null: unscoped) is in this viewer's view, exactly as the deck filters its rows. */
+function inView(viewer: TrayViewer, project: string | null): boolean {
+  if (project === null) return viewer.includeUnscoped;
+  return viewer.visible(project) && (viewer.repos === null || viewer.repos.includes(project)) && projectAccessAllows(viewer.access, project);
+}
 
 type Row = Record<string, unknown>;
 const text = (value: unknown): string => (value === null || value === undefined ? "" : String(value));
@@ -143,7 +151,7 @@ function leadAskItems(store: Store, viewer: TrayViewer, now: Date, scope: { proj
     const found = store.leadAskState(turn, now);
     if (found.state !== "open") continue;
     const project = threadProjectOf(store, row);
-    if (project !== null && !projectAccessAllows(viewer.access, project)) continue;
+    if (!inView(viewer, project)) continue;
     if (scope.project !== null && project !== scope.project) continue;
     const threadKey = threadKeyOf(store, Number(row["thread"]));
     if (scope.threadKey !== null && threadKey !== scope.threadKey) continue;
@@ -168,7 +176,7 @@ function proposalItems(store: Store, viewer: TrayViewer, now: Date, scope: { pro
     let payload: Row = {};
     try { const parsed: unknown = JSON.parse(text(row["payload_json"])); if (typeof parsed === "object" && parsed !== null) payload = parsed as Row; } catch { /* an unreadable payload names nothing */ }
     const project = typeof payload["repo"] === "string" ? payload["repo"] : threadProjectOf(store, row);
-    if (project !== null && !projectAccessAllows(viewer.access, project)) continue;
+    if (!inView(viewer, project)) continue;
     if (scope.project !== null && project !== scope.project) continue;
     const threadKey = threadKeyOf(store, Number(row["thread"]));
     if (scope.threadKey !== null && threadKey !== scope.threadKey) continue;
@@ -184,7 +192,7 @@ function proposalItems(store: Store, viewer: TrayViewer, now: Date, scope: { pro
 
 /** A helper's open question asked of this person (answered on its own Settings route). */
 function helperQuestionItems(store: Store, viewer: TrayViewer, scope: { project: string | null; threadKey: string | null }): TrayItem[] {
-  if (viewer.role !== "approver" || scope.threadKey !== null) return [];
+  if (viewer.role !== "approver" || scope.threadKey !== null || !viewer.includeUnscoped) return [];
   const rows = store.handle.prepare("SELECT id, question, options_json, created_at FROM subagent_question WHERE state = 'open' AND asked_of = ? AND suggestion IS NULL ORDER BY created_at, id").all(viewer.name) as Row[];
   return rows.map(row => ({
     id: `helper:${Number(row["id"])}`, authority: "question" as const, title: text(row["question"]), line: "A helper is waiting on your answer.", project: null, at: text(row["created_at"]),

@@ -13,6 +13,7 @@ import { checkEngineResponse } from "../contracts/engine-api.js";
 import type { DecideDeckRead } from "../decide-deck-types.js";
 import type { DecideDeckViewer } from "../decide-deck.js";
 import { projectName } from "../project.js";
+import type { ProjectAccess } from "../project-access.js";
 import { admitRemoteTerminalRequest, isRemoteTerminalRequest, sendTerminalConnectionRefusal } from "../terminal-connection.js";
 import type { HandlerContext } from "./handler-context.js";
 import { handlersOf } from "./handler-registry.js";
@@ -85,6 +86,11 @@ export function createDecideHandlers(runtime: ServerRuntime) {
     }
     return project;
   }
+
+  /** The tray's viewer, filtered exactly as the deck filters: the admission list, unscoped items and the console's visibility. */
+  const trayViewer = (viewer: DecideDeckViewer, access: ProjectAccess) => ({
+    name: viewer.name, role: viewer.role, access, repos: viewer.repos, includeUnscoped: viewer.includeUnscoped ?? viewer.repos === null, visible: runtime.visible,
+  });
 
   /** The browser's approval preview for a plan, from the console's own task view (no nonce minted). */
   const planPreview = (ctx: HandlerContext) => ctx.who.via === "cookie"
@@ -160,8 +166,7 @@ export function createDecideHandlers(runtime: ServerRuntime) {
       const account = store.accountOf(viewer.name);
       // Re-proved after the deck was built: the chat-native asks are read under the account as it stands now.
       if (account === null || account.revokedAt !== null) return respond(ctx.response, 403, "application/json", JSON.stringify({ error: "session" }));
-      const tray = trayOf({ store, now, deck, project, threadKey: threadKey === null ? null : threadKeyText(threadKey),
-        viewer: { name: viewer.name, role: viewer.role, access: account.projects } });
+      const tray = trayOf({ store, now, deck, project, threadKey: threadKey === null ? null : threadKeyText(threadKey), viewer: trayViewer(viewer, account.projects) });
       respond(ctx.response, 200, "application/json", JSON.stringify(checkEngineResponse("chatTray", tray)));
     });
   }
@@ -188,7 +193,7 @@ export function createDecideHandlers(runtime: ServerRuntime) {
     const account = store.accountOf(viewer.name);
     if (account === null || account.revokedAt !== null || account.role !== "approver") return said(403, "Sign in as an approver to save an answer.");
     const saved = store.transact(() => {
-      const tray = trayOf({ store, now, deck: deckNow(ctx, viewer, now), project: null, viewer: { name: viewer.name, role: "approver", access: account.projects } });
+      const tray = trayOf({ store, now, deck: deckNow(ctx, viewer, now), project: null, viewer: trayViewer(viewer, account.projects) });
       return saveTrayDraft(store, tray, viewer.name, need, raw.data["payload"], now);
     });
     if (!saved.ok) return said(saved.status, saved.said);
