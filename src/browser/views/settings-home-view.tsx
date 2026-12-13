@@ -987,9 +987,10 @@ export function SettingsHomeView({ group, facts }: { group: SettingsGroup; facts
   const nav = settingsNavFor(facts.operator, facts.approver, advancedOn(facts));
   const [interactive] = useBrowserState(() => false, () => true);
   const shortcuts = searchOf(usePagePath()).get("section") === "shortcuts" && group === "hub";
+  const loading = <KNote>Loading shortcuts…</KNote>;
   return <SettingsNavContext.Provider value={nav}>{shortcuts
     ? <KSettingsShell group="general" title="Keyboard Shortcuts" back="/settings">
-      <React.Suspense fallback={<KNote>Loading shortcuts…</KNote>}>{interactive ? <KeyboardSettings key={facts.name} user={facts.name} /> : <KNote>Loading shortcuts…</KNote>}</React.Suspense>
+      {interactive ? <React.Suspense fallback={loading}><KeyboardSettings key={facts.name} user={facts.name} /></React.Suspense> : loading}
     </KSettingsShell> : groupPage(group, facts)}</SettingsNavContext.Provider>;
 }
 

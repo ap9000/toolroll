@@ -7,7 +7,7 @@ import { hydrateRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { BrowserAgentControls, BrowserView } from "../browser-workspace.js";
-import { hydrated, pinForHydration, withRenderEnv } from "./render-env.js";
+import { hydrated, PagePath, pinForHydration, renderPinned, withRenderEnv } from "./render-env.js";
 import { KIT_ICONS } from "../design/kit.js";
 import { VOCABULARY } from "../design/vocabulary.js";
 import { htmlString, reactMarkup } from "../html.js";
@@ -93,4 +93,14 @@ test.each(["settings-area", "welcome"] as const)("%s hydrates the preloaded pick
   expect(host.querySelectorAll('[role="radio"][aria-checked="true"]')).toHaveLength(1);
   expect(mismatches).toEqual([]);
   expect(errors.filter(one => /hydrat|didn't match/i.test(one))).toEqual([]);
+});
+
+
+test("Keyboard Shortcuts releases the pinned render so shared sheet controls can install", async () => {
+  const { SettingsHomeView } = await import("./views/settings-home-view.js");
+  const facts = { name: "alex", operator: true, approver: true } as import("../settings-data.js").SettingsFacts;
+  const { mismatches } = await hydrate(createElement(PagePath.Provider, { value: "/settings?section=shortcuts" },
+    createElement(SettingsHomeView, { group: "hub", facts })), {});
+  expect(mismatches).toEqual([]);
+  expect(renderPinned()).toBe(false);
 });
