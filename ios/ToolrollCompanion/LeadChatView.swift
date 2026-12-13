@@ -338,6 +338,14 @@ struct LeadChatView: View {
 
     private var conversation: some View {
         let items = chat.timeline
+        // Each reply's question: the person's nearest message before it, so the row can say how long the lead worked.
+        var askedAt: [Int: String] = [:]
+        var lastAsked: String? = nil
+        for item in items {
+            if case .message(let message) = item {
+                if message.role == .operatorRole { lastAsked = message.createdAt } else if let lastAsked { askedAt[message.id] = lastAsked }
+            }
+        }
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 18) {
@@ -371,7 +379,8 @@ struct LeadChatView: View {
                             onDismissCard: { chat.dismissCard($0) },
                             onApproveCard: { chat.approve($0) },
                             cardOutcomes: chat.cardOutcomes,
-                            approvalAsksPasskey: chat.approvalAsksPasskey
+                            approvalAsksPasskey: chat.approvalAsksPasskey,
+                            askedAt: { if case .message(let message) = item { return askedAt[message.id] } else { return nil } }()
                         )
                         .id(item.id)
                     }

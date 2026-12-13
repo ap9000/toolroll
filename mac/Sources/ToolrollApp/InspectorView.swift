@@ -1096,7 +1096,17 @@ private struct LeadThreadView: View {
         }
     }
 
+    private var askedAtById: [Int: String] {
+        var out: [Int: String] = [:]
+        var lastAsked: String? = nil
+        for message in store.leadChat.messages {
+            if message.role == "operator" || message.role == "user" { lastAsked = message.at } else if let lastAsked { out[message.id] = lastAsked }
+        }
+        return out
+    }
+
     var body: some View {
+        let askedAt = askedAtById
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView {
@@ -1148,7 +1158,8 @@ private struct LeadThreadView: View {
                                     },
                                     onOpenLink: { link in
                                         Task { await store.openLeadLink(link) }
-                                    }
+                                    },
+                                    askedAt: askedAt[msg.id]
                                 )
                                 .id(msg.id)
                             }

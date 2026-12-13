@@ -1,5 +1,6 @@
 import SwiftUI
 import ToolrollCompanionCore
+import ToolrollShared
 import ToolrollSharedUI
 
 /// One of the lead's proposals: its terms in full, one primary act and Dismiss (ADR 0006 Slice 3).
@@ -194,12 +195,12 @@ struct ChatCardView: View {
         switch card.state {
         case "pending":
             if case .refused? = outcome { return ("Didn't go through", .failed) }
-            return ("Waiting for you", .needs)
+            return (ChatReplyWords.cardState("pending"), .needs)
         case "confirming": return ("Working on it", .live)
-        case "confirmed": return ("Done", .done)
-        case "refused": return ("Didn't go through", .failed)
-        case "dismissed": return ("Dismissed", .neutral)
-        case "expired": return ("Expired", .neutral)
+        case "confirmed": return (ChatReplyWords.cardState("confirmed"), .done)
+        case "refused": return (ChatReplyWords.cardState("refused"), .failed)
+        case "dismissed": return (ChatReplyWords.cardState("dismissed"), .neutral)
+        case "expired": return (ChatReplyWords.cardState("expired"), .neutral)
         default: return nil
         }
     }
