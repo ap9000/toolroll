@@ -3984,6 +3984,16 @@ await journey("direct-chat", SCRIPTED, "Direct Chat's pickers on a laptop instal
     if (rowsOf("SELECT provider FROM direct_chat_thread")[0]?.provider !== "claude" || rowsOf("SELECT COUNT(*) AS n FROM direct_chat_turn WHERE switched_from_provider IS NOT NULL")[0]?.n !== 0) throw new Error("picking an agent that can't chat switched the chat");
     await on.reload();
 
+    const replyDraft = on.locator("#direct-chat-reply");
+    await replyDraft.fill("Explain the discount.");
+    await replyDraft.fill("Explain the discount and show an example.");
+    await on.reload();
+    await until("the reply draft to return", async () => (await replyDraft.inputValue()).endsWith("an example."));
+    await replyDraft.press("Control+z");
+    if (await replyDraft.inputValue() !== "Explain the discount.") throw new Error("Reload lost the previous reply edit.");
+    await replyDraft.press("Control+Shift+z");
+    if (!(await replyDraft.inputValue()).endsWith("an example.")) throw new Error("Redo lost the latest reply edit.");
+
     // A refused model: the turn stops, and the chat says why in plain words.
     const refusal = "Claude Fable isn't available on this plan. Choose another model.";
     script({ role: "chat", when: [/Write a haiku about the discount/], answer: { fail: refusal } });

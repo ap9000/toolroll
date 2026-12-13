@@ -393,6 +393,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   // New chat ends this conversation and forgets its thread (/chat/mate/end): the main conversation only.
   const newChat = !dock && !chat.project && !chat.taskId && chat.sessionId !== 0 && chat.messages.length > 0;
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    controller.history(event);
     if (commandMatches.length === 0) return;
     const current = Math.min(commandIndex, commandMatches.length - 1);
     if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); setCommandIndex((current + (event.key === "ArrowDown" ? 1 : commandMatches.length - 1)) % commandMatches.length); return; }

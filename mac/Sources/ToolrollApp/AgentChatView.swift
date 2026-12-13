@@ -1214,6 +1214,10 @@ public struct AgentChatView: View {
             .foregroundStyle(ToolrollPalette.ink)
             .lineLimit(1...6)
             .focused($replyFocused)
+            .draftHistory(store: store, thread: "chat:" + thread.id, focused: replyFocused, draft: Binding(
+                get: { store.chatReplyDrafts[thread.id] ?? ComposerDraft() },
+                set: { store.chatReplyDrafts[thread.id] = $0 }
+            ))
             .onSubmit { store.sendChatMessage(threadId: thread.id) }
             .disabled(draft.isSending)
             .padding(.horizontal, 4)

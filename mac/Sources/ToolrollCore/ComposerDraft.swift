@@ -11,7 +11,71 @@ public struct ComposerDraft: Sendable {
         fileprivate let destination: [String?]
     }
 
-    public var text: String { didSet { if text != oldValue { edited() } } }
+    private struct History: Codable, Sendable {
+        var text = ""
+        var undo: [String] = []
+        var redo: [String] = []
+        var saved = Date()
+    }
+    private var history = History()
+    private var historyKey: String?
+    private var stepping = false
+
+    public var text: String {
+        didSet {
+            if text != oldValue {
+                if !stepping {
+                    history.undo.append(oldValue)
+                    history.redo.removeAll()
+                }
+                edited()
+                persistHistory()
+            }
+        }
+    }
+
+    private mutating func persistHistory() {
+        history.text = text
+        history.saved = Date()
+        while history.undo.count > 40 || history.undo.reduce(0, { $0 + $1.utf8.count }) > 128_000 {
+            history.undo.removeFirst()
+        }
+        guard let historyKey else { return }
+        if let data = try? JSONEncoder().encode(history) {
+            UserDefaults.standard.set(data, forKey: historyKey)
+        }
+    }
+
+    public mutating func restoreHistory(key: String) {
+        guard historyKey != key, !isSending, !isQueued, retry == nil else { return }
+        let switching = historyKey != nil
+        historyKey = key
+        guard switching || (text.isEmpty && attachments.isEmpty) else { persistHistory(); return }
+        guard attachments.isEmpty else { return }
+        var saved = History()
+        if let data = UserDefaults.standard.data(forKey: key),
+           let prior = try? JSONDecoder().decode(History.self, from: data),
+           Date().timeIntervalSince(prior.saved) < 7 * 86400 {
+            saved = prior
+        }
+        history = saved
+        stepping = true
+        text = saved.text
+        stepping = false
+    }
+
+    public mutating func stepHistory(redo: Bool) {
+        guard !isSending, !isQueued else { return }
+        stepping = true
+        defer { stepping = false }
+        if redo, let next = history.redo.popLast() {
+            history.undo.append(text)
+            text = next
+        } else if !redo, let previous = history.undo.popLast() {
+            history.redo.append(text)
+            text = previous
+        }
+    }
     public var attachments: [ComposerAttachment] { didSet { if attachments != oldValue { edited() } } }
     public private(set) var problem: String?
     public private(set) var queueID: UUID?
@@ -107,6 +171,8 @@ public struct ComposerDraft: Sendable {
         } else {
             text = ""
             attachments = []
+            history = History()
+            if let historyKey { UserDefaults.standard.removeObject(forKey: historyKey) }
             delivered = true
         }
     }

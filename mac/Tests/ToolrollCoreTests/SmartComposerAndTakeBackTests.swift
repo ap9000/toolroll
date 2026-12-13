@@ -4,6 +4,23 @@ import Testing
 
 @Suite("Smart composer intake and 60s take back")
 struct SmartComposerAndTakeBackTests {
+    @Test("Undo branches on edit, preserves retries and clears after delivery")
+    func draftHistory() throws {
+        var draft = ComposerDraft(text: "First")
+        draft.text = "Next"
+        draft.stepHistory(redo: false)
+        #expect(draft.text == "First")
+        draft.text = "Last"
+        draft.stepHistory(redo: true)
+        #expect(draft.text == "Last")
+        let sent = try #require(draft.begin())
+        draft.stepHistory(redo: false)
+        #expect(draft.text == "Last")
+        draft.finish(sent, error: nil)
+        draft.stepHistory(redo: false)
+        #expect(draft.text.isEmpty)
+    }
+
     @Test("Long paste threshold converts >20 lines or >2000 chars and preserves normal pastes")
     func longPasteThreshold() throws {
         let twentyLines = (1...20).map { "line \($0)" }.joined(separator: "\n")

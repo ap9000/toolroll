@@ -12,6 +12,7 @@ import {
   awaitReceipt, carryDraft, editDraft, emptyDraft, isWorkspace, queuedDraft, readWorkspace, receiveDraft, rejectDraft,
   parseWorkspaceText, restoreDraft, sameConversation, saveDraft, sendMessage, setDraftAttachments, submitDraft, WorkspaceAuthError,
 } from "./workspace-client.js";
+import { undoKey } from "./draft-history.js";
 import type { ChatAttachment, ChatDraft, DraftScope, DraftStorage } from "./workspace-client.js";
 import { LiveReplyBubble, useLiveReply } from "./live-reply.js";
 import { browserCrewFromIndex } from "../browser-crew.js";
@@ -144,7 +145,7 @@ export function useWorkspace(initial: BrowserWorkspace) {
     if (!hydrated.current) return;
     hydrated.current = false;
     const saved = startingDraft(initial, true);
-    if (saved.text !== "" || saved.pending !== null || saved.submitted || (saved.attachments?.length ?? 0) > 0) { state.current.draft = saved; setDraft(saved); }
+    if (saved.text !== "" || saved.undo?.length || saved.redo?.length || saved.pending !== null || saved.submitted || (saved.attachments?.length ?? 0) > 0) { state.current.draft = saved; setDraft(saved); }
     if (navigator.onLine === false) setOffline(true);
   }, []);
   useEffect(() => {
@@ -431,6 +432,10 @@ export function useWorkspace(initial: BrowserWorkspace) {
   }, [clearRefreshRetry]);
 
   return { workspace, page, epoch, adopt, draft, notice, storageAvailable, sending, stale, offline, send, check, reconnect, steer,
+    history: (event: import("react").KeyboardEvent<HTMLTextAreaElement>) => {
+      const current = state.current.draft;
+      undoKey(event, current, next => updateDraft({ ...editDraft(current, next.text), ...next }));
+    },
     edit: (text: string) => updateDraft(editDraft(state.current.draft, text)),
     addAttachment: (attachment: ChatAttachment) => {
       const existing = state.current.draft.attachments ?? [];
@@ -715,6 +720,7 @@ function useTaskThreadChat(controller: ReturnType<typeof useWorkspace>): ThreadC
         <textarea ref={box} id="task-message" name="message" rows={2} maxLength={chat.maxChars} placeholder="Message the agent: ask, or ask for a change" value={draft.text}
           className="block max-h-[180px] min-h-12 w-full resize-none px-0.5 pb-2 text-[16px] leading-relaxed outline-none placeholder:text-muted-foreground phone:min-h-11 phone:text-[17px]"
           onChange={event => controller.edit(event.target.value)} onKeyDown={event => {
+            controller.history(event);
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && (returnSends() || event.metaKey || event.ctrlKey)) { event.preventDefault(); if (!disabled) event.currentTarget.form?.requestSubmit(); }
           }} aria-describedby="task-composer-hint" />
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">

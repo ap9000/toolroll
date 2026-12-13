@@ -675,6 +675,27 @@ export function DirectChatsListView({ view }: { view: BrowserDirectChatsListView
   );
 }
 
+import { recordEdit, restoreHistory, undoKey, type TextDraft } from "../draft-history.js";
+
+function DirectReply({ thread, turn }: { thread: string; turn: string }) {
+  const key = "toolroll.direct-draft:" + thread;
+  const [draft, setDraft] = useState<TextDraft>({ text: "" });
+  useEffect(() => {
+    try {
+      const row = JSON.parse(sessionStorage.getItem(key) ?? "null");
+      if (row?.turn === turn && typeof row.text === "string" && row.text.length <= 20000)
+        setDraft({ text: row.text, ...restoreHistory(row, 20000) });
+      else sessionStorage.removeItem(key);
+    } catch { /* Keep the in-memory draft. */ }
+  }, [key, turn]);
+  function save(next: TextDraft) {
+    setDraft(next);
+    try { sessionStorage.setItem(key, JSON.stringify({ ...next, turn })); } catch { /* Keep the in-memory draft. */ }
+  }
+  return <KTextarea id="direct-chat-reply" name="prompt" rows={3} required maxLength={20000} value={draft.text}
+    onChange={event => save(recordEdit(draft, event.target.value))} onKeyDown={event => undoKey(event, draft, save)} />;
+}
+
 export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailView }) {
   const csrf = useContext(FormToken);
   const models = view.models ?? [];
@@ -829,7 +850,7 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
               <input type="hidden" name="request" value={view.requestId} />
               <div className="k-field">
                 <label className="k-label" htmlFor="direct-chat-reply">Reply</label>
-                <KTextarea id="direct-chat-reply" name="prompt" rows={3} required maxLength={20000} />
+                <DirectReply key={view.id} thread={view.id} turn={view.turns.at(-1)?.id ?? ""} />
               </div>
               <KActs>
                 <KButton variant="primary" type="submit" label="Send" disabled={selectedUnready || switching || switchError !== null} />

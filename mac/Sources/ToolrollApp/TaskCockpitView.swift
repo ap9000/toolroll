@@ -3407,6 +3407,10 @@ public struct TaskCockpitView: View {
                     .font(.system(size: 12.5))
                     .foregroundStyle(ToolrollPalette.ink)
                     .focused($steerFocused)
+            .draftHistory(store: store, thread: "task:" + taskId, focused: steerFocused, draft: Binding(
+                get: { store.taskSteerDrafts[taskId] ?? ComposerDraft() },
+                set: { store.taskSteerDrafts[taskId] = $0 }
+            ))
                     .frame(minWidth: 110)
                     .onSubmit {
                         store.submitSteerDraft(taskId: taskId)

@@ -527,6 +527,7 @@ struct WorkHomeView: View {
             .foregroundStyle(ToolrollPalette.ink)
             .lineLimit(1...6)
             .focused($quickPromptFocused)
+            .draftHistory(store: store, thread: "home", focused: quickPromptFocused, draft: $store.workDraft)
             .onSubmit { submitQuickPrompt() }
             .padding(.horizontal, 2)
             .padding(.top, 2)
