@@ -144,7 +144,7 @@ export function createWelcomeHandlers(runtime: ServerRuntime) {
           problem,
           startBuilderHref: START_BUILDER_HREF,
         }), ...(approver && model.agent.done && model.project.done && !savedAppearance(store, who.name)
-          ? { gallery: gallery(requestContext.getStore()?.appearance) } : {}) },
+          ? url.searchParams.get("look") === "later" ? { deferredLook: true } : { gallery: gallery(requestContext.getStore()?.appearance) } : {}) },
       },
     });
   }

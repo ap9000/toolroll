@@ -2,7 +2,7 @@ import { useContext, useEffect, useRef, useState } from "react";
 import type { Appearance, Gallery } from "../../appearance.js";
 import { applyAppearance, beginAppearanceChange, readAppearance, saveAppearance } from "../appearance.js";
 import { FormToken } from "../ui/post-form.js";
-import { KActs, KButton, KSeg } from "../ui/kit/index.js";
+import { KActs, KButton, KLinkButton, KSeg } from "../ui/kit/index.js";
 
 async function previewAppearance(value: Appearance) {
   const current = beginAppearanceChange();
@@ -79,7 +79,7 @@ export function AppearancePicker({ gallery, firstRun = false }: { gallery: Galle
     </div>
     {failed && <div role="alert">Couldn’t apply your changes. <KButton label="Try again" onClick={() => void choose(value, firstRun && failed === "save")} /></div>}
     {firstRun && <KActs>
-      <KButton label="Later" onClick={() => void choose(gallery.value, true)} />
+      <KLinkButton href="/welcome?look=later" data-full-load="" label="Later" />
       <KButton variant="primary" label="Continue" onClick={() => void choose(value, true)} />
     </KActs>}
   </div>;

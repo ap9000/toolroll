@@ -863,6 +863,7 @@ export type BrowserSweepView = {
 };
 
 export type BrowserWelcomeView = {
+  deferredLook?: boolean;
   gallery?: import("../../appearance.js").Gallery;
   kind: "welcome";
   left: number;
