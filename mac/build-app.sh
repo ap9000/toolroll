@@ -109,6 +109,7 @@ RESOURCES_DIR="$CONTENTS_DIR/Resources"
 
 rm -rf "$APP_DIR"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
+cp "$REPO_ROOT/THIRD_PARTY_NOTICES.md" "$RESOURCES_DIR/"
 
 cp "$BIN_PATH" "$MACOS_DIR/ToolrollApp"
 chmod +x "$MACOS_DIR/ToolrollApp"

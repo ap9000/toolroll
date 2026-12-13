@@ -20,7 +20,11 @@ const exceptions = new Map([
 
 // SwiftPM records no licence. Match the reviewed source AND commit, including transitive pins.
 // A new row also needs its notice in THIRD_PARTY_NOTICES.md.
-const swiftLicences = new Map();
+const swiftLicences = new Map([
+  [JSON.stringify(["swift:axorcist@192906f44700948e29c3568d32c685c19516d190", "https://github.com/openclaw/AXorcist.git"]), "MIT"],
+  [JSON.stringify(["swift:commander@e8572b84fae01c250d2d54396825a1adf052cb51", "https://github.com/steipete/Commander.git"]), "MIT"],
+  [JSON.stringify(["swift:swift-log@c7413d967b97aae67c46452bf7645bdb7b200e8e", "https://github.com/apple/swift-log.git"]), "Apache-2.0"],
+]);
 
 export function permits(expression) {
   if (typeof expression !== "string") return false;
