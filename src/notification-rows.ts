@@ -105,3 +105,20 @@ export function readNotificationReceipt(row: Record<string, unknown>): Notificat
     receipt: row["receipt"] == null ? null : String(row["receipt"]),
   };
 }
+
+/** What always makes a new message, even in quiet mode: a question or approval waiting, a failure or other
+ * attention fact, a result Ready, a security alert or release, and anything addressed to one person
+ * (a sign-in or plan-limit pause, an evening digest). */
+const NEEDED_KINDS = new Set([
+  "acceptance-ready", "acceptance-evidence", "flow-decision", "flow-card", "plan-ready", "report-ready",
+  "stale-approval", "security-release", "secret-detected", "protected-storage",
+]);
+
+export function needsPerson(row: Pick<Notification, "dedupeKey" | "kind" | "pushClass" | "recipient">): boolean {
+  if (row.recipient !== null) return true;
+  if (/^decision:\d+$/.test(row.dedupeKey)) return true;
+  if (row.pushClass !== null && row.pushClass !== "progress") return true;
+  if (NEEDED_KINDS.has(row.kind)) return true;
+  // A built or unchanged result is Ready: the one lifecycle step that asks for a person.
+  return isLifecycleNotification(row) && row.kind === "run-finished";
+}

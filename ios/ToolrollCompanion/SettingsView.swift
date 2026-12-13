@@ -374,6 +374,10 @@ struct SettingsView: View {
                     LabeledContent("Notification settings", value: alerts ?? "")
                 }.id("alerts")
             }
+            Toggle("Only when something needs me", isOn: $appState.onlyWhenNeeded)
+            if appState.pushPreferencePending {
+                Button("Sync alerts with Mac") { Task { await appState.syncPushTokens() } }
+            }
             SystemSurfacesSettingsSection()
         } else {
             Text("Pair a Mac to receive notifications about your work.")

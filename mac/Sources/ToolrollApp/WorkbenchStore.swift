@@ -417,6 +417,7 @@ public final class WorkbenchStore {
     public init(profileStore: ProfileStore = ProfileStore(), demoMode: Bool = CommandLine.arguments.contains("--demo"), preferences: UserDefaults = .standard) {
         self.profileStore = profileStore
         self.preferences = preferences
+        self.onlyWhenNeeded = preferences.bool(forKey: "toolroll.onlyWhenNeeded")
         self.isSetupOpen = !preferences.bool(forKey: "toolroll.setupCompletedV1")
         let loaded = demoMode ? nil : profileStore.load()
         if demoMode {
@@ -1819,6 +1820,10 @@ public final class WorkbenchStore {
         defaultChatEffort = effort
     }
 
+    var onlyWhenNeeded = false {
+        didSet { preferences.set(onlyWhenNeeded, forKey: "toolroll.onlyWhenNeeded") }
+    }
+
     public var notificationBellBadgeCount: Int {
         needsRows.count + pendingAgentRequests.count + directChatAlerts.filter { !$0.isRead }.count
     }
@@ -1865,7 +1870,7 @@ public final class WorkbenchStore {
         if directChatAlerts.count > 25 {
             directChatAlerts = Array(directChatAlerts.prefix(25))
         }
-        if !(selectedChatThreadId == thread.id && NSApp.isActive) {
+        if (!onlyWhenNeeded || status == "failed") && !(selectedChatThreadId == thread.id && NSApp.isActive) {
             DesktopNotifier.shared.notifyDirectChat(
                 threadId: thread.id,
                 title: status == "failed" ? "Direct Chat failed" : "Direct Chat finished",
@@ -4832,7 +4837,7 @@ public final class WorkbenchStore {
                     subtitle: subtitle,
                     body: row.title
                 )
-            } else if row.status == .finished && prev == .running {
+            } else if row.status == .finished && prev == .running && !onlyWhenNeeded {
                 lastNotifiedTaskId = row.id
                 DesktopNotifier.shared.notify(
                     taskId: row.id,

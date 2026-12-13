@@ -203,6 +203,10 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
       new Date(nowRef.value),
     );
     const notif = store.listNotifications("pending")[0]!;
+    await session.call("push.register.v1", { kind: "alert", tokenHex: ALERT_TOKEN, onlyWhenNeeded: true });
+    expect(listActivePushTokens(store, { kind: "alert" })).toMatchObject([{ onlyWhenNeeded: true }]);
+    store.enqueueNotification({ dedupeKey: "progress:1", kind: "check-progress", subject: "Checks", body: "Working", pushClass: "progress" }, new Date(nowRef.value));
+
 
     const report = await pushPass(store, { configDir: dir, clock: () => new Date(nowRef.value), apns: coordinator });
     expect(report.apns).toMatchObject({ sent: 1, held: 0, withdrawn: 0 });

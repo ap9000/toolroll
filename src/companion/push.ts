@@ -33,9 +33,15 @@ import {
 } from "./store.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
 
+import { needsPerson } from "../notification-rows.js";
+
+// Alert registrations have one delivery category per device. Live Activity
+// registrations use the same key column for the individual activity id.
+const ACTION_ALERTS = "needs-person";
 export type CompanionPushTokenKind = "alert" | "liveactivity";
 
 export interface CompanionPushTokenRow {
+  onlyWhenNeeded: boolean;
   deviceId: string;
   accountName: string;
   deviceCreatedAt: string;
@@ -166,7 +172,8 @@ export function listActivePushTokens(
       deviceCreatedAt: String(r["device_created_at"]),
       tokenHex: String(r["token_hex"]),
       kind: String(r["kind"]) as CompanionPushTokenKind,
-      activityId: String(r["activity_id"]),
+      onlyWhenNeeded: r["kind"] === "alert" && r["activity_id"] === ACTION_ALERTS,
+      activityId: r["kind"] === "alert" ? "" : String(r["activity_id"]),
       sandbox: Number(r["sandbox"]) === 1,
       updatedAt: String(r["updated_at"]),
     });
@@ -183,7 +190,7 @@ export function createCompanionPush(opts: {
   const nowMs = opts.nowMs ?? (() => Date.now());
 
   return {
-    register(principal: PairedDevicePrincipal, params: Record<string, unknown>) {
+    register: (principal, params) => opts.store.transact(() => {
       const identity = opts.store.workspaceIdentity();
       const device = getPairedDevice(opts.store.handle, principal.deviceId);
       if (
@@ -263,11 +270,13 @@ export function createCompanionPush(opts: {
       }
       const sandbox = rawSandbox ?? false;
 
+      const onlyWhenNeeded = rawKind === "alert" && params["onlyWhenNeeded"] === true;
+      if (rawKind === "alert") deleteCompanionPushToken(opts.store.handle, { deviceId: principal.deviceId, kind: rawKind });
       upsertCompanionPushToken(opts.store.handle, {
         deviceId: principal.deviceId,
         tokenHex,
         kind: rawKind,
-        activityId,
+        activityId: onlyWhenNeeded ? ACTION_ALERTS : activityId,
         sandbox,
         updatedAt: new Date(nowMs()).toISOString(),
       });
@@ -279,8 +288,9 @@ export function createCompanionPush(opts: {
         kind: rawKind,
         activityId: activityId === "" ? null : activityId,
         sandbox,
+        ...(rawKind === "alert" && onlyWhenNeeded ? { onlyWhenNeeded } : {}),
       };
-    },
+    }),
   };
 }
 
@@ -384,6 +394,7 @@ export class ApnsPushCoordinator {
     if (live === undefined) return;
     const notif = this.store.notificationById(item.notificationId);
     if (notif === null || notif.resolvedAt !== null) return;
+    if (live.onlyWhenNeeded && !needsPerson(notif)) return;
     if (notif.recipient !== null && notif.recipient !== live.accountName) return;
     if (!this.store.accountCanAccess(live.accountName, notif.project) || !this.store.pingAllowed(notif, live.accountName)) return;
 
@@ -541,6 +552,7 @@ export class ApnsPushCoordinator {
           const pairKey = `${notif.id}:${token.tokenHex}`;
           if (this.seenPairs.has(pairKey)) continue;
           this.seenPairs.add(pairKey);
+          if (token.onlyWhenNeeded && !needsPerson(notif)) continue;
 
           const pending: PendingApnsAlert = {
             notificationId: notif.id,

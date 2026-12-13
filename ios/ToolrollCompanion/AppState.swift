@@ -1864,12 +1864,27 @@ final class CompanionAppState {
 
     // MARK: APNs Alert & Live Activity Push Registration (`push.register.v1`)
 
+    var onlyWhenNeeded = UserDefaults.standard.bool(forKey: "toolroll.onlyWhenNeeded") {
+        didSet {
+            UserDefaults.standard.set(onlyWhenNeeded, forKey: "toolroll.onlyWhenNeeded")
+            pushPreferencePending = true
+            Task { await syncPushTokens() }
+        }
+    }
+    var pushPreferencePending = false
+
     /// Sends a single alert or Live Activity token registration/unregistration over the active paired E2EE session.
     func sendPushRegistration(_ request: PushRegisterRequest) async {
         guard !isDemoMode, !isDebugFrozen, connection == .connected else { return }
         guard macFeatures?.contains(PushFeature.registerFlag) == true else { return }
         guard let ticket = sessions.ticket(), let session = sessions.current(ticket) else { return }
-        _ = try? await session.source.registerPushToken(request)
+        var request = request
+        let alert = request.kind == .alert && request.action == .register
+        if alert { request.onlyWhenNeeded = onlyWhenNeeded }
+        let result = try? await session.source.registerPushToken(request)
+        if alert, sessions.current(ticket) != nil, request.onlyWhenNeeded == onlyWhenNeeded {
+            pushPreferencePending = result?.registered != true || (result?.onlyWhenNeeded ?? false) != onlyWhenNeeded
+        }
     }
 
     /// Flushes all in-memory APNs alert and Live Activity tokens to the currently connected Mac.
