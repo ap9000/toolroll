@@ -864,9 +864,21 @@ export function providerSpendRows(runs: readonly Run[]): { provider: string; sum
   });
 }
 
+/** Task options and Search share these facts without building a task page for every match. */
+export function taskOptions(input: {
+  state: Task["state"]; control: TaskControlView | undefined; plan: TaskViewInput["plan"];
+  approved: boolean; claimed: boolean; coordinated: boolean; canPost: boolean;
+}) {
+  const { state, control } = input;
+  const stopControlsActive = control !== undefined && ["stopping", "paused", "review-stopped"].includes(control.kind);
+  const canPlan = input.plan === null && !input.approved && !input.claimed && state === "queued" && !input.coordinated;
+  const showHold = input.canPost && !stopControlsActive && !canPlan &&
+    (state === "queued" || state === "running" || state === "failed");
+  return { stopControlsActive, canPlan, showHold };
+}
+
 export function buildTaskView(data: TaskViewInput): BrowserTaskView {
   const { task, scope } = data;
-  const stopControlsActive = data.control !== undefined && ["stopping", "paused", "review-stopped"].includes(data.control.kind);
   const resultStatus =
     task.state !== "done"
       ? null
@@ -1012,10 +1024,12 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
   const dependencyChoiceNeeded = data.dispatch?.action === "repair-dependency";
   const waitsFor = data.waitsFor ?? [];
   const candidates = (data.waitCandidates ?? []).filter(one => !waitsFor.some(existing => existing.id === one.id));
-  const canPlan = data.plan === null && !approval.approved && !data.claimed && task.state === "queued" && (data.coordinator === null || data.coordinator === undefined);
+  const { stopControlsActive, canPlan, showHold } = taskOptions({
+    state: task.state, control: data.control, plan: data.plan, approved: approval.approved,
+    claimed: data.claimed, coordinated: data.coordinator != null, canPost: data.csrf !== "",
+  });
   const cardRetries = task.state === "failed" && data.assignment != null && data.csrf !== "";
   const planAgainPins = data.planStopped?.again ?? null;
-  const canHold = task.state === "queued" || task.state === "running" || task.state === "failed";
   const canCancel = task.state === "queued" || task.state === "running" || task.state === "failed";
   const sectionParts: BrowserTaskSection[] = [];
   const sectionData = (title: string, content: BrowserTaskSectionContent | null, open: boolean, count?: number, id = title.replace(/\s+/g, "-")): void => {
@@ -1761,7 +1775,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
         primary: primaryActData,
         approvalTakesPrimary: approvalOpen,
         backToFilingOrder: task.state === "queued" && (data.position?.position ?? 2) === 1 && task.priority > 0,
-        showHold: !stopControlsActive && !canPlan && canHold && data.csrf !== "",
+        showHold,
         unholdLabel: data.csrf === "" ? null
           : data.holds.some(h => h.ownerKind === "operator") ? "Remove hold"
           : data.holds.some(h => h.ownerKind === "backoff" && (h.ownerId === `storage:${h.taskRef}` || (h.ownerId === `launch:${h.taskRef}` && h.until === null))) ? "Try again"

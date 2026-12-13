@@ -19,7 +19,8 @@ import { ROUTES, type RouteDeclaration } from "../server/route-table.js";
 import type { ServerRuntime } from "../server/runtime.js";
 import type { Who } from "../server/session.js";
 import { steerCapabilityOf } from "../steer-capabilities.js";
-import { taskControlOf } from "../task-control.js";
+import { taskOptions } from "../server/task-view-data.js";
+import { taskControlOf, type TaskControlView } from "../task-control.js";
 import { taskLinkOf } from "../task-link.js";
 import type { WorkIndexItem } from "../work-index.js";
 import { CORE_COMMANDS, type CommandId, type Transport } from "./core.js";
@@ -71,8 +72,7 @@ export function admission(runtime: Access, who: Who, project: string | null, tra
 type Offer = (id: CommandId, href: string, detail?: string) => void;
 
 /** A task page and the phone both address the current attempt, even when a child is still running. */
-function controls(store: ServerRuntime["store"], ref: number, now: Date, href: string, offer: Offer) {
-  const control = taskControlOf(store, ref, now);
+function controls(store: ServerRuntime["store"], control: TaskControlView, now: Date, href: string, offer: Offer) {
   if (control.kind === "paused") offer("task.resume", href, `Run #${control.run} · Confirm with your password`);
   if (control.kind !== "stop") return;
   const capability = steerCapabilityOf(store, control.run, now);
@@ -90,7 +90,7 @@ export function pairedControls(runtime: DeviceRuntime, phone: PairedDevicePrinci
   const ref = runtime.store.lookupRef(task);
   if (!ref || !gate.canSee(phone, ref.repo) || ref.repo === null || !actor.repos.includes(ref.repo)) return [];
   const ids = new Set<CommandId>();
-  controls(runtime.store, ref.id, now, "", id => ids.add(id));
+  controls(runtime.store, taskControlOf(runtime.store, ref.id, now), now, "", id => ids.add(id));
   if (!gate.stands(phone)) return [];
   return CORE_COMMANDS.flatMap(({ id, adapters, description }): CommandDescription[] => {
     const via = adapters.ios;
@@ -158,12 +158,20 @@ export function taskTargets(runtime: ServerRuntime, who: Who, row: WorkIndexItem
   if (row.state === "cancelled" || who.role !== "approver" || store.isDemo()) return targets;
   if (row.state === "failed" && retryPinsOf(store, task) && (!local || localWorkEligible(store, who.name, task, { act: "retry" }).ok)) offer("task.retry", page);
   if (row.state === "done") return targets;
-  controls(store, ref.id, now, page + "#task-control", offer);
+  const control = taskControlOf(store, ref.id, now);
+  controls(store, control, now, page + "#task-control", offer);
   const held = store.activeHolds(ref.id, now).some(one => one.ownerKind === "operator");
-  offer(held ? "task.unhold" : "task.hold", page + "#holds");
-  offer("task.cancel", page + "#cancel-task");
   const scope = store.getScope(task);
-  if (!approvalOf(scope).approved && row.state === "queued" && !store.currentLiveLease(ref.id, now)) {
+  const approved = approvalOf(scope).approved;
+  const options = page + "#task-diagnostics";
+  if (held) offer("task.unhold", options);
+  else if (commands.has("task.hold") && taskOptions({
+    state: row.state, control, plan: ref.plan, approved,
+    claimed: store.hasLiveClaim(ref.id, now), coordinated: store.coordinatorProvenanceOf(task) !== null,
+    canPost: who.via === "cookie" ? who.session.csrf !== "" : commands.get("task.hold")?.availability.state === "available",
+  }).showHold) offer("task.hold", options);
+  offer("task.cancel", page + "#cancel-task");
+  if (!approved && row.state === "queued" && !store.currentLiveLease(ref.id, now)) {
     if ((ref.plan === null || planStoppedFor(store, task)) && planSourceOf(store, task) &&
         (!local || (ref.planProvider === null && ref.planModel === null && localWorkEligible(store, who.name, task, { act: "plan" }).ok))) offer("task.plan", page + "#scope");
     if (scope && ref.plan !== "requested" && commands.has("task.approve")) {
