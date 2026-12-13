@@ -7,6 +7,7 @@ import { join, resolve, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { StringDecoder } from 'node:string_decoder';
 import { createServer } from 'node:net';
+import { VOCABULARY } from '../src/design/vocabulary.ts';
 import { Screen } from './first-result-kit.mjs';
 import { FILING_ANSWER } from './tui-e2e.mjs';
 import { MARKER, SCENARIOS, WORLD_NEEDS, prepareWorld, redactPasswords, saveStandInSignIn, assertAgentStandIns, checkedEnv, checkNoModelCalls, checkOutbound, createWorld, git, readConsole, run } from './verify-world.mjs';
@@ -130,7 +131,7 @@ export async function runFeatures(selected, map, context, exerciseFeature = exer
     for (const id of feature.dependsOn ?? []) {
       const prerequisite = await visit(map.features.find(f => f.id === id));
       if (prerequisite.status !== 'PASS') {
-        result = { status: 'FAIL', excerpt: '', error: `Prerequisite failed: ${id}` };
+        result = { status: 'FAIL', excerpt: prerequisite.excerpt, error: `Prerequisite failed: ${id} (${prerequisite.error})` };
         break;
       }
     }
@@ -301,11 +302,14 @@ export const TASK_TEXT = 'Add a subtract(a, b) function next to add in src/math.
 /** A second, separately named task (its list row reads differently): the scripted provider writes the same change. */
 export const FRESH_TASK_TEXT = 'Add a multiply(a, b) function next to add in src/math.js, with a test.';
 export const UNREAD_TASK_TEXT = 'Add a divide(a, b) function next to add in src/math.js, with a test.';
+const literal = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// The composer has a filled background, with no bottom border. Wait for its caret and both complete controls on its own line.
+const composer = echo => new RegExp(`New task: ${echo}▏ +Send +${literal(VOCABULARY.terminal.enter)} +\\[?Cancel +Esc\\]?`);
 export async function taskApproval(term, text = TASK_TEXT) {
   if (/Build approves exactly this:/.test(term.text())) return;
-  await term.press('n', /New task:[^\n]*Send[^\n]*Cancel[^\n]*\n[^\n]*╰/);
+  await term.press('n', composer(''));
   term.send(text);
-  await term.wait(/New task:[^\n]*with a test\.[^\n]*Send[^\n]*Cancel/);
+  await term.wait(composer('[^\\n]*' + literal(text.slice(-12))));
   const answer = await term.press('enter', FILING_ANSWER);
   // The filing's own answer: a terms card or "Filed." is no refusal, whatever an older status line still says.
   if (!/Build approves exactly this:|Filed\. /.test(answer)) throw new Error(`Filing refused: ${/Refused: [^\n]*/.exec(answer)?.[0] ?? answer}`);
@@ -458,7 +462,8 @@ async function exercise(feature, context) {
     // Building and Enter opens Live (app.rs Action::Open opens Diff only for a review ask). The pipeline's "Ready" stage
     // is drawn on every row, and the title names src/math.js: wait for this task's own list row to read Ready (its list pane only), as a
     // person would, then open it and wait for its change list.
-    await wait(new RegExp(`!\\s+${text.slice(0, 14).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}[^\\n│]*\\sReady\\b`));
+    const { needsYou, ready } = VOCABULARY.status;
+    await wait(new RegExp(`${literal(needsYou.tui)} +${literal(text.slice(0, 14))}[^\\n│]* +${literal(ready.word)}\\b`));
     await press('enter', /\d+ files?\s+\+\d+/);
     await seen(() => projectView()?.tab === 'diff', 'Enter opened the result on the Diff tab');
   };
