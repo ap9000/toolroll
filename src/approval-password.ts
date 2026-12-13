@@ -4,7 +4,7 @@
  * the same two rules this reads (freshlyApprovable, localApprovalEligible).
  *
  * - `none`: Passwordless is on for this session, or this computer's local owner may approve this exact work.
- * - `remembered`: a password typed on this session in the last fifteen minutes may stand for these terms; the field
+ * - `remembered`: a password typed on this session in the last hour may stand for these terms; the field
  *   shows, and may be left empty.
  * - `required`: a password typed now: protected or escalated work, terms an agent wrote, or nothing remembered.
  * - `local-refused`: a local owner who can't approve this here, with where to go instead. */

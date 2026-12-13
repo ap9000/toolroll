@@ -13,7 +13,7 @@ import { openStore, type Store } from "../store.js";
 import { enrollAndUnlock, simulatedPasskey, assertionPayload } from "../../test/webauthn-test-support.js";
 import { createCompanionActions, type CompanionActionHandlers } from "./actions.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
-import { activePasskeyLease, deviceApprovalWindowMinutes, phoneApprovalPolicyOf, renewPasskeyLease, setPhoneApprovalPolicy } from "./passkey-gate.js";
+import { activePasskeyLease, deviceApprovalWindowMinutes, phoneApprovalPolicyOf, renewPasskeyLease, setPasskeyApprovalWindowMinutes, setPhoneApprovalPolicy } from "./passkey-gate.js";
 import type { CompanionReadRuntime } from "./reads.js";
 import { activatePendingDevice, loadOrCreateCompanionHostKeys, savePendingDevice } from "./store.js";
 import { derivePasskeyUserHandle } from "./webauthn.js";
@@ -84,6 +84,7 @@ afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); 
 
 describe("each phone's approvals setting, kept on the Mac", () => {
   test("a pairing from before v193 keeps the workspace's window (never loosened by the upgrade); a set one is the phone's own", () => {
+    setPasskeyApprovalWindowMinutes(store, 15);
     const old = pairPhone("dev-old"), other = pairPhone("dev-new");
     expect(phoneApprovalPolicyOf(store, old.deviceId)).toEqual({ minutes: 15, source: "workspace" });
     store.transact(() => setPhoneApprovalPolicy(store, { deviceId: other.deviceId, minutes: 480, by: "alex", via: "mac", now: clock() }));
@@ -250,12 +251,12 @@ describe("the window's bounds (Codex final #2, #3, #4)", () => {
   test("a phone from before v193 (a fixed workspace window) can't become a renewable window without a live passkey, even at the same minutes", async () => {
     const phone = pairPhone("dev-legacy"), handlers = actions(), key = simulatedPasskey();
     await enrollAndUnlock(handlers, phone, key, handle(), { unlock: false });
-    expect(phoneApprovalPolicyOf(store, phone.deviceId)).toEqual({ minutes: 15, source: "workspace" });
-    expect(await codeOf(() => handlers.passkeyPolicy(phone, { minutes: 15 }))).toBe("passkey_step_up_required");
+    expect(phoneApprovalPolicyOf(store, phone.deviceId)).toEqual({ minutes: 60, source: "workspace" });
+    expect(await codeOf(() => handlers.passkeyPolicy(phone, { minutes: 60 }))).toBe("passkey_step_up_required");
     expect(phoneApprovalPolicyOf(store, phone.deviceId).source).toBe("workspace");
     // Asking every time is tighter whatever it was.
     expect(await handlers.passkeyPolicy(phone, { minutes: 0 })).toMatchObject({ ok: true });
-    expect(store.handle.prepare("SELECT outcome FROM action_ledger WHERE action = 'phone approvals changed'").all()).toEqual([{ outcome: "fixed 15 min → every time" }]);
+    expect(store.handle.prepare("SELECT outcome FROM action_ledger WHERE action = 'phone approvals changed'").all()).toEqual([{ outcome: "fixed 60 min → every time" }]);
   });
 });
 

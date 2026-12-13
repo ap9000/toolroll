@@ -49,6 +49,7 @@ const DEFAULT_RELAY_HOST = "relay.toolroll.dev";
 const PHONE_NAME_MAX = 48;
 /** The passkey prompt's three choices (ADR 0005), in the page's words. */
 const PASSKEY_PROMPTS: readonly PasskeyWindowMinutes[] = [0, 15, 60];
+const windowChoice = (minutes: number): string => minutes === 60 ? "Ask once, then 1 hour (Recommended)" : phoneApprovalWords(minutes);
 const promptLabel = (minutes: PasskeyWindowMinutes): string => minutes === 0 ? "Every approval" : minutes === 15 ? "Once per 15 minutes" : "Once per hour";
 
 /** The session a pairing belongs to: the person, their account generation, and a hash of this session's form token
@@ -320,7 +321,7 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
               : `Paired ${pairedOn(phone.pairedAt)} · ${seen} · Approvals: ${phoneApprovalWords(policy.minutes).toLowerCase()}`,
             state: phone.state,
             minutes: policy.minutes,
-            minuteChoices: PHONE_APPROVAL_WINDOWS.map(m => [String(m), phoneApprovalWords(m)] as const),
+            minuteChoices: PHONE_APPROVAL_WINDOWS.map(m => [String(m), windowChoice(m)] as const),
           };
         }),
         retired: retiredPhones.map(phone => ({
@@ -345,7 +346,7 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
         })),
         promptText: promptLabel(windowMins),
         windowMinutes: windowMins,
-        windowChoices: PASSKEY_PROMPTS.map(m => [String(m), promptLabel(m)] as const),
+        windowChoices: PASSKEY_PROMPTS.map(m => [String(m), windowChoice(m)] as const),
       },
     };
   }

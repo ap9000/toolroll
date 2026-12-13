@@ -58,7 +58,7 @@ export type PasskeyActionProof = PasskeyAssertionProof | PasskeyLeaseUse;
 
 const PASSKEY_WINDOW_OPTIONS = [0, 15, 60] as const;
 export type PasskeyWindowMinutes = (typeof PASSKEY_WINDOW_OPTIONS)[number];
-const DEFAULT_PASSKEY_WINDOW_MINUTES: PasskeyWindowMinutes = 15;
+const DEFAULT_PASSKEY_WINDOW_MINUTES: PasskeyWindowMinutes = 60;
 
 export function parsePasskeyWindowMinutes(raw: unknown): PasskeyWindowMinutes | null {
   const n = typeof raw === "number" ? raw : typeof raw === "string" && /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : NaN;
@@ -524,15 +524,15 @@ export function setPasskeyRequiredForApprovals(store: Store, enabled: boolean, r
 }
 
 /**
- * Workspace-level Passkey freshness window for routine phone approvals (`0` = every time, `15` = 15 min default,
- * `60` = 1 hour). High-impact acts (`Ship`, `Land`, protected scopes, exception accepts) always prompt every time.
+ * Workspace-level Passkey freshness window for routine phone approvals (`0` = every time, `15` = 15 min,
+ * `60` = 1 hour default). High-impact acts (`Ship`, `Land`, protected scopes, exception accepts) always prompt every time.
  */
 export function passkeyApprovalWindowMinutes(store: Store): PasskeyWindowMinutes {
   const row = store.handle
     .prepare("SELECT window_minutes FROM passkey_approval_policy WHERE scope = ?")
     .get(PASSKEY_REQUIRED_WORKSPACE_SCOPE);
   if (row === undefined) return DEFAULT_PASSKEY_WINDOW_MINUTES;
-  return parsePasskeyWindowMinutes(Number(row["window_minutes"])) ?? DEFAULT_PASSKEY_WINDOW_MINUTES;
+  return parsePasskeyWindowMinutes(Number(row["window_minutes"])) ?? 0;
 }
 
 /** Sets the Workspace approvals window; returns what it was. Callers end open windows (`clearPasskeyLeases`). */

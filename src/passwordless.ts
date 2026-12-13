@@ -49,4 +49,4 @@ export const PASSWORDLESS_STILL_ASKS: readonly string[] = Object.freeze([
 ]);
 /** How the other ways of skipping the password differ from Passwordless (General's Solo and Local mode, and a password
  * remembered after typing it). */
-export const PASSWORDLESS_OTHERS = "Solo stands in the same way while you are the only person on this install. Local mode lets this computer’s browser file tasks, approve plans and add projects with no password at all. Without either, a password you just typed skips standard approvals on this computer for 15 minutes.";
+export const PASSWORDLESS_OTHERS = "Solo stands in the same way while you are the only person on this install. Local mode lets this computer’s browser file tasks, approve plans and add projects with no password at all. Without either, a password you just typed skips standard approvals on this computer for 1 hour.";

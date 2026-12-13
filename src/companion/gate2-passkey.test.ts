@@ -370,9 +370,9 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       await enrollKey(key);
 
       const status = (await actions.passkeyStatus(principal)) as { registered: boolean; count: number; enrollmentOpen: boolean; rpId: string; windowMinutes: number; freshUntil: string | null };
-      expect(status).toEqual({ registered: true, count: 1, enrollmentOpen: false, rpId: PASSKEY_RP_ID, windowMinutes: 15, freshUntil: null,
+      expect(status).toEqual({ registered: true, count: 1, enrollmentOpen: false, rpId: PASSKEY_RP_ID, windowMinutes: 60, freshUntil: null,
         // A pairing from before v193 keeps the workspace's window.
-        policy: { minutes: 15, source: "workspace", words: "Ask once every 15 minutes", choices: [0, 15, 60, 480] } });
+        policy: { minutes: 60, source: "workspace", words: "Ask once an hour", choices: [0, 15, 60, 480] } });
 
       // Duplicate credentialId must be rejected even with a brand-new enrollment window.
       actions.openEnrollmentWindow("alex", principal.deviceId);
@@ -950,6 +950,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       await enrollKey(key);
       const userHandle = derivePasskeyUserHandle(store.workspaceIdentity().id, "alex");
 
+      setPasskeyApprovalWindowMinutes(store, 15);
       // 1. First approval requires a live Passkey assertion and starts the 15-min window.
       const { digest: d1 } = createTaskWithScope("t-win-1");
       const ch1 = (await actions.approvalChallenge(principal, { verb: "approve", task: "t-win-1", digest: d1 })) as {
@@ -1337,10 +1338,10 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
         const key = createSimulatedPasskey();
         await enrollKey(key);
         const ch = (await actions.approvalChallenge(principal, { verb: "unlock" })) as { wording: string; binding: unknown };
-        expect(ch.wording).toBe("Unlock approvals on Alex iPhone 16 Pro for 15 minutes");
-        expect(ch.binding).toEqual({ verb: "unlock", minutes: 15 });
+        expect(ch.wording).toBe("Unlock approvals on Alex iPhone 16 Pro for 1 hour");
+        expect(ch.binding).toEqual({ verb: "unlock", minutes: 60 });
         const res = await unlock(key);
-        expect(res).toMatchObject({ ok: true, unlocked: true, minutes: 15, freshUntil: new Date(T0.getTime() + 15 * 60_000).toISOString() });
+        expect(res).toMatchObject({ ok: true, unlocked: true, minutes: 60, freshUntil: new Date(T0.getTime() + 60 * 60_000).toISOString() });
         expect(store.handle.prepare("SELECT outcome FROM action_ledger WHERE action = 'approvals unlocked'").get()).toEqual({ outcome: "passkey" });
         const { digest } = createTaskWithScope("t-unlock");
         const hint = (await actions.approvalChallenge(principal, { verb: "approve", task: "t-unlock", digest })) as { freshApproved: boolean };
@@ -1388,6 +1389,7 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
       test("the phone may ask for less than the Mac's window, never more", async () => {
         const key = createSimulatedPasskey();
         await enrollKey(key);
+        setPasskeyApprovalWindowMinutes(store, 15);
         expect((await unlock(key, 5)).freshUntil).toBe(new Date(T0.getTime() + 5 * 60_000).toISOString());
         await actions.passkeyLock(principal);
         const longer = await unlock(key, 60);

@@ -894,7 +894,7 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         ...(since === null ? (solo && on ? { state: " · default on this solo install" } : {}) : { state: ` · ${since}` }),
         lead: on
           ? "Your active browser session approves plans, merges, settings, budgets and terminals in one click, with no inline password prompt on cards. Turn on extra security below if you want approvals to ask for your password each time."
-          : "Every routine approval, merge, setting and terminal asks for your password again (a typed password stays remembered on this computer for 15 minutes for standard approvals). Switch back below for one-click approvals.",
+          : "Every routine approval, merge, setting and terminal asks for your password again (a typed password stays remembered on this computer for 1 hour for standard approvals). Switch back below for one-click approvals.",
         items: [
           { type: "bullets", title: "Always asks for your password", items: PASSWORDLESS_STILL_ASKS },
           { type: "note", text: PASSWORDLESS_TRADE },

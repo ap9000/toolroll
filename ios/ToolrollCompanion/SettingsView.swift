@@ -458,7 +458,7 @@ struct SettingsView: View {
                     set: { chosen in Task { policyProblem = await appState.setApprovalPolicy(minutes: chosen) } }
                 )) {
                     ForEach(PhoneApprovalPolicy.choices, id: \.self) { minutes in
-                        Text(PhoneApprovalPolicy.words(minutes)).tag(minutes)
+                        Text(minutes == PhoneApprovalPolicy.defaultMinutes ? "Ask once, then 1 hour (Recommended)" : PhoneApprovalPolicy.words(minutes)).tag(minutes)
                     }
                 } label: {
                     labelStack("Approvals", policy.source == "phone" ? "Saved on your Mac for this \(CompanionDeviceName.current)" : "Uses your Mac’s setting")

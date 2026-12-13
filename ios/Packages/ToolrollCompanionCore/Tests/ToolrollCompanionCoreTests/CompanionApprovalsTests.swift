@@ -483,6 +483,7 @@ func appLockMethod() {
     #expect(method(enabled: false) == AppUnlockMethod.none)
     #expect(AppLockPolicy.method(enabled: true, paired: true, demo: true, reachable: true, alwaysAsk: false, passkeyRegistered: true, macWindow: 15, chosenMinutes: nil, macSupportsUnlock: true) == AppUnlockMethod.none)
     #expect(method() == .passkey(minutes: 15))
+    #expect(method(window: nil) == .passkey(minutes: 60))
     #expect(method(window: 60, chosen: 30) == .passkey(minutes: 30))
     #expect(method(window: 15, chosen: 60) == .passkey(minutes: 15))
     #expect(method(reachable: false) == .deviceOwner(.offline))
