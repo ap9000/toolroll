@@ -293,7 +293,12 @@ export class DirectChatHost {
     if (this.pollTimer !== null) return;
     this.pollTicks = 0; this.sweepTrash(); this.reconcileRunningTurns();
     const custodyEvery = Math.max(1, Math.round(500 / Math.max(20, intervalMs)));
-    this.pollTimer = setInterval(() => { this.pollTicks += 1; if (this.pollTicks % custodyEvery === 0) this.reconcileRunningTurns(); else this.drainRunningTurnLogs(); }, intervalMs);
+    this.pollTimer = setInterval(() => {
+      // A store closed under a running host (shutdown order, a test's teardown) ends polling instead of throwing.
+      if (this.store.isClosed) { this.close(); return; }
+      this.pollTicks += 1;
+      if (this.pollTicks % custodyEvery === 0) this.reconcileRunningTurns(); else this.drainRunningTurnLogs();
+    }, intervalMs);
     this.pollTimer.unref?.();
   }
   close(): void {
