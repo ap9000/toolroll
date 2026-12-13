@@ -1,5 +1,6 @@
 ---
 source: crates/toolroll-tui/tests/stranger.rs
+assertion_line: 773
 expression: shown
 ---
 " Toolroll  · shop  $1.84 today · plan 62%                                                     ◐ 2 working   2 need you  "
@@ -8,10 +9,10 @@ expression: shown
 " │ Work  5     ╭ Settings ──────────────────────────────────────────────────────────────────────────────╮             │ "
 " │             │ File  (no home folder, so no settings file)                                            │             │ "
 " │ Needs you 2 │       changes here hold for this session only                                          │             │ "
-" │ ● Fix the lo│                                                                                        │             │ "
+" │ ! Fix the lo│                                                                                        │             │ "
 " │   3m ago    │   Theme             terminal: its own colours, with dark roles (it didn't say its      │─────────────┤ "
 " │   The agent │                     background)                                                        │             │ "
-" │ ● Add CSV ex│ › Density           comfortable                                                        │             │ "
+" │ ! Add CSV ex│ › Density           comfortable                                                        │             │ "
 " │   12m ago   │   Glyphs            unicode                                                            │             │ "
 " │   Ready for │   List side         left                                                               │             │ "
 " │             │   Notify: asks      on                                                                 │             │ "
@@ -25,13 +26,13 @@ expression: shown
 " │             │   Keys              default preset                                                     │             │ "
 " │ Recent 1    │   Bell              on                                                                 │             │ "
 " │ ✓ Bump depen│   Reduced motion    off                                                                │             │ "
-" │   3h ago    │   Delivered         desktop notifications (OSC 9)                                      │───────────╮ │ "
-" │   Accepted. │   Agent threads     not known yet (beta). Change it in the browser or with `toolroll   │           │ │ "
-" │             │                     config set flexible on`                                            │           │ │ "
-" │             │                                                                                        │.          │ │ "
-" │             │ j/k choose  Enter change it (saved to tui.toml)  t next theme, this session only       │           │ │ "
-" │             │ Other settings and keys: edit tui.toml ([keys] preset = "vim"). Esc closes.            │           │ │ "
-" │             ╰────────────────────────────────────────────────────────────────────────────────────────╯───────────╯ │ "
+" │   3h ago    │   Delivered         desktop notifications (OSC 9)                                      │             │ "
+" │   Accepted. │   Agent threads     not known yet (beta). Change it in the browser or with `toolroll   │             │ "
+" │             │                     config set flexible on`                                            │             │ "
+" │             │                                                                                        │.            │ "
+" │             │ j/k choose  Enter change it (saved to tui.toml)  t next theme, this session only       │             │ "
+" │             │ Other settings and keys: edit tui.toml ([keys] preset = "vim"). Esc closes.            │             │ "
+" │             ╰────────────────────────────────────────────────────────────────────────────────────────╯             │ "
 " │                                            │ │                                                                     │ "
 " ╰────────────────────────────────────────────╯ ╰─────────────────────────────────────────────────────────────────────╯ "
 "  Refused: Density: comfortable, for this session (there's no home folder to keep tui.toml in).                         "

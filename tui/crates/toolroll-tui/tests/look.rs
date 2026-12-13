@@ -380,7 +380,7 @@ fn glyphs_nerd() {
     };
     let mut app = live_app(prefs(s, Depth::TrueColor, None));
     let shown = text(&draw(&mut app, 100, 24));
-    assert!(shown.contains('\u{f111}') && shown.contains('\u{f110}') && shown.contains('\u{f00c}'));
+    assert!(shown.contains('\u{f12a}') && shown.contains('\u{f110}') && shown.contains('\u{f00c}'));
 }
 
 #[test]

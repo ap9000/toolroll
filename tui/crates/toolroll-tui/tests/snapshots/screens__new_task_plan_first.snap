@@ -1,5 +1,6 @@
 ---
 source: crates/toolroll-tui/tests/screens.rs
+assertion_line: 479
 expression: "screen(&mut other, 100, 26)"
 ---
 " Toolroll  · shop  $1.84 today · plan 62%                                 ◐ 2 working   2 need you  "
@@ -7,16 +8,16 @@ expression: "screen(&mut other, 100, 26)"
 " │ Work  5                                  │ │ Live · Steps · Diff · Terminal                    │ "
 " │                                          │ │ Upgrade the test runner                           │ "
 " │ Needs you 2                              │ │ Claude sonnet · $0.31 · attempt 1                 │ "
-" │ ● Fix the login redirect       Question  │ │ ◐ Build · 4m 12s                                  │ "
+" │ ! Fix the login redirect       Question  │ │ ◐ Build · 4m 12s                                  │ "
 " │   3m ago                                 │ │ Reading the test setup before switching runners.  │ "
-" │ ● Add CSV export                 Result  │ │                                                   │ "
+" │ ! Add CSV export                 Result  │ │                                                   │ "
 " │   12m ago                                │ │   Worked · 3 steps                                │ "
 " │                                          │ │   ✓ Edited vitest.config.ts  +14 −3               │ "
 " │ Working 2                                │ │   ✓ Asked a helper: Check the CSV export edge     │ "
 " │ ◐ Upgrade the test runner       Building │ │     cases                                         │ "
 " │   2m ago                                 │ │     ┌ Helper: Check the CSV export edge cases     │ "
 " │ ◐ Rate-limit middleware         Planning │ │     │  Empty rows export as a header line only.   │ "
-" │   7m ago                                 │ │     │· Read src/export.ts                         │ "
+" │   7m ago                                 │ │     │— Read src/export.ts                         │ "
 " │                                          │ │     └ Helper finished                             │ "
 " │ Recent 1                                 │ │   ✓ Ran npm test  212 passed (3.1 s)              │ "
 " │ ✓ Bump dependencies             Complete │ │                                                   │ "

@@ -1,5 +1,6 @@
 ---
 source: crates/toolroll-tui/tests/qol.rs
+assertion_line: 632
 expression: "screen(&mut app, 60, 24)"
 ---
 " Toolroll  · shop         ◐ 2 working  NARROW   2 need you  "
@@ -15,7 +16,7 @@ expression: "screen(&mut app, 60, 24)"
 "│   ✓ Asked a helper: Check the CSV export edge cases      │"
 "│     ┌ Helper: Check the CSV export edge cases            │"
 "│     │  Empty rows export as a header line only.          │"
-"│     │· Read src/export.ts                                │"
+"│     │— Read src/export.ts                                │"
 "│     └ Helper finished                                    │"
 "│   ✓ Ran npm test  212 passed (3.1 s)                     │"
 "│                                                          │"

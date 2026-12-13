@@ -1,5 +1,6 @@
 ---
 source: crates/toolroll-tui/tests/review.rs
+assertion_line: 606
 expression: shown
 ---
 " Toolroll  · shop  $1.84 today · plan 62%                                                     ◐ 2 working   2 need you  "
@@ -9,10 +10,10 @@ expression: shown
 " │                                            │ │                                                                     │ "
 " │ Needs you 2                                │ │ Add CSV export                                                      │ "
 " │                ╭ Accept ─────────────────────────────────────────────────────────────────────────╮ttempt 1         │ "
-" │ ● Fix the login│                                                                                 │                 │ "
+" │ ! Fix the login│                                                                                 │                 │ "
 " │   3m ago       │ Accept the result of attempt 1?                                                 │─────────────────┤ "
 " │                │                                                                                 │t                │ "
-" │ ● Add CSV expor│ Changes   2 files, +3 −2                                                        │ed files and yo… │ "
+" │ ! Add CSV expor│ Changes   2 files, +3 −2                                                        │ed files and yo… │ "
 " │   12m ago      │ Checks    passed                                                                │                 │ "
 " │                │ Cost      $0.42                                                                 │                 │ "
 " │ Working 2      │ Who       Someone else must complete this: it changes protected files and you   │                 │ "
@@ -30,9 +31,9 @@ expression: shown
 " │                │ Esc cancels · j/k or Space scrolls                                              │                 │ "
 " │                ╰─────────────────────────────────────────────────────────────────────────────────╯                 │ "
 " │                                            │ │                                                                     │ "
-" │                                            │ │ ╭─────────────────────────────────────────────────────────────────╮ │ "
-" │                                            │ │ │  Needs you   Check this result        Accept  a  [Send back  r] │ │ "
-" │                                            │ │ ╰─────────────────────────────────────────────────────────────────╯ │ "
+" │                                            │ │                                                                     │ "
+" │                                            │ │   ! Needs you  Check this result        Accept  a  [Send back  r]   │ "
+" │                                            │ │                                                                     │ "
 " ╰────────────────────────────────────────────╯ ╰─────────────────────────────────────────────────────────────────────╯ "
 "                                                                                                                        "
 "  j/k line  c note  a accept  r send back  F6 run checks  {/} file  Esc list  : all actions                             "
