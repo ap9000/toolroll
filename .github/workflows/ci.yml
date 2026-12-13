@@ -128,6 +128,8 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 25
     env:
+      # The Mac package needs Swift tools 6.2 (AXorcist); the image defaults to Xcode 16.4.
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       CARGO_TERM_COLOR: never
     steps:
