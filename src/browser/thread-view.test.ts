@@ -29,6 +29,9 @@ test("items merge into one order (time, then what was said, asides, the pin, dec
   const items = threadItemsOf(page, "alex", "Toolroll");
   expect(items[0]).toMatchObject({ key: "lm:7", sender: { kind: "person", name: "alex" } });
   expect(items[0]!.blocks.map(one => one.kind)).toEqual(["paragraph"]);
+  // The page's order wins over the clock: a queued message moved earlier stays where the server placed it.
+  const moved: BrowserMessage[] = [{ id: 9, role: "operator", text: "second, moved first", createdAt: at(20), activity: null, cards: [], blocks: [] }, { id: 8, role: "operator", text: "first", createdAt: at(10), activity: null, cards: [], blocks: [] }];
+  expect(mergeThreadItems(threadItemsOf(moved, "alex", "Toolroll"), [aside(1, 15)]).map(one => one.key)).toEqual(["lm:9", "aside:1", "lm:8"]);
 });
 
 test("the unread hairline sits after the read mark, by key or by time, and never when everything was read", () => {

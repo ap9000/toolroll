@@ -15,6 +15,8 @@ import { parseMessageKey, parseThreadKey } from "../chat-v2/keys.js";
 import { checkEngineResponse, type ChatThread, type ChatThreadItem } from "../contracts/engine-api.js";
 import { projectLeadCard } from "../engine-chat.js";
 import { leadNameOf } from "../lead-identity.js";
+import { tokenProjects } from "../api-tokens.js";
+import { projectAccessAllows, type ProjectAccess } from "../project-access.js";
 import type { LeadMessage, LeadProposal, Store } from "../store.js";
 import { admitRemoteTerminalRequest, isRemoteTerminalRequest, sendTerminalConnectionRefusal } from "../terminal-connection.js";
 import { decisionsFor, leadBrowserMessages } from "./chat-projection.js";
@@ -44,8 +46,17 @@ export function readMarkOf(store: Store, threadKey: string, account: string): { 
   return row === undefined ? null : { key: text(row["last_read_key"]), at: text(row["last_read_at"]) };
 }
 
-/** The items as the wire sends them: lead messages gain the console's blocks, the lead's cards and their files. */
-function enrichItems(store: Store, items: readonly TimelineItem[], leadThreads: readonly number[]): ChatThreadItem[] {
+/** The project a proposal belongs to: the repo it names, or its task's project; null when it names neither. */
+function proposalProjectOf(store: Store, proposal: LeadProposal): string | null {
+  if (typeof proposal.payload["repo"] === "string") return proposal.payload["repo"];
+  const task = proposal.payload["task"];
+  if (typeof task !== "string") return null;
+  return store.lookupRef(task)?.repo ?? null;
+}
+
+/** The items as the wire sends them: lead messages gain the console's blocks, the lead's cards and their files. A card
+ * is one of the lead's offered proposals (never a drafting one) for the very turn of the message, within `access`. */
+function enrichItems(store: Store, items: readonly TimelineItem[], leadThreads: readonly number[], access: ProjectAccess, visible: (repo: string | null) => boolean): ChatThreadItem[] {
   const ids = items.flatMap(one => one.kind === "message" && one.key.startsWith("lm:") ? [Number(one.key.slice(3))] : []);
   const blocksOf = new Map<number, ChatThreadItem extends { kind: "message"; blocks: infer B } ? B : never>();
   const attachmentsOf = new Map<number, { id: string; filename: string; mime: string; bytes: number }[]>();
@@ -64,7 +75,10 @@ function enrichItems(store: Store, items: readonly TimelineItem[], leadThreads: 
       list.push({ id: text(row["id"]), filename: text(row["filename"]), mime: text(row["mime"]), bytes: Number(row["bytes"]) });
       attachmentsOf.set(Number(row["message"]), list);
     }
-    const proposals: LeadProposal[] = leadThreads.flatMap(thread => store.listLeadProposals(thread));
+    const turns = new Set(messages.flatMap(one => one.role === "assistant" && one.turn !== null ? [one.turn] : []));
+    const proposals: LeadProposal[] = leadThreads.flatMap(thread => store.listLeadProposals(thread, ["pending", "confirming", "confirmed", "refused", "dismissed", "expired"]))
+      .filter(one => turns.has(one.turn))
+      .filter(one => { const repo = proposalProjectOf(store, one); return repo === null ? access === null : visible(repo) && projectAccessAllows(access, repo); });
     if (proposals.length > 0) {
       const decisions = decisionsFor(store, proposals);
       const byTurn = new Map<number, LeadProposal[]>();
@@ -135,9 +149,11 @@ export function createChatThreadHandlers(runtime: ServerRuntime) {
     if (!read.ok) return refusal(ctx, read.reason === "not-admitted" ? 404 : 400, read.reason === "not-admitted" ? "thread" : "request");
     const admission = admitThread(store, viewer, parseThreadKey(key)!, { enrolled: runtime.managedRepos() });
     if (admission === null) return refusal(ctx, 404, "thread");
+    // The viewer's access for what a message carries: their account's, narrowed by a project-limited token's.
+    const access = ctx.who.via === "bearer" && ctx.who.principal?.projects != null ? tokenProjects(admission.access, ctx.who.principal.projects) : admission.access;
     const body: ChatThread = {
       version: 1, thread: read.window.thread, threads: [...read.window.threads], role: read.window.role, leadName: admission.leadName || leadNameOf(store, viewer.name),
-      items: enrichItems(store, read.window.items, admission.threads.flatMap(one => one.leadThread === null ? [] : [one.leadThread])),
+      items: enrichItems(store, read.window.items, admission.threads.flatMap(one => one.leadThread === null ? [] : [one.leadThread]), access, runtime.visible),
       older: read.window.older, newer: read.window.newer,
       readMark: readMarkOf(store, read.window.threads[0] ?? key, viewer.name),
     };

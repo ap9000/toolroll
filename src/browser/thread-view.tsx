@@ -37,10 +37,13 @@ export function mergeThreadItems(base: readonly ThreadItem[], extras: readonly T
   return [...seen.values()].sort(compare);
 }
 
-/** The page's own messages as items (`lm:<id>`), so one list orders them with the rest. */
+/** The page's own messages as items (`lm:<id>`), so one list orders them with the rest. The page's order wins: the server
+ * places a queued message where it will run (Earlier and Later move it), so each item takes the time of its slot and
+ * the page's own row still shows the message's own time. */
 export function threadItemsOf(messages: readonly BrowserMessage[], viewer: string, leadName: string): ThreadMessage[] {
-  return messages.map(message => ({
-    kind: "message", key: `lm:${message.id}`, text: message.text, at: message.createdAt, origin: "toolroll",
+  const slots = messages.map(message => message.createdAt).sort();
+  return messages.map((message, index) => ({
+    kind: "message", key: `lm:${message.id}`, text: message.text, at: slots[index]!, origin: "toolroll",
     sender: message.role === "operator" ? { kind: "person", name: viewer } : { kind: "lead", leadId: null, name: leadName },
     // The page's blocks carry more kinds (a queued state, a question with buttons); its own row draws those.
     blocks: message.blocks.filter(block => block.kind === "paragraph" || block.kind === "list" || block.kind === "code" || block.kind === "steer") as ThreadMessage["blocks"],
