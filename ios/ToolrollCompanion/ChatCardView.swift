@@ -64,7 +64,7 @@ struct ChatCardView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .card(radius: 12)
+        .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .discardingLinks()
         .accessibilityElement(children: .contain)
         .animation(interactionSpring, value: outcome)
