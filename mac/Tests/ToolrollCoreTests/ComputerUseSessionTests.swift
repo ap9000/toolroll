@@ -110,7 +110,9 @@ extension ComputerUseSessionTests {
 
 extension ComputerUseSessionTests {
     @Test func registrationTracksAccountBuildAndLogin() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let temporary = try #require(realpath(FileManager.default.temporaryDirectory.path, nil))
+        defer { free(temporary) }
+        let directory = URL(fileURLWithPath: String(cString: temporary)).appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: directory) }
         let path = directory.appendingPathComponent("fixture.db").path
