@@ -35,10 +35,13 @@ const HOME_VARIABLE = String.raw`(?:\$HOME|\$\{HOME\}|%USERPROFILE%|%HOMEPATH%|\
  * character a path may start after (inside "customer$HOME.txt" it is only letters). Each is exactly a ROOTED form below,
  * so a path never stops where nothing takes over.
  */
-const NEW_ROOT = String.raw`(?![A-Za-z]:[\\/]|~[A-Za-z0-9._-]*\/|\\\\(?![\\${ENDS}])|(?<=[${STARTS}])${HOME_VARIABLE})`;
+const ROOT_STARTS = String.raw`[A-Za-z]:[\\/]|~[A-Za-z0-9._-]*\/|\\\\(?![\\${ENDS}])|(?<=[${STARTS}])${HOME_VARIABLE}`;
+const NEW_ROOT = `(?!${ROOT_STARTS})`;
 const PART = `(?:${NEW_ROOT}[^${ENDS}/])`;
 const TAIL = `(?:${NEW_ROOT}[^${ENDS}])`;
 const ROOTED = [
+  // A slash-led run that ends where another root starts ("/x.A:/y", "/x~sam/y"): glued to it, one path.
+  `(?:\\/${PART}*)+(?=${ROOT_STARTS})`,
   `(?:\\/${PART}+){2,}\\/?`,
   `\\/${PART}*\\.${PART}+`,
   `~[A-Za-z0-9._-]*\\/${TAIL}*`,
