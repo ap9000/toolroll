@@ -34,7 +34,7 @@ import { adoptDispatchSkip, dispatchSkipShapeProblem, V217_STEPS } from "./dispa
 import { adoptProjectReviewCheck, projectReviewCheckShapeProblem, V218_STEPS } from "./review-check-schema.js";
 import { adoptGrokCredential, grokCredentialShapeProblem, V219_STEPS } from "./grok-credential-schema.js";
 import { adoptMoveToRoadmap, moveToRoadmapShapeProblem, V220_STEPS } from "./move-to-roadmap-schema.js";
-import { runEnding } from "./computer-use/lifecycle.js";
+import { decisionOpened, runEnding } from "./computer-use/lifecycle.js";
 import { readTerm, termDigest, termJson } from "./computer-use/term.js";
 import { adoptComputerUse, computerUseShapeProblem, V225_STEPS } from "./computer-use/schema.js";
 import { adoptAppearance, appearanceShapeProblem, V224_STEPS } from "./appearance-schema.js";
@@ -10324,7 +10324,11 @@ export class Store {
    * is the write, not the policy.
    */
   saveDecision(decision: { run: number; urgency: "blocking"; recap: string; question: string; options: DecisionOption[]; recommendation: string; assignee?: string; deadline?: string; }, now: Date,): number {
-    return this.insertId(`INSERT INTO decision (run, urgency, recap, question, options, recommendation, assignee, deadline, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, decision.run, decision.urgency, decision.recap, decision.question, JSON.stringify(decision.options), decision.recommendation, decision.assignee ?? null, decision.deadline ?? null, now.toISOString());
+    return this.transact(() => {
+      const id = this.insertId(`INSERT INTO decision (run, urgency, recap, question, options, recommendation, assignee, deadline, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, decision.run, decision.urgency, decision.recap, decision.question, JSON.stringify(decision.options), decision.recommendation, decision.assignee ?? null, decision.deadline ?? null, now.toISOString());
+      decisionOpened(this, decision.run, now);
+      return id;
+    });
   }
 
   getDecision(id: number): Decision | null { return this.mapOne("SELECT * FROM decision WHERE id = ?", readDecision, id); }

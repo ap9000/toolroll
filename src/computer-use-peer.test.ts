@@ -194,3 +194,33 @@ test("the Swift client and console agree on the signed transcript, session key a
     expect(computerMac(key, "console", frame)).toBe(frame.mac);
   }
 });
+
+test("the View channel authenticates payloads and binds each answer to exactly one command", async () => {
+  const { connections } = await import("./computer-use/native.js");
+  const { store, dial } = paired();
+  const { frames, send, socket, answer } = await dial();
+  const { hello, sessionKey } = answer();
+  send(hello);
+  const frame = (id: number, replyId: number, data?: object) => {
+    const type = data ? replyId ? "answer" : "signal" : "pong";
+    const payload = data && Buffer.from(JSON.stringify(data)).toString("base64");
+    const body = { type, id, replyId, nonce: hello.nonce, incarnation: hello.incarnation, timestamp: Date.now(), ...(payload && { payload }) };
+    return { ...body, mac: computerMac(sessionKey, "app", body) };
+  };
+  send(frame(2, 2));
+  expect(connections.get(store)?.app).toBeUndefined();
+  send(frame(3, 0, { type: "ready", uid: identity.uid, sessionId: identity.sessionId }));
+  const app = connections.get(store)!.app!;
+  const got = vi.fn();
+  app.ask({ type: "pick", person: "alex", launchId: "first", bundleId: "com.figma.Desktop", purpose: "Check the layout" }, got);
+  const picker = frames.at(-1)! as Frame & { payload: string };
+  expect(picker.mac).toBe(computerMac(sessionKey, "console", picker));
+  expect(JSON.parse(Buffer.from(picker.payload, "base64").toString())).toMatchObject({ type: "pick" });
+  send(frame(4, picker.id, { type: "cancel" }));
+  expect(got).toHaveBeenCalledWith({ type: "cancel" });
+  app.ask({ type: "stop", launchId: "first" }, got);
+  const ack = frame(5, frames.at(-1)!.id, { type: "stopped" });
+  send({ ...ack, payload: Buffer.from('{"type":"cancel"}').toString("base64") });
+  expect(socket.destroyed).toBe(true);
+  expect(got).toHaveBeenCalledTimes(1);
+});

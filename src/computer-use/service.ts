@@ -1,9 +1,12 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readInstance } from "../console-instance.js";
 import type { Store } from "../store.js";
+import { cancelOption } from "./consent.js";
 import { chatRecord, computerUseEligibility, type Launch, type LaunchKey } from "./eligibility.js";
 import { audit, causes, type Cause } from "./ledger.js";
-import { interruptMac, transition } from "./lifecycle.js";
+import { interruptMac, leases, pending, syncDecisionPause, transition } from "./lifecycle.js";
+import { connections, type VerifiedPeer } from "./native.js";
+import type { Operation } from "./wire.js";
 import { termDigest, termJson } from "./term.js";
 
 const hash = (secret: string) => createHash("sha256").update(secret).digest("hex");
@@ -11,9 +14,9 @@ export const CALL_PATH = "/engine/computer-use/call";
 
 /** Only the preparing process receives this closure's credential. Identity and terms
  * come from the same write transaction as the mint, never the broker request. */
-export function mintLaunch(store: Store, launch: Launch, send: (credential: string) => Promise<string>, now: Date) {
+export function mintLaunch(store: Store, launch: Launch, send: (credential: string, op?: Operation) => Promise<string>, now: Date, verified?: VerifiedPeer) {
   return store.transact(() => {
-    const a = computerUseEligibility(store, launch, now);
+    const a = computerUseEligibility(store, launch, now, verified);
     if (!a.allow) return a;
     const credential = randomBytes(32).toString("hex"), launchId = randomUUID();
     const key = launch.kind === "build" ? [launch.runId, null] : [null, launch.turnId];
@@ -25,9 +28,10 @@ export function mintLaunch(store: Store, launch: Launch, send: (credential: stri
       .run(launchId, launch.kind, ...key, a.task, a.digest, a.thread, a.person, a.repo, launch.provider, a.model,
         a.peer.peerId, a.peer.uid, a.peer.sessionId, termJson(a.term), hash(credential), Number.MAX_SAFE_INTEGER);
     if (!inserted.changes) return { allow: false as const, reason: "already_launched" };
-    return { allow: true as const, launchId, digest: termDigest(a.term), call: () => send(credential), close: () => store.transact(() => {
+    return { allow: true as const, launchId, digest: termDigest(a.term), call: (op?: Operation) => send(credential, op), close: () => store.transact(() => {
       const end = new Date();
-      currentLaunch(store, launchId, end);
+      // Workers have no live Mac connection. Do not fabricate a lost heartbeat at cleanup.
+      if (connections.has(store)) currentLaunch(store, launchId, end);
       transition(store, launchId, "launch_ended", end);
     }) };
   });
@@ -51,7 +55,10 @@ export function currentLaunch(store: Store, launchId: string, now: Date) {
   else if (a.peer.peerId !== row["peer_id"] || a.peer.uid !== row["uid"] || a.peer.sessionId !== row["session_id"]) reason = "session_mismatch";
   else if (a.task !== row["task"] || a.thread !== row["thread_id"] || a.digest !== row["approved_digest"] ||
     a.repo !== row["repo"] || a.person !== row["person"] || a.model !== row["model"] || termJson(a.term) !== row["terms_json"]) reason = "term_mismatch";
-  if (reason === null && a.allow) return { ok: true as const, row, evidence: a };
+  if (reason === null && a.allow) {
+    syncDecisionPause(store, launchId);
+    return { ok: true as const, row, evidence: a };
+  }
   const cause = reason && Object.hasOwn(causes, reason) ? reason as Cause : "ineligible";
   audit(store, { v: "cu.v1", launchId, event: "revalidation", outcome: "refused", cause }, now);
   if (cause === "session_mismatch") interruptMac(store, cause, now);
@@ -70,6 +77,7 @@ export function computerCall(store: Store, header: string | undefined, now: Date
     const id = String(row["launch_id"]);
     const checked = currentLaunch(store, id, now);
     if (!checked.ok) return { status: checked.reason === "lease_lost" || checked.reason === "heartbeat_lost" ? 409 : 403, error: checked.reason };
+    if (connections.get(store)?.app) return { status: 200, launchId: id, error: null, checked };
     const paused = store.handle.prepare("SELECT reason FROM computer_use_grant WHERE launch_id=? AND state='paused' LIMIT 1").get(id);
     return { status: 409, error: paused ? String(paused["reason"]) : "not connected" };
   });
@@ -79,9 +87,17 @@ export function computerCall(store: Store, header: string | undefined, now: Date
  * broker may still be running. Reconcile its own custody instead of the console PID. */
 export function reconcileComputerUse(store: Store, secret: string, now: Date, restarted = false): void {
   const db = store.handle;
-  if (!db.prepare("SELECT 1 FROM computer_use_launch WHERE state='active' LIMIT 1").get()) return;
+  if (!leases.has(store) && !pending.has(store) && !db.prepare("SELECT 1 FROM computer_use_launch WHERE state='active' LIMIT 1").get()) return;
   store.transact(() => {
     if (readInstance(store)?.secret !== secret) return;
+    // A detached broker can end its row from a different process.
+    const job = pending.get(store), held = leases.get(store);
+    const active = (id: string) => db.prepare("SELECT 1 FROM computer_use_launch WHERE launch_id=? AND state='active'").get(id);
+    if (job && !active(job.launchId)) job.interrupt("launch_ended");
+    if (held && !active(held.launchId)) {
+      leases.delete(store);
+      connections.get(store)?.app?.tell({ type: "release", launchId: held.launchId });
+    }
     for (const row of db.prepare("SELECT * FROM computer_use_launch WHERE state='active'").all()) {
       const id = String(row["launch_id"]);
       let cause: Cause | null = null;
@@ -97,6 +113,12 @@ export function reconcileComputerUse(store: Store, secret: string, now: Date, re
       if (cause || Number(row["expires_at"]) <= now.getTime()) transition(store, id, cause ?? "expired", now);
       else {
         if (restarted) transition(store, id, "lease_lost", now);
+        else {
+          const card = db.prepare("SELECT recommendation FROM decision WHERE run=? AND state IN ('open','expired')").get(row["run_id"] ?? null);
+          if (job?.launchId === id && job.cancelPicker && row["run_id"] !== null && card?.["recommendation"] !== cancelOption(id)) job.cancelPicker();
+          if (card && held?.launchId === id && held.state === "active") transition(store, id, "decision_open", now);
+          if (held?.launchId === id || job?.launchId === id) currentLaunch(store, id, now);
+        }
         for (const g of db.prepare("SELECT grant_id FROM computer_use_grant WHERE launch_id=? AND expires_at<=? AND state IN ('active','paused')").all(id,now.getTime())) {
           transition(store, id, "expired", now, String(g["grant_id"]));
         }

@@ -4,6 +4,8 @@ import { z } from "zod";
 import { recordActionWhole } from "../action-ledger.js";
 import { readInstance } from "../console-instance.js";
 import type { Store } from "../store.js";
+import { appReply, appSignal, MAX_FRAME, type App, type Command } from "./wire.js";
+import { macSignal } from "./view.js";
 import { interruptMac } from "./lifecycle.js";
 import { connections, type VerifiedPeer } from "./native.js";
 import { checkedPeer, verifyPeer, type Identity } from "./relay.js";
@@ -19,11 +21,14 @@ const hello = z.strictObject({
   sessionId: z.string(), build: z.string(), signature: z.string().regex(/^(?:[0-9a-f]{2}){8,72}$/),
 });
 const pong = z.strictObject({ ...envelope.shape, type: z.literal("pong") });
-type Frame = Omit<z.infer<typeof envelope>, "mac"> & { type: string };
+const viewFrame = z.strictObject({ ...envelope.shape, type: z.enum(["signal", "answer"]),
+  replyId: z.int().nonnegative(), payload: z.string().max(MAX_FRAME) });
+type Frame = Omit<z.infer<typeof envelope>, "mac"> & { type: string; payload?: string };
 
 export function computerMac(key: Buffer, direction: "app" | "console", frame: Frame) {
   const { type, incarnation, nonce, timestamp, id, replyId } = frame;
-  return createHmac("sha256", key).update(JSON.stringify(["cu.v1", direction, type, incarnation, nonce, timestamp, id, replyId])).digest("hex");
+  return createHmac("sha256", key).update(JSON.stringify(["cu.v1", direction, type, incarnation, nonce, timestamp, id, replyId,
+    ...(frame.payload === undefined ? [] : [frame.payload])])).digest("hex");
 }
 function authentic(key: Buffer, frame: Frame & { mac: string }) {
   return timingSafeEqual(Buffer.from(frame.mac, "hex"), Buffer.from(computerMac(key, "app", frame), "hex"));
@@ -120,7 +125,10 @@ export async function acceptComputerPeer(store: Store, socket: Socket, name: str
       try { return owned() && !store.isDemo() && stillPaired(store, session, result) ? session.peer : null; }
       catch { return null; }
     };
-    const connection = { current, close };
+    const connection: { current: typeof current; close: typeof close; app?: App } = { current, close };
+    const beats: number[] = [];
+    const replies = new Map<number, Parameters<App["ask"]>[1]>();
+    const retired = new Set<number>();
     socket.once("close", () => {
       clearInterval(timer);
       session?.sessionKey.fill(0);
@@ -130,18 +138,22 @@ export async function acceptComputerPeer(store: Store, socket: Socket, name: str
       catch { /* A closed connection cannot be used even if the database is busy. */ }
     });
 
-    function send(type: "challenge" | "connected, no operations" | "ping") {
-      const frame = { type, incarnation, nonce, timestamp: Date.now(), id: ++sent, replyId: received };
+    function send(type: "challenge" | "connected, no operations" | "ping" | "command", command?: Command) {
+      const frame = { type, incarnation, nonce, timestamp: Date.now(), id: ++sent, replyId: received,
+        ...(command && { payload: Buffer.from(JSON.stringify(command)).toString("base64") }) };
+      if (type === "ping" || type === "connected, no operations") beats.push(frame.id);
       const key = session?.sessionKey ?? Buffer.from(secret, "hex");
       socket.write(JSON.stringify({ ...frame, mac: computerMac(key, "console", frame) }) + "\n");
+      return frame.id;
     }
     const receive = (line: string) => {
       const body: unknown = JSON.parse(line);
-      const frame = session ? pong.parse(body) : hello.parse(body);
+      const frame = session ? z.union([pong, viewFrame]).parse(body) : hello.parse(body);
       if (frame.incarnation !== incarnation || frame.nonce !== nonce || Math.abs(Date.now() - frame.timestamp) >= deadline ||
-          performance.now() - lastSeen >= deadline || frame.id !== received + 1 || frame.replyId !== frame.id ||
+          performance.now() - lastSeen >= deadline || frame.id !== received + 1 ||
           frame.replyId > sent) return close();
       if (frame.type === "hello") {
+        if (frame.replyId !== 1) return close();
         session = store.transact(() => owned() && !store.isDemo() && !connections.has(store)
           ? authenticate(store, result, frame, instance.secret) : null);
         if (!session) return close();
@@ -156,9 +168,43 @@ export async function acceptComputerPeer(store: Store, socket: Socket, name: str
         }, 1000);
       } else {
         if (!session || !current() || !authentic(session.sessionKey, frame)) return close();
-        timeout.refresh();
         received = frame.id;
-        lastSeen = performance.now();
+        if (frame.type === "pong") {
+          if (frame.replyId !== beats.shift()) return close();
+          timeout.refresh();
+          lastSeen = performance.now();
+          return;
+        }
+        const bytes = Buffer.from(frame.payload, "base64");
+        if (bytes.toString("base64") !== frame.payload) return close();
+        const data: unknown = JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(bytes));
+        if (frame.type === "signal") {
+          if (frame.replyId !== 0) return close();
+          const signal = appSignal.parse(data);
+          if (signal.type === "ready") {
+            if (connection.app || beats.includes(2)) return close();
+            connection.app = {
+              person: session.actor,
+              tell: command => { send("command", command); },
+              ask: (command, answer) => {
+                const id = send("command", command);
+                replies.set(id, answer);
+                return () => {
+                  if (replies.delete(id)) retired.add(id);
+                  if (retired.size > 64) close();
+                };
+              },
+            };
+          }
+          if (!connection.app) return close();
+          macSignal(store, signal);
+          return;
+        }
+        if (retired.delete(frame.replyId)) return;
+        const answer = replies.get(frame.replyId);
+        if (!answer) return close();
+        replies.delete(frame.replyId);
+        answer(appReply.parse(data));
       }
     };
     // Every v1 field is ASCII. Reject other bytes before decoding so a split
@@ -170,7 +216,8 @@ export async function acceptComputerPeer(store: Store, socket: Socket, name: str
         buffer += data.toString("ascii");
         while (!socket.destroyed) {
           const end = buffer.indexOf("\n");
-          if (end > 2048 || (end < 0 && buffer.length > 2048)) return close();
+          const limit = connection.app ? MAX_FRAME : 2048;
+          if (end > limit || (end < 0 && buffer.length > limit)) return close();
           if (end < 0) break;
           receive(buffer.slice(0, end));
           buffer = buffer.slice(end + 1);

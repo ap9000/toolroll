@@ -23,7 +23,7 @@ export function chatRecord(store: Store, turnId: string) {
     JOIN direct_chat_custody c ON c.turn_id=t.id WHERE t.id=?`).get(turnId);
 }
 
-export function computerUseEligibility(store: Store, launch: Launch, now = new Date()): Evidence | Denial {
+export function computerUseEligibility(store: Store, launch: Launch, now = new Date(), verified?: VerifiedPeer): Evidence | Denial {
   if (launch.platform !== "darwin" || launch.fence !== "macos-sandbox" || !macosFenceAvailable()) return deny("unfenced");
   if (launch.phase !== launch.kind) return deny("phase");
   let person: string, repo: string, model: string, term: ComputerUseTerm | null;
@@ -78,9 +78,11 @@ export function computerUseEligibility(store: Store, launch: Launch, now = new D
   if ((launch.app !== undefined && !term.apps.some(id => id === launch.app)) ||
       term.apps.some(id => !store.handle.prepare("SELECT 1 FROM computer_use_app WHERE bundle_id=?").get(id))) return deny("app_removed");
   if (!["claude","codex","openrouter"].includes(launch.provider) || !hasRetentionWriter(launch.provider)) return deny("retention_unsupported");
-  const peer = connectedPeer(store), instance = readInstance(store);
+  const peer = verified ?? connectedPeer(store), instance = readInstance(store);
   if (!peer || !instance?.cuSocket || instance.startedAt !== peer.incarnation) return deny("not_connected");
-  if (!Number.isSafeInteger(peer.uid) || peer.uid < 0 || !peer.sessionId ||
-      !store.handle.prepare("SELECT 1 FROM computer_use_peer WHERE id=? AND uid=? AND session_id=?").get(peer.peerId, peer.uid, peer.sessionId)) return deny("session_mismatch");
+  const registration = store.handle.prepare("SELECT registered_by FROM computer_use_peer WHERE id=? AND uid=? AND session_id=?")
+    .get(peer.peerId, peer.uid, peer.sessionId);
+  if (!Number.isSafeInteger(peer.uid) || peer.uid < 0 || !peer.sessionId || !registration) return deny("session_mismatch");
+  if (registration["registered_by"] !== person) return deny("access_revoked");
   return { allow: true, person, repo, model, term, peer, task, digest, thread };
 }

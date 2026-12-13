@@ -13,11 +13,12 @@ export const causes = {
 export type Cause = keyof typeof causes;
 export const launchEvent = z.strictObject({
   v: z.literal("cu.v1"), launchId: z.uuid(), grantId: z.uuid().optional(), bundleId: application.optional(),
-  event: z.enum(["grant","lease","revalidation","operation","pause","resume","stop","invalidation","takeover","handback"]),
+  event: z.enum(["request","grant","lease","revalidation","operation","pause","resume","stop","invalidation","takeover","handback"]),
   outcome: z.enum(["active","paused","revoked","expired","completed","refused","ok","dropped_at_pause","dropped_after_stop"]),
   cause: z.enum(Object.keys(causes) as [Cause, ...Cause[]]).optional(),
-  op: z.enum(["view","control","screenshot","ax_tree","click","scroll","type","keys"]).optional(),
+  op: z.enum(["request_view","request_human_takeover","view","control","screenshot","ax_tree","click","scroll","type","keys"]).optional(),
   role: z.enum(["AXTextField","AXTextArea","AXComboBox","AXButton","AXCheckBox","AXRadioButton","AXMenuItem","AXPopUpButton","AXLink","AXCell","AXRow","AXStaticText","AXGroup","AXImage","AXScrollArea"]).optional(),
+  w: z.int().positive().max(16384).optional(), h: z.int().positive().max(16384).optional(),
   hash: z.string().regex(/^[a-f0-9]{64}$/).optional(), recorded_late: z.literal(true).optional(),
 }).refine(d => d.event !== "operation" || !!(d.bundleId && d.grantId && d.op));
 export type ComputerEvent = z.infer<typeof launchEvent>;

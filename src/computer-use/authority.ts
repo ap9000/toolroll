@@ -24,8 +24,8 @@ function matches(row: Record<string, unknown>, wanted: Target): Cause | null {
 }
 const refused = (reason: string) => ({ ok: false as const, reason });
 
-// A private console seam for a verified decision. No browser, broker or socket endpoint
-// accepts grant data in CU-0. Kind is the grant's sole operation, never a mutable list.
+// The console supplies a verified decision. Kind is the grant's sole
+// operation, never a mutable list.
 export function grant(store: Store, decision: z.infer<typeof answer>, now: Date) {
   const d = answer.parse(decision);
   return store.transact(() => {
@@ -85,6 +85,8 @@ export function lease(store: Store, input: z.infer<typeof request>, now: Date, r
     const held = leases.get(store);
     if (held && held.launchId !== d.launchId && db.prepare(`SELECT 1 FROM computer_use_grant g JOIN computer_use_launch l USING(launch_id)
       WHERE g.grant_id=? AND g.state IN ('active','paused') AND g.expires_at>? AND l.state='active'`).get(held.grantId, now.getTime())) return refused("busy");
+    if (!paused && held?.grantId === d.grantId && held.state === "active" && held.launchId === d.launchId &&
+        held.uid === d.uid && held.sessionId === d.sessionId) return { ok: true as const };
     if (paused) db.prepare("UPDATE computer_use_grant SET state='active',reason=NULL WHERE grant_id=? AND state='paused'").run(d.grantId);
     audit(store, { v: "cu.v1", launchId: d.launchId, grantId: d.grantId, event: paused ? "resume" : "lease", outcome: "active" }, now);
     leases.set(store, { grantId: d.grantId, launchId: d.launchId, sessionId: d.sessionId, uid: d.uid, state: "active", pausedReason: null });
