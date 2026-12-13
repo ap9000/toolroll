@@ -8,6 +8,7 @@ import {
   ActionReviewView,
   AgentsView,
   AppearanceView,
+  GeneralView,
   ArchiveTasksView,
   LibraryView,
   LibraryItem,
@@ -106,6 +107,7 @@ function renderView(
 ) {
   const appearance = appearanceOf(view);
   if (appearance) return <AppearanceView {...appearance} />;
+  if (view.kind === "settings-area" && view.group === "general") return <GeneralView view={view} />;
   switch (view.kind) {
     case "tasks":
       return <TasksView view={view} />;

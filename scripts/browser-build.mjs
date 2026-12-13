@@ -94,6 +94,7 @@ for (const built of [result, terminalBuild]) {
 // named after every chunk it imports has its final name (the import graph has no cycles: esbuild's chunks never import
 // an entry point). The workspace entry keeps its plain name here and is hashed with the other bundles below.
 const LAZY_VIEWS = {
+  "src/browser/views/general-view.tsx": "general",
   "src/browser/views/appearance-view.tsx": "appearance",
   "src/browser/views/kit-gallery.tsx": "kit-gallery",
   "src/browser/views/library-view.tsx": "library", "src/browser/views/library-item.tsx": "library-item",
@@ -123,8 +124,8 @@ async function joinAtOnce(built) {
   const visit = name => { for (const one of importsOf(name)) if (one.kind === "import-statement" && !pieces.includes(one.path)) { pieces.push(one.path); visit(one.path); } };
   visit("workspace.js");
   const index = new Map(pieces.map((piece, at) => [piece, at]));
-  // The two Settings entries share the declarative forms. Inline those stateless helpers in each so General
-  // gets just the area renderer and picker, and neither entry costs a second request. Contexts stay in core.
+  // Inline the shared form renderer into each Settings entry. Each page needs one request,
+  // and only the open gallery gets the picker. Contexts stay in core.
   const formSources = new Set(["src/browser/views/settings-form.tsx", "src/browser/views/settings-area-view.tsx"]);
   const forms = [...meta].find(([name, info]) => !index.has(name) && !info.entryPoint && info.inputs["src/browser/views/settings-form.tsx"]
     && Object.keys(info.inputs).every(source => formSources.has(source)))?.[0];

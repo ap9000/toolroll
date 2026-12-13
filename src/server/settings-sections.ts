@@ -294,11 +294,11 @@ const back = "/settings/general";
 function appearanceSection(): SectionImpl<SectionPrefs> {
   return {
     loadSummary: ctx => ctx.prefs,
-    renderBlock: ({ summary: prefs, ctx }) => {
+    renderBlock: ({ summary: prefs, ctx, asked }) => {
       return {
         id: "appearance",
         title: "Appearance",
-        ...(ctx.person.via === "cookie" ? { gallery: gallery(prefs.look) } : {}),
+        ...(ctx.person.via === "cookie" ? { gallery: gallery(prefs.look, !asked) } : {}),
         items: [
           {
             type: "form",

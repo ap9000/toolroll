@@ -7,8 +7,10 @@
  * (src/design/tokens.css, served with the console's sheet), so light and dark
  * follow the device or the pinned theme with no `dark:` variants. */
 @import "tailwindcss/theme.css" layer(theme);
-@import "tailwindcss/utilities.css" important;
+/* Only UI source supplies utilities. Scanning docs, tests and build output ships unrelated rules. */
+@import "tailwindcss/utilities.css" important source(none);
 @source "./";
+@source not "./**/*.test.ts";
 /* Names for the utilities (colours, radii, shadows, type, phone
  * spacing), generated from design/tokens.json. Each reads a --so-* token. */
 @import "../design/theme.css";

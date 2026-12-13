@@ -498,7 +498,7 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
         <KEmpty
           title="Swipe to decide is off on this device."
           text="Turn it on in Settings → Appearance to review decisions as a deck."
-          action={<KLinkButton sm label="Open Appearance settings" href="/settings/general" />}
+          action={<KLinkButton sm label="Open Appearance settings" href="/settings/general?section=appearance" />}
         />
       )
     ) : <>
