@@ -470,6 +470,42 @@ impl App {
     }
 
     /// `c`: a note on the line or hunk under the cursor (or edit the note under it).
+    pub(super) fn quote_line(&mut self) -> Vec<Effect> {
+        let index = match self.rows.get(self.diff_cursor) {
+            Some(Row::Code(i) | Row::Pair(_, Some(i)) | Row::Pair(Some(i), None)) => *i,
+            _ => {
+                self.say(Tone::Refused, "Select a line to quote.");
+                return vec![];
+            }
+        };
+        let (Some((_, _, _, path)), Some(code)) = (self.file_shown(), self.code.as_ref()) else {
+            return vec![];
+        };
+        let line = &code.lines[index];
+        let Some(number) = line.new.or(line.old) else {
+            return vec![];
+        };
+        let side = if line.new.is_none() { " (old)" } else { "" };
+        let mut fence = "```".to_string();
+        while line.text.contains(fence.as_str()) {
+            fence.push('`');
+        }
+        let quote = format!("{path}:{number}{side}\n{fence}\n{}\n{fence}\n", line.text);
+        if self.thread_selected().is_some() {
+            let effects = crate::thread::open_reply(self);
+            if let Mode::ThreadReply(_, draft) = &mut self.mode {
+                draft.push_str(&quote);
+            }
+            effects
+        } else {
+            if !self.chat.draft.is_empty() {
+                self.chat.draft.push_str("\n\n");
+            }
+            self.chat.draft.push_str(&quote);
+            self.open_lead_chat()
+        }
+    }
+
     pub(super) fn start_note(&mut self) -> Vec<Effect> {
         let (Some((task, run, file, path)), Some(code)) = (self.file_shown(), self.code.as_ref())
         else {

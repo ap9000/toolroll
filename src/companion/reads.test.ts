@@ -371,3 +371,14 @@ describe("workspace.events: the console's room stream for the phone", () => {
     expect(reads.runWatchSubscribe!(principal, { run: String(hiddenRun), file: "all" }, () => {}, () => {})).toMatchObject({ ok: false, code: "not_found" });
   });
 });
+
+test("appearance follows the paired account and stops at revocation", () => {
+  const value = { theme: "salt-air", accent: "system", scheme: "auto", interface: "glass" };
+  const save = (params: Record<string, unknown>) => reads.appearance!(principal, params, true);
+  expect(() => save({ ...value, account: "alex" })).toThrow();
+  expect(save(value)).toMatchObject(value);
+  expect(save({ ...value, theme: "fern-print", migrate: "1" })).toMatchObject(value);
+  expect(reads.appearance!(principal, {}, false)).toMatchObject(value);
+  revokePairedDeviceRecord(store.handle, principal.deviceId, new Date(), "removed");
+  expect(() => save({ ...value, theme: "fern-print" })).toThrow();
+});

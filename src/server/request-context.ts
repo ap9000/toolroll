@@ -10,6 +10,8 @@ export type RequestFacts = {
   appOrigins?: readonly (string | null)[];
   sso?: { label: string; fresh: boolean } | undefined;
   refusal?: (response: ServerResponse, status: number, view: BrowserRefusalView) => void;
+  appearance?: import("../appearance.js").Appearance;
+  migrateAppearance?: boolean;
   theme?: "light" | "dark" | null;
   accent?: string | null;
   /** Per-browser opt-in for "Swipe to decide" deck mode (so-swipe-decide cookie). */
@@ -29,6 +31,8 @@ export type RequestFacts = {
   /** This request's latency timeline (latency-timeline.ts): kept when the answer was slow. */
   timeline?: import("../latency-timeline.js").Timeline;
   browser?: boolean;
+  /** Display link only. The team endpoints authenticate every request. */
+  sharedThreadsHref?: string;
   workspaceRead?: boolean;
   /** Why a `?format=workspace` GET was made (`x-toolroll-read`, readPurpose below): bookkeeping only, never authority. */
   readPurpose?: ReadPurpose;

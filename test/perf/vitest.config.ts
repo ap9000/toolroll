@@ -11,5 +11,15 @@ import base from "../../vitest.config.js";
 export default defineConfig({
   ...base,
   root: resolve(import.meta.dirname, "../.."),
-  test: { ...base.test, include: ["test/perf/**/*.wire.test.ts"], maxWorkers: 1 },
+  test: {
+    ...base.test, include: ["test/perf/**/*.wire.test.ts"], maxWorkers: 1,
+    // setup-state rebuilds the worker environment. Pass only this benchmark's options through Vitest.
+    provide: {
+      ...base.test?.provide,
+      wire: {
+        out: process.env["WIRE_OUT"], debug: process.env["WIRE_DEBUG"], tasks: process.env["WIRE_TASKS"],
+        write: process.env["WIRE_WRITE_CEILINGS"] === "1", sha: process.env["TESTED_SHA"] ?? process.env["GITHUB_SHA"],
+      },
+    },
+  },
 });

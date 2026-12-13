@@ -3,20 +3,12 @@ import ToolrollCompanionCore
 import ToolrollSharedUI
 
 /// Colours for code in a diff: muted, in both schemes, so changes (the green and vermilion fills) still lead.
-enum DiffCodeColors {
-    private static func dynamic(_ light: UInt32, _ dark: UInt32) -> Color {
-        Color(uiColor: UIColor { $0.userInterfaceStyle == .dark ? hex(dark) : hex(light) })
-    }
-
-    private static func hex(_ value: UInt32) -> UIColor {
-        UIColor(red: CGFloat((value >> 16) & 0xFF) / 255, green: CGFloat((value >> 8) & 0xFF) / 255, blue: CGFloat(value & 0xFF) / 255, alpha: 1)
-    }
-
-    static let keyword = dynamic(0x7A3E9D, 0xC9A6E9)
-    static let string = dynamic(0x1E6B52, 0x8AD3B3)
-    static let number = dynamic(0x0B6F80, 0x6CC6D4)
-    static let type = dynamic(0x2D55A0, 0x9DB9EE)
-    static let comment = ToolrollTheme.subtle
+@MainActor enum DiffCodeColors {
+    static var keyword: Color { ToolrollTheme.colors.syntaxKeyword }
+    static var string: Color { ToolrollTheme.colors.syntaxString }
+    static var number: Color { ToolrollTheme.colors.syntaxNumber }
+    static var type: Color { ToolrollTheme.colors.syntaxFunction }
+    static var comment: Color { ToolrollTheme.colors.syntaxComment }
     static let addedWords = ToolrollTheme.success.opacity(0.24)
     static let removedWords = ToolrollTheme.danger.opacity(0.22)
 
@@ -130,7 +122,7 @@ struct DiffFileView: View {
                 .id(route)
             }
         }
-        .background(ToolrollTheme.surface.ignoresSafeArea())
+        .background(ToolrollTheme.content.ignoresSafeArea())
         .navigationTitle((route.path as NSString).lastPathComponent)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
@@ -482,6 +474,16 @@ struct DiffFileView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Rectangle().fill(background(line.kind)))
         .contentShape(Rectangle())
+        .contextMenu {
+            if let n = line.newLine ?? line.oldLine {
+                Button("Quote in message") {
+                    let quote = DiffReviewEngine.messageQuote(path: route.path, start: n, old: line.newLine == nil, lines: [line.text])
+                    let chat = appState.leadChat
+                    chat.open(.task(route.task))
+                    chat.draft += (chat.draft.isEmpty ? "" : "\n\n") + quote
+                }
+            }
+        }
         .onTapGesture { comment(on: line) }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText(line) + (commented ? ", has your comment" : ""))

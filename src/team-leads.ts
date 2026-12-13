@@ -30,7 +30,7 @@ function integer(value: unknown, label = 'Revision'): number {
 }
 function rank(role: unknown): number { return role === 'manager' ? 2 : role === 'contributor' ? 1 : 0; }
 function role(value: unknown): TeamRole {
-  if (value !== 'viewer' && value !== 'contributor' && value !== 'manager') refuse('invalid', 'Choose Viewer, Contributor or Manager.');
+  if (value !== 'viewer' && value !== 'contributor' && value !== 'manager') refuse('invalid', 'Choose Can view, Can send or Can manage.');
   return value;
 }
 /** A failed turn's words for its message: none when the turn said why in the thread itself (it stopped at its deadline). */
@@ -52,10 +52,10 @@ export class TeamLeads {
    * project-limited token sees only its projects. Every role and project check below reads this, never the raw row. */
   private account(actor: TeamActor) {
     const account = this.store.accountOf(actor.name);
-    if (account === null || account.revokedAt !== null || account.generation !== actor.generation) refuse('signed-out', 'Sign in again to use this conversation.');
+    if (account === null || account.revokedAt !== null || account.generation !== actor.generation) refuse('signed-out', 'Sign in again to use this thread.');
     const principal = actor.principal;
     if (principal === undefined) return account;
-    if (principal.account !== actor.name || principal.generation !== actor.generation) refuse('signed-out', 'Sign in again to use this conversation.');
+    if (principal.account !== actor.name || principal.generation !== actor.generation) refuse('signed-out', 'Sign in again to use this thread.');
     return { ...account, role: principal.scope === 'act' ? account.role : 'viewer' as const, projects: tokenProjects(account.projects, principal.projects) };
   }
   /** Whether the actor may use `repo` now: their account's access, narrowed by any token limit. */
@@ -76,7 +76,7 @@ export class TeamLeads {
     const member = this.db.prepare('SELECT * FROM team_lead_member WHERE lead=? AND account=? AND active=1').get(id,actor.name);
     if (!member || rank(member['role']) < rank(required)) refuse('forbidden', 'You do not have access to this lead.');
     if (lead.projects.some(p => !projectAccessAllows(account.projects,p) || !this.enrolled().includes(p))) refuse('forbidden', 'Managing this lead requires access to all of its projects.');
-    if (required !== 'viewer' && account.role !== 'approver') refuse('read-only', 'Your account can read shared conversations. An operator account is needed to send requests.');
+    if (required !== 'viewer' && account.role !== 'approver') refuse('read-only', 'Your account can read shared threads. An operator account is needed to send requests.');
     return { lead,role:String(member['role']) as TeamRole,member };
   }
   private projects(actor: TeamActor, value: unknown, allowed?: readonly string[]): string[] {
@@ -96,11 +96,11 @@ export class TeamLeads {
   access(actor:TeamActor,conversationId:string,required:TeamRole='viewer'):TeamAccess {
     const account=this.account(actor);
     const row=this.db.prepare('SELECT * FROM team_conversation WHERE id=?').get(conversationId);
-    if (!row || (row['visibility']==='private' && row['created_by']!==actor.name)) refuse('not-found','Conversation not available.');
+    if (!row || (row['visibility']==='private' && row['created_by']!==actor.name)) refuse('not-found','Thread not available.');
     const {lead,role:leadRole}=this.leadAccess(actor,String(row['lead']),required);
     const member=this.db.prepare('SELECT * FROM team_participant WHERE conversation=? AND account=? AND active=1').get(conversationId,actor.name);
     const conversation=this.conversationOf(row,actor);
-    if (!member || rank(member['role'])<rank(required) || conversation.projects.length===0 || conversation.projects.some(p=>!lead.projects.includes(p)||!this.enrolled().includes(p)||!projectAccessAllows(account.projects,p))) refuse('forbidden','You no longer have access to this conversation.');
+    if (!member || rank(member['role'])<rank(required) || conversation.projects.length===0 || conversation.projects.some(p=>!lead.projects.includes(p)||!this.enrolled().includes(p)||!projectAccessAllows(account.projects,p))) refuse('forbidden','You no longer have access to this thread.');
     return {conversation,lead,role:rank(leadRole)<rank(member['role'])?leadRole:String(member['role']) as TeamRole};
   }
   private event(lead:string,conversation:string|null,kind:string,actor:string,now:Date):void {
@@ -165,7 +165,7 @@ export class TeamLeads {
   private perform(actor:TeamActor,request:TeamRequest,now:Date):TeamResponse {
     const a=request.args;
     const ok=(message:string,result?:unknown):TeamResponse=>({version:1,ok:true,code:'ok',message,...(result===undefined?{}:{result})});
-    if(request.operation==='list'||request.operation==='show'){if(typeof a['conversationId']==='string')this.access(actor,a['conversationId']);if(typeof a['leadId']==='string')this.leadAccess(actor,a['leadId']);return ok('Conversation loaded.');}
+    if(request.operation==='list'||request.operation==='show'){if(typeof a['conversationId']==='string')this.access(actor,a['conversationId']);if(typeof a['leadId']==='string')this.leadAccess(actor,a['leadId']);return ok('Thread loaded.');}
     if(request.operation==='create-lead'){
       if(this.account(actor).role!=='approver')refuse('read-only','An operator account is needed to create a lead.');
       const projects=this.projects(actor,a['projects']),id=randomUUID(),name=str(a['name'],'Lead name',120),instructions=typeof a['instructions']==='string'?a['instructions']:'';
@@ -183,29 +183,29 @@ export class TeamLeads {
       const status=a['status']??lead.status;if(status!=='active'&&status!=='paused')refuse('invalid','Choose Active or Paused.');
       if(instructions.length>12000)refuse('invalid','Lead instructions must be at most 12,000 characters.');
       if(scanForSecrets(instructions).length>0)refuse('secret-in-context','Remove credentials from the lead instructions.');
-      if(a['projects']!==undefined)refuse('fixed-scope','Create a new lead for a different project scope. Existing conversation history keeps its original scope.');
+      if(a['projects']!==undefined)refuse('fixed-scope','Create a new lead for a different project scope. Existing thread history keeps its original scope.');
       this.db.prepare('UPDATE team_lead SET name=?,instructions=?,status=?,revision=revision+1 WHERE id=?').run(name,instructions,status,id);
       this.event(id,null,'lead-updated',actor.name,now);return ok('Lead updated.',{leadId:id});
     }
     if(request.operation==='create-conversation'){
       const leadId=str(a['leadId'],'Lead'),{lead}=this.leadAccess(actor,leadId,'contributor');
-      const projects=this.projects(actor,a['projects'],lead.projects),id=randomUUID(),title=str(a['title'],'Conversation title',160),visibility=a['visibility'];
-      if(visibility!=='private'&&visibility!=='team')refuse('invalid','Choose Private or Team.');
+      const projects=this.projects(actor,a['projects'],lead.projects),id=randomUUID(),title=str(a['title'],'Thread title',160),visibility=a['visibility'];
+      if(visibility!=='private'&&visibility!=='team')refuse('invalid','Choose Private or Shared.');
       const thread=this.store.openTeamMateThread(actor.name,ceilingDigestOf(projects),now);
       this.db.prepare('INSERT INTO team_conversation(id,lead,title,visibility,projects_json,thread,created_by,created_at) VALUES(?,?,?,?,?,?,?,?)').run(id,leadId,title,visibility,JSON.stringify(projects),thread.id,actor.name,now.toISOString());
       this.db.prepare("INSERT INTO team_participant(conversation,account,role) VALUES(?,?,'manager')").run(id,actor.name);
-      this.event(leadId,id,'conversation-created',actor.name,now);return ok('Conversation created.',{conversationId:id,threadId:thread.id});
+      this.event(leadId,id,'conversation-created',actor.name,now);return ok('Thread created.',{conversationId:id,threadId:thread.id});
     }
     if(request.operation==='member'){
       const conversationId=typeof a['conversationId']==='string'?a['conversationId']:null;
       const access=conversationId?this.access(actor,conversationId,'manager'):null;
       const leadId=access?.lead.id??str(a['leadId'],'Lead'),{lead}=this.leadAccess(actor,leadId,'manager');
       const expected=integer(a['expectedRevision']);if(expected!==(access?.conversation.revision??lead.revision))refuse('conflict','Membership changed. Reload before editing.');
-      if(access?.conversation.visibility==='private')refuse('private','A private conversation cannot add people. Create a fresh team conversation.');
+      if(access?.conversation.visibility==='private')refuse('private','To invite people, create a shared thread.');
       if(a['active']!==undefined&&typeof a['active']!=='boolean')refuse('invalid','Choose whether this membership is active.');
       const account=str(a['account'],'Account'),memberRole=role(a['role']),active=a['active']!==false,target=this.store.accountOf(account),projects=access?.conversation.projects??lead.projects;
-      if(!target||(active&&(target.revokedAt!==null||projects.some(p=>!projectAccessAllows(target.projects,p)))))refuse('forbidden','This person needs access to every project in the conversation.');
-      if(active&&memberRole!=='viewer'&&target.role!=='approver')refuse('read-only','Viewer accounts can join with the Viewer role.');
+      if(!target||(active&&(target.revokedAt!==null||projects.some(p=>!projectAccessAllows(target.projects,p)))))refuse('forbidden','This person needs access to every project in the thread.');
+      if(active&&memberRole!=='viewer'&&target.role!=='approver')refuse('read-only','Choose Can view for a read-only account.');
       if(active&&conversationId){
         const lm=this.db.prepare('SELECT role FROM team_lead_member WHERE lead=? AND account=? AND active=1').get(leadId,account);
         if(a['joinLead']===true){
@@ -228,10 +228,10 @@ export class TeamLeads {
       this.event(leadId,conversationId,'membership-changed',actor.name,now);return ok(active?'Membership updated.':'Access removed.');
     }
     if(request.operation==='transfer')return this.transfer(actor,a,now);
-    const conversationId=str(a['conversationId'],'Conversation');
+    const conversationId=str(a['conversationId'],'Thread');
     const {conversation,lead,role:memberRole}=this.access(actor,conversationId,request.operation==='read'?'viewer':'contributor');
     if(request.operation==='send'){
-      if(lead.status!=='active')refuse('paused','This lead is paused. Ask a manager to resume it.');
+      if(lead.status!=='active')refuse('paused','This lead is paused. Ask someone who manages the lead to resume it.');
       const text=messageText(a['text']),requestId=str(a['requestId'],'Request ID',128),digest=hash({conversationId,text});
       const seen=this.db.prepare('SELECT * FROM team_message WHERE conversation=? AND author=? AND request_id=?').get(conversationId,actor.name,requestId);
       if(seen){if(seen['payload_hash']!==digest)refuse('request-conflict','This request ID already saved a different message.');return ok('Message already saved.',{messageId:Number(seen['message']),status:String(seen['status'])});}
@@ -245,7 +245,7 @@ export class TeamLeads {
       this.db.prepare('INSERT INTO team_read(conversation,account,message) VALUES(?,?,?) ON CONFLICT(conversation,account) DO UPDATE SET message=MAX(team_read.message,excluded.message)').run(conversationId,actor.name,id);return ok('Read position saved.');
     }
     if(request.operation==='follow'){
-      if(typeof a['enabled']!=='boolean')refuse('invalid','Choose whether to follow this conversation.');
+      if(typeof a['enabled']!=='boolean')refuse('invalid','Choose whether to follow this thread.');
       const revisions=this.memberRevisions(conversationId,actor.name)!;
       this.db.prepare('INSERT INTO team_follow(conversation,account,generation,lead_member_revision,participant_revision,enabled) VALUES(?,?,?,?,?,?) ON CONFLICT(conversation,account) DO UPDATE SET generation=excluded.generation,lead_member_revision=excluded.lead_member_revision,participant_revision=excluded.participant_revision,enabled=excluded.enabled').run(conversationId,actor.name,actor.generation,revisions.lead,revisions.participant,a['enabled']?1:0);
       this.event(lead.id,conversationId,'follow-changed',actor.name,now);return ok(a['enabled']?'Updates enabled.':'Updates paused.');
@@ -253,7 +253,7 @@ export class TeamLeads {
     const id=integer(a['messageId'],'Message'),message=this.db.prepare('SELECT * FROM team_message WHERE message=? AND conversation=?').get(id,conversationId);
     if(!message)refuse('not-found','Message not available.');
     if(request.operation==='stop'){
-      if(message['author']!==actor.name&&memberRole!=='manager')refuse('forbidden',`Only ${String(message['author'])} or a conversation manager can stop this turn.`);
+      if(message['author']!==actor.name&&memberRole!=='manager')refuse('forbidden',`Only ${String(message['author'])} or someone who manages the thread can stop this turn.`);
       if(message['status']==='running'){
         this.db.prepare('UPDATE team_message SET stop_requested=1 WHERE message=?').run(id);
         if(message['turn_id']!==null){const turn=this.store.getLeadTurn(Number(message['turn_id']));if(turn)this.store.finalizeLeadTurn(turn.id,turn.generation,{state:'failed',settledMicrousd:turn.reservedMicrousd,unknownSpend:true,tokensIn:0,tokensOut:0,failureReason:'stopped'},now);}
@@ -347,7 +347,7 @@ export class TeamLeads {
         const uncertain=this.deliveryUncertain(Number(row['turn_id']));
         const cancelled=Number(row['stop_requested'])===1||!this.authorStillAllowed(row);
         const status=uncertain?'uncertain':cancelled?'cancelled':row['turn_state']==='answered'?'answered':'failed';
-        const error=uncertain?'Delivery could not be confirmed. Inspect saved activity before continuing.':cancelled?'Stopped or conversation access changed.':status==='failed'?savedFailure(row['failure_reason']):null;
+        const error=uncertain?'Delivery could not be confirmed. Inspect saved activity before continuing.':cancelled?'Stopped or thread access changed.':status==='failed'?savedFailure(row['failure_reason']):null;
         const result=this.db.prepare("UPDATE team_message SET status=?,error=?,generation=generation+1,revision=revision+1 WHERE message=? AND status='running' AND generation=?").run(status,error,Number(row['message']),Number(row['generation']));
         if(Number(result.changes)===1){changed++;this.event(String(row['lead']),String(row['conversation']),'message-reconciled',String(row['author']),now);}
       }return changed;
@@ -399,8 +399,8 @@ export class TeamLeads {
     if(!ref||ref.repo===null||!target.projects.includes(ref.repo)||!this.reaches(actor,ref.repo))refuse('forbidden','The receiving lead must have access to this task’s project.');
     const old=this.taskOwner(taskId),expected=integer(a['expectedRevision']);if((old?.revision??0)!==expected)refuse('conflict','Task ownership changed. Reload before transferring.');
     if(old)this.leadAccess(actor,old.leadId,'manager');
-    const conversationId=a['conversationId']===undefined?null:str(a['conversationId'],'Conversation');
-    if(conversationId){const destination=this.access(actor,conversationId,'contributor');if(destination.lead.id!==leadId||!destination.conversation.projects.includes(ref.repo))refuse('forbidden','Choose a conversation belonging to the receiving lead and task project.');}
+    const conversationId=a['conversationId']===undefined?null:str(a['conversationId'],'Thread');
+    if(conversationId){const destination=this.access(actor,conversationId,'contributor');if(destination.lead.id!==leadId||!destination.conversation.projects.includes(ref.repo))refuse('forbidden','Choose a thread belonging to the receiving lead and task project.');}
     this.db.prepare('INSERT INTO team_task_owner(task_ref,lead,conversation,changed_by,changed_at) VALUES(?,?,?,?,?) ON CONFLICT(task_ref) DO UPDATE SET lead=excluded.lead,conversation=excluded.conversation,revision=team_task_owner.revision+1,changed_by=excluded.changed_by,changed_at=excluded.changed_at').run(ref.id,leadId,conversationId,actor.name,now.toISOString());
     this.store.recordAction({at:now.toISOString(),actor:actor.name,repo:ref.repo,taskId,runId:null,action:'task lead transferred',outcome:JSON.stringify({from:old?.leadId??null,to:leadId,revision:expected+1}),source:'work'});
     this.event(leadId,null,'task-owner-changed',actor.name,now);if(old&&old.leadId!==leadId)this.event(old.leadId,null,'task-owner-changed',actor.name,now);

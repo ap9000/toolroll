@@ -1,9 +1,12 @@
 import SwiftUI
 import ToolrollCore
 import ToolrollRoadmapUI
-import struct ToolrollSharedUI.WorkActivityList
+import ToolrollSharedUI
 
 public struct MainWorkbenchView: View {
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @State private var setupWasOpen = false
     @Bindable var store: WorkbenchStore
 
     public init(store: WorkbenchStore) {
@@ -120,6 +123,32 @@ public struct MainWorkbenchView: View {
             }
         }
         .preferredColorScheme(WorkspaceThemeEngine.shared.preferredColorScheme)
+        .environment(\.toolrollInterface, WorkspaceThemeEngine.shared.appearance.value.style(reduced: reduceTransparency))
+        .tint(WorkspaceThemeEngine.shared.appearance.value.palette.accent(WorkspaceThemeEngine.shared.appearance.value.accentChoice))
+        .sheet(isPresented: Binding(get: { WorkspaceThemeEngine.shared.appearance.customizing }, set: { _ in })) {
+            CustomizeLook(WorkspaceThemeEngine.shared.appearance)
+        }
+        .task(id: store.client.map(ObjectIdentifier.init)) {
+            if store.isSetupOpen { setupWasOpen = true }
+            else if let client = store.client {
+                await WorkspaceThemeEngine.shared.synchronize(client, firstRun: setupWasOpen)
+                setupWasOpen = false
+            }
+        }
+        .onChange(of: store.isSetupOpen) { wasOpen, open in
+            if open { setupWasOpen = true }
+            if wasOpen && !open, let client = store.client {
+                Task {
+                    await WorkspaceThemeEngine.shared.synchronize(client, firstRun: true)
+                    setupWasOpen = false
+                }
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active && !store.isSetupOpen {
+                Task { await WorkspaceThemeEngine.shared.synchronize(store.client, firstRun: false) }
+            }
+        }
         .task {
             await store.start()
             #if DEBUG

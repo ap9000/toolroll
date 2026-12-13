@@ -1,8 +1,10 @@
 import Foundation
+import struct ToolrollShared.AppearancePreference
 
 /// Where the app's Work, task, diff and live data come from. Demo and live share the Engine API shapes,
 /// so every screen has one decode path and one rendering path.
 public protocol CompanionDataSource: Sendable {
+    func appearance(_ value: AppearancePreference?, migrate: Bool) async throws -> AppearancePreference
     func workRows(view: WorkView, cursor: String?) async throws -> WorkRows
     /// The same rows with what waits on the person in `order` (the Mac sorts and pages it; a cursor keeps its order).
     func workRows(view: WorkView, cursor: String?, order: NeedsOrder) async throws -> WorkRows
@@ -155,7 +157,9 @@ public protocol CompanionDataSource: Sendable {
     func approvalsUnlock(minutes: Int, challenge: String, assertion: WebAuthnAssertion) async throws -> ApprovalsUnlockResponse
 
     // MARK: Lead chat (chat.v1)
+    func chatReorder(thread: ChatThread, expected: [Int], order: [Int]) async throws -> Bool
     /// `chat.read`: one thread as the Mac shows it, bounded by size (older messages left out → `earlier`).
+    func chatStop(thread: ChatThread, turn: Int) async throws -> Bool
     func chatRead(thread: ChatThread) async throws -> PhoneChat
     /// `chat.send`: `idempotencyKey` is made on the tap and reused for every retry of that tap.
     func chatSend(thread: ChatThread, text: String, idempotencyKey: String) async throws -> ChatSendResult
@@ -318,6 +322,12 @@ public extension CompanionDataSource {
 
 /// A source without attachments (a test double, an older shape) says so; a send without any is the plain send.
 public extension CompanionDataSource {
+    func chatReorder(thread: ChatThread, expected: [Int], order: [Int]) async throws -> Bool {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to move messages.")
+    }
+    func chatStop(thread: ChatThread, turn: Int) async throws -> Bool {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Stop this turn on your Mac.")
+    }
     func chatSend(thread: ChatThread, text: String, attachments: [String], idempotencyKey: String) async throws -> ChatSendResult {
         guard attachments.isEmpty else { throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Attachments need a newer Toolroll on your Mac.") }
         return try await chatSend(thread: thread, text: text, idempotencyKey: idempotencyKey)
@@ -961,6 +971,16 @@ public struct LiveCompanionSource: CompanionDataSource {
         try await client.call("chat.attachment.read", params: AttachmentReadParams(id: id, offset: offset, length: ChatAttachmentLimits.pieceBytes, variant: variant))
     }
 
+    public func chatReorder(thread: ChatThread, expected: [Int], order: [Int]) async throws -> Bool {
+        struct Params: Encodable, Sendable { let thread: ChatThread; let expected: [Int]; let order: [Int] }
+        return try await client.call("chat.reorder", params: Params(thread: thread, expected: expected, order: order))
+    }
+
+    public func chatStop(thread: ChatThread, turn: Int) async throws -> Bool {
+        struct Params: Encodable, Sendable { let thread: ChatThread; let turn: Int }
+        return try await client.call("chat.stop", params: Params(thread: thread, turn: turn))
+    }
+
     public func chatRead(thread: ChatThread) async throws -> PhoneChat {
         try await client.call("chat.read", params: ChatThreadParams(thread: thread))
     }
@@ -1531,5 +1551,18 @@ public struct DemoCompanionSource: CompanionDataSource {
     public func taskResultImage(task: String, run: Int, artifact: Int) async throws -> Data {
         try await Task.sleep(for: latency)
         return try CompanionDemoResult.image(artifact: artifact)
+    }
+}
+
+public extension LiveCompanionSource {
+    func appearance(_ value: AppearancePreference?, migrate: Bool) async throws -> AppearancePreference {
+        try await client.call(value == nil ? "appearance.read" : "appearance.save",
+                              params: value?.fields(migrate: migrate) ?? [:])
+    }
+}
+
+public extension CompanionDataSource {
+    func appearance(_ value: AppearancePreference?, migrate: Bool) async throws -> AppearancePreference {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Connect to sync appearance.")
     }
 }

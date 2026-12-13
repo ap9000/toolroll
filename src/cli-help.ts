@@ -6,10 +6,10 @@
 import { DEFAULT_MAX_DEPTH } from "./scan.js";
 
 export const HELP = `Toolroll: local-first workbench for coding agents.
-
   toolroll                               open the terminal workbench (--web: browser)
   toolroll demo                          try sample tasks with no model calls or cost
   toolroll repos add <folder>            connect a local repository
+  toolroll connect <url> --browser       sign in to a Toolroll server
   toolroll task add "<change>" --repo .  queue a task from the shell
   toolroll task show <id>                state, diff summary, checks, and next step
   toolroll task log <id> [-f]            tail a task's live output (--sub: subagents)
@@ -69,6 +69,7 @@ export const LEAD_HELP = `toolroll lead: configure and speak as the Lead coordin
   toolroll lead say "<text>" [--task <id>]    post one short Lead update to chat
   toolroll lead cache [--days <n>]            show 7-day prompt-cache hit rate and cold later steps
 
+In the console, manage leads in Agents → Leads and open shared threads in Chat.
 The Lead coordinator can run on any ready provider (Claude, Codex, Gemini, Grok,
 OpenRouter, or Anthropic) via Settings -> Lead or POST /engine/lead/provider.
 
@@ -213,6 +214,8 @@ Projects
                                preview, then clone and connect (--yes)
 
 Chat and the lead (\`toolroll lead --help\`, \`toolroll flows --help\`: every command of each)
+  toolroll connect <url> --browser
+                               sign in to a Toolroll server and save the connection
   toolroll chat --as <you> --token <t>
                                talk to your lead: one conversation across every
                                project; it proposes, you confirm (--say "…" for one turn)

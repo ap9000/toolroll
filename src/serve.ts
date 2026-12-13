@@ -141,6 +141,7 @@ import { createServer,type IncomingMessage,type Server,type ServerResponse } fro
 import { homedir,hostname } from "node:os";
 import { sameMachineHost } from "./machine-identity.js";
 import { dirname,join } from "node:path";
+import { defaults, savedAppearance } from "./appearance.js";
 import { pinnedAccent } from "./accent-colors.js";
 import {
 CHAT_KEY_ENV,
@@ -1042,7 +1043,10 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // One source charge before password proof and one account/token charge after it, including GET /login.
     if (refuseBudget(admitPasswordSource(request))) return;
     const refusedToken: { principal?: Principal; elsewhere?: boolean } = {};
-    const remoteTerminal = isRemoteTerminalRequest(request) && (edgeRoute?.domain === "live" || (matchedRoute?.stage === "console" && REMOTE_TUI_READ_ROUTES.has(matchedRoute.id)));
+    const remoteLook = matchedRoute?.id === "settings.appearance-send"
+      || (matchedRoute?.id === "settings.group-general" && url.search === "?appearance=1");
+    const remoteTerminal = isRemoteTerminalRequest(request) && (remoteLook || edgeRoute?.domain === "live"
+      || (matchedRoute?.stage === "console" && REMOTE_TUI_READ_ROUTES.has(matchedRoute.id)));
     const who = identify(request, touch, edgeRoute?.domain === 'live' || remoteTerminal, refusedToken);
     timeline.mark("signed in");
     // Local-owner slice 0: a local owner's session presented from anywhere but this computer (another address, a
@@ -1096,10 +1100,15 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const workRoute = matchedRoute?.stage === "console" && (matchedRoute.id === "work.rows" || matchedRoute.id === "engine.decide.deck"
       || matchedRoute.id === "home");
     const advanced = advancedShownFor(store, who.name);
+    const savedLook = savedAppearance(store, who.name);
+    const legacyScheme = who.via === "cookie" ? pinnedTheme(request.headers.cookie) : null;
+    const appearance = savedLook ?? { ...defaults, scheme: legacyScheme ?? "auto" };
     const requestFacts = {
       settingsNav: () => settingsNavFor(who.via === "cookie" && store.isInstanceOperator(who.name), who.role === "approver", advanced),
-      theme: pinnedTheme(request.headers.cookie),
-      accent: pinnedAccent(request.headers.cookie),
+      appearance,
+      migrateAppearance: !savedLook && who.via === "cookie" && (legacyScheme !== null || pinnedAccent(request.headers.cookie) !== null),
+      theme: appearance.scheme === "auto" ? null : appearance.scheme,
+      accent: appearance.accent,
       ...(pinnedSwipeDecide(request.headers.cookie) ? { swipeDecide: true } : {}),
       updateSeen: /(?:^|;\s*)so-update-seen=([0-9A-Za-z.-]{1,60})(?:;|$)/.exec(request.headers.cookie ?? "")?.[1] ?? null,
       actor: who.name,
@@ -1112,6 +1121,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       appOrigins: [consoleOrigin(request.headers.host), publicOrigin?.origin ?? null, options.configDir === undefined ? null : loadConsoleUrl(process.env, options.configDir)],
       // Every signed-in page shares the workspace shell; pages showing a one-time secret opt out (forceSensitive).
       browser: who.via === 'cookie',
+      ...(who.via === "cookie" && who.authority === "full" ? { sharedThreadsHref: "/chat?team=1" } : {}),
       // Fast mode (single owner, verified loopback or Tailscale transport, read once for rendering; every act proves
       // it again inside its transaction): step-up fields render as nothing, and `fastActs` lists the exact
       // FAST_OWNER_ACTS authorized by `fastOwnerMay` so forms omit password fields for allowed acts only.
@@ -1218,7 +1228,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
             // reads stood for.
             const key = createHash('sha256').update(JSON.stringify([workspaceIncarnation, 'early', who.name,
               who.session.generation, who.session.csrf, who.session.project, who.session.projectRevision,
-              admissionList(), url.pathname + url.search, localSignIn?.signedIn ?? null, facts.theme ?? null, facts.accent ?? null,
+              admissionList(), url.pathname + url.search, localSignIn?.signedIn ?? null, facts.appearance ?? null,
               facts.updateSeen ?? null, facts.readPurpose ?? null, facts.appWork === true, facts.advanced ?? null, facts.passwordless ?? null, facts.fastActs ?? null])).digest('hex');
             const revision = workspaceRevision.current(), now = clock();
             const prior = workspaceValidators.get(key);
@@ -2020,6 +2030,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         conversation, ...(extras.team ? { team: extras.team } : {}), focus: extras.focus ?? null, result: extras.result ?? null,
         catchUp: extras.catchUp ?? null, controls: extras.controls ?? null, notices, view: extras.view ?? null,
         ...(s.chrome.demo ? { demo: { text: DEMO_BANNER, short: DEMO_BANNER_SHORT } } : {}),
+        ...(!s.chrome.demo && requestFacts.sharedThreadsHref ? { sharedThreadsHref: requestFacts.sharedThreadsHref } : {}),
         navigation: browserNavigationOf(currentPath, needsYou, s.chrome.inboxLabel),
         ...(requestFacts.advanced === false ? { advanced: false as const } : {}),
         needsYou: { count: needsYou, saturated: s.chrome.inboxSaturated === true, scope: tasksProject ?? null,

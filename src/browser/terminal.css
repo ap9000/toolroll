@@ -68,3 +68,7 @@ body { overscroll-behavior: none; }
   .term-keys { display: flex; }
   .term-form { padding: var(--so-phone-gutter); }
 }
+
+.term-find { display: flex; align-items: center; flex-wrap: wrap; gap: var(--so-space-sm); }
+.term-find input { flex: 1 1 120px; min-width: 0; }
+.term-find [role=status] { font-variant-numeric: tabular-nums; }

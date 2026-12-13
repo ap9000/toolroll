@@ -3,7 +3,6 @@ import { forgetOpenRouterKey, saveOpenRouterKey } from "../openrouter-key.js";
 import { approvalPasswordField } from "../approval-password.js";
 import { CHAT_ACTION_LOCAL_ACTS, localOwnerRefusal } from "../local-owner.js";
 import { handlersOf } from './handler-registry.js';
-import { DEPRECATED_PAGE } from "../deprecations.js";
 /** chat handlers, moved without changing their route bodies. */
 import { randomBytes } from "node:crypto";
 import type { LeadQueueContext } from "../lead-queue.js";
@@ -208,7 +207,7 @@ export function createChatHandlers(
       return sendScreen(response, 200, {
         title: 'Chat',
         chrome: chromeFor(null, 'chat', undefined, 'all'),
-        workspace: { team: reply.snapshot, notices: [DEPRECATED_PAGE.team, ...(said ? [said] : [])] },
+        workspace: { team: reply.snapshot, notices: said ? [said] : [] },
       });
     }
     // Settling a turn past its deadline (its spend) and expiring old proposals are the background passes' work, never a
@@ -285,7 +284,7 @@ export function createChatHandlers(
     if (roomId) {
       const shared = await team.execute({ name: who.name, generation: who.session.generation }, { operation: 'show', args: { conversationId: roomId } });
       if (!shared.ok || !shared.snapshot?.selected) return refuse(response, who, 404, shared.message, '/chat');
-      if (focusTask && !shared.snapshot.selected.projects.includes(store.lookupRef(focusTask.executionId)?.repo ?? '')) return refuse(response, who, 404, 'This task is outside the conversation’s projects.', '/chat?conversation=' + encodeURIComponent(roomId));
+      if (focusTask && !shared.snapshot.selected.projects.includes(store.lookupRef(focusTask.executionId)?.repo ?? '')) return refuse(response, who, 404, 'This task is outside the thread’s projects.', '/chat?conversation=' + encodeURIComponent(roomId));
       return sendScreen(response, 200, {
         title: 'Chat',
         chrome: chromeFor(null, 'chat', undefined, 'all'),
@@ -873,9 +872,26 @@ export function createChatHandlers(
     // A stopped direct-API turn is conservatively charged its reserved
     // worst case: dispatch may already have happened. Membership turns
     // reserve zero. The conversation itself stays live.
-    store.failLiveLeadTurnsFor(who.name, "stopped", now);
+    store.failLiveLeadTurnsFor(who.name, "stopped", now, true, live.id);
     noteLead(who.session.csrf, live.id, "stopped — the conversation is still open");
     return redirect(response, chatReturnWithLatest(back));
+  }
+  async function reorderLead({ who, response, posted, now }: HandlerContext): Promise<void> {
+    const body = readForm(posted, CONSOLE_FORMS.leadReorder);
+    const ids = (key: "order" | "expected") => (body.get(key) ?? "").split(",").map(Number);
+    const ok = store.transact(() => {
+      const principal = resolveLeadPrincipal(who);
+      if (!principal) return false;
+      const task = body.get("task")?.trim();
+      const focus = task ? taskChatFocus(task, now, who, { mintNonce: false }) : null;
+      if (task && !focus) return false;
+      const project = focus ? null : chatProjectOf(body.getAll("project").filter(Boolean));
+      if (project === undefined) return false;
+      const thread = store.liveLeadThreadFor(who.name, chatScopeOf(focus, project));
+      return !!thread && thread.ceilingDigest === principal.ceilingDigest &&
+        runtime.personalQueue.queue.reorder({ ...principal, name: who.name }, thread.id, ids("expected"), ids("order"));
+    });
+    respond(response, ok ? 200 : 409, "application/json", JSON.stringify({ ok, said: ok ? "Queue updated." : "The queue changed. Check the order and try again." }));
   }
   async function takeBackLead(ctx: HandlerContext, mode: { allowBearer: boolean }): Promise<void> {
     const { who, response, now, posted } = ctx;
@@ -1918,6 +1934,7 @@ export function createChatHandlers(
     "chat.send": chatSend,
     "chat.attachments": chatUploadAttachment,
     "engine.chat.send": engineChatSend,
+    "engine.chat.reorder": reorderLead,
     "engine.chat.take-back": engineChatTakeBack,
     "chat.file": chatFile,
     "chat.ack-send": chatAckSend,

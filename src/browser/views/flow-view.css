@@ -39,7 +39,7 @@
 :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-vp { position: relative; height: clamp(360px, 62vh, 640px); border: 1px solid var(--so-line); border-radius: var(--so-radius-sheet); overflow: hidden; background: var(--so-paper); }
 :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-canvas.editing .fl-vp { height: clamp(440px, 70vh, 760px); }
 :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-vp:focus-visible { outline: 2px solid var(--so-ring); outline-offset: 2px; }
-:is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-vp .react-flow { --xy-background-color: var(--so-paper); --xy-edge-stroke: var(--so-muted); --xy-edge-stroke-selected: var(--so-ink); --xy-connectionline-stroke: var(--so-ink); }
+:is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-vp .react-flow { --xy-background-color: var(--tr-surface-content); --xy-edge-stroke: var(--so-muted); --xy-edge-stroke-selected: var(--so-ink); --xy-connectionline-stroke: var(--so-ink); }
 :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-vp .react-flow__edge-path { stroke: var(--so-muted); }
 :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-vp .react-flow__arrowhead polyline { stroke: var(--so-muted); fill: var(--so-muted); }
 :is([data-view] .fl-page, [data-view].fl-drawer-body) .fl-zoom { position: absolute; right: 10px; bottom: 10px; z-index: 5; display: flex; align-items: center; gap: 6px; padding: var(--so-space-xs); border: 1px solid var(--so-overlay-line); border-radius: var(--so-radius-card); background: var(--so-paper); }

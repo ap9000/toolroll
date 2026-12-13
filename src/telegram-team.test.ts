@@ -119,7 +119,7 @@ describe("Telegram team chats", () => {
     // sam (contributor) lists nothing to bind; alex (manager) binds.
     script.updates.push([textUpdate(2, group, SAM.user, "/team")]);
     await pass(script);
-    expect(script.texts(GROUP).at(-1)).toContain("No team conversation you manage");
+    expect(script.texts(GROUP).at(-1)).toContain("No shared thread you manage");
     script.updates.push([textUpdate(3, group, ALEX.user, "/team")]);
     await pass(script);
     expect(script.texts(GROUP).at(-1)).toContain("1. Website launch — lead Engineering");
@@ -163,13 +163,13 @@ describe("Telegram team chats", () => {
     // A second group cannot follow the same conversation; /team off frees it.
     script.updates.push([textUpdate(9, { id: -100999, type: "supergroup" }, ALEX.user, "/team 1")]);
     await pass(script);
-    expect(script.texts(-100999).at(-1)).toContain("Another group already follows that conversation");
+    expect(script.texts(-100999).at(-1)).toContain("Another group already follows that thread");
     script.updates.push([textUpdate(10, group, SAM.user, "/team off")]);
     await pass(script);
     expect(script.texts(GROUP).at(-1)).toBe("This group follows nothing you can change.");
     script.updates.push([textUpdate(11, group, ALEX.user, "/team off")]);
     await pass(script);
-    expect(script.texts(GROUP).at(-1)).toBe("This group no longer follows a conversation.");
+    expect(script.texts(GROUP).at(-1)).toBe("This group no longer follows a thread.");
     expect(store.telegramTeamChat(BOT, String(GROUP))).toBeNull();
   });
 
@@ -208,7 +208,7 @@ describe("Telegram team chats", () => {
     consent("alex");
     script.updates.push([textUpdate(1, priv(ALEX.chat), ALEX.user, "/team")]);
     await pass(script);
-    expect(script.texts(ALEX.chat).at(-1)).toContain("1. Website launch — Team · lead Engineering");
+    expect(script.texts(ALEX.chat).at(-1)).toContain("1. Website launch — Shared · lead Engineering");
     expect(script.texts(ALEX.chat).at(-1)).toContain("This chat talks to your private assistant.");
     script.updates.push([textUpdate(2, priv(ALEX.chat), ALEX.user, "/team 1")]);
     await pass(script);
@@ -388,7 +388,7 @@ describe("Telegram team chats", () => {
     script.updates.push([textUpdate(2, priv(SAM.chat), SAM.user, "Do not save without a reply channel")]);
     expect(await pass(script)).toMatchObject({ ok: true, report: { chatRefused: 1 } });
     expect(queued()).toEqual([]);
-    expect(script.texts(SAM.chat).at(-1)).toContain("Send /team and choose the conversation again");
+    expect(script.texts(SAM.chat).at(-1)).toContain("Send /team and choose the thread again");
   });
 
   test("direct deliverTelegramTeam and drainTelegramUpdates work without a prior chat_runtime lease", async () => {

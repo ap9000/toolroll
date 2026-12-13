@@ -81,8 +81,7 @@ const GUIDE_ROWS: readonly GuideRow[] = [
   { invocation: "graph", synopsis: "report which work graph is already here", audience: "agent", agentMayInvoke: true, mutation: "none", flags: [jsonFlag] },
   { invocation: "repos", synopsis: "list connected repositories", audience: "agent", agentMayInvoke: true, mutation: "none", flags: [jsonFlag] },
   operator("proposals", "what coordinators proposed over the MCP gateway — list, confirm <id> [--yes], dismiss <id>; confirming runs the plane's own door under your password"),
-  // D5: the central team service (connect, the central lead verbs, conversation …) and native coding sessions are
-  // deprecated: they still run this release, with a warning, but are no longer declared here.
+  { ...operator("connect", "sign in to a Toolroll server and save the connection on this computer"), envelopeCommand: "team connect" },
   operator("chat", "talk to your lead: one conversation across every project; --say sends one message; --follow enables crew updates and --no-follow pauses them; proposals keep their approval requirements"),
   // Unkeyed: --remote with a different URL replaces the project's trusted remote (recorded in the action ledger).
   { invocation: "repos add", synopsis: "add a project: a Git repository, in the console at once; the lead adds with its token; --remote records or replaces its trusted remote", audience: "agent", agentMayInvoke: true, mutation: "unkeyed",
@@ -615,7 +614,7 @@ const REMOTE_NO: readonly string[] = [
   "task new", "task keep",
   // Answered by the local CLI, or a client of a central server itself.
   "", "pulls", "graph", "repos", "repos add", "repos remove", "repos add-from-github", "contract", "skills list", "skills get", "skills install",
-  "link", "unlink", "update", "release", "demo", "chat",
+  "link", "unlink", "update", "release", "demo", "connect", "chat",
   // This machine's checkout, saved profile, credentials and catch-up.
   "project show", "project use", "brief", "lead token", "lead say", "grok connect", "grok disconnect", "grok status", "health",
   "assignment show", "assignment updates", "assignment claim", "assignment check", "assignment brief", "assignment inbox", "assignment ack",

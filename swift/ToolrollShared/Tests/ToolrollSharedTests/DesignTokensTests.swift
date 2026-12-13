@@ -36,3 +36,30 @@ import SwiftUI
     }
 }
 #endif
+
+import ToolrollShared
+
+@Test func appearanceSelection() {
+    var choice = AppearancePreference.legacy(theme: "dark", glass: true)
+    #expect(choice.palette == .system && choice.colorScheme == .dark)
+    choice.select(.nightFerry)
+    #expect(choice.accentChoice == .theme && choice.palette == .nightFerry)
+    #expect(choice.style(reduced: true) == .classic && choice.style(reduced: false) == .glass)
+    choice.accent = "system"
+    choice.select(.fernPrint)
+    #expect(choice.accentChoice == .system && choice.colorScheme == .dark)
+    #expect(AppearancePreference(theme: "gone").palette == .system)
+}
+
+@Test @MainActor func setupPreviewsStayLocalUntilConfirmed() async {
+    let model = AppearanceModel()
+    await model.connect(session: "local", firstRun: true) { value, _ in
+        if value != nil { throw CancellationError() }
+        return AppearancePreference()
+    }
+    #expect(model.customizing)
+    model.change(AppearancePreference(theme: "salt-air", scheme: "dark"))
+    #expect(model.value.palette == .saltAir && !model.finishing)
+    model.later()
+    #expect(!model.customizing && model.value == AppearancePreference())
+}

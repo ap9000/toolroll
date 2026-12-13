@@ -6,13 +6,16 @@ import { act, createElement, type ReactElement } from "react";
 import { hydrateRoot } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { BrowserAgentControls } from "../browser-workspace.js";
+import type { BrowserAgentControls, BrowserView } from "../browser-workspace.js";
 import { hydrated, pinForHydration, withRenderEnv } from "./render-env.js";
 import { KIT_ICONS } from "../design/kit.js";
 import { VOCABULARY } from "../design/vocabulary.js";
 import { htmlString, reactMarkup } from "../html.js";
 import { kitSprite } from "../server/kit.js";
 import { completeKitSprite, KIcon } from "./ui/kit/k-icon.js";
+import { gallery } from "../appearance.js";
+import { lazyPartsReady } from "./lazy-views.js";
+import { ViewHost } from "./views/index.js";
 import { SteerNote, UnsentNote } from "./views/steer-composer.js";
 
 const env = { now: Date.parse("2026-11-29T12:00:00Z"), zone: "UTC", locale: "en-US", width: 390 };
@@ -77,4 +80,17 @@ test("the document shares symbols across both renders and later navigation witho
   expect(document.querySelectorAll("symbol")).toHaveLength(Object.keys(KIT_ICONS).length);
   for (const name of Object.keys(KIT_ICONS)) expect(document.getElementById("ki-" + name)).not.toBeNull();
   expect(document.querySelector(host.querySelector("use")!.getAttribute("href")!)).toBe(first);
+});
+
+test.each(["settings-area", "welcome"] as const)("%s hydrates the preloaded picker with the server choice", async kind => {
+  const settings = gallery({ theme: "night-ferry", scheme: "auto", interface: "classic", accent: "theme" });
+  const view: BrowserView = kind === "welcome" ? { kind, gallery: settings } as BrowserView : {
+    kind, group: "general", title: "General", said: null, problem: null, jump: [], askedSection: null,
+    sections: [{ id: "appearance", title: "Appearance", items: [], gallery: settings }],
+  };
+  await lazyPartsReady({ view });
+  const { host, mismatches } = await hydrate(createElement(ViewHost, { view, csrf: "csrf" }), {});
+  expect(host.querySelectorAll('[role="radio"][aria-checked="true"]')).toHaveLength(1);
+  expect(mismatches).toEqual([]);
+  expect(errors.filter(one => /hydrat|didn't match/i.test(one))).toEqual([]);
 });

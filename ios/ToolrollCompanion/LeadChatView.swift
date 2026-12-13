@@ -5,6 +5,13 @@ import UniformTypeIdentifiers
 import ToolrollCompanionCore
 import ToolrollSharedUI
 
+private extension UIView {
+    var composingText: Bool {
+        if isFirstResponder, let input = self as? UITextInput { return input.markedTextRange != nil }
+        return subviews.contains { $0.composingText }
+    }
+}
+
 /// Work and Lead, side by side.
 struct RootTabs: View {
     let appState: CompanionAppState
@@ -39,7 +46,33 @@ struct LeadChatView: View {
     let appState: CompanionAppState
     @Bindable var chat: LeadChatModel
     @State private var showThreads = false
+    @State private var editingQueue = false
+    @State private var queueBefore: [Int] = []
+    @State private var queueOrder: [Int] = []
+    @State private var queueText: [Int: String] = [:]
     @State private var openTask: OpenTask?
+    @State private var diffOptions: [DiffRoute] = []
+    @State private var showingFiles = false
+    @State private var missingDiff = false
+
+    private var replyDiff: ((String) -> Void)? {
+        guard case .task(let task) = chat.thread else { return nil }
+        return { text in
+            Task {
+                await appState.loadDiff(task)
+                guard chat.thread == .task(task) else { return }
+                guard let diff = appState.diff(task).value, let run = diff.run else { missingDiff = true; return }
+                diffOptions = diff.files.filter { DiffReviewEngine.mentions($0.path, in: text) }.map {
+                    DiffRoute(task: task, run: run, file: $0.file, path: $0.path, additions: $0.additions, deletions: $0.deletions)
+                }
+                if let only = diffOptions.first, diffOptions.count == 1 {
+                    openTask = OpenTask(id: task, diff: only)
+                } else if diffOptions.isEmpty { missingDiff = true }
+                else { showingFiles = true }
+            }
+        }
+    }
+
     @State private var showOpenOnMac = false
     @State private var handoffTask: String?
     @State private var atBottom = true
@@ -60,6 +93,7 @@ struct LeadChatView: View {
 
     struct OpenTask: Identifiable {
         let id: String
+        var diff: DiffRoute? = nil
     }
 
     struct ViewerTarget: Identifiable {
@@ -74,12 +108,33 @@ struct LeadChatView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 header
-                content
+                content.background(ToolrollTheme.content)
             }
             .background(ToolrollTheme.paper.ignoresSafeArea())
             .environment(\.showsStaleData, chat.stale)
             .toolbar(.hidden, for: .navigationBar)
-            .safeAreaInset(edge: .bottom) { composerArea }
+            .safeAreaInset(edge: .bottom) {
+                VStack {
+                    if let waiting = chat.chat?.waiting, waiting.count > 1 {
+                        Button("Edit queue (\(waiting.count))") {
+                            queueBefore = waiting
+                            queueOrder = waiting
+                            queueText = Dictionary(uniqueKeysWithValues: (chat.chat?.messages ?? []).map { ($0.id, $0.text) })
+                            editingQueue = true
+                        }
+                    }
+                    if chat.live?.done == false {
+                        Button("Stop") {
+                            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+                            guard !scenes.contains(where: { $0.keyWindow?.composingText == true }) else { return }
+                            Task { await chat.stopTurn() }
+                        }
+                            .keyboardShortcut(.cancelAction)
+                            .frame(minHeight: 44)
+                    }
+                    composerArea
+                }
+            }
         }
         .discardingLinks()
         .onAppear {
@@ -105,7 +160,7 @@ struct LeadChatView: View {
             }
         }
         .fullScreenCover(isPresented: $showCamera) {
-            CameraPicker { data in if chat.owns(attachOwner) { chat.addPhotos([(data, "photo.jpg")]) } }
+            CameraPicker { image in if chat.owns(attachOwner) { chat.addImages([image], name: "photo.jpg") } }
                 .ignoresSafeArea()
         }
         .fileImporter(isPresented: $showFiles, allowedContentTypes: Self.fileTypes, allowsMultipleSelection: true) { result in
@@ -121,6 +176,28 @@ struct LeadChatView: View {
         .sensoryFeedback(.impact(weight: .light), trigger: chat.sentCount)
         .sensoryFeedback(.success, trigger: chat.firstTokenCount)
         .sensoryFeedback(.error, trigger: chat.errorCount)
+        .sheet(isPresented: $editingQueue) {
+            NavigationStack {
+                List {
+                    ForEach(queueOrder, id: \.self) { id in
+                        Text(queueText[id].flatMap { $0.isEmpty ? nil : $0 } ?? "Message #\(id)").lineLimit(3)
+                    }
+                    .onMove { queueOrder.move(fromOffsets: $0, toOffset: $1) }
+                }
+                .environment(\.editMode, .constant(.active))
+                .navigationTitle("Queued messages")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { editingQueue = false } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") {
+                            let target = chat.thread, expected = queueBefore, order = queueOrder
+                            editingQueue = false
+                            if expected != order { Task { await chat.reorder(target, expected: expected, order: order) } }
+                        }
+                    }
+                }
+            }
+        }
         .sheet(isPresented: $showThreads) {
             NavigationStack {
                 AgentsModelsView(appState: appState, chat: chat)
@@ -133,7 +210,10 @@ struct LeadChatView: View {
         }
         .sheet(item: $openTask) { target in
             NavigationStack {
-                TaskDetailView(appState: appState, taskId: target.id)
+                Group {
+                    if let diff = target.diff { DiffFileView(appState: appState, route: diff) }
+                    else { TaskDetailView(appState: appState, taskId: target.id) }
+                }
                     .navigationDestination(for: Route.self) { route in
                         switch route {
                         case .task(let id): TaskDetailView(appState: appState, taskId: id)
@@ -145,7 +225,13 @@ struct LeadChatView: View {
                     }
             }
         }
-        .onChange(of: chat.thread) { _, _ in openTask = nil }
+        .confirmationDialog("Open diff", isPresented: $showingFiles) {
+            ForEach(diffOptions, id: \.file) { file in
+                Button(file.path) { openTask = OpenTask(id: file.task, diff: file) }
+            }
+        }
+        .alert("No matching file in the current changes.", isPresented: $missingDiff) { Button("OK") {} }
+        .onChange(of: chat.thread) { _, _ in openTask = nil; editingQueue = false; showingFiles = false; diffOptions = [] }
         .userActivity(Self.handoffActivity, isActive: chat.handoffURL != nil && chat.tab == .lead) { activity in
             activity.title = chat.threadTitle
             activity.webpageURL = chat.handoffURL
@@ -277,6 +363,7 @@ struct LeadChatView: View {
                             onEdit: { chat.edit($0) },
                             onRemove: { chat.remove($0) },
                             loader: chat.attachmentLoader,
+                            onOpenDiff: replyDiff,
                             onOpenAttachment: { open($0) },
                             canActOnCards: chat.canActOnCards,
                             actingCards: chat.actingCards,
@@ -373,7 +460,7 @@ struct LeadChatView: View {
         case .library: showPhotos = true
         case .camera: showCamera = true
         case .files: showFiles = true
-        case .paste: chat.addPastedImages(UIPasteboard.general.images ?? [])
+        case .paste: chat.addImages(UIPasteboard.general.images ?? [], name: "pasted.png")
         }
     }
 

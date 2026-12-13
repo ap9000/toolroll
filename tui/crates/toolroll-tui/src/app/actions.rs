@@ -739,6 +739,7 @@ impl App {
             Action::FilterWaitingOnTeam => self.set_filter(Filter::WaitingOnTeam),
             Action::FilterUnassigned => self.set_filter(Filter::Unassigned),
             Action::NextTheme => {
+                self.theme_changed = true;
                 self.prefs.cycle_theme();
                 self.line_cache = None;
                 let name = self.prefs.theme.name.key();

@@ -160,6 +160,7 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "chat.attachments": "lead-send",
   "engine.chat.send": "lead-send",
   "engine.chat.take-back": "lead-send",
+  "engine.chat.reorder": "lead-send",
   "chat.queued-remove": "lead-send",
   "chat.mate-mint": "lead-send",
   "chat.mate-follow": "lead-send",
@@ -317,6 +318,7 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "settings.knowledge-note": "memory-review",
   "settings.knowledge-tidy": "memory-review",
   // Settings → Advanced: the person's own view switch (advanced.ts re-checks this exact act at the write).
+  "settings.appearance-send": "view-preference",
   "settings.advanced": "view-preference",
   // Task sizing by a quick model call: an installation setting the laptop's owner may turn on or off (its handler proves
   // the step-up and this exact act inside its write).
@@ -856,6 +858,8 @@ post("settings", "settings.updates-checks", "/settings/updates/checks");
 // Cockpit B2: Forget ends this session's remembered password now.
 // Forget is about the caller's own session only: anyone signed in with a browser may use it (a viewer, a project-limited person).
 post("settings", "session.forget-password", "/session/forget-password", { ...free, limited: "self", viewer: true, callers: ["cookie"] });
+// Native clients may save their own look with a bound act token. Swipe preferences stay browser-only.
+post("settings", "settings.appearance-send", "/settings/appearance", { ...free, limited: "self", viewer: true, callers: ["cookie", "bearer"] });
 // Settings → Advanced: "Show advanced features" is the caller's own view (it hides or shows entry points, never grants),
 // so a viewer, a project-limited person and the local owner may each set their own. Browser sign-in only; the account
 // comes from the session, and advanced.ts proves that session (or the local owner's act) again inside the write.
@@ -1014,7 +1018,7 @@ const SETTINGS_ACT_ROLES: Record<string, RoleOptions> = {
   "tools/connect": approver("Sign in as an approver to connect tools.", "/settings/tools"),
   "tools/change": approver("Sign in as an approver to manage tools.", "/settings/tools"),
 };
-for (const one of ["policy", "approval", "request-limits", "sessions", "sign-in", "updates", "updates/seen", "updates/cancel", "updates/check", "retention", "storage", "storage/clean", "storage/discard", "storage/check", "pull-requests", "pull-requests/check", "checks", "backups/now", "backups", "data", "integrations/test", "monitoring", "tools/connect", "tools/change", "appearance"]) {
+for (const one of ["policy", "approval", "request-limits", "sessions", "sign-in", "updates", "updates/seen", "updates/cancel", "updates/check", "retention", "storage", "storage/clean", "storage/discard", "storage/check", "pull-requests", "pull-requests/check", "checks", "backups/now", "backups", "data", "integrations/test", "monitoring", "tools/connect", "tools/change"]) {
   post(one === "sessions" ? "people" : "settings", `settings.${one.replaceAll("/", "-")}-send`, `/settings/${one}`, { ...(["policy", "approval", "request-limits", "sessions", "sign-in", "updates", "updates/seen", "updates/cancel", "retention", "storage", "storage/clean", "storage/discard", "pull-requests", "checks", "backups", "data", "monitoring", "tools/connect", "tools/change"].includes(one) ? { scope: "step-up" as const } : {}), ...SETTINGS_ACT_ROLES[one] });
 }
 post("settings", "settings.flows-on", "/settings/flows/on", { limited: "collection", ...approver("An approver switches starter flows on.", "/settings/flows") });
@@ -1165,6 +1169,7 @@ post("chat", "chat.send", "/chat", { scope: "step-up", project: "conversation", 
 post("chat", "chat.attachments", "/chat/attachments", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", bodyCap: 16 * 1024 * 1024, jsonBody: true, ...anyApprover("Sign in as an approver to attach files in Lead chat.", "/chat") });
 post("chat", "engine.chat.send", "/engine/chat/send", { callers: ["cookie", "bearer"], project: "conversation", bodyCap: 16 * 1024 * 1024, jsonBody: true, ...anyApprover("Sign in as an approver to message the Lead.", "/chat") });
 post("chat", "engine.chat.take-back", "/engine/chat/take-back", { callers: ["cookie", "bearer"], project: "conversation", jsonBody: true, ...anyApprover("Sign in as an approver to message the Lead.", "/chat") });
+post("chat", "engine.chat.reorder", "/engine/chat/reorder", { callers: ["cookie", "bearer"], project: "conversation", jsonBody: true, ...anyApprover("Sign in as an approver to message the Lead.", "/chat") });
 post("chat", "chat.file", "^\\/chat\\/file\\/[0-9a-f]{32}$", { scope: "step-up", sample: `/chat/file/${"a".repeat(32)}` });
 post("chat", "chat.ack-send", `^\\/chat\\/ack\\/${ID}$`, { scope: "step-up", sample: "/chat/ack/1" });
 for (const one of ["prepare", "preview", "import", "save"]) post("flows", `recipes.${one}-send`, `/recipes/${one}`, { limited: "collection" });

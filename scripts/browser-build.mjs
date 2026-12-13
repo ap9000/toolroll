@@ -94,6 +94,7 @@ for (const built of [result, terminalBuild]) {
 // named after every chunk it imports has its final name (the import graph has no cycles: esbuild's chunks never import
 // an entry point). The workspace entry keeps its plain name here and is hashed with the other bundles below.
 const LAZY_VIEWS = {
+  "src/browser/views/appearance-view.tsx": "appearance",
   "src/browser/views/kit-gallery.tsx": "kit-gallery",
   "src/browser/views/library-view.tsx": "library", "src/browser/views/library-item.tsx": "library-item",
   "src/browser/views/bundle.ts": "views", "src/browser/views/more-views.ts": "more-views", "src/browser/views/task-view.tsx": "task", "src/browser/views/settings-view.tsx": "settings", "src/browser/views/flows-extra-view.tsx": "flows", "src/browser/views/pages-bundle.ts": "pages", "src/browser/views/flow-view.tsx": "flow", "src/browser/views/result-view.tsx": "result", "src/browser/views/agents-live-view.tsx": "agents-live", "src/browser/team-chat.tsx": "team-chat", "src/browser/chat-parts.tsx": "chat", "src/browser/views/roadmap-view.tsx": "roadmap", "src/browser/views/roadmap-detail.tsx": "roadmap-item", "src/browser/views/decide-deck.tsx": "decide-deck", "src/browser/views/archive-view.tsx": "archive" };
@@ -122,6 +123,11 @@ async function joinAtOnce(built) {
   const visit = name => { for (const one of importsOf(name)) if (one.kind === "import-statement" && !pieces.includes(one.path)) { pieces.push(one.path); visit(one.path); } };
   visit("workspace.js");
   const index = new Map(pieces.map((piece, at) => [piece, at]));
+  // The two Settings entries share the declarative forms. Inline those stateless helpers in each so General
+  // gets just the area renderer and picker, and neither entry costs a second request. Contexts stay in core.
+  const formSources = new Set(["src/browser/views/settings-form.tsx", "src/browser/views/settings-area-view.tsx"]);
+  const forms = [...meta].find(([name, info]) => !index.has(name) && !info.entryPoint && info.inputs["src/browser/views/settings-form.tsx"]
+    && Object.keys(info.inputs).every(source => formSources.has(source)))?.[0];
   const exportsOf = piece => meta.get(piece)?.exports ?? [];
   const CORE = "chunk-core-JOINED00.js";
   const chunkPath = /^\.\/(chunk-[A-Za-z0-9-]+\.js)$/;
@@ -133,12 +139,12 @@ async function joinAtOnce(built) {
         setup(builder) {
           builder.onResolve({ filter: /^\.\/chunk-/ }, args => {
             const target = chunkPath.exec(args.path)?.[1];
-            if (target === undefined || !index.has(target)) return { path: args.path, external: true };
-            if (args.kind === "dynamic-import") throw new Error(`browser build: ${name} imports ${target}, a piece of core, dynamically`);
+            if (target === undefined || (!index.has(target) && target !== forms)) return { path: args.path, external: true };
+            if (args.kind === "dynamic-import") throw new Error(`browser build: ${name} imports ${target}, an inlined module, dynamically`);
             return { path: target, namespace: "piece" };
           });
           builder.onLoad({ filter: /.*/, namespace: "piece" }, args => {
-            const contents = piece(args.path);
+            const contents = args.path === forms ? text.get(args.path) : piece(args.path);
             if (contents === undefined) throw new Error(`browser build: ${name} imports ${args.path}, which pass one did not write`);
             return { contents, loader: "js", resolveDir: outdir };
           });
@@ -154,7 +160,7 @@ async function joinAtOnce(built) {
   // Everything else: a piece's import is core's renamed export.
   const toCore = piece => exportsOf(piece).length === 0 ? `import "./${CORE}";`
     : `export { ${exportsOf(piece).map(name => `p${index.get(piece)}$${name} as ${name}`).join(", ")} } from "./${CORE}";`;
-  for (const name of text.keys()) if (!index.has(name)) joined.set(name, await outOf(text.get(name), name, toCore));
+  for (const name of text.keys()) if (!index.has(name) && name !== forms) joined.set(name, await outOf(text.get(name), name, toCore));
   return { joined, entryOf: name => meta.get(name)?.entryPoint };
 }
 

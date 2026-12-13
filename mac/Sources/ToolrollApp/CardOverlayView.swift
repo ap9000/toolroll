@@ -1117,6 +1117,7 @@ struct CardOverlayView: View {
             .foregroundStyle(ToolrollPalette.ink)
             .lineLimit(1...5)
             .focused($composerFocused)
+            .draftHistory(store: store, thread: "home", focused: composerFocused, draft: $store.workDraft)
             .onSubmit { sendOverlayMessage() }
 
             HStack(spacing: 8) {

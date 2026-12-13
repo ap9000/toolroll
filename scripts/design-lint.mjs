@@ -107,7 +107,8 @@ export function designIssues(path, source) {
 }
 
 const generated = new Set(["src/design/tokens.css","src/design/themes.css","src/design/theme.css",
-  "swift/ToolrollShared/Sources/ToolrollSharedUI/DesignTokens.swift","tui/crates/toolroll-tui/src/theme_defaults.rs"]);
+  "swift/ToolrollShared/Sources/ToolrollSharedUI/DesignTokens.swift","tui/crates/toolroll-tui/src/theme_defaults.rs",
+  "src/design/palettes.ts"]);
 
 export function designFindings() {
   loadThemes(); // Schema errors, including chrome overrides, cannot be baselined.

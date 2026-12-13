@@ -36,15 +36,19 @@ Mac and iPad use a split view. Desktop web follows the Mac. On iPhone and narrow
 | Focused primary action | ⌘↵ | ⌘↵ | Enter | Button or swipe right |
 | Send back or decline | ⌘⇧↵ | ⌘⇧↵ | `b` | Swipe left |
 | Chat ⇄ Terminal | ⌘T | ⌘T | `t` | Thread segments |
+| Move a queued message | Drag or Earlier and Later | Drag or Earlier and Later | Alt+↑ or Alt+↓ | Edit queue |
+| Quote selected lines in a message | ⌘⇧Q | ⌘⇧Q or Ctrl+Shift+Q | Q on a diff line | Hold a line |
+| Find in terminal | ⌘F | ⌘F or Ctrl+Shift+F | Ctrl+Shift+F | — |
 | Terminal drawer | ⌘J | ⌘J | Terminal pane | — |
 | Sidebar and inspector | ⌘B and ⌘I | ⌘B and ⌘I | ListCycle and `i` | — |
 | Destinations in order | ⌘1…⌘5 | ⌘1…⌘5 | `g h`, `g l`, `g c`, `g a`, `g s` | Tabs and Settings sheet |
 | Back and forward | ⌘[ and ⌘] | ⌘[ and ⌘] | JumpBack | Back |
 | Settings | ⌘, | ⌘, | `,` | Sheet |
+| Stop the running turn | Esc | Esc | Esc | Stop or Esc |
 | Stop all agent work on this computer | ⌘⎋ | ⌘⎋ | Ctrl-C twice | Stop in Live Activity |
 | Help | ⌘/ | ⌘/ | `?` | — |
 
-While the terminal has input focus, pass keys through except for Stop all and Activity. Keep a visible control for shortcuts reserved by the browser or OS. A shortcut or gesture starts the same confirmation as the button.
+Escape dismisses an open menu or popover first. Leave text composition to the input method. While the terminal has input focus, pass keys through except for Find, Stop all and Activity. Keep a visible control for shortcuts reserved by the browser or OS. A shortcut or gesture starts the same confirmation as the button.
 
 ## Materials and tokens
 

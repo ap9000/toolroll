@@ -66,7 +66,7 @@ struct CanvasScreenViewer: View {
 
     var body: some View {
         ZStack {
-            ToolrollTheme.paper
+            ToolrollTheme.content
                 .opacity(1 - min(0.6, Double(dismissDrag / 400)))
                 .ignoresSafeArea()
             GeometryReader { proxy in
@@ -413,7 +413,7 @@ struct CanvasPinMarker: View {
     }
 }
 
-enum CanvasPinStyle {
+@MainActor enum CanvasPinStyle {
     static func tone(_ status: CanvasPinStatus, appearance: ToolrollAppearance? = nil) -> Color {
         switch status {
         case .open, .other: return appearance?.signal ?? ToolrollTheme.ink

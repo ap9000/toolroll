@@ -1,4 +1,5 @@
 /** Rebuilt pages: the view's kind picks the component. */
+import { appearanceOf } from "../../browser-lazy-parts.js";
 import type { BrowserView, BrowserWorkspace } from "../../browser-workspace.js";
 import { Suspense } from "react";
 import type { ResultSlot, ThreadChat } from "./task-view.js";
@@ -6,6 +7,7 @@ import type { ResultSlot, ThreadChat } from "./task-view.js";
 import {
   ActionReviewView,
   AgentsView,
+  AppearanceView,
   ArchiveTasksView,
   LibraryView,
   LibraryItem,
@@ -102,6 +104,8 @@ function renderView(
   workspace: BrowserWorkspace | null,
   onBoard?: (scope: BoardScope | null) => void,
 ) {
+  const appearance = appearanceOf(view);
+  if (appearance) return <AppearanceView {...appearance} />;
   switch (view.kind) {
     case "tasks":
       return <TasksView view={view} />;
@@ -120,7 +124,7 @@ function renderView(
     case "flow":
       return <FlowView view={view} csrf={csrf} />;
     case "agents":
-      return <AgentsView view={view} LiveGrid={LiveGrid} />;
+      return <AgentsView view={view} LiveGrid={LiveGrid} leadsHref={workspace?.sharedThreadsHref} />;
     case "work":
       return <WorkView view={view} workspace={workspace} DecideDeck={DecideDeckView} />;
     case "roadmap":

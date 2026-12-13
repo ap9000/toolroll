@@ -1279,6 +1279,42 @@ describe("the lead's turn", () => {
       expect(send(queue, live, where, "one too many", "f".repeat(32))).toMatchObject({ kind: "full", message: expect.stringContaining("10 messages are already waiting") });
     });
 
+    test("reordering preserves identity and context through claim, admission and the following turn", async () => {
+      const queue = new PersonalQueue(store), live = session(), where = thread();
+      const first = busy(live, where);
+      const a = send(queue, live, where, "A", "a".repeat(32)), b = send(queue, live, where, "B", "b".repeat(32), { mode: "review" });
+      if (a.kind !== "queued" || b.kind !== "queued") throw new Error("unreachable");
+      const who = { name: "alex", generation: a.row.approverGeneration, ceilingDigest: a.row.ceilingDigest };
+      const initial = [a.row.message, b.row.message], desired = [...initial].reverse();
+      expect(queue.reorder({ ...who, name: "other" }, where.id, initial, desired)).toBe(false);
+      expect(queue.reorder(who, where.id, initial, desired)).toBe(true);
+      const { leadBrowserMessages } = await import("./server/chat-projection.js");
+      const projected = leadBrowserMessages({ messages: store.listLeadMessages(where.id, 10),
+        queue: new Map(queue.forThread(where.id).map(row => [row.message, row])), proposals: [], decisions: new Map(), pending: null }, null);
+      expect(projected.slice(-2).map(item => item.id)).toEqual(desired);
+      expect(queue.backlog("alex").map(r => r.context)).toEqual([{ mode: "review" }, null]);
+      expect(send(queue, live, where, "A", "a".repeat(32))).toMatchObject({ already: true, row: { message: a.row.message } });
+      store.finalizeLeadTurn(first, store.getLeadTurn(first)!.generation, { state: "answered", settledMicrousd: 0, tokensIn: 0, tokensOut: 0, message: { text: "done", activity: "" } }, clock());
+      const claim = queue.claimNext("runner-1", clock())!;
+      expect(claim.message).toBe(b.row.message);
+      expect(queue.reorder(who, where.id, desired, initial)).toBe(false);
+      for (const next of [claim, a.row]) {
+        const current = next === claim ? claim : queue.claimNext("runner-1", clock())!;
+        expect(current.message).toBe(next.message);
+        const script = scripted([text(`answer ${current.text}`)]);
+        const outcome = await turn(current.text, script.fetcher, { session: live, thread: where, requestId: current.requestId,
+          queuedMessageId: current.message, queueClaim: current,
+          onAdmitted: id => { if (!queue.bindTurn(current, id)) throw new Error("fence"); } });
+        expect(outcome).toMatchObject({ ok: true, reply: `answer ${current.text}` });
+        queue.reconcile(clock(), 60_000);
+      }
+      const history = store.listLeadHistory(where.id, 4);
+      expect(history.map(row => row.text)).toEqual(["B", "answer B", "A", "answer A"]);
+      expect(history.map(row => row.turn)).toEqual([b, b, a, a].map(sent => queue.get(sent.row.message)!.turnId));
+      expect(history.filter(row => row.role === "operator").map(row => row.id)).toEqual(desired);
+      expect(historyFor(store, where.id).map(row => "text" in row && row.text)).toEqual(["B", "answer B", "A", "answer A"]);
+    });
+
     test("while something waits, the only personal turn admitted is the backlog's oldest claim — claimed-but-unbound included", () => {
       const queue = new PersonalQueue(store), live = session(), where = thread();
       const first = busy(live, where);

@@ -4,6 +4,12 @@
  * changes outside the allowed bookkeeping, no child process starts, nothing reaches the network, and no notification is
  * queued.
  */
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { openStore } from "../store.js";
+import { listDirectChatSubscriptionModels, locateDirectChatBinary } from "../agent-thread/providers.js";
+import { recordAgyCatalog } from "../model-catalog.js";
 import { request as httpRequest } from "node:http";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
@@ -29,8 +35,29 @@ vi.mock("node:https", async original => {
 import { ROUTES } from "./route-table.js";
 import { backgroundInstalled } from "../laptop-background.js";
 import * as prompt from "../prompt.js";
-import { inReadOnlyRequest } from "../read-only-request.js";
+import { asReadOnlyRequest, inReadOnlyRequest } from "../read-only-request.js";
 import { openQuietWorld, type QuietWorld } from "../../test/quiet-world.js";
+
+test("Direct Chat reads the captured catalog without spawning an installed agy", () => {
+  const dir = mkdtempSync(join(tmpdir(), "quiet-agy-"));
+  const store = openStore(":memory:");
+  try {
+    writeFileSync(join(dir, "agy"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+    vi.stubEnv("PATH", dir);
+    expect(locateDirectChatBinary("gemini")).not.toBeNull();
+    recordAgyCatalog([{ id: "gemini-example-low", label: "Example (Low)" }], store);
+    effects.list.length = 0;
+    effects.on = true;
+    const models = asReadOnlyRequest(() => listDirectChatSubscriptionModels(store, dir));
+    expect(models.some(row => row.id === "gemini-example")).toBe(true);
+    expect(effects.list).toEqual([]);
+  } finally {
+    effects.on = false;
+    vi.unstubAllEnvs();
+    store.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
 
 test("background installation status never runs the command-only agent ancestry probe", () => {
   const probe = vi.spyOn(prompt, "underAgent").mockImplementation(() => { throw Error("status read probed process ancestry"); });

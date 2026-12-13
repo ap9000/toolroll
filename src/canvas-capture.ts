@@ -29,6 +29,7 @@ export interface CanvasCaptureStatus {
 }
 
 export interface CanvasCaptureStartInput {
+  fullResolution?: boolean;
   projectId: string;
   repo: string;
   target: "all" | "web" | "app";
@@ -66,14 +67,14 @@ function offlineDocument(html: string): string {
   return head(policy + "; frame-src data:") + `<iframe sandbox style="position:fixed;inset:0;border:0;width:100%;height:100%" src="data:text/html;charset=utf-8;base64,${child}"></iframe>`;
 }
 
-async function render(browser: string, argsForPage: readonly string[], html: string, viewport: string, signal: AbortSignal): Promise<Buffer> {
+async function render(browser: string, argsForPage: readonly string[], html: string, viewport: string, fullResolution: boolean, signal: AbortSignal): Promise<Buffer> {
   const profile = mkdtempSync(join(tmpdir(), "so-cmd-canvas-browser-"));
   try {
     const page = join(profile, "preview.html");
     const shot = join(profile, "screen.png");
     writeFileSync(page, offlineDocument(html), { flag: "wx", mode: 0o600 });
     const args = chromeLaunchArgs([
-      ...argsForPage, `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check",
+      ...argsForPage, ...(fullResolution ? ["--force-device-scale-factor=2"] : []), `--user-data-dir=${profile}`, "--no-first-run", "--no-default-browser-check",
       "--disable-background-networking", "--disable-extensions", "--disable-sync", "--disable-quic",
       "--host-resolver-rules=MAP * ~NOTFOUND", "--proxy-server=http://offline.invalid:80", "--proxy-bypass-list=<-loopback>",
       `--window-size=${viewport}`, `--screenshot=${shot}`, pathToFileURL(page).href,
@@ -118,7 +119,7 @@ export class CanvasCaptureManager {
   private readonly browserResolver: (() => string | null) | undefined;
   private readonly onUpdated: (() => void) | undefined;
   private readonly executeOverride: CanvasCaptureRunnerDeps["execute"] | undefined;
-  private readonly jobs = new Map<string, { digest: string | null; job: CanvasCaptureStatus }>();
+  private readonly jobs = new Map<string, { fullResolution: boolean; digest: string | null; job: CanvasCaptureStatus }>();
   private readonly shutdown = new AbortController();
   private pending: Promise<void> | undefined;
   private activeProject: string | null = null;
@@ -166,7 +167,7 @@ export class CanvasCaptureManager {
     const web = (input.target === "all" || input.target === "web") && input.surface === undefined;
     const existing = this.jobs.get(input.repo);
     if (existing?.job.state === "running") {
-      if (web && (input.digest === undefined || input.digest === existing.digest)) {
+      if (web && existing.fullResolution === (input.fullResolution === true) && (input.digest === undefined || input.digest === existing.digest)) {
         return this.status(input.projectId, input.repo);
       }
       return busyCapture(input.projectId, this.digest(input.repo) !== null);
@@ -188,7 +189,7 @@ export class CanvasCaptureManager {
       finishedAt: null,
       capabilities,
     };
-    this.jobs.set(input.repo, { digest: config?.digest ?? null, job });
+    this.jobs.set(input.repo, { fullResolution: input.fullResolution === true, digest: config?.digest ?? null, job });
     if (!config || !web || (input.digest !== undefined && input.digest !== config.digest)) {
       job.state = "failed";
       job.progress = null;
@@ -209,7 +210,7 @@ export class CanvasCaptureManager {
       checkAccess();
       if (this.digest(input.repo) !== config.digest) throw new Error(SETUP);
       if (this.executeOverride) return this.executeOverride(input, updateProgress);
-      return this.captureWeb(home, input.repo, config, updateProgress, checkAccess);
+      return this.captureWeb(home, input.repo, config, updateProgress, checkAccess, input.fullResolution === true);
     };
 
     this.pending = run().then(count => {
@@ -232,7 +233,7 @@ export class CanvasCaptureManager {
     return { ...job };
   }
 
-  private async captureWeb(home: string, repo: string, config: StaticCapture | ServerCapture, progress: (line: string) => void, checkAccess: () => void): Promise<number> {
+  private async captureWeb(home: string, repo: string, config: StaticCapture | ServerCapture, progress: (line: string) => void, checkAccess: () => void, fullResolution: boolean): Promise<number> {
     const check = () => {
       checkAccess();
       this.shutdown.signal.throwIfAborted();
@@ -271,8 +272,8 @@ export class CanvasCaptureManager {
         progress(`Starting the capture server on port ${config.port}…`);
         const { renderLive } = await import("./canvas-browser.js");
         await withCanvasServer(repo, config, this.deps.fence, check, this.shutdown.signal,
-          read => capture((browser, index, size) => renderLive(browser, config.port, config.pages[index]!.path, size, read, this.shutdown.signal)));
-      } else await capture((browser, index, size) => render(browser, config.args, config.pages[index]!.html, size, this.shutdown.signal));
+          read => capture((browser, index, size) => renderLive(browser, config.port, config.pages[index]!.path, size, read, this.shutdown.signal, fullResolution)));
+      } else await capture((browser, index, size) => render(browser, config.args, config.pages[index]!.html, size, fullResolution, this.shutdown.signal));
       check();
       if (realpathSync(staging) !== staging) throw new Error("Check your Canvas cache folder.");
       for (const file of files) renameSync(join(staging, file), join(out, file));

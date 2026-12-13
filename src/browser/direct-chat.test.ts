@@ -63,3 +63,27 @@ test.each([false, true])("reply stays blocked when the selected agent cannot tak
   await act(async () => { form.dispatchEvent(submit); });
   expect(submit.defaultPrevented).toBe(true);
 });
+
+test.each(["Check the totals", "Check the totals\nThen list the changes"])("only the submitted request clears the draft %s", async text => {
+  const view: BrowserDirectChatDetailView = {
+    kind: "direct-chat-detail", id: "draft", title: "Review", project: "Sample",
+    provider: "claude", providerLabel: "Claude", modelId: "sonnet", running: false, isLegacy: false,
+    turns: [], diff: { unread: false, changedFiles: [], diffText: "", truncated: false }, ships: [], reviewAgain: false, requestId: "1".repeat(32),
+    agents: [{ id: "claude", label: "Claude", ready: true, mark: null, reason: null, fix: null }],
+  };
+  const key = "toolroll.direct-draft:draft";
+  sessionStorage.setItem(key, JSON.stringify({ text, turn: "previous", undo: ["Check"] }));
+  const render = async (requestId: string) => {
+    const turn = { id: requestId, requestId, userPrompt: text.replace(/\n/g, "\r\n"), statusLabel: "Done", assistantText: "OK", errorText: null };
+    await act(async () => root.render(createElement(DirectChatDetailView, { view: { ...view, turns: [turn] } })));
+  };
+  await render("other");
+  const reply = host.querySelector<HTMLTextAreaElement>("#direct-chat-reply")!;
+  expect(reply.value).toBe(text);
+  await act(async () => { reply.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+  await render("another");
+  expect(JSON.parse(sessionStorage.getItem(key)!)).toMatchObject({ text, undo: ["Check"], submitted: view.requestId });
+  await render(view.requestId);
+  expect(reply.value).toBe("");
+  expect(sessionStorage.getItem(key)).toBeNull();
+});

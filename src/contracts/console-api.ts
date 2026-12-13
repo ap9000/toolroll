@@ -197,7 +197,7 @@ export const CONSOLE_FORMS = {
   monitoring: formContract("POST /settings/monitoring", ["password", "webhook", "folder", "traces", "header-name", "header-value", "rotate"]),
   toolsConnect: formContract("POST /settings/tools/connect", ["repo", "also", "service", "template", "kit", "shown", "password", "access"]),
   toolsChange: formContract("POST /settings/tools/change", ["repo", "shown", "action", "name", "password", "catalog", "transport", "target", "secrets", "import", "secret", "value"]),
-  appearance: formContract("POST /settings/appearance", ["accent", "quiet", "return", "swipeDecide", "theme"]),
+  appearance: formContract("POST /settings/appearance", ["palette", "accent", "interface", "migrate", "quiet", "return", "scheme", "swipeDecide", "theme"]),
   models: formContract("POST /settings/models/check, /settings/models/watch, /settings/models/update", ["enabled", "tool"]),
   // The one Models editor (docs/plans/spend-dashboard.md slice 3): every role at a scope in one save, or a previewed
   // preset or switch; the digest is what the page showed, and the change digest what the preview showed.
@@ -285,12 +285,13 @@ export const CONSOLE_FORMS = {
   leadEnd: formContract("POST /chat/mate/end", ["return"]),
   leadStop: formContract("POST /chat/mate/stop", ["return", "turn"]),
   // The engine API's take-back is the same act, read the same way (a JSON body becomes these fields).
+  leadReorder: formContract("POST /engine/chat/reorder", ["expected", "order", "task", "project"]),
   leadTakeBack: formContract("POST /chat/mate/take-back, /engine/chat/take-back", ["messageId", "task", "project", "return"]),
   leadQueuedRemove: formContract("POST /chat/queued/<message>/remove", ["return"]),
   // Standing Directions (a form or a JSON body; the shared mutation guard runs either way). Update and remove are
   // PATCH and DELETE rows, outside this POST inventory.
   directionsAdd: formContract("POST /api/directions, /engine/directions", ["text", "scope", "enabled", "source"]),
-  canvasCapture: formContract("POST /engine/canvas/capture", ["repo", "digest"]),
+  canvasCapture: formContract("POST /engine/canvas/capture", ["repo", "digest", "fullResolution"]),
   // The Shared Browser (browser.v1): an approver's, instance-wide. A takeover may carry one human input; a fill names a
   // 1Password item and field, never a secret.
   browserOpen: formContract("POST /api/browser/open, /engine/browser/open", ["profile", "url", "takeover"]),

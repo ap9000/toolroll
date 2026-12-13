@@ -4,6 +4,16 @@ import ToolrollCore
 import ToolrollSharedUI
 import struct ToolrollShared.HomeDecision
 
+@MainActor
+func canStopFromKeyboard() -> Bool {
+    guard let event = NSApp.currentEvent, event.type == .keyDown else { return true }
+    guard !event.isARepeat, NSApp.keyWindow?.attachedSheet == nil else { return false }
+    let responder = NSApp.keyWindow?.firstResponder
+    return !(responder is TerminalInputResponder) && (responder as? NSTextInputClient)?.hasMarkedText() != true
+}
+
+protocol TerminalInputResponder {}
+
 struct WorkHomeView: View {
     @Bindable var store: WorkbenchStore
     @State private var isComposerDropTargeted = false
@@ -188,6 +198,7 @@ struct WorkHomeView: View {
                                     Spacer(minLength: 6)
                                     if store.liveLeadTurn?.turnId != nil {
                                         Button {
+                                            guard canStopFromKeyboard() else { return }
                                             Task { await store.stopLeadTurn() }
                                         } label: {
                                             HStack(spacing: 4) {
@@ -201,6 +212,7 @@ struct WorkHomeView: View {
                                             .padding(.vertical, 4)
                                         }
                                         .buttonStyle(.plain)
+                                        .keyboardShortcut(.cancelAction)
                                     }
                                 }
 
@@ -252,6 +264,33 @@ struct WorkHomeView: View {
             if currentGear == .lead, let problem = store.leadChat.problem, !problem.isEmpty,
                problem != store.workDraft.problem {
                 Text(verbatim: problem).font(.callout).foregroundStyle(ToolrollPalette.danger)
+            }
+            if currentGear == .lead {
+                let waiting = store.leadChat.queued.filter { $0.status == "queued" }
+                if waiting.count > 1 {
+                    let ids = waiting.map(\.id)
+                    DisclosureGroup("Queued (\(waiting.count))") {
+                        ScrollView {
+                            ForEach(Array(waiting.enumerated()), id: \.element.id) { index, message in
+                                HStack {
+                                    Text(message.text.isEmpty ? "Attachment" : message.text)
+                                        .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                                    Button("Earlier") { Task { await store.moveLeadMessage(message.id, to: index - 1, expected: ids) } }
+                                        .disabled(index == 0)
+                                    Button("Later") { Task { await store.moveLeadMessage(message.id, to: index + 1, expected: ids) } }
+                                        .disabled(index + 1 == ids.count)
+                                }
+                                .contentShape(Rectangle())
+                                .draggable("toolroll-queue-\(message.id)")
+                                .dropDestination(for: String.self) { items, _ in
+                                    guard let id = ids.first(where: { items == ["toolroll-queue-\($0)"] }) else { return false }
+                                    Task { await store.moveLeadMessage(id, to: index, expected: ids) }
+                                    return true
+                                }
+                            }
+                        }.frame(maxHeight: 144)
+                    }
+                }
             }
             unifiedComposer
         }
@@ -514,6 +553,7 @@ struct WorkHomeView: View {
             .foregroundStyle(ToolrollPalette.ink)
             .lineLimit(1...6)
             .focused($quickPromptFocused)
+            .draftHistory(store: store, thread: "home", focused: quickPromptFocused, draft: $store.workDraft)
             .onSubmit { submitQuickPrompt() }
             .padding(.horizontal, 2)
             .padding(.top, 2)

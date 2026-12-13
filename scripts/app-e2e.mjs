@@ -1408,23 +1408,30 @@ await journey("console", SCRIPTED, "Scheduled work: an old link to routines land
   return { landed: new URL(page.url()).pathname };
 });
 
-await journey("pages", SCRIPTED, "Settings: the theme switches to dark and the accent to Emerald, and both stay", [], async () => {
-  // Settings → General → Appearance: the theme is three buttons; Emerald is no longer one of the six listed accents,
-  // so it goes in as your own colour (the same stored accent).
+await journey("pages", SCRIPTED, "Settings: the color scheme, theme and accent persist across pages", [], async () => {
+  await watchHydration(page);
   await page.goto(`${base}/settings/general#appearance`);
-  await Promise.all([page.waitForNavigation(), page.click('form[action="/settings/appearance"] button[value="dark"]')]);
-  await page.locator("details.k-disclose:has(#accent-own)").evaluate(el => { el.open = true; });
-  await page.fill("#accent-hex", "#009473");
-  if (!(await kitSave(page, page.locator("#accent-own")))) throw new Error("the accent had nothing to save");
+  await untilHydrated(page);
+  const option = (group, name) => page.getByRole("group", { name: group, exact: true }).getByRole("button", { name, exact: true });
+  const theme = name => page.getByRole("radiogroup", { name: "Theme" }).getByRole("radio", { name, exact: true });
+  const choose = async control => {
+    const [saved] = await Promise.all([
+      page.waitForResponse(r => new URL(r.url()).pathname === "/settings/appearance" && r.request().method() === "POST"),
+      control.click(),
+    ]);
+    if (!saved.ok() || !(await saved.json()).saved) throw new Error("Appearance didn't save");
+  };
+  await choose(option("Color scheme", "Dark"));
+  await choose(theme("Fern Print"));
+  await choose(option("Accent", "Theme"));
   await page.goto(`${base}/chat`);
-  if ((await page.locator("html").getAttribute("data-theme")) !== "dark") throw new Error("the theme didn't stay dark");
-  if ((await page.locator('style[data-accent="#009473"]').count()) !== 1) throw new Error("the accent didn't stay Emerald");
+  const look = await page.locator("html").evaluate(el => [el.dataset.scheme, el.dataset.theme, el.dataset.accent]);
+  if (look.join("/") !== "dark/fern-print/theme") throw new Error(`Chat opened with ${look.join("/")}`);
   await page.goto(`${base}/settings/general#appearance`);
-  await Promise.all([page.waitForNavigation(), page.click('form[action="/settings/appearance"] button[value="system"]')]);
-  await page.selectOption("#accent select[name=accent]", "#c0267e");
-  if (!(await kitSave(page, page.locator("#accent")))) throw new Error("the accent had nothing to save");
-  await page.goto(`${base}/chat`);
-  if ((await page.locator('style[data-accent="#c0267e"]').count()) !== 1) throw new Error("the accent didn't go back to Chart magenta");
+  await untilHydrated(page);
+  if (await theme("Fern Print").getAttribute("aria-checked") !== "true") throw new Error("The saved theme wasn't selected");
+  await choose(theme("System"));
+  await choose(option("Color scheme", "Auto"));
 });
 
 await journey("pages", SCRIPTED, "Search finds the project and a task", [], async () => {
@@ -2099,8 +2106,9 @@ await journey("maya", SCRIPTED, "The lead and its subagents in one place: Settin
 });
 
 await journey("maya", SCRIPTED, "The lead queue: a message sent while the lead answers is saved, shows Queued with Remove, and runs next by itself, in order", ["Turn the lead chat on (first-run setup, with your password)"], async () => {
-  script(
-    { role: "lead", when: [/Summarise the refunds, slowly/], answer: { delayMs: 5_000, steps: [{ text: "Refunds summarised.", calls: [] }] } },
+  const [hold] = script(
+    { role: "lead", when: [/Summarise the refunds, slowly/], hold: true, answer: { steps: [{ text: "Refunds summarised.", calls: [] }] } },
+    { role: "lead", when: [/Check which refunds are overdue/], answer: { steps: [{ text: "Overdue refunds checked.", calls: [] }] } },
     { role: "lead", when: [/Then list the open questions/], answer: { steps: [{ text: "Open questions listed.", calls: [] }] } },
   );
   await page.goto(`${base}/chat`);
@@ -2122,7 +2130,18 @@ await journey("maya", SCRIPTED, "The lead queue: a message sent while the lead a
   await say("Then list the open questions.");
   await waitFor(page.locator('[data-queue-state="queued"]').first(), "the second message shown Queued", { timeoutMs: 15_000 });
   if (await page.locator('[data-queue-state="queued"] .so-queued-remove').count() !== 1) throw new Error("the queued message has no Remove");
-  await until("both replies, in order", async () => (await messages.count()) >= before + 4 && rows("SELECT 1 FROM lead_queue WHERE status = 'answered'").length === 1, { timeoutMs: w.scripted ? 60_000 : 2 * REAL_TURN_MS });
+  await say("Check which refunds are overdue.");
+  const waiting = messages.filter({ has: page.locator('[data-queue-state="queued"]') });
+  const overdue = waiting.filter({ hasText: "Check which refunds are overdue." });
+  const [edit] = await Promise.all([
+    page.waitForResponse(r => new URL(r.url()).pathname === "/engine/chat/reorder" && r.request().method() === "POST"),
+    overdue.getByRole("button", { name: "Earlier", exact: true }).click(),
+  ]);
+  if (!edit.ok() || !(await edit.json()).ok) throw new Error(`Queue move failed (HTTP ${edit.status()})`);
+  await until("the moved message to come first", async () =>
+    (await waiting.first().innerText()).includes("Check which refunds are overdue."));
+  writeFileSync(join(w.provider.dir, "release-" + hold), "");
+  await until("the three replies in the chosen order", async () => (await messages.count()) >= before + 6 && rows("SELECT 1 FROM lead_queue WHERE status = 'answered'").length === 2, { timeoutMs: w.scripted ? 60_000 : 2 * REAL_TURN_MS });
   const order = (await messages.allInnerTexts()).slice(before).map(one => one.replace(/\s+/g, " "));
   // The order the product guarantees, whatever a real lead says: the queued message waited for the first turn to end
   // and got the next turn of its own; each turn's reply is recorded under its turn, and the thread shows them in order.
@@ -2146,7 +2165,10 @@ await journey("maya", SCRIPTED, "The lead queue: a message sent while the lead a
   if (w.scripted && !(at("Summarise the refunds") < at("Refunds summarised") && at("Refunds summarised") < at("Open questions listed") && at("Then list the open questions") < at("Open questions listed")))
     throw new Error(`out of order: ${JSON.stringify(order)}`);
   const statuses = rows("SELECT status FROM lead_queue").map(one => one.status);
-  if (statuses.length !== 1 || statuses[0] !== "answered") throw new Error(`lead queue rows: ${JSON.stringify(statuses)}`);
+  const moved = rows("SELECT turn FROM lead_message WHERE role = 'operator' AND text = 'Check which refunds are overdue.'")[0];
+  if (!(moved?.turn > first && moved.turn < second && (!w.scripted || (at("Refunds summarised") < at("Overdue refunds checked") && at("Overdue refunds checked") < at("Open questions listed")))))
+    throw new Error("Delivery did not follow the edited queue.");
+  if (statuses.length !== 2 || statuses.some(status => status !== "answered")) throw new Error(`lead queue rows: ${JSON.stringify(statuses)}`);
   await shot("lead-queue-answered");
   return { order };
 });
@@ -3513,6 +3535,19 @@ async function laptopReady(id, after = 0) {
   await until(`${id}'s review to settle`, async () => laptopRows(`SELECT state FROM build_review WHERE run = ${run.id}`).every(one => one.state !== "pending"), { timeoutMs: 120_000, everyMs: 500 });
   return run;
 }
+async function waitForSampleProject(on) {
+  await until("the project step done", async () => {
+    const later = on.getByRole("link", { name: "Later", exact: true });
+    if (await later.count()) {
+      await Promise.all([on.waitForNavigation(), later.click()]);
+      await waitFor(on.locator("[data-welcome]"), "Welcome after deferring appearance", { seen: () => saysNow(on) });
+    }
+    if (await on.locator('[data-step="project"][data-done="1"]').count() > 0) return true;
+    await on.reload();
+    return false;
+  }, { timeoutMs: 90_000, everyMs: 1000, seen: () => saysNow(on) });
+}
+
 /** Approve a laptop task's plan on its page as the local owner: no password field, no password dialog. */
 async function approveLocally(on, base, id) {
   await until(`${id}'s plan`, async () => laptopRows(`SELECT 1 FROM task_scope WHERE task_id = '${id}'`).length > 0 && laptopRows(`SELECT plan FROM task_ref WHERE external_id = '${id}'`)[0]?.plan === "drafted",
@@ -3628,11 +3663,7 @@ await journey("easy-start", SCRIPTED, "A new laptop install opens signed in with
   await Promise.all([on.waitForNavigation(), on.locator('form[action="/welcome/sample"] button').click()]);
   // Added at once; the builder `up` runs takes it on within a moment (no "Start taking work" for a person to press).
   const addedAt = Date.now();
-  await until("the project step done", async () => {
-    if (await on.locator('[data-step="project"][data-done="1"]').count() > 0) return true;
-    await on.reload();
-    return false;
-  }, { timeoutMs: 90_000, everyMs: 1000, seen: () => saysNow(on) });
+  await waitForSampleProject(on);
   w.say(`the sample project was taking work ${Math.round((Date.now() - addedAt) / 1000)} s after it was added`);
   if (laptopRows("SELECT action, detail FROM action_ledger WHERE action LIKE '%project%' OR action LIKE '%repo%'").length === 0) w.say("note: no ledger line names the project added");
   // Choosing the agent (the first start's own choice, or "Use this one") started the models on its default preset:
@@ -3890,11 +3921,7 @@ await journey("direct-chat", SCRIPTED, "Direct Chat's pickers on a laptop instal
     const use = on.locator('[data-agent="claude"] button', { hasText: "Use this one" });
     if (await use.count() > 0) await Promise.all([on.waitForNavigation(), use.click()]);
     await Promise.all([on.waitForNavigation(), on.locator('form[action="/welcome/sample"] button').click()]);
-    await until("the sample project", async () => {
-      if (await on.locator('[data-step="project"][data-done="1"]').count() > 0) return true;
-      await on.reload();
-      return false;
-    }, { timeoutMs: 90_000, everyMs: 1000, seen: () => saysNow(on) });
+    await waitForSampleProject(on);
 
     // The inventory every picker reads: each agent Toolroll can chat with, ready or marked with why not and the fix.
     const inventory = await until("the agent inventory with every agent checked", async () => {
@@ -3910,6 +3937,12 @@ await journey("direct-chat", SCRIPTED, "Direct Chat's pickers on a laptop instal
     const shown = await agentsOffered.evaluateAll(all => all.map(one => ({ id: one.getAttribute("data-direct-chat-agent"), ready: one.getAttribute("data-direct-chat-agent-ready"), text: (one.textContent ?? "").replace(/\s+/g, " ").trim() })));
     /** Choose an agent in the picker. */
     const pick = id => on.selectOption("#dc-agent-select", id);
+    const selected = await on.inputValue("#dc-agent-select");
+    const [setup] = await Promise.all([on.context().waitForEvent("page"), pick("add-provider")]);
+    await setup.waitForURL(/\/settings\/agents#providers$/);
+    await setup.waitForSelector("#providers");
+    await setup.close();
+    if (await on.inputValue("#dc-agent-select") !== selected) throw new Error("Opening provider setup changed the selected agent.");
     // Every chat agent once, in the inventory's order; no other.
     if (JSON.stringify(shown.map(one => one.id)) !== JSON.stringify(expected)) throw new Error(`the picker offers ${shown.map(one => one.id).join(", ")}; the inventory has ${expected.join(", ")}`);
     for (const agent of inventory) {
@@ -3977,6 +4010,16 @@ await journey("direct-chat", SCRIPTED, "Direct Chat's pickers on a laptop instal
     await pickerShots(on, "5b-chat-unready");
     if (rowsOf("SELECT provider FROM direct_chat_thread")[0]?.provider !== "claude" || rowsOf("SELECT COUNT(*) AS n FROM direct_chat_turn WHERE switched_from_provider IS NOT NULL")[0]?.n !== 0) throw new Error("picking an agent that can't chat switched the chat");
     await on.reload();
+
+    const replyDraft = on.locator("#direct-chat-reply");
+    await replyDraft.fill("Explain the discount.");
+    await replyDraft.fill("Explain the discount and show an example.");
+    await on.reload();
+    await until("the reply draft to return", async () => (await replyDraft.inputValue()).endsWith("an example."));
+    await replyDraft.press("Control+z");
+    if (await replyDraft.inputValue() !== "Explain the discount.") throw new Error("Reload lost the previous reply edit.");
+    await replyDraft.press("Control+Shift+z");
+    if (!(await replyDraft.inputValue()).endsWith("an example.")) throw new Error("Redo lost the latest reply edit.");
 
     // A refused model: the turn stops, and the chat says why in plain words.
     const refusal = "Claude Fable isn't available on this plan. Choose another model.";

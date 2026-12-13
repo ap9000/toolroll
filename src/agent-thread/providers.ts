@@ -2,21 +2,20 @@
  * Agent provider definitions, stream parsers, subscription model catalog,
  * child environment sanitization, turn launcher, and Codex transport for `agent-thread`.
  */
-import { execFile, spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { TextDecoder } from "node:util";
 import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider, type AcpProviderId } from "../acp-agents.js";
-import { runnerPathOf } from "../acp-inspect.js";
 import { plainAgentEnv } from "../agent-fence.js";
 import { resolveExecutable } from "../attest.js";
 import { currentBootId } from "../boot-identity.js";
 import { createContainer, currentContainment, type Container } from "../containment.js";
 import { cleanLiveText, HIDDEN_LINE, liveSecretHit } from "../live-records.js";
 import { currentMachineId } from "../machine-identity.js";
-import { parseAgyCatalog, recordAgyCatalog } from "../model-catalog.js";
+import { parseAgyCatalog, readCapturedAgyCatalog, type AgyCatalogModel } from "../model-catalog.js";
 import { isOwnEnv } from "../names.js";
 import { parsePiJsonlLine } from "../pi-rpc.js";
 import { processMayBeAlive } from "../process-liveness.js";
@@ -228,12 +227,13 @@ export function readCodexSubscriptionModels(homeDir = homedir()): CodexCacheEntr
 type AgyParsedCatalog = { models: DirectChatModelOption[]; variantMap: Map<string, string> };
 const AGY_EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"] as const;
 export function parseAgyModelsOutput(stdout: string): AgyParsedCatalog {
+  return groupAgyModels(parseAgyCatalog(stdout));
+}
+
+function groupAgyModels(rows: readonly AgyCatalogModel[]): AgyParsedCatalog {
   const variantMap = new Map<string, string>(), grouped = new Map<string, { id: string; label: string; efforts: string[]; contextWindow: number | null }>(), order: string[] = [];
-  for (const rawLine of stdout.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (line === "" || line.toLowerCase().startsWith("fetching ")) continue;
-    const [p0 = "", p1 = ""] = line.split(/\t+/), rawId = p0.trim(), rawLabel = p1.trim();
-    if (rawId === "" || /\s/.test(rawId) || rawId.startsWith("claude-")) continue;
+  for (const { id: rawId, label: rawLabel } of rows) {
+    if (rawId.startsWith("claude-")) continue;
     const m = /^(.+)-(low|medium|high|xhigh|max)$/.exec(rawId);
     if (m) {
       const baseId = m[1]!, eff = m[2]!;
@@ -247,28 +247,16 @@ export function parseAgyModelsOutput(stdout: string): AgyParsedCatalog {
   return { variantMap, models: order.map(id => { const g = grouped.get(id)!; const sorted = [...g.efforts].sort((a, b) => AGY_EFFORT_ORDER.indexOf(a as (typeof AGY_EFFORT_ORDER)[number]) - AGY_EFFORT_ORDER.indexOf(b as (typeof AGY_EFFORT_ORDER)[number])); return { provider: "gemini", id: g.id, label: g.label, efforts: sorted, defaultEffort: sorted.includes("high") ? "high" : (sorted[0] ?? null), contextWindow: g.contextWindow }; }) };
 }
 
-let cachedAgy: { fetchedAt: number; parsed: AgyParsedCatalog } | null = null, agyFetchInFlight = false;
-export function warmAgyCatalog(homeDir = homedir()): void {
-  if (agyFetchInFlight || (cachedAgy !== null && Date.now() - cachedAgy.fetchedAt < 10 * 60_000)) return;
-  const bin = resolveExecutable("agy", runnerPathOf({ home: homeDir }))
-    ?? [`${homeDir}/.local/bin/agy`, `${homeDir}/.gemini/bin/agy`, "/opt/homebrew/bin/agy", "/usr/local/bin/agy"].find(p => existsSync(p));
-  if (!bin) return;
-  agyFetchInFlight = true;
-  execFile(bin, ["models"], { timeout: 6_000, maxBuffer: 256 * 1024, env: codingEnvironment() }, (err, stdout) => {
-    agyFetchInFlight = false;
-    if (err || typeof stdout !== "string" || stdout.trim() === "") return;
-    const parsed = parseAgyModelsOutput(stdout);
-    if (parsed.models.length > 0) {
-      cachedAgy = { fetchedAt: Date.now(), parsed };
-      recordAgyCatalog(parseAgyCatalog(stdout));
-    }
-  });
+// Checks populate the per-store catalog. Picker reads never run the CLI.
+function agyCatalog(store?: Store): AgyParsedCatalog {
+  const rows = store ? readCapturedAgyCatalog(store) : [];
+  return groupAgyModels(rows);
 }
-export function resolveAgyModelForEffort(modelId: string, effort: DirectChatEffort | null): string {
+export function resolveAgyModelForEffort(modelId: string, effort: DirectChatEffort | null, store?: Store): string {
   const trimmed = modelId.trim();
   if (trimmed === "") return trimmed;
   const eff = effort ?? "high", baseId = /^(.+)-(low|medium|high|xhigh|max)$/.exec(trimmed)?.[1] ?? trimmed;
-  const variant = cachedAgy?.parsed.variantMap.get(`${baseId}:${eff}`);
+  const variant = agyCatalog(store).variantMap.get(`${baseId}:${eff}`);
   if (variant) return variant;
   if (baseId === "gemini-4-neon" || baseId === "gemini-4-hydrogen") return `${baseId}-${eff === "max" ? "xhigh" : eff}`;
   if (baseId === "gemini-4-carbon" || baseId === "gemini-4-argon" || baseId === "gemini-3.8-flash") return `${baseId}-${(eff === "xhigh" || eff === "max") ? "high" : eff}`;
@@ -352,7 +340,6 @@ export function acpChatModelOptions(models: (provider: AcpProviderId) => readonl
 }
 
 export function listDirectChatSubscriptionModels(store?: Store, homeDir = homedir()): DirectChatModelOption[] {
-  warmAgyCatalog(homeDir);
   const claudeModels: DirectChatModelOption[] = [
     { provider: "claude", id: "opus", label: "Claude Opus 5.5", efforts: [...CLAUDE_EFFORTS], defaultEffort: "high", contextWindow: 1_000_000 },
     { provider: "claude", id: "sonnet", label: "Claude Sonnet 5.5", efforts: [...CLAUDE_EFFORTS], defaultEffort: "high", contextWindow: 1_000_000 },
@@ -377,12 +364,13 @@ export function listDirectChatSubscriptionModels(store?: Store, homeDir = homedi
       ["gpt-6-astra", "GPT-6 Astra", 272_000, true], ["gpt-6-sol", "GPT-6 Sol", 272_000, true], ["gpt-6-luna", "GPT-6 Luna", 272_000, false],
     ].map(([id, label, ctx, ultra]) => ({ provider: "codex" as const, id: id as string, label: label as string, efforts: ultra ? [...CODEX_DEFAULT_EFFORTS, "ultra"] : [...CODEX_DEFAULT_EFFORTS], defaultEffort: "high", contextWindow: ctx as number }));
   const piModels = readPiConfiguredModels(homeDir);
-  return [...claudeModels, ...codexModels, ...geminiAgyModels(), ...piModels];
+  return [...claudeModels, ...codexModels, ...geminiAgyModels(store), ...piModels];
 }
-/** The models Direct Chat's own Gemini (`agy -p`) offers: agy's catalogue as last read (warmAgyCatalog), else the
+/** The models Direct Chat's own Gemini (`agy -p`) offers: agy's catalogue from the last check, else the
  * known list. Ids are base ids; a turn adds the effort (resolveAgyModelForEffort). */
-export function geminiAgyModels(): DirectChatModelOption[] {
-  return cachedAgy && cachedAgy.parsed.models.length > 0 ? cachedAgy.parsed.models : [
+export function geminiAgyModels(store?: Store): DirectChatModelOption[] {
+  const { models } = agyCatalog(store);
+  return models.length > 0 ? models : [
     ["gemini-4-neon", "Gemini 4 Neon", true], ["gemini-4-carbon", "Gemini 4 Carbon", false], ["gemini-4-argon", "Gemini 4 Argon", false],
     ["gemini-4-hydrogen", "Gemini 4 Hydrogen", true], ["gemini-3.8-flash", "Gemini 3.8 Flash", false],
   ].map(([id, label, xhigh]) => ({ provider: "gemini" as const, id: id as string, label: label as string, efforts: xhigh ? ["low", "medium", "high", "xhigh"] : ["low", "medium", "high"], defaultEffort: "high", contextWindow: 1_000_000 }));
@@ -692,7 +680,7 @@ function parsePiJson(line: string): DirectChatStreamEvent[] {
  * `--mcp-config`, Codex's `-c mcp_servers.<tool>`, and Pi's `--extension` (its tools file is named in the turn's env).
  * `fenced`: the turn runs inside Toolroll's OS fence (chat-turn.ts), so Codex's own sandbox is off, as a Mac build's is
  * (macOS can't run one sandbox inside another); unfenced, Codex keeps its workspace-write sandbox. */
-export function buildProviderCommand(input: { provider: DirectChatProvider; modelId: string; effort?: string | null; prompt: string; sessionId: string | null; toolArgv?: readonly string[]; fenced?: boolean }): string[] {
+export function buildProviderCommand(input: { store?: Store; provider: DirectChatProvider; modelId: string; effort?: string | null; prompt: string; sessionId: string | null; toolArgv?: readonly string[]; fenced?: boolean }): string[] {
   const { provider, modelId, prompt, sessionId } = input, effort = normalizeDirectChatEffort(input.effort, provider), tools = input.toolArgv ?? [];
   // An ACP agent's turn is `toolroll internal acp-turn` from its checked launch (direct-host.ts), never a command built here.
   if (isAcpProvider(provider)) throw new Error(`${ACP_AGENTS[provider].name} chats through its checked ACP launch, not a command line.`);
@@ -708,7 +696,7 @@ export function buildProviderCommand(input: { provider: DirectChatProvider; mode
   if (provider === "pi") {
     return ["--mode", "json", ...PI_CHAT_ISOLATION_ARGV, ...tools, "-p", prompt, ...(modelId && modelId !== "default" ? ["--model", modelId] : []), ...(effort ? ["--thinking", effort] : []), ...(sessionId ? ["--session", sessionId] : [])];
   }
-  const effModel = modelId ? resolveAgyModelForEffort(modelId, effort) : "";
+  const effModel = modelId ? resolveAgyModelForEffort(modelId, effort, input.store) : "";
   return ["-p", prompt.startsWith("-") ? ` ${prompt}` : prompt, "--output-format", "stream-json", "--mode", "auto", "--sandbox", ...(effModel ? ["--model", effModel] : []), ...(effort ? ["--effort", effort] : []), ...(sessionId ? ["--conversation", sessionId] : [])];
 }
 /** What a Pi chat turns off, as a Pi build does (pi-build.ts PI_BUILD_ISOLATION_ARGV) less `--no-session`, since a chat

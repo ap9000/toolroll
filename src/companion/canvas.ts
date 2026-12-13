@@ -492,7 +492,7 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
         approverOf(principal);
         const repo = resolveCanvasProject(scope, params["project"]);
         if (!scope.canSee(repo)) throw new CanvasReadError("not_found", "No such project.");
-        if (Object.keys(params).some(key => !["project", "target", "surface"].includes(key))) {
+        if (Object.keys(params).some(key => !["project", "target", "surface", "fullResolution"].includes(key))) {
           throw new CanvasReadError("invalid_params", "Choose the capture target in Canvas on your Mac.");
         }
         const targetRaw = params["target"];
@@ -515,7 +515,7 @@ export function createCompanionCanvas(deps: CompanionCanvasDeps): CompanionCanva
             action: "canvas capture requested from iPhone", outcome: "requested", source: "work",
             detail: `target=${target} · device ${principal.deviceId} · ${digest ?? "no approval"}`,
           });
-          return captures.start({ projectId: String(params["project"]), repo, target,
+          return captures.start({ fullResolution: params["fullResolution"] === true, projectId: String(params["project"]), repo, target,
             ...(digest ? { digest } : {}), ...(surface !== undefined ? { surface } : {}) }, checkAccess);
         });
         return { status };

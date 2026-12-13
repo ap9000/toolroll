@@ -181,15 +181,24 @@ public struct HomeDecisionLabel: View {
     }
 }
 
-public extension View {
-    @ViewBuilder func homeGlass() -> some View {
+private struct HomeGlass: ViewModifier {
+    @Environment(\.toolrollInterface) var style
+    @Environment(\.accessibilityReduceTransparency) var reduced
+
+    @ViewBuilder func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: DesignTokens.radiusSheet, style: .continuous)
-        if #available(iOS 26, macOS 26, *) {
-            glassEffect(.regular, in: shape)
+        if reduced || style == .classic {
+            content.background(DesignTokens.surfaceCell, in: shape)
+        } else if #available(iOS 26, macOS 26, *) {
+            content.glassEffect(.regular, in: shape)
         } else {
-            background(.regularMaterial, in: shape)
+            content.background(.regularMaterial, in: shape)
         }
     }
+}
+
+public extension View {
+    func homeGlass() -> some View { modifier(HomeGlass()) }
 }
 
 /// The rail follows the height of each step even when its description wraps.

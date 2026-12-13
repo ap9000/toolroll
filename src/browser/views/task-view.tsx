@@ -538,14 +538,22 @@ function ThreadEntry({ item }: { item: BrowserTaskThreadItem }) {
 }
 
 /** The conversation's part of the thread: each message keyed by its time, rendered by the shell (it owns the cards). */
-export type ThreadChat = { entries: { key: string; at: string; node: ReactNode }[]; footer: ReactNode };
+export type ThreadChat = { entries: { key: string; at: string; waiting?: boolean; node: ReactNode }[]; footer: ReactNode };
+
+/** Dates decide where waiting slots fall among events. The server decides which message fills each slot. */
+export function activityOrder<T extends { at: string; waiting?: boolean }>(entries: T[]): T[] {
+  const waiting = entries.filter(entry => entry.waiting);
+  let index = 0;
+  return entries.slice().sort((a, b) => a.at === b.at ? 0 : a.at < b.at ? -1 : 1)
+    .map(entry => entry.waiting ? waiting[index++]! : entry);
+}
 
 /** The thread: server entries and conversation messages in one time order, then the composer. */
 function Thread({ items, chat, chatHref, footer = true }: { items: BrowserTaskThreadItem[]; chat: ThreadChat | null; chatHref: string | null; footer?: boolean }) {
-  const entries = [
+  const entries = activityOrder([
     ...items.map(item => ({ key: `item-${item.key}`, at: item.at, node: <ThreadEntry key={`item-${item.key}`} item={item} /> })),
     ...(chat?.entries ?? []),
-  ].sort((a, b) => a.at === b.at ? 0 : a.at < b.at ? -1 : 1);
+  ]);
   return <section aria-label="Activity" data-task-thread {...(chat === null ? {} : { "data-workspace-chat": "" })} className="k-sec">
     {entries.length === 0 && <KEmpty title="Nothing has happened yet." />}
     <ol className="so-thread">{entries.map(one => one.node)}</ol>

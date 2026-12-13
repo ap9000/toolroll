@@ -1,8 +1,12 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import enum ToolrollShared.ChatImageLimits
 import Testing
 import UniformTypeIdentifiers
+#if canImport(UIKit)
+import UIKit
+#endif
 @testable import ToolrollCompanionCore
 
 // MARK: - Fixtures
@@ -29,7 +33,10 @@ private func photoWithLocation(width: Int, height: Int, type: UTType) -> Data {
         kCGImagePropertyTIFFDictionary: [kCGImagePropertyTIFFModel: "iPhone"],
     ]
     CGImageDestinationAddImage(destination, makeImage(width: width, height: height), properties as CFDictionary)
-    CGImageDestinationFinalize(destination)
+    // ImageIO can advertise HEIC even when its encoder service is unavailable.
+    if !CGImageDestinationFinalize(destination), type == .heic {
+        return photoWithLocation(width: width, height: height, type: .jpeg)
+    }
     return out as Data
 }
 
@@ -64,6 +71,9 @@ func photoLosesLocation() throws {
 func photoDownscaleBound() throws {
     let big = photoWithLocation(width: 4_032, height: 3_024, type: .jpeg)
     let prepared = try ChatImagePrep.prepare(big)
+    let full = try ChatImagePrep.prepare(big, fullResolution: true)
+    #expect(full.pixelSize == CGSize(width: 4032, height: 3024))
+    #expect(!JPEGMetadata.carriesMetadata(full.data))
     let size = try #require(prepared.pixelSize)
     #expect(max(size.width, size.height) <= CGFloat(ChatImagePrep.maxPixels))
     #expect(max(size.width, size.height) == 2_048)
@@ -461,3 +471,24 @@ func cancelDrainRace() async throws {
     #expect(await canceller.drain { id in await log.record(id); return true }.isEmpty)
     #expect(await canceller.unconfirmed.isEmpty)
 }
+
+@Test("Full resolution checks both the long edge and total pixel count before encoding")
+func fullResolutionLimits() throws {
+    #expect(ChatImageLimits.accepts(width: 8_192, height: 1))
+    #expect(ChatImageLimits.accepts(width: 8_000, height: 5_000))
+    #expect(!ChatImageLimits.accepts(width: 8_000, height: 5_001))
+    #expect(!ChatImageLimits.accepts(width: 1, height: 8_193))
+    let wide = photoWithLocation(width: 8_193, height: 16, type: .jpeg)
+    #expect(throws: ChatPrepError.dimensions) { try ChatImagePrep.prepare(wide, fullResolution: true) }
+    #expect(try ChatImagePrep.prepare(wide).pixelSize?.width == 2_048)
+}
+
+#if canImport(UIKit)
+@Test("Camera and pasted photos use oriented pixels, including the image scale")
+func cameraAndClipboardLimits() throws {
+    let image = UIImage(cgImage: makeImage(width: 8_193, height: 16), scale: 3, orientation: .right)
+    #expect(throws: ChatPrepError.dimensions) { try ChatImagePrep.prepare(image, filename: "photo.jpg", fullResolution: true) }
+    let reduced = try ChatImagePrep.prepare(image, filename: "pasted.png", fullResolution: false)
+    #expect(reduced.pixelSize == CGSize(width: 4, height: 2_048))
+}
+#endif

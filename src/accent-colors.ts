@@ -1,49 +1,18 @@
 /**
- * The accent a person can choose (Settings → Appearance): the signal colour
- * that marks what waits on a person. Any colour from the picker, with
- * Pantone's Colours of the Year as presets. The default is ink — no hue, like Vercel, Linear and GitHub:
- * the page is black, white and grey, and colour is left to status (building, complete, warning, danger).
- * Chart magenta (the default until 2026-09-30) and violet stay presets. The default's tokens are set by
- * hand in serve.ts (ink and near-white), not derived: derivation would stop at a mid grey in dark.
- * A per-browser preference, like the theme: it lives in the person's
- * `so-accent` cookie (six hex digits) and never in the database.
- *
- * Pure and shared: the server derives the tokens it prints for the cookie's
- * colour, and the picker derives the same tokens to preview a colour live.
+ * The old so-accent cookie stored a custom hex colour. Account migration keeps
+ * the colour scheme and resets the accent to Auto, which follows the theme.
+ * The default ink tokens are set by hand.
  *
  * Each colour keeps its hue and gives up only lightness (and, when needed,
  * chroma to stay in sRGB) until it reads: in light, its text passes 4.5:1 on
- * its own soft wash; in dark, 6:1 on the dark paper. The swatch is the chosen
- * colour; the page uses the readable one.
- *
- * Preset names are Pantone LLC's; the hex values are the published screen
- * approximations. Pantone is not affiliated with Toolroll.
+ * its own soft wash; in dark, 6:1 on the dark paper.
  */
 
 type AccentTokens = { signal: string; hover: string; on: string; soft: string; selection: string };
-export type AccentPreset = { id: string; name: string; year: number | null; hex: string };
 
 export const DEFAULT_ACCENT = "#171717";
 const PAPER_LIGHT = "#ffffff", FRAME_LIGHT = "#efefef", PAPER_DARK = "#161616", INK_DARK = "#0a0a0a";
 
-/** Ink (the default), Signal blue, Chart magenta, Built mint, Violet, then Pantone's colours of the year, newest first. The greys and whites (Sand Dollar 2006,
- * Ultimate Gray 2021, Cloud Dancer 2026) are left out: a grey can't mark what needs a person here. */
-export const ACCENT_PRESETS: AccentPreset[] = ([
-  [null, "Ink", DEFAULT_ACCENT],
-  [null, "Signal blue", "#3b82f6"],
-  [null, "Chart magenta", "#c0267e"],
-  [null, "Built mint", "#16a34a"],
-  [null, "Violet", "#6e56cf"],
-  [2025, "Mocha Mousse", "#a47864"], [2024, "Peach Fuzz", "#ffbe98"], [2023, "Viva Magenta", "#bb2649"],
-  [2022, "Very Peri", "#6667ab"], [2021, "Illuminating", "#f5df4d"], [2020, "Classic Blue", "#0f4c81"],
-  [2019, "Living Coral", "#ff6f61"], [2018, "Ultra Violet", "#5f4b8b"], [2017, "Greenery", "#88b04b"],
-  [2016, "Rose Quartz", "#f7caca"], [2016, "Serenity", "#93a9d1"], [2015, "Marsala", "#964f4c"],
-  [2014, "Radiant Orchid", "#ad5e99"], [2013, "Emerald", "#009473"], [2012, "Tangerine Tango", "#dd4124"],
-  [2011, "Honeysuckle", "#d94f70"], [2010, "Turquoise", "#45b5aa"], [2009, "Mimosa", "#f0c05a"],
-  [2008, "Blue Iris", "#5a5b9f"], [2007, "Chili Pepper", "#9b1b30"], [2005, "Blue Turquoise", "#53b0ae"],
-  [2004, "Tigerlily", "#e2583e"], [2003, "Aqua Sky", "#7bc4c4"], [2002, "True Red", "#bf1932"],
-  [2001, "Fuchsia Rose", "#c74375"], [2000, "Cerulean", "#9bb7d4"],
-] as [number | null, string, string][]).map(([year, name, hex]) => ({ id: name.toLowerCase().replace(/[^a-z0-9]+/g, "-"), name, year, hex }));
 
 // --- colour arithmetic (sRGB ⇄ OKLab), enough to move lightness honestly ---
 type Rgb = [number, number, number];
@@ -105,18 +74,6 @@ function accentTokens(hex: string): { light: AccentTokens; dark: AccentTokens } 
     dark: { signal: dark, hover: atLightness(Math.min(0.99, Ld + 0.06), C, H), on: contrast(dark, INK_DARK) >= 4.5 ? INK_DARK : "#ffffff",
       soft: mix(dark, PAPER_DARK, 0.13), selection: mix(dark, PAPER_DARK, 0.32) },
   };
-}
-
-/** What a person should know before keeping a colour: a grey won't stand out, and a status hue can be mistaken. */
-const STATUS: [string, string, string, string][] = [
-  ["#c4320a", "red", "failures", "a failed one"],
-  ["#218358", "green", "passed checks", "a passed one"], ["#0d74ce", "blue", "running work", "a running one"],
-];
-export function accentNote(hex: string): string | null {
-  const [, chroma, hue] = toOklch(accentTokens(hex).light.signal);
-  if (chroma < 0.04) return "Close to grey, so what needs you won't stand out.";
-  const near = STATUS.find(([one]) => { const d = Math.abs(toOklch(one)[2] - hue); return Math.min(d, 360 - d) < 25; });
-  return near === undefined ? null : `Close to the ${near[1]} used for ${near[2]}, so a task waiting on you can look like ${near[3]}.`;
 }
 
 /** The person's chosen colour from their own cookie ("#rrggbb"); null is chart magenta. */

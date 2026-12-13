@@ -50,3 +50,16 @@ func diffLayoutSyntaxWordsAndCompanionText() {
     #expect(md.runs.allSatisfy { $0.link == nil && $0.imageURL == nil })
     #expect(String(md.characters) == "Run npm test and click")
 }
+
+@Test("A deleted line and its replacement have distinct quotes")
+func quoteSides() {
+    let lines = [DiffLine(kind: "-", text: "```", oldLine: 3), DiffLine(kind: "+", text: "new", newLine: 3)]
+    #expect(DiffReviewEngine.messageQuote(path: "a", range: 3...3, old: true, lines: lines) == "a:3 (old)\n````\n```\n````\n")
+    #expect(DiffReviewEngine.messageQuote(path: "a", range: 3...4, old: false, lines: lines) == nil)
+}
+
+@Test func replyFilePaths() {
+    #expect(DiffReviewEngine.mentions("src/a.swift", in: "See `src/a.swift:3`."))
+    #expect(!DiffReviewEngine.mentions("a.swift", in: "See src/a.swift."))
+    #expect(!DiffReviewEngine.mentions("src/a.swift", in: "See src/a.swift.old"))
+}

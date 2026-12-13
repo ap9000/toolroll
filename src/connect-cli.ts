@@ -17,7 +17,6 @@ import { configBase, namedPath } from './names.js';
 import { parseApiToken } from './api-tokens.js';
 import { TERMINAL_CONNECTION_PROTOCOL, terminalConnectionSchema, type TerminalConnection } from './contracts/terminal-connection.js';
 import { RECOVERY_GENERATION_PATTERN, WORKSPACE_ID_PATTERN } from './workspace-identity-schema.js';
-import { deprecationWarning } from './deprecations.js';
 import { PASSWORD_PROFILE_WARNING } from './password-bearer.js';
 
 export type ConnectOptions = {
@@ -354,8 +353,6 @@ export async function maybeRunConnectCommand(argv: readonly string[], write: (li
     write(json ? envelopeJson({ ...safe, command: 'team connect' }) : text(safe.message));
   };
   try {
-    // D5: `connect` belongs to the deprecated central team service; it still saves the profile remote commands use.
-    stderr(deprecationWarning('connect', 'team'));
     if (argv.includes('--help')) { write(HELP); return 0; }
     const { flags, positions } = parse(argv);
     if (flags.help) { write(HELP); return 0; }

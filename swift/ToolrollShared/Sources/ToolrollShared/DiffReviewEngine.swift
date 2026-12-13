@@ -233,3 +233,33 @@ public enum DiffReviewEngine {
         return (oldStart, newStart)
     }
 }
+
+public extension DiffReviewEngine {
+    static func messageQuote(path: String, start: Int, old: Bool, lines: [String]) -> String {
+        let body = lines.joined(separator: "\n")
+        var fence = "```"
+        while body.contains(fence) { fence += "`" }
+        let end = lines.count > 1 ? "-\(start + lines.count - 1)" : ""
+        return "\(path):\(start)\(end)\(old ? " (old)" : "")\n\(fence)\n\(body)\n\(fence)\n"
+    }
+
+    static func messageQuote(path: String, range: ClosedRange<Int>, old: Bool, lines: [DiffLine]) -> String? {
+        let picked = lines.compactMap { line -> (Int, String)? in
+            guard let n = old ? line.oldLine : line.newLine, range.contains(n) else { return nil }
+            return (n, line.text)
+        }
+        guard picked.first?.0 == range.lowerBound, picked.last?.0 == range.upperBound,
+              picked.enumerated().allSatisfy({ $0.element.0 == range.lowerBound + $0.offset }) else { return nil }
+        return messageQuote(path: path, start: range.lowerBound, old: old, lines: picked.map { $0.1 })
+    }
+}
+
+extension DiffReviewEngine {
+    /// Exact repository paths only. A basename elsewhere in the reply is ambiguous.
+    public static func mentions(_ path: String, in reply: String) -> Bool {
+        guard !path.isEmpty else { return false }
+        let escaped = NSRegularExpression.escapedPattern(for: path)
+        let pattern = #"(?<![\p{L}\p{N}._@/\-])"# + escaped + #"(?![\p{L}\p{N}_@/\-]|\.[\p{L}\p{N}])"#
+        return reply.range(of: pattern, options: .regularExpression) != nil
+    }
+}

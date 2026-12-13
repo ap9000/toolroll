@@ -145,7 +145,11 @@ impl Choice {
     pub fn words(self, s: &Settings) -> String {
         let on = |b: bool| if b { "on" } else { "off" }.to_string();
         match self {
-            Choice::Theme => s.theme.key().to_string(),
+            Choice::Theme => s
+                .theme
+                .named()
+                .map_or(s.theme.key(), |t| t.name)
+                .to_string(),
             Choice::Density => s.density.key().to_string(),
             Choice::Glyphs => s.glyphs.key().to_string(),
             Choice::ListSide => s.list_side.key().to_string(),
@@ -983,7 +987,7 @@ pub fn parse(text: &str) -> (Settings, Vec<String>) {
                 Value::Str(t) if theme_name_ok(t) => wanted_theme = Some((n, t.clone())),
                 _ => bad(
                     &mut warnings,
-                    "terminal, light, dark, high-contrast or a theme saved under [themes.<name>]",
+                    "a built-in theme id or a theme saved under [themes.<name>]",
                     "terminal",
                 ),
             },
@@ -1609,6 +1613,30 @@ impl Prefs {
 
     pub fn change(&mut self, choice: Choice) -> Result<String, String> {
         let value = choice.step(&mut self.settings);
+        self.persist(choice, value)
+    }
+
+    /// A console preference is scoped to this connection. Never copy it into another account's file.
+    pub fn apply_account_theme(&mut self, id: &str) {
+        let Some(choice) = crate::theme::THEMES.iter().find(|item| item.id == id) else {
+            return;
+        };
+        let Some(name) = ThemeName::from_key(choice.id) else {
+            return;
+        };
+        self.settings.theme = name;
+        self.settings.theme_label = None;
+        (self.theme, self.color_warnings) =
+            Theme::build(name, self.depth, self.background, &self.settings.colors);
+    }
+
+    pub fn select_theme(&mut self, choice: &crate::theme::BuiltInTheme) -> Result<String, String> {
+        self.settings.theme = ThemeName::from_key(choice.id).ok_or("Unknown theme")?;
+        self.settings.theme_label = None;
+        self.persist(Choice::Theme, format!("\"{}\"", choice.id))
+    }
+
+    fn persist(&mut self, choice: Choice, value: String) -> Result<String, String> {
         if choice == Choice::Theme {
             let (theme, warnings) = Theme::build(
                 self.settings.theme,
@@ -1657,6 +1685,64 @@ impl Prefs {
         } else {
             first.clone()
         })
+    }
+
+    pub fn theme_choices(&self, cursor: usize, width: u16) -> Vec<Line<'static>> {
+        use ratatui::style::{Modifier, Style};
+        let mut lines = vec![];
+        for (i, item) in crate::theme::THEMES.iter().enumerate() {
+            let c = item.colors(self.theme.dark);
+            let sample = |rgb| {
+                let mut style = Style {
+                    fg: c.color(rgb, self.depth),
+                    ..Style::default()
+                };
+                if matches!(self.depth, Depth::TrueColor | Depth::Ansi256) {
+                    style.bg = c.color(c.terminal_background, self.depth);
+                }
+                style
+            };
+            let mark = if item.id == self.theme.name.palette_id() {
+                "[x]"
+            } else {
+                "[ ]"
+            };
+            let focus = if i == cursor { ">" } else { " " };
+            let label = Span::styled(
+                format!("{focus} {mark} {:<14}", item.name),
+                if i == cursor {
+                    self.theme.ink()
+                } else {
+                    Style::default()
+                },
+            );
+            let mut row = vec![label];
+            if width < 56 {
+                lines.push(Line::from(row));
+                row = vec![Span::raw("  ")];
+            }
+            let mut prompt = sample(c.terminal_foreground);
+            if self.depth != Depth::Ansi16 {
+                prompt.bg = c.color(c.terminal_selection, self.depth);
+            }
+            row.push(Span::styled(" Aa ", sample(c.tint)));
+            row.push(Span::styled("~/", prompt));
+            row.push(Span::styled(
+                " ",
+                sample(c.terminal_cursor).add_modifier(Modifier::REVERSED),
+            ));
+            if self.depth != Depth::Off {
+                for rgb in c.terminal_ansi {
+                    row.push(Span::styled(
+                        " ",
+                        sample(rgb).add_modifier(Modifier::REVERSED),
+                    ));
+                }
+            }
+            lines.push(Line::from(row));
+        }
+        lines.push(Line::raw("Enter to save · Esc to cancel"));
+        lines
     }
 
     /// The settings screen (`?` then `s`, or Settings in the palette): the choices it changes first (the one at
@@ -2085,6 +2171,30 @@ running = "#5aa9ff"
         let (s, w) = parse("notifications.finished = true\ncolors.failed = \"#f00\"");
         assert!(w.is_empty() && s.notify.finished);
         assert_eq!(s.colors, vec![(Role::Failed, Rgb(255, 0, 0))]);
+    }
+
+    #[test]
+    fn appearance_ids_round_trip_at_every_depth() {
+        for choice in crate::theme::THEMES {
+            let (s, warnings) = parse(&format!("theme = \"{}\"\n", choice.id));
+            assert!(warnings.is_empty());
+            assert_eq!(s.theme.palette_id(), choice.id);
+            let mut prefs = Prefs::default();
+            for depth in [Depth::Off, Depth::Ansi16, Depth::Ansi256, Depth::TrueColor] {
+                prefs.depth = depth;
+                prefs.apply_account_theme(choice.id);
+                assert_eq!(prefs.theme.name.palette_id(), choice.id);
+                let lines = prefs.theme_choices(0, 80);
+                assert_eq!(lines.len(), crate::theme::THEMES.len() + 1);
+                if depth == Depth::Off {
+                    assert!(lines.iter().flat_map(|line| &line.spans).all(|s| s
+                        .style
+                        .fg
+                        .is_none()
+                        && s.style.bg.is_none()));
+                }
+            }
+        }
     }
 
     #[test]

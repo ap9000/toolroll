@@ -408,6 +408,7 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
 
 /// `chat.read`'s answer.
 public struct PhoneChat: Codable, Equatable, Sendable {
+    public let waiting: [Int]?
     public let v: Int
     public let key: String
     public let thread: PhoneChatThreadInfo
@@ -419,7 +420,7 @@ public struct PhoneChat: Codable, Equatable, Sendable {
     public let messages: [PhoneChatMessage]
 
     public init(v: Int = 1, key: String, thread: PhoneChatThreadInfo, leadName: String = "Lead", canSend: Bool = true,
-                problem: String? = nil, busy: Bool = false, earlier: Bool = false, messages: [PhoneChatMessage] = []) {
+                problem: String? = nil, busy: Bool = false, earlier: Bool = false, messages: [PhoneChatMessage] = [], waiting: [Int]? = nil) {
         self.v = v
         self.key = key
         self.thread = thread
@@ -427,11 +428,12 @@ public struct PhoneChat: Codable, Equatable, Sendable {
         self.canSend = canSend
         self.problem = problem
         self.busy = busy
+        self.waiting = waiting
         self.earlier = earlier
         self.messages = messages
     }
 
-    private enum CodingKeys: String, CodingKey { case v, key, thread, leadName, canSend, problem, busy, earlier, messages }
+    private enum CodingKeys: String, CodingKey { case v, key, thread, leadName, canSend, problem, busy, earlier, messages, waiting }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -442,6 +444,7 @@ public struct PhoneChat: Codable, Equatable, Sendable {
         canSend = (try? c.decodeIfPresent(Bool.self, forKey: .canSend)) ?? false
         problem = try? c.decodeIfPresent(String.self, forKey: .problem)
         busy = (try? c.decodeIfPresent(Bool.self, forKey: .busy)) ?? false
+        waiting = try? c.decodeIfPresent([Int].self, forKey: .waiting)
         earlier = (try? c.decodeIfPresent(Bool.self, forKey: .earlier)) ?? false
         messages = ((try? c.decodeIfPresent([Lenient<PhoneChatMessage>].self, forKey: .messages)) ?? nil)?.compactMap(\.value) ?? []
     }

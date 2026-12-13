@@ -5,6 +5,7 @@ import Observation
 import SwiftUI
 import ToolrollCore
 import enum ToolrollShared.CanvasNote
+import enum ToolrollShared.ChatImageLimits
 import struct ToolrollShared.WorkActivity
 import UniformTypeIdentifiers
 
@@ -216,6 +217,12 @@ public final class WorkbenchStore {
     private var lastKnownTaskStatuses: [String: TaskStatusTone] = [:]
     private var deletingChatThreadIds: Set<String> = []
     public var isComposingNewWork: Bool = false
+    var expandAgentSetup = false
+    func addProvider() {
+        expandAgentSetup = true
+        isSetupOpen = true
+    }
+
     public var isSetupOpen: Bool = false
     public var isSettledExpanded: Bool = false
     public private(set) var archivedRows: [WorkRow] = []
@@ -411,6 +418,7 @@ public final class WorkbenchStore {
     public init(profileStore: ProfileStore = ProfileStore(), demoMode: Bool = CommandLine.arguments.contains("--demo"), preferences: UserDefaults = .standard) {
         self.profileStore = profileStore
         self.preferences = preferences
+        self.onlyWhenNeeded = preferences.bool(forKey: "toolroll.onlyWhenNeeded")
         self.isSetupOpen = !preferences.bool(forKey: "toolroll.setupCompletedV1")
         let loaded = demoMode ? nil : profileStore.load()
         if demoMode {
@@ -1813,6 +1821,10 @@ public final class WorkbenchStore {
         defaultChatEffort = effort
     }
 
+    var onlyWhenNeeded = false {
+        didSet { preferences.set(onlyWhenNeeded, forKey: "toolroll.onlyWhenNeeded") }
+    }
+
     public var notificationBellBadgeCount: Int {
         needsRows.count + pendingAgentRequests.count + directChatAlerts.filter { !$0.isRead }.count
     }
@@ -1859,7 +1871,7 @@ public final class WorkbenchStore {
         if directChatAlerts.count > 25 {
             directChatAlerts = Array(directChatAlerts.prefix(25))
         }
-        if !(selectedChatThreadId == thread.id && NSApp.isActive) {
+        if (!onlyWhenNeeded || status == "failed") && !(selectedChatThreadId == thread.id && NSApp.isActive) {
             DesktopNotifier.shared.notifyDirectChat(
                 threadId: thread.id,
                 title: status == "failed" ? "Direct Chat failed" : "Direct Chat finished",
@@ -4826,7 +4838,7 @@ public final class WorkbenchStore {
                     subtitle: subtitle,
                     body: row.title
                 )
-            } else if row.status == .finished && prev == .running {
+            } else if row.status == .finished && prev == .running && !onlyWhenNeeded {
                 lastNotifiedTaskId = row.id
                 DesktopNotifier.shared.notify(
                     taskId: row.id,
@@ -5046,7 +5058,7 @@ public final class WorkbenchStore {
         return await sendLeadMessage(message)
     }
 
-    private func encodeLeadImages(from attachments: [ComposerAttachment]) -> [ToolrollClient.LeadImageUpload] {
+    private func encodeLeadImages(from attachments: [ComposerAttachment]) throws -> [ToolrollClient.LeadImageUpload] {
         let imageItems = attachments.filter { $0.kind == .image }.prefix(4)
         var uploads: [ToolrollClient.LeadImageUpload] = []
         for item in imageItems {
@@ -5057,7 +5069,11 @@ public final class WorkbenchStore {
                 pixelSize = NSSize(width: rep.pixelsWide, height: rep.pixelsHigh)
             }
             let maxSide: CGFloat = 1600
-            let scale = min(1.0, maxSide / max(pixelSize.width, pixelSize.height, 1))
+            let full = UserDefaults.standard.bool(forKey: "toolroll.fullResolution")
+            if full && !ChatImageLimits.accepts(width: Int(pixelSize.width), height: Int(pixelSize.height)) {
+                throw ToolrollClientError.refused(ChatImageLimits.dimensionMessage)
+            }
+            let scale = full ? 1.0 : min(1.0, maxSide / max(pixelSize.width, pixelSize.height, 1))
             let targetW = max(1, Int((pixelSize.width * scale).rounded()))
             let targetH = max(1, Int((pixelSize.height * scale).rounded()))
             guard let bitmap = NSBitmapImageRep(
@@ -5106,7 +5122,9 @@ public final class WorkbenchStore {
             } else {
                 continue
             }
-            guard chosenData.count <= 3_500_000 else { continue }
+            guard chosenData.count <= 4 * 1_024 * 1_024 else {
+                throw ToolrollClientError.refused("The encoded image exceeds 4 MB. Choose a smaller image or turn off full resolution.")
+            }
             uploads.append(ToolrollClient.LeadImageUpload(
                 filename: item.displayName,
                 mediaType: mediaType,
@@ -5156,7 +5174,10 @@ public final class WorkbenchStore {
             let url = URL(fileURLWithPath: item.path)
             let uploadData: Data?
             let mime: String
-            if item.kind == .image, let encoded = encodeLeadImages(from: [item]).first, let decoded = Data(base64Encoded: encoded.dataBase64) {
+            if item.kind == .image {
+                guard let encoded = try encodeLeadImages(from: [item]).first, let decoded = Data(base64Encoded: encoded.dataBase64) else {
+                    throw ToolrollClientError.refused("Couldn’t read this image. Choose another image and try again.")
+                }
                 uploadData = decoded
                 mime = encoded.mediaType
             } else if let raw = try? Data(contentsOf: url), raw.count <= 12_000_000 {
@@ -5258,7 +5279,16 @@ public final class WorkbenchStore {
             }
         }
 
-        let imageUploads = encodeLeadImages(from: fallbackAttachments)
+        let imageUploads: [ToolrollClient.LeadImageUpload]
+        do {
+            imageUploads = try encodeLeadImages(from: fallbackAttachments)
+        } catch {
+            return error.localizedDescription
+        }
+        if UserDefaults.standard.bool(forKey: "toolroll.fullResolution"),
+           imageUploads.count < fallbackAttachments.filter({ $0.kind == .image }).count {
+            return "Couldn’t attach every image. Choose up to four readable images."
+        }
         var finalMessage = baseMessage
         if !fallbackAttachments.isEmpty && !finalMessage.contains("Attached context:") {
             let block = ComposerAttachmentStore.formatContextBlock(for: fallbackAttachments)
@@ -5320,6 +5350,17 @@ public final class WorkbenchStore {
     }
 
     @discardableResult
+    func moveLeadMessage(_ id: Int, to index: Int, expected: [Int]) async {
+        guard let client, !activeProfile.isDemo, let from = expected.firstIndex(of: id),
+              expected.indices.contains(index), from != index else { return }
+        var order = expected
+        order.insert(order.remove(at: from), at: index)
+        let project = leadChat.room.hasPrefix("chat?project=") ? selectedProject : nil
+        do { try await client.reorderLead(expected: expected, order: order, project: project) }
+        catch { notice = WorkbenchNotice(kind: .refusal, message: "Couldn’t move this message. Check the queue and try again.") }
+        await refreshLeadChat()
+    }
+
     public func takeBackLeadMessage(messageId: Int? = nil) async -> Bool {
         guard !isTakingBackLeadMessage else { return false }
         isTakingBackLeadMessage = true

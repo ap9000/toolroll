@@ -222,27 +222,36 @@ failed.
 
 ## Wire budgets
 
-`npm run test:perf:wire` (`test/perf/wire.wire.test.ts`, slice 0 of the fluid pages plan) measures what the browser
-receives today for Home, Tasks (the default list, a state filter and the board), a result page and Chat, on a seeded
-world (`test/wire-world.ts`): 10,000 tasks in eight projects with revision families, real diffs and check logs on disk
-for every finished attempt, an operator, an approver, a project-limited viewer, and a few conversations, all at a fixed
-clock and seed. For each page it records the document load (the HTML page and the workspace JSON inside it) and the
-in-place read (`?format=workspace`), with their bytes and row counts, the SQL statements and projection calls each
-request runs after a change and again at once, and what one live-room change costs: the frames every open page's
-stream receives and the whole-workspace re-read each page then makes. Bytes are before compression.
+The wire test (`npm run test:perf:wire`) opens Work, its failed filter and board, Roadmap, a result and Chat.
+It repeats Work, the board and Roadmap as a viewer limited to one project. The seeded world
+(`test/wire-world.ts`) has 10,000 tasks in eight projects, revision families, real diffs and check logs,
+and conversations. The clock and seed are fixed.
 
-Bytes, rows, statements and calls are deterministic, so they are gated: the test fails when one goes over its
-ceiling in `test/perf/wire-ceilings.json` (today's value plus a small margin), or when a new row has no ceiling.
-Server time and memory are printed, never gated. The run writes `evidence/wire-budgets.json` (or `WIRE_OUT`) and prints
-the table; `node scripts/wire-report.mjs <report> [<main's report>]` prints it again, with what changed against main.
+Each page must fit two document limits. We count the bytes the server sends with Brotli and the elements
+in the parsed HTML. The size before compression is for reference. We count the workspace JSON once,
+where it appears in the document. For in-place navigation (`?format=workspace`), we count rows and take
+the higher SQL and projection counts from a read after a change and its immediate repeat. Periodic upkeep
+and slow-request logging are paused so their writes cannot change which reads hit the cache. The live test
+also measures the frames and page reads that follow one task change.
 
-To raise a ceiling, do it on purpose: rerun with `WIRE_WRITE_CEILINGS=1 npm run test:perf:wire` to rewrite every
-ceiling from this run, or edit the one number by hand, then commit the file with a line in the pull request saying
-why. A change that makes a page smaller can lower its ceilings the same way. `wire-budgets.yml` runs the test on pull
-requests that touch the server, the browser app, the work index or the store, and on every push to main (called from
-`main-push.yml`). Its job summary lists every row, the rows that changed against main's latest report and each ceiling
-the pull request raises, and it uploads the report as the `wire-budgets` artifact. It is advisory: not one of
-`REQUIRED_PR_CHECKS`, and the release verdict leaves it out (`ADVISORY_PR_CHECKS`).
+The test fails if a gated row exceeds its limit in `test/perf/wire-ceilings.json` or has no limit.
+Page times and memory are for reference. Timed engine reads have a separate 300 ms limit on the faster of
+two attempts. The run prints the table and saves `evidence/wire-budgets.json` (or `WIRE_OUT`).
+Compare runs with `node scripts/wire-report.mjs <report> [<main's report>]`.
+
+Use `WIRE_WRITE_CEILINGS=1 npm run test:perf:wire -- test/perf/wire.wire.test.ts` to add new limits
+and tighten existing ones. Bytes get 5% headroom (at least 512 bytes) and counts get 10% (at least 2),
+rounded up. The writer keeps any tighter limit. Review the diff and disclose changes with a `Gate-change:` trailer.
+
+**Never raise a limit on what people experience without explaining the benefit to them.** This includes bytes
+sent, requests, wait times, layout shifts and stutters. You may reset an internal limit such as a SQL count
+when all user-facing measures are unchanged or better. Make that change in its own commit. In the
+`Gate-change:` trailer, explain why and give the measured change in bytes sent, even when it is zero.
+
+`wire-budgets.yml` runs the test on pull requests that touch the server, the browser app, the work index or the
+store, and on every push to main (called from `main-push.yml`). Its job summary lists every row, changes since
+main's latest report and any ceilings the pull request raises. It uploads the `wire-budgets` artifact.
+The check is advisory (`ADVISORY_PR_CHECKS`) and does not decide whether a release passes.
 
 What each account sees is exactly what the plain reads give. `src/fast-reads.slow.test.ts` renders, on a smaller wire
 world, Work (list, Needs you, second page, failed filter, completed, archived, one project, board), two result pages, a task
@@ -264,8 +273,8 @@ event loop, a bounded staleness of one synchronous turn), and nothing outlives t
 
 ## Phone speed budget
 
-`npm run test:perf:speed` (`scripts/speed-budget.mjs`) measures every console page against the owner's bar: under half
-a second to load on a phone. It seeds the wire world at owner size (`test/perf/speed-world.ts`, about 1,000 tasks),
+`npm run test:perf:speed` (`scripts/speed-budget.mjs`) measures every console page. The goal is to load in under
+500 ms on a phone. It seeds the wire world at owner size (`test/perf/speed-world.ts`, about 1,000 tasks),
 serves it with the built console in its own throwaway environment (no model, no network), and drives Chromium on a
 phone profile: 390x844, a 4x slower CPU, 10 Mbps down and a 60 ms round trip.
 
@@ -286,16 +295,16 @@ raise carries a `Gate-change:` trailer.
 Every page is timed two ways: HTTP/1.1 straight to the console, and HTTP/2 over TLS through a local front (the shape
 of Tailscale's HTTPS front, which is how the owner reaches the console); the browser trusts the front's throwaway
 certificate by its key, so its cache works as on a real HTTPS origin. Timings are reported, not gated in CI: on a first and a repeat visit, the first paint (navigation to the first
-contentful paint, the bar is 500 ms) and the time the app has taken the page over (hydrated: navigation to the
+contentful paint) and the time the app has taken the page over (hydrated: navigation to the
 workspace's rendered event, which a page the server drew says once every part of it has hydrated), the layout shift
 over the load, and the server's wall time and its CPU time per read (the world reports the CPU each probed read cost). Each is a
 median, with every sample in the report. Wall-clock time on a shared runner moves with whatever else the machine does,
 so these numbers say how fast a page is, not whether a change may land. A fixed workload calibrates the CPU slowdown
 and server times against the computer the timing ceilings were set on, before the pages and again after them; when the
 two differ by more than `calibrationTolerance` (20%), the run says its timings are unstable and never judges them.
-`--strict-timings`, for a quiet computer of your own, makes a timing over its ceiling and the 15% noise allowance fail
-too. Interactive (hydrated, and a task queued then has run: the main thread is free for the first tap) is reported
-beside each, against the same 500 ms bar. `--profiles slow,recent` times every page a second way, as a recent iPhone
+The budget's optional `--strict-timings` still checks absolute ceilings with a 15% noise allowance for local diagnostics.
+For release decisions, use the comparison below. Interactive measures when hydration and the next queued task have
+finished, leaving the main thread free for the first tap. `--profiles slow,recent` times every page a second way, as a recent iPhone
 on good Wi-Fi (1.5x CPU, 50 Mbps, 30 ms), reported under each page's `recent` and never judged; `--pages "Work,Chat"`
 times only those pages (and refuses `--write-resource-ceilings`); `--trace` adds each first visit's waterfall and long
 tasks to the report. `wire-budgets.yml` runs it after the wire budgets, with Playwright's Chromium installed as the journeys install it,
@@ -305,6 +314,33 @@ A hydration mismatch in production React only shows as a counted error (attribut
 drew them, silently). To see every difference, build React's development bundle (`node scripts/browser-build.mjs
 --development`, never shipped) and open the pages with `accept-encoding: identity`: a compressed page masks each CSRF
 token afresh (`src/server/compress.ts`), so its tokens differ from the page data by design.
+
+### Compare every release with the previous release tag
+
+Before each release, compare the exact candidate against the previous published release tag on the same quiet machine.
+Use two clean checkouts with dependencies installed and `npm run build` complete in each. Run from the candidate
+checkout with Playwright and its Chromium installed. For example, if the previous tag was `v0.9.174` and its built
+checkout is in `../toolroll-v0.9.174`, run
+
+```sh
+node scripts/speed-compare.mjs --base ../toolroll-v0.9.174 --candidate . --output evidence/release-speed
+```
+
+Use `--playwright /path/to/playwright/index.mjs` to select a specific installation. Save
+`evidence/release-speed/speed-compare.json` with the release evidence. Without `--output`, the report goes in
+`evidence/speed-compare/`. It includes the samples, both calibrations and the 1, 5 and 15 minute load averages.
+
+Each build serves its own 1,000-task world. For every budget page on both phone profiles and both HTTP versions,
+the tool measures ten rounds, alternating which build goes first. Each round measures first paint and first
+interactive in a fresh context, then repeat paint with that cache warm. The table shows candidate minus base medians,
+a 95% bootstrap interval from resampling rounds, and exact two-sided Mann–Whitney p-values. Holm correction covers
+all pages, metrics, profiles and protocols together.
+
+A **REGRESSION** requires a slowdown greater than both 25 ms and 5% of the base median, with adjusted p < 0.01.
+**IMPROVED** uses the same rule for a speedup. Other rows are **SAME**. Any regression takes precedence and exits 1.
+If either calibration changes beyond `calibrationTolerance`, every row is **INCONCLUSIVE**. This exits 0 but supplies
+no release verdict. Repeat on a quiet machine before deciding. A failed measurement also returns **INCONCLUSIVE**
+with the error in the report. Check the verdict before releasing. CI keeps its separate resource checks.
 
 ## Destinations and click paths
 

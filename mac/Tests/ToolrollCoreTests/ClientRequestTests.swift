@@ -7,6 +7,30 @@ private let remoteFilingReply = #"{"exitCode":0,"stdout":"{\"envelopeVersion\":1
 
 @Suite("ToolrollClient task acts")
 struct ClientRequestTests {
+    @Test("Remote appearance reads and saves through the bound console")
+    func remoteAppearance() async throws {
+        let server = StubServer { _, _ in
+            .json(200, #"{"theme":"fern-print","scheme":"dark","interface":"classic","accent":"system","saved":true}"#)
+        }
+        let port = StubRegistry.register(server)
+        let profile = ConnectionProfile(name: "r", origin: "http://127.0.0.1:\(port)", account: "alice",
+                                        token: "tok", workspaceId: "w", recoveryGeneration: "g")
+        let client = ToolrollClient(profile: profile, session: StubURLProtocol.session())
+        let look = try await client.appearance(nil, migrate: false)
+        let saved = try await client.appearance(look, migrate: false)
+        #expect(saved == look)
+        let requests = server.requests
+        try #require(requests.count == 2)
+        #expect(requests[0].path == "/settings/general" && requests[0].query == "appearance=1")
+        #expect(requests[1].method == "POST" && requests[1].path == "/settings/appearance")
+        #expect(requests[1].form["theme"] == "fern-print" && requests[1].form["csrf"] == nil)
+        for request in requests {
+            #expect(request.header("x-toolroll-workspace") == "w")
+            #expect(request.header("x-toolroll-recovery") == "g")
+            #expect(request.header("Cookie") == nil)
+        }
+    }
+
     @Test("Remote steering sends a named note and accepts only a successful CLI exit")
     func remoteSteering() async throws {
         let server = StubServer { _, index in

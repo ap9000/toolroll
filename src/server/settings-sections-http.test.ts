@@ -179,3 +179,20 @@ describe("a change document", () => {
     expect((await get("/settings/change/local-mode", { authorization: `Bearer ${token}` })).status).toBe(403);
   });
 });
+
+test("appearance belongs only to the signed-in account, including a limited viewer", async () => {
+  const { cookie, csrf } = sessions.viewer;
+  const fields = { csrf, theme: "night-ferry", scheme: "auto", interface: "classic", accent: "theme", quiet: "1" };
+  const save = (extra: Record<string, string>) => fetch(base + "/settings/appearance", {
+    method: "POST", headers: { cookie, origin: base }, body: new URLSearchParams({ ...fields, ...extra }), redirect: "manual",
+  });
+  expect((await save({ account: "alex" })).status).toBe(400);
+  expect((await save({ accent: "#123456" })).status).toBe(400);
+  expect((await save({})).status).toBe(200);
+  const read = async (cookie: string) => (await fetch(base + "/settings/general?appearance=1", { headers: { cookie } })).json();
+  expect(await read(cookie)).toMatchObject({ theme: "night-ferry", accent: "theme" });
+  expect(await read(sessions.operator.cookie)).toMatchObject({ theme: "system" });
+  const html = await (await fetch(base + "/settings/general", { headers: { cookie } })).text();
+  expect(html).toContain('data-theme="night-ferry"');
+  expect(html).toContain('"value":{"theme":"night-ferry","scheme":"auto","interface":"classic","accent":"theme"}');
+});

@@ -3,6 +3,31 @@ use super::*;
 impl App {
     pub fn update(&mut self, msg: Msg) -> Vec<Effect> {
         match msg {
+            Msg::AccountTheme(result) => {
+                if !self.theme_changed {
+                    match result {
+                        Ok(Some(id)) => {
+                            self.prefs.apply_account_theme(&id);
+                            self.line_cache = None;
+                        }
+                        Ok(None) => {}
+                        Err(_) => self.say(Tone::Refused, "Couldn't load your account theme."),
+                    }
+                }
+                vec![]
+            }
+            Msg::ThemeSaved(id, result) => {
+                if self.prefs.settings.theme.palette_id() == id {
+                    match result {
+                        Ok(()) => self.say(Tone::Said, "Theme saved to your account."),
+                        Err(_) => self.say(
+                            Tone::Refused,
+                            "Theme changed here only. Select it again to retry sync.",
+                        ),
+                    }
+                }
+                vec![]
+            }
             Msg::Work(Ok(rows)) => self.got_work(rows),
             Msg::Agents(read) => {
                 self.fetching_agents = false;
@@ -644,6 +669,28 @@ impl App {
             }
             Msg::AgentHandedOff(result) => crate::handoff::on_handed_off(self, result),
             Msg::DirectChats(result) => {
+                if let Some(id) = self.threads.usage_requested.take() {
+                    if self.thread_selected().as_ref() == Some(&id) {
+                        let usage = result.as_ref().ok().and_then(|list| {
+                            list.threads.iter().find(|row| row.id == id)?.usage.as_ref()
+                        });
+                        if let Some(u) = usage {
+                            let cost = u
+                                .cost_usd
+                                .map(|n| format!("  ~${n:.4}"))
+                                .unwrap_or_default();
+                            self.say(
+                                Tone::Said,
+                                format!(
+                                    "Input {}  Cached {}  Output {}{cost}",
+                                    u.input_tokens, u.cache_read_tokens, u.output_tokens
+                                ),
+                            );
+                        } else {
+                            self.say(Tone::Refused, "No token usage available for this thread.");
+                        }
+                    }
+                }
                 match result {
                     Ok(list) => {
                         self.threads.direct_chats_available = list.available;

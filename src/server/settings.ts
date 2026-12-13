@@ -111,7 +111,10 @@ import { HANDOFF_STYLE,redirect,respond,safeReturn,sayTo,signInSpent,startedHere
 import { html, htmlString, joinHtml, type Html } from "../html.js";
 import { authorityOfWho,browserCaller,sessionWithinLifetime,type Who } from "./session.js";
 /** settings handlers, moved without changing their route bodies. */
-import { DEFAULT_ACCENT,normalHex } from "../accent-colors.js";
+import { DEFAULT_ACCENT } from "../accent-colors.js";
+import { admitRemoteTerminalRequest } from "../terminal-connection.js";
+import { defaults, parseAppearance, savedAppearance, writeAppearance } from "../appearance.js";
+import { paletteCSS } from "../design/palettes.js";
 import { buildsOnly } from "../acp-agents.js";
 import { resolvePhaseAgent } from "../agentconfig.js";
 import { parseProtectedPaths } from "../approval-policy.js";
@@ -169,7 +172,7 @@ import { MAX_NETWORK_HOSTS, normalizeHost } from "../egress.js";
 import { isWritesMode } from "../writes-mode.js";
 import { isCheckAccess, signInHostsMissing, signInsUnavailableWords, widerThan } from "../check-access.js";
 import { LOCAL_MODE_CONFINES, localModeOn } from "../local-owner.js";
-import { policyInForce, setAdvancedPreference, type AdvancedDoor } from "../advanced.js";
+import { changeOwnView, policyInForce, setAdvancedPreference, type AdvancedDoor } from "../advanced.js";
 import { advancedShownNow } from "../advanced-view.js";
 import { parseMachLookup, parseReadDeny } from "../project-sandbox.js";
 import { setCodeMapSwitch,type MapDoor } from "../code-map-acts.js";
@@ -1984,18 +1987,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
   async function appearanceSave(ctx: HandlerContext): Promise<void> {
     const { who, response, posted } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.appearance);
-    // A per-browser preference, not a shared setting: it lives in this
-    // person's own cookie and never in the database.
-    const accentField = body.get("accent");
-    if (accentField !== null) {
-      const accent = normalHex(accentField);
-      if (accent === null) return refuse(response, who, 400, "Choose a colour as six hex digits, like #6e56cf.", "/settings");
-      response.setHeader("Set-Cookie", accent === DEFAULT_ACCENT
-        ? "so-accent=; SameSite=Lax; Path=/; Max-Age=0"
-        : `so-accent=${accent.slice(1)}; SameSite=Lax; Path=/; Max-Age=31536000`);
-      // The picker saves in the background as the colour settles; a plain form post goes back.
-      if (body.get("quiet") === "1") { response.writeHead(204); response.end(); return; }
-      return redirect(response, safeReturn(body.get("return") ?? "/settings"));
+    if (who.via === "bearer" && (posted.has("swipeDecide") || body.get("quiet") !== "1" || !who.principal)) {
+      return respond(response, 403, "application/json", "{}");
     }
     const swipeField = body.get("swipeDecide");
     if (swipeField !== null) {
@@ -2006,13 +1999,39 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       if (body.get("quiet") === "1") { response.writeHead(204); response.end(); return; }
       return redirect(response, safeReturn(body.get("return") ?? "/settings"));
     }
-    const theme = body.get("theme") ?? "";
-    if (!["system", "light", "dark"].includes(theme)) return refuse(response, who, 400, "Choose System, Light or Dark.", "/settings");
-    const back = safeReturn(body.get("return") ?? "/settings");
-    response.setHeader("Set-Cookie", theme === "system"
-      ? "so-theme=; SameSite=Lax; Path=/; Max-Age=0"
-      : `so-theme=${theme}; SameSite=Lax; Path=/; Max-Age=31536000`);
-    return redirect(response, back);
+    let door: AdvancedDoor;
+    if (who.via === "bearer") {
+      door = { kind: "person", actor: who.name, generation: who.generation, live: () => {
+        const proof = admitRemoteTerminalRequest(ctx.request, store, who.principal, clock);
+        return proof.ok && proof.scope === "act" && who.principal?.account === who.name && who.role === "approver";
+      } };
+    } else {
+      const session = who.session;
+      door = who.authority === "full"
+        ? { kind: "person", actor: who.name, generation: session.generation, live: () => sessions.holds(session) && sessions.savedNow(session) && sessionWithinLifetime(session, Date.now()) }
+        : { kind: "local-owner", actor: who.name };
+    }
+    // Older forms used "theme" for the scheme alone.
+    const theme = body.get("theme");
+    const legacy = body.get("scheme") === null && (theme === "dark" || theme === "light" || theme === "system");
+    const palette = body.get("palette");
+    const look = palette !== null ? parseAppearance({ ...defaults, theme: palette }) : parseAppearance(legacy
+      ? { ...requestContext.getStore()?.appearance, scheme: theme === "system" ? "auto" : theme }
+      : { theme, scheme: body.get("scheme"), interface: body.get("interface"), accent: body.get("accent") });
+    if (!look || posted.has("account") || posted.has("actor")) return refuse(response, who, 400, "Choose an available appearance.", "/settings/general");
+    let saved = look;
+    const ok = changeOwnView(store, door, () => {
+      // The terminal changes just the palette. Merge it with the current account settings under this lock.
+      const current = palette === null ? null : savedAppearance(store, who.name);
+      const value = current ? parseAppearance({ ...current, theme: look.theme })
+        ?? { ...current, theme: look.theme, accent: defaults.accent } : look;
+      saved = writeAppearance(store, who.name, value, body.get("migrate") === "1");
+      return true;
+    });
+    if (!ok) return refuse(response, who, 403, "Sign in again to save your appearance.", "/settings");
+    if (who.via === "cookie") response.setHeader("Set-Cookie", ["so-theme", "so-accent"].map(key => key + "=; SameSite=Lax; Path=/; Max-Age=0"));
+    if (body.get("quiet") === "1") return respond(response, 200, "application/json", JSON.stringify({ ...saved, saved: true }));
+    return redirect(response, safeReturn(body.get("return") ?? "/settings/general"));
   }
   const modelsAct = (action: "check" | "watch" | "update" | "other") => async (ctx: HandlerContext): Promise<void> => {
     const { who, response, now, posted } = ctx;
@@ -3851,17 +3870,28 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
   function sectionBase(who: Who, project: string | null, now: Date): SectionBase {
     const facts = requestContext.getStore();
     const theme = facts?.theme === "light" || facts?.theme === "dark" ? facts.theme : "system";
-    return { person: sectionPersonOf(who), project, now, prefs: { theme, accent: facts?.accent ?? DEFAULT_ACCENT, advanced: facts?.advanced !== false, swipeDecide: facts?.swipeDecide === true } };
+    return { person: sectionPersonOf(who), project, now, prefs: { look: facts?.appearance ?? defaults, theme, accent: facts?.accent ?? DEFAULT_ACCENT, advanced: facts?.advanced !== false, swipeDecide: facts?.swipeDecide === true } };
   }
   // Settings → General: the project is resolved once (a foreign one is the same 404 as an unknown one), each section is
   // admitted before any of its readers runs, and only an asked section's detail is read (?section=<id>&open=1).
   async function generalPage(ctx: HandlerContext): Promise<void> {
+    if (ctx.url.searchParams.get("appearance") === "1") {
+      if (ctx.who.via === "bearer" && (ctx.url.search !== "?appearance=1"
+        || !admitRemoteTerminalRequest(ctx.request, store, ctx.who.principal, clock).ok)) {
+        return respond(ctx.response, 403, "application/json", "{}");
+      }
+      const saved = savedAppearance(store, ctx.who.name);
+      const value = saved ?? requestContext.getStore()?.appearance ?? defaults;
+      const palette = ctx.url.searchParams.get("palette") ?? value.theme;
+      if (!Object.hasOwn(paletteCSS, palette)) return respond(ctx.response, 400, "application/json", "{}");
+      return respond(ctx.response, 200, "application/json", JSON.stringify({ ...value, saved: saved !== null, css: paletteCSS[palette] }));
+    }
     const { url, who, response, now, project } = ctx;
     const resolved = resolveSettingsProject(url, project, { projects: consoleProjects, canOpen: repo => visible(repo) });
     if (!resolved.ok) return refuse(response, who, resolved.status, resolved.message, "/settings");
     const asked = askedSection(url);
     const drawn = renderAreaData("general", sectionImplsFor(NO_SUBJECT), sectionBase(who, resolved.project, now), asked);
-    return areaScreen(ctx, "General", { group: "general", lead: "How Toolroll looks and behaves in this browser.", back: null, jump: drawn.jump, askedSection: asked.section, sections: drawn.sections }, "settings", false);
+    return areaScreen(ctx, "General", { group: "general", lead: "How Toolroll looks and behaves.", back: null, jump: drawn.jump, askedSection: asked.section, sections: drawn.sections }, "settings", false);
   }
   async function computersPage(ctx: HandlerContext): Promise<void> {
     const { url, who, response, now, project } = ctx;

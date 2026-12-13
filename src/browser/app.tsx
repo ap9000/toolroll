@@ -1,4 +1,5 @@
-import { Fragment, startTransition, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { stopLeadTurn, useTurnEscape } from "./turn-escape.js";
+import { Fragment, lazy, Suspense, startTransition, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { StatusGlyph, type GlyphKind } from "./ui/status-glyph.js";
 import type { FormEvent } from "react";
@@ -11,6 +12,7 @@ import {
   awaitReceipt, carryDraft, editDraft, emptyDraft, isWorkspace, queuedDraft, readWorkspace, receiveDraft, rejectDraft,
   parseWorkspaceText, restoreDraft, sameConversation, saveDraft, sendMessage, setDraftAttachments, submitDraft, WorkspaceAuthError,
 } from "./workspace-client.js";
+import { undoKey } from "./draft-history.js";
 import type { ChatAttachment, ChatDraft, DraftScope, DraftStorage } from "./workspace-client.js";
 import { LiveReplyBubble, useLiveReply } from "./live-reply.js";
 import { browserCrewFromIndex } from "../browser-crew.js";
@@ -27,12 +29,13 @@ import { knownWork, usePageWork } from "./page-work.js";
 import { createChime } from "./chime.js";
 import { ActivityLine, useLiveTask, WORKSPACE_NUDGE } from "./live-task.js";
 import { closeAll, installKitBehavior } from "./ui/kit/behavior.js";
-import { completeKitSprite, KButton } from "./ui/kit/index.js";
+import { completeKitSprite, KButton, KLinkButton } from "./ui/kit/index.js";
 import { Icon } from "./icons.js";
 import { returnSends } from "./return-sends.js";
 import { LiveState, PhoneHeader, publishNeeds, Rail, useNeeds } from "./shell.js";
 import { SearchMenu } from "./search.js";
 import "./workspace.css";
+import { followAppearance } from "./appearance.js";
 // Styles of modules a split chunk may share land in the one stylesheet only when the entry imports them itself.
 import "./shell.css";
 import "./search.css";
@@ -143,7 +146,7 @@ export function useWorkspace(initial: BrowserWorkspace) {
     if (!hydrated.current) return;
     hydrated.current = false;
     const saved = startingDraft(initial, true);
-    if (saved.text !== "" || saved.pending !== null || saved.submitted || (saved.attachments?.length ?? 0) > 0) { state.current.draft = saved; setDraft(saved); }
+    if (saved.text !== "" || saved.undo?.length || saved.redo?.length || saved.pending !== null || saved.submitted || (saved.attachments?.length ?? 0) > 0) { state.current.draft = saved; setDraft(saved); }
     if (navigator.onLine === false) setOffline(true);
   }, []);
   useEffect(() => {
@@ -270,7 +273,12 @@ export function useWorkspace(initial: BrowserWorkspace) {
     else if (event === "lost") void check(true);
   });
 
-  // The task's room says it changed: read now (live-task.tsx).
+  // A queue edit can start in the task or the main conversation.
+  useEffect(() => {
+    const refresh = () => { void check(); };
+    window.addEventListener("toolroll-queue-changed", refresh);
+    return () => window.removeEventListener("toolroll-queue-changed", refresh);
+  }, [check]);
   useEffect(() => {
     if (!liveTask && !livePage) return;
     const nudge = () => { void check(true); };
@@ -430,6 +438,10 @@ export function useWorkspace(initial: BrowserWorkspace) {
   }, [clearRefreshRetry]);
 
   return { workspace, page, epoch, adopt, draft, notice, storageAvailable, sending, stale, offline, send, check, reconnect, steer,
+    history: (event: import("react").KeyboardEvent<HTMLTextAreaElement>) => {
+      const current = state.current.draft;
+      undoKey(event, current, next => updateDraft({ ...editDraft(current, next.text), ...next }));
+    },
     edit: (text: string) => updateDraft(editDraft(state.current.draft, text)),
     addAttachment: (attachment: ChatAttachment) => {
       const existing = state.current.draft.attachments ?? [];
@@ -671,15 +683,24 @@ function useTaskThreadChat(controller: ReturnType<typeof useWorkspace>): ThreadC
   // Only a task page's thread watches here; every other conversation has its own LeadChat.
   const active = chat !== null && !!chat.taskId && !workspace.team && workspace.view?.kind === "task";
   const busy = chat !== null && chat.pendingTurnId !== null;
+  const [stopError, setStopError] = useState("");
+  useTurnEscape(active && busy, () => {
+    if (chat?.pendingTurnId == null) return;
+    void stopLeadTurn(workspace.csrf, chat.pendingTurnId).then(result => {
+      setStopError(result === "idle" ? "" : result);
+      void controller.check();
+    });
+  });
   const live = useLiveReply(chat, active && (busy || (draft.pending !== null && !sending)), () => { void controller.check(); });
   useLayoutEffect(() => { const el = box.current; if (el) { const phone = matchMedia("(max-width: 760px)").matches; el.style.height = phone ? "0px" : "auto"; el.style.height = `${Math.min(180, Math.max(phone ? 44 : 48, el.scrollHeight))}px`; } }, [draft.text]);
   if (!active || chat === null) return null;
   // A reply in progress doesn't disable sending: the next message waits in the lead queue.
   const disabled = sending || stale || offline || draft.pending !== null || !draft.text.trim();
-  const delivery = offline ? "Offline. Your draft stays in this tab." : sending ? "Sending…" : notice;
+  const delivery = offline ? "Offline. Your draft stays in this tab." : sending ? "Sending…" : (busy && stopError) || notice;
   const hint = TASK_MODES.find(one => one.id === mode)!.hint;
   return {
-    entries: chat.messages.map(message => ({ key: `message-${message.id}`, at: message.createdAt, node:
+    entries: chat.messages.map(message => ({ key: `message-${message.id}`, at: message.createdAt,
+      waiting: message.blocks.some(block => block.kind === "queued" && block.status === "queued"), node:
       <li key={`message-${message.id}`} data-message-id={message.id} data-thread-kind="message" className="so-thread-entry relative flex gap-3">
         <span aria-hidden="true" className="relative z-[1] flex size-6 shrink-0 items-center justify-center rounded-full border border-border bg-card text-[10.5px] font-semibold text-muted-foreground">{message.role === "operator" ? "Y" : (workspace.leadName ?? "Toolroll").slice(0, 1).toUpperCase()}</span>
         <div className="min-w-0 flex-1 pb-5 phone:pb-4">
@@ -706,6 +727,7 @@ function useTaskThreadChat(controller: ReturnType<typeof useWorkspace>): ThreadC
         <textarea ref={box} id="task-message" name="message" rows={2} maxLength={chat.maxChars} placeholder="Message the agent: ask, or ask for a change" value={draft.text}
           className="block max-h-[180px] min-h-12 w-full resize-none px-0.5 pb-2 text-[16px] leading-relaxed outline-none placeholder:text-muted-foreground phone:min-h-11 phone:text-[17px]"
           onChange={event => controller.edit(event.target.value)} onKeyDown={event => {
+            controller.history(event);
             if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && (returnSends() || event.metaKey || event.ctrlKey)) { event.preventDefault(); if (!disabled) event.currentTarget.form?.requestSubmit(); }
           }} aria-describedby="task-composer-hint" />
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -813,7 +835,10 @@ function useRenderEnvReleased(): void {
  * page's epoch: an in-place change remounts the header's page parts, `#workspace-main` and the side panels from the new
  * workspace, so page state (a live task, the agents board, a pinned approval, a guarded region) starts from it.
  */
+const QuoteSelection = lazy(() => import("./quote-selection.js").then(module => ({ default: module.QuoteSelection })));
+
 export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
+  useEffect(() => followAppearance(initial.csrf), [initial.csrf]);
   useRenderEnvReleased();
   const controller = useWorkspace(initial);
   const epoch = controller.epoch;
@@ -842,6 +867,16 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
   const docked = !workspace.team && workspace.conversation !== null && workspace.view != null && taskView === null;
   const [panelTab, setPanelTab] = useState<"chat" | "crew">("chat");
   const pageOnly = !workspace.team && (!workspace.conversation || docked || taskView !== null);
+  const [quoting, setQuoting] = useState(false);
+  useEffect(() => {
+    if (quoting) return;
+    const start = () => {
+      const selection = window.getSelection();
+      if (selection && !selection.isCollapsed && selection.anchorNode?.parentElement?.closest(".diff-lines,.agents-diff-lines,pre[data-patch],pre[data-direct-chat-diff]")) setQuoting(true);
+    };
+    document.addEventListener("selectionchange", start);
+    return () => document.removeEventListener("selectionchange", start);
+  }, [quoting]);
   const taskChat = useTaskThreadChat(controller);
   useEffect(() => {
     if (taskView === null) return;
@@ -985,6 +1020,9 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
           }} />
         </Alert>}
       </div>}
+      {quoting && <Suspense fallback={null}><QuoteSelection key={epoch} reveal={() => { setPanelTab("chat"); setPhoneView("chat"); }} /></Suspense>}
+      {!desk && isChat && !hasWork && !workspace.team && workspace.sharedThreadsHref &&
+        <KLinkButton variant="ghost" className="min-h-11 shrink-0 self-start" lead="chat" href={workspace.sharedThreadsHref} label="Shared threads" />}
       <main id="workspace-main" className="so-main-content" tabIndex={-1}><Fragment key={epoch}>
         {workspace.team ? <TeamChat initial={workspace.team} user={workspace.user} csrf={workspace.csrf} onSnapshot={setTeamSnapshot} /> : workspace.conversation && !docked && taskView === null ? <LeadChat controller={controller} /> : <div className="so-page-content" data-workspace-page><DemoNotice demo={demo} />{isChat && workspace.firstRun && <FirstRun firstRun={workspace.firstRun} />}{workspace.view ? <ViewHost view={workspace.view} csrf={workspace.csrf} taskChat={taskChat} taskDetails={false} workspace={workspace} onBoard={setBoard} /> : null}</div>}
       </Fragment></main>

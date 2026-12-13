@@ -1,4 +1,6 @@
-import { useContext, useEffect, useRef, useState, type ReactElement } from "react";
+import { useTurnEscape } from "../turn-escape.js";
+import { patchIndex, ReplyDiff } from "../reply-diff.js";
+import { useMemo, useContext, useEffect, useRef, useState, type ReactElement } from "react";
 import { keyed } from "../mutation-key.js";
 import { KActs, KButton, KLinkButton, KNotice, KNote, KTextarea } from "../ui/kit/index.js";
 import { FormToken, PostForm, ReauthProof, StepUpField } from "../ui/index.js";
@@ -8,15 +10,16 @@ import type {
   BrowserDirectChatAgent, BrowserDirectChatDetailView, BrowserDirectChatModelItem, BrowserDirectChatShipView, BrowserDirectChatsListView,
 } from "./extra-types.js";
 
-function LinkedText({ text }: { text: string }) {
+function LinkedText({ text, paths }: { text: string; paths?: Map<string, number> }) {
   const pattern = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|`([^`\n]+)`|\*\*([^*\n]+)\*\*|(https?:\/\/[^\s<>]+)/g;
   const parts: Array<string | ReactElement> = [];
   let end = 0;
   let key = 0;
+  const content = (value: string) => paths?.size ? <ReplyDiff key={key++} text={value} paths={paths} direct={false} /> : value;
   for (const match of text.matchAll(pattern)) {
-    if (match.index > end) parts.push(text.slice(end, match.index));
-    if (match[3] !== undefined) parts.push(<code key={key++}>{match[3]}</code>);
-    else if (match[4] !== undefined) parts.push(<strong key={key++}>{match[4]}</strong>);
+    if (match.index > end) parts.push(content(text.slice(end, match.index)));
+    if (match[3] !== undefined) parts.push(<code key={key++}>{content(match[3])}</code>);
+    else if (match[4] !== undefined) parts.push(<strong key={key++}>{content(match[4])}</strong>);
     else {
       const raw = match[2] ?? match[5]!;
       const url = raw.replace(/[.,;!?]+$/, "");
@@ -25,7 +28,7 @@ function LinkedText({ text }: { text: string }) {
     }
     end = match.index + match[0].length;
   }
-  if (end < text.length) parts.push(text.slice(end));
+  if (end < text.length) parts.push(content(text.slice(end)));
   return <>{parts}</>;
 }
 
@@ -47,8 +50,11 @@ export function CodeThreadView({ view }: { view: BrowserCodeThreadView }) {
   const [requestPasswords, setRequestPasswords] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
   const [changes, setChanges] = useState<{ loaded: boolean; status: string; diff: string; truncated: boolean; error: string } | null>(null);
+  const paths = useMemo(() => patchIndex(changes?.diff ?? ""), [changes?.diff]);
   const [changesBusy, setChangesBusy] = useState(false);
   const convRef = useRef<HTMLDivElement>(null);
+  useTurnEscape(Boolean(selected && selected.turnId && CODE_ACTIVE_STATUSES.has(selected.status)), () =>
+    document.querySelector<HTMLButtonElement>('#coding-controls [data-coding-form="stop"] button')?.click());
 
   useEffect(() => {
     setSelected(view.selected);
@@ -289,7 +295,7 @@ export function CodeThreadView({ view }: { view: BrowserCodeThreadView }) {
                     return (
                       <article key={item.id} className={`coding-message${role === "You" ? " coding-user" : ""}`} data-coding-item={item.id}>
                         <strong>{role}</strong>
-                        <div className="coding-text"><LinkedText text={item.text} /></div>
+                        <div className="coding-text">{role === "You" ? <LinkedText text={item.text} /> : <LinkedText text={item.text} paths={paths} />}</div>
                       </article>
                     );
                   }
@@ -328,7 +334,7 @@ export function CodeThreadView({ view }: { view: BrowserCodeThreadView }) {
                             })}
                           </ul>
                         )}
-                        {changes.diff !== "" && <pre tabIndex={0} aria-label="Current diff">{changes.diff}</pre>}
+                        {changes.diff !== "" && <pre data-patch="" tabIndex={0} aria-label="Current diff">{changes.diff}</pre>}
                         {changes.truncated && <p>This diff is shortened. Inspect the complete changes in the worktree before shipping.</p>}
                       </>
                     )}
@@ -469,6 +475,10 @@ function DirectChatHarnessPicker({
             aria-describedby={said !== null ? "dc-agent-fix" : undefined}
             onChange={e => {
               const next = e.target.value;
+              if (next === "add-provider") {
+                window.open("/settings/agents#providers", "_blank", "noopener");
+                return;
+              }
               const firstForAgent = models.find(m => m.provider === next);
               onSelect({ provider: next, modelId: firstForAgent?.id ?? "", effort: firstForAgent?.defaultEffort ?? "high" });
             }}
@@ -478,6 +488,7 @@ function DirectChatHarnessPicker({
                 {agent.mark === null ? agent.label : `${agent.label} (${agent.mark})`}
               </option>
             ))}
+            <option value="add-provider">Add a provider…</option>
           </select>
         </span>
         {said !== null && (
@@ -667,7 +678,35 @@ export function DirectChatsListView({ view }: { view: BrowserDirectChatsListView
   );
 }
 
+import { recordEdit, restoreHistory, undoKey, type TextDraft } from "../draft-history.js";
+
+const directDraftKey = (thread: string) => "toolroll.direct-draft:" + thread;
+
+const directPrompt = (text: string) => text.replace(/\r\n/g, "\n").trim();
+
+function DirectReply({ view }: { view: BrowserDirectChatDetailView }) {
+  const key = directDraftKey(view.id);
+  const [draft, setDraft] = useState<TextDraft>({ text: "" });
+  useEffect(() => {
+    try {
+      const row = JSON.parse(sessionStorage.getItem(key) ?? "null");
+      if (typeof row?.text !== "string" || row.text.length > 20000) return;
+      if (row.submitted && view.turns.some(t => t.requestId === row.submitted && directPrompt(t.userPrompt) === directPrompt(row.text))) {
+        sessionStorage.removeItem(key);
+        setDraft({ text: "" });
+      } else setDraft({ text: row.text, ...restoreHistory(row, 20000) });
+    } catch { /* Keep the in-memory draft. */ }
+  }, [key, view.turns]);
+  function save(next: TextDraft) {
+    setDraft(next);
+    try { sessionStorage.setItem(key, JSON.stringify(next)); } catch { /* Keep the in-memory draft. */ }
+  }
+  return <KTextarea id="direct-chat-reply" name="prompt" rows={3} required maxLength={20000} value={draft.text}
+    onChange={event => save(recordEdit(draft, event.target.value))} onKeyDown={event => undoKey(event, draft, save)} />;
+}
+
 export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailView }) {
+  const paths = useMemo(() => patchIndex(view.diff.diffText), [view.diff.diffText]);
   const csrf = useContext(FormToken);
   const models = view.models ?? [];
   const agents = chatAgentsOf(view.agents, models);
@@ -684,6 +723,22 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
 
   const selectedUnready = agents.find(a => a.id === selectedProvider)?.ready === false;
 
+  const [stopping, setStopping] = useState(false);
+  async function stopTurn() {
+    if (stopping) return;
+    setStopping(true);
+    try {
+      const response = await fetch(`/engine/direct-chats/${encodeURIComponent(view.id)}/stop`, {
+        method: "POST", headers: keyed({ accept: "application/json" }), body: new URLSearchParams({ csrf }),
+      });
+      if (!response.ok || !(await response.json()).ok) throw new Error();
+      window.location.reload();
+    } catch {
+      setSwitchError("Couldn’t stop this turn. Refresh and try again.");
+      setStopping(false);
+    }
+  }
+  useTurnEscape(view.running && !stopping, () => { void stopTurn(); });
   async function applyHarnessSwitch(next: { provider: string; modelId: string; effort: string }) {
     setSelectedProvider(next.provider);
     setSelectedModel(next.modelId);
@@ -738,6 +793,16 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
     <div data-kit-page="">
       <h1>{view.title || "Direct Chat"}</h1>
       <p className="k-note">{view.project} · {view.providerLabel}{view.modelId ? ` · ${view.modelId}` : ""}{view.running ? " · Working" : ""}</p>
+      {view.usage && <details>
+        <summary>Token usage</summary>
+        <dl className="tabular-nums">
+          <dt>Input</dt><dd>{view.usage.inputTokens.toLocaleString("en-US")}</dd>
+          <dt>Cached</dt><dd>{view.usage.cacheReadTokens.toLocaleString("en-US")}</dd>
+          {view.usage.cacheCreationTokens > 0 && <><dt>Cache writes</dt><dd>{view.usage.cacheCreationTokens.toLocaleString("en-US")}</dd></>}
+          <dt>Output</dt><dd>{view.usage.outputTokens.toLocaleString("en-US")}</dd>
+          {view.usage.costUsd !== null && <><dt>Estimated cost</dt><dd>${view.usage.costUsd.toFixed(4)}</dd></>}
+        </dl>
+      </details>}
       {view.turns.map(t => (
         <div key={t.id}>
           {t.switchedFromProvider !== null && t.switchedFromProvider !== undefined && (
@@ -751,7 +816,7 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
             {t.assistantText.trim() !== "" && (
               <>
                 <p><b>{t.providerLabel ?? view.providerLabel}</b></p>
-                <p className="pre-wrap">{t.assistantText}</p>
+                <p className="pre-wrap"><ReplyDiff text={t.assistantText} paths={paths} /></p>
               </>
             )}
             {t.errorText !== null && <KNotice>{t.errorText}</KNotice>}
@@ -786,16 +851,25 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
           {switchError !== null && <KNotice>{switchError}</KNotice>}
           {view.running ? (
             <>
-              <KNote>It's working on your last message. You can pick the next harness above while it finishes.</KNote>
+              <KButton type="button" label={stopping ? "Stopping…" : "Stop"} onClick={() => { void stopTurn(); }} disabled={stopping} />
               {view.queuedFollowUp !== null && view.queuedFollowUp !== undefined && <QueuedFollowUpNote queued={view.queuedFollowUp} />}
             </>
           ) : (
-            <PostForm action={`/direct-chats/${encodeURIComponent(view.id)}/reply`} className="k-form" onSubmit={event => { if (selectedUnready || switching || switchError !== null) event.preventDefault(); }}>
+            <PostForm action={`/direct-chats/${encodeURIComponent(view.id)}/reply`} className="k-form" onSubmit={event => {
+              if (selectedUnready || switching || switchError !== null) return event.preventDefault();
+              try {
+                const key = directDraftKey(view.id);
+                const saved = JSON.parse(sessionStorage.getItem(key) ?? "null");
+                if (saved?.text === new FormData(event.currentTarget).get("prompt")) {
+                  sessionStorage.setItem(key, JSON.stringify({ ...saved, submitted: view.requestId }));
+                }
+              } catch { /* A failed submission still leaves the original draft. */ }
+            }}>
               {view.queuedFollowUp !== null && view.queuedFollowUp !== undefined && <QueuedFollowUpNote queued={view.queuedFollowUp} />}
               <input type="hidden" name="request" value={view.requestId} />
               <div className="k-field">
                 <label className="k-label" htmlFor="direct-chat-reply">Reply</label>
-                <KTextarea id="direct-chat-reply" name="prompt" rows={3} required maxLength={20000} />
+                <DirectReply key={view.id} view={view} />
               </div>
               <KActs>
                 <KButton variant="primary" type="submit" label="Send" disabled={selectedUnready || switching || switchError !== null} />

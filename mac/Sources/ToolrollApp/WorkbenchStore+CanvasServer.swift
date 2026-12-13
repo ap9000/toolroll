@@ -88,7 +88,7 @@ extension WorkbenchStore {
         canvasServerProgress = "Starting…"
         defer { canvasServerProgress = nil }
         do {
-            var status = try await client.canvasWebStatus(project: target.project, start: target.digest)
+            var status = try await client.canvasWebStatus(project: target.project, start: target.digest, fullResolution: UserDefaults.standard.bool(forKey: "toolroll.fullResolution"))
             while status.state == "running" {
                 guard captureRoot == target.project, self.client === client else { return }
                 canvasServerProgress = status.progress ?? "Capturing…"

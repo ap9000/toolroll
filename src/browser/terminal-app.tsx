@@ -1,3 +1,4 @@
+import { followAppearance } from "./appearance.js";
 /**
  * Terminals (docs/plans/live-terminal.md; on the kit since UI revamp wave B): this operator's terminals, one real
  * terminal at a time, streamed over a WebSocket. Its own small page and bundle, so the workspace never carries xterm;
@@ -6,6 +7,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Terminal, type ITheme } from "@xterm/xterm";
+import { TerminalSearch } from "./terminal-search.js";
 import { FitAddon } from "@xterm/addon-fit";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebglAddon } from "@xterm/addon-webgl";
@@ -45,6 +47,7 @@ const LINK_WORDS: Record<Link, string> = {
 const boot = document.getElementById("so-term-boot");
 const CSRF = boot?.dataset["csrf"] ?? "";
 // The page names a terminal to open (/term/<id>), or nothing (an empty attribute).
+followAppearance(CSRF);
 const INITIAL = boot?.dataset["session"] || null;
 /** Passwordless (docs/plans/passwordless.md): starting a terminal takes no password; the server proves the session. */
 const PASSWORDLESS = boot?.dataset["passwordless"] === "1";
@@ -96,6 +99,13 @@ function TerminalPane({ session, onLink, onControl, keys, controls }: {
   controls: (actions: { take: () => void; release: () => void }) => void;
 }) {
   const box = useRef<HTMLDivElement>(null);
+  const [search] = useState(() => new TerminalSearch());
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const [count, setCount] = useState("0 / 0");
+  const field = useRef<HTMLInputElement>(null);
+  function close() { setOpen(false); setQuery(""); search.close(); }
+  function move(step: number) { setCount(search.find(query, step)); field.current?.focus(); }
   useEffect(() => {
     const type = getComputedStyle(box.current!);
     const term = new Terminal({
@@ -115,6 +125,16 @@ function TerminalPane({ session, onLink, onControl, keys, controls }: {
     term.loadAddon(unicode);
     term.unicode.activeVersion = "11";
     term.open(box.current!);
+    term.loadAddon(search);
+    const shortcut = (event: KeyboardEvent) => {
+      if (event.isComposing || event.altKey || event.key.toLowerCase() !== "f" ||
+          !(event.metaKey || (event.ctrlKey && event.shiftKey)) || document.querySelector('[role=dialog],dialog[open]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setOpen(true);
+      field.current?.select();
+    };
+    window.addEventListener("keydown", shortcut, true);
     // Drawn on the GPU where the browser allows it; a lost context (a backgrounded phone tab) falls back to the DOM.
     let webgl: WebglAddon | null = null;
     try {
@@ -187,12 +207,28 @@ function TerminalPane({ session, onLink, onControl, keys, controls }: {
       scheme.removeEventListener("change", retheme);
       observer.disconnect();
       viewport?.removeEventListener("resize", refit);
+      window.removeEventListener("keydown", shortcut, true);
       typed.dispose();
       socket?.close(1000);
       term.dispose();
     };
   }, [session.id]);
-  return <div className="term-screen" ref={box} />;
+  return <>
+    {open ? <div className="term-find" role="search" onKeyDown={e => {
+      if (e.nativeEvent.isComposing) return;
+      if (e.key === "Escape") { e.preventDefault(); close(); }
+      if (e.key === "Enter" && e.target === field.current) { e.preventDefault(); move(e.shiftKey ? -1 : 1); }
+    }}>
+      <input className="k-input" ref={field} autoFocus aria-label="Find in terminal" value={query} onChange={e => {
+        setQuery(e.target.value); setCount(search.find(e.target.value));
+      }} />
+      <span role="status">{count}</span>
+      <KButton variant="ghost" label="Previous" onClick={() => move(-1)} />
+      <KButton variant="ghost" label="Next" onClick={() => move(1)} />
+      <KButton variant="ghost" label="Done" onClick={close} />
+    </div> : <div className="term-find"><KButton variant="ghost" sm label="Find" onClick={() => setOpen(true)} /></div>}
+    <div className="term-screen" ref={box} />
+  </>;
 }
 
 /** The keys a phone keyboard lacks and these programs need. Ctrl is sticky for the next key typed here. */

@@ -1,3 +1,4 @@
+import { queueSlot } from "./lead-queue-order.js";
 import { hostedLeaseHeld, isEngineOwnedHost, runOccupancyProblem } from "./host-custody.js";
 import { CHECK_RECOVERY_HELD, readCheckRecoveryHoldsForTaskRef } from "./check-recovery-hold.js";
 import { verifyResultImage } from "./chat-evidence.js";
@@ -33,6 +34,7 @@ import { adoptDispatchSkip, dispatchSkipShapeProblem, V217_STEPS } from "./dispa
 import { adoptProjectReviewCheck, projectReviewCheckShapeProblem, V218_STEPS } from "./review-check-schema.js";
 import { adoptGrokCredential, grokCredentialShapeProblem, V219_STEPS } from "./grok-credential-schema.js";
 import { adoptMoveToRoadmap, moveToRoadmapShapeProblem, V220_STEPS } from "./move-to-roadmap-schema.js";
+import { adoptAppearance, appearanceShapeProblem, V224_STEPS } from "./appearance-schema.js";
 import { adoptLibrary, libraryShapeProblem, V223_STEPS } from "./library-schema.js";
 import { adoptPlanCommittee, planCommitteeShapeProblem, V221_STEPS } from "./plan-committee-schema.js";
 import { runHostPointerPath, runHostsRoot } from "./run-host.js";
@@ -57,7 +59,7 @@ export { refArchived, taskArchived } from "./task-archive.js";
 import { CHAT_PROVIDERS, CHAT_TABLES } from "./contracts/chat-tables.js";
 import { type ChatBinding, type ChatRoom } from "./chat-core.js";
 import { ChatMessages, TELEGRAM_HOLD_REASONS, TELEGRAM_SKIPPED_ELSEWHERE, TELEGRAM_SKIPPED_OTHER_CHAT, TELEGRAM_SKIPPED_QUIET, TELEGRAM_UNSETTLED } from "./chat-messages.js";
-import { isLifecycleNotification, isTelegramProgressNotification, LIFECYCLE_KEY_PREFIX, LIFECYCLE_KINDS, proposalTaskOf, readNotification, type LifecycleKind } from "./notification-rows.js";
+import { checkProgressIdentity, isLifecycleNotification, isTelegramProgressNotification, LIFECYCLE_KEY_PREFIX, LIFECYCLE_KINDS, proposalTaskOf, readNotification, type LifecycleKind } from "./notification-rows.js";
 import { ServerTelemetry } from "./server-telemetry.js";
 import { instrumentDatabase, measureWriteWait, throughRequestReads } from "./sqlite-telemetry.js";
 import { tuneConnection } from "./db-tuning.js";
@@ -308,17 +310,17 @@ export type CheckProgress = CheckProgressSnapshot & { run: number; updatedAt: st
 const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
-export const SCHEMA_VERSION = 223;
+export const SCHEMA_VERSION = 224;
 /** The ledger action recorded when a person explicitly releases a follow-up parent wait (Start now / store.unhold). */
 export const PARENT_WAIT_OVERRIDDEN_ACTION = "follow-up parent wait overridden";
 export const MIN_COMPAT_SCHEMA_VERSION = 190;
 /** v200: an unchanged usage-window reading this soon after the last is not sampled again; samples are kept 90 days. */
 const LIMIT_SAMPLE_SAME_MS = 5 * 60_000;
 const LIMIT_SAMPLE_KEEP_MS = 90 * 86_400_000;
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223]);
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224]);
 /** v201, v202, v204, v207, v208, v211 and v222 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V218_STEPS, V219_STEPS, V220_STEPS, V221_STEPS, V223_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number] | (typeof V218_STEPS)[number] | (typeof V219_STEPS)[number] | (typeof V220_STEPS)[number] | (typeof V221_STEPS)[number] | (typeof V223_STEPS)[number];
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V218_STEPS, V219_STEPS, V220_STEPS, V221_STEPS, V223_STEPS, V224_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number] | (typeof V218_STEPS)[number] | (typeof V219_STEPS)[number] | (typeof V220_STEPS)[number] | (typeof V221_STEPS)[number] | (typeof V223_STEPS)[number] | (typeof V224_STEPS)[number];
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -1661,7 +1663,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db) ?? passkeyUpdateVerbShapeProblem(db) ?? waitUntilLandedShapeProblem(db) ?? dispatchSkipShapeProblem(db) ?? projectReviewCheckShapeProblem(db) ?? grokCredentialShapeProblem(db) ?? moveToRoadmapShapeProblem(db) ?? planCommitteeShapeProblem(db) ?? libraryShapeProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db) ?? passkeyUpdateVerbShapeProblem(db) ?? waitUntilLandedShapeProblem(db) ?? dispatchSkipShapeProblem(db) ?? projectReviewCheckShapeProblem(db) ?? grokCredentialShapeProblem(db) ?? moveToRoadmapShapeProblem(db) ?? planCommitteeShapeProblem(db) ?? libraryShapeProblem(db) ?? appearanceShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     removeImportedPiSidecar(db, file);
@@ -1724,6 +1726,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("move-to-roadmap", adoptMoveToRoadmap, moveToRoadmapShapeProblem, true);
   runStep("plan-committee", adoptPlanCommittee, planCommitteeShapeProblem);
   runStep("library", adoptLibrary, libraryShapeProblem);
+  runStep("appearance", adoptAppearance, appearanceShapeProblem);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
   if (Number(dbRun(db, "UPDATE schema_version SET version = ? WHERE version = ?", SCHEMA_VERSION, expectedMarker).changes) !== 1) {
@@ -5005,6 +5008,14 @@ export class Store {
       } catch {
         this.db.exec("ROLLBACK TO view_preference_cleanup");
         this.db.exec("RELEASE view_preference_cleanup");
+      }
+      this.db.exec("SAVEPOINT appearance_cleanup");
+      try {
+        this.runSql("DELETE FROM appearance_preference WHERE account = ?", name);
+        this.db.exec("RELEASE appearance_cleanup");
+      } catch {
+        this.db.exec("ROLLBACK TO appearance_cleanup");
+        this.db.exec("RELEASE appearance_cleanup");
       }
       const invites = this.runSql("UPDATE invite SET revoked_at = ? WHERE minted_by = ? AND revoked_at IS NULL AND consumed_at IS NULL", stamp, name);
       // Modes they signed die with them — and every intent that derived
@@ -8634,7 +8645,7 @@ export class Store {
                     excluded.final, updated_at = excluded.updated_at, notified_at = excluded.notified_at`, run, JSON.stringify(validated), validated.line, validated.final ? 1 : 0, now.toISOString(), priorNotified);
 
       const notified = due && this.noteLifecycle({
-                                                   taskRef: source.taskRef, run, kind: "check-progress", identity: `r${run}`,
+                                                   taskRef: source.taskRef, run, kind: "check-progress", identity: checkProgressIdentity(run, validated.final),
                                                    subject: validated.final ? `Attempt #${run}: checks finished` : `Attempt #${run}: checks in progress`, body: validated.line,
                                                    link: `/r/${run}`,
                                                  }, now);
@@ -12631,10 +12642,21 @@ export class Store {
     return Number(inserted.lastInsertRowid);
   }
 
-  /** The model's history: the last `limit` ADMITTED messages, oldest first — a message still waiting for its turn (or
-   * removed, expired or refused while waiting) is never read back to the lead. An index range scan whatever the backlog
-   * (lead_message_history). People see the whole thread through listLeadMessages. */
-  listLeadHistory(thread: number, limit: number): LeadMessage[] { return this.mapAll("SELECT * FROM (SELECT * FROM lead_message WHERE thread = ? AND pending = 0 ORDER BY id DESC LIMIT ?) ORDER BY id ASC", readLeadMessageRow, thread, limit); }
+  /** Turn ids follow admission, while a queued question keeps its original message id. Give each turn
+   * the position of its last message (or the preceding turn's if it ended without a reply). Standalone
+   * notes keep their original position. Apply the limit after ordering, before loading message bodies. */
+  listLeadHistory(thread: number, limit: number): LeadMessage[] {
+    return this.mapAll(`WITH positions AS (
+      SELECT id, turn, CASE WHEN turn IS NULL THEN id ELSE
+        max(id) OVER (ORDER BY turn NULLS LAST RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+      END AS position
+      FROM lead_message WHERE thread = ? AND pending = 0
+    ), recent AS (
+      SELECT * FROM positions ORDER BY position DESC, turn DESC, id DESC LIMIT ?
+    )
+    SELECT m.* FROM recent r JOIN lead_message m ON m.id = r.id
+    ORDER BY r.position, r.turn, r.id`, readLeadMessageRow, thread, limit);
+  }
 
   /** The last `limit` messages, oldest first. */
   listLeadMessages(thread: number, limit: number): LeadMessage[] { return this.mapAll("SELECT * FROM (SELECT * FROM lead_message WHERE thread = ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC", readLeadMessageRow, thread, limit); }
@@ -12679,6 +12701,25 @@ export class Store {
 
   /** The question while it is open (see leadAskState); null otherwise. */
   leadAskOpen(turn: number, now: Date): LeadAsk | null { const found = this.leadAskState(turn, now); return found.state === "open" ? found.ask : null; }
+
+  /** A phone answer needs attention while its question or any of its cards is still open. */
+  phoneReplyNeeded(turn: number, now: Date): boolean {
+    const live = this.getOne(`SELECT t.thread FROM mate_turn t JOIN lead_thread h ON h.id = t.thread
+      WHERE t.id = ? AND t.state = 'answered' AND h.closed_at IS NULL`, turn);
+    return live !== undefined && (this.leadAskOpen(turn, now) !== null ||
+      this.exists("SELECT 1 FROM lead_proposal WHERE thread = ? AND turn = ? AND state = 'pending'", Number(live["thread"]), turn));
+  }
+
+  /** Includes expired questions and turns no longer retained, even after a restart. */
+  resolveObsoletePhoneAsks(now: Date): void {
+    const asks = this.getAll(`SELECT dedupe_key FROM notification WHERE dedupe_key GLOB 'phone-answer:*'
+      AND kind = 'lead-ask' AND resolved_at IS NULL`);
+    for (const row of asks) {
+      const key = String(row["dedupe_key"]);
+      const turn = Number(key.slice("phone-answer:".length));
+      if (Number.isSafeInteger(turn) && !this.phoneReplyNeeded(turn, now)) this.resolveEpisode(key, now);
+    }
+  }
 
   // ---- the screenshots a turn selected (v64) ------------------------------------
 
@@ -12806,7 +12847,7 @@ export class Store {
       // personal turn admitted is the one carrying the exact claim of the backlog's oldest message — a follow pass, a
       // channel turn or another send waits behind it. Team turns are counted per thread and are not held.
       if (!teamBinding && !validHandoff) {
-        const oldest = this.getOne("SELECT message, runner, generation, status FROM lead_queue WHERE approver = ? AND (status = 'queued' OR (status = 'running' AND turn_id IS NULL)) ORDER BY message LIMIT 1", args.approver);
+        const oldest = this.getOne(`SELECT message, runner, generation, status FROM lead_queue q WHERE approver = ? AND (status = 'queued' OR (status = 'running' AND turn_id IS NULL)) ORDER BY ${queueSlot("q")} LIMIT 1`, args.approver);
         if (oldest !== undefined) {
           const claim = args.queueClaim;
           const own = claim !== undefined && Number(oldest["message"]) === claim.message && oldest["status"] === "running" && oldest["runner"] === claim.runner && Number(oldest["generation"]) === claim.generation;
@@ -12924,9 +12965,9 @@ export class Store {
   /** Revocation's companion for a loop in flight (finding 5): every live
    * turn of the approver fails NOW, charged its whole reservation, its
    * generation moved so the returning loop's terminal CAS loses. */
-  failLiveLeadTurnsFor(approver: string, reason: string, now: Date, privateOnly = false): number {
+  failLiveLeadTurnsFor(approver: string, reason: string, now: Date, privateOnly = false, onlyTurn?: number): number {
     return this.transact(() => {
-      const rows = this.getAll("SELECT id, session, reserved_microusd AS reserved FROM mate_turn WHERE approver = ? AND state IN ('queued','running') AND (?=0 OR NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread=mate_turn.thread))", approver, privateOnly ? 1 : 0);
+      const rows = this.getAll("SELECT id, session, reserved_microusd AS reserved FROM mate_turn WHERE approver = ? AND state IN ('queued','running') AND (?=0 OR NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread=mate_turn.thread)) AND (? IS NULL OR id=?)", approver, privateOnly ? 1 : 0, onlyTurn ?? null, onlyTurn ?? null);
       for (const row of rows) {
         const id = Number(row["id"]);
         this.runSql("UPDATE mate_turn SET state = 'failed', failure_reason = ?, generation = generation + 1, settled_microusd = ?, finished_at = ? WHERE id = ?", reason, Number(row["reserved"]), now.toISOString(), id);

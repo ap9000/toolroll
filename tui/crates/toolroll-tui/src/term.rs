@@ -88,6 +88,7 @@ pub struct Pane {
     pub takeover_armed: bool,
     /// Lines up into the scrollback (0: the live screen).
     pub scroll: usize,
+    pub find: Option<(String, usize, usize)>,
     /// The program said it isn't reading input (typing waits until it does).
     pub input_full: bool,
     /// Output bytes parsed into the emulator so far (the harness checks none were dropped).
@@ -129,6 +130,7 @@ impl Pane {
             observer_count: 0,
             takeover_armed: false,
             scroll: 0,
+            find: None,
             input_full: false,
             parsed: 0,
         }
@@ -265,6 +267,54 @@ impl Pane {
         }
         screen.set_scrollback(self.scroll);
         lines
+    }
+
+    /// Search the same cleaned cells as Copy. No input reaches the shell while finding.
+    pub fn find_key(&mut self, key: KeyEvent) -> bool {
+        if self.sensitive {
+            return false;
+        }
+        if matches!(key.code, KeyCode::Char('F' | 'f'))
+            && key.modifiers == (KeyModifiers::CONTROL | KeyModifiers::SHIFT)
+        {
+            self.find = Some((String::new(), 0, 0));
+            return true;
+        }
+        let Some((mut query, mut index, _)) = self.find.take() else {
+            return false;
+        };
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
+        match key.code {
+            KeyCode::Esc => return true,
+            KeyCode::Enter => {}
+            KeyCode::Backspace => {
+                query.pop();
+                index = 0;
+            }
+            KeyCode::Char(c) if !c.is_control() && query.len() < 256 => {
+                query.push(c);
+                index = 0;
+            }
+            _ => {}
+        }
+        let mut hits = Vec::new();
+        if !query.is_empty() {
+            let needle = query.to_lowercase();
+            for (row, line) in self.text_lines().iter().enumerate() {
+                hits.extend(line.to_lowercase().matches(needle.as_str()).map(|_| row));
+            }
+        }
+        let count = hits.len();
+        if count > 0 {
+            if key.code == KeyCode::Enter {
+                index += if shift { count - 1 } else { 1 };
+            }
+            index %= count;
+            self.scroll_by(i64::MAX / 2);
+            self.scroll_by(-(hits[index] as i64));
+        }
+        self.find = Some((query, index, count));
+        true
     }
 
     /// The bytes a key sends the program (None: a key a terminal sends nothing for).
@@ -523,6 +573,20 @@ fn cell_text(s: &str) -> Option<String> {
 
 /// Draw the terminal's visible screen (or the scrolled-back view) into `area` of `buf`, cell by cell, over `base`.
 pub fn draw(buf: &mut Buffer, area: Rect, screen: &vt100::Screen, base: Style) {
+    use crate::theme::Depth;
+    let (palette, depth) = crate::theme::terminal_colors();
+    let mut base = base;
+    if let Some(c) = palette {
+        if matches!(depth, Depth::TrueColor | Depth::Ansi256) {
+            base.fg = c.color(c.terminal_foreground, depth);
+            base.bg = c.color(c.terminal_background, depth);
+        }
+    }
+    let resolve = |value| match (palette, value) {
+        _ if depth == Depth::Off => None,
+        (Some(c), vt100::Color::Idx(i)) if i < 16 => c.color(c.terminal_ansi[i as usize], depth),
+        _ => color(value),
+    };
     let (rows, cols) = screen.size();
     for y in 0..area.height {
         for x in 0..area.width {
@@ -548,8 +612,11 @@ pub fn draw(buf: &mut Buffer, area: Rect, screen: &vt100::Screen, base: Style) {
                     Some(text) => target.set_symbol(&text),
                 };
             }
-            let (mut fg, mut bg) = (color(cell.fgcolor()), color(cell.bgcolor()));
-            if cell.inverse() {
+            let (mut fg, mut bg) = (resolve(cell.fgcolor()), resolve(cell.bgcolor()));
+            let mut m = Modifier::empty();
+            if cell.inverse() && depth == Depth::Off {
+                m |= Modifier::REVERSED;
+            } else if cell.inverse() {
                 std::mem::swap(&mut fg, &mut bg);
                 fg = fg.or(base.bg).or(Some(Color::Black));
                 bg = bg.or(base.fg).or(Some(Color::White));
@@ -561,7 +628,6 @@ pub fn draw(buf: &mut Buffer, area: Rect, screen: &vt100::Screen, base: Style) {
             if let Some(bg) = bg {
                 style = style.bg(bg);
             }
-            let mut m = Modifier::empty();
             if cell.bold() {
                 m |= Modifier::BOLD;
             }

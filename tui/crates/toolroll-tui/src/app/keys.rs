@@ -5,6 +5,15 @@ impl App {
         self.step_nav.pending = None;
         // A key: what was said before it may give way now.
         self.key_since_said = true;
+        if (self.mode == Mode::TakeOver
+            || (self.mode == Mode::Normal
+                && self.tab == Tab::Terminal
+                && self.effective_focus() == Focus::Detail
+                && self.pane_here().is_some()))
+            && self.term.as_mut().is_some_and(|pane| pane.find_key(key))
+        {
+            return vec![];
+        }
         // Typing in the terminal: every key is the terminal's (Ctrl-C too), but Ctrl-].
         if self.mode == Mode::TakeOver {
             return self.take_over_key(key);
@@ -21,6 +30,22 @@ impl App {
             if self.drawn_dialog.as_ref() != Some(&k) && key.code != KeyCode::Esc {
                 self.say(Tone::Refused, UNDRAWN);
                 return vec![];
+            }
+        }
+        if key.code == KeyCode::Esc
+            && key.modifiers.is_empty()
+            && self.agents_screen.is_none()
+            && matches!(self.mode, Mode::Normal | Mode::ChatCompose(_))
+            && self.chat_focused()
+        {
+            if let Some(id) = self
+                .chat
+                .live_turn
+                .as_ref()
+                .filter(|t| !t.done && !t.is_idle())
+                .and_then(|t| t.turn)
+            {
+                return vec![Effect::StopLead(id)];
             }
         }
         let switch_lead_key = key.code == KeyCode::F(2)
@@ -138,9 +163,34 @@ impl App {
                 vec![]
             }
             Mode::Settings => {
+                let choices = crate::theme::THEMES;
+                if let Some(i) = self.theme_cursor {
+                    let n = choices.len();
+                    match key.code {
+                        KeyCode::Down | KeyCode::Right | KeyCode::Char('j') => {
+                            self.theme_cursor = Some((i + 1) % n);
+                        }
+                        KeyCode::Up | KeyCode::Left | KeyCode::Char('k') => {
+                            self.theme_cursor = Some((i + n - 1) % n);
+                        }
+                        KeyCode::Enter | KeyCode::Char(' ') => {
+                            self.theme_cursor = None;
+                            match self.prefs.select_theme(&choices[i]) {
+                                Ok(words) => self.say(Tone::Said, words),
+                                Err(words) => self.say(Tone::Refused, words),
+                            }
+                            self.line_cache = None;
+                            self.theme_changed = true;
+                            return vec![Effect::SaveTheme(choices[i].id)];
+                        }
+                        _ => self.theme_cursor = None,
+                    }
+                    return vec![];
+                }
                 let rows = crate::settings::Choice::ALL.len();
                 match key.code {
                     KeyCode::Char('t') => {
+                        self.theme_changed = true;
                         self.prefs.cycle_theme();
                         self.line_cache = None;
                     }
@@ -152,6 +202,11 @@ impl App {
                     }
                     KeyCode::Enter | KeyCode::Char(' ') => {
                         let choice = crate::settings::Choice::ALL[self.settings_row.min(rows - 1)];
+                        if choice == crate::settings::Choice::Theme {
+                            let id = self.prefs.theme.name.palette_id();
+                            self.theme_cursor = choices.iter().position(|t| t.id == id);
+                            return vec![];
+                        }
                         let said = self.prefs.change(choice);
                         if choice == crate::settings::Choice::ListSide {
                             self.side = self.prefs.settings.list_side;
@@ -1003,6 +1058,12 @@ impl App {
 
     /// Pasted text goes into the open text box (line breaks as spaces), or, while typing in the terminal, to it.
     pub fn paste(&mut self, pasted: &str) -> Vec<Effect> {
+        if self.term.as_ref().is_some_and(|pane| pane.find.is_some())
+            && (self.mode == Mode::TakeOver
+                || (self.mode == Mode::Normal && self.tab == Tab::Terminal))
+        {
+            return vec![];
+        }
         self.key_since_said = true;
         if self.mode == Mode::ShellOpening {
             let bytes = match self.term.as_ref().map(|p| p.paste_bytes(pasted)) {
@@ -1116,6 +1177,37 @@ impl App {
         }
         // When Central Lead chat holds Detail focus, handle its stream-specific keys before global task shortcuts.
         if self.chat_focused() {
+            if key.modifiers.contains(KeyModifiers::ALT)
+                && matches!(key.code, KeyCode::Up | KeyCode::Down)
+            {
+                if let (Some(crate::chat::ChatHit::RemoveQueued(id)), Some(chat)) =
+                    (self.chat.current_hit(), &self.chat.data)
+                {
+                    let mut ids: Vec<_> = chat
+                        .queued
+                        .iter()
+                        .filter(|row| row.status == "queued")
+                        .map(|row| row.id.to_string())
+                        .collect();
+                    if let Some(i) = ids.iter().position(|s| *s == id.to_string()) {
+                        let j = if key.code == KeyCode::Up {
+                            i.saturating_sub(1)
+                        } else {
+                            i + 1
+                        };
+                        if i != j && j < ids.len() {
+                            let expected = ids.join(",");
+                            ids.swap(i, j);
+                            return vec![Effect::QueueMove {
+                                project: chat.project.clone(),
+                                expected,
+                                order: ids.join(","),
+                            }];
+                        }
+                    }
+                    return vec![];
+                }
+            }
             if key.code == KeyCode::Char('z') && key.modifiers.contains(KeyModifiers::CONTROL) {
                 return self.trigger_chat_take_back();
             }
@@ -1183,9 +1275,64 @@ impl App {
                 _ => {}
             }
         }
+        if key.code == KeyCode::Esc
+            && key.modifiers.is_empty()
+            && self.tab != Tab::Diff
+            && !self.chat_focused()
+            && !crate::thread::shipping(self)
+            && self.thread_selected().is_some_and(|id| {
+                self.threads.rows.iter().any(|row| {
+                    row.id == id && matches!(row.turn.as_deref(), Some("admitted" | "running"))
+                })
+            })
+        {
+            return self.run_action(Action::ThreadStop);
+        }
+        if key.code == KeyCode::Char('U') && !self.chat_focused() {
+            if let Some(id) = self.thread_selected() {
+                self.threads.usage_requested = Some(id);
+                return vec![Effect::FetchDirectChats];
+            }
+        }
         // The Diff tab's keys apply only when the Detail panel is focused (never stealing j/k or n from the task list).
         if self.effective_focus() == Focus::Detail && !self.chat_focused() && self.tab == Tab::Diff
         {
+            if key.code == KeyCode::Char('O') {
+                if let Some(id) = self.thread_selected() {
+                    let reply = self
+                        .threads
+                        .view
+                        .as_ref()
+                        .filter(|v| v.id == id)
+                        .and_then(|v| v.facts.as_ref()?.turn.as_ref()?.end_words.as_deref())
+                        .or_else(|| {
+                            self.threads
+                                .direct_turns
+                                .get(&id)?
+                                .last()
+                                .map(|t| t.assistant_text.as_str())
+                        });
+                    if let (Some(reply), Some(diff)) =
+                        (reply, self.diff.as_ref().filter(|d| d.task == id))
+                    {
+                        let words: Vec<_> = reply
+                            .split(|c: char| !(c.is_alphanumeric() || "._@/-".contains(c)))
+                            .collect();
+                        if let Some(i) = diff
+                            .files
+                            .iter()
+                            .position(|f| words.iter().any(|w| w.trim_end_matches('.') == f.path))
+                        {
+                            return self.select_diff_file(i);
+                        }
+                    }
+                    self.say(Tone::Said, "No changed file found in the last reply.");
+                    return vec![];
+                }
+            }
+            if key.code == KeyCode::Char('Q') {
+                return self.quote_line();
+            }
             if let Some(action) = self.prefs.settings.keymap.lookup(Scope::Diff, &key) {
                 return self.run_action(action);
             }

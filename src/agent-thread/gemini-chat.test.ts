@@ -15,6 +15,7 @@ import { NETWORK_POLICY_VERSION } from "../egress.js";
 import { executeLeadTool, type LeadToolContext } from "../lead-tools.js";
 import { verifyApproverStanding } from "../principal.js";
 import { register } from "../runner.js";
+import { recordAgyCatalog } from "../model-catalog.js";
 import { openStore } from "../store.js";
 import { FakeCustody, cleanTempDirs, makeGitRepo, mkTempDir } from "./_test-kit.js";
 import { acpChatModels, acpTurnSpecFrom, type AcpTurnSpec } from "./acp-chat.js";
@@ -30,6 +31,17 @@ const OFFERED = ["gemini-4-neon", "gemini-4-preview"];
 describe("one Gemini in Direct Chat", () => {
   const dirs: string[] = [];
   afterEach(() => cleanTempDirs(dirs));
+
+  test("a background check updates picker and admission together, scoped to the store", () => {
+    const store = openStore(":memory:");
+    try {
+      recordAgyCatalog([{ id: "gemini-example-low", label: "Example (Low)" }], store);
+      const listed = oneGeminiModels(listDirectChatSubscriptionModels(store), () => null);
+      expect(listed.filter(m => m.provider === "gemini")).toMatchObject([{ id: "gemini-example", efforts: ["low"] }]);
+      expect(directChatTargetOf(store, "gemini", "").ok).toBe(true);
+      expect(geminiAgyModels().some(m => m.id === "gemini-example")).toBe(false);
+    } finally { store.close(); }
+  });
 
   function world() {
     const root = mkTempDir(dirs, "dc-gemini-"), repo = makeGitRepo(root), store = openStore(join(root, "state.db")), stateRoot = join(root, "state");

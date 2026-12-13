@@ -2508,6 +2508,7 @@ export function WelcomeView({ view }: { view: BrowserWelcomeView }) {
       <div className="k-doc welcome" data-welcome="">
         <div className="k-hello">
           <h2>Get to your first result.</h2>
+          {view.deferredLook && <a className="k-link" href="/welcome">Customize the look</a>}
           <p>{view.left === 0 ? "Setup is done." : `${plural(view.left, "step")} left.`}</p>
         </div>
 

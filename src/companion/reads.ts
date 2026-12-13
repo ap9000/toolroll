@@ -15,6 +15,7 @@
 
 import { IncomingMessage, ServerResponse } from "node:http";
 import { Socket } from "node:net";
+import { defaults, parseAppearance, savedAppearance, writeAppearance } from "../appearance.js";
 import { agentsLiveOf } from "../agents-live.js";
 import type { WorkRows } from "../contracts/engine-api.js";
 import { checkEngineResponse, ENGINE_API_VERSION } from "../contracts/engine-api.js";
@@ -309,6 +310,16 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       return { ...rows, next: nextCursor, spend: null, limits: null };
     }),
 
+    appearance: (principal, params, save) => store.transact(() => {
+      gate.admit(principal);
+      onlyKeys(params, save ? ["theme", "scheme", "interface", "accent", "migrate"] : []);
+      if (!save) {
+        const saved = savedAppearance(store, principal.accountName);
+        return { ...saved ?? defaults, saved: saved !== null };
+      }
+      const value = parseAppearance(params) ?? refuse("invalid_params", "Choose an available appearance.");
+      return { ...writeAppearance(store, principal.accountName, value, params["migrate"] === "1"), saved: true };
+    }),
     decideDeck: (principal, params) => asDevice(principal, async () => {
       onlyKeys(params, ["project", "cursor"]);
       const rawProject = stringParam(params, "project");

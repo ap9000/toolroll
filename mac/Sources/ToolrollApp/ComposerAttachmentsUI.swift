@@ -533,6 +533,7 @@ public struct DroppedFolderProjectBar: View {
 }
 
 public struct ComposerAttachMenuButton: View {
+    @AppStorage("toolroll.fullResolution") private var fullResolution = false
     let demoMode: Bool
     let compact: Bool
     let onAddAttachments: ([ComposerAttachment]) -> Void
@@ -574,6 +575,7 @@ public struct ComposerAttachMenuButton: View {
                 } label: {
                     Label("Attach Image or File…", systemImage: "photo.badge.plus")
                 }
+                Toggle("Keep images at full resolution", isOn: $fullResolution)
 
                 Divider()
 
@@ -612,5 +614,30 @@ public func appendUniqueAttachments(
     for item in incoming where !seen.contains(item.path) {
         existing.append(item)
         seen.insert(item.path)
+    }
+}
+
+extension View {
+    @MainActor
+    func draftHistory(store: WorkbenchStore, thread: String, focused: Bool, draft: Binding<ComposerDraft>) -> some View {
+        let profile = store.activeProfile
+        let scope = [store.localDatabasePath ?? profile.workspaceId ?? profile.origin, profile.account, thread]
+        let key = "toolroll.draft." + scope.map { "\($0.utf8.count):\($0)" }.joined()
+        return self
+            .onChange(of: key, initial: true) { _, newKey in
+                if !profile.isDemo { draft.wrappedValue.restoreHistory(key: newKey) }
+            }
+            .background {
+                if focused {
+                    ForEach([false, true], id: \.self) { redo in
+                        Button(redo ? "Redo" : "Undo") {
+                            guard (NSApp.keyWindow?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return }
+                            draft.wrappedValue.stepHistory(redo: redo)
+                        }
+                        .keyboardShortcut("z", modifiers: redo ? [.command, .shift] : [.command])
+                        .frame(width: 0, height: 0).clipped().accessibilityHidden(true)
+                    }
+                }
+            }
     }
 }

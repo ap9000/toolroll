@@ -173,6 +173,7 @@ const PAIRED_DEVICE_GATE2_ROUTES = new Set<string>([
 const PAIRED_DEVICE_CHAT_ROUTES = new Set<string>([
   "chat.read",
   "chat.send",
+  "chat.stop", "chat.reorder",
   "chat.card.confirm",
   "chat.card.dismiss",
   "chat.watch.subscribe",
@@ -295,6 +296,7 @@ export const PAIRED_DEVICE_WORK_ROUTES = new Set<string>([
 export interface CompanionReadHandlers {
   /** The Canvas reads (companion/canvas.ts); absent: PAIRED_DEVICE_CANVAS_ROUTES are refused. */
   canvas?: CompanionCanvasHandlers;
+  appearance?: (principal: PairedDevicePrincipal, params: Record<string, unknown>, save: boolean) => unknown;
   deviceHello: (principal: PairedDevicePrincipal) => Promise<unknown> | unknown;
   workRows: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   /** "Swipe to decide" deck (`decide.deck`): read-only projection of Needs-you + Roadmap Inbox with fail-closed swipe rules. */
@@ -1451,6 +1453,7 @@ export class CompanionDaemonEngine {
       recordPhoneConnection(this.store.databaseFile(), peer.link.localNetwork === true);
     }
 
+    const isAppearance = this.handlers.appearance !== undefined && (method === "appearance.read" || method === "appearance.save");
     const isGate1 = PAIRED_DEVICE_GATE1_ROUTES.has(method);
     const isGate2 = this.actions !== null && PAIRED_DEVICE_GATE2_ROUTES.has(method);
     const isChat = this.chat !== null && (PAIRED_DEVICE_CHAT_ROUTES.has(method) || (this.chat.attachments !== undefined && PAIRED_DEVICE_CHAT_ATTACHMENT_ROUTES.has(method)));
@@ -1460,7 +1463,7 @@ export class CompanionDaemonEngine {
     const isBrowser = this.browser !== null && PAIRED_DEVICE_BROWSER_ROUTES.has(method);
     const isPush = this.push !== null && PAIRED_DEVICE_PUSH_ROUTES.has(method);
     const isUpdate = this.update !== null && PAIRED_DEVICE_UPDATE_ROUTES.has(method);
-    if (!isGate1 && !isGate2 && !isChat && !isCanvas && !isRoadmap && !isWork && !isBrowser && !isPush && !isUpdate) {
+    if (!isAppearance && !isGate1 && !isGate2 && !isChat && !isCanvas && !isRoadmap && !isWork && !isBrowser && !isPush && !isUpdate) {
       this.sendRpcError(peer, frame.streamId, "route_not_allowed", `Method '${method}' is not on the paired-device allowlist`);
       return;
     }
@@ -1534,6 +1537,8 @@ export class CompanionDaemonEngine {
         default: {
           const r = this.handlers, a = this.actions!, c = this.chat!, p = principal;
           const calls: Record<string, () => unknown> = {
+            "appearance.read": () => r.appearance!(p, params, false),
+            "appearance.save": () => r.appearance!(p, params, true),
             "work.rows": () => r.workRows(p, params),
             "decide.deck": () => r.decideDeck !== undefined ? r.decideDeck(p, params) : Promise.reject(Object.assign(new Error("Swipe to decide is not available on this Mac."), { code: "unsupported" })),
             "task.steps": () => r.taskSteps(p, params), "task.diff": () => r.taskDiff(p, params),
@@ -1563,7 +1568,7 @@ export class CompanionDaemonEngine {
               "agents.check.v1": () => a.agents!.check(p, params),
             } : {}),
             "passkey.policy": () => a.passkeyPolicy(p, params),
-            "chat.read": () => c.chatRead(p, params), "chat.send": () => c.chatSend(p, params), "chat.card.confirm": () => c.chatCardConfirm(p, params),
+            "chat.read": () => c.chatRead(p, params), "chat.send": () => c.chatSend(p, params), "chat.stop": () => c.chatStop(p, params), "chat.reorder": () => c.chatReorder(p, params), "chat.card.confirm": () => c.chatCardConfirm(p, params),
             "chat.card.dismiss": () => c.chatCardDismiss(p, params), "chat.upload.begin": () => c.attachments!.uploadBegin(p, params),
             "chat.upload.part": () => c.attachments!.uploadPart(p, params), "chat.upload.finish": () => c.attachments!.uploadFinish(p, params),
             "chat.upload.cancel": () => c.attachments!.uploadCancel(p, params), "chat.attachment.read": () => c.attachments!.attachmentRead(p, params),

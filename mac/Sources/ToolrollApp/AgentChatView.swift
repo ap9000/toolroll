@@ -15,6 +15,7 @@ public struct AgentChatView: View {
     @State private var isComposerDropTargeted: Bool = false
     @State private var expandedToolMessageIds: Set<String> = []
     @State private var selectedDiffFileFilter: String? = nil
+    @State private var quoteOld = false
     @State private var diffSelectionFile: String? = nil
     @State private var diffSelectionStart: Int? = nil
     @State private var diffSelectionEnd: Int? = nil
@@ -72,7 +73,7 @@ public struct AgentChatView: View {
     private var parsedDiffFiles: [ParsedUnifiedDiffFile] {
         let all = DiffReviewEngine.parseUnifiedDiff(activeScopedDiff.diffText)
         guard let targetFile = selectedDiffFileFilter else { return all }
-        let matched = all.filter { $0.path == targetFile || $0.path.hasSuffix("/\(targetFile)") }
+        let matched = all.filter { $0.path == targetFile }
         return matched.isEmpty ? all : matched
     }
 
@@ -86,7 +87,8 @@ public struct AgentChatView: View {
         return min(start, end)...max(start, end)
     }
 
-    private func handleChatDiffLineClick(filePath: String, line: Int) {
+    private func handleChatDiffLineClick(filePath: String, line: Int, old: Bool) {
+        if old != quoteOld { clearChatDiffSelection(); quoteOld = old }
         let shiftHeld = NSEvent.modifierFlags.contains(.shift)
         if shiftHeld, diffSelectionFile == filePath, let anchor = diffSelectionStart {
             diffSelectionEnd = (line == anchor) ? nil : line
@@ -183,6 +185,7 @@ public struct AgentChatView: View {
                     .frame(maxWidth: 820, alignment: .leading)
                     .frame(maxWidth: .infinity, alignment: .center)
                 }
+                .background(ToolrollPalette.codeBg)
                 .onChange(of: thread.messages.count) { _, _ in
                     withAnimation(.easeOut(duration: 0.15)) {
                         proxy.scrollTo("chat-bottom-anchor", anchor: .bottom)
@@ -359,19 +362,17 @@ public struct AgentChatView: View {
                 HairlineDivider()
 
                 VStack(alignment: .leading, spacing: 4) {
-                    usageMetricRow("Input tokens", value: usage.inputTokens.formatted())
-                    if usage.cacheReadTokens > 0 {
-                        usageMetricRow("Cache read", value: usage.cacheReadTokens.formatted())
-                    }
+                    usageMetricRow("Input", value: usage.inputTokens.formatted())
+                    usageMetricRow("Cached", value: usage.cacheReadTokens.formatted())
                     if usage.cacheCreationTokens > 0 {
                         usageMetricRow("Cache write", value: usage.cacheCreationTokens.formatted())
                     }
-                    usageMetricRow("Output tokens", value: usage.outputTokens.formatted())
+                    usageMetricRow("Output", value: usage.outputTokens.formatted())
                     if usage.thinkingTokens > 0 {
                         usageMetricRow("Thinking tokens", value: usage.thinkingTokens.formatted())
                     }
-                    if let cost = usage.costUsd, cost > 0 {
-                        usageMetricRow("List-price equiv.", value: String(format: "$%.3f", cost))
+                    if let cost = usage.costUsd {
+                        usageMetricRow("Estimated cost", value: String(format: "$%.3f", cost))
                     }
                 }
             }
@@ -687,7 +688,7 @@ public struct AgentChatView: View {
 
     private func chatDiffLineRow(line: DiffLine, filePath: String, hunkLines: [DiffLine]) -> some View {
         let targetLine = line.newLine ?? line.oldLine
-        let activeRange = chatSelectionRange(for: filePath)
+        let activeRange = (line.isDeletion == quoteOld || (!line.isDeletion && !line.isAddition)) ? chatSelectionRange(for: filePath) : nil
         let isSelected = targetLine.map { activeRange?.contains($0) ?? false } ?? false
         let isComposerAnchor = targetLine != nil && activeRange?.upperBound == targetLine
         let queuedAtLine = targetLine.map { ln in
@@ -707,7 +708,7 @@ public struct AgentChatView: View {
             HStack(spacing: 4) {
                 if let ln = targetLine {
                     Button {
-                        handleChatDiffLineClick(filePath: filePath, line: ln)
+                        handleChatDiffLineClick(filePath: filePath, line: ln, old: line.isDeletion)
                     } label: {
                         Image(systemName: !queuedAtLine.isEmpty ? "text.bubble.fill" : "plus")
                             .font(.system(size: 8, weight: .bold))
@@ -746,6 +747,15 @@ public struct AgentChatView: View {
             .background(rowBg)
 
             if isComposerAnchor, let range = activeRange {
+                if let quote = DiffReviewEngine.messageQuote(path: filePath, range: range, old: quoteOld, lines: hunkLines) {
+                    Button("Quote in message") {
+                        let draft = store.chatReplyDrafts[thread.id]?.text ?? ""
+                        replyTextBinding.wrappedValue = draft.isEmpty ? quote : draft + "\n\n" + quote
+                        replyFocused = true
+                        clearChatDiffSelection()
+                    }
+                    .keyboardShortcut("q", modifiers: [.command, .shift])
+                }
                 let rangeLabel = range.lowerBound == range.upperBound ? "L\(range.lowerBound)" : "L\(range.lowerBound)-\(range.upperBound)"
                 HStack(spacing: 6) {
                     Text(rangeLabel)
@@ -1038,6 +1048,17 @@ public struct AgentChatView: View {
                         } else {
                             NativeMarkdownView(markdown: msg.text, compact: true, bodyFontSize: 13.5)
                                 .frame(maxWidth: .infinity, alignment: .leading)
+                                .contextMenu {
+                                    let paths = gitDiff.changedFiles.filter { DiffReviewEngine.mentions($0, in: msg.text) }
+                                    ForEach(paths, id: \.self) { path in
+                                        Button(paths.count == 1 ? "Open diff" : "Open diff for \(path)") {
+                                            clearChatDiffSelection()
+                                            selectedDiffFileFilter = path
+                                            store.isChatDiffDrawerOpen = true
+                                            Task { await store.setChatDiffScope(.branch, threadId: thread.id) }
+                                        }
+                                    }
+                                }
                         }
                     } else if !msg.isStreaming && !msg.isError {
                         Text(msg.status == "stopped"
@@ -1216,6 +1237,10 @@ public struct AgentChatView: View {
             .foregroundStyle(ToolrollPalette.ink)
             .lineLimit(1...6)
             .focused($replyFocused)
+            .draftHistory(store: store, thread: "chat:" + thread.id, focused: replyFocused, draft: Binding(
+                get: { store.chatReplyDrafts[thread.id] ?? ComposerDraft() },
+                set: { store.chatReplyDrafts[thread.id] = $0 }
+            ))
             .onSubmit { store.sendChatMessage(threadId: thread.id) }
             .disabled(draft.isSending)
             .padding(.horizontal, 4)
@@ -1266,6 +1291,7 @@ public struct AgentChatView: View {
                 Spacer()
                 if isRunning {
                     Button {
+                        guard canStopFromKeyboard(), !isHarnessSwitcherOpen, !isUsagePopoverOpen, !isPosturePopoverOpen else { return }
                         store.stopChatThread(threadId: thread.id)
                     } label: {
                         HStack(spacing: 4) {
@@ -1276,6 +1302,7 @@ public struct AgentChatView: View {
                         .font(.system(size: 12, weight: .medium))
                     }
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                    .keyboardShortcut(.cancelAction)
                 }
                 if !draft.isQueued {
                     Button {
@@ -1330,6 +1357,13 @@ public struct AgentChatView: View {
                 }
             }
             .pickerStyle(.menu)
+
+            if !store.activeProfile.isDemo {
+                Button("Add a provider…") {
+                    isHarnessSwitcherOpen = false
+                    store.addProvider()
+                }
+            }
 
             if let offer = store.agentsRead.chatOffer(for: switcherTab), let reason = offer.reason {
                 Text(offer.fix.map { "\(reason) Run: \($0)" } ?? reason)

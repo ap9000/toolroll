@@ -20,6 +20,8 @@ import { readProjectRegistryNow, type ProjectRegistry } from "../repos.js";
 import { refuse } from "./refuse.js";
 import type { HandlerContext } from "./handler-context.js";
 import { handlersOf } from "./handler-registry.js";
+import { gallery, savedAppearance } from "../appearance.js";
+import { requestContext } from "./request-context.js";
 import { redirect } from "./http.js";
 import { rereadBrowser } from "./live.js";
 import type { ServerRuntime } from "./runtime.js";
@@ -136,12 +138,13 @@ export function createWelcomeHandlers(runtime: ServerRuntime) {
       body: html``,
       chrome,
       workspace: {
-        view: welcomeViewData(model, {
+        view: { ...welcomeViewData(model, {
           inventory,
           canAdd: approver && !store.isDemo(),
           problem,
           startBuilderHref: START_BUILDER_HREF,
-        }),
+        }), ...(approver && model.agent.done && model.project.done && !savedAppearance(store, who.name)
+          ? url.searchParams.get("look") === "later" ? { deferredLook: true } : { gallery: gallery(requestContext.getStore()?.appearance) } : {}) },
       },
     });
   }

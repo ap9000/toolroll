@@ -1,7 +1,7 @@
 {
   "design": {
     "multiple-primary": 14,
-    "raw-color": 236
+    "raw-color": 178
   },
   "oxlint": {
     "eslint(no-unneeded-ternary)": 1,
@@ -26,7 +26,7 @@
     "typescript(no-unsafe-unary-minus)": 2,
     "typescript(no-useless-default-assignment)": 5,
     "typescript(only-throw-error)": 8,
-    "typescript(prefer-promise-reject-errors)": 11,
+    "typescript(prefer-promise-reject-errors)": 10,
     "typescript(require-array-sort-compare)": 76,
     "typescript(switch-exhaustiveness-check)": 31,
     "typescript(unbound-method)": 191,
@@ -39,7 +39,7 @@
     "unicorn(prefer-string-starts-ends-with)": 10
   },
   "knip": {
-    "exports": 155,
+    "exports": 154,
     "types": 41
   },
   "tsc": {

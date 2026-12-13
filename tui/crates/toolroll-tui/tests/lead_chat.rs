@@ -90,6 +90,7 @@ fn lead_chat_renders_pinned_rail_cards_and_passes_drawn_pairs_contrast() {
     let fx = app.update(Msg::Signal(LiveSignal::Turn {
         room: "chat".into(),
         turn: LiveTurn {
+            turn: None,
             state: Some("idle".into()),
             steps: vec![],
             phase: String::new(),
@@ -120,12 +121,27 @@ fn lead_chat_renders_pinned_rail_cards_and_passes_drawn_pairs_contrast() {
 }
 
 #[test]
+fn escape_stops_only_the_identified_turn_and_keeps_the_draft() {
+    let mut app = loaded_app();
+    app.key(key('C'));
+    app.key(key('a'));
+    app.chat.live_turn =
+        Some(serde_json::from_value(json!({"turn": 72, "phase": "writing"})).unwrap());
+    assert!(matches!(
+        app.key(code(KeyCode::Esc)).as_slice(),
+        [Effect::StopLead(72)]
+    ));
+    assert!(matches!(app.mode, Mode::ChatCompose(ref draft) if draft == "a"));
+}
+
+#[test]
 fn live_turn_streams_status_collapsible_tools_and_partial_text() {
     let mut app = loaded_app();
     let fx = app.key(key('C'));
     answer(&mut app, fx);
 
     let turn = LiveTurn {
+        turn: Some(72),
         state: None,
         steps: vec![LiveTurnStep {
             tools: vec!["read tasks".into(), "inspect diff".into()],
@@ -168,8 +184,8 @@ fn live_turn_streams_status_collapsible_tools_and_partial_text() {
         "tools start collapsed:\n{collapsed}"
     );
 
-    // Press Esc to exit chatbox typing into browse mode, then `e` to expand tool steps
-    app.key(code(KeyCode::Esc));
+    // Tab moves from typing to browsing the conversation (Esc now stops the running turn), then `e` expands tool steps
+    app.key(code(KeyCode::Tab));
     app.key(key('e'));
     let expanded = render(&mut app, 120, 36);
     assert!(expanded.contains("read tasks · 5 tasks"), "{expanded}");
@@ -179,6 +195,7 @@ fn live_turn_streams_status_collapsible_tools_and_partial_text() {
     let fx = app.update(Msg::Signal(LiveSignal::Turn {
         room: "chat".into(),
         turn: LiveTurn {
+            turn: None,
             state: None,
             steps: vec![],
             phase: "done".into(),
@@ -261,6 +278,27 @@ fn proposal_confirmation_requires_drawn_dialog_seen_end_and_irreversible_arming(
             op: "confirm",
             confirm_yes: true,
         }]
+    );
+}
+
+#[test]
+fn alt_up_moves_the_selected_waiting_message_with_the_order_seen() {
+    let mut app = loaded_app();
+    app.key(key('C'));
+    app.key(code(KeyCode::Esc));
+    let data = app.chat.data.as_mut().unwrap();
+    data.queued = serde_json::from_value(json!([
+        {"id": 8, "text": "First", "status": "queued"},
+        {"id": 10, "text": "Next", "status": "queued"}
+    ]))
+    .unwrap();
+    app.chat.items = vec![ChatHit::RemoveQueued(10)];
+    app.chat.selected_hit = 0;
+    let mut up = code(KeyCode::Up);
+    up.modifiers = KeyModifiers::ALT;
+    assert!(
+        matches!(app.key(up).as_slice(), [Effect::QueueMove {expected, order, ..}]
+        if expected == "8,10" && order == "10,8")
     );
 }
 

@@ -1,18 +1,21 @@
 import SwiftUI
 import ToolrollCompanionCore
+import ToolrollSharedUI
 
 @main
 struct ToolrollCompanionApp: App {
     @UIApplicationDelegateAdaptor(ToolrollAppDelegate.self) private var appDelegate
     @Environment(\.scenePhase) private var scenePhase
     @State private var appState = CompanionAppState()
+    @Environment(\.accessibilityReduceTransparency) private var reduced
     @State private var appearance = ToolrollAppearance.shared
 
     var body: some Scene {
         WindowGroup {
             RootView(appState: appState)
                 .environment(\.toolrollAppearance, appearance)
-                .preferredColorScheme(appearance.scheme.colorScheme)
+                .environment(\.toolrollInterface, appearance.model.value.style(reduced: reduced))
+                .preferredColorScheme(appearance.model.value.colorScheme)
                 .tint(appearance.signalText)
                 .overlay {
                     // Cover the app as soon as it stops being active (C7), so the app switcher never keeps a snapshot
@@ -81,6 +84,7 @@ private struct RootView: View {
                     }
                 }
                 .id(appState.activeMacID ?? "none")
+                .modifier(PhoneAppearance(app: appState))
                 .systemRoutes(app: appState)
             }
         }
@@ -168,5 +172,22 @@ private struct PrivacyCover: View {
             BrandMark(size: 56)
         }
         .accessibilityHidden(true)
+    }
+}
+
+private struct PhoneAppearance: ViewModifier {
+    let app: CompanionAppState
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.toolrollAppearance) private var appearance
+
+    func body(content: Content) -> some View {
+        content
+            .task(id: app.canvasSession) { await appearance.synchronize(app) }
+            .onChange(of: phase) { _, next in
+                if next == .active { Task { await appearance.synchronize(app) } }
+            }
+            .sheet(isPresented: Binding(get: { appearance.model.customizing }, set: { _ in })) {
+                CustomizeLook(appearance.model)
+            }
     }
 }

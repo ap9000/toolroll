@@ -137,6 +137,7 @@ public struct LiveCanvasSource: CanvasDataSource {
     }
 
     struct CaptureStartParams: Encodable, Sendable {
+        let fullResolution: Bool?
         let project: String
         let target: String
         let surface: String?
@@ -147,7 +148,7 @@ public struct LiveCanvasSource: CanvasDataSource {
     }
 
     public func startCapture(project: String, target: String, surface: String?) async throws -> CanvasCaptureResponse {
-        try await client.call("canvas.capture.start", params: CaptureStartParams(project: project, target: target, surface: surface))
+        try await client.call("canvas.capture.start", params: CaptureStartParams(fullResolution: UserDefaults.standard.bool(forKey: "toolroll.fullResolution") ? true : nil, project: project, target: target, surface: surface))
     }
 
     public func captureStatus(project: String) async throws -> CanvasCaptureResponse {

@@ -564,8 +564,11 @@ describe("instant start on a busy computer: a sign-in check past its deadline", 
     expect((await agents()).agents.find(one => one.id === "claude")?.state).toBe("signed-in");
     // Ten minutes on, the hold is over: a check that still can't conclude says so.
     vi.setSystemTime(Date.now() + 10 * 60_000);
-    for (let i = 0; i < 200 && (await agents()).firstTask !== null; i++) await later(20);
-    expect((await agents()).agents.find(one => one.id === "claude")?.state).toBe("unknown");
+    // Wait for the state itself (a loaded runner's pass can take longer than a few seconds), then check it.
+    const claudeState = async () => (await agents()).agents.find(one => one.id === "claude")?.state;
+    for (let i = 0; i < 750 && (await claudeState()) !== "unknown"; i++) await later(20);
+    expect(await claudeState()).toBe("unknown");
+    expect((await agents()).firstTask).toBeNull();
     // Signed in again, then signed out: a conclusive answer takes the sign-in back at once.
     claude = "in";
     vi.setSystemTime(Date.now() + 31_000);

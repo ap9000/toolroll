@@ -262,6 +262,8 @@ export function createFlowsHandlers(runtime: ServerRuntime) {
     const context = requestContext.getStore();
     if (context) {
       context.theme = theme === "auto" ? null : theme;
+      delete context.appearance;
+      context.migrateAppearance = false;
       context.accent = null;
     }
     return sendScreen(response, 200, {

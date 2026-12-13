@@ -14,7 +14,7 @@ use serde_json::{json, Map, Value};
 
 /// What `read` says about styling, for an agent that will change it.
 pub const GUIDE: &str = "Change Toolroll's look (both the desktop app and terminal workbench) with toolroll_view_set: \
-a built-in theme (terminal, light, dark, high-contrast), a saved theme (save_theme: a name, a built-in base and role \
+a built-in theme (see themes.built_in), a saved theme (save_theme: a name, a built-in base and role \
 colours; use: true switches to it), or role colours (colors — including chat-bubble and chat-bubble-ink for user chat \
 message bubbles). Every pair of colours the screen draws must keep its contrast, as a 256-colour terminal shows it too: \
 text 4.5:1, marks 3:1 — a change that breaks one is refused with the reason (setting chat-bubble alone automatically \
@@ -71,8 +71,8 @@ pub fn read(env: &Env) -> Value {
         "colors": colors,
         "file": { "state": file_words(&file), "exists": path.is_some_and(|p| p.exists()), "warnings": warnings },
         "allowed": {
-            "theme": "terminal | light | dark | high-contrast | a saved theme's name",
-            "save_theme": { "name": format!("lowercase letters, digits and dashes, at most {}", settings::THEME_NAME_MAX), "base": "terminal | light | dark | high-contrast", "colors": "role → #rrggbb", "use": "true to switch to it" },
+            "theme": "an id from themes.built_in | a saved theme's name",
+            "save_theme": { "name": format!("lowercase letters, digits and dashes, at most {}", settings::THEME_NAME_MAX), "base": "an id from themes.built_in", "colors": "role → #rrggbb", "use": "true to switch to it" },
             "colors": "role → #rrggbb (laid over the theme; never a status role)",
             "density": ["compact", "comfortable"],
             "glyphs": ["unicode", "ascii", "nerd"],
@@ -86,7 +86,7 @@ pub fn read(env: &Env) -> Value {
         },
         "roles": Role::ALL.iter().map(|r| json!({ "role": r.key(), "colours": r.words() })).collect::<Vec<_>>(),
         "themes": {
-            "built_in": ThemeName::ALL.iter().map(|t| t.key()).collect::<Vec<_>>(),
+            "built_in": crate::theme::THEMES.iter().map(|t| t.id).chain(ThemeName::ALL.iter().map(|t| t.key())).collect::<Vec<_>>(),
             "saved": s.saved_themes.iter().map(|t| json!({
                 "name": t.name, "base": t.base.key(),
                 "colors": t.roles.iter().map(|(r, c)| (r.key().to_string(), json!(c.hex()))).collect::<Map<String, Value>>()
@@ -307,7 +307,7 @@ fn edits_of(change: &Map<String, Value>, now: &Settings) -> Result<Vec<Edit>, St
                         settings::THEME_NAME_MAX
                     ));
                 }
-                let base = t.get("base").and_then(Value::as_str).and_then(ThemeName::from_key).ok_or("save_theme's base is terminal, light, dark or high-contrast")?;
+                let base = t.get("base").and_then(Value::as_str).and_then(ThemeName::from_key).ok_or("save_theme's base must be a built-in theme id")?;
                 let roles = role_colors(t.get("colors").unwrap_or(&Value::Object(Map::new())), "save_theme's colors")?;
                 keeps_contrast(base, &roles)?;
                 let section = format!("themes.{name}");
@@ -336,7 +336,7 @@ fn edits_of(change: &Map<String, Value>, now: &Settings) -> Result<Vec<Edit>, St
                     }
                 } else {
                     return Err(format!(
-                        "theme is terminal, light, dark, high-contrast or a saved theme ({})",
+                        "theme must be a built-in id or a saved theme ({})",
                         if saved_names.is_empty() { "none saved yet".to_string() } else { saved_names.join(", ") }
                     ));
                 }

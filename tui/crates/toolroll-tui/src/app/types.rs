@@ -882,6 +882,8 @@ pub const JUMPS_KEPT: usize = 20;
 /// What the loop does for an update.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Effect {
+    SaveTheme(&'static str),
+    StopLead(i64),
     FetchWork,
     /// The agents on this computer (GET /engine/agents), read while there are no tasks: the first run's lines.
     FetchAgents,
@@ -1052,6 +1054,11 @@ pub enum Effect {
         confirm_yes: bool,
     },
     /// Remove a queued follow-up message (POST /chat/queued/<id>/remove).
+    QueueMove {
+        project: Option<String>,
+        expected: String,
+        order: String,
+    },
     QueuedRemove(i64),
     /// Take back the most recently sent Lead Chat message within 60s (`POST /engine/chat/take-back`).
     ChatTakeBack {
@@ -1119,6 +1126,8 @@ pub struct ContextAsk {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum Msg {
+    AccountTheme(Result<Option<String>, ApiError>),
+    ThemeSaved(&'static str, Result<(), ApiError>),
     TaskBuilder(String, Result<toolroll_api::BuilderPicker, ApiError>),
     Work(Result<WorkRows, ApiError>),
     Agents(Result<AgentsRead, ApiError>),

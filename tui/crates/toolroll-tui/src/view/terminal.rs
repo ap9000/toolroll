@@ -281,7 +281,14 @@ pub(crate) fn draw_terminal(f: &mut Frame, app: &mut App, item: &Item, area: Rec
         crate::term::Link::Closed(words) => (clean(words), dim()),
     };
     // What it's doing first (and how far back it's scrolled); where it is after, cut first when the pane is narrow.
-    let state = if fills && style.bg.is_some() {
+    let state = if let Some((query, index, count)) = &pane.find {
+        format!(
+            "Find {}/{}  {}  Enter next  Shift+Enter previous  Esc done",
+            if *count == 0 { 0 } else { *index + 1 },
+            count,
+            query
+        )
+    } else if fills && style.bg.is_some() {
         format!(" {state} ")
     } else {
         state

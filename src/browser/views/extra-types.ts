@@ -863,6 +863,8 @@ export type BrowserSweepView = {
 };
 
 export type BrowserWelcomeView = {
+  deferredLook?: boolean;
+  gallery?: import("../../appearance.js").Gallery;
   kind: "welcome";
   left: number;
   lead: "agent" | "project" | "task" | null;
@@ -981,6 +983,7 @@ export type BrowserDirectChatsListView = {
 };
 
 export type BrowserDirectChatDetailView = {
+  usage?: import("../../agent-thread/providers.js").DirectChatUsage | null;
   kind: "direct-chat-detail";
   id: string;
   title: string;
@@ -1000,6 +1003,7 @@ export type BrowserDirectChatDetailView = {
   turns: {
     id: string;
     statusLabel: string;
+    requestId?: string | null;
     userPrompt: string;
     assistantText: string;
     errorText: string | null;

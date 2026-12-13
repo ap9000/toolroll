@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { stepHistory } from "./draft-history.js";
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
@@ -74,6 +75,18 @@ afterEach(async () => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+test("bounded undo survives an empty edit and reload without changing a pending request", () => {
+  const sent = submitDraft(editDraft(emptyDraft(a, now), "First", () => b, now), now);
+  let draft = editDraft(sent, "", () => b, now);
+  saveDraft(sessionStorage, scope, draft);
+  draft = restoreDraft(sessionStorage, scope, c, 2000, now);
+  const previous = { ...draft, ...stepHistory(draft, false) };
+  expect(previous).toMatchObject({ text: "First", request: b, pending: { request: a } });
+  expect(stepHistory(previous, true).text).toBe("");
+  for (let i = 0; i < 100; i++) draft = editDraft(draft, String(i));
+  expect(draft.undo).toHaveLength(40);
 });
 
 test("draft persistence is bounded by account, session, task and expiry", () => {

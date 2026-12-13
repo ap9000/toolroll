@@ -280,6 +280,11 @@ pub(super) fn draw_dialog(f: &mut Frame, app: &mut App, area: Rect) {
         Mode::LiveFleet => (" Live fleet ", crate::fleet::lines(app, area)),
         Mode::Help => (" Keys ", help_lines(app, area)),
         Mode::Palette(_) => (" Commands ", palette_lines(app, area)),
+        Mode::Settings if app.theme_cursor.is_some() => (
+            " Theme ",
+            app.prefs
+                .theme_choices(app.theme_cursor.unwrap_or(0), area.width),
+        ),
         Mode::Settings => (
             " Settings ",
             app.prefs.screen(

@@ -411,7 +411,7 @@ export function ChangesView({ changes }: { changes: BrowserResultChangesView }) 
             : diff.kind === "raw" ? <>
                 <details>
                   <summary>The patch{diff.truncated ? " (TRUNCATED — the raw record says how much was cut)" : ""}</summary>
-                  <pre className="mono overflow-x-auto">{diff.text}</pre>
+                  <pre data-patch="" className="mono overflow-x-auto">{diff.text}</pre>
                 </details>
                 <p className="meta"><a href={diff.downloadHref}>{diff.downloadLabel}</a></p>
               </>

@@ -8,12 +8,14 @@ public struct CanvasWebStatus: Decodable, Sendable {
 }
 
 extension ToolrollClient {
-    public func canvasWebStatus(project: String, start digest: String? = nil) async throws -> CanvasWebStatus {
+    public func canvasWebStatus(project: String, start digest: String? = nil, fullResolution: Bool = false) async throws -> CanvasWebStatus {
         guard case .localSession(let credentials) = transport else {
             throw ToolrollClientError.refused("Open this project on the Mac running Toolroll.")
         }
         if let digest {
-            let data = try JSONSerialization.data(withJSONObject: ["repo": project, "digest": digest, "csrf": credentials.csrf])
+            var fields = ["repo": project, "digest": digest, "csrf": credentials.csrf]
+            if fullResolution { fields["fullResolution"] = "1" }
+            let data = try JSONSerialization.data(withJSONObject: fields)
             let request = try makeRequest(path: "/engine/canvas/capture", method: "POST", body: data, includeMutationKey: true)
             return try await send(request, as: CanvasWebStatus.self)
         }

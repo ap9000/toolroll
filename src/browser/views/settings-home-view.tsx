@@ -20,7 +20,7 @@ function advancedOn(facts: SettingsFacts): boolean { return facts.advanced === u
 
 function passwordFree(facts: SettingsFacts): boolean { return facts.local?.owner === true && !facts.local.passwordSet; }
 
-function themeWords(theme: string): string { return theme === "light" ? "Light" : theme === "dark" ? "Dark" : "Match this device"; }
+function themeWords(theme: string): string { return theme === "light" ? "Light" : theme === "dark" ? "Dark" : "Auto"; }
 
 function agentsWords(facts: SettingsFacts): string {
   const signed = facts.providers?.find((one) => one.connection !== null && one.tone === "ok") ?? facts.providers?.find((one) => one.tone === "ok");
@@ -161,6 +161,7 @@ function HubView({ facts, flags }: { facts: SettingsFacts; flags: Record<string,
         </KSettingsSection>
       ) : null}
       <SettingsNavList label="Settings groups">
+        <SettingsNavLink href="/settings/general?section=appearance" icon="monitor" title="Appearance" status="Theme, color scheme and interface style" />
         {groups.map(([label, slug, href]) => (
           <SettingsNavLink
             key={slug}

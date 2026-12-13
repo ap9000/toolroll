@@ -10,8 +10,8 @@ const REQUEST = /^[a-f0-9]{32}$/;
 export type DraftScope = { user: string; session: number; task: string | null };
 export type ChatAttachment = { id: string; filename: string; mime: string; bytes: number };
 export type PendingMessage = { request: string; text: string; attachmentIds?: string[] };
-export type ChatDraft = {
-  text: string;
+import { recordEdit, restoreHistory, type TextDraft } from "./draft-history.js";
+export type ChatDraft = TextDraft & {
   request: string;
   submitted: boolean;
   pending: PendingMessage | null;
@@ -61,7 +61,7 @@ export function restoreDraft(storage: DraftStorage, scope: DraftScope, request: 
       && typeof saved.submitted === "boolean" && (saved.pending === null || validPending(saved.pending, maxChars))
       && (saved.attachments === undefined || (Array.isArray(saved.attachments) && saved.attachments.every(validAttachment)))) {
       return {
-        text: saved.text, request: saved.request, submitted: saved.submitted, pending: saved.pending, at: saved.at,
+        ...restoreHistory(saved, maxChars), text: saved.text, request: saved.request, submitted: saved.submitted, pending: saved.pending, at: saved.at,
         ...(saved.attachments && saved.attachments.length > 0 ? { attachments: saved.attachments } : {}),
       };
     }
@@ -82,7 +82,7 @@ export function restoreDraft(storage: DraftStorage, scope: DraftScope, request: 
 export function saveDraft(storage: DraftStorage, scope: DraftScope, draft: ChatDraft): boolean {
   try {
     const key = storageKey(DRAFT_PREFIX, scope);
-    if (draft.text || draft.pending || (draft.attachments && draft.attachments.length > 0)) storage.setItem(key, JSON.stringify({ ...scope, ...draft }));
+    if (draft.text || draft.undo?.length || draft.redo?.length || draft.pending || (draft.attachments && draft.attachments.length > 0)) storage.setItem(key, JSON.stringify({ ...scope, ...draft }));
     else storage.removeItem(key);
     return true;
   } catch { return false; }
@@ -96,12 +96,12 @@ export function carryDraft(storage: DraftStorage, scope: DraftScope, text: strin
 }
 
 export function editDraft(draft: ChatDraft, text: string, request: () => string = freshRequest, now = Date.now()): ChatDraft {
-  return { ...draft, text, request: draft.submitted ? request() : draft.request, submitted: false, at: now };
+  return { ...draft, ...recordEdit(draft, text), request: draft.submitted ? request() : draft.request, submitted: false, at: now };
 }
 
 export function setDraftAttachments(draft: ChatDraft, attachments: readonly ChatAttachment[], request: () => string = freshRequest, now = Date.now()): ChatDraft {
   const next: ChatDraft = {
-    text: draft.text,
+    ...restoreHistory(draft, 64000), text: draft.text,
     request: draft.submitted ? request() : draft.request,
     submitted: false,
     pending: draft.pending,

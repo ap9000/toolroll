@@ -784,22 +784,25 @@ export function leadBrowserMessages(
       project: target.project,
     };
   };
-  const askedBy = new Map<number, string>();
-  rows.messages.reduce<string | undefined>((last, message) => { if (message.role === "operator") return message.text; if (last !== undefined) askedBy.set(message.id, last); return last; }, undefined);
-  return rows.messages.map(message => {
+  // Queued questions keep their original ids. Pair each answer with the question admitted to its turn.
+  const questions = new Map<number | null, string>();
+  const order = [...(rows.queue?.values() ?? [])].filter(row => row.status === "queued").map(row => row.message);
+  const messages: BrowserMessage[] = rows.messages.map(message => {
     const blocks: BrowserReplyBlock[] = message.role === "operator"
       ? (() => {
+          if (!message.pending) questions.set(message.turn, message.text);
           const out: BrowserReplyBlock[] = [];
           if (message.text !== "") {
             out.push(steerCommentBlock(message.text) ?? { kind: "paragraph", lines: [[{ kind: "text", text: message.text }]] });
           }
           const queued = rows.queue?.get(message.id);
           const q = queued === undefined ? null : queuedStateBlock(queued, back);
+          if (q?.kind === "queued" && q.status === "queued" && order.length > 1) q.move = { order, ...target };
           if (q !== null) out.push(q);
           return out;
         })()
       : (() => {
-          const out = renderChatBlocks(message.text, askedBy.get(message.id));
+          const out = renderChatBlocks(message.text, questions.get(message.turn));
           const ask = askedBlock(message.turn);
           if (ask !== null) out.push(ask);
           return out;
@@ -812,6 +815,12 @@ export function leadBrowserMessages(
       cards,
     };
   });
+  // Permute only still-waiting bubbles. The transcript and message ids stay intact.
+  if (order.length < 2) return messages;
+  const byId = new Map(messages.map(message => [message.id, message]));
+  const visible = order.filter(id => byId.has(id));
+  let next = 0;
+  return messages.map(message => visible.includes(message.id) ? byId.get(visible[next++]!)! : message);
 }
 
 export function replacedBrowserMessages(previous: ReplacedThread): BrowserMessage[] {

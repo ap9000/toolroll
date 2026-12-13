@@ -80,6 +80,17 @@ beforeEach(() => {
 afterEach(() => store.close());
 
 describe("chat.send: the order of checks (F6)", () => {
+  test("queue moves require the current conversation and exact waiting order", () => {
+    const { chat } = harness();
+    const phone = pairPhone("dev-a");
+    const a = send(chat, phone, "First", KEY(1)).message;
+    const b = send(chat, phone, "Second", KEY(2)).message;
+    const move = { thread: LEAD, expected: [a, b], order: [b, a] };
+    expect(chat.chatReorder(phone, { ...move, order: [a, a] })).toBe(false);
+    expect(chat.chatReorder(phone, move)).toBe(true);
+    expect(chat.chatRead(phone, { thread: LEAD })).toMatchObject({ waiting: [b, a] });
+    expect(chat.chatReorder(phone, move)).toBe(false);
+  });
   test("each refusal writes no row and starts no session", () => {
     const { chat } = harness();
     const phone = pairPhone("dev-a");
@@ -335,6 +346,16 @@ describe("the watch (F7)", () => {
     if (watch.ok) watch.unsubscribe();
   });
 
+  test("a stale stop never cancels a queued message and a revoked phone cannot stop", () => {
+    const { chat } = harness(), phone = pairPhone("dev-a");
+    send(chat, phone, "Keep this message", KEY(1));
+    const stop = () => chat.chatStop(phone, { thread: LEAD, turn: 41 });
+    expect(stop()).toBe(false);
+    expect(counts().queued).toBe(1);
+    revokePairedDeviceRecord(store.handle, "dev-a", clock(), "removed");
+    expect(stop).toThrow();
+  });
+
   test("a running reply in the thread streams as bounded turn records, then a `changed` when it ends", async () => {
     const { chat } = harness();
     const phone = pairPhone("dev-a");
@@ -397,6 +418,7 @@ describe("the queued phone turn (F2, F3)", () => {
     expect(seen).toEqual([{ machine: true, approval: { ok: false, reason: "machine-proof" } }]);
     expect(queue.get(sent.message)).toMatchObject({ status: "answered", origin: "phone" });
     expect(machineActing()).toBe(false);
+    expect(store.listNotifications("all")).toContainEqual(expect.objectContaining({ kind: "turn-finished", recipient: "alex", pushClass: null }));
     await runtime.close();
   });
 
@@ -438,6 +460,13 @@ describe("the queued phone turn (F2, F3)", () => {
     const runtime = runtimeWith(async () => (step++ === 0 ? answer("", [{ id: "c1", name: "propose_hold", args: { task: "t-1", reason: "later" } }]) : answer("Drafted a hold.")));
     await runtime.drain();
     expect(store.handle.prepare("SELECT state FROM lead_proposal").all().map(row => row["state"])).toEqual(["pending"]);
+    store.resolveObsoletePhoneAsks(clock());
+    const ask = store.listNotifications("all").find(row => row.kind === "lead-ask")!;
+    expect(ask).toMatchObject({ recipient: "alex", pushClass: "attention", resolvedAt: null });
+    const id = Number(store.handle.prepare("SELECT id FROM lead_proposal").get()!["id"]);
+    expect(store.casLeadProposal(id, "pending", "dismissed", "alex", null, clock())).toBe(true);
+    store.resolveObsoletePhoneAsks(clock());
+    expect(store.notificationById(ask.id)?.resolvedAt).toBe(clock().toISOString());
     await runtime.close();
   });
 

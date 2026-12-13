@@ -787,7 +787,11 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, docked: bool) {
             let hit = (q.status == "queued").then_some(ChatHit::RemoveQueued(q.id));
             let is_sel = hit.is_some() && active_hit.as_ref() == hit.as_ref();
             let line_text = if q.status == "queued" {
-                format!("{status_word}: {text}  [Remove]")
+                if is_sel && chat.queued.len() > 1 {
+                    format!("Alt+↑/↓ move  [Remove]  {text}")
+                } else {
+                    format!("{status_word}: {text}  [Remove]")
+                }
             } else {
                 format!(
                     "{status_word}: {text}{}",
@@ -873,7 +877,10 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, docked: bool) {
             line
         })
         .collect();
-    f.render_widget(Paragraph::new(visible), stream_area);
+    f.render_widget(
+        Paragraph::new(visible).style(crate::theme::content()),
+        stream_area,
+    );
 
     // ---- Real Rounded Bordered Chatbox ----
     draw_chatbox(f, app, composer_area, &lead_name, typing, &wrapped_draft);

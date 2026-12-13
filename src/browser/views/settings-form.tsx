@@ -896,10 +896,11 @@ function SettingsBlockItemsView({ items }: { items: readonly SettingsBlockItem[]
 }
 
 /** Render a declarative section block. */
-export function SettingsSectionBlockView({ section, asked = false }: { section: SettingsSectionBlock; asked?: boolean }): React.ReactElement {
+export function SettingsSectionBlockView({ section, asked = false, children }: { section: SettingsSectionBlock; asked?: boolean; children?: React.ReactNode }): React.ReactElement {
   return (
     <KSettingsSection id={section.id} title={section.title} state={section.state} lead={section.lead} tabIndex={asked ? -1 : undefined}
       right={section.right === undefined ? undefined : <span id={section.right.id}><SettingsBlockItemsView items={section.right.items} /></span>}>
+      {children}
       <SettingsBlockItemsView items={section.items} />
     </KSettingsSection>
   );

@@ -47,6 +47,8 @@ impl From<FalseOnly> for bool {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LiveTurn {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<i64>,
     #[serde(default)]
     pub state: Option<String>,
     #[serde(default)]

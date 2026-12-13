@@ -4,6 +4,30 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.175 — 2026-12-13
+
+Pick your theme, find and quote what you need faster, and shared threads are back.
+
+### New
+- **Themes you can pick.** Settings → Appearance shows every theme with a live preview: System plus Apricot Press,
+  Fern Print, Night Ferry, Orchard Blush, Salt Air and Violet Index. Choose Auto, Light or Dark, and Glass or Classic.
+  Your choice follows you on the web, Mac and iPhone; the terminal app uses the same names. New installs offer
+  "Customize the look" once after setup.
+- **Esc stops a running turn** in chat, on the web, Mac, iPhone and in the terminal app.
+- **Quote a selection:** select lines in a file or a diff and quote them in your message (⌘⇧Q).
+- **Find in the terminal** with ⌘F (Ctrl+Shift+F elsewhere).
+- **Undo in drafts** keeps working after you switch away from a chat and come back.
+- **Open a changed file's diff** straight from an agent's reply.
+- **Add a provider from the model picker.**
+- **Token use** (input, cached and output) in a conversation's details.
+- **Notifications only when something needs you,** an option for the iPhone and Mac.
+- **Keep images at full resolution,** an option for attachments and captures.
+- **Reorder queued messages** before they run.
+- **Shared threads and leads are back** in Chat and Agents.
+
+### Fixed
+- Opening the direct chats page no longer starts an agent's command-line tool in the background.
+
 ## 0.9.174 — 2026-12-12
 
 One design language for web, Mac, iPhone and the terminal, a native look, themes, and new controls on the iPhone.

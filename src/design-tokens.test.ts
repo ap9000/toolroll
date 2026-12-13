@@ -12,6 +12,7 @@ test("all generated language files are in sync", () => {
   expect(Object.keys(files).sort()).toEqual([
     ...catalog,
     "src/design/themes.css",
+    "src/design/palettes.ts",
     "src/design/theme.css",
     "src/design/tokens.css",
     "src/design/vocabulary.ts",

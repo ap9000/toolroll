@@ -224,6 +224,7 @@ fn thread_agent_order(id: &str) -> u8 {
 /// The threads the console listed, and the one being watched.
 #[derive(Debug, Default)]
 pub struct Threads {
+    pub usage_requested: Option<String>,
     /// The console's last answer said interactive agent threads are off (asked again with the next work read, so turning
     /// them on in the browser or the CLI shows here).
     pub off: bool,

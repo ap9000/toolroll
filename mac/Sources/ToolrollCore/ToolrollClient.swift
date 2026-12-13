@@ -150,6 +150,18 @@ public actor ToolrollClient {
         return req
     }
 
+    public func appearance(_ value: AppearancePreference?, migrate: Bool) async throws -> AppearancePreference {
+        guard let value else {
+            return try await send(try makeRequest(path: "/settings/general?appearance=1"), as: AppearancePreference.self)
+        }
+        var fields = [("quiet", "1")] + value.fields(migrate: migrate).map { ($0.key, $0.value) }
+        if case .localSession(let session) = transport { fields.append(("csrf", session.csrf)) }
+        let request = try makeRequest(path: "/settings/appearance", method: "POST",
+                                      body: Data(Self.formEncoded(fields).utf8),
+                                      contentType: "application/x-www-form-urlencoded")
+        return try await send(request, as: AppearancePreference.self)
+    }
+
     func send<T: Decodable>(_ request: URLRequest, as type: T.Type) async throws -> T {
         let (data, response): (Data, URLResponse)
         do {
@@ -1728,6 +1740,17 @@ public actor ToolrollClient {
             fields: fields,
             defaultDone: "Stopped."
         )
+    }
+
+    public func reorderLead(expected: [Int], order: [Int], project: String?) async throws {
+        struct Reply: Decodable, Sendable { let ok: Bool }
+        var fields = ["expected": expected.map(String.init).joined(separator: ","),
+                      "order": order.map(String.init).joined(separator: ",")]
+        fields["project"] = project
+        let request = try makeRequest(path: "/engine/chat/reorder", method: "POST",
+                                      body: JSONEncoder().encode(fields), contentType: "application/json", includeMutationKey: true)
+        let reply = try await send(request, as: Reply.self)
+        guard reply.ok else { throw ToolrollClientError.refused("Check the queue and try again.") }
     }
 
     public func takeBackLeadMessage(

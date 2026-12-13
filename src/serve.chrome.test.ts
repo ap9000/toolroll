@@ -367,23 +367,21 @@ describe("the phone shell (mobile pass): one header row, drawn controls, thumb-s
   const { url, login } = w;
 
 
-  test("an accent colour re-pigments the signal for this browser only", async () => {
-    const cookie = await login();
+  test("a legacy scheme imports once and a custom accent never becomes CSS", async () => {
+    const cookie = (await login()) + "; so-theme=dark; so-accent=bb2649";
     const page = await (await fetch(url("/inbox"), { headers: { cookie } })).text();
     const csrf = /name="csrf" value="([^"]+)"/.exec(page)?.[1] ?? "";
-    const post = (accent: string, quiet = false) => w.post("/settings/appearance", cookie, { csrf, accent, ...(quiet ? { quiet: "1" } : {}) });
-    const chosen = await post("#BB2649");
-    expect(chosen.status).toBe(303);
-    expect(chosen.headers.get("set-cookie")).toBe("so-accent=bb2649; SameSite=Lax; Path=/; Max-Age=31536000");
-    // The picker saves in the background: no page to go back to.
-    expect((await post("009473", true)).status).toBe(204);
-    const html = await (await fetch(url("/inbox"), { headers: { cookie: `${cookie}; so-accent=bb2649` } })).text();
-    expect(html).toMatch(/<link rel="stylesheet" href="[^"]+"><style data-accent="#bb2649">:root\{--so-signal:#bb2649;/);
-    expect(html).toContain(':root[data-theme="dark"]{--so-signal:');
-    // Not a colour: refused; a stale cookie: ignored; the default: clears the cookie.
-    expect((await post("not-a-colour")).status).toBe(400);
-    expect(await (await fetch(url("/inbox"), { headers: { cookie: `${cookie}; so-accent=not-a-colour` } })).text()).not.toContain("data-accent");
-    expect((await post("#171717")).headers.get("set-cookie")).toBe("so-accent=; SameSite=Lax; Path=/; Max-Age=0");
+    expect(page).toContain('data-scheme="dark"');
+    expect(page).not.toContain("#bb2649");
+    const post = (theme: string, migrate = "0") => w.post("/settings/appearance", cookie,
+      { csrf, theme, scheme: "light", interface: "classic", accent: "auto", quiet: "1", migrate });
+    expect((await post("unknown")).status).toBe(400);
+    expect((await post("fern-print")).status).toBe(200);
+    expect(await (await post("system", "1")).json()).toMatchObject({ theme: "fern-print", scheme: "light" });
+    const html = await (await fetch(url("/inbox"), { headers: { cookie } })).text();
+    expect(html).toContain('data-theme="fern-print" data-scheme="light" data-interface="classic"');
+    expect(html).toContain('[data-theme="fern-print"]');
+    expect(html).not.toContain('[data-theme="night-ferry"]');
   });
 });
 

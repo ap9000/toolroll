@@ -21,6 +21,7 @@ public struct PushRegisterRequest: Encodable, Equatable, Sendable {
     public let kind: CompanionPushTokenKind
     public let tokenHex: String?
     public let activityId: String?
+    public var onlyWhenNeeded: Bool? = nil
     public let sandbox: Bool?
 
     public init(
@@ -45,6 +46,7 @@ public struct PushRegisterResponse: Decodable, Equatable, Sendable {
     public let kind: String
     public let activityId: String?
     public let sandbox: Bool?
+    public var onlyWhenNeeded: Bool? = nil
     public let removed: Int?
 
     public init(ok: Bool, registered: Bool, kind: String, activityId: String? = nil, sandbox: Bool? = nil, removed: Int? = nil) {

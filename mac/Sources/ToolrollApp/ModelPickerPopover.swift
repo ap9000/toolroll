@@ -119,6 +119,7 @@ struct ChatModelMenu: View {
                     }
                 }
             }
+            if !store.activeProfile.isDemo { Button("Add a provider…") { store.addProvider() } }
         } label: {
             ModelMenuLabel(provider: selected.id, title: label)
                 .labelStyle(.titleAndIcon)
@@ -173,6 +174,7 @@ struct ModelRoleMenu: View {
                 }
                 Divider()
                 Button("Search models…", action: search)
+                if !store.activeProfile.isDemo { Button("Add a provider…") { onSuccess(); store.addProvider() } }
             } label: {
                 HStack(spacing: 6) {
                     if let provider { ProviderBrandGlyph(provider: provider, size: 20) }
@@ -349,6 +351,9 @@ public struct ModelPickerPopover: View {
             let entries = displayedEntries
             ScrollViewReader { proxy in
                 List {
+                    if !store.activeProfile.isDemo {
+                        Button("Add a provider…") { onDismiss(); store.addProvider() }
+                    }
                     if entries.isEmpty {
                         Text(query.isEmpty ? "No models available" : "No matching models")
                             .foregroundStyle(.secondary)
