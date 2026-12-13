@@ -682,6 +682,8 @@ import { recordEdit, restoreHistory, undoKey, type TextDraft } from "../draft-hi
 
 const directDraftKey = (thread: string) => "toolroll.direct-draft:" + thread;
 
+const directPrompt = (text: string) => text.replace(/\r\n/g, "\n").trim();
+
 function DirectReply({ view }: { view: BrowserDirectChatDetailView }) {
   const key = directDraftKey(view.id);
   const [draft, setDraft] = useState<TextDraft>({ text: "" });
@@ -689,7 +691,7 @@ function DirectReply({ view }: { view: BrowserDirectChatDetailView }) {
     try {
       const row = JSON.parse(sessionStorage.getItem(key) ?? "null");
       if (typeof row?.text !== "string" || row.text.length > 20000) return;
-      if (row.submitted && view.turns.some(t => t.requestId === row.submitted && t.userPrompt === row.text.trim())) {
+      if (row.submitted && view.turns.some(t => t.requestId === row.submitted && directPrompt(t.userPrompt) === directPrompt(row.text))) {
         sessionStorage.removeItem(key);
         setDraft({ text: "" });
       } else setDraft({ text: row.text, ...restoreHistory(row, 20000) });
