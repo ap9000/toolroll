@@ -1,5 +1,5 @@
 import { stopLeadTurn, useTurnEscape } from "./turn-escape.js";
-import { ViewBoundary, ViewProblem } from "./view-boundary.js";
+import { rootErrors, ViewBoundary, ViewProblem } from "./view-boundary.js";
 import { lazy, Suspense, startTransition, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { StatusGlyph, type GlyphKind } from "./ui/status-glyph.js";
@@ -1133,7 +1133,7 @@ function start(): void {
     host.setAttribute("data-workspace-unavailable", "true");
     const notice = document.createElement("div");
     host.prepend(notice);
-    createRoot(notice).render(<ViewProblem loading />);
+    createRoot(notice, rootErrors).render(<ViewProblem loading />);
     if (env !== null) installPageBehavior();
   }
   if (!data) return unavailable(mount);
@@ -1146,7 +1146,7 @@ function start(): void {
     const workspace = initial;
     const app = <ViewBoundary><WorkspaceApp initial={workspace} /></ViewBoundary>;
     void lazyPartsReady(workspace).then(() => {
-      if (env === null) { createRoot(mount).render(app); return; }
+      if (env === null) { createRoot(mount, rootErrors).render(app); return; }
       // The first render reads the time, zone, locale and width the server drew with, so it matches the markup exactly;
       // they are let go once the page has hydrated, and it renders again with this browser's own if they differ.
       pinForHydration(env, mount, () => {
@@ -1157,11 +1157,12 @@ function start(): void {
       });
       let mismatches = 0;
       hydrateRoot(mount, app, {
+        ...rootErrors,
         // A markup mismatch makes React draw that part afresh: said in the console and counted on the mount, so the
         // speed budget and the hydration check see it (a mismatch is a bug: the two renders must be the same).
-        onRecoverableError: error => {
+        onRecoverableError: () => {
           mount.setAttribute("data-hydration-errors", String(++mismatches));
-          console.error("Toolroll hydration mismatch:", error);
+          console.error("Toolroll hydration mismatch.");
           releaseHydration();
         },
       });

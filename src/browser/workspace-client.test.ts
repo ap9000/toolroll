@@ -458,11 +458,12 @@ describe("the controller's steer (a line comment) through the real send path", (
 });
 
 test("a throwing view can retry without exposing its exception or replaying a request", async () => {
-  const { ViewBoundary } = await import("./view-boundary.js");
+  const { rootErrors, ViewBoundary } = await import("./view-boundary.js");
   const host = document.createElement("div");
   const fetcher = vi.fn();
   vi.stubGlobal("fetch", fetcher);
-  root = createRoot(host, { onCaughtError: () => {} });
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  root = createRoot(host, rootErrors);
   let broken = true;
   function View() {
     if (broken) throw Error("private request data");
@@ -472,6 +473,8 @@ test("a throwing view can retry without exposing its exception or replaying a re
   const retry = () => act(async () => host.querySelector<HTMLButtonElement>('[data-act="retry"]')!.click());
   await show(1);
   expect(host.textContent).not.toContain("private request data");
+  expect(errors).toHaveBeenCalled();
+  expect(errors.mock.calls.flat().map(String).join(" ")).not.toContain("private request data");
   broken = false;
   await retry();
   expect(host.querySelector("input")?.value).toBe("restored");
