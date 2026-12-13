@@ -90,7 +90,8 @@ function SettingsNavLink({
 }): React.ReactElement {
   return (
     <a className="k-slink" href={href}>
-      {needs || tone !== undefined ? <RowStatusGlyph tone={needs && tone !== "failed" ? "needs" : tone ?? ""} /> : icon ? <KIcon name={icon} /> : null}
+      {/* The group keeps its icon, as in iOS Settings; only something to act on adds a glyph, by the chevron. */}
+      {icon ? <KIcon name={icon} /> : needs || tone !== undefined ? <RowStatusGlyph tone={needs && tone !== "failed" ? "needs" : tone ?? ""} /> : null}
       <span className="k-slink-body">
         <span className="k-slink-t">
           {title}
@@ -99,6 +100,7 @@ function SettingsNavLink({
         {needs > 0 && <span className="k-sr">{needs === 1 ? " item needs you" : " items need you"}</span>}
         <span className="k-slink-s">{status}</span>
       </span>
+      {icon && (needs > 0 || tone === "needs" || tone === "ask" || tone === "failed") ? <RowStatusGlyph tone={tone === "failed" || tone === "ask" ? tone : "needs"} /> : null}
       <span className="k-chev" aria-hidden="true" />
     </a>
   );
