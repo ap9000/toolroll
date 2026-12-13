@@ -1,7 +1,7 @@
 /// Activity spans projects, independent of the list's current search or project selection.
 public struct WorkActivity: Identifiable, Sendable {
     public enum Section: String, CaseIterable, Sendable {
-        case blocked = "Blocked"
+        case blocked = "Needs you"
         case working = "Working"
         case done = "Done"
     }
