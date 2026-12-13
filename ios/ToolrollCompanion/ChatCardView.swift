@@ -103,12 +103,34 @@ struct ChatCardView: View {
     @ViewBuilder
     private var controls: some View {
         if card.truncated {
-            Button { onOpenOnMac(card.task) } label: { Label("Open on your Mac", systemImage: "arrow.up.right") }
-                .buttonStyle(OutlineButtonStyle(compact: true))
+            Button { onOpenOnMac(card.task) } label: { Label("Open on Mac", systemImage: "arrow.up.right") }
+                .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                .font(.subheadline.weight(.semibold)).lineLimit(1).fixedSize()
         } else if pending && !outcomeIsDone {
-            VStack(alignment: .leading, spacing: 4) {
-                primary
-                secondary
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 14) {
+                    primary
+                    if let task = card.task {
+                        Button("Open task") { onOpenTask(task) }
+                            .buttonStyle(.borderless)
+                            .font(.subheadline)
+                    }
+                    Spacer(minLength: 0)
+                    if let onDismiss {
+                        Menu {
+                            Button("Dismiss", systemImage: "xmark") { onDismiss() }
+                                .disabled(!canAct || inFlight)
+                        } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.body)
+                                .frame(width: 44, height: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(ToolrollTheme.muted)
+                        .accessibilityLabel("More: \(card.label)")
+                    }
+                }
                 if !canAct && (card.canConfirm || card.approval != nil) {
                     Text("Cards wait until your Mac is back.")
                         .font(.caption)
@@ -131,17 +153,21 @@ struct ChatCardView: View {
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(ToolrollTheme.body)
             }
-            .frame(maxWidth: .infinity, minHeight: 44)
+            .frame(minHeight: 44)
             .accessibilityElement(children: .combine)
         } else if let approval = card.approval, let onApprove {
             Button { onApprove() } label: {
                 if approvalAsksPasskey {
-                    Label("\(approval.label) with passkey", systemImage: "person.badge.key")
+                    Label(approval.label, systemImage: "person.badge.key")
                 } else {
                     Text(approval.label)
                 }
             }
-            .buttonStyle(SignalButtonStyle(compact: true))
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+            .font(.subheadline.weight(.semibold))
+            .lineLimit(1)
+            .fixedSize()
             .disabled(!canAct)
             .accessibilityLabel("\(approvalAsksPasskey ? "\(approval.label) with passkey" : approval.label): \(card.label)")
             .accessibilityHint("Shows what your Mac would \(approval.label.lowercased()) first.")
@@ -150,42 +176,24 @@ struct ChatCardView: View {
                 if card.isStop { confirmingStop = true } else { onConfirm() }
             } label: {
                 if card.needsUnlock && approvalAsksPasskey {
-                    Label("\(card.actionLabel ?? "Confirm") with passkey", systemImage: "person.badge.key")
+                    Label(card.actionLabel ?? "Confirm", systemImage: "person.badge.key")
                 } else {
                     Text(card.actionLabel ?? "Confirm")
                 }
             }
-            .buttonStyle(SignalButtonStyle(compact: true))
+            .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.capsule)
+            .font(.subheadline.weight(.semibold))
+            .lineLimit(1)
+            .fixedSize()
             .disabled(!canAct)
             .accessibilityLabel("\(card.actionLabel ?? "Confirm"): \(card.label)")
             .accessibilityHint(card.isStop ? "Asks before stopping." : "Your Mac confirms it as your tap from this \(CompanionDeviceName.current).")
         } else {
-            Button { onOpenOnMac(card.task) } label: { Label("Open on your Mac", systemImage: "arrow.up.right") }
-                .buttonStyle(OutlineButtonStyle(compact: true))
+            Button { onOpenOnMac(card.task) } label: { Label("Open on Mac", systemImage: "arrow.up.right") }
+                .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                .font(.subheadline.weight(.semibold)).lineLimit(1).fixedSize()
                 .accessibilityHint("This card can't be confirmed from this \(CompanionDeviceName.current).")
-        }
-    }
-
-    /// Dismiss and Open task, quiet beside the one primary act: text buttons with full-size tap targets.
-    @ViewBuilder
-    private var secondary: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 20) { secondaryButtons }
-            VStack(alignment: .leading, spacing: 0) { secondaryButtons }
-        }
-    }
-
-    @ViewBuilder
-    private var secondaryButtons: some View {
-        if let onDismiss {
-            Button("Dismiss") { onDismiss() }
-                .buttonStyle(CardTextButtonStyle())
-                .disabled(!canAct || inFlight)
-                .accessibilityLabel("Dismiss: \(card.label)")
-        }
-        if let task = card.task {
-            Button("Open task") { onOpenTask(task) }
-                .buttonStyle(CardTextButtonStyle())
         }
     }
 
