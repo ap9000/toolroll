@@ -110,8 +110,11 @@ private struct WindowOpenerRegistrar: ViewModifier {
 @main
 struct ToolrollMacApp: App {
     #if CU_SIGNED_VERIFICATION
-    static func main() {
-        do { try verifyComputerUseFixture() }
+    static func main() async {
+        do {
+            if CommandLine.arguments.count == 3 { try await verifyComputerUseView() }
+            else { try verifyComputerUseFixture() }
+        }
         catch { exit(1) }
     }
     #endif

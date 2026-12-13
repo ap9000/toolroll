@@ -10,7 +10,6 @@ enum ComputerUseAX {
         "AXImage", "AXScrollArea"
     ]
 
-    // No title or geometry fallback. Two windows may look identical.
     private static func number(_ element: AXUIElement) throws -> CGWindowID {
         typealias GetWindow = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> AXError
         guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow") else {
@@ -22,12 +21,14 @@ enum ComputerUseAX {
         return id
     }
 
+    static func secureSubrole(_ name: String) -> Bool { name == kAXSecureTextFieldSubrole }
+
     private static func secure(_ item: Element) throws -> Bool {
         var value: CFTypeRef?
         switch AXUIElementCopyAttributeValue(item.underlyingElement, kAXSubroleAttribute as CFString, &value) {
         case .success:
             guard let name = value as? String else { throw ComputerUseCause.focus }
-            return name == kAXSecureTextFieldSubrole
+            return secureSubrole(name)
         case .attributeUnsupported, .noValue: return false
         default: throw ComputerUseCause.focus
         }

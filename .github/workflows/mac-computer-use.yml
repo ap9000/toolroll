@@ -81,7 +81,7 @@ jobs:
           ditto "$app" "$replacement"
           codesign --force --deep --options runtime --sign - "$replacement" >/dev/null 2>&1
           codesign --verify --deep --strict "$replacement" >/dev/null 2>&1
-      - name: Verify CU1, CU7 identity, CU12 and CU26 (simulated second login)
+      - name: Verify CU1, CU7, CU8, CU12, CU13, CU14 and CU26 with isolated Mac fixtures
         working-directory: mac
         env:
           TOOLROLL_SIGNED_MAC_TESTS: "1"
@@ -89,12 +89,13 @@ jobs:
           set -euo pipefail
           TOOLROLL_TEST_NODE="$(command -v node)"
           export TOOLROLL_TEST_NODE
-          swift test --xunit-output "$RUNNER_TEMP/cu-tests.xml" --filter 'ComputerUseBridgeTests|ComputerUseSessionTests'
+          swift test --force-resolved-versions --xunit-output "$RUNNER_TEMP/cu-tests.xml" --filter 'ComputerUse(Bridge|Session|Picker|SignInPause|HumanInput|Stop)Tests'
           python3 - "$RUNNER_TEMP" <<'PY'
           from pathlib import Path
           import sys
           import xml.etree.ElementTree as ET
-          required = {"requireSignedPeer()", "rejectReplacement()", "loseConsole()", "switchUsers()"}
+          required = {"requireSignedPeer()", "rejectReplacement()", "loseConsole()", "switchUsers()",
+                      "replaceOwnerDuringView()", "secureFocusDuringView()", "revokePermission()", "moveMouseDuringView()"}
           for report in Path(sys.argv[1]).glob("cu-tests*.xml"):
               for case in ET.parse(report).iter("testcase"):
                   if all(case.find(tag) is None for tag in ("skipped", "failure", "error")):

@@ -30,8 +30,9 @@ public func verifyComputerUseFixture() throws {
     let login = try ComputerUseCode.login()
     let memory = ComputerUseKey(spki: spki) { try key.signature(for: $0).derRepresentation }
     do {
-        try ComputerUseConnection().run(console, peer: peer.uuidString.lowercased(), login: login, build: build,
-                                        account: "fixture", key: memory) {
+        let client = ComputerUseConnection { channel, _, _ in channel.lifetime.discard() }
+        try client.run(console, peer: peer.uuidString.lowercased(), login: login, build: build,
+                       account: "fixture", key: memory) {
             let mirror = ComputerUseLeaseMirror(launchId: launch, grantId: grant, directory: directory)
             lease = mirror
             return mirror

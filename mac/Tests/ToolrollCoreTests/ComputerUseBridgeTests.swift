@@ -22,11 +22,21 @@ struct ComputerUseBridgeTests {
         try SignedComputerUse.run("CU12")
     }
 
-    @Test("CU13 · Revoking macOS access revokes the grant on the next check",
-          .disabled("Manual on a signed Mac. See docs/guide/mac-computer-use.md."))
-    func revokePermission() {
-        Issue.record("Verify the app reports Permissions changed and cannot continue.")
-    }
+    @Test("CU13 · Either permission probe turning false revokes signed View",
+          .enabled(if: SignedComputerUse.enabled, "Needs the signed verification app with fake permission probes."))
+    func revokePermission() throws { try SignedComputerUse.run("CU13") }
+
+    @Test("CU7 · A live re-signed replacement revokes View during a capture",
+          .enabled(if: SignedComputerUse.enabled, "Requires both signed and re-signed running fixture processes."))
+    func replaceOwnerDuringView() throws { try SignedComputerUse.run("CU7") }
+
+    @Test("CU8 · A secure subrole change interrupts a signed View capture",
+          .enabled(if: SignedComputerUse.enabled, "Needs the signed verification app with a synthetic focus change."))
+    func secureFocusDuringView() throws { try SignedComputerUse.run("CU8") }
+
+    @Test("CU14 · Mouse movement interrupts a signed View capture",
+          .enabled(if: SignedComputerUse.enabled, "Needs the signed verification app with a synthetic mouse event."))
+    func moveMouseDuringView() throws { try SignedComputerUse.run("CU14") }
 }
 
 private struct Vector {

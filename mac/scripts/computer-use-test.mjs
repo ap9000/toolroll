@@ -13,7 +13,7 @@ import { openStore } from "../../dist/store.js";
 import { addApprover } from "../../dist/scope.js";
 import { audit } from "../../dist/computer-use/ledger.js";
 import { leases } from "../../dist/computer-use/lifecycle.js";
-import { connectedPeer } from "../../dist/computer-use/native.js";
+import { connectedPeer, connections } from "../../dist/computer-use/native.js";
 import { acceptComputerPeer } from "../../dist/computer-use/peer.js";
 import { checkedPeer, verifyPeer } from "../../dist/computer-use/relay.js";
 
@@ -87,6 +87,7 @@ async function serve(input) {
             const frame = JSON.parse(line);
             if (frame.type === "pong" && frame.replyId === 3) {
               assert.equal(connectedPeer(store)?.peerId, peer);
+              assert.equal(connections.get(store)?.app?.person, "fixture");
               assert.equal(leases.get(store)?.state, "active");
               process.send("heartbeat");
             }
@@ -166,8 +167,39 @@ async function verify(mode) {
   }
 }
 
+async function verifyView(mode) {
+  const root = mkdtempSync("/private/tmp/cu-view-");
+  let sibling, app;
+  try {
+    const { env } = isolatedEnvironment({ root });
+    function checkedEnv() { assertIsolated(env, { root }); return env; }
+    function executable(name) {
+      return join(import.meta.dirname, "../build/verification", name + ".app/Contents/MacOS/ToolrollApp");
+    }
+    let pid = process.pid;
+    if (mode === "CU7") {
+      // Keep the same-identifier replacement blocked on the normal fixture handshake.
+      sibling = spawn(executable("Replacement"), ["adhoc", root, randomUUID(), randomUUID(), randomUUID()],
+        { cwd: root, env: checkedEnv(), stdio: ["pipe", "pipe", "ignore"] });
+      const lines = createInterface({ input: sibling.stdout });
+      const [publicKey] = await once(lines, "line");
+      assert.match(publicKey, /^[A-Za-z0-9+/=]{124}$/);
+      pid = sibling.pid;
+    }
+    app = spawn(executable("Toolroll"), [mode, String(pid)], { cwd: root, env: checkedEnv(), stdio: "ignore" });
+    assert.deepEqual(await once(app, "exit"), [0, null]);
+    if (sibling) assert.equal(sibling.exitCode, null);
+  } finally {
+    for (const child of [app, sibling]) if (child && child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
 const watchdog = setTimeout(() => process.exit(1), 30000); // guard: bound a missing app or console reply
 watchdog.unref();
 if (process.send) await serve((await once(process, "message"))[0]);
 else if (process.argv[2] === "CU1") { await verify("control"); await verify("adhoc"); }
-else await verify(process.argv[2]);
+else if (["CU7", "CU8", "CU13", "CU14"].includes(process.argv[2])) {
+  await verifyView(process.argv[2]);
+  if (process.argv[2] === "CU13") await verifyView("CU13AX");
+} else await verify(process.argv[2]);

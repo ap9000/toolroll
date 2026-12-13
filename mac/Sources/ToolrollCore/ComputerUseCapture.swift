@@ -4,10 +4,12 @@ import Security
 
 @MainActor
 final class ComputerUseCapture: ComputerUseMac {
-    var permitted: Bool { AXIsProcessTrusted() && CGPreflightScreenCaptureAccess() }
+    static func permitted(accessibility: Bool, recording: Bool) -> Bool { accessibility && recording }
+    var permitted: Bool {
+        Self.permitted(accessibility: AXIsProcessTrusted(), recording: CGPreflightScreenCaptureAccess())
+    }
     let input = ComputerUseInput()
 
-    // Bind the current guest, including its code directory, on every read.
     static func identity(_ pid: pid_t, bundle: String) throws -> (String, Data) {
         let rule: String
         switch bundle {
@@ -21,14 +23,22 @@ final class ComputerUseCapture: ComputerUseMac {
         default: throw ComputerUseCause.excluded
         }
         let flags = SecCSFlags(rawValue: 0)
+        var requirement: SecRequirement?
+        let text = "identifier \"\(bundle)\" and \(rule)"
+        guard SecRequirementCreateWithString(text as CFString, flags, &requirement) == errSecSuccess, let requirement else {
+            throw ComputerUseCause.owner
+        }
+        let (team, hash) = try guest(pid, requirement: requirement)
+        return ("\(team):\(bundle)", hash)
+    }
+
+    static func guest(_ pid: pid_t, requirement: SecRequirement) throws -> (String, Data) {
+        let flags = SecCSFlags(rawValue: 0)
         let attributes = [kSecGuestAttributePid as String: pid] as CFDictionary
         var guest: SecCode?
-        var requirement: SecRequirement?
         var code: SecStaticCode?
         var info: CFDictionary?
-        let text = "identifier \"\(bundle)\" and \(rule)"
-        guard SecRequirementCreateWithString(text as CFString, flags, &requirement) == errSecSuccess, let requirement,
-              SecCodeCopyGuestWithAttributes(nil, attributes, flags, &guest) == errSecSuccess, let guest,
+        guard SecCodeCopyGuestWithAttributes(nil, attributes, flags, &guest) == errSecSuccess, let guest,
               SecCodeCheckValidity(guest, flags, requirement) == errSecSuccess,
               SecCodeCopyStaticCode(guest, flags, &code) == errSecSuccess, let code,
               SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
@@ -36,7 +46,7 @@ final class ComputerUseCapture: ComputerUseMac {
               hash.count == 20 else { throw ComputerUseCause.owner }
         guard let team = values[kSecCodeInfoTeamIdentifier as String] as? String,
               team.wholeMatch(of: /[A-Z0-9]{10}/) != nil else { throw ComputerUseCause.owner }
-        return ("\(team):\(bundle)", hash)
+        return (team, hash)
     }
 
     private func resolve(_ sc: SCWindow, bundle: String) throws -> ComputerUseWindow {
