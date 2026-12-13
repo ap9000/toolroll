@@ -263,8 +263,11 @@ struct SettingsView: View {
                 }
             } icon: {
                 Image(systemName: tile.symbol)
-                    .font(.system(size: 15, weight: .semibold))
+                    .resizable()
+                    .scaledToFit()
+                    .fontWeight(.semibold)
                     .foregroundStyle(.white)
+                    .frame(width: 17, height: 17)
                     .frame(width: 26, height: 26)
                     .background(tile.tint, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm))
             }
