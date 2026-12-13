@@ -10,7 +10,6 @@ import type { BrowserWorkspace } from "../browser-workspace.js";
 import { KButton, KChip, KIcon, KInput } from "./ui/kit/index.js";
 import { isPhone } from "./ui/kit/behavior.js";
 import type { ChipTone } from "../design/kit.js";
-import { ShellOverlay } from "./shell.js";
 import { ROADMAP_KEY_EVENT, type RoadmapShortcutAction } from "../keymap-global.js";
 
 export type SearchEntry = { kind: "task" | "library" | "roadmap" | "project" | "chat" | "setting" | "page" | "action"; title: string; sub: string; href: string; chip?: { word: string; tone: ChipTone } | null; also?: string; legacy?: boolean; needs?: boolean; roadmapAction?: RoadmapShortcutAction };
@@ -158,7 +157,7 @@ export function searchResults(workspace: BrowserWorkspace, raw: string): SearchE
     ...hits.filter(one => one.kind === "chat").slice(0, 3), ...places, ...(matchedActions.length > 0 ? matchedActions : actions.slice(-2))];
 }
 
-export function SearchPanel({ workspace, trigger, onClose }: { workspace: BrowserWorkspace; trigger: HTMLElement | null; onClose: () => void }) {
+export function SearchPanel({ workspace, onClose }: { workspace: BrowserWorkspace; onClose: () => void }) {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
   const listId = useId();
@@ -203,7 +202,7 @@ export function SearchPanel({ workspace, trigger, onClose }: { workspace: Browse
   };
   const all = `/search${query.trim() ? `?q=${encodeURIComponent(query.trim())}` : ""}`;
   let last: string | null = null;
-  return <ShellOverlay className="so-cmdk" label="Search" trigger={trigger} onClose={onClose}>
+  return <>
     <div className="so-cmdk-h"><KIcon name="search" />
       <label className="k-sr" htmlFor={`${listId}-q`}>Search tasks, Library, projects, chats and settings</label>
       <KInput id={`${listId}-q`} className="so-cmdk-in" type="search" autoFocus autoComplete="off" spellCheck={false} placeholder="Search or type a command"
@@ -233,5 +232,5 @@ export function SearchPanel({ workspace, trigger, onClose }: { workspace: Browse
     </div>
     <div className="so-cmdk-f"><span className="k-desk-only"><kbd className="so-kbd">↑</kbd><kbd className="so-kbd">↓</kbd> move</span><span className="k-desk-only"><kbd className="so-kbd">↵</kbd> open</span>
       <span className="k-grow" /><a className="k-link" href={all}>{total > shown ? `See all ${total} results` : "See all results"}</a></div>
-  </ShellOverlay>;
+  </>;
 }

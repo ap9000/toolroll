@@ -5,17 +5,20 @@ import { OPEN_SEARCH_EVENT, ShellOverlay } from "./shell.js";
 type PanelProps = { trigger: HTMLElement | null; onClose: () => void };
 
 function unavailable(title: string, href: string) {
-  return function Fallback({ trigger, onClose }: PanelProps) {
-    return <ShellOverlay className="k-sheet" label={title} trigger={trigger} onClose={onClose}>
-      <div className="k-sheet-h"><a className="k-link" href={href}>Open {title}</a>
-        <button type="button" className="k-btn k-btn-ghost" data-k-close="">Close</button></div>
-    </ShellOverlay>;
+  return function Fallback() {
+    return <div className="k-sheet-h"><a className="k-link" href={href}>Open {title}</a>
+        <button type="button" className="k-btn k-btn-ghost" data-k-close="">Close</button></div>;
   };
 }
 
 const SearchPanel = lazy(() => import("./views/search-view.js").then(({ SearchPanel }) => ({ default: SearchPanel }))
   .catch(() => ({ default: unavailable("Search", "/search") })));
-const Terminals = lazy(() => import("./terminal-drawer.js").catch(() => ({ default: unavailable("Terminals", "/term") })));
+const TerminalLink = unavailable("Terminals", "/term");
+const Terminals = lazy(() => import("./terminal-drawer.js").catch(() => ({
+  default: ({ trigger, onClose }: PanelProps) => <ShellOverlay className="k-sheet" label="Terminals" trigger={trigger} onClose={onClose}>
+    <TerminalLink />
+  </ShellOverlay>,
+})));
 
 /** The ⌘K panel. Opens on ⌘K / Ctrl+K and on the rail's or the phone header's Search. */
 export function SearchMenu({ workspace }: { workspace: BrowserWorkspace }) {
@@ -44,5 +47,13 @@ export function SearchMenu({ workspace }: { workspace: BrowserWorkspace }) {
   if (workspace.sensitive) return null;
   if (drawer) return <Suspense fallback={null}><Terminals trigger={drawer} onClose={() => setDrawer(null)} /></Suspense>;
   if (trigger === false) return null;
-  return <Suspense fallback={null}><SearchPanel workspace={workspace} trigger={trigger} onClose={() => setTrigger(false)} /></Suspense>;
+  const close = () => setTrigger(false);
+  return <ShellOverlay className="so-cmdk" label="Search" trigger={trigger} onClose={close}>
+    <Suspense fallback={<div className="so-cmdk-h">
+      <span role="status">Loading search…</span>
+      <button type="button" className="k-btn k-btn-ghost" data-k-close="">Close</button>
+    </div>}>
+      <SearchPanel workspace={workspace} onClose={close} />
+    </Suspense>
+  </ShellOverlay>;
 }
