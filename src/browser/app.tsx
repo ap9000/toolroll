@@ -272,7 +272,12 @@ export function useWorkspace(initial: BrowserWorkspace) {
     else if (event === "lost") void check(true);
   });
 
-  // The task's room says it changed: read now (live-task.tsx).
+  // A queue edit can start in the task or the main conversation.
+  useEffect(() => {
+    const refresh = () => { void check(); };
+    window.addEventListener("toolroll-queue-changed", refresh);
+    return () => window.removeEventListener("toolroll-queue-changed", refresh);
+  }, [check]);
   useEffect(() => {
     if (!liveTask && !livePage) return;
     const nudge = () => { void check(true); };

@@ -5337,6 +5337,17 @@ public final class WorkbenchStore {
     }
 
     @discardableResult
+    func moveLeadMessage(_ id: Int, to index: Int, expected: [Int]) async {
+        guard let client, !activeProfile.isDemo, let from = expected.firstIndex(of: id),
+              expected.indices.contains(index), from != index else { return }
+        var order = expected
+        order.insert(order.remove(at: from), at: index)
+        let project = leadChat.room.hasPrefix("chat?project=") ? selectedProject : nil
+        do { try await client.reorderLead(expected: expected, order: order, project: project) }
+        catch { notice = WorkbenchNotice(kind: .refusal, message: "Couldn’t move this message. Check the queue and try again.") }
+        await refreshLeadChat()
+    }
+
     public func takeBackLeadMessage(messageId: Int? = nil) async -> Bool {
         guard !isTakingBackLeadMessage else { return false }
         isTakingBackLeadMessage = true

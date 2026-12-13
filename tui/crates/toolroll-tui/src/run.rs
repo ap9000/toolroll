@@ -776,6 +776,12 @@ impl Loop {
                 let result = client.proposal_act(id, op, confirm_yes).await;
                 let _ = tx.send(Msg::ProposalActed { id, op, result });
             })),
+            Effect::QueueMove { project, expected, order } => drop(tokio::spawn(async move {
+                let mut fields = vec![("expected", expected.as_str()), ("order", order.as_str())];
+                if let Some(p) = project.as_deref() { fields.push(("project", p)); }
+                let result = client.act("/engine/chat/reorder", &fields, "Queue updated.").await;
+                let _ = tx.send(Msg::Acted(result));
+            })),
             Effect::QueuedRemove(id) => drop(tokio::spawn(async move {
                 let _ = tx.send(Msg::Acted(client.queued_remove(id).await));
             })),

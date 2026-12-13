@@ -1134,6 +1134,20 @@ impl App {
         }
         // When Central Lead chat holds Detail focus, handle its stream-specific keys before global task shortcuts.
         if self.chat_focused() {
+            if key.modifiers.contains(KeyModifiers::ALT) && matches!(key.code, KeyCode::Up | KeyCode::Down) {
+                if let (Some(crate::chat::ChatHit::RemoveQueued(id)), Some(chat)) = (self.chat.current_hit(), &self.chat.data) {
+                    let mut ids: Vec<_> = chat.queued.iter().filter(|row| row.status == "queued").map(|row| row.id.to_string()).collect();
+                    if let Some(i) = ids.iter().position(|s| *s == id.to_string()) {
+                        let j = if key.code == KeyCode::Up { i.saturating_sub(1) } else { i + 1 };
+                        if i != j && j < ids.len() {
+                            let expected = ids.join(",");
+                            ids.swap(i, j);
+                            return vec![Effect::QueueMove { project: chat.project.clone(), expected, order: ids.join(",") }];
+                        }
+                    }
+                    return vec![];
+                }
+            }
             if key.code == KeyCode::Char('z') && key.modifiers.contains(KeyModifiers::CONTROL) {
                 return self.trigger_chat_take_back();
             }

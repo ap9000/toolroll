@@ -56,6 +56,7 @@ export type CompanionChatError = EngineError;
 
 export interface CompanionChatHandlers {
   chatRead: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
+  chatReorder: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => boolean;
   chatStop: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => boolean;
   chatSend: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   chatCardConfirm: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
@@ -421,7 +422,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     const proposalById = new Map(proposals.map(p => [p.id, p] as const));
     const phoneMessages: PhoneMessage[] = projected.messages.map(message => {
       const row = queued.get(message.id);
-      const ahead = row !== undefined && queueRows.some(other => other.message < row.message && (other.status === "queued" || other.status === "running"));
+      const ahead = row !== undefined && queueRows.find(other => other.status === "queued" || other.status === "running") !== row;
       const key = keys.get(message.id);
       const attached = files.get(message.id);
       return {
@@ -452,7 +453,8 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
         }),
       };
     });
-    return boundedRead(threadHead(resolved, who, pending !== null), phoneMessages, earlier);
+    const waiting = queueRows.filter(row => row.status === "queued").map(row => row.message);
+    return boundedRead({ ...threadHead(resolved, who, pending !== null), ...(waiting.length ? { waiting } : {}) }, phoneMessages, earlier);
   }
 
   /** Each message's files: the person's attachments (an operator message; PDF pages are the lead's copy, not listed) and
@@ -932,6 +934,18 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
 
   return {
     chatRead: (principal, params) => { admit(principal); const read = readThread(principal, threadParam(params)); admit(principal); return read; },
+    chatReorder: (principal, params) => {
+      const ok = store.transact(() => {
+        admit(principal);
+        const who = approverOf(principal);
+        const { scope } = resolveThread(principal, threadParam(params));
+        const thread = store.liveLeadThreadFor(who.name, scope);
+        return !!thread && thread.ceilingDigest === who.ceilingDigest && sendProblem(scope) === null &&
+          deps.queue.queue.reorder(who, thread.id, params["expected"], params["order"]);
+      });
+      if (ok) deps.onMutated?.();
+      return ok;
+    },
     chatStop: (principal, params) => {
       const stopped = store.transact(() => {
         admit(principal);

@@ -155,6 +155,7 @@ public protocol CompanionDataSource: Sendable {
     func approvalsUnlock(minutes: Int, challenge: String, assertion: WebAuthnAssertion) async throws -> ApprovalsUnlockResponse
 
     // MARK: Lead chat (chat.v1)
+    func chatReorder(thread: ChatThread, expected: [Int], order: [Int]) async throws -> Bool
     /// `chat.read`: one thread as the Mac shows it, bounded by size (older messages left out → `earlier`).
     func chatStop(thread: ChatThread, turn: Int) async throws -> Bool
     func chatRead(thread: ChatThread) async throws -> PhoneChat
@@ -319,6 +320,9 @@ public extension CompanionDataSource {
 
 /// A source without attachments (a test double, an older shape) says so; a send without any is the plain send.
 public extension CompanionDataSource {
+    func chatReorder(thread: ChatThread, expected: [Int], order: [Int]) async throws -> Bool {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to move messages.")
+    }
     func chatStop(thread: ChatThread, turn: Int) async throws -> Bool {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Stop this turn on your Mac.")
     }
@@ -963,6 +967,11 @@ public struct LiveCompanionSource: CompanionDataSource {
 
     public func chatAttachmentRead(id: String, offset: Int, variant: ChatAttachmentVariant) async throws -> ChatAttachmentPiece {
         try await client.call("chat.attachment.read", params: AttachmentReadParams(id: id, offset: offset, length: ChatAttachmentLimits.pieceBytes, variant: variant))
+    }
+
+    public func chatReorder(thread: ChatThread, expected: [Int], order: [Int]) async throws -> Bool {
+        struct Params: Encodable, Sendable { let thread: ChatThread; let expected: [Int]; let order: [Int] }
+        return try await client.call("chat.reorder", params: Params(thread: thread, expected: expected, order: order))
     }
 
     public func chatStop(thread: ChatThread, turn: Int) async throws -> Bool {

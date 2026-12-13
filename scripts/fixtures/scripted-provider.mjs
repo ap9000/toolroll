@@ -539,6 +539,16 @@ async function turn(dir, call, prompt, cwd, signal, leadOverride = null) {
     return { ok: false, error, role, lead };
   }
   try {
+    // A scripted journey can keep a turn live until its UI action has completed.
+    if (rule?.hold) {
+      const released = join(dir, "release-" + rule.id);
+      const limit = Date.now() + 60_000; // guard: bound a journey that ended without releasing its turn
+      while (!existsSync(released)) {
+        if (signal?.aborted) throw new Error("interrupted");
+        if (Date.now() >= limit) throw new Error("The journey did not release " + rule.id);
+        await new Promise(resolve => setTimeout(resolve, 50)); // guard: bound polling for the release file
+      }
+    }
     const done = await perform(role, answer, { prompt, call, cwd, step: lead.step, signal });
     record(dir, { ...entry, ok: true, ...(done.mcp.length === 0 ? {} : { mcp: done.mcp }) });
     return { ok: true, role, lead, ...done };

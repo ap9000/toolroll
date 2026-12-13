@@ -1053,6 +1053,7 @@ pub enum Effect {
         confirm_yes: bool,
     },
     /// Remove a queued follow-up message (POST /chat/queued/<id>/remove).
+    QueueMove { project: Option<String>, expected: String, order: String },
     QueuedRemove(i64),
     /// Take back the most recently sent Lead Chat message within 60s (`POST /engine/chat/take-back`).
     ChatTakeBack {

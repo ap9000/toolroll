@@ -140,7 +140,7 @@ export type BrowserReplyBlock =
   | { kind: 'list'; ordered: boolean; items: { value?: number; pieces: BrowserReplyInline[] }[] }
   | { kind: 'code'; lang: string; code: string }
   | { kind: 'steer'; path: string; line: string; removed: boolean; run: string; code: string; comment: string }
-  | { kind: 'queued'; messageId: number; status: 'queued' | 'starting' | 'cancelled' | 'failed' | 'uncertain'; detail: string; removeAction: string | null; returnTo: string | null }
+  | { kind: 'queued'; messageId: number; move?: { order: number[]; task: string | null; project: string | null }; status: 'queued' | 'starting' | 'cancelled' | 'failed' | 'uncertain'; detail: string; removeAction: string | null; returnTo: string | null }
   | { kind: 'ask'; turn: number; question: string; options: string[]; open: boolean; stale: boolean; composerId: string; task: string | null; project: string | null };
 
 export type BrowserMessage = {

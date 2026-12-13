@@ -46,6 +46,10 @@ struct LeadChatView: View {
     let appState: CompanionAppState
     @Bindable var chat: LeadChatModel
     @State private var showThreads = false
+    @State private var editingQueue = false
+    @State private var queueBefore: [Int] = []
+    @State private var queueOrder: [Int] = []
+    @State private var queueText: [Int: String] = [:]
     @State private var openTask: OpenTask?
     @State private var diffOptions: [DiffRoute] = []
     @State private var showingFiles = false
@@ -111,6 +115,14 @@ struct LeadChatView: View {
             .toolbar(.hidden, for: .navigationBar)
             .safeAreaInset(edge: .bottom) {
                 VStack {
+                    if let waiting = chat.chat?.waiting, waiting.count > 1 {
+                        Button("Edit queue (\(waiting.count))") {
+                            queueBefore = waiting
+                            queueOrder = waiting
+                            queueText = Dictionary(uniqueKeysWithValues: (chat.chat?.messages ?? []).map { ($0.id, $0.text) })
+                            editingQueue = true
+                        }
+                    }
                     if chat.live?.done == false {
                         Button("Stop") {
                             let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
@@ -164,6 +176,28 @@ struct LeadChatView: View {
         .sensoryFeedback(.impact(weight: .light), trigger: chat.sentCount)
         .sensoryFeedback(.success, trigger: chat.firstTokenCount)
         .sensoryFeedback(.error, trigger: chat.errorCount)
+        .sheet(isPresented: $editingQueue) {
+            NavigationStack {
+                List {
+                    ForEach(queueOrder, id: \.self) { id in
+                        Text(queueText[id].flatMap { $0.isEmpty ? nil : $0 } ?? "Message #\(id)").lineLimit(3)
+                    }
+                    .onMove { queueOrder.move(fromOffsets: $0, toOffset: $1) }
+                }
+                .environment(\.editMode, .constant(.active))
+                .navigationTitle("Queued messages")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { editingQueue = false } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") {
+                            let target = chat.thread, expected = queueBefore, order = queueOrder
+                            editingQueue = false
+                            if expected != order { Task { await chat.reorder(target, expected: expected, order: order) } }
+                        }
+                    }
+                }
+            }
+        }
         .sheet(isPresented: $showThreads) {
             NavigationStack {
                 AgentsModelsView(appState: appState, chat: chat)
@@ -197,7 +231,7 @@ struct LeadChatView: View {
             }
         }
         .alert("No matching file in the current changes.", isPresented: $missingDiff) { Button("OK") {} }
-        .onChange(of: chat.thread) { _, _ in openTask = nil; showingFiles = false; diffOptions = [] }
+        .onChange(of: chat.thread) { _, _ in openTask = nil; editingQueue = false; showingFiles = false; diffOptions = [] }
         .userActivity(Self.handoffActivity, isActive: chat.handoffURL != nil && chat.tab == .lead) { activity in
             activity.title = chat.threadTitle
             activity.webpageURL = chat.handoffURL

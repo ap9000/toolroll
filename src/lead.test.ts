@@ -1279,6 +1279,25 @@ describe("the lead's turn", () => {
       expect(send(queue, live, where, "one too many", "f".repeat(32))).toMatchObject({ kind: "full", message: expect.stringContaining("10 messages are already waiting") });
     });
 
+    test("reordering preserves identity and context through claim and admission", () => {
+      const queue = new PersonalQueue(store), live = session(), where = thread();
+      const first = busy(live, where);
+      const a = send(queue, live, where, "A", "a".repeat(32)), b = send(queue, live, where, "B", "b".repeat(32), { mode: "review" });
+      if (a.kind !== "queued" || b.kind !== "queued") throw new Error("unreachable");
+      const who = { name: "alex", generation: a.row.approverGeneration, ceilingDigest: a.row.ceilingDigest };
+      const initial = [a.row.message, b.row.message], desired = [...initial].reverse();
+      expect(queue.reorder({ ...who, name: "other" }, where.id, initial, desired)).toBe(false);
+      expect(queue.reorder(who, where.id, initial, desired)).toBe(true);
+      expect(queue.backlog("alex").map(r => r.context)).toEqual([{ mode: "review" }, null]);
+      expect(send(queue, live, where, "A", "a".repeat(32))).toMatchObject({ already: true, row: { message: a.row.message } });
+      store.finalizeLeadTurn(first, store.getLeadTurn(first)!.generation, { state: "answered", settledMicrousd: 0, tokensIn: 0, tokensOut: 0, message: { text: "done", activity: "" } }, clock());
+      const claim = queue.claimNext("runner-1", clock())!;
+      expect(claim.message).toBe(b.row.message);
+      expect(queue.reorder(who, where.id, desired, initial)).toBe(false);
+      expect(store.openLeadTurn({ approver: "alex", session: live.id, thread: where.id, credentialKey: CREDENTIAL,
+        reservedMicrousd: 0, dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, deadlineMs: 60_000, queueClaim: claim }, clock()).ok).toBe(true);
+    });
+
     test("while something waits, the only personal turn admitted is the backlog's oldest claim — claimed-but-unbound included", () => {
       const queue = new PersonalQueue(store), live = session(), where = thread();
       const first = busy(live, where);

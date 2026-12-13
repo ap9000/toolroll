@@ -1,3 +1,4 @@
+import { queueSlot } from "./lead-queue-order.js";
 /**
  * The personal lead queue (docs/plans/lead-message-queue.md): a message sent while one of its author's personal lead
  * turns runs (or while earlier ones wait) waits here and runs one turn per message, in order — the same machinery
@@ -38,10 +39,17 @@ function leadQueuePayloadHash(thread: number, text: string, context: LeadQueueCo
 }
 const canonical = (context: LeadQueueContext): LeadQueueContext => Object.fromEntries(Object.entries(context).filter(([, value]) => value !== undefined).sort(([a], [b]) => a.localeCompare(b)));
 
+// Keep scheduling metadata out of the original send context and its idempotency hash.
+function readContext(json: unknown): LeadQueueContext | null {
+  if (json === null) return null;
+  const { queueSlot: slot, context, ...original } = JSON.parse(String(json));
+  return slot === undefined ? original : context;
+}
+
 const readRow = (row: Record<string, unknown>): LeadQueueRow => ({
   message: Number(row["message"]), thread: Number(row["thread"]), approver: String(row["approver"]), approverGeneration: Number(row["approver_generation"]),
   session: Number(row["session"]), ceilingDigest: String(row["ceiling_digest"]), requestId: String(row["request_id"]), payloadHash: String(row["payload_hash"]),
-  context: row["context_json"] === null ? null : JSON.parse(String(row["context_json"])) as LeadQueueContext, status: String(row["status"]) as LeadQueueStatus,
+  context: readContext(row["context_json"]), status: String(row["status"]) as LeadQueueStatus,
   revision: Number(row["revision"]), generation: Number(row["generation"]), runner: row["runner"] === null ? null : String(row["runner"]),
   turnId: row["turn_id"] === null ? null : Number(row["turn_id"]), error: row["error"] === null ? null : String(row["error"]),
   createdAt: String(row["created_at"]), text: String(row["text"] ?? ""),
@@ -63,12 +71,32 @@ export class PersonalQueue {
 
   /** The approver's backlog: rows waiting or claimed but not yet bound to a turn, oldest first. */
   backlog(approver: string): LeadQueueRow[] {
-    return this.db.prepare(`${SELECT} WHERE q.approver = ? AND (q.status = 'queued' OR (q.status = 'running' AND q.turn_id IS NULL)) ORDER BY q.message`).all(approver).map(readRow);
+    return this.db.prepare(`${SELECT} WHERE q.approver = ? AND (q.status = 'queued' OR (q.status = 'running' AND q.turn_id IS NULL)) ORDER BY ${queueSlot("q")}`).all(approver).map(readRow);
   }
 
   /** Every queue row of a thread (what the thread shows next to its messages). */
   forThread(thread: number): LeadQueueRow[] {
-    return this.db.prepare(`${SELECT} WHERE q.thread = ? ORDER BY q.message`).all(thread).map(readRow);
+    return this.db.prepare(`${SELECT} WHERE q.thread = ? ORDER BY ${queueSlot("q")}`).all(thread).map(readRow);
+  }
+
+  /** Compare the complete waiting list under the same write lock used by claimNext. */
+  reorder(who: { name: string; generation: number; ceilingDigest: string }, thread: number, expected: unknown, order: unknown): boolean {
+    if (!Array.isArray(expected) || !Array.isArray(order) || order.length < 2 || order.length > LEAD_QUEUE_MAX_MESSAGES ||
+        expected.length !== order.length || new Set(order).size !== order.length) return false;
+    return this.store.transact(() => {
+      const rows = this.db.prepare(`SELECT q.*, ${queueSlot("q")} AS slot FROM lead_queue q
+        WHERE thread = ? AND approver = ? AND status = 'queued' ORDER BY slot`).all(thread, who.name);
+      if (rows.length !== expected.length || rows.some((row, i) => row["message"] !== expected[i] ||
+          row["approver_generation"] !== who.generation || row["ceiling_digest"] !== who.ceilingDigest) ||
+          order.some(id => !expected.includes(id))) return false;
+      const update = this.db.prepare("UPDATE lead_queue SET context_json = ?, revision = revision + 1 WHERE message = ? AND status = 'queued'");
+      for (const [i, message] of order.entries()) {
+        if (expected[i] === message) continue;
+        const context = readContext(rows[expected.indexOf(message)]!["context_json"]);
+        update.run(JSON.stringify({ queueSlot: rows[i]!["slot"], context }), message);
+      }
+      return true;
+    });
   }
 
   get(message: number): LeadQueueRow | null {
@@ -126,8 +154,8 @@ export class PersonalQueue {
       // an unknown cost already pauses chat through its own latch.
       const heads = this.db.prepare(`${SELECT} WHERE q.status = 'queued'
         AND NOT EXISTS (SELECT 1 FROM lead_queue r WHERE r.approver = q.approver AND r.status = 'running')
-        AND NOT EXISTS (SELECT 1 FROM lead_queue e WHERE e.approver = q.approver AND e.status = 'queued' AND e.message < q.message)
-        ORDER BY q.message LIMIT 50`).all().map(readRow);
+        AND NOT EXISTS (SELECT 1 FROM lead_queue e WHERE e.approver = q.approver AND e.status = 'queued' AND ${queueSlot("e")} < ${queueSlot("q")})
+        ORDER BY ${queueSlot("q")} LIMIT 50`).all().map(readRow);
       for (const row of heads) {
         if (!eligible(row)) continue;
         const changed = this.db.prepare("UPDATE lead_queue SET status = 'running', generation = generation + 1, runner = ?, claimed_at = ? WHERE message = ? AND status = 'queued'")

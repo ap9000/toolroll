@@ -1,12 +1,45 @@
 /** Native React renderer for structured `BrowserReplyBlock[]` (assistant replies, fenced code with Copy, steer comments, queued state, and lead questions). */
-import { Fragment, useEffect, useRef, useState } from "react";
+import { Fragment, useContext, useEffect, useRef, useState } from "react";
 import type { BrowserReplyBlock, BrowserReplyInline } from "../../browser-workspace.js";
-import { PostForm } from "./post-form.js";
+import { FormToken, PostForm } from "./post-form.js";
 
 const LEAD_ASK_OTHER = "Something else";
 
 async function copyClipboardText(text: string): Promise<boolean> {
   try { await navigator.clipboard.writeText(text); return true; } catch { return false; }
+}
+
+function MoveQueued({ id, move }: { id: number; move: { order: number[]; task: string | null; project: string | null } }) {
+  const csrf = useContext(FormToken);
+  const [status, setStatus] = useState("");
+  const { order, task, project } = move;
+  const index = order.indexOf(id);
+  const kind = "application/x-toolroll-queued";
+  async function reorder(from: number, to: number) {
+    if (from < 0 || to < 0 || from === to || to >= order.length || status === "Moving…") return;
+    const next = [...order];
+    next.splice(to, 0, ...next.splice(from, 1));
+    setStatus("Moving…");
+    try {
+      const result = await fetch("/engine/chat/reorder", {
+        method: "POST", headers: { "content-type": "application/json", accept: "application/json", "x-csrf-token": csrf },
+        body: JSON.stringify({ csrf, expected: order.join(","), order: next.join(","), ...(task ? { task } : project ? { project } : {}) }),
+      });
+      setStatus(result.ok && (await result.json()).ok ? "" : "Queue changed. Check the order.");
+      window.dispatchEvent(new Event("toolroll-queue-changed"));
+    } catch { setStatus("Couldn’t move this message. Try again."); }
+  }
+  return <span draggable onDragStart={event => event.dataTransfer.setData(kind, String(id))}
+    onDragOver={event => { if (event.dataTransfer.types.includes(kind)) event.preventDefault(); }}
+    onDrop={event => {
+      event.preventDefault();
+      void reorder(order.indexOf(Number(event.dataTransfer.getData(kind))), index);
+    }}>
+    Queued {index + 1} of {order.length}
+    <button type="button" className="quiet" disabled={index === 0} onClick={() => void reorder(index, index - 1)}>Earlier</button>
+    <button type="button" className="quiet" disabled={index === order.length - 1} onClick={() => void reorder(index, index + 1)}>Later</button>
+    {status && <span role="status">{status}</span>}
+  </span>;
 }
 
 function ReplyInlines({ pieces }: { pieces: readonly BrowserReplyInline[] }) {
@@ -56,7 +89,8 @@ function BlockNode({ block }: { block: BrowserReplyBlock }) {
     case "queued":
       if (block.status === "queued") {
         return <div className="so-queued" data-queued={block.messageId} data-queue-state="queued">
-          <span className="so-queued-state">Queued</span> · {block.detail}
+          {block.move ? <MoveQueued id={block.messageId} move={block.move} /> : <span className="so-queued-state">Queued</span>}
+          {block.detail && block.detail !== "Waiting for your earlier messages…" && <> · {block.detail}</>}
           {block.removeAction !== null && <PostForm action={block.removeAction} className="inline">
             {block.returnTo !== null && <input type="hidden" name="return" value={block.returnTo} />}
             <button type="submit" className="so-queued-remove quiet">Remove</button>

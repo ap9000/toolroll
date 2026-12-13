@@ -278,6 +278,24 @@ fn proposal_confirmation_requires_drawn_dialog_seen_end_and_irreversible_arming(
 }
 
 #[test]
+fn alt_up_moves_the_selected_waiting_message_with_the_order_seen() {
+    let mut app = loaded_app();
+    app.key(key('C'));
+    app.key(code(KeyCode::Esc));
+    let data = app.chat.data.as_mut().unwrap();
+    data.queued = serde_json::from_value(json!([
+        {"id": 8, "text": "First", "status": "queued"},
+        {"id": 10, "text": "Next", "status": "queued"}
+    ])).unwrap();
+    app.chat.items = vec![ChatHit::RemoveQueued(10)];
+    app.chat.selected_hit = 0;
+    let mut up = code(KeyCode::Up);
+    up.modifiers = KeyModifiers::ALT;
+    assert!(matches!(app.key(up).as_slice(), [Effect::QueueMove {expected, order, ..}]
+        if expected == "8,10" && order == "10,8"));
+}
+
+#[test]
 fn composer_sends_and_dismiss_acts_cleanly() {
     let mut app = loaded_app();
     // Opening Lead chat immediately focuses the chatbox so typing works right away!

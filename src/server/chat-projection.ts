@@ -786,7 +786,8 @@ export function leadBrowserMessages(
   };
   const askedBy = new Map<number, string>();
   rows.messages.reduce<string | undefined>((last, message) => { if (message.role === "operator") return message.text; if (last !== undefined) askedBy.set(message.id, last); return last; }, undefined);
-  return rows.messages.map(message => {
+  const order = [...(rows.queue?.values() ?? [])].filter(row => row.status === "queued").map(row => row.message);
+  const messages: BrowserMessage[] = rows.messages.map(message => {
     const blocks: BrowserReplyBlock[] = message.role === "operator"
       ? (() => {
           const out: BrowserReplyBlock[] = [];
@@ -795,6 +796,7 @@ export function leadBrowserMessages(
           }
           const queued = rows.queue?.get(message.id);
           const q = queued === undefined ? null : queuedStateBlock(queued, back);
+          if (q?.kind === "queued" && q.status === "queued" && order.length > 1) q.move = { order, ...target };
           if (q !== null) out.push(q);
           return out;
         })()
@@ -812,6 +814,12 @@ export function leadBrowserMessages(
       cards,
     };
   });
+  // Permute only still-waiting bubbles. The transcript and message ids stay intact.
+  if (order.length < 2) return messages;
+  const byId = new Map(messages.map(message => [message.id, message]));
+  const visible = order.filter(id => byId.has(id));
+  let next = 0;
+  return messages.map(message => visible.includes(message.id) ? byId.get(visible[next++]!)! : message);
 }
 
 export function replacedBrowserMessages(previous: ReplacedThread): BrowserMessage[] {

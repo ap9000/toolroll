@@ -1034,6 +1034,21 @@ final class LeadChatModel {
     // MARK: Sending
 
     /// The tap on Send: one new key, the bubble at once, then delivery.
+    func reorder(_ target: ChatThread, expected: [Int], order: [Int]) async {
+        guard let app, target == thread else { return }
+        let scope = bookIdentity
+        do {
+            let moved = try await app.chatFetch(scope: scope) {
+                try await $0.chatReorder(thread: target, expected: expected, order: order)
+            }
+            guard bookIdentity == scope, target == thread else { return }
+            if !moved { notice = "The queue changed. Check the order and try again." }
+            await refresh()
+        } catch {
+            if bookIdentity == scope && target == thread { notice = "Couldn’t move these messages. Try again." }
+        }
+    }
+
     func stopTurn() async {
         guard let app, let live, !live.done else { return }
         let scope = bookIdentity, target = thread, turn = live.turn

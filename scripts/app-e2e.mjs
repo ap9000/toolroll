@@ -2099,8 +2099,9 @@ await journey("maya", SCRIPTED, "The lead and its subagents in one place: Settin
 });
 
 await journey("maya", SCRIPTED, "The lead queue: a message sent while the lead answers is saved, shows Queued with Remove, and runs next by itself, in order", ["Turn the lead chat on (first-run setup, with your password)"], async () => {
-  script(
-    { role: "lead", when: [/Summarise the refunds, slowly/], answer: { delayMs: 5_000, steps: [{ text: "Refunds summarised.", calls: [] }] } },
+  const [hold] = script(
+    { role: "lead", when: [/Summarise the refunds, slowly/], hold: true, answer: { steps: [{ text: "Refunds summarised.", calls: [] }] } },
+    { role: "lead", when: [/Check which refunds are overdue/], answer: { steps: [{ text: "Overdue refunds checked.", calls: [] }] } },
     { role: "lead", when: [/Then list the open questions/], answer: { steps: [{ text: "Open questions listed.", calls: [] }] } },
   );
   await page.goto(`${base}/chat`);
@@ -2122,7 +2123,13 @@ await journey("maya", SCRIPTED, "The lead queue: a message sent while the lead a
   await say("Then list the open questions.");
   await waitFor(page.locator('[data-queue-state="queued"]').first(), "the second message shown Queued", { timeoutMs: 15_000 });
   if (await page.locator('[data-queue-state="queued"] .so-queued-remove').count() !== 1) throw new Error("the queued message has no Remove");
-  await until("both replies, in order", async () => (await messages.count()) >= before + 4 && rows("SELECT 1 FROM lead_queue WHERE status = 'answered'").length === 1, { timeoutMs: w.scripted ? 60_000 : 2 * REAL_TURN_MS });
+  await say("Check which refunds are overdue.");
+  const waiting = page.locator('[data-queue-state="queued"]');
+  await waiting.last().getByRole("button", { name: "Earlier" }).click();
+  await until("the moved message to come first", async () =>
+    (await messages.filter({ has: page.locator('[data-queue-state="queued"]') }).first().innerText()).includes("Check which refunds"));
+  writeFileSync(join(w.provider.dir, "release-" + hold), "");
+  await until("the three replies in the chosen order", async () => (await messages.count()) >= before + 6 && rows("SELECT 1 FROM lead_queue WHERE status = 'answered'").length === 2, { timeoutMs: w.scripted ? 60_000 : 2 * REAL_TURN_MS });
   const order = (await messages.allInnerTexts()).slice(before).map(one => one.replace(/\s+/g, " "));
   // The order the product guarantees, whatever a real lead says: the queued message waited for the first turn to end
   // and got the next turn of its own; each turn's reply is recorded under its turn, and the thread shows them in order.
@@ -2146,7 +2153,10 @@ await journey("maya", SCRIPTED, "The lead queue: a message sent while the lead a
   if (w.scripted && !(at("Summarise the refunds") < at("Refunds summarised") && at("Refunds summarised") < at("Open questions listed") && at("Then list the open questions") < at("Open questions listed")))
     throw new Error(`out of order: ${JSON.stringify(order)}`);
   const statuses = rows("SELECT status FROM lead_queue").map(one => one.status);
-  if (statuses.length !== 1 || statuses[0] !== "answered") throw new Error(`lead queue rows: ${JSON.stringify(statuses)}`);
+  const moved = rows("SELECT turn FROM lead_message WHERE role = 'operator' AND text = 'Check which refunds are overdue.'")[0];
+  if (!(moved?.turn > first && moved.turn < second && at("Overdue refunds checked") < at("Open questions listed")))
+    throw new Error("Delivery did not follow the edited queue.");
+  if (statuses.length !== 2 || statuses.some(status => status !== "answered")) throw new Error(`lead queue rows: ${JSON.stringify(statuses)}`);
   await shot("lead-queue-answered");
   return { order };
 });

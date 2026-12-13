@@ -80,6 +80,17 @@ beforeEach(() => {
 afterEach(() => store.close());
 
 describe("chat.send: the order of checks (F6)", () => {
+  test("queue moves require the current conversation and exact waiting order", () => {
+    const { chat } = harness();
+    const phone = pairPhone("dev-a");
+    const a = send(chat, phone, "First", KEY(1)).message;
+    const b = send(chat, phone, "Second", KEY(2)).message;
+    const move = { thread: LEAD, expected: [a, b], order: [b, a] };
+    expect(chat.chatReorder(phone, { ...move, order: [a, a] })).toBe(false);
+    expect(chat.chatReorder(phone, move)).toBe(true);
+    expect(chat.chatRead(phone, { thread: LEAD })).toMatchObject({ waiting: [b, a] });
+    expect(chat.chatReorder(phone, move)).toBe(false);
+  });
   test("each refusal writes no row and starts no session", () => {
     const { chat } = harness();
     const phone = pairPhone("dev-a");

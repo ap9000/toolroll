@@ -266,6 +266,33 @@ struct WorkHomeView: View {
                problem != store.workDraft.problem {
                 Text(verbatim: problem).font(.callout).foregroundStyle(ToolrollPalette.danger)
             }
+            if currentGear == .lead {
+                let waiting = store.leadChat.queued.filter { $0.status == "queued" }
+                if waiting.count > 1 {
+                    let ids = waiting.map(\.id)
+                    DisclosureGroup("Queued (\(waiting.count))") {
+                        ScrollView {
+                            ForEach(Array(waiting.enumerated()), id: \.element.id) { index, message in
+                                HStack {
+                                    Text(message.text.isEmpty ? "Attachment" : message.text)
+                                        .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                                    Button("Earlier") { Task { await store.moveLeadMessage(message.id, to: index - 1, expected: ids) } }
+                                        .disabled(index == 0)
+                                    Button("Later") { Task { await store.moveLeadMessage(message.id, to: index + 1, expected: ids) } }
+                                        .disabled(index + 1 == ids.count)
+                                }
+                                .contentShape(Rectangle())
+                                .draggable("toolroll-queue-\(message.id)")
+                                .dropDestination(for: String.self) { items, _ in
+                                    guard let id = ids.first(where: { items == ["toolroll-queue-\($0)"] }) else { return false }
+                                    Task { await store.moveLeadMessage(id, to: index, expected: ids) }
+                                    return true
+                                }
+                            }
+                        }.frame(maxHeight: 144)
+                    }
+                }
+            }
             unifiedComposer
         }
         .padding(.horizontal, 24)

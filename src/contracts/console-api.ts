@@ -285,6 +285,7 @@ export const CONSOLE_FORMS = {
   leadEnd: formContract("POST /chat/mate/end", ["return"]),
   leadStop: formContract("POST /chat/mate/stop", ["return", "turn"]),
   // The engine API's take-back is the same act, read the same way (a JSON body becomes these fields).
+  leadReorder: formContract("POST /engine/chat/reorder", ["expected", "order", "task", "project"]),
   leadTakeBack: formContract("POST /chat/mate/take-back, /engine/chat/take-back", ["messageId", "task", "project", "return"]),
   leadQueuedRemove: formContract("POST /chat/queued/<message>/remove", ["return"]),
   // Standing Directions (a form or a JSON body; the shared mutation guard runs either way). Update and remove are

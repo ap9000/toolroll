@@ -408,6 +408,7 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
 
 /// `chat.read`'s answer.
 public struct PhoneChat: Codable, Equatable, Sendable {
+    public private(set) var waiting: [Int]? = nil
     public let v: Int
     public let key: String
     public let thread: PhoneChatThreadInfo

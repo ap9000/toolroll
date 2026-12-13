@@ -1,3 +1,4 @@
+import { queueSlot } from "./lead-queue-order.js";
 import { hostedLeaseHeld, isEngineOwnedHost, runOccupancyProblem } from "./host-custody.js";
 import { CHECK_RECOVERY_HELD, readCheckRecoveryHoldsForTaskRef } from "./check-recovery-hold.js";
 import { verifyResultImage } from "./chat-evidence.js";
@@ -12806,7 +12807,7 @@ export class Store {
       // personal turn admitted is the one carrying the exact claim of the backlog's oldest message — a follow pass, a
       // channel turn or another send waits behind it. Team turns are counted per thread and are not held.
       if (!teamBinding && !validHandoff) {
-        const oldest = this.getOne("SELECT message, runner, generation, status FROM lead_queue WHERE approver = ? AND (status = 'queued' OR (status = 'running' AND turn_id IS NULL)) ORDER BY message LIMIT 1", args.approver);
+        const oldest = this.getOne(`SELECT message, runner, generation, status FROM lead_queue q WHERE approver = ? AND (status = 'queued' OR (status = 'running' AND turn_id IS NULL)) ORDER BY ${queueSlot("q")} LIMIT 1`, args.approver);
         if (oldest !== undefined) {
           const claim = args.queueClaim;
           const own = claim !== undefined && Number(oldest["message"]) === claim.message && oldest["status"] === "running" && oldest["runner"] === claim.runner && Number(oldest["generation"]) === claim.generation;

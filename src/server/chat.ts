@@ -877,6 +877,23 @@ export function createChatHandlers(
     noteLead(who.session.csrf, live.id, "stopped — the conversation is still open");
     return redirect(response, chatReturnWithLatest(back));
   }
+  async function reorderLead({ who, response, posted, now }: HandlerContext): Promise<void> {
+    const body = readForm(posted, CONSOLE_FORMS.leadReorder);
+    const ids = (key: "order" | "expected") => (body.get(key) ?? "").split(",").map(Number);
+    const ok = store.transact(() => {
+      const principal = resolveLeadPrincipal(who);
+      if (!principal) return false;
+      const task = body.get("task")?.trim();
+      const focus = task ? taskChatFocus(task, now, who, { mintNonce: false }) : null;
+      if (task && !focus) return false;
+      const project = focus ? null : chatProjectOf(body.getAll("project").filter(Boolean));
+      if (project === undefined) return false;
+      const thread = store.liveLeadThreadFor(who.name, chatScopeOf(focus, project));
+      return !!thread && thread.ceilingDigest === principal.ceilingDigest &&
+        runtime.personalQueue.queue.reorder({ ...principal, name: who.name }, thread.id, ids("expected"), ids("order"));
+    });
+    respond(response, ok ? 200 : 409, "application/json", JSON.stringify({ ok, said: ok ? "Queue updated." : "The queue changed. Check the order and try again." }));
+  }
   async function takeBackLead(ctx: HandlerContext, mode: { allowBearer: boolean }): Promise<void> {
     const { who, response, now, posted } = ctx;
     if (!mode.allowBearer && who.via !== "cookie") return refuse(response, who, 403, "the lead is a browser surface");
@@ -1918,6 +1935,7 @@ export function createChatHandlers(
     "chat.send": chatSend,
     "chat.attachments": chatUploadAttachment,
     "engine.chat.send": engineChatSend,
+    "engine.chat.reorder": reorderLead,
     "engine.chat.take-back": engineChatTakeBack,
     "chat.file": chatFile,
     "chat.ack-send": chatAckSend,
