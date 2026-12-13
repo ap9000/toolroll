@@ -237,14 +237,18 @@ describe("a shared thread", () => {
 
   test("admission equals the team runtime's: members read, removed or narrowed people and strangers do not, a private thread is its creator's", () => {
     const leads = team();
-    const agree = (name: string) => {
+    const agree = (name: string, runtimeLeads = leads, enrolled: readonly string[] = [repoA, repoB]) => {
       let runtime: boolean;
-      try { leads.access(actor(name), conversation); runtime = true; } catch { runtime = false; }
-      const ours = admitThread(store, viewer(name), { kind: "team", conversation }) !== null;
+      try { runtimeLeads.access(actor(name), conversation); runtime = true; } catch { runtime = false; }
+      const ours = admitThread(store, viewer(name), { kind: "team", conversation }, { enrolled }) !== null;
       expect(ours, name).toBe(runtime);
       return ours;
     };
-    expect(["alex", "pat", "quinn", "vic"].map(agree)).toEqual([true, true, true, true]);
+    expect(["alex", "pat", "quinn", "vic"].map(name => agree(name))).toEqual([true, true, true, true]);
+    // The thread's project left the installation: both refuse everyone.
+    expect(agree("alex", new TeamLeads(store, () => [repoB]), [repoB])).toBe(false);
+    // Without the enrolled list, admission rests on the store's records alone.
+    expect(admitThread(store, viewer("alex"), { kind: "team", conversation })).not.toBeNull();
     // A stranger.
     addApprover(store, "sam", T0, by);
     expect(agree("sam")).toBe(false);

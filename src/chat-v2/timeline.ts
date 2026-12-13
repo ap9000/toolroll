@@ -91,8 +91,14 @@ const num = (value: unknown): number => Number(value);
 function rank(role: unknown): number { return role === "manager" ? 2 : role === "contributor" ? 1 : 0; }
 const ROLES: readonly TimelineRole[] = ["viewer", "contributor", "manager"];
 
-/** Whether `viewer` may read the thread now, and as what; null when not. Reads Toolroll's records only. */
-export function admitThread(store: Store, viewer: TimelineViewer, key: ThreadKey): Admission | null {
+/** What the caller knows beyond the store: the projects this installation manages (the server's `managedRepos`). */
+export type AdmissionFacts = { enrolled?: readonly string[] };
+
+/**
+ * Whether `viewer` may read the thread now, and as what; null when not. Reads Toolroll's records only. A shared thread
+ * is also refused when `enrolled` is given and a project of the thread is no longer among them, as TeamLeads.access does.
+ */
+export function admitThread(store: Store, viewer: TimelineViewer, key: ThreadKey, facts: AdmissionFacts = {}): Admission | null {
   const db = store.handle;
   const account = store.accountOf(viewer.name);
   if (account === null || account.revokedAt !== null || account.generation !== viewer.generation) return null;
@@ -139,7 +145,7 @@ export function admitThread(store: Store, viewer: TimelineViewer, key: ThreadKey
       if (row === undefined || row["participant_role"] === null || row["member_role"] === null) return null;
       if (text(row["visibility"]) === "private" && text(row["created_by"]) !== viewer.name) return null;
       const projects = readProjectAccess(row["projects_json"]);
-      if (projects === null || projects.length === 0 || projects.some(repo => !projectAccessAllows(access, repo))) return null;
+      if (projects === null || projects.length === 0 || projects.some(repo => !projectAccessAllows(access, repo) || (facts.enrolled !== undefined && !facts.enrolled.includes(repo)))) return null;
       const lowest = Math.min(rank(row["participant_role"]), rank(row["member_role"]));
       const role = account.role === "approver" ? ROLES[lowest]! : "viewer";
       return { key, role, threads: [{ key: `team:${key.conversation}`, leadThread: num(row["thread"]) }], direct: null, leadId: text(row["lead"]), leadName: text(row["lead_name"]), approver: viewer.name, access };
@@ -294,7 +300,7 @@ function candidates(store: Store, admission: Admission, cursor: TimelinePosition
 }
 
 /** One page of a thread for `viewer`, admitted before and after the read. */
-export function readTimeline(store: Store, viewer: TimelineViewer, keyText: string, options: { limit?: number; before?: string | null; after?: string | null } = {}): TimelineRead {
+export function readTimeline(store: Store, viewer: TimelineViewer, keyText: string, options: { limit?: number; before?: string | null; after?: string | null } & AdmissionFacts = {}): TimelineRead {
   const key = parseThreadKey(keyText);
   if (key === null) return { ok: false, reason: "bad-key" };
   if (options.before != null && options.after != null) return { ok: false, reason: "bad-cursor" };
@@ -304,7 +310,8 @@ export function readTimeline(store: Store, viewer: TimelineViewer, keyText: stri
   const direction: Direction = options.after != null ? "newer" : "older";
   const limit = Math.min(TIMELINE_PAGE_MAX, Math.max(1, Math.trunc(options.limit ?? TIMELINE_PAGE_DEFAULT)));
 
-  const admission = admitThread(store, viewer, key);
+  const facts: AdmissionFacts = options.enrolled === undefined ? {} : { enrolled: options.enrolled };
+  const admission = admitThread(store, viewer, key, facts);
   if (admission === null) return { ok: false, reason: "not-admitted" };
 
   // Items of a project the viewer cannot read are dropped after the fetch, and the fetch goes on from where it ended
@@ -326,7 +333,7 @@ export function readTimeline(store: Store, viewer: TimelineViewer, keyText: stri
   const picked = admitted.slice(0, limit), more = admitted.length > limit;
 
   // Re-proved after reading: an account revoked or narrowed meanwhile receives nothing read.
-  const again = admitThread(store, viewer, key);
+  const again = admitThread(store, viewer, key, facts);
   if (again === null) return { ok: false, reason: "not-admitted" };
 
   const ordered = direction === "older" ? picked.reverse() : picked;
