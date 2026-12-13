@@ -231,6 +231,35 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
     });
   });
 
+  test.each(["owner", "someone-else"])("decision 65 reaches the phone after 64 unresolved asks for %s", async recipient => {
+    const nowRef = { value: Date.parse("2026-12-01T12:00:00Z") };
+    const { store, engine, pair } = setupHarness(nowRef);
+    const phone = await pair();
+    const session = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
+    await session.call("device.hello");
+    await session.call("push.register.v1", { kind: "alert", tokenHex: ALERT_TOKEN });
+    const delivered: string[] = [];
+    const coordinator = new ApnsPushCoordinator({
+      store, config: { keyId: "KEYID12345", teamId: DEFAULT_APNS_TEAM_ID, bundleId: DEFAULT_APNS_BUNDLE_ID, privateKeyPem: makePem() },
+      clock: () => nowRef.value, probe: () => ({ screenLocked: true, idleMs: 600_000 }),
+      transport: async req => {
+        delivered.push(store.notificationById(Number(req.headers["apns-collapse-id"]))!.dedupeKey);
+        return { status: 200, apnsId: "ok", reason: null };
+      },
+    });
+    const now = new Date(++nowRef.value);
+    for (let i = 1; i <= 64; i++) {
+      store.enqueueNotification({ dedupeKey: `ask:${i}`, kind: "lead-ask", recipient, subject: "Reply", body: "", pushClass: "attention" }, now);
+    }
+    await coordinator.pass();
+    expect(delivered).toHaveLength(recipient === "owner" ? 64 : 0);
+    delivered.length = 0;
+    store.enqueueNotification({ dedupeKey: "decision:65", kind: "decision", recipient: "owner", subject: "Approve", body: "", pushClass: "decision" }, now);
+    await coordinator.pass();
+    await coordinator.pass();
+    expect(delivered).toEqual(["decision:65"]);
+  });
+
   test("two phones on one account get the same decisions and asks but only one gets progress and completions", async () => {
     const nowRef = { value: Date.parse("2026-12-01T12:00:00Z") };
     const { store, engine, pair } = setupHarness(nowRef);

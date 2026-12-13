@@ -193,8 +193,7 @@ export class PersonalQueue {
     const scope = thread.scope;
     const ref = scope.kind === "task" ? this.store.lookupRef(scope.key) : null;
     if (scope.kind === "task" && !ref) return;
-    const needsReply = this.store.leadAskOpen(turn, now) !== null
-      || this.db.prepare("SELECT 1 FROM lead_proposal WHERE turn=? AND state='pending' LIMIT 1").get(turn) !== undefined;
+    const needsReply = this.store.phoneReplyNeeded(turn, now);
     this.store.enqueueNotification({
       dedupeKey: `phone-answer:${turn}`, recipient: thread.approver, body: "",
       source: ref ? { taskRef: ref.id } : scope.kind === "project" ? { project: scope.key } : { installation: true },

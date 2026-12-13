@@ -12702,6 +12702,25 @@ export class Store {
   /** The question while it is open (see leadAskState); null otherwise. */
   leadAskOpen(turn: number, now: Date): LeadAsk | null { const found = this.leadAskState(turn, now); return found.state === "open" ? found.ask : null; }
 
+  /** A phone answer needs attention while its question or any of its cards is still open. */
+  phoneReplyNeeded(turn: number, now: Date): boolean {
+    const live = this.getOne(`SELECT t.thread FROM mate_turn t JOIN lead_thread h ON h.id = t.thread
+      WHERE t.id = ? AND t.state = 'answered' AND h.closed_at IS NULL`, turn);
+    return live !== undefined && (this.leadAskOpen(turn, now) !== null ||
+      this.exists("SELECT 1 FROM lead_proposal WHERE thread = ? AND turn = ? AND state = 'pending'", Number(live["thread"]), turn));
+  }
+
+  /** Includes expired questions and turns no longer retained, even after a restart. */
+  resolveObsoletePhoneAsks(now: Date): void {
+    const asks = this.getAll(`SELECT dedupe_key FROM notification WHERE dedupe_key GLOB 'phone-answer:*'
+      AND kind = 'lead-ask' AND resolved_at IS NULL`);
+    for (const row of asks) {
+      const key = String(row["dedupe_key"]);
+      const turn = Number(key.slice("phone-answer:".length));
+      if (Number.isSafeInteger(turn) && !this.phoneReplyNeeded(turn, now)) this.resolveEpisode(key, now);
+    }
+  }
+
   // ---- the screenshots a turn selected (v64) ------------------------------------
 
   /**

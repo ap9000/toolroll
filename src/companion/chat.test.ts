@@ -460,7 +460,13 @@ describe("the queued phone turn (F2, F3)", () => {
     const runtime = runtimeWith(async () => (step++ === 0 ? answer("", [{ id: "c1", name: "propose_hold", args: { task: "t-1", reason: "later" } }]) : answer("Drafted a hold.")));
     await runtime.drain();
     expect(store.handle.prepare("SELECT state FROM lead_proposal").all().map(row => row["state"])).toEqual(["pending"]);
-    expect(store.listNotifications("all")).toContainEqual(expect.objectContaining({ kind: "lead-ask", recipient: "alex", pushClass: "attention" }));
+    store.resolveObsoletePhoneAsks(clock());
+    const ask = store.listNotifications("all").find(row => row.kind === "lead-ask")!;
+    expect(ask).toMatchObject({ recipient: "alex", pushClass: "attention", resolvedAt: null });
+    const id = Number(store.handle.prepare("SELECT id FROM lead_proposal").get()!["id"]);
+    expect(store.casLeadProposal(id, "pending", "dismissed", "alex", null, clock())).toBe(true);
+    store.resolveObsoletePhoneAsks(clock());
+    expect(store.notificationById(ask.id)?.resolvedAt).toBe(clock().toISOString());
     await runtime.close();
   });
 

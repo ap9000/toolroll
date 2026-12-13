@@ -348,7 +348,7 @@ export class ApnsPushCoordinator {
   readonly presenceHold: PresenceHold<PendingApnsAlert>;
   private readonly store: Store;
   private readonly clock: () => number;
-  private readonly seenPairs = new Set<string>();
+  private readonly seenPairs = new Map<string, string>();
   /** notificationId -> Map<tokenHex, { sandbox }> for alerts actually sent to APNs (eligible for withdrawal). */
   private readonly deliveredAlerts = new Map<number, Map<string, { sandbox: boolean }>>();
   /** notificationId -> Set<holdKey> currently waiting in PresenceHold. */
@@ -494,6 +494,42 @@ export class ApnsPushCoordinator {
     return { cancelled, withdrawn };
   }
 
+  /** Spend each window on new deliveries. Keep decisions oldest first and pick the newest routine updates. */
+  private eligibleAlerts(tokens: CompanionPushTokenRow[], cutoff: string, routine: boolean) {
+    const limit = 64;
+    const page = this.store.handle.prepare(routine
+      ? `SELECT * FROM notification WHERE push_class IS NULL AND kind IN (SELECT value FROM json_each(?))
+           AND resolved_at IS NULL AND created_at >= ? AND id < ? ORDER BY id DESC LIMIT ?`
+      : `SELECT * FROM notification WHERE push_class IS NOT NULL
+           AND resolved_at IS NULL AND created_at >= ? AND id > ? ORDER BY id ASC LIMIT ?`);
+    const kinds = routine ? [JSON.stringify([...routineUpdates.keys()])] : [];
+    let cursor = routine ? Number.MAX_SAFE_INTEGER : 0;
+    const alerts: { notif: Notification; recipients: CompanionPushTokenRow[] }[] = [];
+    while (alerts.length < limit) {
+      const rows = page.all(...kinds, cutoff, cursor, limit).map(readNotification);
+      for (const notif of rows) {
+        cursor = notif.id;
+        if (/^lead-promise:(telegram|slack|discord|teams):/.test(notif.dedupeKey)) continue;
+        if (releaseReadyObsolete(this.store, notif)) continue;
+        const recipients = tokens.filter(token => {
+          if (notif.recipient !== null && notif.recipient !== token.accountName) return false;
+          if (notif.createdAt < token.deviceCreatedAt) return false;
+          const key = `${notif.id}:${token.tokenHex}`;
+          if (this.seenPairs.has(key)) return false;
+          if (!this.store.accountCanAccess(token.accountName, notif.project) || !this.store.pingAllowed(notif, token.accountName)) return false;
+          if (!token.onlyWhenNeeded || routineLine(notif) === undefined) return true;
+          // Changing preferences later should not replay progress the phone chose to skip.
+          this.seenPairs.set(key, notif.createdAt);
+          return false;
+        });
+        if (recipients.length > 0) alerts.push({ notif, recipients });
+        if (alerts.length === limit) break;
+      }
+      if (rows.length < limit) break;
+    }
+    return routine ? alerts.reverse() : alerts;
+  }
+
   /**
    * Run one APNs pass:
    * 1. Withdraw / cancel any tracked notification that was resolved on Mac/Web.
@@ -515,6 +551,8 @@ export class ApnsPushCoordinator {
 
     if (this.store.isDemo()) return report;
 
+    this.store.resolveObsoletePhoneAsks(now);
+
     // 1. Check tracked notifications for resolution -> cancel held (zero buzz) or send silent withdrawal!
     const trackedIds = new Set<number>([
       ...this.heldByNotification.keys(),
@@ -530,22 +568,12 @@ export class ApnsPushCoordinator {
 
     // 2. Discover new eligible unresolved notifications for active companion alert tokens.
     const tokens = listActivePushTokens(this.store, { kind: "alert" });
+    const cutoffIso = new Date(now.getTime() - APNS_MAX_NOTIFICATION_AGE_MS).toISOString();
     if (tokens.length > 0) {
-      const cutoffIso = new Date(now.getTime() - APNS_MAX_NOTIFICATION_AGE_MS).toISOString();
-      // Keep a separate window for routine updates so progress cannot crowd out decisions.
-      const rows = this.store.handle.prepare(`
-        SELECT * FROM notification WHERE push_class IS NOT NULL
-          AND resolved_at IS NULL AND created_at >= ? ORDER BY id ASC LIMIT 64
-      `).all(cutoffIso).map(readNotification);
-      const updates = this.store.handle.prepare(`
-        SELECT * FROM notification WHERE push_class IS NULL AND kind IN (SELECT value FROM json_each(?))
-          AND resolved_at IS NULL AND created_at >= ? ORDER BY id DESC LIMIT 64
-      `).all(JSON.stringify([...routineUpdates.keys()]), cutoffIso).map(readNotification);
-      rows.push(...updates.reverse());
+      const rows = this.eligibleAlerts(tokens, cutoffIso, false);
+      rows.push(...this.eligibleAlerts(tokens, cutoffIso, true));
 
-      for (const notif of rows) {
-        if (/^lead-promise:(telegram|slack|discord|teams):/.test(notif.dedupeKey)) continue;
-        if (releaseReadyObsolete(this.store, notif)) continue;
+      for (const { notif, recipients } of rows) {
         const release = releasePushOf(this.store, notif);
         const line = routineLine(notif) ?? alertLineOf(notif.pushClass === null ? { ...notif, pushClass: "attention" } : notif, release);
         const timeSensitive = isTimeSensitiveNotification({
@@ -553,17 +581,10 @@ export class ApnsPushCoordinator {
           kind: notif.kind,
         });
 
-        for (const token of tokens) {
-          if (notif.recipient !== null && notif.recipient !== token.accountName) continue;
-          // Never backfill notifications from before this phone was paired.
-          if (notif.createdAt < token.deviceCreatedAt) continue;
-          // The phone's account must be able to open the notification's project, as every other delivery road checks.
-          if (!this.store.accountCanAccess(token.accountName, notif.project) || !this.store.pingAllowed(notif, token.accountName)) continue;
-
+        for (const token of recipients) {
           const pairKey = `${notif.id}:${token.tokenHex}`;
           if (this.seenPairs.has(pairKey)) continue;
-          this.seenPairs.add(pairKey);
-          if (token.onlyWhenNeeded && routineLine(notif) !== undefined) continue;
+          this.seenPairs.set(pairKey, notif.createdAt);
 
           const pending: PendingApnsAlert = {
             notificationId: notif.id,
@@ -599,12 +620,8 @@ export class ApnsPushCoordinator {
     report.flushed += tick.flushed.length;
     report.cancelled += tick.cancelled.length;
 
-    // Prevent unbounded growth of seenPairs on long-running daemons.
-    if (this.seenPairs.size > 4096) {
-      const keep = [...this.seenPairs].slice(-2048);
-      this.seenPairs.clear();
-      for (const k of keep) this.seenPairs.add(k);
-    }
+    // Paging can revisit every row in the discovery window. Never evict a pair while it is still eligible.
+    for (const [key, created] of this.seenPairs) if (created < cutoffIso) this.seenPairs.delete(key);
 
     report.pruned = this.prunedCounter - prunedBefore;
     report.failed = this.lastPassFailed;
