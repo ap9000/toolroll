@@ -159,6 +159,10 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "chat.send": "lead-send",
   "chat.attachments": "lead-send",
   "engine.chat.send": "lead-send",
+  "engine.chat.ask-answer": "lead-send",
+  "engine.chat.ask-dismiss": "lead-send",
+  "engine.chat.tray-draft": "lead-send",
+  "engine.chat.tray-draft-remove": "lead-send",
   "engine.chat.take-back": "lead-send",
   "engine.chat.reorder": "lead-send",
   "chat.queued-remove": "lead-send",
@@ -659,6 +663,8 @@ get("flows", "engine.automations", "/engine/automations", { limited: "resource",
 // browser or this computer's session, the repositories the picker's own look finds that they could add. Writes nothing.
 get("pages", "engine.projects", "/engine/projects", { limited: "unscoped", ...free });
 get("pages", "engine.chat", "/engine/chat", { project: "conversation", limited: "conversation", callers: ["cookie", "bearer"], ...free });
+// The Needs-you tray (chat-v2.md V2-B1): the deck read as a tray plus the lead's own asks, admitted as the deck is.
+get("chat", "engine.chat.tray", "/engine/chat/tray", { limited: "collection", ...free });
 // Look for this computer's agents again (the bounded status checks; no model call), for a browser or terminal session.
 post("pages", "engine.agents-check", "/engine/agents/check", { limited: "unscoped", callers: ["cookie"], ...free });
 // Check agent (plan-v2 §Slice B #2 & #8): request ACP conformance check and optional subscription/metered billing from console.
@@ -1170,6 +1176,11 @@ post("chat", "chat.send", "/chat", { scope: "step-up", project: "conversation", 
 post("chat", "chat.attachments", "/chat/attachments", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", bodyCap: 16 * 1024 * 1024, jsonBody: true, ...anyApprover("Sign in as an approver to attach files in Lead chat.", "/chat") });
 post("chat", "engine.chat.send", "/engine/chat/send", { callers: ["cookie", "bearer"], project: "conversation", bodyCap: 16 * 1024 * 1024, jsonBody: true, ...anyApprover("Sign in as an approver to message the Lead.", "/chat") });
 post("chat", "engine.chat.take-back", "/engine/chat/take-back", { callers: ["cookie", "bearer"], project: "conversation", jsonBody: true, ...anyApprover("Sign in as an approver to message the Lead.", "/chat") });
+// The lead's question answered or dismissed from the tray: the asked person's own message through the send door.
+for (const one of ["answer", "dismiss"]) post("chat", `engine.chat.ask-${one}`, `^\\/engine\\/chat\\/ask\\/${ID}\\/${one}$`, { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, sample: `/engine/chat/ask/1/${one}`, ...anyApprover("Sign in as an approver to answer the Lead.", "/chat") });
+// "Save & next": a question's answer kept for later, never an approval's; no flush route exists.
+post("chat", "engine.chat.tray-draft", "/engine/chat/tray/draft", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, ...anyApprover("Sign in as an approver to save an answer.", "/chat") });
+post("chat", "engine.chat.tray-draft-remove", "/engine/chat/tray/draft/remove", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, ...anyApprover("Sign in as an approver to save an answer.", "/chat") });
 post("chat", "engine.chat.reorder", "/engine/chat/reorder", { callers: ["cookie", "bearer"], project: "conversation", jsonBody: true, ...anyApprover("Sign in as an approver to message the Lead.", "/chat") });
 post("chat", "chat.file", "^\\/chat\\/file\\/[0-9a-f]{32}$", { scope: "step-up", sample: `/chat/file/${"a".repeat(32)}` });
 post("chat", "chat.ack-send", `^\\/chat\\/ack\\/${ID}$`, { scope: "step-up", sample: "/chat/ack/1" });

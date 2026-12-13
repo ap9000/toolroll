@@ -5,11 +5,12 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "535da8f17758ceb7fbf8570a60a7a83d1396c01886edaf3de5b33a388a20566c";
+    "80359e215db7b911dbffca179daa595a19c2b38b81e25339632e472d39037013";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
     "automations",
+    "chatTray",
     "decideDeck",
     "directChatAttached",
     "directChatDetail",
@@ -2349,6 +2350,62 @@ pub struct DecideDeck {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
     pub cards: Vec<DecideCard>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrayAnswer {
+    pub option: Option<i64>,
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct TrayDraft {
+    pub payload: TrayAnswer,
+    pub updated_at: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct TrayItem {
+    pub id: String,
+    pub authority: String,
+    pub title: String,
+    pub line: Option<String>,
+    pub project: Option<String>,
+    pub at: Option<String>,
+    pub href: String,
+    pub route: Option<String>,
+    pub options: Vec<String>,
+    pub saveable: bool,
+    pub thread_key: Option<String>,
+    pub lead: Option<String>,
+    pub card: Option<DecideCard>,
+    pub draft: Option<TrayDraft>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct TrayCounts {
+    pub needs_you: i64,
+    pub chat: i64,
+    pub approvals: i64,
+    pub questions: i64,
+    pub total: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ChatTray {
+    pub version: u32,
+    pub generated_at: String,
+    pub project: Option<String>,
+    pub thread_key: Option<String>,
+    pub items: Vec<TrayItem>,
+    pub counts: TrayCounts,
+    pub stale_drafts: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

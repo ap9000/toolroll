@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "535da8f17758ceb7fbf8570a60a7a83d1396c01886edaf3de5b33a388a20566c"
+    public static let engineContractDigest = "80359e215db7b911dbffca179daa595a19c2b38b81e25339632e472d39037013"
     public static let engineAPIVersion = 1
 }
 
@@ -4086,6 +4086,98 @@ public struct DecideDeckResponse: Codable, Equatable, Sendable {
         self.hasMore = hasMore
         self.nextCursor = nextCursor
         self.cards = cards
+    }
+}
+
+public struct TrayAnswer: Codable, Equatable, Sendable {
+    public let option: Int?
+    public let text: String?
+
+    public init(option: Int? = nil, text: String? = nil) {
+        self.option = option
+        self.text = text
+    }
+}
+
+public struct TrayDraft: Codable, Equatable, Sendable {
+    public let payload: TrayAnswer
+    public let updatedAt: String
+    public let expiresAt: String
+
+    public init(payload: TrayAnswer, updatedAt: String, expiresAt: String) {
+        self.payload = payload
+        self.updatedAt = updatedAt
+        self.expiresAt = expiresAt
+    }
+}
+
+public struct TrayItem: Codable, Equatable, Sendable {
+    public let id: String
+    public let authority: String
+    public let title: String
+    public let line: String?
+    public let project: String?
+    public let at: String?
+    public let href: String
+    public let route: String?
+    public let options: [String]
+    public let saveable: Bool
+    public let threadKey: String?
+    public let lead: String?
+    public let card: DecideCard?
+    public let draft: TrayDraft?
+
+    public init(id: String, authority: String, title: String, line: String? = nil, project: String? = nil, at: String? = nil, href: String, route: String? = nil, options: [String] = [], saveable: Bool, threadKey: String? = nil, lead: String? = nil, card: DecideCard? = nil, draft: TrayDraft? = nil) {
+        self.id = id
+        self.authority = authority
+        self.title = title
+        self.line = line
+        self.project = project
+        self.at = at
+        self.href = href
+        self.route = route
+        self.options = options
+        self.saveable = saveable
+        self.threadKey = threadKey
+        self.lead = lead
+        self.card = card
+        self.draft = draft
+    }
+}
+
+public struct TrayCounts: Codable, Equatable, Sendable {
+    public let needsYou: Int
+    public let chat: Int
+    public let approvals: Int
+    public let questions: Int
+    public let total: Int
+
+    public init(needsYou: Int, chat: Int, approvals: Int, questions: Int, total: Int) {
+        self.needsYou = needsYou
+        self.chat = chat
+        self.approvals = approvals
+        self.questions = questions
+        self.total = total
+    }
+}
+
+public struct ChatTrayResponse: Codable, Equatable, Sendable {
+    public let version: Int
+    public let generatedAt: String
+    public let project: String?
+    public let threadKey: String?
+    public let items: [TrayItem]
+    public let counts: TrayCounts
+    public let staleDrafts: [String]
+
+    public init(version: Int = 1, generatedAt: String, project: String? = nil, threadKey: String? = nil, items: [TrayItem] = [], counts: TrayCounts, staleDrafts: [String] = []) {
+        self.version = version
+        self.generatedAt = generatedAt
+        self.project = project
+        self.threadKey = threadKey
+        self.items = items
+        self.counts = counts
+        self.staleDrafts = staleDrafts
     }
 }
 

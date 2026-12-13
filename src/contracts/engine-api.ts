@@ -1510,6 +1510,39 @@ export const decideDeckSchema = z.strictObject({
   cards: z.array(decideCardSchema),
 });
 
+/** The Needs-you tray (chat-v2.md V2-B1): the deck's items as the deck decided them, plus the lead's own asks. */
+const trayItemSchema = z.strictObject({
+  id: z.string(),
+  authority: z.enum(["approval", "question", "open"]),
+  title: z.string(),
+  line: z.string().nullable(),
+  project: z.string().nullable(),
+  at: iso.nullable(),
+  href: z.string(),
+  route: z.string().nullable(),
+  options: z.array(z.string()),
+  saveable: z.boolean(),
+  threadKey: z.string().nullable(),
+  lead: z.string().nullable(),
+  card: decideCardSchema.nullable(),
+  draft: z.strictObject({ payload: z.strictObject({ option: z.number().int().nonnegative().nullable(), text: z.string().nullable() }), updatedAt: iso, expiresAt: iso }).nullable(),
+});
+export const chatTraySchema = z.strictObject({
+  version,
+  generatedAt: iso,
+  project: z.string().nullable(),
+  threadKey: z.string().nullable(),
+  items: z.array(trayItemSchema),
+  counts: z.strictObject({
+    needsYou: z.number().int().nonnegative(),
+    chat: z.number().int().nonnegative(),
+    approvals: z.number().int().nonnegative(),
+    questions: z.number().int().nonnegative(),
+    total: z.number().int().nonnegative(),
+  }),
+  staleDrafts: z.array(z.string()),
+});
+
 // Roadmap engine request bodies (wire JSON)
 export const roadmapCreateWireRequestSchema = z.strictObject({
   boardId: z.string().optional(),
@@ -1730,6 +1763,7 @@ export const ENGINE_RESPONSES = {
   roadmapImport: { route: "POST /engine/roadmap/import", schema: roadmapImportSchema },
   roadmapSplit: { route: "POST /engine/roadmap/split", schema: roadmapSplitSchema },
   decideDeck: { route: "GET /engine/decide/deck", schema: decideDeckSchema },
+  chatTray: { route: "GET /engine/chat/tray", schema: chatTraySchema },
 } as const;
 export type EngineResponseName = keyof typeof ENGINE_RESPONSES;
 export type LiveSessionWindow = z.infer<typeof liveSessionWindowSchema>;

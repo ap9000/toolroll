@@ -52,6 +52,7 @@
     "engine.automations": {"kind":"data","path":"/engine/automations","what":"the flows the person can see, grouped as the Flows list groups them (JSON, the engine API; the Mac app's Automations screen)"},
     "engine.projects": {"kind":"data","path":"/engine/projects","what":"the projects the person can see, and the repositories on this computer they could add (JSON, the engine API; the Mac app's project list)"},
     "engine.chat": {"kind":"data","path":"/engine/chat","what":"Lead chat history and state (JSON, the engine API)"},
+    "engine.chat.tray": {"kind":"data","path":"/engine/chat/tray","what":"the Needs-you tray: the deck's items plus the lead's own questions and proposals, with saved answers (JSON, the engine API)"},
     "direct-chat.page-list": {"kind":"page","path":"/direct-chats"},
     "direct-chat.page": {"kind":"page","path":"/direct-chats/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},
     "direct-chat.page-ship-review-again": {"kind":"alias","path":"/direct-chats/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/ship-review","to":"/direct-chats/:id"},
