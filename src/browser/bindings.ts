@@ -11,7 +11,7 @@ export function effectiveKeys(overrides: Overrides): Shortcut[] {
 
 /** Limit remaps to printable keys that don't require a system modifier. Keep
  * the question digits, undo, list navigation and chord prefixes unambiguous. */
-export function conflict(overrides: Overrides): string | null {
+function conflict(overrides: Overrides): string | null {
   const used = new Set<string>();
   for (const row of effectiveKeys(overrides)) {
     if (!/^(?:[a-zA-Z/?]|g [a-z]|\[|\])$/.test(row.keys) || /^[gjkzZ]$/.test(row.keys))

@@ -1,7 +1,7 @@
 {
   "name": "toolroll",
   "version": "0.9.175",
-  "description": "Your agents build. You decide. A control plane for coding agents — Claude Code, Codex, Gemini: approve the exact scope once, get results back Ready with the diff, the passing check and screenshots. Runs on your machine.",
+  "description": "Your agents build. You decide. A control plane for coding agents \u2014 Claude Code, Codex, Gemini: approve the exact scope once, get results back Ready with the diff, the passing check and screenshots. Runs on your machine.",
   "directories": {
     "doc": "docs"
   },
@@ -48,7 +48,9 @@
     "relay:typecheck": "tsc -p relay/cloudflare/tsconfig.json && tsc -p relay/reference/tsconfig.json",
     "relay:test": "vitest run --config relay/vitest.config.ts",
     "relay:smoke": "tsx relay/cloudflare/scripts/smoke.ts",
-    "relay:deploy": "node relay/cloudflare/scripts/deploy.mjs"
+    "relay:deploy": "node relay/cloudflare/scripts/deploy.mjs",
+    "speed:docs": "node scripts/speed-docs.mjs",
+    "shortcuts:mac": "node scripts/shortcut-keys.mjs"
   },
   "repository": {
     "type": "git",
