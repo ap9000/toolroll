@@ -402,12 +402,10 @@ struct WorkInboxView: View {
         return HStack(alignment: .bottom, spacing: 4) {
             if canStartWork {
                 Button(action: startTask) {
-                    VStack(spacing: 2) {
-                        Image(systemName: "square.and.pencil")
-                        Text("Task").font(.caption2.weight(.medium))
-                    }
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
+                    Image(systemName: "square.and.pencil")
+                        .font(.body.weight(.medium))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("New task")
                 .accessibilityHint("Opens this draft in New task")
@@ -431,12 +429,14 @@ struct WorkInboxView: View {
                 promptFocused = false
                 chat.askFromHome()
             } label: {
-                VStack(spacing: 2) {
-                    Image(systemName: "arrow.up.right.circle.fill").font(.title3)
-                    Text("Lead").font(.caption2.weight(.medium))
-                }
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
+                let empty = chat.homeDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.system(size: 30))
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(empty ? ToolrollTheme.paper : Color.white, empty ? ToolrollTheme.muted.opacity(0.35) : ToolrollTheme.ink)
+                    .animation(.snappy(duration: 0.18), value: empty)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel("Ask the lead")
             .accessibilityHint("Review your message in Lead before sending")
