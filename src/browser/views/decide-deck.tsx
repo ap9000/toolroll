@@ -10,7 +10,8 @@
  *  - `←` / `→` (and `↑` for Roadmap Turn into task), `z` undo, `[` / `]` or arrows/count menu to move without answering.
  *  - `prefers-reduced-motion: reduce` disables drag transforms and presents explicit action buttons.
  */
-import { useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useQuestionKeys } from "../shortcuts.js";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react";
 import {
   DECIDE_UNDO_WINDOW_MS,
   type DecideCard,
@@ -22,9 +23,10 @@ import type { mintedNonce, mintRead, postInPlace, selectionRead, snapshotOf, tas
 import { WORKSPACE_NUDGE } from "../live-task.js";
 import { createLazyStyleLoader } from "../lazy-style.js";
 import { keyed } from "../mutation-key.js";
+import { toast } from "../toast.js";
 import { renderMatches } from "../render-env.js";
 import { FormToken } from "../ui/index.js";
-import { KButton, KChip, KEmpty, KField, KIcon, KLinkButton, KNote, KNotice, KOverlay, KTextarea, pressedByPerson, useKMenu } from "../ui/kit/index.js";
+import { KButton, KChip, KEmpty, KField, KIcon, KLinkButton, KNote, KNotice, KOverlay, KRadios, KTextarea, pressedByPerson, useKMenu } from "../ui/kit/index.js";
 
 /** Shared act helpers passed in from WorkView so decide-deck never splits `act.ts` into a separate critical chunk. */
 export type DecideDeckActApi = {
@@ -632,6 +634,40 @@ type PendingUndo = {
   windowMs: number;
 };
 
+// The document owns the timers. A deck may unmount and return during either Undo or the POST.
+type Held = PendingUndo & { timer: ReturnType<typeof setTimeout> | null };
+const emptyQueue: Held[] = [];
+let queue = emptyQueue;
+const subscribers = new Set<() => void>();
+const outcomes = new Set<(item: Held, result: ActExecResult) => void>();
+function subscribe(listener: () => void) {
+  subscribers.add(listener);
+  return () => { subscribers.delete(listener); };
+}
+function warnOnLeave(event: BeforeUnloadEvent) {
+  event.preventDefault();
+  event.returnValue = true;
+}
+function publish(next: Held[]) {
+  if (!queue.length && next.length) window.addEventListener("beforeunload", warnOnLeave);
+  if (!next.length) window.removeEventListener("beforeunload", warnOnLeave);
+  queue = next;
+  for (const update of subscribers) update();
+}
+function hold(item: PendingUndo, send: () => Promise<ActExecResult>) {
+  const submit = async () => {
+    const sending = { ...item, timer: null };
+    publish(queue.map(one => one === held ? sending : one));
+    const result = await send().catch(() => ({ ok: false as const, words: "Couldn’t confirm the change. Check the card before trying again." }));
+    publish(queue.filter(one => one !== sending));
+    for (const show of outcomes) show(sending, result);
+    if (result.ok) window.dispatchEvent(new CustomEvent(WORKSPACE_NUDGE));
+    else if (!outcomes.size) toast.error(item.card.title + " — " + result.words);
+  };
+  const held: Held = { ...item, timer: setTimeout(() => { void submit(); }, item.windowMs) };
+  publish([...queue, held]);
+}
+
 type NotePrompt = {
   card: DecideCard;
   choice: DecideChoice;
@@ -664,6 +700,35 @@ const isInteractiveTarget = (target: EventTarget | null): boolean =>
 const isEditableElement = (target: EventTarget | null): boolean =>
   target instanceof HTMLElement && (target.isContentEditable || target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT");
 
+function DeckQuestion({ card, choose }: { card: DecideCard; choose: (option: DecideChoice) => void }) {
+  const [selected, select] = useState("");
+  const [closed, close] = useState(false);
+  const options = [...(card.mainChoice ? [card.mainChoice] : []), ...card.otherChoices]
+    .filter(option => option.actKind === "answer-decision");
+  const choice = options.find(option => option.id === selected);
+  const allowed = choice && choice.swipeAllowed && !choice.destructive && choice.requiresAuth === "none" && choice.opensPrompt === "none";
+  const save = () => { if (allowed) choose(choice); };
+  const group = useQuestionKeys(index => {
+    const option = options[index];
+    if (!option) return false;
+    select(option.id);
+    return true;
+  }, save, () => close(true));
+  return <>
+    {!closed && <div ref={group} tabIndex={-1}>
+      <KRadios name={card.id} legend="Choose one" current={selected} onChange={select}
+        items={options.map((option, index) => ({ value: option.id, label: `${index + 1}. ${option.label}`,
+          text: [option.consequence, option.destructive ? "Can’t be undone" : option.reason].filter(Boolean).join(" · "),
+          tag: option === card.mainChoice ? "Recommended" : null }))} />
+    </div>}
+    <div className="k-acts">
+      {closed ? <KButton variant="ghost" label="Show choices" onClick={() => close(false)} /> : (!choice || allowed) && <KButton variant="primary" label="Save & next" disabled={!allowed}
+        onClick={event => { if (pressedByPerson(event)) save(); }} />}
+      <KLinkButton variant="ghost" label="Open question" href={card.href} data-full-load="" />
+    </div>
+  </>;
+}
+
 export function DecideDeckView({ project, projectName, listHref, act, initialDeck, fetcher, onNavigate }: DecideDeckViewProps) {
   const csrf = useContext(FormToken);
   const openMenu = useKMenu();
@@ -678,9 +743,9 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
   const [activeId, setActiveId] = useState<string | null>(initialDeck?.cards[0]?.id ?? null);
   const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
 
-  const [pendingQueue, setPendingQueue] = useState<PendingUndo[]>([]);
+  const outstanding = useSyncExternalStore(subscribe, () => queue, () => emptyQueue);
+  const pendingQueue = outstanding.filter(one => one.timer !== null);
   const [nowMs, setNowMs] = useState(() => Date.now());
-  const [sendingLabels, setSendingLabels] = useState<string[]>([]);
   const [statusNote, setStatusNote] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -694,14 +759,9 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
   const [drag, setDrag] = useState<{ pointerId: number; startX: number; startY: number; dx: number; dy: number } | null>(null);
 
   const aliveRef = useRef(true);
-  const pendingQueueRef = useRef<PendingUndo[]>([]);
-  const undoTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
-  const tickTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const loadingMoreRef = useRef(false);
   const cardRef = useRef<HTMLDivElement>(null);
-
-  pendingQueueRef.current = pendingQueue;
 
   const navigateTo = useCallback((href: string, fullLoad: boolean) => {
     if (onNavigate) {
@@ -802,21 +862,17 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
 
   useEffect(() => {
     aliveRef.current = true;
-    const timers = undoTimersRef.current;
     if (initialDeck === undefined) void loadDeck(false);
     const onNudge = () => { if (initialDeck === undefined) void loadDeck(true); };
     window.addEventListener(WORKSPACE_NUDGE, onNudge);
     return () => {
       aliveRef.current = false;
       window.removeEventListener(WORKSPACE_NUDGE, onNudge);
-      for (const timer of timers.values()) clearTimeout(timer);
-      timers.clear();
-      if (tickTimerRef.current !== null) { clearInterval(tickTimerRef.current); tickTimerRef.current = null; }
       if (flashTimerRef.current !== null) clearTimeout(flashTimerRef.current);
     };
   }, [initialDeck, loadDeck]);
 
-  const pendingIds = useMemo(() => new Set(pendingQueue.map(item => item.card.id)), [pendingQueue]);
+  const pendingIds = useMemo(() => new Set(outstanding.map(item => item.card.id)), [outstanding]);
 
   const visibleCards = useMemo(() => {
     const cards = deck?.cards ?? [];
@@ -839,19 +895,11 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
     }
   }, [deck?.nextCursor, loadMore, loadingMore, visibleCards.length]);
 
-  const syncTickTimer = useCallback((hasPending: boolean) => {
-    if (hasPending) {
-      if (tickTimerRef.current === null) {
-        tickTimerRef.current = setInterval(() => {
-          if (!aliveRef.current) return;
-          setNowMs(Date.now());
-        }, 100);
-      }
-    } else if (tickTimerRef.current !== null) {
-      clearInterval(tickTimerRef.current);
-      tickTimerRef.current = null;
-    }
-  }, []);
+  useEffect(() => {
+    if (!pendingQueue.length) return;
+    const timer = setInterval(() => setNowMs(Date.now()), 100);
+    return () => clearInterval(timer);
+  }, [pendingQueue.length]);
 
   const flashReason = useCallback((reason: string, danger: boolean) => {
     setBlockedFlash({ reason, danger });
@@ -861,39 +909,25 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
     }, 3_500);
   }, []);
 
-  const commitHeld = useCallback(async (held: PendingUndo) => {
-    const label = `${held.choice.label} · ${held.card.title}`;
-    setSendingLabels(prev => [...prev, label]);
-    setProblem(null);
-    const result = await executeDecideChoice({ card: held.card, choice: held.choice, csrf, fetcher: fetchImpl, ...(act === undefined ? {} : { act }) });
-    if (!aliveRef.current) return;
-    setSendingLabels(prev => {
-      const idx = prev.indexOf(label);
-      return idx === -1 ? prev : [...prev.slice(0, idx), ...prev.slice(idx + 1)];
-    });
-    if (result.ok) {
-      setStatusNote(result.words);
-      window.dispatchEvent(new CustomEvent(WORKSPACE_NUDGE));
-      return;
-    }
-    // Refused / stale / failed: restore card so nothing is silently lost.
-    setDismissedIds(prev => {
-      const next = new Set(prev);
-      next.delete(held.card.id);
-      return next;
-    });
-    setActiveId(held.card.id);
-    setProblem(result.words);
-    if (result.openHref && result.fullLoad) {
-      navigateTo(result.openHref, true);
-      return;
-    }
-    if (initialDeck === undefined) void loadDeck(true);
-  }, [act, csrf, fetchImpl, initialDeck, loadDeck, navigateTo]);
+  useEffect(() => {
+    const show = (held: Held, result: ActExecResult) => {
+      if (result.ok) {
+        setDismissedIds(prev => new Set([...prev, held.card.id]));
+        setStatusNote(result.words);
+        return;
+      }
+      setActiveId(held.card.id);
+      setProblem(held.card.title + " — " + result.words);
+      if (result.openHref && result.fullLoad) navigateTo(result.openHref, true);
+      else if (initialDeck === undefined) void loadDeck(true);
+    };
+    outcomes.add(show);
+    return () => { outcomes.delete(show); };
+  }, [initialDeck, loadDeck, navigateTo]);
 
   const enqueueUndo = useCallback((card: DecideCard, choice: DecideChoice) => {
     // Each swipe keeps its own independent 4-second Undo window; never prematurely flush earlier queued swipes.
-    if (pendingQueueRef.current.some(item => item.card.id === card.id)) return;
+    if (queue.some(item => item.card.id === card.id)) return;
     setProblem(null);
     setBlockedFlash(null);
     setStatusNote(null);
@@ -909,43 +943,18 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
     const nextCard = remaining[Math.max(0, Math.min(idx, remaining.length - 1))] ?? null;
     setActiveId(nextCard?.id ?? null);
 
-    const nextQueue = [...pendingQueueRef.current, held];
-    pendingQueueRef.current = nextQueue;
-    setPendingQueue(nextQueue);
     setNowMs(now);
-    syncTickTimer(true);
-
-    const timer = setTimeout(() => {
-      undoTimersRef.current.delete(id);
-      const stillQueued = pendingQueueRef.current.find(item => item.id === id);
-      if (stillQueued === undefined) return;
-      const after = pendingQueueRef.current.filter(item => item.id !== id);
-      pendingQueueRef.current = after;
-      setPendingQueue(after);
-      syncTickTimer(after.length > 0);
-      setDismissedIds(prev => new Set([...prev, stillQueued.card.id]));
-      void commitHeld(stillQueued);
-    }, windowMs);
-    undoTimersRef.current.set(id, timer);
-  }, [commitHeld, deck?.undoWindowMs, syncTickTimer, visibleCards]);
+    hold(held, () => executeDecideChoice({ card, choice, csrf, fetcher: fetchImpl, ...(act === undefined ? {} : { act }) }));
+  }, [act, csrf, fetchImpl, deck?.undoWindowMs, visibleCards]);
 
   const undoEntry = useCallback((entryId?: string) => {
-    const queue = pendingQueueRef.current;
-    if (queue.length === 0) return;
-    const held = entryId === undefined ? queue[queue.length - 1]! : queue.find(item => item.id === entryId);
-    if (held === undefined) return;
-    const timer = undoTimersRef.current.get(held.id);
-    if (timer !== undefined) {
-      clearTimeout(timer);
-      undoTimersRef.current.delete(held.id);
-    }
-    const after = queue.filter(item => item.id !== held.id);
-    pendingQueueRef.current = after;
-    setPendingQueue(after);
-    syncTickTimer(after.length > 0);
+    const held = [...queue].reverse().find(item => item.timer !== null && (entryId === undefined || item.id === entryId));
+    if (!held || held.timer === null) return;
+    clearTimeout(held.timer);
+    publish(queue.filter(item => item !== held));
     setActiveId(held.card.id);
     setStatusNote(`Undid ${held.choice.label}. Nothing was sent.`);
-  }, [syncTickTimer]);
+  }, []);
 
   const applyIntent = useCallback((card: DecideCard, intent: SwipeIntent, trigger: HTMLElement | null) => {
     if (intent.kind === "none") return;
@@ -1021,11 +1030,11 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
       if (isEditableElement(event.target) || notePrompt !== null || choicesPrompt !== null) return;
-      if (document.querySelector('[role="dialog"]') !== null) return;
+      if (document.querySelector('[role=dialog]:not([hidden]),dialog[open]') !== null) return;
       if (event.repeat) return;
 
       if (event.key === "z" || event.key === "Z") {
-        if (pendingQueueRef.current.length > 0) {
+        if (queue.some(item => item.timer !== null)) {
           event.preventDefault();
           undoEntry();
         }
@@ -1033,7 +1042,7 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
       }
       if (currentCard === null) return;
       if (event.key === "ArrowRight" || event.key === "ArrowLeft" || (event.key === "ArrowUp" && currentCard.upChoice !== null)) {
-        if (event.isTrusted === false) return;
+        if (currentCard.kind === "question" || event.isTrusted === false) return;
         event.preventDefault();
         triggerDirection(event.key === "ArrowRight" ? "right" : event.key === "ArrowLeft" ? "left" : "up");
       } else if (event.key === "[") {
@@ -1050,7 +1059,7 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
 
   // Pointer drag handlers (disabled when prefers-reduced-motion: reduce).
   const onPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (reducedMotion || currentCard === null || event.button !== 0 || !pressedByPerson(event) || isInteractiveTarget(event.target)) return;
+    if (reducedMotion || currentCard === null || currentCard.kind === "question" || event.button !== 0 || !pressedByPerson(event) || isInteractiveTarget(event.target)) return;
     event.currentTarget.setPointerCapture?.(event.pointerId);
     setDrag({ pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, dx: 0, dy: 0 });
   };
@@ -1138,11 +1147,13 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
     );
   };
 
-  const sendingLabel = sendingLabels[0] ?? null;
+  const sending = outstanding.find(item => item.timer === null);
+  const sendingLabel = sending ? sending.choice.label + " · " + sending.card.title : null;
 
   if (loading && deck === null) {
     return (
       <section className="dd-shell" aria-label="Swipe to decide" data-decide-deck="loading">
+        {problem && <KNotice>{problem}</KNotice>}
         <p className="dd-status">Loading decisions…</p>
       </section>
     );
@@ -1151,9 +1162,10 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
   if (loadError !== null && deck === null) {
     return (
       <section className="dd-shell" aria-label="Swipe to decide" data-decide-deck="error">
+        {problem && <KNotice>{problem}</KNotice>}
         <KNotice>{loadError}</KNotice>
         <div>
-          <KButton variant="outline" sm label="Try again" onClick={() => { void loadDeck(false); }} />
+          <KButton sm label="Try again" onClick={() => { void loadDeck(false); }} />
         </div>
       </section>
     );
@@ -1216,7 +1228,7 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
           )}
         </div>
         <div className="dd-bar-right">
-          {currentCard && (
+          {currentCard && currentCard.kind !== "question" && (
             <KLinkButton
               variant="ghost"
               sm
@@ -1259,7 +1271,7 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
                     <span className="dd-undo-meta">Sending in {secs}s</span>
                   </p>
                   <KButton
-                    variant="outline"
+                    variant="tinted"
                     sm
                     label={revIndex === 0 ? "Undo (z)" : "Undo"}
                     data-deck-undo-btn=""
@@ -1286,7 +1298,7 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
           <KEmpty
             title="Nothing waiting to decide."
             text={pendingQueue.length > 0 ? "Waiting to finish your recent swipes." : "Needs-you tasks and Roadmap Inbox items appear here."}
-            action={<KLinkButton sm variant="outline" label="Back to Work" href={listHref} />}
+            action={<KLinkButton sm label="Back to Work" href={listHref} />}
           />
         )
       ) : (
@@ -1294,7 +1306,7 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
           {visibleCards.length > 1 && !reducedMotion && <div className="dd-stack-back" aria-hidden="true" />}
 
           {/* Bookmarks sliding out from behind the card */}
-          {!reducedMotion && (
+          {!reducedMotion && currentCard.kind !== "question" && (
             <>
               <div
                 className="dd-bookmark dd-bookmark-right"
@@ -1396,10 +1408,12 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
             )}
 
             {/* Explicit action buttons: always keyboard-accessible and the primary controls under reduced motion */}
-            <div className="dd-actions" data-deck-actions="">
+            {currentCard.kind === "question"
+              ? <DeckQuestion card={currentCard} choose={option => applyIntent(currentCard, evaluateChoiceForSwipe(currentCard, option), null)} />
+              : <div className="dd-actions" data-deck-actions="">
               {leftLabel !== null && (
                 <KButton
-                  variant="outline"
+                  variant="tinted"
                   label={leftLabel}
                   data-deck-act="left"
                   onClick={event => { if (pressedByPerson(event)) triggerDirection("left", event.currentTarget); }}
@@ -1408,7 +1422,7 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
 
               {currentCard.upChoice !== null && (
                 <KButton
-                  variant="outline"
+                  variant="tinted"
                   label={currentCard.upChoice.label}
                   data-deck-act="up"
                   onClick={event => { if (pressedByPerson(event)) triggerDirection("up", event.currentTarget); }}
@@ -1425,7 +1439,7 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
                   />
                 ) : (
                   <KLinkButton
-                    variant="outline"
+                    variant="tinted"
                     label="Open card"
                     href={currentCard.href}
                     data-deck-act="open-card"
@@ -1433,13 +1447,13 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
                   />
                 )}
               </div>
-            </div>
+            </div>}
 
           </div>
         </div>
       )}
 
-      {!reducedMotion && currentCard !== null && (
+      {!reducedMotion && currentCard !== null && currentCard.kind !== "question" && (
         <p className="dd-cues" aria-hidden="true">
           Drag or press ← / →{currentCard.upChoice !== null ? " / ↑" : ""} · z to undo
         </p>
@@ -1480,7 +1494,7 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
             <div className="dd-sheet-acts">
               <KButton variant="ghost" label="Cancel" disabled={noteBusy} onClick={() => setNotePrompt(null)} />
               <KButton
-                variant="outline"
+                variant="tinted"
                 type="submit"
                 label={notePrompt.choice.label}
                 busy={noteBusy ? "Sending…" : false}
@@ -1513,7 +1527,7 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
                   </div>
                   {allowed ? (
                     <KButton
-                      variant="outline"
+                      variant="tinted"
                       sm
                       label={choice.label}
                       onClick={event => {

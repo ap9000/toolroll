@@ -87,3 +87,25 @@ test.each(["Check the totals", "Check the totals\nThen list the changes"])("only
   expect(reply.value).toBe("");
   expect(sessionStorage.getItem(key)).toBeNull();
 });
+
+test("a rate-limited message can return to the draft without sending or replacing edits", async () => {
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch", fetcher);
+  const key = "toolroll.direct-draft:retry";
+  const prompt = "Summarize the changes before we continue.";
+  const view: BrowserDirectChatDetailView = {
+    kind: "direct-chat-detail", id: "retry", title: "Review", project: "Sample",
+    provider: "claude", providerLabel: "Claude", modelId: "sonnet", running: false, isLegacy: false,
+    turns: [{ id: "last", userPrompt: prompt, assistantText: "", statusLabel: "Failed", errorText: "429 retry in 30 seconds" }],
+    diff: { unread: false, changedFiles: [], diffText: "", truncated: false }, ships: [], reviewAgain: false, requestId: "2".repeat(32),
+  };
+  await act(async () => root.render(createElement(DirectChatDetailView, { view })));
+  const reply = host.querySelector<HTMLTextAreaElement>("#direct-chat-reply")!;
+  const restore = () => reply.form!.querySelector<HTMLButtonElement>('button[type="button"]');
+  await act(async () => restore()!.click());
+  expect(reply.value).toBe(prompt);
+  expect(document.activeElement).toBe(reply);
+  expect(JSON.parse(sessionStorage.getItem(key)!)).toMatchObject({ text: prompt });
+  expect(restore()).toBeNull();
+  expect(fetcher).not.toHaveBeenCalled();
+});

@@ -369,49 +369,58 @@ public struct DecideDeckMacView: View {
 
             Divider().overlay(RoadmapSignal.line)
 
-            HStack(spacing: 10) {
-                if rightVerdict.allowed {
-                    Button("Open card") {
-                        onOpenCard?(card)
-                    }
-                    .buttonStyle(RoadmapButtonStyle(.ghost, compact: false))
+            if card.kind == "question" {
+                DeckAnswers(card: card, open: {
+                    onOpenCard?(card)
+                }) { choice in
+                    guard controller.currentCard == card else { return }
+                    controller.chooseOtherOption(choice)
                 }
-
-                if card.otherChoices.count == 1, let other = card.otherChoices.first {
-                    Button(other.label) {
-                        _ = controller.triggerSwipe(.left)
+            } else {
+                HStack(spacing: 10) {
+                    if rightVerdict.allowed {
+                        Button("Open card") {
+                            onOpenCard?(card)
+                        }
+                        .buttonStyle(RoadmapButtonStyle(.ghost, compact: false))
                     }
-                    .buttonStyle(RoadmapButtonStyle(.outline, compact: false))
-                } else if card.otherChoices.count > 1 {
-                    Menu("More choices") {
-                        ForEach(card.otherChoices, id: \.id) { choice in
-                            Button(choice.label) {
-                                controller.chooseOtherOption(choice)
+
+                    if card.otherChoices.count == 1, let other = card.otherChoices.first {
+                        Button(other.label) {
+                            _ = controller.triggerSwipe(.left)
+                        }
+                        .buttonStyle(RoadmapButtonStyle(.outline, compact: false))
+                    } else if card.otherChoices.count > 1 {
+                        Menu("More choices") {
+                            ForEach(card.otherChoices, id: \.id) { choice in
+                                Button(choice.label) {
+                                    controller.chooseOtherOption(choice)
+                                }
                             }
                         }
+                        .menuStyle(.borderlessButton)
                     }
-                    .menuStyle(.borderlessButton)
-                }
 
-                if let up = card.upChoice {
-                    Button(up.label) {
-                        _ = controller.triggerSwipe(.up)
+                    if let up = card.upChoice {
+                        Button(up.label) {
+                            _ = controller.triggerSwipe(.up)
+                        }
+                        .buttonStyle(RoadmapButtonStyle(.outline, compact: false))
                     }
-                    .buttonStyle(RoadmapButtonStyle(.outline, compact: false))
-                }
 
-                Spacer()
+                    Spacer()
 
-                if rightVerdict.allowed, let main = card.mainChoice {
-                    Button(main.label) {
-                        _ = controller.triggerSwipe(.right)
+                    if rightVerdict.allowed, let main = card.mainChoice {
+                        Button(main.label) {
+                            _ = controller.triggerSwipe(.right)
+                        }
+                        .buttonStyle(RoadmapButtonStyle(.primary, compact: false))
+                    } else {
+                        Button("Open card") {
+                            onOpenCard?(card)
+                        }
+                        .buttonStyle(RoadmapButtonStyle(.outline, compact: false))
                     }
-                    .buttonStyle(RoadmapButtonStyle(.primary, compact: false))
-                } else {
-                    Button("Open card") {
-                        onOpenCard?(card)
-                    }
-                    .buttonStyle(RoadmapButtonStyle(.outline, compact: false))
                 }
             }
         }

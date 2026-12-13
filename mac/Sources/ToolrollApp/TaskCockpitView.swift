@@ -1925,61 +1925,18 @@ public struct TaskCockpitView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(Array(question.options.enumerated()), id: \.element.id) { idx, opt in
-                    Button {
-                        if !opt.reversible {
-                            confirmIrreversible = CockpitIrreversibleConfirmation(questionId: question.id, option: opt)
-                        } else {
-                            Task { await store.answerQuestion(questionId: question.id, optionId: opt.id) }
-                        }
-                    } label: {
-                        HStack(alignment: .top, spacing: 8) {
-                            if idx < 4 {
-                                Text("⌘\(idx + 1)")
-                                    .font(.system(size: 10, weight: .semibold))
-                                    .foregroundStyle(ToolrollPalette.muted)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 2)
-                                    .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                                    .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
-                            }
-                            VStack(alignment: .leading, spacing: 2) {
-                                HStack(spacing: 6) {
-                                    Text(opt.label)
-                                        .font(.system(size: 12.5, weight: .semibold))
-                                        .foregroundStyle(ToolrollPalette.ink)
-                                    if opt.recommended {
-                                        Text("Recommended")
-                                            .font(.system(size: 10, weight: .semibold))
-                                            .foregroundStyle(ToolrollPalette.signal)
-                                    }
-                                    if !opt.reversible {
-                                        Text("Can't be undone")
-                                            .font(.system(size: 10, weight: .semibold))
-                                            .foregroundStyle(ToolrollPalette.danger)
-                                    }
-                                }
-                                if !opt.consequence.isEmpty {
-                                    Text(opt.consequence)
-                                        .font(.system(size: 11.5))
-                                        .foregroundStyle(ToolrollPalette.muted)
-                                        .fixedSize(horizontal: false, vertical: true)
-                                }
-                            }
-                            Spacer()
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(opt.recommended ? ToolrollPalette.signal.opacity(0.6) : ToolrollPalette.inputLine, lineWidth: 1)
-                        )
-                    }
-                    .buttonStyle(.plain)
+            QuestionAnswers(question.options.map {
+                .init($0.id, $0.label, $0.consequence, recommended: $0.recommended, irreversible: !$0.reversible)
+            }) { id in
+                guard let opt = question.options.first(where: { $0.id == id }) else { return }
+                if !opt.reversible {
+                    confirmIrreversible = CockpitIrreversibleConfirmation(questionId: question.id, option: opt)
+                } else {
+                    Task { await store.answerQuestion(questionId: question.id, optionId: opt.id) }
                 }
             }
+            .disabled(store.busyLabel != nil)
+            .id(question.id)
         }
         .padding(16)
         .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
@@ -3482,20 +3439,11 @@ public struct TaskCockpitView: View {
     }
 
     private var emptyState: some View {
-        VStack(spacing: 10) {
-            Text("Select a task from the inbox")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(ToolrollPalette.ink)
-            Text("Press ⌘N to file a new task, or ⌘K to jump across tasks and actions.")
-                .font(.system(size: 12.5))
-                .foregroundStyle(ToolrollPalette.muted)
-            Button("+ New Task") {
-                store.isNewTaskSheetOpen = true
-            }
-            .buttonStyle(KitButtonStyle(.primary))
-            .padding(.top, 4)
+        ContentUnavailableView {
+            Label("No task selected", systemImage: "checklist")
+        } actions: {
+            Button("New task") { store.isNewTaskSheetOpen = true }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 

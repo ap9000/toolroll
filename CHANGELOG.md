@@ -4,6 +4,24 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.176 — 2026-12-13
+
+Faster to drive from the keyboard, easier to get around on a phone, and calmer pages.
+
+### New
+- **Answer what needs you from the keyboard.** Number keys pick an option, Enter confirms, and Save & next moves
+  through several questions at once. Approvals still open one at a time and ask for your passkey.
+- **The full set of shortcuts on the web** (⌘1–5 for Home, Library, Chat, Agents and Settings, ⌘N, ⌘/ and more),
+  with a searchable Keyboard Shortcuts page where you can change them.
+- **A tab bar on phones** in the web app — Home, Library, Chat, Agents and Search — with Settings as a sheet.
+- **Our measured speed numbers are published** in the docs, with how they're measured.
+
+### Improved
+- Buttons follow one quieter style, with one main action per screen.
+- Clear, recoverable error screens instead of blank pages.
+- Empty screens on the Mac explain what goes there and what to do.
+- Settings: General draws its first frame sooner; the theme gallery loads after.
+
 ## 0.9.175 — 2026-12-13
 
 Pick your theme, find and quote what you need faster, and shared threads are back.
@@ -24,6 +42,10 @@ Pick your theme, find and quote what you need faster, and shared threads are bac
 - **Keep images at full resolution,** an option for attachments and captures.
 - **Reorder queued messages** before they run.
 - **Shared threads and leads are back** in Chat and Agents.
+
+### Changed
+- On the slow phone profile over HTTP/1.1, Work was ready for input in 677 ms, down from 806 ms in 0.9.173.
+  General first painted in 316 ms, up from 276 ms. [See all timings and the method](docs/speed.md).
 
 ### Fixed
 - Opening the direct chats page no longer starts an agent's command-line tool in the background.

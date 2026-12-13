@@ -6,7 +6,7 @@ import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { BrowserWorkspace } from "../browser-workspace.js";
 import { CrewRows, useWorkspace } from "./app.js";
-import { SearchMenu } from "./search.js";
+import { SearchMenu } from "./search-menu.js";
 import {
   awaitReceipt, carryDraft, DRAFT_TTL, editDraft, emptyDraft, isWorkspace, readWorkspace, receiveDraft,
   restoreDraft, sameConversation, saveDraft, sendMessage, submitDraft, WorkspaceAuthError,
@@ -374,11 +374,19 @@ test("command shortcut opens outside editors and stays absent on sensitive pages
   const workspace = fixture(); workspace.sensitive = false;
   await act(async () => root!.render(createElement(SearchMenu, { workspace })));
   const editor = document.createElement("textarea"); document.body.append(editor); editor.focus();
-  await act(async () => { editor.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true })); });
+  await act(async () => { editor.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true })); });
   expect(document.querySelector(".so-cmdk")).toBeNull();
   editor.blur();
-  await act(async () => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true })); });
-  expect(document.querySelector('.so-cmdk[role="dialog"]')).not.toBeNull();
+  const browserSearch = new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true, cancelable: true });
+  act(() => { document.body.dispatchEvent(browserSearch); });
+  expect(browserSearch.defaultPrevented).toBe(false);
+  expect(document.querySelector(".so-cmdk")).toBeNull();
+  act(() => { document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true })); });
+  const panel = document.querySelector('.so-cmdk[role="dialog"]');
+  expect(panel?.contains(document.activeElement)).toBe(true);
+  expect(node.inert).toBe(true);
+  await act(async () => { await import("./views/search-view.js"); });
+  expect(document.activeElement).toBe(panel?.querySelector("input"));
   await act(async () => root!.render(createElement(SearchMenu, { workspace: { ...workspace, sensitive: true } })));
   expect(document.querySelector(".so-cmdk")).toBeNull();
   expect(node.textContent).toBe("");
@@ -447,4 +455,35 @@ describe("the controller's steer (a line comment) through the real send path", (
     expect(said).toContain("Send or clear");
     expect(probe.current().draft.text).toBe("half a thought");
   });
+});
+
+test("a throwing view can retry without exposing its exception or replaying a request", async () => {
+  const { rootErrors, ViewBoundary } = await import("./view-boundary.js");
+  const host = document.createElement("div");
+  const fetcher = vi.fn();
+  vi.stubGlobal("fetch", fetcher);
+  const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  root = createRoot(host, rootErrors);
+  let broken = true;
+  function View() {
+    if (broken) throw Error("private request data");
+    return createElement("input", { defaultValue: "restored" });
+  }
+  const show = (key: number) => act(async () => root!.render(createElement(ViewBoundary, { key, children: createElement(View) })));
+  const retry = () => act(async () => host.querySelector<HTMLButtonElement>('[data-act="retry"]')!.click());
+  await show(1);
+  expect(host.textContent).not.toContain("private request data");
+  expect(errors).toHaveBeenCalled();
+  expect(errors.mock.calls.flat().map(String).join(" ")).not.toContain("private request data");
+  broken = false;
+  await retry();
+  expect(host.querySelector("input")?.value).toBe("restored");
+  broken = true;
+  await show(2);
+  await retry();
+  expect(host.querySelector("a")?.origin).toBe(location.origin);
+  broken = false;
+  await show(3);
+  expect(host.querySelector("input")?.value).toBe("restored");
+  expect(fetcher).not.toHaveBeenCalled();
 });

@@ -9,6 +9,7 @@
  * those terms with no password field, a press whose selection moved on reports against its own task, and an act that
  * asks for a password or SSO is a link that loads the task page as its own document.
  */
+import { useQuestionKeys } from "../shortcuts.js";
 import { createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import type { BrowserHomeAsk, BrowserHomeRow, BrowserTaskRow, BrowserTaskView, BrowserWorkspace, BrowserWorkView } from "../../browser-workspace.js";
 import { KButton, KChip, KField, KTextarea, KCount, KDisclose, KEmpty, KGroup, KLinkButton, KLinkSeg, KNotice, KPageHeader, KRadios, KRow, RowStatusGlyph, pressedByPerson, useKMenu } from "../ui/kit/index.js";
@@ -76,14 +77,14 @@ const dismissing = new Set<number>();
 function DismissHarnessProblemButton({
   problemId,
   rowId,
-  variant = "outline",
+  variant = "tinted",
   sm = true,
   onDone,
   onError,
 }: {
   problemId: number;
   rowId: string;
-  variant?: "primary" | "outline" | "ghost";
+  variant?: "primary" | "tinted" | "ghost";
   sm?: boolean;
   onDone: (id: string, words: string) => void;
   onError: (msg: string) => void;
@@ -173,14 +174,26 @@ function Question({ item, onDone }: { item: Item; onDone: (id: string, words: st
       update(choice, false, "Couldn’t confirm the answer. Check the question before trying again.");
     }
   };
+  const group = useQuestionKeys(index => {
+    const option = question.options[index];
+    if (!option || busy) return false;
+    update(option.id);
+    return true;
+  }, () => { if (choice) void answer(); }, () => {
+    const toggle = group.current?.closest(".so-card-deck")?.querySelector<HTMLButtonElement>("[data-minimise]");
+    toggle?.focus();
+    toggle?.click();
+  });
   return <>
     <CardTitle item={item} title={question.text} />
     {question.recap && <p className="so-open-x">{answerOf(question.recap)}</p>}
+    <div ref={group} tabIndex={-1}>
     <KRadios name={`answer-${question.id}`} legend="Choose one" current={choice} onChange={value => { if (!busy) update(value); }}
-      items={question.options.map(one => ({ value: one.id, label: one.label, text: one.consequence, ...(one.recommended ? { tag: <KChip word="Recommended" dot={false} /> } : {}) }))} />
+      items={question.options.map((one, index) => ({ value: one.id, label: `${index + 1}. ${one.label}`, text: one.consequence, ...(one.recommended ? { tag: <KChip word="Recommended" dot={false} /> } : {}) }))} />
+    </div>
     <CardFacts item={item} />
     <div className="k-acts">
-      <KButton variant="primary" label="Answer" disabled={!choice || busy} busy={busy ? "Sending…" : false} onClick={() => { void answer(); }} />
+      <KButton variant="primary" label="Save & next" disabled={!choice || busy} busy={busy ? "Sending…" : false} onClick={() => { void answer(); }} />
       <KLinkButton variant="ghost" label="Open the question" href={`/d/${question.id}`} />
     </div>
     {error && <KNotice>{error}</KNotice>}
@@ -442,7 +455,7 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
         label: one.label, current: one.key === activeFilter, act: () => { if (one.key !== activeFilter) window.location.assign(one.href); },
       })))} />}
     {!oneColumn && sortable && <span data-needs-order={order}><NeedsOrderSelect order={order} onChange={sort} /></span>}
-    {!oneColumn && selectable && <KButton sm variant={selecting ? "outline" : "ghost"} label={select.label}
+    {!oneColumn && selectable && <KButton sm variant={selecting ? "tinted" : "ghost"} label={select.label}
       aria-pressed={selecting} data-work-select-toggle="" onClick={select.act} />}
     <ToolsMenu view={view.list} more={[
       ...(oneColumn && selectable ? [select] : []),
@@ -498,7 +511,7 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
         <KEmpty
           title="Swipe to decide is off on this device."
           text="Turn it on in Settings → Appearance to review decisions as a deck."
-          action={<KLinkButton sm variant="outline" label="Open Appearance settings" href="/settings/general" />}
+          action={<KLinkButton sm label="Open Appearance settings" href="/settings/general?section=appearance" />}
         />
       )
     ) : <>
@@ -506,7 +519,7 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
       <div className="so-work-team-filter" role="group" aria-label="Team filter" data-team-filter={teamFilter}
         style={{ display: "flex", gap: "6px", alignItems: "center", padding: "0 0 8px", flexWrap: "wrap" }}>
         {([["everyone", "Everyone"], ["mine", "Assigned to me"], ["team", "Waiting on team"], ["unassigned", "Unassigned"]] as const).map(([key, label]) => (
-          <KButton key={key} sm variant={teamFilter === key ? "outline" : "ghost"} label={label}
+          <KButton key={key} sm variant={teamFilter === key ? "tinted" : "ghost"} label={label}
             aria-pressed={teamFilter === key} onClick={() => setTeamFilter(key)} />
         ))}
       </div>
@@ -528,7 +541,7 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
             <div className="so-work-select-bar" role="region" aria-label="Bulk actions" data-work-select-bar="">
               <span className="k-note">{picked.size} selected</span>
               <span className="k-grow" />
-              <KButton sm variant="outline" label="Move to Roadmap" disabled={picked.size === 0} data-work-bulk-move=""
+              <KButton sm label="Move to Roadmap" disabled={picked.size === 0} data-work-bulk-move=""
                 onClick={event => openMoveDialog(event.currentTarget)} />
               <KButton sm variant="ghost" label="Clear" onClick={() => { setPicked(new Set()); setSelecting(false); }} />
             </div>
@@ -670,7 +683,7 @@ function HarnessProblemPanel({
           onError={setError}
         />
       )}
-      {row.action && <KLinkButton variant="outline" label={row.action.label} href={row.action.href} />}
+      {row.action && <KLinkButton label={row.action.label} href={row.action.href} />}
     </div>
     {error !== "" && <KNotice>{error}</KNotice>}
   </>;
@@ -1068,7 +1081,7 @@ function ResultDecision({ item, href, workspace, again, onDone, onSettled }: { i
     {snapshot.sendBack !== null && <form className="so-work-send" onSubmit={event => { event.preventDefault(); void press("send"); }} data-work-send-back="">
       <KField label="What should change?">{({ id }) => <KTextarea id={id} rows={1} value={note} disabled={busy !== null}
         onChange={event => { setNote(event.target.value); drafts?.set(draftKey, event.target.value); }} />}</KField>
-      <KButton type="submit" variant={snapshot.accept || checks ? "outline" : "primary"} busy={busy === "sending" ? "Sending…" : false}
+      <KButton type="submit" variant={snapshot.accept || checks ? "tinted" : "primary"} busy={busy === "sending" ? "Sending…" : false}
         label={snapshot.sendBack.buildNow ? "Send back and build" : verbs.sendBack}
         aria-disabled={!armed || busy !== null ? true : undefined} disabled={!note.trim() || busy !== null} />
     </form>}

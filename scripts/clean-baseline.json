@@ -1,6 +1,6 @@
 {
   "design": {
-    "multiple-primary": 14,
+    "multiple-primary": 10,
     "raw-color": 178
   },
   "oxlint": {

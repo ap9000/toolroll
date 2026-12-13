@@ -16,6 +16,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { DECIDE_UNDO_WINDOW_MS, type DecideCard, type DecideChoice, type DecideDeckRead } from "../decide-deck-types.js";
 import { ACT_TIMEOUT_MS, mintedNonce, mintRead, postInPlace, selectionRead, sentence, snapshotOf, taskViewOf } from "./act.js";
+import { TOAST_EVENT } from "./toast.js";
 import { FormToken } from "./ui/index.js";
 import { bookmarkForDrag, DecideDeckView, executeDecideChoice, resolveSwipeIntent, SWIPE_COMMIT_X, SWIPE_COMMIT_Y, type DecideDeckActApi } from "./views/decide-deck.js";
 
@@ -279,6 +280,64 @@ describe("DecideDeckView component", () => {
     taskId: "t-1",
     mainChoice: makeChoice({ id: "approve", label: "Approve", actKind: "approve-plan", taskId: "t-1", digest: "a".repeat(64) }),
     otherChoices: [makeChoice({ id: "replan", label: "Send back", actKind: "replan", tone: "neutral", opensPrompt: "note", taskId: "t-1", digest: "a".repeat(64) })],
+  });
+
+  test("question keys stage only the chosen answer, never the following approval", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(""));
+    const question = makeCard({ id: "decision:4", kind: "question", title: "Which folder?",
+      otherChoices: ["Archive", "Reports"].map(label => makeChoice({ id: label, label, actKind: "answer-decision", decisionId: 4, optionId: label })) });
+    await act(async () => root.render(createElement(DecideDeckView, { project: null, projectName: "Demo", listHref: "/",
+      initialDeck: makeDeck([question, samplePlanCard]), fetcher })));
+    const key = (value: string, trusted = true) => act(async () => { window.dispatchEvent(trustedKey(value, trusted)); });
+    await key("2");
+    const selected = host.querySelector<HTMLInputElement>('input[value="Reports"]')!;
+    expect(document.activeElement).toBe(selected);
+    const arrow = trustedKey("ArrowRight");
+    await act(async () => { selected.dispatchEvent(arrow); });
+    expect(arrow.defaultPrevented).toBe(false);
+    await key("ArrowRight");
+    await key("Enter", false);
+    await key(" ");
+    expect(host.querySelector("[data-deck-undo]")).toBeNull();
+    await act(async () => { selected.dispatchEvent(trustedKey("Enter")); });
+    await key("1");
+    await key("Enter");
+    await act(async () => { vi.advanceTimersByTime(DECIDE_UNDO_WINDOW_MS + 50); });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const [url, init] = fetcher.mock.calls[0]!;
+    expect(url).toBe("/d/4/answer");
+    expect(new URLSearchParams(String(init?.body)).get("choice")).toBe("Reports");
+    expect(host.querySelector("[data-deck-card]")?.getAttribute("data-deck-card")).toBe(samplePlanCard.id);
+  });
+
+  test("leaving the deck preserves Undo on return and reports a refused answer off the deck", async () => {
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(new Response(null, { status: 409 }));
+    const question = makeCard({ id: "decision:7", kind: "question", title: "Where should reports go?",
+      mainChoice: makeChoice({ id: "archive", label: "Archive", actKind: "answer-decision", decisionId: 7, optionId: "archive" }) });
+    const view = createElement(DecideDeckView, { project: null, projectName: "Demo", listHref: "/", initialDeck: makeDeck([question]), fetcher });
+    const key = (value: string) => act(async () => { window.dispatchEvent(trustedKey(value)); });
+    const leave = () => act(async () => root.render(null));
+    const canUnload = () => window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
+    await act(async () => root.render(view));
+    await key("1");
+    await key("Enter");
+    await leave();
+    expect(canUnload()).toBe(false);
+    await act(async () => root.render(view));
+    await key("z");
+    await act(async () => { vi.advanceTimersByTime(DECIDE_UNDO_WINDOW_MS); });
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(canUnload()).toBe(true);
+    const notify = vi.fn();
+    window.addEventListener(TOAST_EVENT, notify, { once: true });
+    await key("1");
+    await key("Enter");
+    await leave();
+    await act(async () => { await vi.advanceTimersByTimeAsync(DECIDE_UNDO_WINDOW_MS); });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(fetcher.mock.calls[0]![0]).toBe("/d/7/answer");
+    expect(notify.mock.calls[0]?.[0].detail).toMatchObject({ tone: "error", words: expect.stringContaining(question.title) });
+    expect(canUnload()).toBe(true);
   });
 
   test("4s undo window holds act unsent; z restores card with zero requests; expiry sends exact existing endpoint", async () => {

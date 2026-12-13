@@ -2,7 +2,7 @@
  * (browser-shell.ts), and the app waits for them before it draws it (browser/lazy-views.tsx). One list for both. */
 import type { BrowserWorkspace } from "./browser-workspace.js";
 
-export const LAZY_PARTS = ["views", "more-views", "task", "settings", "appearance", "flows", "pages", "flow", "result", "agents-live", "team-chat", "chat", "roadmap", "roadmap-item", "decide-deck", "archive", "kit-gallery", "library", "library-item"] as const;
+export const LAZY_PARTS = ["views", "more-views", "search", "task", "settings", "general", "appearance", "flows", "pages", "flow", "result", "agents-live", "team-chat", "chat", "roadmap", "roadmap-item", "decide-deck", "archive", "kit-gallery", "library", "library-item"] as const;
 export type LazyPart = (typeof LAZY_PARTS)[number];
 
 /** The views each split part draws (views/bundle.ts, more-views.ts, task-view.tsx, settings-view.tsx, flows-extra-view.tsx, pages-bundle.ts); the Flows
@@ -14,7 +14,8 @@ const PART_OF = new Map<string, LazyPart>([
   ["library", "library"], ["library-item", "library-item"],
   ["archive", "archive"],
   ["kit-gallery", "kit-gallery"],
-  ...["projects", "agents", "search"].map(kind => [kind, "more-views"] as const),
+  ["search", "search"],
+  ...["projects", "agents"].map(kind => [kind, "more-views"] as const),
   ["task", "task"],
   // SettingsBrowserView (22)
   ...["settings-home", "settings-area", "settings-spend", "settings-mode", "settings-mode-confirm",
@@ -32,10 +33,10 @@ const PART_OF = new Map<string, LazyPart>([
     "code-thread", "code-shipping", "code-notice",
     "direct-chats-list", "direct-chat-detail", "direct-chat-ship"].map(kind => [kind, "pages"] as const),
 ]);
-// General includes the picker inline. Load its smaller area view instead of the whole Settings bundle.
+// General and the open gallery each have a small entry sharing the same area renderer.
 // First-run Customize likewise replaces the ordinary Welcome page.
 export function appearanceOf(view: NonNullable<BrowserWorkspace["view"]>) {
-  if (view.kind === "settings-area" && view.sections.some(section => section.gallery != null)) return { area: view };
+  if (view.kind === "settings-area" && view.sections.some(section => section.gallery && !section.gallery.deferred)) return { area: view };
   if (view.kind === "welcome" && view.gallery != null) return { firstRun: view.gallery };
   return null;
 }
@@ -47,6 +48,7 @@ export function lazyPartsOf(page: Pick<BrowserWorkspace, "view" | "team"> & Part
     if (view.kind === "flow") parts.push("flow");
     else if (view.kind === "result") parts.push("result");
     else if (appearanceOf(view)) parts.push("appearance");
+    else if (view.kind === "settings-area" && view.group === "general") parts.push("general");
     else if (PART_OF.has(view.kind)) parts.push(PART_OF.get(view.kind)!);
     // A task page (or run / history problem with a result tab) shows SelectedResult from the result chunk.
     if (view.kind === "task") parts.push("result");

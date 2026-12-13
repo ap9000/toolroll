@@ -825,7 +825,7 @@ function SettingsBlockItemsView({ items }: { items: readonly SettingsBlockItem[]
                         <KLinkButton
                           key={link.href}
                           href={link.href}
-                          variant={link.variant === "danger" ? "outline" : (link.variant ?? "outline")}
+                          variant={link.variant === "danger" ? "tinted" : (link.variant ?? "tinted")}
                           sm
                           label={link.label}
                         />
@@ -854,7 +854,7 @@ function SettingsBlockItemsView({ items }: { items: readonly SettingsBlockItem[]
                   <KLinkButton
                     key={aIdx}
                     href={act.href}
-                    variant={act.variant === "danger" ? "outline" : (act.variant ?? "outline")}
+                    variant={act.variant === "danger" ? "tinted" : (act.variant ?? "tinted")}
                     {...(act.sm !== undefined ? { sm: act.sm } : {})}
                     label={act.label}
                   />

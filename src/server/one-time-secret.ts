@@ -517,7 +517,7 @@ export function oneTimeTokenScreen(options: {
           h(
             "div",
             { className: "k-acts" },
-            h("a", { className: "k-btn k-btn-outline k-btn-sm", href: options.backHref }, options.backLabel),
+            h("a", { className: "k-btn k-btn-tinted k-btn-sm", href: options.backHref }, options.backLabel),
           ),
         ],
       ),
@@ -547,7 +547,7 @@ export function oneTimeInviteScreen(options: {
         h(
           "div",
           { className: "k-acts" },
-          h("a", { className: "k-btn k-btn-outline k-btn-sm", href: "/people" }, "Back to People"),
+          h("a", { className: "k-btn k-btn-tinted k-btn-sm", href: "/people" }, "Back to People"),
         ),
       ]),
     ],
@@ -577,7 +577,7 @@ export function oneTimeSigningSecretScreen(options: {
         h(
           "div",
           { className: "k-acts" },
-          h("a", { className: "k-btn k-btn-outline k-btn-sm", href: "/settings/monitoring" }, "Back to Monitoring"),
+          h("a", { className: "k-btn k-btn-tinted k-btn-sm", href: "/settings/monitoring" }, "Back to Monitoring"),
         ),
       ]),
     ],
@@ -607,7 +607,7 @@ export function oneTimeChatPairScreen(options: {
         h(
           "div",
           { className: "k-acts" },
-          h("a", { className: "k-btn k-btn-outline k-btn-sm", href: options.backHref }, options.backLabel),
+          h("a", { className: "k-btn k-btn-tinted k-btn-sm", href: options.backHref }, options.backLabel),
         ),
       ]),
     ],
@@ -636,7 +636,7 @@ export function oneTimePhonePairScreen(options: {
     { method: "post", action: "/settings/phone/cancel" },
     csrfInput(),
     h("input", { type: "hidden", name: "pairing", value: options.pairSessionId }),
-    h("button", { type: "submit", className: "k-btn k-btn-outline k-btn-sm" }, h("span", { className: "k-face" }, "Cancel")),
+    h("button", { type: "submit", className: "k-btn k-btn-tinted k-btn-sm" }, h("span", { className: "k-face" }, "Cancel")),
   );
   const confirmForm = h(
     "form",

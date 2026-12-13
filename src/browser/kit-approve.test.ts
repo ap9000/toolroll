@@ -7,6 +7,7 @@
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { installShortcuts } from "./shortcuts.js";
 import { KApprove, pressedByPerson } from "./ui/kit/index.js";
 
 let root: Root;
@@ -33,6 +34,16 @@ test("one click: a script's click approves nothing and runs no check; a person's
   const onApprove = vi.fn(async () => null);
   const check = vi.fn(() => true);
   await act(async () => { root.render(createElement(KApprove, { kind: "standard", facts: { passwordless: true, remembered: false }, label: "Approve", terms: "No password needed.", onApprove, check })); });
+  const stop = installShortcuts();
+  try {
+    const control = button();
+    vi.spyOn(control, "getClientRects").mockReturnValue([control.getBoundingClientRect()] as unknown as DOMRectList);
+    const clicked = vi.fn();
+    control.addEventListener("click", clicked);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+    expect(document.activeElement).toBe(control);
+    expect(clicked).not.toHaveBeenCalled();
+  } finally { stop(); vi.restoreAllMocks(); }
   await act(async () => { button().dispatchEvent(click(false)); });
   expect(check).not.toHaveBeenCalled();
   expect(onApprove).not.toHaveBeenCalled();

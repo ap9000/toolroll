@@ -10,15 +10,17 @@
  */
 import { use, useEffect, useState, type ComponentType } from "react";
 import { lazyPartsOf, type LazyPart } from "../browser-lazy-parts.js";
-import { KNotice } from "./ui/kit/index.js";
+import { ViewProblem } from "./view-boundary.js";
 import { TOAST_EVENT, type ToastAsk } from "./toast.js";
 import { whenHydrated } from "./render-env.js";
 
 const loaders = {
+  search: () => import("./views/search-view.js"),
   views: () => import("./views/bundle.js"),
   "more-views": () => import("./views/more-views.js"),
   task: () => import("./views/task-view.js"),
   settings: () => import("./views/settings-view.js"),
+  general: () => import("./views/general-view.js"),
   appearance: () => import("./views/appearance-view.js"),
   flows: () => import("./views/flows-extra-view.js"),
   pages: () => import("./views/pages-bundle.js"),
@@ -49,7 +51,7 @@ function load<P extends LazyPart>(part: P): Promise<Modules[P] | null> {
       if ("ensureStyles" in module) await module.ensureStyles();
       loaded[part] = module;
       return module;
-    }, () => { failed.add(part); return null; });
+    }).catch(() => { failed.add(part); return null; });
     loading.set(part, held);
   }
   return held;
@@ -71,14 +73,13 @@ export function lazyPartsReady(page: Parameters<typeof lazyPartsOf>[0]): Promise
 function usePart<P extends LazyPart>(part: P): Modules[P] | null {
   return loaded[part] ?? use(load(part));
 }
-const Unavailable = () => <KNotice>This part of the page didn't load. Reload to try again.</KNotice>;
 
 /** A component of a part, drawn once the part has loaded. */
 function lazily<P extends LazyPart, K extends keyof Modules[P]>(part: P, name: K) {
   type C = Modules[P][K] extends ComponentType<infer Props> ? Props & object : never;
   return function Lazily(props: C) {
     const View = usePart(part)?.[name] as ComponentType<object> | undefined;
-    return View === undefined ? <Unavailable /> : <View {...(props as object)} />;
+    return View === undefined ? <ViewProblem loading /> : <View {...(props as object)} />;
   };
 }
 
@@ -99,7 +100,8 @@ export const ProjectsView = lazily("more-views", "ProjectsView");
 export const FlowView = lazily("flow", "FlowView");
 export const AgentsView = lazily("more-views", "AgentsView");
 export const LiveGrid = lazily("agents-live", "LiveGrid");
-export const SearchView = lazily("more-views", "SearchView");
+export const SearchView = lazily("search", "SearchView");
+export const GeneralView = lazily("general", "GeneralView");
 export const AppearanceView = lazily("appearance", "AppearanceView");
 export const SettingsView = lazily("settings", "SettingsView");
 export const FlowsListView = lazily("flows", "FlowsListView");

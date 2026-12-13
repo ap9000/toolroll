@@ -242,27 +242,24 @@ public struct LiveFleetView: View {
         .padding(.vertical, 12)
     }
 
-    private var emptyFleetView: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "square.grid.2x2")
-                .font(.system(size: 26, weight: .light))
-                .foregroundStyle(ToolrollPalette.muted.opacity(0.7))
-            Text("No agents in flight")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(ToolrollPalette.ink)
-            Text("When builds or planners are running, they appear here with live status, helpers, touched files, pause, and steer controls.")
-                .font(.system(size: 12.5))
-                .foregroundStyle(ToolrollPalette.muted)
-                .multilineTextAlignment(.center)
-                .frame(maxWidth: 420)
-            Button("Back to Home") {
-                store.openWorkHome()
+    @ViewBuilder private var emptyFleetView: some View {
+        if store.isLoadingLiveFleet {
+            ProgressView("Loading agents…")
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if store.liveFleetUnavailable {
+            ContentUnavailableView("Couldn’t load agents", systemImage: "exclamationmark.triangle",
+                                   description: Text("Check your connection, then choose Refresh."))
+        } else {
+            ContentUnavailableView {
+                Label("No agents working", systemImage: Vocabulary.Symbols.agents)
+            } actions: {
+                if store.selectedProject != nil {
+                    Button("Show all projects") { store.selectedProject = nil }
+                } else {
+                    Button("Back to Home") { store.openWorkHome() }
+                }
             }
-            .buttonStyle(KitButtonStyle(.primary, compact: true))
-            .padding(.top, 4)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(32)
     }
 }
 

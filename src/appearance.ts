@@ -8,9 +8,9 @@ export type Appearance = {
   /** Auto follows the palette. System is an explicit pin across theme changes. */
   accent: "auto" | "system" | "ink" | "theme";
 };
-export type Gallery = { value: Appearance; choices: typeof previews };
+export type Gallery = { value: Appearance; choices: typeof previews; deferred?: boolean };
 export const defaults: Appearance = { theme: "system", scheme: "auto", interface: "glass", accent: "auto" };
-export const gallery = (value = defaults): Gallery => ({ value, choices: previews });
+export const gallery = (value = defaults, deferred = false): Gallery => ({ value, choices: previews, deferred });
 
 export function parseAppearance(raw: Record<string, unknown>): Appearance | null {
   const { theme, scheme, interface: style, accent } = raw;

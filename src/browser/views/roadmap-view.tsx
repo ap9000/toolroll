@@ -1050,7 +1050,7 @@ export function RoadmapView({ view, csrf, onBoard }: { view: BrowserRoadmapView;
   const empty = board.totalCount === 0;
   const restricted = isFiltered || display.showCompleted === "hide" || !display.showSubItems;
   const newItem = board.canEdit && <KButton
-    variant={modalPrimaryActive ? "outline" : "primary"}
+    variant={modalPrimaryActive ? "tinted" : "primary"}
     lead="plus" label="New item"
     onClick={e => setOverlay({ kind: "create", columnId: board.columns[0]?.id ?? "inbox", trigger: e.currentTarget })}
   />;
@@ -1320,7 +1320,7 @@ export function RoadmapView({ view, csrf, onBoard }: { view: BrowserRoadmapView;
         <nav className="rm-views-bar" aria-label="Saved views" data-roadmap-views-bar="">
           <KButton
             sm
-            variant={activeViewId === null ? "outline" : "ghost"}
+            variant={activeViewId === null ? "tinted" : "ghost"}
             label="All items"
             onClick={() => selectSavedView(null)}
           />
@@ -1328,7 +1328,7 @@ export function RoadmapView({ view, csrf, onBoard }: { view: BrowserRoadmapView;
             <KButton
               key={v.id}
               sm
-              variant={activeViewId === v.id ? "outline" : "ghost"}
+              variant={activeViewId === v.id ? "tinted" : "ghost"}
               label={v.name}
               onClick={() => selectSavedView(v)}
             />
@@ -1366,7 +1366,7 @@ export function RoadmapView({ view, csrf, onBoard }: { view: BrowserRoadmapView;
           <div className="rm-dirty-actions">
             <KButton variant="ghost" sm label="Revert" onClick={() => selectSavedView(activeView)} />
             <KButton
-              variant="outline"
+              variant="tinted"
               sm
               label="Save as"
               onClick={e => setOverlay({
@@ -1379,7 +1379,7 @@ export function RoadmapView({ view, csrf, onBoard }: { view: BrowserRoadmapView;
             />
             {canSaveActiveView && (
               <KButton
-                variant="outline"
+                variant="tinted"
                 sm
                 label="Save"
                 busy={savingView ? "Saving…" : false}
@@ -1423,7 +1423,7 @@ export function RoadmapView({ view, csrf, onBoard }: { view: BrowserRoadmapView;
             />
           </form>
           <KButton
-            variant={isFiltered ? "outline" : "ghost"}
+            variant={isFiltered ? "tinted" : "ghost"}
             sm
             lead="plus"
             label={isFiltered ? `Filter (${filterChips.length})` : "Filter"}
@@ -1431,7 +1431,7 @@ export function RoadmapView({ view, csrf, onBoard }: { view: BrowserRoadmapView;
           />
           <span className="rm-toolbar-spacer" />
           <KButton
-            variant="outline"
+            variant="tinted"
             sm
             label="Display"
             onClick={e => setOverlay({ kind: "display", trigger: e.currentTarget })}
@@ -1522,7 +1522,7 @@ export function RoadmapView({ view, csrf, onBoard }: { view: BrowserRoadmapView;
           <span className="rm-float-label">{selectedIds.length} selected</span>
           <KButton variant="ghost" sm iconOnly="x" label="Clear selection" onClick={() => setSelectedIds([])} />
           <KButton
-            variant="outline"
+            variant="tinted"
             sm
             label="Move"
             onClick={e => {
@@ -1537,7 +1537,7 @@ export function RoadmapView({ view, csrf, onBoard }: { view: BrowserRoadmapView;
             }}
           />
           <KButton
-            variant="outline"
+            variant="tinted"
             sm
             label="Priority"
             onClick={e => {
@@ -1548,7 +1548,7 @@ export function RoadmapView({ view, csrf, onBoard }: { view: BrowserRoadmapView;
             }}
           />
           <KButton
-            variant="outline"
+            variant="tinted"
             sm
             label="Archive"
             onClick={() => { void runBulk({ archive: true }, `Archived ${selectedIds.length} items`); }}
@@ -1559,7 +1559,7 @@ export function RoadmapView({ view, csrf, onBoard }: { view: BrowserRoadmapView;
       {undoMove && selectedIds.length === 0 && (
         <div className="rm-float-bar" role="status" data-roadmap-undo-bar="">
           <span className="rm-float-label">Moved {undoMove.itemId} to {undoMove.toName}</span>
-          <KButton variant="outline" sm label="Undo" onClick={() => { void performUndoMove(); }} />
+          <KButton sm label="Undo" onClick={() => { void performUndoMove(); }} />
           <KButton variant="ghost" sm iconOnly="x" label="Dismiss" onClick={() => setUndoMove(null)} />
         </div>
       )}
@@ -1581,7 +1581,7 @@ export function RoadmapView({ view, csrf, onBoard }: { view: BrowserRoadmapView;
             ))}
           </div>
           <div className="rm-form-actions">
-            <KButton variant="outline" sm label="Open (Enter)" onClick={() => { void openDetail(peekCard.id); }} />
+            <KButton sm label="Open (Enter)" onClick={() => { void openDetail(peekCard.id); }} />
           </div>
         </aside>
       )}

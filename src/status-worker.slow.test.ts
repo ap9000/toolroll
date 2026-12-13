@@ -362,7 +362,7 @@ test("Check now cannot turn a worker crash into a second launch and a signed-in 
   expect(existsSync(join(dir, "runs"))).toBe(false);
   expect((await agents()).find(agent => agent.id === "claude")?.state).toBe("unknown");
   expect((await post("/settings/lead/on", { agent: "claude" })).status).toBe(303);
-  expect((await agents()).find(agent => agent.id === "claude")?.state).toBe("signed-in");
+  await expect.poll(async () => (await agents()).find(agent => agent.id === "claude")?.state, { timeout: 10_000 }).toBe("signed-in");
 });
 
 test("a refusal while the PATH folder changes is final for this check", async () => {

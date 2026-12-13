@@ -24,6 +24,7 @@ public struct SetupWorkbenchView: View {
             .padding(.top, 24)
 
             Form {
+                Button("Keyboard Shortcuts…") { store.isKeyboardSettingsOpen = true }
                 AgentsSection(store: store)
                 Section("Projects") {
                     ForEach(store.allProjects, id: \.self) { project in

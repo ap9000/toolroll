@@ -32,10 +32,21 @@ function LinkedText({ text, paths }: { text: string; paths?: Map<string, number>
   return <>{parts}</>;
 }
 
+// A provider may include a delay in its reply. Only repeat the stated duration,
+// never a guessed reset time or the raw transport error.
+function capacityProblem(provider: string, message: string) {
+  if (/failed to fetch|networkerror|network request failed|connection timed out/i.test(message))
+    return "Couldn’t reach " + provider + ". Check your connection and try again.";
+  const limit = /rate.?limit|usage limit|too many requests|\b429\b/i.test(message);
+  if (!limit && !/overloaded|server busy|provider busy|temporarily unavailable|at capacity/i.test(message)) return null;
+  const delay = /(?:retry|try again) (?:after|in) (\d+(?:\.\d+)? ?(?:seconds?|minutes?|hours?|ms|s|m|h))\b/i.exec(message)?.[1];
+  return provider + (limit ? " reached its usage limit." : " was busy.") + (delay ? " It suggested waiting " + delay + "." : " Try again later.");
+}
+
 function friendlyCodingError(message: string): string {
   return /already has an active writer/i.test(message)
     ? "This conversation is open in another Codex app. Close it there, then resume here."
-    : message;
+    : capacityProblem("Codex", message) ?? message;
 }
 
 const CODE_ACTIVE_STATUSES = new Set(["starting", "working", "needs-input", "stopping"]);
@@ -116,11 +127,11 @@ export function CodeThreadView({ view }: { view: BrowserCodeThreadView }) {
         method: "POST", headers: keyed({ accept: "application/json" }),
         body: new URLSearchParams({ csrf }), credentials: "same-origin", cache: "no-store",
       });
-      if (!res.ok) throw new Error("Could not load changes. Try Refresh changes.");
+      if (!res.ok) throw new Error();
       const data = await res.json() as { status?: string; diff?: string; truncated?: boolean };
       setChanges({ loaded: true, status: data.status ?? "", diff: data.diff ?? "", truncated: Boolean(data.truncated), error: "" });
-    } catch (err) {
-      setChanges({ loaded: true, status: "", diff: "", truncated: false, error: err instanceof Error ? err.message : "Could not load changes." });
+    } catch {
+      setChanges({ loaded: true, status: "", diff: "", truncated: false, error: "Couldn’t load changes. Check your connection and refresh." });
     } finally {
       setChangesBusy(false);
     }
@@ -568,7 +579,7 @@ export function DirectChatsListView({ view }: { view: BrowserDirectChatsListView
       fetch(`/engine/direct-chats?${query}`, { signal: request.signal }),
       fetch(`/engine/agents?${query}`, { signal: request.signal }),
     ]).then(async ([catalog, inventory]) => {
-      if (!catalog.ok || !inventory.ok) throw new Error("Couldn't load this project's agents.");
+      if (!catalog.ok || !inventory.ok) throw new Error();
       const list = await catalog.json() as DirectChatsList, read = await inventory.json() as AgentsRead;
       if (request.signal.aborted) return;
       setModels(list.models);
@@ -576,7 +587,7 @@ export function DirectChatsListView({ view }: { view: BrowserDirectChatsListView
       setModelId(current => list.models.some(m => m.provider === provider && m.id === current) ? current : list.models.find(m => m.provider === provider)?.id ?? "");
       setPickerProject(project);
       setError(null);
-    }).catch(error => { if (!request.signal.aborted) setError(error instanceof Error ? error.message : "Couldn't load this project's agents."); });
+    }).catch(() => { if (!request.signal.aborted) setError("Couldn’t load this project’s agents. Check your connection."); });
     return () => request.abort();
   }, [project, provider, pickerVersion]);
 
@@ -701,8 +712,16 @@ function DirectReply({ view }: { view: BrowserDirectChatDetailView }) {
     setDraft(next);
     try { sessionStorage.setItem(key, JSON.stringify(next)); } catch { /* Keep the in-memory draft. */ }
   }
-  return <KTextarea id="direct-chat-reply" name="prompt" rows={3} required maxLength={20000} value={draft.text}
-    onChange={event => save(recordEdit(draft, event.target.value))} onKeyDown={event => undoKey(event, draft, save)} />;
+  const last = view.turns.at(-1);
+  return <>
+    {last?.errorText && !draft.text && !view.queuedFollowUp && last.userPrompt && last.userPrompt.length <= 20000 &&
+      <KButton sm label="Use last message" onClick={() => {
+        save(recordEdit(draft, last.userPrompt));
+        document.getElementById("direct-chat-reply")?.focus();
+      }} />}
+    <KTextarea id="direct-chat-reply" name="prompt" rows={3} required maxLength={20000} value={draft.text}
+      onChange={event => save(recordEdit(draft, event.target.value))} onKeyDown={event => undoKey(event, draft, save)} />
+  </>;
 }
 
 export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailView }) {
@@ -768,7 +787,7 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
         queuedSwitch?: { provider: string; providerLabel?: string; modelId: string; effort: string | null } | null;
       };
       if (!res.ok || !data.ok) {
-        setSwitchError(data.error ?? "Could not switch harness.");
+        setSwitchError(data.error ?? "Couldn’t switch models. Try again.");
         return;
       }
       if (data.queued && data.queuedSwitch) {
@@ -819,7 +838,7 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
                 <p className="pre-wrap"><ReplyDiff text={t.assistantText} paths={paths} /></p>
               </>
             )}
-            {t.errorText !== null && <KNotice>{t.errorText}</KNotice>}
+            {t.errorText && <KNotice>{capacityProblem(t.providerLabel ?? view.providerLabel, t.errorText) ?? t.errorText}</KNotice>}
           </section>
         </div>
       ))}
@@ -919,7 +938,7 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
       )}
       {!view.running && view.diff.changedFiles.length > 0 ? (
         <PostForm action={`/direct-chats/${encodeURIComponent(view.id)}/ship-review`}>
-          <KButton variant="primary" type="submit" label="Review Ship" />
+          <KButton type="submit" label="Review Ship" />
         </PostForm>
       ) : view.ships.length === 0 && (
         <KNote>{view.running ? "Ship opens when it finishes." : "Nothing to ship yet."}</KNote>

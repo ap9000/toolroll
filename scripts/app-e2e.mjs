@@ -3913,10 +3913,19 @@ await journey("direct-chat", SCRIPTED, "Direct Chat's pickers on a laptop instal
     // The first start: Claude Code (signed in) and the sample project, as the welcome offers them.
     await on.goto(`${install.base}/welcome`);
     await waitFor(on.locator("[data-welcome]"), "the welcome", { timeoutMs: 30_000, seen: () => saysNow(on) });
-    await until("Claude Code's sign-in check", async () => {
-      if (await on.locator('[data-agent="claude"]').getAttribute("data-state").catch(() => null) === "signed-in") return true;
+    // Welcome only reads the last check. After an inconclusive startup the next background
+    // check can be two minutes away. Use Chat's Check now on this install, with its own key.
+    await until("Claude Code and Codex signed in", async () => {
+      const ready = on.locator('[data-agent="claude"][data-state="signed-in"], [data-agent="codex"][data-state="signed-in"]');
+      if (await ready.count() === 2) return true;
+      const check = await on.request.post(`${install.base}/lead/check`, {
+        form: { csrf: await csrfOf(on) },
+        headers: await keyedHeaders(on, { accept: "application/json", origin: install.base }),
+        maxRedirects: 0,
+      });
+      if (!check.ok()) throw new Error(`Check now returned HTTP ${check.status()}`);
       await on.reload();
-      return false;
+      return await ready.count() === 2;
     }, { timeoutMs: 60_000, everyMs: 1000, seen: () => saysNow(on) });
     const use = on.locator('[data-agent="claude"] button', { hasText: "Use this one" });
     if (await use.count() > 0) await Promise.all([on.waitForNavigation(), use.click()]);

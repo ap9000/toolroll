@@ -517,12 +517,12 @@ export function TaskSectionBody({ section, className }: { section: BrowserTaskSe
               <KField label="Close note">
                 {({ id, describedBy, invalid }) => <KInput id={id} aria-describedby={describedBy || undefined} aria-invalid={invalid || undefined} type="text" name="note" required />}
               </KField>
-              <KButton type="submit" label={item.closeLabel ?? "Close"} variant="outline" />
+              <KButton type="submit" label={item.closeLabel ?? "Close"} />
             </PostForm>}
             {item.canResend && <PostForm action={`${c.taskHref}/follow-through`} className="finding-resend-form">
               <input type="hidden" name="act" value="resend" />
               <input type="hidden" name="finding" value={String(item.id)} />
-              <KButton type="submit" label="Resend" variant="outline" />
+              <KButton type="submit" label="Resend" />
             </PostForm>}
           </div>}
         </div>)}
@@ -532,7 +532,7 @@ export function TaskSectionBody({ section, className }: { section: BrowserTaskSe
             <KField label="What's wrong">
               {({ id, describedBy, invalid }) => <KTextarea id={id} aria-describedby={describedBy || undefined} aria-invalid={invalid || undefined} name="note" rows={3} required />}
             </KField>
-            <KActs><KButton type="submit" label="Send finding" variant="outline" /></KActs>
+            <KActs><KButton type="submit" label="Send finding" /></KActs>
           </PostForm>
         </KDisclose>}
       </div>;
@@ -545,7 +545,7 @@ export function TaskSectionBody({ section, className }: { section: BrowserTaskSe
           {c.canAct && item.repairTask === null && ["waiting", "parked", "with-person"].includes(item.state) && <PostForm action={`${c.taskHref}/follow-through`} className="inline">
             <input type="hidden" name="act" value="repair" />
             <input type="hidden" name="run" value={item.sourceRun} />
-            <KButton type="submit" label="Start repair" variant="outline" sm />
+            <KButton type="submit" label="Start repair" sm />
           </PostForm>}
         </div>)}
       </div>;
@@ -851,7 +851,7 @@ export function PlanEditor({ editor, className }: { editor: BrowserPlanEditor; c
           </ul>
         </fieldset>
         <div className="approval-edit-act">
-          <KButton variant="outline" type="submit" form={editForm} label="Save plan" />
+          <KButton type="submit" form={editForm} label="Save plan" />
           {editor.stepsHref !== null && <a className="approval-link" href={editor.stepsHref}>Edit steps</a>}
         </div>
       </div>

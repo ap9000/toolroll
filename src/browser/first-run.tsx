@@ -139,7 +139,7 @@ export function FirstRun({ firstRun }: { firstRun: BrowserFirstRun }) {
         <span className="so-first-run-title">{step.title}<span className="so-sr-only">{step.done ? ": done" : step.checking ? ": checking" : ": not yet"}</span></span>
         {step.checking && <span className="so-first-run-checking" aria-hidden="true">Checking…</span>}
         {step.action !== null && (step.action.kind === "link"
-          ? <Button className="max-[901px]:h-11 max-[901px]:min-h-11" asChild variant="outline" size="sm"><a href={step.action.href}>{step.action.label}</a></Button>
+          ? <Button className="max-[901px]:h-11 max-[901px]:min-h-11" asChild variant="secondary" size="sm"><a href={step.action.href}>{step.action.label}</a></Button>
           // The agent step's command is the one that signs an agent in; Chat turns on by itself once it has run.
           // Its words (an in-CLI step such as Copilot's /login) sit beside it, never in the copied text.
           : step.key === "agent" ? <span data-sign-in-command><Command command={step.action.command} />{step.action.words !== undefined && <span className="so-first-run-command-words" data-sign-in-words> {step.action.words}</span>}</span> : <Command command={step.action.command} />)}
@@ -155,7 +155,7 @@ export function FirstRequest({ firstRun, onDraft }: { firstRun: BrowserFirstRun;
   return <div className="so-first-request" data-first-request>
     {firstRun.intro && <p className="so-first-request-intro" data-how-it-works>{firstRun.intro}</p>}
     {firstRun.suggestions.length > 0 && <div className="lc-sugs so-first-request-suggestions" aria-label="First tasks to try" data-first-tasks>
-      {firstRun.suggestions.map(one => <KButton key={one.draft} variant="outline" sm className="lc-sug" data-source={one.source} onClick={() => onDraft(one.draft)} label={one.label} />)}
+      {firstRun.suggestions.map(one => <KButton key={one.draft} sm className="lc-sug" data-source={one.source} onClick={() => onDraft(one.draft)} label={one.label} />)}
     </div>}
     {firstRun.lead && <p className="so-first-request-lead" data-lead-line>{firstRun.lead.words} · <a href={firstRun.lead.href}>Change</a></p>}
   </div>;
@@ -173,7 +173,7 @@ export function PhoneCard({ phone, csrf, dismissable = true }: { phone: BrowserP
       <FramePanel>
         <p className="so-first-run-choice-title">A chat app</p>
         <p className="so-first-run-choice-hint">Get results and approve plans in {first?.label ?? "Telegram"}: add the bot, then pair your phone.</p>
-        {first && <Button className="max-[901px]:h-11 max-[901px]:min-h-11" asChild variant="outline" size="sm"><a href={first.href}>Pair {first.label}</a></Button>}
+        {first && <Button className="max-[901px]:h-11 max-[901px]:min-h-11" asChild variant="secondary" size="sm"><a href={first.href}>Pair {first.label}</a></Button>}
         {others.length > 0 && <p className="so-phone-others">Or {others.map((one, index) => <span key={one.href}>{index > 0 && (index === others.length - 1 ? " or " : ", ")}<a href={one.href}>{one.label}</a></span>)}</p>}
       </FramePanel>
       <FramePanel data-phone-tailnet>
@@ -195,7 +195,7 @@ export function PhoneCard({ phone, csrf, dismissable = true }: { phone: BrowserP
 
 /** A task's road to Ready (after ReUI's Stepper, read-only): Plan → You approve → Build → Checks → Ready, filled in as it
  * moves. Each step's mark is the shared status glyph: done is green, the step at work blue, the step that waits on a
- * person ink, a failure vermilion, a skipped or future step a dashed ring. The words carry it. */
+ * person ink, a failure vermilion, a skipped or future step a clock. The words carry it. */
 const ROAD_GLYPH = (step: JourneyStep): { kind: GlyphKind; className?: string } =>
   step.state === "done" ? { kind: "done" }
   : step.needsYou === true ? { kind: "decide", className: "text-foreground" }

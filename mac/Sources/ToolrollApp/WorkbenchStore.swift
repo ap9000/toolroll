@@ -197,6 +197,8 @@ public final class WorkbenchStore {
     private var returnToLeadAfterProjectAdd: Bool = false
     public var isForkSheetOpen: Bool = false
     public var isPhonePairSheetOpen: Bool = false
+    var shortcutRevision = 0
+    var isKeyboardSettingsOpen = false
     public var isAppearanceSheetOpen: Bool = false
     public var isSignInSheetOpen: Bool = false
     public var signInProblem: String? = nil
@@ -313,6 +315,7 @@ public final class WorkbenchStore {
     private var liveRunSubCursorById: [Int: String] = [:]
     public private(set) var liveFleetTiles: [LiveFleetTile] = []
     public private(set) var isLoadingLiveFleet: Bool = false
+    public private(set) var liveFleetUnavailable = false
     public private(set) var liveRunDiff: ResultDiffResponse? = nil
     public private(set) var pausedRunIds: Set<Int> = []
     private var lastLiveDiffFetchAt: [Int: Date] = [:]
@@ -3852,6 +3855,7 @@ public final class WorkbenchStore {
     }
 
     private func applyLiveFleetResponse(_ response: LiveFleetResponse) {
+        liveFleetUnavailable = false
         liveFleetTiles = response.tiles
         let activeRunIds = Set(response.tiles.compactMap(\.runId))
         pausedRunIds = pausedRunIds.intersection(activeRunIds)
@@ -3887,14 +3891,19 @@ public final class WorkbenchStore {
                     local: true
                 )
             }
+            liveFleetUnavailable = false
             liveFleetTiles = tiles
             return
         }
-        guard let client else { return }
+        guard let client else { liveFleetUnavailable = true; return }
         isLoadingLiveFleet = true
         defer { isLoadingLiveFleet = false }
-        if let fleet = try? await client.fetchAgentsLive() {
+        let fleet = try? await client.fetchAgentsLive()
+        guard self.client === client, !Task.isCancelled else { return }
+        if let fleet {
             applyLiveFleetResponse(fleet)
+        } else {
+            liveFleetUnavailable = true
         }
     }
 
@@ -4360,6 +4369,8 @@ public final class WorkbenchStore {
     }
 
     public func answerQuestion(questionId: Int, optionId: String) async {
+        guard busyLabel == nil, let task = selectedTaskId,
+              (stepCards?.question ?? selectedRow?.need?.question)?.id == questionId else { return }
         busyLabel = "Sending answer…"
         defer { busyLabel = nil }
 
@@ -4368,6 +4379,9 @@ public final class WorkbenchStore {
             let reply = try await client.answerQuestion(questionId: questionId, optionId: optionId)
             notice = WorkbenchNotice(kind: .info, message: reply)
             await refreshAll()
+            if selectedTaskId == task, let next = needsRows.first(where: { $0.id != task }) {
+                await selectTask(next.id)
+            }
         } catch {
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }

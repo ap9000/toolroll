@@ -171,7 +171,7 @@ export type SettingsFormSpec = {
   proofWhen?: readonly [string, string];
   save?: {
     label: string;
-    variant?: "primary" | "outline" | "danger" | "ghost";
+    variant?: "primary" | "tinted" | "danger" | "ghost";
     sm?: boolean;
   } | null;
   confirm?: string;
@@ -184,7 +184,7 @@ export type SettingsFormSpec = {
     | ReadonlyArray<{
         label: string;
         formaction: string;
-        variant?: "primary" | "outline" | "ghost" | "danger";
+        variant?: "primary" | "tinted" | "ghost" | "danger";
         sm?: boolean;
       }>
     | undefined;
@@ -218,7 +218,7 @@ export type SettingsBlockItem =
         links?: ReadonlyArray<{
           label: string;
           href: string;
-          variant?: "primary" | "outline" | "ghost" | "danger";
+          variant?: "primary" | "tinted" | "ghost" | "danger";
         }>;
       }>;
     }
@@ -229,7 +229,7 @@ export type SettingsBlockItem =
       actions: ReadonlyArray<{
         label: string;
         href?: string;
-        variant?: "primary" | "outline" | "ghost" | "danger";
+        variant?: "primary" | "tinted" | "ghost" | "danger";
         sm?: boolean;
         form?: SettingsFormSpec;
       }>;

@@ -61,6 +61,10 @@ export function designIssues(path, source) {
     if (!/(?:\b(?:color|background|fill|stroke|backgroundColor|borderColor|outlineColor)\s*[:=]|#[a-f\d]{3}|\b(?:rgba?|hsla?|hwb|(?:ok)?l(?:ab|ch)|color)\s*\(|\bK[A-Z]|RowStatusGlyph|\/kit\/|variant)/i.test(source)) return issues;
     const file = ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true);
     const visit = node => {
+      if ((ts.isJsxAttribute(node) || ts.isPropertyAssignment(node)) && node.name.getText() === "variant") {
+        const value = node.initializer;
+        if (value && /["'`]outline["'`]/.test(value.getText())) report("outline-button", value.getStart());
+      }
       if (ts.isStringLiteralLike(node) || ts.isTemplateLiteralToken(node)) {
         const link = ts.isJsxAttribute(node.parent) && node.parent.name.getText() === "href";
         if (!link) scan(node.getText(),raw,node.getStart());

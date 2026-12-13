@@ -1,5 +1,6 @@
 import { stopLeadTurn, useTurnEscape } from "./turn-escape.js";
-import { Fragment, lazy, Suspense, startTransition, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { rootErrors, ViewBoundary, ViewProblem } from "./view-boundary.js";
+import { lazy, Suspense, startTransition, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { StatusGlyph, type GlyphKind } from "./ui/status-glyph.js";
 import type { FormEvent } from "react";
@@ -29,11 +30,11 @@ import { knownWork, usePageWork } from "./page-work.js";
 import { createChime } from "./chime.js";
 import { ActivityLine, useLiveTask, WORKSPACE_NUDGE } from "./live-task.js";
 import { closeAll, installKitBehavior } from "./ui/kit/behavior.js";
-import { completeKitSprite, KButton, KLinkButton } from "./ui/kit/index.js";
-import { Icon } from "./icons.js";
+import { completeKitSprite, KButton, KIcon, KLinkButton } from "./ui/kit/index.js";
 import { returnSends } from "./return-sends.js";
-import { LiveState, PhoneHeader, publishNeeds, Rail, useNeeds } from "./shell.js";
-import { SearchMenu } from "./search.js";
+import { PhoneHeader } from "./phone-header.js";
+import { LiveState, PhoneTabs, publishNeeds, Rail, useNeeds } from "./shell.js";
+import { SearchMenu } from "./search-menu.js";
 import "./workspace.css";
 import { followAppearance } from "./appearance.js";
 // Styles of modules a split chunk may share land in the one stylesheet only when the entry imports them itself.
@@ -250,7 +251,7 @@ export function useWorkspace(initial: BrowserWorkspace) {
     } catch (error) {
       if (!mounted.current || gen !== generation.current) return;
       if (error instanceof WorkspaceAuthError) { state.current.stale = true; setStale(true); }
-      setNotice(error instanceof Error ? error.message : "Updates are unavailable. Your work is still saved.");
+      setNotice(error instanceof WorkspaceAuthError ? error.message : "Couldn’t refresh this page. Check your connection and try again.");
       // One failure-only retry: a server fingerprint may stay unchanged after this missed read.
       // A second failure waits for a new event or an explicit refresh; healthy pages never poll.
       if (!retry && !state.current.stale && canRefreshWorkspace()) {
@@ -719,7 +720,7 @@ function useTaskThreadChat(controller: ReturnType<typeof useWorkspace>): ThreadC
       {(busy || live !== null) && <LiveReplyBubble live={live} leadName={workspace.leadName ?? "Toolroll"} />}
       {!busy && live === null && chat.failure && <p className="so-live-failed" role="alert" data-lead-failed>{chat.failure}</p>}
       {delivery && <div className="so-connection" role={stale ? "alert" : "status"}><span>{delivery}</span>
-        {stale ? <ViewButton variant="outline" size="sm" onClick={controller.reconnect}>Reconnect</ViewButton> : !sending && !offline && <ViewButton variant="ghost" size="sm" onClick={() => { void controller.check(); }}>Check again</ViewButton>}
+        {stale ? <ViewButton variant="secondary" size="sm" onClick={controller.reconnect}>Reconnect</ViewButton> : !sending && !offline && <ViewButton variant="ghost" size="sm" onClick={() => { void controller.check(); }}>Check again</ViewButton>}
       </div>}
       <PostForm onSubmit={event => { void controller.send(event, mode); }} action="/chat" data-workspace-composer data-task-composer aria-busy={sending}
         className="so-task-composer-box rounded-[28px] border border-transparent bg-composer px-4 pb-2.5 pt-3 transition-[border-color] duration-100 phone:px-3">
@@ -738,7 +739,7 @@ function useTaskThreadChat(controller: ReturnType<typeof useWorkspace>): ThreadC
             </label>)}
           </div>
           <span id="task-composer-hint" className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{!storageAvailable ? "Draft stays on this page only." : draft.text.length > chat.maxChars - 200 ? `${draft.text.length} / ${chat.maxChars}` : hint}</span>
-          <ViewButton type="submit" size="sm" disabled={disabled} aria-label="Send message" className={cn("ml-auto")}><Icon name="send" /><span>Send</span></ViewButton>
+          <ViewButton type="submit" size="sm" disabled={disabled} aria-label="Send message" className={cn("ml-auto")}><KIcon name="send" /><span>Send</span></ViewButton>
         </div>
       </PostForm>
     </div>,
@@ -843,6 +844,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
   const controller = useWorkspace(initial);
   const epoch = controller.epoch;
   // Set before the parts' rooms settle (a layout effect runs before their passive ones); kept in step on a re-read.
+  useEffect(() => installShortcuts(controller.workspace.user), [controller.workspace.user]);
   useLayoutEffect(() => { setLiveQuiet(controller.workspace.sensitive); }, [controller.workspace.sensitive]);
   const resultHost = useRef<HTMLDivElement>(null);
   const [teamSnapshot, setTeamSnapshot] = useState<TeamSnapshot | undefined>(initial.team);
@@ -962,10 +964,10 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
     <a href="#workspace-main" className="so-skip-link">Skip to content</a>
     <aside className="so-sidebar">{desk && <Rail workspace={workspace} states={states} current={current} />}</aside>
     <div ref={mainColumn} className={`so-main-column${isChat ? " so-main-column--chat" : ""}`}>
-      <PhoneHeader workspace={workspace} title={phoneTitle} back={back} states={states} current={current} trailing={<>
-        {isChat && hasWork && <ViewButton variant="outline" size="sm" className="so-phone-work-button h-11 min-h-11" onClick={() => setPhoneView("work")}>Open work</ViewButton>}
-        {docked && <ViewButton variant="outline" size="sm" className="so-phone-work-button h-11 min-h-11" onClick={() => { setPanelTab("chat"); setPhoneView("work"); }}><Icon name="chat" />Ask</ViewButton>}
-        {taskView !== null && !kitPage && <ViewButton variant="outline" size="sm" className="so-phone-work-button h-11 min-h-11" data-open-details onClick={() => setPhoneView("work")}>Task details</ViewButton>}
+      <PhoneHeader key={workspace.path} workspace={workspace} title={phoneTitle} back={back} states={states} current={current} trailing={<>
+        {isChat && hasWork && <ViewButton variant="secondary" size="sm" className="so-phone-work-button h-11 min-h-11" onClick={() => setPhoneView("work")}>Open work</ViewButton>}
+        {docked && <ViewButton variant="secondary" size="sm" className="so-phone-work-button h-11 min-h-11" onClick={() => { setPanelTab("chat"); setPhoneView("work"); }}><KIcon name="chat" />Ask</ViewButton>}
+        {taskView !== null && !kitPage && <ViewButton variant="secondary" size="sm" className="so-phone-work-button h-11 min-h-11" data-open-details onClick={() => setPhoneView("work")}>Task details</ViewButton>}
       </>} />
       {!kitPage && <header className="so-workspace-header">{crumbs.length > 0
         ? <nav className="kit-crumbs so-header-title" aria-label="Breadcrumb"><ol>{crumbs.map((one, at) => one.href === null
@@ -998,7 +1000,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
             void fetch(update.dismissHref, { method: "POST", headers: keyed({}), body: new URLSearchParams({ csrf: workspace.csrf, version: update.version, quiet: "1" }) }).catch(() => {});
           }}>
             <input type="hidden" name="version" value={update.version} />
-            <ViewButton className="max-[761px]:size-11 max-[761px]:min-h-11" variant="ghost" size="icon" type="submit" aria-label={`Dismiss the notice about ${update.version}`}><Icon name="close" /></ViewButton>
+            <ViewButton className="max-[761px]:size-11 max-[761px]:min-h-11" variant="ghost" size="icon" type="submit" aria-label={`Dismiss the notice about ${update.version}`}><KIcon name="x" /></ViewButton>
           </PostForm>
         </Alert>}
         {phone !== null && <Alert className="so-update so-phone-notice" data-phone-notice>
@@ -1009,7 +1011,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
             setPhoneDismissed(true);
             void fetch(phone.dismissHref, { method: "POST", headers: keyed({}), body: new URLSearchParams({ csrf: workspace.csrf, quiet: "1" }) }).catch(() => {});
           }}>
-            <ViewButton className="max-[761px]:size-11 max-[761px]:min-h-11" variant="ghost" size="icon" type="submit" aria-label="Dismiss the phone notice"><Icon name="close" /></ViewButton>
+            <ViewButton className="max-[761px]:size-11 max-[761px]:min-h-11" variant="ghost" size="icon" type="submit" aria-label="Dismiss the phone notice"><KIcon name="x" /></ViewButton>
           </PostForm>
         </Alert>}
         {nodeSqlite !== null && <Alert className="so-update so-node-sqlite-notice" data-node-sqlite={nodeSqlite.sqlite}>
@@ -1023,13 +1025,13 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
       {quoting && <Suspense fallback={null}><QuoteSelection key={epoch} reveal={() => { setPanelTab("chat"); setPhoneView("chat"); }} /></Suspense>}
       {!desk && isChat && !hasWork && !workspace.team && workspace.sharedThreadsHref &&
         <KLinkButton variant="ghost" className="min-h-11 shrink-0 self-start" lead="chat" href={workspace.sharedThreadsHref} label="Shared threads" />}
-      <main id="workspace-main" className="so-main-content" tabIndex={-1}><Fragment key={epoch}>
+      <main id="workspace-main" className="so-main-content" tabIndex={-1}><ViewBoundary key={epoch} name={workspace.navigation.find(item => item.active)?.label ?? "This view"}>
         {workspace.team ? <TeamChat initial={workspace.team} user={workspace.user} csrf={workspace.csrf} onSnapshot={setTeamSnapshot} /> : workspace.conversation && !docked && taskView === null ? <LeadChat controller={controller} /> : <div className="so-page-content" data-workspace-page><DemoNotice demo={demo} />{isChat && workspace.firstRun && <FirstRun firstRun={workspace.firstRun} />}{workspace.view ? <ViewHost view={workspace.view} csrf={workspace.csrf} taskChat={taskChat} taskDetails={false} workspace={workspace} onBoard={setBoard} /> : null}</div>}
-      </Fragment></main>
+      </ViewBoundary></main>
     </div>
     {docked && <aside key={`ask-${epoch}`} className="so-supporting-panel so-ask-panel" data-workspace-detail aria-label="Ask">
       <div className="so-ask-header">
-        <ViewButton variant="ghost" size="sm" className="so-phone-back min-[761px]:hidden max-[761px]:h-11 max-[761px]:min-h-11" onClick={() => setPhoneView("chat")}><Icon name="arrow" />Back</ViewButton>
+        <ViewButton variant="ghost" size="sm" className="so-phone-back min-[761px]:hidden max-[761px]:h-11 max-[761px]:min-h-11" onClick={() => setPhoneView("chat")}><KIcon name="back" />Back</ViewButton>
         <div role="tablist" aria-label="Panel" className="so-ask-tabs">
           <button type="button" role="tab" aria-selected={panelTab === "chat"} onClick={() => setPanelTab("chat")}>Chat</button>
           <button type="button" role="tab" aria-selected={panelTab === "crew"} onClick={() => setPanelTab("crew")}>Crew</button>
@@ -1040,14 +1042,14 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
     </aside>}
     {taskView !== null && !kitPage && <aside key={`details-${epoch}`} className="so-supporting-panel so-details-panel" data-workspace-detail aria-label="Task details">
       <div className="so-details-header">
-        <ViewButton variant="ghost" size="sm" className="so-phone-back min-[761px]:hidden max-[761px]:h-11 max-[761px]:min-h-11" onClick={() => setPhoneView("chat")}><Icon name="arrow" />Back</ViewButton>
+        <ViewButton variant="ghost" size="sm" className="so-phone-back min-[761px]:hidden max-[761px]:h-11 max-[761px]:min-h-11" onClick={() => setPhoneView("chat")}><KIcon name="back" />Back</ViewButton>
         <h2>Task details</h2>
       </div>
       <div data-view="task-details" className="w-full"><TaskDetails view={taskView} /></div>
     </aside>}
     {!hidePanel && !docked && taskView === null && <aside key={`work-${epoch}`} className={`so-supporting-panel${hasWork ? " so-supporting-panel--detail" : ""}`} data-workspace-detail>
-      <div className="so-work-panel-header"><ViewButton variant="ghost" size="sm" className="so-phone-back min-[761px]:hidden max-[761px]:h-11 max-[761px]:min-h-11" onClick={() => setPhoneView("chat")}><Icon name="arrow" />{isChat ? "Back to chat" : "Back"}</ViewButton>
-        {hasWork && <><h2>{workspace.result ? "Result" : "Task"}</h2>{workspace.result && selectedTask && <HeadlineBadge label={selectedTask.label} tone={selectedTask.tone} className="so-current-task-state" data-workspace-current-task-state="" />}{workspace.result && <span className="so-work-run">run #{workspace.result.runId}</span>}<a href={teamSnapshot?.selected ? "/chat?conversation=" + encodeURIComponent(teamSnapshot.selected.id) : "/chat"} className="so-close-work" aria-label="Close work and return to the main chat"><Icon name="close" /></a></>}
+      <div className="so-work-panel-header"><ViewButton variant="ghost" size="sm" className="so-phone-back min-[761px]:hidden max-[761px]:h-11 max-[761px]:min-h-11" onClick={() => setPhoneView("chat")}><KIcon name="back" />{isChat ? "Back to chat" : "Back"}</ViewButton>
+        {hasWork && <><h2>{workspace.result ? "Result" : "Task"}</h2>{workspace.result && selectedTask && <HeadlineBadge label={selectedTask.label} tone={selectedTask.tone} className="so-current-task-state" data-workspace-current-task-state="" />}{workspace.result && <span className="so-work-run">run #{workspace.result.runId}</span>}<a href={teamSnapshot?.selected ? "/chat?conversation=" + encodeURIComponent(teamSnapshot.selected.id) : "/chat"} className="so-close-work" aria-label="Close work and return to the main chat"><KIcon name="x" /></a></>}
       </div>
       {hasWork ? <div className="so-work-detail-content">
         {workspace.focus && (workspace.result
@@ -1060,6 +1062,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
     </aside>}
     {/* A conversation's composer already says when the browser is offline. */}
     <LiveState quietOffline={workspace.conversation !== null} />
+    {!desk && <PhoneTabs key={workspace.user} workspace={workspace} />}
     <SearchMenu workspace={workspace} />
   </div></PagePath.Provider></PresenceSeed.Provider></LocalStepUpContext.Provider></StepUpContext.Provider></FastOwnerActsContext.Provider></Passwordless.Provider></FormToken.Provider>;
 }
@@ -1092,7 +1095,6 @@ export function documentRenderEnv(mount: HTMLElement): RenderEnv | null {
 function installPageBehavior(): void {
   installKitBehavior();
   installLazyDiffs();
-  installShortcuts();
 }
 
 /** This build's bundle has run, so its scripts are cached: the next page's head asks for them only after its stylesheets
@@ -1125,7 +1127,16 @@ function start(): void {
   // Over the server's markup, the kit waits until React has adopted it: what it adjusts at install (a composer's
   // height) is React's to draw first.
   if (env === null) installPageBehavior();
-  if (!mount || !data) return;
+  if (!mount) return;
+  function unavailable(host: HTMLElement) {
+    // Keep server content and native forms usable when startup fails.
+    host.setAttribute("data-workspace-unavailable", "true");
+    const notice = document.createElement("div");
+    host.prepend(notice);
+    createRoot(notice, rootErrors).render(<ViewProblem loading />);
+    if (env !== null) installPageBehavior();
+  }
+  if (!data) return unavailable(mount);
   try {
     const initial: unknown = parseWorkspaceText(data.textContent ?? "null");
     if (!isWorkspace(initial)) throw new Error("Workspace data is incomplete");
@@ -1133,8 +1144,9 @@ function start(): void {
     setLiveQuiet(initial.sensitive);
     // A split view this page shows (lazy-views.tsx) is drawn in the first render: its chunks were preloaded with the page.
     const workspace = initial;
+    const app = <ViewBoundary><WorkspaceApp initial={workspace} /></ViewBoundary>;
     void lazyPartsReady(workspace).then(() => {
-      if (env === null) { createRoot(mount).render(<WorkspaceApp initial={workspace} />); return; }
+      if (env === null) { createRoot(mount, rootErrors).render(app); return; }
       // The first render reads the time, zone, locale and width the server drew with, so it matches the markup exactly;
       // they are let go once the page has hydrated, and it renders again with this browser's own if they differ.
       pinForHydration(env, mount, () => {
@@ -1144,20 +1156,19 @@ function start(): void {
         window.dispatchEvent(new CustomEvent(WORKSPACE_HYDRATED));
       });
       let mismatches = 0;
-      hydrateRoot(mount, <WorkspaceApp initial={workspace} />, {
+      hydrateRoot(mount, app, {
+        ...rootErrors,
         // A markup mismatch makes React draw that part afresh: said in the console and counted on the mount, so the
         // speed budget and the hydration check see it (a mismatch is a bug: the two renders must be the same).
-        onRecoverableError: error => {
+        onRecoverableError: () => {
           mount.setAttribute("data-hydration-errors", String(++mismatches));
-          console.error("Toolroll hydration mismatch:", error);
+          console.error("Toolroll hydration mismatch.");
           releaseHydration();
         },
       });
-    });
+    }).catch(() => unavailable(mount));
   } catch {
-    // The server-rendered fallback remains usable if mounting cannot start.
-    installPageBehavior();
-    mount.setAttribute("data-workspace-unavailable", "true");
+    unavailable(mount);
   }
 }
 // Only in a page: the server's render (ssr.tsx) imports this module for WorkspaceApp alone. A page the server drew asks

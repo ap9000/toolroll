@@ -70,7 +70,7 @@ function ActionCard({ card, csrf, onChanged }: { card: BrowserActionCard; csrf: 
     {card.body.length > 0 && <div className="px-4 py-2"><CardBody blocks={card.body} className="so-card-body" /></div>}
     <footer className="flex flex-col gap-2 px-4 pb-3.5 pt-1">
       {card.said !== null && <p className={cn("text-body", card.state === "refused" ? "text-destructive" : "text-success")}>{sentence(card.said)}</p>}
-      {extraLinks.length > 0 && <div className="flex flex-wrap gap-2">{extraLinks.map(link => <Button key={link.href} asChild variant="outline" size="sm"><a href={link.href}>{link.label}</a></Button>)}</div>}
+      {extraLinks.length > 0 && <div className="flex flex-wrap gap-2">{extraLinks.map(link => <Button key={link.href} asChild variant="secondary" size="sm"><a href={link.href}>{link.label}</a></Button>)}</div>}
       {card.note !== null && <p className="text-body text-muted-foreground">{card.note}</p>}
       {primary?.kind === "confirm" && primary.irreversible && <label htmlFor={armId} className="flex items-center gap-2 text-body">
         <input id={armId} type="checkbox" checked={armed} onChange={event => setArmed(event.target.checked)} className="size-4 accent-primary" />
@@ -159,13 +159,13 @@ function ActionRow({ card, csrf, onChanged }: { card: BrowserActionCard; csrf: s
         I understand this cannot be undone
       </label>}
       {(waits || more.length > 0) && <div className="lc-card-acts">
-        {waits && primary?.kind === "link" && <KLinkButton variant="primary" sm href={primary.href} label={primary.label} />}
+        {waits && primary?.kind === "link" && <KLinkButton variant="tinted" sm href={primary.href} label={primary.label} />}
         {waits && primary?.kind === "confirm" && primary.native && <PostForm action={`/chat/proposal/${card.id}/confirm`}>
           <input type="hidden" name="return" value={here} />
           {primary.irreversible && armed && <input type="hidden" name="confirm" value="yes" />}
-          <KButton type="submit" variant="primary" sm disabled={confirmBlocked} label={primary.label} />
+          <KButton type="submit" variant="tinted" sm disabled={confirmBlocked} label={primary.label} />
         </PostForm>}
-        {waits && primary?.kind === "confirm" && !primary.native && <KButton variant="primary" sm disabled={busy !== null || confirmBlocked} busy={busy === "confirm" ? "Working…" : false}
+        {waits && primary?.kind === "confirm" && !primary.native && <KButton variant="tinted" sm disabled={busy !== null || confirmBlocked} busy={busy === "confirm" ? "Working…" : false}
           onClick={() => { void run("confirm"); }} data-card-confirm label={primary.label} />}
         {waits && card.dismissable && <KButton variant="ghost" sm disabled={busy !== null} busy={busy === "dismiss" ? "Dismissing…" : false} onClick={() => { void run("dismiss"); }} data-card-dismiss label="Dismiss" />}
         {actionLinks.map(link => <KLinkButton key={link.href} variant="ghost" sm href={link.href} label={link.label} />)}

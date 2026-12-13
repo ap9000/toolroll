@@ -257,7 +257,7 @@ test("an agent's question is answered in place: the person picks the recommended
   expect(pane().querySelector("input:checked")).toBeNull();
   await act(async () => pane().querySelector<HTMLInputElement>('input[value="exp"]')!.click());
   expect(pane().textContent).toContain("Recommended");
-  const answer = [...pane().querySelectorAll("button")].find(one => one.textContent === "Answer")!;
+  const answer = pane().querySelector<HTMLButtonElement>(".k-acts button")!;
   await act(async () => { answer.click(); });
   await vi.waitFor(() => expect(document.querySelector("[data-work-said]")).not.toBeNull());
   expect(posts).toEqual([{ url: "/d/7/answer", body: "csrf=csrf-1&choice=exp" }]);
@@ -271,7 +271,7 @@ test("a refused answer stays in place and says nothing changed", async () => {
   await mount(view());
   await act(async () => document.querySelector<HTMLElement>('[data-row="q"]')!.click());
   await act(async () => pane().querySelector<HTMLInputElement>('input[value="exp"]')!.click());
-  await act(async () => { [...pane().querySelectorAll("button")].find(one => one.textContent === "Answer")!.click(); });
+  await act(async () => { pane().querySelector<HTMLButtonElement>(".k-acts button")!.click(); });
   await vi.waitFor(() => expect(pane().querySelector('[role="alert"]')).not.toBeNull());
   expect(pane().querySelector('[role="alert"]')?.textContent).toBe("Couldn’t answer: already answered — somebody got there first. Nothing changed.");
   window.history.replaceState(null, "", "/");
@@ -299,7 +299,8 @@ test("search with nothing found in a truncated read says so and offers every tas
 });
 
 test("the one Needs-you count moves when work does: the summary snapshot carries it, no list is read for it, and the rail, the dock and its sheet agree", async () => {
-  const { Rail, NeedsDock, publishNeeds } = await import("./shell.js");
+  const { Rail, publishNeeds } = await import("./shell.js");
+  const { NeedsDock } = await import("./phone-header.js");
   const href = "/?view=needs-you";
   const workspace = { version: 1, path: "/search", title: "Search", user: "alex", csrf: "c", sensitive: false, refreshUrl: "/search", receipt: null, projects: [], crew: [], crewTruncated: false,
     conversation: null, focus: null, result: null, catchUp: null, controls: null, notices: [], navigation: [{ label: "Work", href: "/", active: false, count: 3 }],
@@ -471,14 +472,14 @@ test("the server draws the list in the browser's order, and the browser hydrates
 });
 
 test("the phone's Needs-you sheet lists every waiting task and ask; its sort, in its header, asks the server again", async () => {
-  const { NeedsDock } = await import("./shell.js");
+  const { NeedsDock } = await import("./phone-header.js");
   const workspace = { navigation: [], needsYou: { count: 62, saturated: false, scope: null, label: "62 need you", href: "/?view=needs-you" } } as unknown as import("../browser-workspace.js").BrowserWorkspace;
   const asked: string[] = [];
   vi.stubGlobal("fetch", vi.fn(async (url: string) => { asked.push(url); return new Response(JSON.stringify({ view: many(url.includes("order=oldest") ? "oldest" : "newest") }), { status: 200 }); }));
   const host = document.createElement("div"); document.body.append(host); root = createRoot(host);
   await act(async () => root!.render(createElement(NeedsDock, { workspace })));
   await act(async () => { host.querySelector<HTMLButtonElement>(".k-dock-needs")!.click(); });
-  await act(async () => { await vi.waitFor(() => expect(document.querySelector(".so-needs-sheet .so-ti-t")).not.toBeNull()); });
+  await vi.waitFor(() => expect(document.querySelector(".so-needs-sheet .so-ti-t")).not.toBeNull());
   const sheet = document.querySelector(".so-needs-sheet")!;
   const titles = () => [...sheet.querySelectorAll(".so-ti-t")].map(one => one.textContent!.replace("Task ", "").replace("flow:", ""));
   // The waiting tasks (on the list's own rows) are listed too, not only the other asks; nothing is cut off.
@@ -702,7 +703,7 @@ test("a suggested choice waits for a pick before it can be submitted", async () 
   await mount(view());
   await act(async () => document.querySelector<HTMLElement>('[data-row="q"]')!.click());
   expect(pane().querySelector("input:checked")).toBeNull();
-  const submit = [...pane().querySelectorAll("button")].find(one => one.textContent === "Answer")!;
+  const submit = pane().querySelector<HTMLButtonElement>(".k-acts button")!;
   expect(submit.disabled).toBe(true);
   await act(async () => pane().querySelector<HTMLInputElement>('input[value="fixed"]')!.click());
   expect(submit.disabled).toBe(false);

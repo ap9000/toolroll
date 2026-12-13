@@ -51,7 +51,6 @@ public final class CardOverlayController {
     public var currentItemId: String? = nil
     public var onCycleCard: ((Int) -> Void)? = nil
     public var onDeferCard: (() -> Void)? = nil
-    public var onQuickOption: ((Int) -> Void)? = nil
 
     private weak var store: WorkbenchStore?
     private var panel: CardOverlayPanel?
@@ -318,13 +317,6 @@ public final class CardOverlayController {
             if mods == [.command] && event.keyCode == 37 {
                 self.onDeferCard?()
                 return nil
-            }
-            if mods == [.command] {
-                let optionIndexMap: [UInt16: Int] = [18: 0, 19: 1, 20: 2, 21: 3]
-                if let optIdx = optionIndexMap[event.keyCode] {
-                    self.onQuickOption?(optIdx)
-                    return nil
-                }
             }
             let editingText = self.panel?.firstResponder is NSTextView
             if !editingText && mods.isEmpty {

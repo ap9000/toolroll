@@ -15,8 +15,8 @@ import {
 import { bareOutPage } from "./bare-document.js";
 import type { LoginHelp } from "./login-help.js";
 
-function btn(label: string, options: { variant?: "primary" | "outline" | "ghost"; href?: string; type?: "button" | "submit"; className?: string } = {}): Html {
-  const cls = `k-btn k-btn-${options.variant ?? "outline"}${options.className ? ` ${options.className}` : ""}`;
+function btn(label: string, options: { variant?: "primary" | "tinted" | "ghost"; href?: string; type?: "button" | "submit"; className?: string } = {}): Html {
+  const cls = `k-btn k-btn-${options.variant ?? "tinted"}${options.className ? ` ${options.className}` : ""}`;
   const face = html`<span class="k-face">${label}</span>`;
   return options.href !== undefined
     ? html`<a class="${cls}" href="${options.href}">${face}</a>`
@@ -133,7 +133,7 @@ export function loginPage(
         attrs: { autocomplete: "username", autocapitalize: "none", spellcheck: "false", required: true, ...(sso === null ? { autofocus: true } : {}) },
       }),
       outField({ id: "login-password", label: "Password", name: "token", type: "password", attrs: { autocomplete: "current-password" } }),
-      btn("Sign in", { variant: sso === null ? "primary" : "outline", type: "submit", className: "k-wide" }),
+      btn("Sign in", { variant: sso === null ? "primary" : "tinted", type: "submit", className: "k-wide" }),
     ]),
     { signedOut: true, returnTo: returnTo === "/" ? null : returnTo, attrs: { class: "k-form" } },
   );

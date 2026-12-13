@@ -148,6 +148,22 @@ public struct InboxSidebarView: View {
 
                     if !store.settledRows.isEmpty {
                         historySection
+                    } else if activeTasks.isEmpty && activeChats.isEmpty && store.needsRows.isEmpty && !store.isLoading {
+                        let filtered = hasActiveFilter || !store.sidebarSearch.isEmpty
+                        ContentUnavailableView {
+                            Label(filtered ? "No matching threads" : "No threads yet",
+                                  systemImage: filtered ? Vocabulary.Symbols.search : Vocabulary.Symbols.lead)
+                        } actions: {
+                            if filtered {
+                                Button("Clear filters") {
+                                    store.sidebarSearch = ""
+                                    store.selectedProject = nil
+                                    store.teamFilter = .everyone
+                                }
+                            } else {
+                                Button("New task") { store.isNewTaskSheetOpen = true }
+                            }
+                        }
                     }
                 }
             }

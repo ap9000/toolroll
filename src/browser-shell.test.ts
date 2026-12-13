@@ -26,6 +26,7 @@ describe("the workspace document", () => {
     const parts = (view: object) => lazyPartsOf({ view: view as BrowserView });
     const area = { kind: "settings-area", sections: [{ id: "appearance" }] };
     const withPicker = { ...area, sections: [{ id: "appearance", gallery: gallery() }] };
+    expect(parts({ ...area, group: "general", sections: [{ id: "appearance", gallery: gallery(undefined, true) }] })).toEqual(["general"]);
     expect(parts(withPicker)).toEqual(["appearance"]);
     expect(parts({ kind: "welcome", gallery: gallery() })).toEqual(["appearance"]);
     expect(parts({ kind: "welcome" })).toEqual(["pages"]);
@@ -39,7 +40,8 @@ describe("the workspace document", () => {
     const appearance = browserPreloadPaths(["appearance"]).filter(path => !core.includes(path));
     expect(appearance).toHaveLength(1);
     expect(browserPreloadPaths(["settings"])).toHaveLength(2);
-    for (const part of ["settings", "pages"] as const) expect(browserPreloadPaths([part])).not.toContain(appearance[0]);
+    expect(browserPreloadPaths(["general"])).toHaveLength(2);
+    for (const part of ["general", "settings", "pages"] as const) expect(browserPreloadPaths([part])).not.toContain(appearance[0]);
   });
 
   test("a page the server drew: its markup replaces the native body, its env rides with it, and its scripts wait for the stylesheets", () => {

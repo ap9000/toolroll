@@ -140,7 +140,6 @@
 }
 .so-card-deck { min-width: 0; }
 .so-card-pager { display: flex; align-items: center; gap: var(--tr-space-sm); font: var(--tr-type-footnote); font-variant-numeric: tabular-nums; color: var(--tr-text-secondary); margin-bottom: var(--tr-space-sm); }
-.so-work .so-card-deck > .so-card-pager .k-btn-outline { background: var(--tr-surface-cell); }
 .so-card-pager .so-card-next .k-i { transform: rotate(180deg); }
 .so-work-cards { overflow: clip; background: var(--tr-surface-cell); border-radius: var(--tr-radius-card); }
 .so-work-slide { min-width: 0; padding: var(--tr-space-xl); overflow-wrap: anywhere; }
@@ -167,8 +166,8 @@
 [data-view] .so-work .so-work-slide :is(.so-home-plan, .so-home-do, .so-work-act-dock) { border: none; padding: 0; position: static; }
 [data-view] .so-work .so-work-slide .k-acts { gap: var(--tr-space-sm); }
 [data-view] .so-work .so-agent-quote, .so-work .so-report, .so-work .k-btn, .so-work .k-opt, .so-work .plan-sheet-done > li, .so-work .plan-sheet-steps > li::before, .so-work .k-tb { border: none; }
-.so-work .k-btn.k-btn-outline, .so-work .k-opt, .so-work .plan-sheet-steps > li::before { background: var(--tr-surface-raised); color: var(--tr-text-primary); }
-.so-work .k-btn-outline:hover, .so-work .k-opt:has(:checked) { background: var(--tr-selection); box-shadow: none; }
+.so-work .k-opt, .so-work .plan-sheet-steps > li::before { background: var(--tr-surface-raised); color: var(--tr-text-primary); }
+.so-work .k-opt:has(:checked) { background: var(--tr-selection); box-shadow: none; }
 .so-work .plan-group + .plan-group, .so-work details.approval-details { border: none; }
 .so-work .plan-group + .plan-group { margin-top: var(--tr-space-md); padding-top: var(--tr-space-xs); }
 .so-work .k-radios { min-width: 0; grid-template-columns: minmax(0, 1fr); }

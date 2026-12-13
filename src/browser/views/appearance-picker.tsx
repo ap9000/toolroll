@@ -50,6 +50,19 @@ export function AppearancePicker({ gallery, firstRun = false }: { gallery: Galle
       onChange={option => void choose({ ...value, [key]: option })} /></div>;
 
   return <div className="look" inert={busy}>
+    <style>{`
+.look h4 { font: var(--tr-type-headline); margin: 0 0 var(--tr-space-sm); }
+.look-options { display: flex; flex-wrap: wrap; gap: var(--tr-space-md); margin-block: var(--tr-space-md); }
+.look-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 128px), 1fr)); gap: var(--tr-space-md); margin-bottom: var(--tr-space-lg); }
+.look-grid button { min-width: 0; height: auto; padding: 0; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; white-space: normal; }
+.look-grid button[aria-checked=true] { font-weight: 600; }
+.look-sample { display: grid; grid-template-columns: 1fr auto 10px; gap: 8px; align-items: center; padding: 12px; border-radius: var(--tr-radius-card); margin-bottom: 6px; text-align: left; }
+.look-sample b { font: var(--tr-type-title2); }
+.look-sample code { padding: 3px 5px; border-radius: var(--tr-radius-sm); font-family: var(--tr-font-mono); }
+.look-sample > i { height: 20px; }
+.look-sample > span { grid-column: 1/-1; display: flex; height: 12px; }
+.look-sample > span i { flex: 1; }
+`}</style>
     <div className="look-options">
       {segment("Color scheme", "scheme", ["Auto", "Light", "Dark"])}
       {segment("Interface style", "interface", ["Glass", "Classic"])}

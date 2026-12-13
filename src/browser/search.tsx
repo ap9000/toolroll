@@ -10,13 +10,13 @@ import type { BrowserWorkspace } from "../browser-workspace.js";
 import { KButton, KChip, KIcon, KInput } from "./ui/kit/index.js";
 import { isPhone } from "./ui/kit/behavior.js";
 import type { ChipTone } from "../design/kit.js";
-import { OPEN_SEARCH_EVENT, ShellOverlay } from "./shell.js";
 import { ROADMAP_KEY_EVENT, type RoadmapShortcutAction } from "../keymap-global.js";
 
 export type SearchEntry = { kind: "task" | "library" | "roadmap" | "project" | "chat" | "setting" | "page" | "action"; title: string; sub: string; href: string; chip?: { word: string; tone: ChipTone } | null; also?: string; legacy?: boolean; needs?: boolean; roadmapAction?: RoadmapShortcutAction };
 
 /** Every place a person might look for, by the name they'd type; `also` holds the other words that should find it. */
 export const DESTINATIONS: readonly (readonly [title: string, href: string, where: string, also?: string])[] = [
+  ["Keyboard Shortcuts", "/settings?section=shortcuts", "Settings", "keys hotkeys rebind"],
   ["Computers", "/settings/computers", "Settings → Computers", "builder builders runner fleet connect toolroll up register retire start a builder"],
   ["Models", "/settings/models", "Settings → Agents and models", "planner builder reviewer opus sonnet haiku codex model per phase"],
   ["Lead and subagents", "/settings/lead", "Settings → Agents and models", "lead chat subagent"],
@@ -157,31 +157,7 @@ export function searchResults(workspace: BrowserWorkspace, raw: string): SearchE
     ...hits.filter(one => one.kind === "chat").slice(0, 3), ...places, ...(matchedActions.length > 0 ? matchedActions : actions.slice(-2))];
 }
 
-/** The ⌘K panel. Opens on ⌘K / Ctrl+K and on the rail's or the phone header's Search. */
-export function SearchMenu({ workspace }: { workspace: BrowserWorkspace }) {
-  const [trigger, setTrigger] = useState<HTMLElement | null | false>(false);
-  useEffect(() => {
-    if (workspace.sensitive) return;
-    const keys = (event: KeyboardEvent) => {
-      if (!(event.metaKey || event.ctrlKey) || event.altKey || event.key.toLowerCase() !== "k") return;
-      if (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable="true"], [role="textbox"]') && !event.target.closest(".so-cmdk")) return;
-      event.preventDefault();
-      setTrigger(open => open === false ? (document.activeElement instanceof HTMLElement ? document.activeElement : null) : false);
-    };
-    const opened = (event: Event) => {
-      // The search page is already open: its own box takes the words.
-      if (window.location.pathname === "/search") { document.getElementById("search-page-q")?.focus(); return; }
-      setTrigger((event as CustomEvent<HTMLElement | null>).detail ?? null);
-    };
-    window.addEventListener("keydown", keys);
-    window.addEventListener(OPEN_SEARCH_EVENT, opened);
-    return () => { window.removeEventListener("keydown", keys); window.removeEventListener(OPEN_SEARCH_EVENT, opened); };
-  }, [workspace.sensitive]);
-  if (workspace.sensitive || trigger === false) return null;
-  return <SearchPanel workspace={workspace} trigger={trigger} onClose={() => setTrigger(false)} />;
-}
-
-function SearchPanel({ workspace, trigger, onClose }: { workspace: BrowserWorkspace; trigger: HTMLElement | null; onClose: () => void }) {
+export function SearchPanel({ workspace, onClose }: { workspace: BrowserWorkspace; onClose: () => void }) {
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
   const listId = useId();
@@ -226,14 +202,15 @@ function SearchPanel({ workspace, trigger, onClose }: { workspace: BrowserWorksp
   };
   const all = `/search${query.trim() ? `?q=${encodeURIComponent(query.trim())}` : ""}`;
   let last: string | null = null;
-  return <ShellOverlay className="so-cmdk" label="Search" trigger={trigger} onClose={onClose}>
+  return <>
     <div className="so-cmdk-h"><KIcon name="search" />
       <label className="k-sr" htmlFor={`${listId}-q`}>Search tasks, Library, projects, chats and settings</label>
       <KInput id={`${listId}-q`} className="so-cmdk-in" type="search" autoFocus autoComplete="off" spellCheck={false} placeholder="Search or type a command"
         role="combobox" aria-expanded="true" aria-controls={listId} aria-activedescendant={results.length > 0 ? `${listId}-${selected}` : undefined}
         value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => {
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
           if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); if (results.length) setSelected(at => (at + (event.key === "ArrowDown" ? 1 : results.length - 1)) % results.length); }
-          if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); go(results[selected]); }
+          if (event.key === "Enter") { event.preventDefault(); go(results[selected]); }
         }} />
       <KButton variant="ghost" sm={!isPhone()} iconOnly="x" label="Close" className="so-cmdk-x" data-k-close="" />
     </div>
@@ -255,5 +232,5 @@ function SearchPanel({ workspace, trigger, onClose }: { workspace: BrowserWorksp
     </div>
     <div className="so-cmdk-f"><span className="k-desk-only"><kbd className="so-kbd">↑</kbd><kbd className="so-kbd">↓</kbd> move</span><span className="k-desk-only"><kbd className="so-kbd">↵</kbd> open</span>
       <span className="k-grow" /><a className="k-link" href={all}>{total > shown ? `See all ${total} results` : "See all results"}</a></div>
-  </ShellOverlay>;
+  </>;
 }

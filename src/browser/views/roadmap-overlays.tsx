@@ -549,7 +549,7 @@ function PromoteItemSheet({
             {stale && (
               <>
                 {" "}
-                <KButton variant="outline" sm label="Reload preview" onClick={() => { void loadPreview(); }} />
+                <KButton sm label="Reload preview" onClick={() => { void loadPreview(); }} />
               </>
             )}
           </KNotice>
@@ -809,7 +809,7 @@ function DisplayOptionsPopover({
                 <KButton
                   key={prop}
                   sm
-                  variant={active ? "outline" : "ghost"}
+                  variant={active ? "tinted" : "ghost"}
                   aria-pressed={active}
                   label={PROPERTY_LABELS[prop]}
                   onClick={() => toggleProp(prop)}
@@ -823,7 +823,7 @@ function DisplayOptionsPopover({
           <KButton variant="ghost" sm label="Reset" onClick={resetDisplay} />
           {board.canEdit && (
             <KButton
-              variant="outline"
+              variant="tinted"
               sm
               label="Set default for everyone"
               busy={savingDefault ? "Saving…" : false}
@@ -917,7 +917,7 @@ function FilterMenuPopover({
               value={aiPrompt}
               onChange={e => setAiPrompt(e.target.value)}
             />
-            <KButton variant="outline" sm type="submit" label="Preview" busy={aiBusy ? "…" : false} disabled={aiBusy || aiPrompt.trim() === ""} />
+            <KButton sm type="submit" label="Preview" busy={aiBusy ? "…" : false} disabled={aiBusy || aiPrompt.trim() === ""} />
           </div>
           {aiError && <KNotice>{aiError}</KNotice>}
           {aiPreview && (
@@ -925,7 +925,7 @@ function FilterMenuPopover({
               <KNote>{aiPreview.explanation}</KNote>
               <div className="rm-form-actions">
                 <KButton variant="ghost" sm label="Dismiss" onClick={() => setAiPreview(null)} />
-                <KButton variant="outline" sm label="Apply preview" onClick={applyAiPreview} />
+                <KButton sm label="Apply preview" onClick={applyAiPreview} />
               </div>
             </div>
           )}
@@ -1030,7 +1030,7 @@ function FilterMenuPopover({
             value={labelDraft}
             onChange={e => setLabelDraft(e.target.value)}
           />
-          <KButton variant="outline" sm type="submit" label="Add" />
+          <KButton sm type="submit" label="Add" />
         </form>
 
         <form
@@ -1043,7 +1043,7 @@ function FilterMenuPopover({
             value={actorDraft}
             onChange={e => setActorDraft(e.target.value)}
           />
-          <KButton variant="outline" sm type="submit" label="Set" />
+          <KButton sm type="submit" label="Set" />
         </form>
 
         <div className="rm-pop-switches">
@@ -1061,7 +1061,7 @@ function FilterMenuPopover({
 
         <div className="rm-pop-foot">
           <KButton variant="ghost" sm label="Clear all" onClick={() => onChange({})} />
-          <KButton variant="outline" sm label="Done" onClick={onClose} />
+          <KButton sm label="Done" onClick={onClose} />
         </div>
       </div>
     </KOverlay>
@@ -1292,7 +1292,7 @@ function ImportMarkdownSheet({
           </div>
           <div className="rm-form-actions">
             <KButton variant="ghost" label="Cancel" onClick={onClose} />
-            <KButton variant="outline" type="submit" label="Preview import" busy={busy && !preview ? "Checking…" : false} disabled={busy} />
+            <KButton type="submit" label="Preview import" busy={busy && !preview ? "Checking…" : false} disabled={busy} />
             {preview && (
               <KButton
                 variant="primary"
@@ -1445,7 +1445,7 @@ function BoardManageSheet({
                 {ids => <KInput id={ids.id} value={splitName} onChange={e => setSplitName(e.target.value)} placeholder="Defaults to project name" maxLength={80} />}
               </KField>
               <div className="rm-form-actions">
-                <KButton variant="outline" type="submit" label="Split project board" busy={busy ? "Splitting…" : false} disabled={busy || !splitRepo} />
+                <KButton type="submit" label="Split project board" busy={busy ? "Splitting…" : false} disabled={busy || !splitRepo} />
               </div>
             </form>
           </section>
@@ -1624,7 +1624,7 @@ function QuickActionPopover({
             {columns.map(col => (
               <KButton
                 key={col.id}
-                variant={col.id === item.columnId ? "outline" : "ghost"}
+                variant={col.id === item.columnId ? "tinted" : "ghost"}
                 sm
                 label={col.name}
                 disabled={busy}
@@ -1639,7 +1639,7 @@ function QuickActionPopover({
             {QUICK_PRIORITY_ITEMS.map(([p, label]) => (
               <KButton
                 key={p}
-                variant={item.priority === p ? "outline" : "ghost"}
+                variant={item.priority === p ? "tinted" : "ghost"}
                 sm
                 label={label}
                 disabled={busy}
@@ -1684,7 +1684,7 @@ function QuickActionPopover({
                 {item.labels.map(l => (
                   <KButton
                     key={`${l.k}=${l.v}`}
-                    variant="outline"
+                    variant="tinted"
                     sm
                     label={`Remove ${l.k}=${l.v}`}
                     disabled={busy}
@@ -1710,7 +1710,7 @@ function QuickActionPopover({
                 value={text}
                 onChange={e => setText(e.target.value)}
               />
-              <KButton variant="outline" sm type="submit" label="Remove" disabled={busy || text.trim() === ""} />
+              <KButton sm type="submit" label="Remove" disabled={busy || text.trim() === ""} />
             </form>
           </div>
         )}
@@ -1792,7 +1792,7 @@ function QuickActionPopover({
         {action === "project" && item && (
           <div className="rm-form-stack">
             <KButton
-              variant={item.repo === null ? "outline" : "ghost"}
+              variant={item.repo === null ? "tinted" : "ghost"}
               sm
               label="No project"
               disabled={busy}
@@ -1801,7 +1801,7 @@ function QuickActionPopover({
             {projects.map(p => (
               <KButton
                 key={p.path}
-                variant={item.repo === p.path ? "outline" : "ghost"}
+                variant={item.repo === p.path ? "tinted" : "ghost"}
                 sm
                 label={p.name}
                 disabled={busy}
@@ -1834,7 +1834,7 @@ function QuickActionPopover({
         {action === "go-project" && (
           <div className="rm-form-stack">
             <KButton
-              variant={!filter?.repo ? "outline" : "ghost"}
+              variant={!filter?.repo ? "tinted" : "ghost"}
               sm
               label="All projects"
               onClick={() => { onSelectFilterRepo?.(undefined); onClose(); }}
@@ -1842,7 +1842,7 @@ function QuickActionPopover({
             {projects.map(p => (
               <KButton
                 key={p.path}
-                variant={filter?.repo === p.path ? "outline" : "ghost"}
+                variant={filter?.repo === p.path ? "tinted" : "ghost"}
                 sm
                 label={p.name}
                 onClick={() => { onSelectFilterRepo?.(p.path); onClose(); }}
@@ -1854,7 +1854,7 @@ function QuickActionPopover({
         {action === "go-views" && (
           <div className="rm-form-stack">
             <KButton
-              variant={!activeViewId ? "outline" : "ghost"}
+              variant={!activeViewId ? "tinted" : "ghost"}
               sm
               label="All items"
               onClick={() => { onSelectView?.(null); onClose(); }}
@@ -1862,7 +1862,7 @@ function QuickActionPopover({
             {(views ?? []).map(v => (
               <KButton
                 key={v.id}
-                variant={activeViewId === v.id ? "outline" : "ghost"}
+                variant={activeViewId === v.id ? "tinted" : "ghost"}
                 sm
                 label={v.name}
                 onClick={() => { onSelectView?.(v); onClose(); }}
@@ -1870,7 +1870,7 @@ function QuickActionPopover({
             ))}
             {onRequestSaveView && (
               <KButton
-                variant="outline"
+                variant="tinted"
                 sm
                 label="Save current view…"
                 onClick={onRequestSaveView}

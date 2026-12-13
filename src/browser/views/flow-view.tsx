@@ -364,7 +364,7 @@ function CardPeople({ card, view, csrf, apply }: { card: BrowserFlowCard; view: 
       </select></label>
       : card.owner !== null && <p className="flex items-center gap-2 text-body"><Face name={card.owner} /> Owned by {card.owner}</p>}
     <div className="flex flex-wrap items-center gap-2">
-      {view.canEdit && card.state === "active" && card.owner === null && <Button size="sm" variant="outline" disabled={busy} onClick={() => void act("assign", { owner: view.me })}>Take it</Button>}
+      {view.canEdit && card.state === "active" && card.owner === null && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void act("assign", { owner: view.me })}>Take it</Button>}
       {others.length > 0 && <span className="flex items-center gap-1 text-caption text-muted-foreground font-normal">{others.slice(0, 5).map(name => <Face key={name} name={name} />)}{others.length === 1 ? " follows it" : " follow it"}</span>}
       {view.canEdit && card.owner !== view.me && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void act("watch", { watching: card.watching ? "no" : "yes" })} aria-pressed={card.watching}>
         {card.watching ? <><BellOff className="size-4" />Stop following</> : <><Bell className="size-4" />Follow</>}</Button>}
@@ -423,11 +423,11 @@ function ChooseBox({ choose, base, csrf, apply }: { choose: NonNullable<BrowserF
     {choose.items !== undefined && <SentItems items={choose.items} />}
     {choose.links.length > 0 && <SentLinks links={choose.links} />}
     {!choose.mine ? <p className="text-[12.5px] text-muted-foreground">Waiting for {choose.person} to choose.</p> : <>
-      <div className="flex flex-wrap gap-2">{choose.options.map(option => <Button key={option.choice} size="sm" variant={option.choice === 0 ? "default" : "outline"} disabled={busy}
+      <div className="flex flex-wrap gap-2">{choose.options.map(option => <Button key={option.choice} size="sm" variant={option.choice === 0 ? "default" : "secondary"} disabled={busy}
         onClick={() => void act({ choice: String(option.choice), label: option.label, entry: String(choose.entry) })} data-flow-choice={option.choice}>{option.label}</Button>)}</div>
       {choose.reply && <>
         <Textarea value={note} onChange={event => setNote(event.target.value)} rows={2} maxLength={4000} placeholder="Or say what you'd change" aria-label="What you'd change" />
-        <Button size="sm" variant="outline" className="self-start" disabled={busy || note.trim() === ""} onClick={() => void act({ note, entry: String(choose.entry) })}>Send reply</Button>
+        <Button size="sm" variant="secondary" className="self-start" disabled={busy || note.trim() === ""} onClick={() => void act({ note, entry: String(choose.entry) })}>Send reply</Button>
       </>}
     </>}
   </div>;
@@ -460,7 +460,7 @@ function CardPanel({ card, view, csrf, apply, onAllowBrowser }: { card: BrowserF
     {card.description !== null && <p className="whitespace-pre-wrap text-body">{card.description}</p>}
     {card.waiting !== null && card.question == null && card.choose == null && card.state === "active" && <p className="rounded-md bg-muted px-3 py-2 text-body">{card.waiting}{card.deadline != null && <span className="block text-muted-foreground">{deadlineWords(card.deadline, renderNow(), renderZone())}</span>}</p>}
     {card.browserWait === true && card.state === "active" && view.canEdit && view.browser?.canApprove !== false && (onAllowBrowser !== undefined
-      ? <Button size="sm" variant="outline" className="self-start phone:min-h-11" onClick={onAllowBrowser} data-card-allow-browser>Allow browser</Button>
+      ? <Button size="sm" variant="secondary" className="self-start phone:min-h-11" onClick={onAllowBrowser} data-card-allow-browser>Allow browser</Button>
       : <a className="text-body font-medium text-primary underline-offset-4 hover:underline" href={`${view.flow.href}?browser=1`} data-card-allow-browser>Allow browser</a>)}
     {card.question != null && <SubagentQuestion question={card.question} csrf={csrf} apply={apply} />}
     {card.choose != null && <ChooseBox choose={card.choose} base={`${view.flow.href}/cards/${card.id}`} csrf={csrf} apply={apply} />}
@@ -488,7 +488,7 @@ function CardPanel({ card, view, csrf, apply, onAllowBrowser }: { card: BrowserF
       <Textarea id="flow-note" value={note} onChange={event => setNote(event.target.value)} placeholder="What should change? (needed to send it back)" rows={3} />
       <div className="flex flex-wrap gap-2">
         <Button size="sm" disabled={busy || (card.draft !== null && draftText.trim() === "")} onClick={() => void act(`${base}/decide`, { decision: "approve", note, ...(card.draft === null ? {} : { draft: draftText }) })}>{NEEDS.card.action.label}</Button>
-        {stage?.onFail !== null && stage?.onFail !== undefined && <Button size="sm" variant="outline" disabled={busy || note.trim() === ""} onClick={() => void act(`${base}/decide`, { decision: "send-back", note })}>Send back</Button>}
+        {stage?.onFail !== null && stage?.onFail !== undefined && <Button size="sm" variant="secondary" disabled={busy || note.trim() === ""} onClick={() => void act(`${base}/decide`, { decision: "send-back", note })}>Send back</Button>}
       </div>
     </div>}
     {view.canEdit && card.state === "active" && <div className="flex flex-col gap-2">
@@ -504,7 +504,7 @@ function CardPanel({ card, view, csrf, apply, onAllowBrowser }: { card: BrowserF
         <span className="break-words"><span className="font-medium">{call.who}</span> · {call.words}</span>
         <span className="text-muted-foreground">{call.outcome}{call.why !== "" && call.state !== "refused" ? ` · ${call.why}` : ""}</span>
         {call.result !== null && call.result !== "" && (call.state === "done" || call.state === "failed") && <span className="mt-0.5 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded bg-muted px-2 py-1 text-caption font-normal">{call.result}</span>}
-        {call.undo != null && call.subagent !== undefined && <Button size="sm" variant="outline" className="mt-1 self-start" disabled={busy} data-subagent-undo={call.id}
+        {call.undo != null && call.subagent !== undefined && <Button size="sm" variant="secondary" className="mt-1 self-start" disabled={busy} data-subagent-undo={call.id}
           onClick={() => void act(`/settings/lead/subagents/${call.subagent}/week`, { op: "undo", id: String(call.id) })}>Undo with {call.undo}</Button>}
       </li>)}</ol>
     </details>}
@@ -556,7 +556,7 @@ function SortSettings({ sort, others, ready, set }: { sort: SortSettingsValue; o
           {others.map(zone => <option key={zone.id} value={zone.id}>Goes to {zone.title}</option>)}
         </select>
       </div>)}
-      {sort.answers.length < 12 && <Button size="sm" variant="outline" className="self-start" onClick={() => set({ ...sort, answers: [...sort.answers, { answer: "", means: "", to: "" }] })}><Plus className="size-4" />Add an answer</Button>}
+      {sort.answers.length < 12 && <Button size="sm" variant="secondary" className="self-start" onClick={() => set({ ...sort, answers: [...sort.answers, { answer: "", means: "", to: "" }] })}><Plus className="size-4" />Add an answer</Button>}
     </div>
     <Field label="Acts on its own when" hint="Below this, the card takes the not-sure path.">
       <select className={SELECT} value={String(sort.sureAt)} onChange={event => set({ ...sort, sureAt: Number(event.target.value) })} aria-label="Acts on its own when">
@@ -576,7 +576,7 @@ function SortSettings({ sort, others, ready, set }: { sort: SortSettingsValue; o
           <Input value={one.question} maxLength={300} placeholder={one.kind === "score" ? "How urgent is this?" : "Is the customer asking for money back?"} onChange={event => note(index, { question: event.target.value })} aria-label={`Note ${index + 1}: question`} />
           {one.kind === "score" && <Textarea rows={3} value={(one.levels ?? []).join("\n")} onChange={event => note(index, { levels: event.target.value.split("\n") })} placeholder={"One level per line, lowest first"} aria-label={`Note ${index + 1}: levels, lowest first`} />}
         </div>)}
-        {sort.notes.length < 3 && <Button size="sm" variant="outline" className="self-start" onClick={() => set({ ...sort, notes: [...sort.notes, { id: "", kind: "yes-no", question: "", levels: null }] })}><Plus className="size-4" />Add a note</Button>}
+        {sort.notes.length < 3 && <Button size="sm" variant="secondary" className="self-start" onClick={() => set({ ...sort, notes: [...sort.notes, { id: "", kind: "yes-no", question: "", levels: null }] })}><Plus className="size-4" />Add a note</Button>}
       </div>
     </details>
   </>;
@@ -604,7 +604,7 @@ function RequestSettings({ request, view, csrf, apply, set }: { request: Request
         <Input value={value} maxLength={500} onChange={event => header(index, name, event.target.value)} className="font-mono text-mono" placeholder="Bearer {{secret.API_TOKEN}}" aria-label={`Header ${index + 1} value`} />
         <Button variant="ghost" size="icon" onClick={() => set({ ...request, headers: Object.fromEntries(headers.filter((_, at) => at !== index)) })} aria-label={`Remove header ${name || index + 1}`}><X className="size-4" /></Button>
       </div>)}
-      {headers.length < 10 && <Button size="sm" variant="outline" className="self-start" onClick={() => set({ ...request, headers: { ...request.headers, [`X-Header-${headers.length + 1}`]: "" } })}><Plus className="size-4" />Add a header</Button>}
+      {headers.length < 10 && <Button size="sm" variant="secondary" className="self-start" onClick={() => set({ ...request, headers: { ...request.headers, [`X-Header-${headers.length + 1}`]: "" } })}><Plus className="size-4" />Add a header</Button>}
     </div>
     {request.method !== "GET" && request.method !== "DELETE" && <Field label="What it sends" hint="JSON is sent as JSON, with fill-ins inside its strings; anything else as plain text.">
       <Textarea rows={5} value={request.body ?? ""} maxLength={8000} onChange={event => set({ ...request, body: event.target.value })} className="font-mono text-mono" aria-label="What it sends" />
@@ -631,7 +631,7 @@ function SecretsBox({ view, csrf, apply, words, chosen, choose }: { view: Browse
         <Input value={secret.name} onChange={event => setSecret({ ...secret, name: event.target.value.toUpperCase().replace(/[^A-Z0-9_]/g, "_") })} className="w-32 shrink-0 font-mono text-mono" placeholder="API_TOKEN" aria-label="Secret name" />
         <Input type="password" autoComplete="off" value={secret.value} onChange={event => setSecret({ ...secret, value: event.target.value })} placeholder="Its value (empty removes it)" aria-label="Secret value" />
       </div>
-      <Button size="sm" variant="outline" className="self-start" disabled={busy || secret.name === ""} onClick={async () => {
+      <Button size="sm" variant="secondary" className="self-start" disabled={busy || secret.name === ""} onClick={async () => {
         setBusy(true); const result = await send(`${view.flow.href}/secrets`, secret, csrf); setBusy(false); apply(result);
         if (result.ok) { if (choose !== undefined && secret.value.trim() !== "" && !picked.includes(secret.name)) choose([...picked, secret.name]); setSecret({ name: "", value: "" }); }
       }}>Save secret</Button>
@@ -650,7 +650,7 @@ function Answers({ routes, others, set, hint }: { routes: { answer: string; to: 
         {others.map(one => <option key={one.id} value={one.id}>{one.title}</option>)}</select>
       <Button variant="ghost" size="icon" onClick={() => set(routes.filter((_, at) => at !== index))} aria-label={`Remove ${route.answer || `answer ${index + 1}`}`}><X className="size-4" /></Button>
     </div>)}
-    {routes.length < 12 && others.length > 0 && <Button size="sm" variant="outline" className="self-start" onClick={() => set([...routes, { answer: "", to: others[0]!.id }])}><Plus className="size-4" />Add an answer</Button>}
+    {routes.length < 12 && others.length > 0 && <Button size="sm" variant="secondary" className="self-start" onClick={() => set([...routes, { answer: "", to: others[0]!.id }])}><Plus className="size-4" />Add an answer</Button>}
   </div>;
 }
 
@@ -665,7 +665,7 @@ function SubagentQuestion({ question, csrf, apply }: { question: NonNullable<Bro
     <p className="break-words text-body font-medium">{question.question}</p>
     {call !== null && <p className="text-[12.5px] text-muted-foreground" data-subagent-call-why>{call.why !== "" && <>{call.why} </>}({call.rule})</p>}
     {question.mine && <>
-      {question.options.length > 0 && <div className="flex flex-wrap gap-2">{question.options.map((one, at) => <Button key={one.id} size="sm" variant={call !== null && at === 0 ? "default" : "outline"} disabled={busy} onClick={() => void answer({ choice: one.id })}>{one.label}</Button>)}</div>}
+      {question.options.length > 0 && <div className="flex flex-wrap gap-2">{question.options.map((one, at) => <Button key={one.id} size="sm" variant={call !== null && at === 0 ? "default" : "secondary"} disabled={busy} onClick={() => void answer({ choice: one.id })}>{one.label}</Button>)}</div>}
       <Textarea value={text} onChange={event => setText(event.target.value)} rows={2} maxLength={2000} placeholder={call === null ? "Or answer in your words" : `Or tell ${question.from.split(" · ")[0]} what to do instead`} aria-label="Your answer" />
       <Button size="sm" className="self-start" disabled={busy || text.trim() === ""} onClick={() => void answer({ text })}>Answer</Button>
     </>}
@@ -859,7 +859,7 @@ function ZonePanel({ stage, stages, view, csrf, apply, update, remove, makeStart
         onClick={() => update({ zone: { ...stage.zone, color } })} />)}</div>
     </div>
     <div className="flex flex-wrap gap-2 pt-1">
-      {view.start !== stage.id && <Button variant="outline" size="sm" onClick={makeStart}>New cards start here</Button>}
+      {view.start !== stage.id && <Button variant="secondary" size="sm" onClick={makeStart}>New cards start here</Button>}
       <Button variant="ghost" size="sm" className="text-destructive" onClick={remove} disabled={stages.length <= 1}>Delete zone</Button>
     </div>
   </div>;
@@ -880,7 +880,7 @@ function ChooseSettings({ options, others, set }: { options: { label: string; to
       </select>
       {options.length > 2 && <Button type="button" variant="ghost" size="icon" onClick={() => set(options.filter((_, at) => at !== index))} aria-label={`Remove button ${index + 1}`}><X className="size-4" /></Button>}
     </div>)}
-    {options.length < 4 && <Button type="button" variant="outline" size="sm" className="self-start" onClick={() => set([...options, { label: "", to: others[0]?.id ?? "end" }])}><Plus className="size-4" />Add a button</Button>}
+    {options.length < 4 && <Button type="button" variant="secondary" size="sm" className="self-start" onClick={() => set([...options, { label: "", to: others[0]?.id ?? "end" }])}><Plus className="size-4" />Add a button</Button>}
   </div>;
 }
 
@@ -946,7 +946,7 @@ function CopyLine({ label, value }: { label: string; value: string }) {
   const copy = () => { void navigator.clipboard?.writeText(value).then(() => setSaid(`${label} copied.`), () => setSaid("Select it and copy it by hand.")); };
   return <div className="grid gap-1"><span className="text-caption">{label}</span>
     <div className="flex gap-2"><Input readOnly value={value} className="h-8 font-mono text-mono" onFocus={event => event.target.select()} aria-label={label} />
-      <Button type="button" size="sm" variant="outline" onClick={copy} aria-label={`Copy ${label.toLowerCase()}`}><Copy className="size-3.5" /></Button></div>
+      <Button type="button" size="sm" variant="secondary" onClick={copy} aria-label={`Copy ${label.toLowerCase()}`}><Copy className="size-3.5" /></Button></div>
     {said !== null && <p className="k-note" role="status">{said}</p>}</div>;
 }
 
@@ -966,7 +966,7 @@ function RevealBox({ kind, reveal, onDone }: { kind: string; reveal: Reveal; onD
       : kind === "standard" ? "Give the sender the address and the secret (whsec_…): it signs each delivery the Standard Webhooks way."
       : kind === "github-style" ? "Give the sender the address and the secret: it signs each delivery's body with HMAC-SHA256 in an X-Hub-Signature-256: sha256=… header."
       : "Post JSON to the address. A title field becomes the card's title; description, its details. Anyone with the address can post: choose who signs it to close that."}</p>
-    <Button type="button" size="sm" variant="outline" className="self-start" onClick={onDone}>Done</Button>
+    <Button type="button" size="sm" variant="secondary" className="self-start" onClick={onDone}>Done</Button>
   </div>;
 }
 
@@ -1118,7 +1118,7 @@ function TriggerSettings({ view, csrf, apply }: { view: BrowserFlowView; csrf: s
       <form className="flex flex-col gap-2" onSubmit={event => { event.preventDefault(); void act(`${view.flow.href}/hooks-address`, { address }); }}>
         <Field label="Public webhook address" hint="The https site your reverse proxy (Caddy, for example) serves. Have it pass only paths starting /hooks/ to this console.">
           <Input value={address} onChange={event => setAddress(event.target.value)} placeholder="https://hooks.example.com" /></Field>
-        <Button type="submit" size="sm" variant="outline" className="self-start" disabled={busy}>Save address</Button>
+        <Button type="submit" size="sm" variant="secondary" className="self-start" disabled={busy}>Save address</Button>
       </form>
     </div>
   </details>;
@@ -1140,7 +1140,7 @@ const stepUpReady = (view: BrowserFlowView, password: string, passwordless = fal
 function CredentialAction({ view, label, busy, className, onConfirm }: { view: BrowserFlowView; label: string; busy: boolean; className?: string; onConfirm: (password: string) => Promise<boolean> }) {
   const [asking, setAsking] = useState(false);
   const [password, setPassword] = useState("");
-  if (!asking) return <Button size="sm" variant="outline" className={className} disabled={busy} onClick={() => setAsking(true)}>{label}</Button>;
+  if (!asking) return <Button size="sm" variant="secondary" className={className} disabled={busy} onClick={() => setAsking(true)}>{label}</Button>;
   return <span className="flex w-full flex-wrap items-end gap-2" data-credential-action>
     <StepUp view={view} password={password} setPassword={setPassword} credential />
     <Button size="sm" disabled={busy || !stepUpReady(view, password)} onClick={() => void onConfirm(password).then(done => { if (done) { setAsking(false); setPassword(""); } })}>{label}</Button>
@@ -1199,9 +1199,9 @@ function WebhookSigning({ trigger, view, csrf, apply, onReveal }: { trigger: Bro
       <StepUp view={view} password={password} setPassword={setPassword} />
       <div className="flex flex-wrap gap-1.5">
         {changing && <Button type="button" size="sm" disabled={busy || !ready} onClick={() => void go("sender", { sender })}>Change who signs it</Button>}
-        {!changing && hook.makesSecret && <Button type="button" size="sm" variant="outline" disabled={busy || !ready} onClick={() => void go("setup", {})} data-trigger-setup>{hook.ready ? "Replace secret" : "Set up"}</Button>}
+        {!changing && hook.makesSecret && <Button type="button" size="sm" variant="secondary" disabled={busy || !ready} onClick={() => void go("setup", {})} data-trigger-setup>{hook.ready ? "Replace secret" : "Set up"}</Button>}
         {!changing && words !== undefined && <Button type="button" size="sm" disabled={busy || !ready || secret.trim() === ""} onClick={() => void go("secret", { secret })}>{hook.ready ? "Replace secret" : "Save secret"}</Button>}
-        {!changing && hook.scope !== null && (project.trim() !== (hook.scope.project ?? "") || team.trim() !== (hook.scope.team ?? "")) && <Button type="button" size="sm" variant="outline" disabled={busy || !ready} onClick={() => void go("scope", { project, team })} data-trigger-save-scope>Save project</Button>}
+        {!changing && hook.scope !== null && (project.trim() !== (hook.scope.project ?? "") || team.trim() !== (hook.scope.team ?? "")) && <Button type="button" size="sm" variant="secondary" disabled={busy || !ready} onClick={() => void go("scope", { project, team })} data-trigger-save-scope>Save project</Button>}
       </div>
     </div>
   </details>;
@@ -1432,7 +1432,7 @@ function TriggersPanel({ view, csrf, apply, focus, onPress }: { view: BrowserFlo
       {trigger.hook?.dropped != null && <div className="mt-2 flex flex-col gap-1.5 rounded-md border border-attention/50 p-2" data-trigger-dropped>
         <p className="text-body font-medium">{trigger.hook.dropped.count === 1 ? "1 delivery was" : `${trigger.hook.dropped.count} deliveries were`} turned away since {ago(trigger.hook.dropped.since)}: too many were already waiting.</p>
         <p className="text-caption text-muted-foreground font-normal">{trigger.hook.dropped.resend}</p>
-        <Button size="sm" variant="outline" className="self-start" disabled={busy} onClick={() => void act(`${base}/${trigger.id}/dropped`, trigger.kind)}>Clear</Button>
+        <Button size="sm" variant="secondary" className="self-start" disabled={busy} onClick={() => void act(`${base}/${trigger.id}/dropped`, trigger.kind)}>Clear</Button>
       </div>}
       {trigger.hook?.sender != null && <WebhookSigning trigger={trigger} view={view} csrf={csrf} apply={apply} onReveal={revealed => setReveal({ kind: trigger.hook?.sender ?? trigger.kind, reveal: revealed })} />}
       {trigger.hook?.sender == null && trigger.hook?.needsSecret === true && !trigger.hook.ready && <LinearSecret trigger={trigger} view={view} csrf={csrf} apply={apply} />}
@@ -1440,7 +1440,7 @@ function TriggersPanel({ view, csrf, apply, focus, onPress }: { view: BrowserFlo
         {trigger.button !== null && trigger.state === "active" && <Button size="sm" onClick={() => onPress(trigger.id)}>Start</Button>}
         {trigger.button !== null && <CredentialAction view={view} busy={busy} label={trigger.shared ? "New form link" : "Share as a form"} onConfirm={password => act(`${base}/${trigger.id}/share`, "form", { password })} />}
         {trigger.shared && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void act(`${base}/${trigger.id}/unshare`, "form")}>Stop sharing</Button>}
-        {trigger.checkable && trigger.state === "active" && <Button size="sm" variant="outline" disabled={busy} onClick={() => void act(`${base}/${trigger.id}/check`, trigger.kind)}>{trigger.kind === "schedule" ? "Run now" : "Check now"}</Button>}
+        {trigger.checkable && trigger.state === "active" && <Button size="sm" variant="secondary" disabled={busy} onClick={() => void act(`${base}/${trigger.id}/check`, trigger.kind)}>{trigger.kind === "schedule" ? "Run now" : "Check now"}</Button>}
         {trigger.hook !== null && <CredentialAction view={view} busy={busy} label="New address" onConfirm={password => act(`${base}/${trigger.id}/renew`, trigger.kind, { password })} />}
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => void act(`${base}/${trigger.id}/${trigger.state === "paused" ? "resume" : "pause"}`, trigger.kind)}>{trigger.state === "paused" ? "Turn on" : "Pause"}</Button>
         <Button size="sm" variant="ghost" className="text-destructive" disabled={busy} onClick={() => void act(`${base}/${trigger.id}/remove`, trigger.kind)}>Remove</Button>
@@ -1498,12 +1498,12 @@ function ScriptsPanel({ view, csrf, apply }: { view: BrowserFlowView; csrf: stri
       {script.held && <p className="mt-2 text-[12.5px]" data-script-held>It came with an imported flow, so it doesn't run until you approve it. Read it first.</p>}
       {view.canEdit && <div className="mt-2 flex gap-1.5">
         {script.held && <Button size="sm" disabled={busy} onClick={async () => { setBusy(true); apply(await send(`${view.flow.href}/scripts`, { approve: "yes", name: script.name, version: String(script.version), digest: script.digest }, csrf)); setBusy(false); }} data-approve-script>Approve</Button>}
-        <Button size="sm" variant="outline" onClick={() => { setRunsFile(script.file !== null); setDraft({ name: script.name, about: script.about, body: script.body, timeoutMinutes: String(script.timeoutMinutes), language: script.language, file: script.file ?? "" }); }}>Edit</Button>
+        <Button size="sm" variant="secondary" onClick={() => { setRunsFile(script.file !== null); setDraft({ name: script.name, about: script.about, body: script.body, timeoutMinutes: String(script.timeoutMinutes), language: script.language, file: script.file ?? "" }); }}>Edit</Button>
         <Button size="sm" variant="ghost" className="text-destructive" disabled={busy} onClick={async () => { setBusy(true); apply(await send(`${view.flow.href}/scripts`, { remove: "yes", name: script.name }, csrf)); setBusy(false); }}>Remove</Button>
       </div>}
     </li>)}</ul>}
     {view.canEdit && (draft === null
-      ? <Button size="sm" variant="outline" className="self-start" onClick={() => { setRunsFile(false); setDraft(blank); }}><Plus className="size-4" />New script</Button>
+      ? <Button size="sm" variant="secondary" className="self-start" onClick={() => { setRunsFile(false); setDraft(blank); }}><Plus className="size-4" />New script</Button>
       : <form className="flex flex-col gap-3 rounded-lg border p-3" onSubmit={event => { event.preventDefault(); void save(); }} data-script-form>
         <Field label="Name" hint="Lowercase and dashes, like run-tests. Saving under an existing name makes a new version."><Input value={draft.name} onChange={set("name")} maxLength={40} className="font-mono" required /></Field>
         <Field label="What it checks or does"><Input value={draft.about} onChange={set("about")} maxLength={160} placeholder="Looks the company up in our CRM" required /></Field>
@@ -1647,11 +1647,11 @@ function ZoomBar({ onExpand }: { onExpand?: (from: HTMLElement) => void }) {
   const flow = useReactFlow();
   const { zoom } = useViewport();
   return <div className="fl-zoom nodrag nopan" role="toolbar" aria-label="Zoom">
-    <KButton variant="outline" sm iconOnly="minus" label="Zoom out (−)" onClick={() => void flow.zoomOut({ duration: 160 })} disabled={zoom <= ZOOM.min + 0.001} />
+    <KButton sm iconOnly="minus" label="Zoom out (−)" onClick={() => void flow.zoomOut({ duration: 160 })} disabled={zoom <= ZOOM.min + 0.001} />
     <span className="fl-zoom-n k-num" aria-live="polite">{Math.round(zoom * 100)}%</span>
-    <KButton variant="outline" sm iconOnly="plus" label="Zoom in (+)" onClick={() => void flow.zoomIn({ duration: 160 })} disabled={zoom >= ZOOM.max - 0.001} />
-    <KButton variant="outline" sm lead="fit" label="Fit" title="Fit (0)" onClick={() => void flow.fitView({ padding: 0.12, maxZoom: 1, duration: 160 })} />
-    {onExpand !== undefined && <KButton variant="outline" sm label="Expand" aria-label="Expand the canvas to the full screen" data-flow-expand onClick={event => onExpand(event.currentTarget)} />}
+    <KButton sm iconOnly="plus" label="Zoom in (+)" onClick={() => void flow.zoomIn({ duration: 160 })} disabled={zoom >= ZOOM.max - 0.001} />
+    <KButton sm lead="fit" label="Fit" title="Fit (0)" onClick={() => void flow.fitView({ padding: 0.12, maxZoom: 1, duration: 160 })} />
+    {onExpand !== undefined && <KButton sm label="Expand" aria-label="Expand the canvas to the full screen" data-flow-expand onClick={event => onExpand(event.currentTarget)} />}
   </div>;
 }
 

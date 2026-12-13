@@ -44,14 +44,14 @@
 .k-link { color: inherit; text-decoration: underline; text-decoration-color: var(--so-field-line); text-underline-offset: 3px; }
 
 /* ---------- Buttons ---------- */
-.k-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; box-sizing: border-box; height: 32px; min-height: 0; margin: 0; padding: 0 12px; border-radius: var(--so-radius-md); border: 1px solid transparent; background: transparent; color: var(--so-ink); font: var(--so-typography-label); white-space: nowrap; text-decoration: none; position: relative; cursor: pointer; user-select: none; box-shadow: none; transition: background-color var(--m-quick) var(--m-ease), color var(--m-quick) var(--m-ease), border-color var(--m-quick) var(--m-ease), transform var(--m-quick) var(--m-ease); }
+.k-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; box-sizing: border-box; height: 32px; min-height: 0; margin: 0; padding: 0 12px; border-radius: var(--so-radius-md); border: 0; background: transparent; color: var(--so-ink); font: var(--so-typography-label); white-space: nowrap; text-decoration: none; position: relative; cursor: pointer; user-select: none; box-shadow: none; transition: background-color var(--m-quick) var(--m-ease), color var(--m-quick) var(--m-ease), transform var(--m-quick) var(--m-ease); }
 .k-btn:active:not(:disabled):not([aria-disabled="true"]) { transform: scale(0.97); }
-.k-btn.k-btn-primary { background: var(--so-accent); color: var(--so-on-accent); border-color: var(--so-accent); }
+.k-btn.k-btn-primary { background: var(--so-accent); color: var(--so-on-accent); }
 .k-btn.k-btn-primary.busy { background: var(--so-accent-hover); }
-.k-btn.k-btn-outline { background: var(--so-paper); border-color: var(--so-field-line); }
+.k-btn.k-btn-tinted { background: var(--tr-surface-raised); }
 .k-btn.k-btn-ghost { color: var(--so-muted); }
 /* An irreversible act: vermilion words on paper, never a filled red button. */
-.k-btn.k-btn-danger { background: var(--so-paper); border-color: color-mix(in srgb, var(--so-danger) 55%, transparent); color: var(--so-fail-ink); }
+.k-btn.k-btn-danger { color: var(--so-fail-ink); }
 .k-btn-sm { height: 28px; padding: 0 10px; font-size: 12.5px; }
 .k-btn-icon { width: 32px; padding: 0; }
 .k-btn-sm.k-btn-icon { width: 28px; }
@@ -417,8 +417,8 @@ html:not(.k-js) .k-composer:focus-within, html.k-kbd .k-composer:focus-within { 
 .k-composer-chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .k-composer-chip .k-chip-sub { color: var(--so-nav-ink); font-weight: 400; }
 .k-composer-plus:disabled, .k-composer-chip:disabled { opacity: .5; pointer-events: none; }
-/* A small act inside the bar (Pause and send) is a filled pill like the chips, never an outlined box in the box. */
-.k-composer-bar .k-btn:not(.k-send) { color: var(--so-nav-ink); border-color: transparent; border-radius: 999px; background: var(--so-composer-control); }
+/* A small act inside the bar (Pause and send) is a quiet filled control. */
+.k-composer-bar .k-btn:not(.k-send) { color: var(--so-nav-ink); background: var(--so-composer-control); }
 .k-composer-plus:focus-visible, .k-composer-chip:focus-visible { outline: 2px solid var(--so-ring); outline-offset: 2px; }
 /* A toggle chip (an on/off choice inside the box, as Read code before planning): a filled pill whose mark fills when
    on; the checkbox inside is the control (role=switch), so it works without script. */
@@ -513,8 +513,8 @@ html:not(.k-js) .k-composer:focus-within, html.k-kbd .k-composer:focus-within { 
 /* ---------- Hover: only where a pointer hovers (a tap never leaves a control lit) ---------- */
 @media (hover: hover) and (pointer: fine) {
   .k-link:hover { text-decoration-color: var(--so-ink); }
-  .k-btn.k-btn-primary:hover { background: var(--so-accent-hover); border-color: var(--so-accent-hover); }
-  .k-btn.k-btn-outline:hover { background: var(--so-soft); }
+  .k-btn.k-btn-primary:hover { background: var(--so-accent-hover); }
+  .k-btn.k-btn-tinted:hover { background: var(--tr-selection); }
   .k-btn.k-btn-ghost:hover { background: var(--so-soft); color: var(--so-ink); }
   .k-btn.k-btn-danger:hover { background: var(--so-danger-soft); }
   .k-seg > a:hover, .k-seg > button:hover { color: var(--so-ink); }
@@ -648,7 +648,6 @@ html:not(.k-js) .k-composer:focus-within, html.k-kbd .k-composer:focus-within { 
   .k-dock-primary { flex: 1; display: flex; }
   .k-dock-primary .k-btn { width: 100%; }
   /* The dock is filled controls only: a secondary act there is a filled control, never an outlined box. */
-  .k-dock .k-btn-outline { color: var(--so-nav-ink); border-color: transparent; background: var(--so-composer-control); }
   .k-dock .k-btn { min-height: 48px; border-radius: 14px; }
 }
 @media (min-width: 761px) { .k-phone-only { display: none !important; } }
@@ -688,7 +687,7 @@ main:has(> .k-out) { max-width: none; margin: 0; padding: 0; }
 
 /* ---------- Ideas: one tap drafts the words into the composer above (Wave E) ---------- */
 .k-ideas { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; }
-.k-btn.k-idea { height: auto; min-height: 36px; padding: 6px 14px; border-radius: 999px; border-color: var(--so-line); font-weight: 400; white-space: normal; text-align: left; }
+.k-btn.k-idea { height: auto; min-height: 36px; padding: 6px 14px; font-weight: 400; white-space: normal; text-align: left; }
 @media (pointer: coarse) { .k-btn.k-idea { min-height: 44px; } }
 
 @media (max-width: 760px) {

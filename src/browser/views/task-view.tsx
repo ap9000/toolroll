@@ -465,7 +465,7 @@ function StatusBox({ view, card, csrf, approved, watch = null, checksElsewhere =
     : retrying ? <RetryForm action={retry.action} note={retry.note ?? failure?.suggestion} pins={retry.pins} />
     : <>
       {stuck?.action != null ? <KLinkButton label={stuck.action.label} href={stuck.action.href} data-stuck-action="" />
-        : card.action !== null && !(resultHere && (card.action.openResult || /[?&]tab=result\b/.test(card.action.href))) && <KLinkButton variant={waits ? "primary" : "outline"} className={waits ? "k-docked" : undefined} label={card.action.label} href={card.action.href} data-primary-action=""
+        : card.action !== null && !(resultHere && (card.action.openResult || /[?&]tab=result\b/.test(card.action.href))) && <KLinkButton variant={waits ? "primary" : "tinted"} className={waits ? "k-docked" : undefined} label={card.action.label} href={card.action.href} data-primary-action=""
           {...(card.action.openResult ? { "data-open-result": "" } : {})} />}
       {pause !== null && pause.state === null && <PauseForm pause={pause} />}
       {pause !== null && pause.state === "paused" && <ResumeForm pause={pause} />}
@@ -1084,7 +1084,7 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
       {view.movedToRoadmap != null && <KSlots status={<><KChip word="Moved to Roadmap" /><h2>{view.movedToRoadmap.label}</h2></>}
         text={<>{view.movedToRoadmap.words} · <time dateTime={view.movedToRoadmap.at} title={fullWhen(view.movedToRoadmap.at, renderZone())}>{shortWhen(view.movedToRoadmap.at, renderNow(), renderZone())}</time></>}
         acts={<div className="k-acts">
-          <KLinkButton variant="outline" label={`Open ${view.movedToRoadmap.itemId}`} href={view.movedToRoadmap.itemHref} />
+          <KLinkButton label={`Open ${view.movedToRoadmap.itemId}`} href={view.movedToRoadmap.itemHref} />
           {view.movedToRoadmap.restore !== null && <PostForm action={view.movedToRoadmap.restore.action}>
             <input type="hidden" name="return" value={view.movedToRoadmap.restore.returnTo} />
             <KButton type="submit" variant="primary" label="Restore to Work" data-restore="" />
@@ -1140,7 +1140,7 @@ function HistoricalResult({ view, loaded, csrf, result }: { view: BrowserTaskVie
     <div className="k-doc">
       <KDocHeader back={["/", "Work"]} title={view.title} meta={meta} />
       <KSlots status={<h2>Earlier result</h2>} text={historical.label}
-        acts={<KLinkButton variant="primary" label="Open current work" href={historical.href} data-open-current="" />} terms="" />
+        acts={<KLinkButton variant={view.archived?.restore || view.movedToRoadmap?.restore ? "tinted" : "primary"} label="Open current work" href={historical.href} data-open-current="" />} terms="" />
       <ResultPanel view={{ ...view, result: loaded ?? view.result ?? null }} loaded={loaded ?? view.result ?? null} csrf={csrf} result={result === undefined ? undefined : (selected, token) => result(selected, token, false)} />
     </div>
   </div>;

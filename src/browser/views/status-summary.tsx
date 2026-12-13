@@ -76,8 +76,6 @@ function headlineToneOf(tone: string): HeadlineTone {
   return tone === "attention" ? "attention" : tone === "problem" ? "danger" : tone === "live" ? "live" : tone === "ready" ? "ready" : tone === "done" ? "success" : "neutral";
 }
 
-/** A headline in a list (Tasks, Crew): neutral words with a coloured dot, the
- * ink accent only for Needs you, red only for Failed; state is the glyph's shape (components/ui/status-glyph). */
 const HEADLINE_GLYPH: Record<HeadlineTone, GlyphKind> = { attention: "decide", danger: "failed", live: "building", ready: "review", success: "done", neutral: "idle" };
 
 /** The glyph a status tone wears in every list (Tasks, Crew, the attempts timeline). */

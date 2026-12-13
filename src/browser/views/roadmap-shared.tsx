@@ -2,7 +2,7 @@
  * Shared compact primitives & API helper for Roadmap views (Board/List, Detail, Overlays).
  * Strictly monochrome/semantic tokens (zero raw colors, zero warning tokens).
  */
-import { GLOBAL_SHORTCUTS, ROADMAP_KEY_EVENT, type RoadmapShortcutAction, type Shortcut } from "../../keymap-global.js";
+import { ROADMAP_KEY_EVENT, type RoadmapShortcutAction, type Shortcut } from "../../keymap-global.js";
 import { ROADMAP_SHORTCUTS } from "../../keymap-roadmap.js";
 import type { RoadmapActor, RoadmapColumnRole, RoadmapPriority } from "../../roadmap-types.js";
 import { createLazyStyleLoader } from "../lazy-style.js";
@@ -27,37 +27,15 @@ function buildLookup(list: readonly Shortcut[]) {
   return { single, afterG, afterM };
 }
 
-function modifiedRoadmapKey(event: KeyboardEvent): string | null {
-  const mod = event.metaKey || event.ctrlKey;
-  if (mod && !event.altKey && !event.shiftKey) {
-    const lower = event.key.toLowerCase();
-    if (lower === "b") return "Cmd+B";
-    if (lower === "i") return "Cmd+I";
-    if (lower === "d") return "Cmd+D";
-    if (lower === "m") return "Cmd+M";
-    if (event.key === "." || event.code === "Period") return "Cmd+.";
-    if (event.key === "Enter") return "Cmd+Enter";
-    return null;
-  }
-  if (mod && event.shiftKey && !event.altKey) {
-    if (event.key === "," || event.key === "<" || event.code === "Comma") return "Shift+Cmd+,";
-    return null;
-  }
-  if (!mod && event.altKey && event.shiftKey) {
-    if (event.key.toLowerCase() === "f" || event.code === "KeyF") return "Opt+Shift+F";
-    return null;
-  }
-  return null;
-}
-
 function dispatchRoadmap(action: RoadmapShortcutAction): boolean {
   window.dispatchEvent(new CustomEvent(ROADMAP_KEY_EVENT, { detail: { action } }));
   return true;
 }
 
 function createRoadmapShortcutDelegate(): ShortcutDelegate {
-  const roadmapMap = buildLookup(ROADMAP_SHORTCUTS);
-  const globalAfterG = buildLookup(GLOBAL_SHORTCUTS).afterG;
+  // Help follows the account binding. Leave bookmarking (Cmd+D) to the browser.
+  const local = ROADMAP_SHORTCUTS.filter(one => one.web.kind !== "help" && one.keys !== "Cmd+D");
+  const roadmapMap = buildLookup(local);
   let pending: "g" | "m" | null = null;
   let pendingTimer: number | null = null;
   const clearPending = () => {
@@ -71,11 +49,13 @@ function createRoadmapShortcutDelegate(): ShortcutDelegate {
   };
   return {
     clearPending,
-    helpRows: () => ({
+    helpRows: (bindings, installed) => ({
       title: "Roadmap keyboard shortcuts",
       rows: [
-        ...ROADMAP_SHORTCUTS.map(one => [one.keys.split(" "), one.says, " then "] as const),
-        [["g", "t"], "go to Work", " then "] as const,
+        ...local.filter(one => installed || !one.keys.startsWith("Cmd+") || one.keys === "Cmd+K")
+          .map(one => [one.keys.split(" "), one.says, " then "] as const),
+        ...bindings.filter(one => !local.some(row => row.keys === one.keys) && one.keys !== "m")
+          .map(one => [one.keys.split(" "), one.says, " then "] as const),
       ],
     }),
     handleKey(event, ctx) {
@@ -97,10 +77,19 @@ function createRoadmapShortcutDelegate(): ShortcutDelegate {
         if (act.kind === "help") return true;
         return act.kind === "roadmap" && DETAIL_DRAWER_ACTIONS.has(act.action);
       };
-      if (event.metaKey || event.ctrlKey || event.altKey) {
+      // Option+Shift+F clears every filter; no browser claims it.
+      if (event.altKey && event.shiftKey && !event.metaKey && !event.ctrlKey && (event.key.toLowerCase() === "f" || event.code === "KeyF")) {
         if (ctx.helpOpen() || ctx.inEditable || blockedByDialog) return true;
-        const modKey = modifiedRoadmapKey(event);
-        if (modKey === null) return true;
+        const act = roadmapMap.single.get("Opt+Shift+F");
+        if (act !== undefined && allowedInContext(act) && run(act)) event.preventDefault();
+        return true;
+      }
+      if (event.metaKey || event.ctrlKey) {
+        if (ctx.helpOpen() || ctx.inEditable || blockedByDialog) return true;
+        // Shift+Cmd+, opens display options; other Command chords match only without Shift or Option.
+        const comma = event.shiftKey && !event.altKey && (event.key === "," || event.key === "<" || event.code === "Comma");
+        if (!comma && (event.shiftKey || event.altKey)) return true;
+        const modKey = comma ? "Shift+Cmd+," : "Cmd+" + (event.key.length === 1 ? event.key.toUpperCase() : event.key);
         const act = roadmapMap.single.get(modKey);
         if (act !== undefined && allowedInContext(act) && run(act)) event.preventDefault();
         return true;
@@ -116,11 +105,9 @@ function createRoadmapShortcutDelegate(): ShortcutDelegate {
       }
       if (ctx.helpOpen()) return true;
       if (event.repeat && event.key !== "j" && event.key !== "k" && event.key !== "ArrowDown" && event.key !== "ArrowUp") return true;
-      if (!inDetailDrawer && (event.key === "ArrowDown" || event.key === "j")) { dispatchRoadmap("move-down"); event.preventDefault(); return true; }
-      if (!inDetailDrawer && (event.key === "ArrowUp" || event.key === "k")) { dispatchRoadmap("move-up"); event.preventDefault(); return true; }
       if (pending === "g") {
         clearPending();
-        const act = roadmapMap.afterG.get(event.key) ?? globalAfterG.get(event.key);
+        const act = roadmapMap.afterG.get(event.key) ?? ctx.afterG.get(event.key);
         if (act !== undefined && allowedInContext(act) && run(act)) event.preventDefault();
         return true;
       }
@@ -130,6 +117,8 @@ function createRoadmapShortcutDelegate(): ShortcutDelegate {
         if (act !== undefined && allowedInContext(act) && run(act)) event.preventDefault();
         return true;
       }
+      if (!inDetailDrawer && (event.key === "ArrowDown" || event.key === "j")) { dispatchRoadmap("move-down"); event.preventDefault(); return true; }
+      if (!inDetailDrawer && (event.key === "ArrowUp" || event.key === "k")) { dispatchRoadmap("move-up"); event.preventDefault(); return true; }
       if (event.key === "g" && !inDetailDrawer) { setPending("g"); return true; }
       if (event.key === "m") { setPending("m"); return true; }
       const lookupKey = event.key === " " ? "Space"
@@ -138,7 +127,7 @@ function createRoadmapShortcutDelegate(): ShortcutDelegate {
         : event.shiftKey && event.key === "P" ? "Shift+P"
         : event.shiftKey && event.key === "F" ? "Shift+F"
         : event.key;
-      const act = roadmapMap.single.get(lookupKey);
+      const act = roadmapMap.single.get(lookupKey) ?? ctx.single.get(event.key);
       if (act !== undefined && allowedInContext(act) && run(act)) event.preventDefault();
       return true;
     },
