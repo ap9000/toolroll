@@ -26,3 +26,6 @@ rusqlite = { version = "0.43", features = ["bundled", "backup", "hooks", "limits
 
 [dev-dependencies]
 uuid = { version = "1", features = ["v4"] }
+
+[build-dependencies]
+cc = "1"
