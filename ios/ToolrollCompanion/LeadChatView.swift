@@ -45,7 +45,7 @@ struct RootTabs: View {
 /// appearance is copied first so its material is untouched.
 private struct QuietTabBadges: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> Controller { Controller() }
-    func updateUIViewController(_ controller: Controller, context: Context) { controller.apply() }
+    func updateUIViewController(_ controller: Controller, context: Context) {}
 
     final class Controller: UIViewController {
         override func viewDidAppear(_ animated: Bool) {
@@ -57,17 +57,6 @@ private struct QuietTabBadges: UIViewControllerRepresentable {
         func apply() {
             guard let bar = tabBarController?.tabBar ?? findTabBar() else { return }
             bar.items?.forEach { $0.badgeColor = .systemGray2 }
-            for appearance in [bar.standardAppearance, bar.scrollEdgeAppearance ?? bar.standardAppearance] {
-                for layout in [appearance.stackedLayoutAppearance, appearance.inlineLayoutAppearance, appearance.compactInlineLayoutAppearance] {
-                    for state in [layout.normal, layout.selected] {
-                        state.badgeBackgroundColor = .systemGray2
-                        state.badgeTextAttributes = [.foregroundColor: UIColor.white]
-                    }
-                }
-            }
-            let standard = bar.standardAppearance.copy()
-            bar.standardAppearance = standard
-            bar.scrollEdgeAppearance = (bar.scrollEdgeAppearance ?? standard).copy()
         }
 
         private func findTabBar() -> UITabBar? {
@@ -429,14 +418,15 @@ struct LeadChatView: View {
                     Color.clear
                         .frame(height: 1)
                         .id(Self.bottomID)
-                        .onAppear { atBottom = true; newReply = false }
-                        .onDisappear { atBottom = false }
+                        .onAppear { if !tracksScrollGeometry { atBottom = true; newReply = false } }
+                        .onDisappear { if !tracksScrollGeometry { atBottom = false } }
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 4)
                 .padding(.bottom, 12)
             }
             .defaultScrollAnchor(.bottom)
+            .modifier(BottomTracker(atBottom: $atBottom, newReply: $newReply))
             #if DEBUG
             .onChange(of: chat.debugScrollTarget) { _, target in
                 if let target { proxy.scrollTo(target, anchor: .top) }
@@ -450,20 +440,17 @@ struct LeadChatView: View {
             .scrollDismissesKeyboard(.interactively)
             .refreshable { await chat.refresh() }
             .overlay(alignment: .bottom) {
-                if newReply && !atBottom {
-                    Button {
-                        scroll(proxy)
-                    } label: {
-                        Label("New reply", systemImage: "arrow.down")
-                            .font(.subheadline.weight(.semibold))
+                let showJump = !atBottom && !items.isEmpty
+                ZStack {
+                    if showJump {
+                        JumpToLatestButton(newReply: newReply) { scroll(proxy) }
+                            .transition(reduceMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity))
                     }
-                    .buttonStyle(PillButtonStyle(filled: true))
-                    .padding(.bottom, 10)
-                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-                    .accessibilityHint("Scrolls to the newest message")
                 }
+                .padding(.bottom, 10)
+                .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82), value: showJump)
+                .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82), value: newReply)
             }
-            .animation(reduceMotion ? nil : .spring(), value: newReply && !atBottom)
             .onChange(of: chat.replyTick) { _, _ in
                 if atBottom { scroll(proxy) } else { newReply = true }
             }
@@ -634,5 +621,76 @@ struct AskLeadButton: View {
         }
         .accessibilityLabel("Ask Lead")
         .accessibilityHint("Opens this task's conversation with the lead")
+    }
+}
+
+/// The round arrow that brings a scrolled-up conversation back to the newest message. It says "New reply" when one
+/// arrived while you were reading back.
+private struct JumpToLatestButton: View {
+    let newReply: Bool
+    let action: () -> Void
+    @State private var taps = 0
+
+    var body: some View {
+        Button {
+            taps += 1
+            action()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.down")
+                    .font(.system(size: 15, weight: .semibold))
+                if newReply {
+                    Text("New reply").font(.subheadline.weight(.semibold))
+                }
+            }
+            .foregroundStyle(ToolrollTheme.ink)
+            .padding(.horizontal, newReply ? 16 : 0)
+            .frame(minWidth: 40, minHeight: 40)
+            .modifier(FloatingGlass())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .sensoryFeedback(.impact(weight: .light), trigger: taps)
+        .accessibilityLabel(newReply ? "New reply" : "Jump to latest")
+        .accessibilityHint("Scrolls to the newest message")
+    }
+}
+
+private struct FloatingGlass: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular.interactive(), in: Capsule())
+        } else {
+            content
+                .background(.regularMaterial, in: Capsule())
+                .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
+        }
+    }
+}
+
+/// iOS 18 reads "at the bottom" from the scroll geometry itself; the 1 pt end marker is only a fallback, because
+/// showing the jump button could bring that marker in and out of view and flip the state on every frame.
+private var tracksScrollGeometry: Bool {
+    if #available(iOS 18.0, *) { return true }
+    return false
+}
+
+private struct BottomTracker: ViewModifier {
+    @Binding var atBottom: Bool
+    @Binding var newReply: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollGeometryChange(for: Bool.self) { geometry in
+                // Near the end, with room for a few points of rubber-banding so it does not flicker at the edge.
+                geometry.contentOffset.y + geometry.containerSize.height >= geometry.contentSize.height - 80
+            } action: { _, near in
+                guard near != atBottom else { return }
+                atBottom = near
+                if near { newReply = false }
+            }
+        } else {
+            content
+        }
     }
 }
