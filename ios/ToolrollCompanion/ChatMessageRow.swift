@@ -159,23 +159,31 @@ private struct ReplyHeader: View {
                 }
             }
             if let counts = ChatReplyWords.counts(activity) {
-                HStack(alignment: .firstTextBaseline, spacing: 10) {
-                    Text(ChatReplyWords.workedLine(replyAt: sentAt, askedAt: askedAt))
-                        .font(.caption)
-                        .foregroundStyle(ToolrollTheme.muted)
-                    DisclosureGroup(isExpanded: $detailsOpen) {
-                        Text(counts)
-                            .font(.caption)
-                            .foregroundStyle(ToolrollTheme.muted)
-                            .padding(.top, 2)
-                    } label: {
-                        Text("Details")
-                            .font(.caption)
-                            .foregroundStyle(ToolrollTheme.muted)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text(ChatReplyWords.workedLine(replyAt: sentAt, askedAt: askedAt))
+                        Button {
+                            withAnimation(.snappy(duration: 0.25)) { detailsOpen.toggle() }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text("Details")
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                                    .rotationEffect(.degrees(detailsOpen ? 90 : 0))
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(detailsOpen ? "Hide details" : "Details")
+                        .accessibilityValue(counts)
                     }
-                    .tint(ToolrollTheme.muted)
-                    .accessibilityLabel("Details: \(counts)")
+                    if detailsOpen {
+                        Text(counts)
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
                 }
+                .font(.caption)
+                .foregroundStyle(ToolrollTheme.muted)
             }
         }
         .accessibilityElement(children: .combine)
