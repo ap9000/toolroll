@@ -784,12 +784,13 @@ export function leadBrowserMessages(
       project: target.project,
     };
   };
-  const askedBy = new Map<number, string>();
-  rows.messages.reduce<string | undefined>((last, message) => { if (message.role === "operator") return message.text; if (last !== undefined) askedBy.set(message.id, last); return last; }, undefined);
+  // Queued questions keep their original ids. Pair each answer with the question admitted to its turn.
+  const questions = new Map<number | null, string>();
   const order = [...(rows.queue?.values() ?? [])].filter(row => row.status === "queued").map(row => row.message);
   const messages: BrowserMessage[] = rows.messages.map(message => {
     const blocks: BrowserReplyBlock[] = message.role === "operator"
       ? (() => {
+          if (!message.pending) questions.set(message.turn, message.text);
           const out: BrowserReplyBlock[] = [];
           if (message.text !== "") {
             out.push(steerCommentBlock(message.text) ?? { kind: "paragraph", lines: [[{ kind: "text", text: message.text }]] });
@@ -801,7 +802,7 @@ export function leadBrowserMessages(
           return out;
         })()
       : (() => {
-          const out = renderChatBlocks(message.text, askedBy.get(message.id));
+          const out = renderChatBlocks(message.text, questions.get(message.turn));
           const ask = askedBlock(message.turn);
           if (ask !== null) out.push(ask);
           return out;

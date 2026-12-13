@@ -12642,10 +12642,21 @@ export class Store {
     return Number(inserted.lastInsertRowid);
   }
 
-  /** The model's history: the last `limit` ADMITTED messages, oldest first — a message still waiting for its turn (or
-   * removed, expired or refused while waiting) is never read back to the lead. An index range scan whatever the backlog
-   * (lead_message_history). People see the whole thread through listLeadMessages. */
-  listLeadHistory(thread: number, limit: number): LeadMessage[] { return this.mapAll("SELECT * FROM (SELECT * FROM lead_message WHERE thread = ? AND pending = 0 ORDER BY id DESC LIMIT ?) ORDER BY id ASC", readLeadMessageRow, thread, limit); }
+  /** Turn ids follow admission, while a queued question keeps its original message id. Give each turn
+   * the position of its last message (or the preceding turn's if it ended without a reply). Standalone
+   * notes keep their original position. Apply the limit after ordering, before loading message bodies. */
+  listLeadHistory(thread: number, limit: number): LeadMessage[] {
+    return this.mapAll(`WITH positions AS (
+      SELECT id, turn, CASE WHEN turn IS NULL THEN id ELSE
+        max(id) OVER (ORDER BY turn NULLS LAST RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+      END AS position
+      FROM lead_message WHERE thread = ? AND pending = 0
+    ), recent AS (
+      SELECT * FROM positions ORDER BY position DESC, turn DESC, id DESC LIMIT ?
+    )
+    SELECT m.* FROM recent r JOIN lead_message m ON m.id = r.id
+    ORDER BY r.position, r.turn, r.id`, readLeadMessageRow, thread, limit);
+  }
 
   /** The last `limit` messages, oldest first. */
   listLeadMessages(thread: number, limit: number): LeadMessage[] { return this.mapAll("SELECT * FROM (SELECT * FROM lead_message WHERE thread = ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC", readLeadMessageRow, thread, limit); }
