@@ -672,7 +672,7 @@ struct CardOverlayView: View {
                             kind: isResult ? .acceptResult(row) : .approveTask(row),
                             title: isResult ? "Confirm accept" : "Confirm approval",
                             message: "Enter your password to continue.",
-                            confirmLabel: isResult ? "Accept changes" : "Approve & build"
+                            confirmLabel: isResult ? "Accept result" : "Approve and build"
                         )
                         return
                     }
@@ -692,14 +692,14 @@ struct CardOverlayView: View {
                                 kind: isResult ? .acceptResult(row) : .approveTask(row),
                                 title: isResult ? "Confirm accept" : "Confirm approval",
                                 message: prompt,
-                                confirmLabel: isResult ? "Accept changes" : "Approve & build"
+                                confirmLabel: isResult ? "Accept result" : "Approve and build"
                             )
                         } else {
                             actionStatus = nil
                         }
                     }
                 } label: {
-                    Text(isResult ? "Accept changes" : "Approve & build")
+                    Text(isResult ? "Accept result" : "Approve and build")
                 }
                 .buttonStyle(KitButtonStyle(.primary, compact: true))
                 .disabled(actionBusy)
@@ -729,7 +729,6 @@ struct CardOverlayView: View {
                         .padding(.horizontal, 9)
                         .padding(.vertical, 6)
                         .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
                         .onSubmit { submitSendBack(for: row) }
 
                     Button("Send") {
@@ -781,7 +780,7 @@ struct CardOverlayView: View {
             }
 
             HStack {
-                Button("Open Result") {
+                Button("Open result") {
                     controller.openMainWindow(selectingTaskId: row.id)
                 }
                 .buttonStyle(KitButtonStyle(.primary, compact: true))

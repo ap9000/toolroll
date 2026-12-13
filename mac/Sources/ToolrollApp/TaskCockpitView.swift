@@ -207,7 +207,7 @@ public struct TaskCockpitView: View {
                     kind: .approvePlan,
                     title: "Confirm approval",
                     message: prompt,
-                    confirmLabel: "Approve & build"
+                    confirmLabel: "Approve and build"
                 )
             }
         }
@@ -539,10 +539,6 @@ public struct TaskCockpitView: View {
         }
         .padding(14)
         .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(ToolrollPalette.line, lineWidth: 1)
-        )
     }
 
     private func overflowTaskMenu(row: WorkRow, branch: String) -> some View {
@@ -750,11 +746,7 @@ public struct TaskCockpitView: View {
             }
         }
         .padding(16)
-        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(ToolrollPalette.line, lineWidth: 1)
-        )
+        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     private func livingOverviewChecklistSection(_ checklist: OverviewChecklist) -> some View {
@@ -973,7 +965,7 @@ public struct TaskCockpitView: View {
         if let pr = store.candidatesResponse?.candidates.first(where: { $0.publication?.prNumber != nil })?.publication?.prNumber {
             return "Merge PR #\(pr)"
         }
-        return "Accept changes"
+        return "Accept result"
     }
 
     private func triggerApproveFromCard() {
@@ -988,7 +980,7 @@ public struct TaskCockpitView: View {
                 kind: .approvePlan,
                 title: "Confirm approval",
                 message: "Enter your password to approve and start building.",
-                confirmLabel: "Approve & build"
+                confirmLabel: "Approve and build"
             )
             return
         }
@@ -1235,7 +1227,7 @@ public struct TaskCockpitView: View {
                     Button {
                         triggerApproveFromCard()
                     } label: {
-                        Text("Approve & build")
+                        Text("Approve and build")
                             .font(.system(size: 12, weight: .semibold))
                             .lineLimit(1)
                     }
@@ -1245,10 +1237,6 @@ public struct TaskCockpitView: View {
         }
         .padding(16)
         .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(ToolrollPalette.line, lineWidth: 1)
-        )
     }
 
     private func approvalDetailRow(_ label: String, _ value: String) -> some View {
@@ -1288,7 +1276,7 @@ public struct TaskCockpitView: View {
                 .lineLimit(2)
             Spacer(minLength: 8)
             if store.canApproveInApp {
-                Button("Approve & build") {
+                Button("Approve and build") {
                     triggerApproveFromCard()
                 }
                 .buttonStyle(KitButtonStyle(.primary, compact: true))
@@ -1313,10 +1301,6 @@ public struct TaskCockpitView: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(ToolrollPalette.line, lineWidth: 1)
-        )
     }
 
     private var hasHumanDeliverable: Bool {
@@ -1940,10 +1924,6 @@ public struct TaskCockpitView: View {
         }
         .padding(16)
         .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(ToolrollPalette.line, lineWidth: 1)
-        )
     }
 
     private func planStoppedCard(_ stopped: PlanStopped) -> some View {
@@ -2148,7 +2128,6 @@ public struct TaskCockpitView: View {
         }
         .padding(14)
         .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
     }
 
     private func candidatesSection(taskId: String, candidates: [HandoffCandidate]) -> some View {
@@ -2252,11 +2231,7 @@ public struct TaskCockpitView: View {
             }
         }
         .padding(12)
-        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .strokeBorder(ToolrollPalette.line, lineWidth: 1)
-        )
+        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
     }
 
     @ViewBuilder
@@ -2483,7 +2458,6 @@ public struct TaskCockpitView: View {
                     }
                     .padding(14)
                     .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
                 } else if hasStreamForSelectedRun {
                     liveStreamSection(
                         records: store.liveRunRecords,
@@ -2602,7 +2576,6 @@ public struct TaskCockpitView: View {
         }
         .padding(14)
         .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
     }
 
     private func triggerWorktreeSetupApproval(repoPath: String, command: String) {
@@ -2733,7 +2706,7 @@ public struct TaskCockpitView: View {
                         store.inspectorTab = .diff
                     } label: {
                         HStack(spacing: 4) {
-                            Text(store.isShowingLiveRunDiff ? "Live Diff (\(diff.files.count) \(diff.files.count == 1 ? "file" : "files"))" : "Inspect Diff (\(diff.files.count) \(diff.files.count == 1 ? "file" : "files"))")
+                            Text(store.isShowingLiveRunDiff ? "Live diff (\(diff.files.count) \(diff.files.count == 1 ? "file" : "files"))" : "Inspect diff (\(diff.files.count) \(diff.files.count == 1 ? "file" : "files"))")
                             Image(systemName: "arrow.right")
                                 .font(.system(size: 9, weight: .semibold))
                         }
@@ -2746,7 +2719,7 @@ public struct TaskCockpitView: View {
                 }
 
                 if step?.label.lowercased().contains("plan") == true {
-                    Button("View Full Plan ↗") {
+                    Button("View full plan ↗") {
                         store.openTaskArtifact()
                     }
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
@@ -2757,8 +2730,7 @@ public struct TaskCockpitView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     private func activeAgentStatusBanner(row: WorkRow) -> some View {
@@ -2790,7 +2762,6 @@ public struct TaskCockpitView: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
             if let pending = store.stepCards?.pendingAgentChange {
                 pendingAgentChangeLine(pending)
             }
@@ -3083,7 +3054,6 @@ public struct TaskCockpitView: View {
             .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
         }
     }
 

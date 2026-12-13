@@ -434,7 +434,7 @@ public struct AgentChatView: View {
                 .foregroundStyle(ToolrollPalette.ink)
                 .lineLimit(2)
             Spacer()
-            Button("Repair Git Binding") {
+            Button("Repair git binding") {
                 Task { await store.repairChatGitBinding(threadId: thread.id) }
             }
             .buttonStyle(KitButtonStyle(.primary, compact: true))
@@ -506,13 +506,13 @@ public struct AgentChatView: View {
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
             }
             if let taskId = ship.taskId, !taskId.isEmpty {
-                Button("View Task") {
+                Button("View task") {
                     Task { await store.selectTask(taskId) }
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
             }
             if ship.canCancel {
-                Button("Cancel Auto-Merge") {
+                Button("Cancel auto-merge") {
                     Task { await store.cancelChatShip(threadId: thread.id, shipId: ship.id) }
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
@@ -890,7 +890,7 @@ public struct AgentChatView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(ToolrollPalette.muted)
 
-                Button("Send Batch (⌘⏎)") {
+                Button("Send batch (⌘⏎)") {
                     isDiffBatchExpanded = false
                     Task { await store.sendQueuedChatReviewBatch(threadId: thread.id) }
                 }
