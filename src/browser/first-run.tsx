@@ -113,17 +113,13 @@ export function FirstRun({ firstRun }: { firstRun: BrowserFirstRun }) {
     <h2 id="first-run-title">Get to your first result</h2>
     {detected !== null && <div className="so-first-run-agents" data-first-run-agents>
       <p className="so-first-run-summary" data-readiness-summary>{detected.summary}</p>
-      <ul className="so-first-run-pills" aria-label="Detected coding agents" data-detected-agents>
-        {detected.agents.map(agent => <li key={agent.id} className="so-first-run-pill" data-agent-pill={agent.id} data-status={agent.status} data-default={agent.recommended ? "true" : "false"}>
-          {agent.status === "not-installed" ? <KIcon small mark={VOCABULARY.status.notInstalled} /> : <span className="so-first-run-pill-dot" aria-hidden="true" />}
-          <span className="so-first-run-pill-name">{agent.name}</span>
+      <ul className="so-first-run-list" aria-label="Detected coding agents" data-detected-agents>
+        {detected.agents.map(agent => <li key={agent.id} className="so-first-run-agent" data-agent-pill={agent.id} data-status={agent.status} data-default={agent.recommended ? "true" : "false"}>
+          <KIcon small mark={agent.status === "not-installed" ? VOCABULARY.status.notInstalled : agent.status === "needs-sign-in" ? VOCABULARY.status.needsYou : VOCABULARY.status.ready} />
+          <span className="so-first-run-agent-name">{agent.name}</span>
           {agent.recommended
-            ? <span className="so-first-run-default-tag" data-default-badge>Default</span>
-            : agent.status === "needs-sign-in"
-              ? <span className="so-first-run-pill-note">Sign in</span>
-              : agent.status === "not-installed"
-                ? <span className="so-first-run-pill-note">{VOCABULARY.status.notInstalled.word}</span>
-                : null}
+            ? <span className="so-first-run-agent-state" data-default-badge>Default</span>
+            : <span className="so-first-run-agent-state">{agent.status === "needs-sign-in" ? "Sign in" : agent.status === "not-installed" ? VOCABULARY.status.notInstalled.word : VOCABULARY.status.ready.word}</span>}
         </li>)}
       </ul>
       {detected.recommendedDefault !== null && !projectDone && <div className="so-first-run-cta">

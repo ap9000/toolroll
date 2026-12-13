@@ -61,8 +61,8 @@
 
 /* What the lead proposed: slim rows (icon · kind · title · chip); a proposal waiting on you opens under its row. */
 .lc .lc-cards { display: grid; gap: 6px; max-width: 670px; margin: 2px 0 0; padding: 0 0 0 30px; list-style: none; }
-.lc .lc-card { border: 1px solid var(--so-line); border-radius: var(--so-radius-sheet); background: var(--so-paper); }
-.lc .lc-card.open { border-color: var(--so-field-line); }
+.lc .lc-card { border: 0; border-radius: var(--so-radius-card, 12px); background: var(--tr-surface-cell); }
+.lc .lc-card.open { background: var(--so-raised); }
 .lc .lc-card-row { box-sizing: border-box; display: grid; grid-template-columns: 28px minmax(0, 1fr) auto; gap: 10px; align-items: center; min-height: 48px; padding: 6px 10px 6px var(--so-space-sm); border-radius: 11px; color: var(--so-ink); text-decoration: none; }
 a.lc-card-row:focus-visible { outline: 2px solid var(--so-ring); outline-offset: 2px; }
 .lc .lc-card-ic { width: 28px; height: 28px; border-radius: var(--so-radius-md); display: grid; place-items: center; background: var(--so-raised); color: var(--so-muted); }
@@ -282,3 +282,7 @@ a.lc-card-row:focus-visible { outline: 2px solid var(--so-ring); outline-offset:
 .tv-new::before, .tv-new::after { content: ""; flex: 1; height: 1px; background: var(--so-line); }
 .tv-history { display: grid; gap: var(--so-space-sm); }
 @media (prefers-reduced-motion: reduce) { .lc .lc-msg.lc-new { animation: none; } }
+.lc .lc-activity { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 12.5px; color: var(--so-muted); }
+.lc .lc-activity .k-disclose { display: inline; }
+.lc .lc-activity .k-disclose summary { display: inline; cursor: pointer; color: var(--so-muted); }
+.lc .lc-activity-counts { margin-left: 6px; }

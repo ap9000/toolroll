@@ -12,7 +12,7 @@ import { ActionCards, CHAT_COMMANDS } from "./chat-cards.js";
 import { returnSends } from "./return-sends.js";
 import { FirstRequest, FirstRun, withSuggestion } from "./first-run.js";
 import { ChatMark, LiveReplyBubble, useLiveReply } from "./live-reply.js";
-import { KButton, KComposer, KLinkButton, KOverlay, KPageHeader, type KComposerAttachment } from "./ui/kit/index.js";
+import { KButton, KComposer, KDisclose, KLinkButton, KOverlay, KPageHeader, type KComposerAttachment } from "./ui/kit/index.js";
 import { fullWhen, shortWhen } from "../when.js";
 import type { useWorkspace } from "./app.js";
 import { renderNow, renderZone } from "./render-env.js";
@@ -121,7 +121,8 @@ function LeadMessage({ message, workspace, onChanged, took, retry, arrived = fal
   const readOnly = retry === null;
   return <article className={arrived ? "lc-msg lc-lead lc-new" : "lc-msg lc-lead"} data-message-id={message.id} aria-label={name}>
     <header className="lc-who"><ChatMark /><b>{name}</b><When at={message.createdAt} /></header>
-    {message.activity && <p className="lc-activity" data-activity>{took === null ? "Worked" : `Worked ${took}`} · {message.activity}</p>}
+    {message.activity && <div className="lc-activity" data-activity><span>{took === null ? "Worked" : `Worked ${took}`}</span>
+      <KDisclose summary="Details"><span className="lc-activity-counts">{message.activity.replace(/ · \d+% cached$/, "")}</span></KDisclose></div>}
     <div className="lc-body"><ReplyBlocks blocks={message.blocks} wrapCopy /></div>
     {message.cards.length > 0 && <ActionCards look="row" cards={message.cards} csrf={workspace.csrf} onChanged={onChanged} readOnly={readOnly} />}
     {!readOnly && <div className="lc-meta">
