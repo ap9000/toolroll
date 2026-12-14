@@ -4,6 +4,27 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.180 — 2026-12-14
+
+Faster, sharper terminals powered by Ghostty on Mac and read-only live output on iPhone.
+
+### New
+- **Ghostty terminal on Mac.** Mac terminals now use Ghostty's Metal renderer by default, with ⌘T for a new shell tab,
+  ⌘J for the terminal drawer, and split terminal panes. Switch back to SwiftTerm anytime in Settings → Appearance.
+- **Read-only live Output on iPhone.** Open a running task, tap **Watch live output**, and switch to **Output** to read
+  colour terminal logs, search with ⌘F or the magnifying glass, and select text to copy.
+- **Option-as-Meta setting.** Left Option acts as Meta while Right Option types native characters and accents; change
+  it anytime in Settings → Keyboard.
+
+### Improved
+- **Cleaner Mac terminal chrome.** Shells open directly into your prompt with matched light/dark theme contrast and a
+  quiet footer when a session exits.
+- **Input and paste reliability.** Mouse-selected IME candidates commit cleanly, dead-key accents pass through, and
+  large bracketed pastes finish cleanly even when you switch panes mid-paste.
+
+### Fixed
+- Live terminal sessions fall back to your account's login shell when `$SHELL` is missing instead of dropping into Bash.
+
 ## 0.9.179 — 2026-12-14
 
 Start a fresh lead anywhere, see every status the same way, and add pstack in one click.
