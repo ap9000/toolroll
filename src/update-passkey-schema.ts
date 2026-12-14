@@ -12,10 +12,13 @@ export const V215_PASSKEY_CHALLENGES_KIND_CHECK =
 export const V227_PASSKEY_CHALLENGES_KIND_CHECK =
   "kind IN ('register', 'approve', 'accept', 'land', 'ship', 'unlock', 'resume', 'policy', 'update', 'flow')";
 
+export const V229_PASSKEY_CHALLENGES_KIND_CHECK =
+  "kind IN ('register', 'approve', 'accept', 'land', 'ship', 'unlock', 'resume', 'policy', 'update', 'flow', 'terminal')";
+
 /** A passkey_challenges table v215 already widened: holding its list, or v227's later one, and not v214's. */
 export function passkeyKindAtLeastV215(sql: string): boolean {
   return occurrences(sql, V214_PASSKEY_CHALLENGES_KIND_CHECK) === 0
-    && occurrences(sql, V215_PASSKEY_CHALLENGES_KIND_CHECK) + occurrences(sql, V227_PASSKEY_CHALLENGES_KIND_CHECK) === 1;
+    && occurrences(sql, V215_PASSKEY_CHALLENGES_KIND_CHECK) + occurrences(sql, V227_PASSKEY_CHALLENGES_KIND_CHECK) + occurrences(sql, V229_PASSKEY_CHALLENGES_KIND_CHECK) === 1;
 }
 
 /** The one widened CHECK in v215: passkey_challenges.kind adds 'update'. */

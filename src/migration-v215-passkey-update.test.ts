@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { openStore, SCHEMA_VERSION, UPDATE_SAFE_MIGRATIONS, V215_STEPS } from "./store.js";
 import { BASELINE_SHAPE_SHA256, schemaShape } from "./store-baseline.js";
-import { V214_PASSKEY_CHALLENGES_KIND_CHECK, V227_PASSKEY_CHALLENGES_KIND_CHECK } from "./update-passkey-schema.js";
+import { V214_PASSKEY_CHALLENGES_KIND_CHECK, V229_PASSKEY_CHALLENGES_KIND_CHECK } from "./update-passkey-schema.js";
 import { v214Schema, V214_SHAPE_SHA256 } from "../test/schema-history.js";
 
 const dirs: string[] = [];
@@ -42,7 +42,7 @@ describe("v215 migration: passkey_challenges.kind includes 'update'", () => {
       expect(schemaShape(store.handle)).toBe(BASELINE_SHAPE_SHA256);
       const sql = String(store.handle.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'passkey_challenges'").get()?.["sql"]);
       // Upgraded to today's schema: v215's 'update', then v227's 'flow' after it.
-      expect(sql).toContain(V227_PASSKEY_CHALLENGES_KIND_CHECK);
+      expect(sql).toContain(V229_PASSKEY_CHALLENGES_KIND_CHECK);
       expect(sql).not.toContain(V214_PASSKEY_CHALLENGES_KIND_CHECK);
       expect(store.handle.prepare("SELECT challenge, kind FROM passkey_challenges").all()).toEqual([{ challenge: "ch-existing", kind: "approve" }]);
       expect(() => store.handle.prepare(

@@ -15,6 +15,7 @@ import { V210_REVIEW_INDEXES, V212_ALL_ADDED_DDL, V212_FINDING_COLUMNS, V212_PAS
 import { V213_ALL_ADDED_DDL } from "../src/roadmap-schema.js";
 import { V214_LOW_DISK_COLUMN, V214_WIDENED } from "../src/storage-policy-schema.js";
 import { V215_WIDENED } from "../src/update-passkey-schema.js";
+import { V229_TABLES, V229_WIDENED } from "../src/terminal-schema.js";
 import { V228_LIST_DDL } from "../src/list-preference-schema.js";
 import { V227_WIDENED } from "../src/flow-passkey-schema.js";
 import { V214_LANDED_CLEANUP_DDL, V214_TASK_EDGE_DDL, V216_LANDED_CLEANUP_DDL, V216_LANDED_CLEANUP_TASK_INDEX_DDL, V216_TASK_EDGE_DDL, V216_WAIT_UNTIL_LANDED_TRIGGERS } from "../src/wait-until-landed-schema.js";
@@ -58,8 +59,10 @@ function withoutAdded(schema: string, added: string): string {
 /** The v224 baseline (0.9.175 to 0.9.177), before v225 added computer use. */
 export const V224_SHAPE_SHA256 = "226a182de051580feb63fa3972dfd26133b8e5029b5452edca55125c626a3970";
 /** The v226 baseline (Chat v2 timeline), before v227 let passkey_challenges record 'flow' challenges. */
+export const V228_SHAPE_SHA256 = "b37b99bb31ad52842d0bc5252cbe8bffc945dc2be53e61b19fa1e6aaf532f075";
+export const v228Schema = (): string => Object.values(V229_TABLES).reduce(withoutAdded, narrowSchema(BASELINE_SCHEMA, V229_WIDENED));
 export const V227_SHAPE_SHA256 = "69ddaeb25ca043572dc67822c0e8951143dea9877e1c2a38edbca9cb5ecba15e";
-export const v227Schema = (): string => withoutAdded(BASELINE_SCHEMA, V228_LIST_DDL);
+export const v227Schema = (): string => withoutAdded(v228Schema(), V228_LIST_DDL);
 export const V226_SHAPE_SHA256 = "8ba7544c2a3951c85bce7b86d903658bbfb75b200583ac445e63f55b0a1607ce";
 export const v226Schema = (): string => narrowSchema(v227Schema(), V227_WIDENED);
 /** The v225 baseline (computer use), before v226 added the Chat v2 timeline tables. */

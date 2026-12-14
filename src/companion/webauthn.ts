@@ -26,7 +26,7 @@ const P256_SPKI_PREFIX = Buffer.from("3059301306072a8648ce3d020106082a8648ce3d03
 const P256_P = BigInt("0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff");
 const P256_B = BigInt("0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b");
 
-export type PasskeyVerb = "approve" | "accept" | "land" | "ship" | "unlock" | "resume" | "policy" | "update" | "flow";
+export type PasskeyVerb = "approve" | "accept" | "land" | "ship" | "unlock" | "resume" | "policy" | "update" | "flow" | "terminal";
 
 /** Toolroll's own update acts that a paired operator phone confirms with a fresh passkey assertion. */
 export type UpdatePasskeyAction = "start" | "cancel" | "rollback";
@@ -96,6 +96,7 @@ export function derivePasskeyUserHandle(workspaceId: string, accountName: string
 export type RepairPreview = { tier: string; clear: boolean; provider: string; model?: string };
 
 export type VerbChallengeBinding =
+  | { verb: "terminal"; action: "control" | "start-and-control"; operation: string; terminal: string; scopeDigest: string }
   | { verb: "approve"; taskId: string; sawDigest: string }
   /** `destination`: only when publishing, the exact place the pull request opens (null: publishing isn't set up). */
   | { verb: "accept"; taskId: string; runId: number | null; receiptDigest: string; noteHash: string; publish: boolean; destination?: PublishDestination | null }
@@ -227,6 +228,7 @@ function wordingForBinding(binding: VerbChallengeBinding): string {
       return "ownerMode" in binding
         ? "Switch Toolroll to Fast mode"
         : `Change approvals on this iPhone (${binding.minutes} minutes)`;
+    case "terminal": return (binding.action === "control" ? "Take control of " : "Start shell ") + binding.terminal;
     case "flow":
       if (binding.action === "decide") {
         return binding.decision === "approve" ? `Approve “${binding.title}” in ${binding.flowName}` : `Send back “${binding.title}” in ${binding.flowName}`;
