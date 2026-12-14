@@ -1,4 +1,7 @@
 import AppKit
+import GhosttyTerminal
+import CoreImage
+import IOSurface
 import Foundation
 import Testing
 @testable import ToolrollCore
@@ -573,5 +576,299 @@ struct TerminalSurfaceProtocolTests {
         #expect(tv.handleKeyEquivalent(selectAllEvent) == true)
         #expect(tv.handleKeyEquivalent(copyEvent) == true)
         #expect(explicitCopied?.contains("manual-copy-ok") == true)
+    }
+}
+
+@MainActor
+@Suite("Ghostty terminal", .serialized)
+struct GhosttyTerminalSurfaceProtocolTests {
+    private func mount(_ surface: GhosttySurface) throws -> (NSWindow, GhosttyInputView) {
+        let app = NSApplication.shared
+        let view = try #require(surface.hostView as? GhosttyInputView, "\(surface.configurationIssue ?? "Missing view")")
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 360),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.title = "Toolroll terminal fixture"
+        window.center()
+        view.frame = window.contentView!.bounds
+        view.autoresizingMask = [.width, .height]
+        window.contentView?.addSubview(view)
+        app.activate()
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(view)
+        return (window, view)
+    }
+
+    private func key(_ window: NSWindow, _ value: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                         timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                         context: nil, characters: value, charactersIgnoringModifiers: value, isARepeat: false,
+                         keyCode: code)!
+    }
+
+    private final class InputWindow: NSWindow {
+        override var isKeyWindow: Bool { true }
+        override var isVisible: Bool { true }
+    }
+
+    private final class InputTarget: GhosttyInputTarget {
+        var isReadyForOutput = true
+        var finished = false
+        var isControlling = true
+        var onBlockedObserverInput: (() -> Void)?
+        var inputEpoch = 0
+        var bracketedPaste = false
+        var applicationCursor = false
+        var selectedText: String?
+        var sent = [String]()
+        func send(_ text: String) { sent.append(text) }
+        func showFindBar() {}
+    }
+
+    @Test func appKitInputAndUntrustedSessionWrites() throws {
+        _ = NSApplication.shared
+        let surface = GhosttySurface()
+        let session = try #require(surface.session)
+        let view = GhosttyInputView(frame: NSRect(x: 0, y: 0, width: 620, height: 240))
+        let target = InputTarget()
+        view.owner = target
+        let window = InputWindow(contentRect: view.bounds, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView?.addSubview(view)
+        try #require(window.makeFirstResponder(view))
+        surface.onUserInput = target.send
+        surface.onProtocolResponse = target.send
+        surface.isControlling = true
+        let queries = Data("\u{1b}[c\u{1b}[6n\u{1b}]10;?\u{7}\u{1b}[21t".utf8)
+        surface.receiveReplay(queries)
+        surface.feed(queries)
+        for reply in ["\u{1b}[?62;c", "\u{1b}[2;3R", "\u{1b}]10;rgb:ffff/ffff/ffff\u{7}", "\u{1b}[I", "\u{1b}[<0;5;4M", "y\r"] {
+            session.sendInput(Data(reply.utf8))
+        }
+        #expect(target.sent.isEmpty)
+        view.readPaste = { "explicit" }
+        view.keyDown(with: key(window, "a", 0))
+        view.keyDown(with: key(window, "c", 8, .control))
+        target.bracketedPaste = true
+        _ = view.performKeyEquivalent(with: key(window, "v", 9, .command))
+        #expect(target.sent == ["a", "\u{3}", "\u{1b}[200~explicit\u{1b}[201~"])
+        target.isControlling = false
+        view.keyDown(with: key(window, "x", 7))
+        view.paste(nil)
+        target.isControlling = true
+        window.makeFirstResponder(nil)
+        view.keyDown(with: key(window, "x", 7))
+        view.paste(nil)
+        #expect(target.sent.count == 3)
+    }
+
+    @Test func fragmentedClipboardRequestsAndModes() {
+        var output = GhosttyOutput()
+        let bytes = "a\u{1b}]52;c;?\u{7}b\u{1b}]5522;type=write;YQ==\u{7}c\u{1b}[?1;2004h"
+        let filtered = bytes.utf8.flatMap { output.filter(Data([$0])) }
+        #expect(String(decoding: filtered, as: UTF8.self) == "a\u{18}b\u{18}c\u{1b}[?1;2004h")
+        #expect(output.bracketedPaste && output.applicationCursor)
+        _ = output.filter(Data("\u{1b}[?2004l".utf8))
+        #expect(!output.bracketedPaste && output.applicationCursor)
+    }
+
+    @Test func configurationRejection() {
+        _ = NSApplication.shared
+        let surface = GhosttySurface()
+        surface.installController(TerminalController(configSource: .generated("bad-toolroll-option = true"), theme: .init()))
+        #expect(surface.configurationIssue != nil)
+        #expect(surface.session == nil)
+        #expect(!(surface.hostView is GhosttyInputView))
+    }
+
+    @Test func rendererAndWindow() async throws {
+        _ = NSApplication.shared
+        let surface = GhosttySurface()
+        let (window, view) = try mount(surface)
+        defer { window.close() }
+        if MTLCreateSystemDefaultDevice() == nil {
+            #expect(surface.configurationIssue != nil)
+            #expect(!surface.isReadyForOutput)
+            #expect(!surface.hasInputFocus)
+            if let path = ProcessInfo.processInfo.environment["TOOLROLL_GHOSTTY_SHOTS"] {
+                let folder = URL(fileURLWithPath: path, isDirectory: true)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let backdrop = NSBox(frame: NSRect(x: 0, y: 0, width: 640, height: 180))
+                backdrop.boxType = .custom
+                backdrop.borderWidth = 0
+                backdrop.fillColor = .textBackgroundColor
+                backdrop.contentViewMargins = .zero
+                window.contentView?.addSubview(backdrop)
+                view.removeFromSuperview()
+                backdrop.contentView?.addSubview(view)
+                view.frame = backdrop.bounds.insetBy(dx: 12, dy: 12)
+                backdrop.layoutSubtreeIfNeeded()
+                let rep = try #require(backdrop.bitmapImageRepForCachingDisplay(in: backdrop.bounds))
+                backdrop.cacheDisplay(in: backdrop.bounds, to: rep)
+                let png = try #require(rep.representation(using: .png, properties: [:]))
+                try png.write(to: folder.appendingPathComponent("offscreen-metal-unavailable.png"))
+                Issue.record("Real-window proof requires a logged-in Mac with Metal and WindowServer")
+            }
+        } else {
+            try await inputOriginAndClipboard()
+            try configurationAndLifecycle()
+            try await windowProof()
+        }
+    }
+
+    private func inputOriginAndClipboard() async throws {
+        _ = NSApplication.shared
+        let surface = try #require(makeTerminalSurface(engine: .ghostty) as? GhosttySurface)
+        let (window, view) = try mount(surface)
+        defer { window.close() }
+        try #require(surface.isReadyForOutput)
+        let session = try #require(surface.session)
+        var inputs = [String]()
+        surface.onUserInput = { inputs.append($0) }
+        surface.onProtocolResponse = { inputs.append($0) }
+        surface.isControlling = true
+        let clipboard = NSPasteboard.general.changeCount
+        let queries = Data("\u{1b}[c\u{1b}[>c\u{1b}[5n\u{1b}[6n\u{1b}[21t\u{1b}]10;?\u{7}\u{1b}]11;?\u{7}".utf8)
+        surface.receiveReplay(queries)
+        surface.feed(queries)
+        let modes = "\u{1b}[?1004h\u{1b}[?1003h\u{1b}[?1006h\u{1b}[?2004h"
+        let requests = "\u{1b}]52;c;?\u{7}\u{1b}]52;c;VGVzdA==\u{7}\u{1b}]5522;type=read\u{1b}\\\u{1b}]5522;type=write;VGVzdA==\u{1b}\\"
+        for byte in (modes + requests + "ready").utf8 { surface.feed(Data([byte])) }
+        try #require(session.waitForPendingOutput())
+        #expect(surface.plainText().contains("ready"))
+        #expect(!surface.plainText().contains("VGVzdA"))
+        #expect(NSPasteboard.general.changeCount == clipboard)
+        window.makeFirstResponder(nil)
+        view.sendMousePos(x: 12, y: 15)
+        view.keyDown(with: key(window, "x", 7))
+        window.makeFirstResponder(view)
+        view.insertText("uninvited", replacementRange: NSRange(location: 0, length: 0))
+        session.sendInput(Data("untrusted".utf8))
+        #expect(inputs.isEmpty)
+        try await wait { surface.hasInputFocus }
+        surface.feed(queries)
+        view.keyDown(with: key(window, "a", 0))
+        view.keyDown(with: key(window, "c", 8, .control))
+        view.readPaste = { "paste once" }
+        _ = view.performKeyEquivalent(with: key(window, "v", 9, .command))
+        try #require(session.waitForPendingOutput())
+        #expect(inputs == ["a", "\u{3}", "\u{1b}[200~paste once\u{1b}[201~"])
+        surface.isControlling = false
+        view.keyDown(with: key(window, "z", 6))
+        view.paste(nil)
+        #expect(inputs.count == 3)
+    }
+
+    private func configurationAndLifecycle() throws {
+        _ = NSApplication.shared
+        #expect(makeTerminalSurface(engine: .swiftTerm) is SwiftTermSurface)
+        let surface = GhosttySurface()
+        let (window, view) = try mount(surface)
+        defer { window.close() }
+        try #require(surface.isReadyForOutput)
+        let session = try #require(surface.session)
+        surface.feed(Data(String(repeating: "history\r\n", count: 100).utf8))
+        try #require(session.waitForPendingOutput())
+        surface.showFindBar()
+        #expect(view.performBindingAction("search:history"))
+        #expect(view.performBindingAction("end_search"))
+        let data = Data("first\r\n\u{1b}[32m界\u{1b}[0m".utf8)
+        for byte in data { surface.receiveReplay(Data([byte])) }
+        try #require(session.waitForPendingOutput())
+        #expect(surface.plainText().contains("界"))
+        surface.applyTheme(.defaultLight)
+        #expect(surface.configurationIssue == nil)
+        surface.feed(Data("\u{1b}[?1049h\u{1b}[2J\u{1b}[Hediting".utf8))
+        try #require(session.waitForPendingOutput())
+        #expect(surface.isAlternateScreen && surface.plainText().contains("editing"))
+        surface.feed(Data("\u{1b}[?1049l".utf8))
+        try #require(session.waitForPendingOutput())
+        #expect(!surface.isAlternateScreen && surface.plainText().contains("first"))
+        view.selectAll(nil)
+        #expect(surface.selectedText?.contains("first") == true)
+        surface.feed(Data("done".utf8))
+        surface.finish(code: 0, signal: nil)
+        try #require(session.waitForPendingOutput())
+        #expect(surface.plainText().contains("done"))
+        surface.suspendRendering()
+        #expect(!surface.isReadyForOutput && surface.hostView == nil)
+        surface.resumeRendering()
+        #expect(surface.hostView !== view)
+    }
+
+    private func wait(until ready: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !ready() {
+            try #require(ContinuousClock.now < deadline)
+            await Task.yield()
+        }
+    }
+
+    private func frame(_ layer: CALayer?) -> IOSurface? {
+        guard let layer else { return nil }
+        if let contents = layer.contents, CFGetTypeID(contents as CFTypeRef) == IOSurfaceGetTypeID() {
+            return (contents as! IOSurface)
+        }
+        for child in layer.sublayers ?? [] {
+            if let surface = frame(child) { return surface }
+        }
+        return nil
+    }
+
+    private func windowProof() async throws {
+        let surface = GhosttySurface()
+        let (window, view) = try mount(surface)
+        defer { window.close() }
+        let session = try #require(surface.session)
+        try #require(surface.isReadyForOutput)
+        let env = ProcessInfo.processInfo.environment
+        let folder = env["TOOLROLL_GHOSTTY_SHOTS"].map { URL(fileURLWithPath: $0, isDirectory: true) }
+        let listing = env["TOOLROLL_GHOSTTY_LS"] ?? "\u{1b}[34mSources\u{1b}[0m  \u{1b}[34mTests\u{1b}[0m  Package.swift"
+        let context = CIContext()
+        var previous: Data?
+        func capture(_ name: String, after marker: String) async throws {
+            try #require(session.waitForPendingOutput())
+            try #require(surface.plainText().contains(marker))
+            guard let folder else { return }
+            var image: Data?
+            try await wait {
+                guard let presented = frame(view.layer) else { return false }
+                let ci = CIImage(ioSurface: presented)
+                guard ci.extent.width == (view.bounds.width * window.backingScaleFactor).rounded(.down),
+                      let cg = context.createCGImage(ci, from: ci.extent) else { return false }
+                let rep = NSBitmapImageRep(cgImage: cg)
+                guard let png = rep.representation(using: .png, properties: [:]), png != previous,
+                      let pixels = rep.bitmapData, rep.bitsPerPixel == 32 else { return false }
+                let words = UnsafeRawPointer(pixels).assumingMemoryBound(to: UInt32.self)
+                guard (0..<rep.pixelsHigh).contains(where: { y in
+                    let row = words.advanced(by: y * rep.bytesPerRow / 4)
+                    return (0..<rep.pixelsWide).contains(where: { x in row[x] != row[0] })
+                }) else { return false }
+                image = png
+                return true
+            }
+            let png = try #require(image)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try png.write(to: folder.appendingPathComponent(name + ".png"), options: .atomic)
+            previous = png
+        }
+        for (name, theme) in [("dark", TerminalSurfaceTheme.defaultDark), ("light", .defaultLight)] {
+            surface.applyTheme(theme)
+            window.setContentSize(NSSize(width: 900, height: 440))
+            try await wait { surface.cols > 90 && surface.rows > 15 }
+            let wide = surface.cols
+            surface.feed(Data("\u{1b}[2J\u{1b}[H$ ls --color=always\r\n\(listing)\r\n✓ fixtures ready\r\n$ ".utf8))
+            try await capture("01-ls-color-\(name)", after: "fixtures ready")
+            let editor = "\u{1b}[?1049h\u{1b}[2J\u{1b}[H\u{1b}[36m 1  \u{1b}[35mlet\u{1b}[0m title = \u{1b}[32m\"Terminal\"\u{1b}[0m"
+                + "\r\n\u{1b}[36m 2  \u{1b}[0mprint(title)\r\n\u{1b}[34m~\u{1b}[0m\u{1b}[10;1H\u{1b}[7m Demo.swift  [+] \u{1b}[0m\r\n-- INSERT --\u{1b}[2;17H"
+            surface.feed(Data(editor.utf8))
+            try await capture("02-vim-\(name)", after: "-- INSERT --")
+            window.setContentSize(NSSize(width: 480, height: 280))
+            try await wait { surface.cols < wide && surface.rows >= 12 }
+            surface.feed(Data("\u{1b}[10;21H\(surface.cols) × \(surface.rows)\u{1b}[2;17H".utf8))
+            try await capture("03-resize-\(name)", after: "×")
+            surface.feed(Data("\u{1b}[?1049l".utf8))
+        }
     }
 }
