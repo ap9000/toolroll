@@ -87,3 +87,21 @@ test("frames round-trip", () => {
   const frame = { type: FrameType.PING, streamId: 0, seq: 7, payload: Buffer.from("x") };
   expect(decodeFrame(encodeFrame(frame))).toEqual(frame);
 });
+
+test("shared terminal wire vectors pin byte order, strict UTF-8, direction, identity and order", async () => {
+  const { terminalInput, TerminalTag } = await import("./framing.js");
+  const vectors = JSON.parse(readFileSync(join(import.meta.dirname, "../../test/fixtures/companion-terminal.json"), "utf8"));
+  expect(Object.values(TerminalTag)).toEqual(vectors.tags);
+  const nonce = Buffer.from(Array.from({ length: 16 }, (_, i) => i));
+  const frames = (vectors.input as string[]).map(raw => decodeFrame(Buffer.from(raw, "base64")));
+  expect(frames.map((f, i) => terminalInput(f, nonce, 42, i + 1))).toEqual([
+    { kind: 1, text: "é" }, { kind: 2, cols: 92, rows: 32 }, { kind: 3 },
+  ]);
+  const f = frames[0]!;
+  for (const bad of [Buffer.alloc(24), f.payload.subarray(0, 26), Buffer.concat([f.payload, Buffer.alloc(16384)])])
+    expect(terminalInput({ ...f, payload: bad }, nonce, 42, 1)).toBeNull();
+  expect(terminalInput({ ...f, type: FrameType.CHUNK }, nonce, 42, 1)).toBeNull();
+  expect(terminalInput(f, Buffer.alloc(16), 42, 1)).toBeNull();
+  expect(terminalInput(f, nonce, 41, 1)).toBeNull();
+  expect(terminalInput(f, nonce, 42, 2)).toBeNull();
+});

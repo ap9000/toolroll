@@ -503,3 +503,21 @@ enum SocketModeArg: String, CaseIterable, Sendable, CustomTestStringConvertible 
     }
     var testDescription: String { rawValue }
 }
+
+@Test("Shared terminal upstream vectors round-trip as a distinct frame type")
+func terminalWireVectors() throws {
+    struct Vectors: Decodable { let input: [Data]; let tags: [UInt8] }
+    let vectors = try JSONDecoder().decode(Vectors.self, from: repoFixture("companion-terminal.json"))
+    #expect(CompanionTerminalRecord.allCases.map(\.rawValue) == vectors.tags)
+    for (index, bytes) in vectors.input.enumerated() {
+        let frame = try CompanionFrame.decode(bytes)
+        #expect(frame.type == .termIn)
+        #expect(frame.seq == UInt32(index + 1))
+        #expect(frame.streamId == 7)
+        #expect(frame.payload.first == UInt8(index + 1))
+        #expect(try frame.encode() == bytes)
+        var unknown = bytes
+        unknown[0] = 0x0c
+        #expect(throws: CompanionFramingError.unknownFrameType(0x0c)) { try CompanionFrame.decode(unknown) }
+    }
+}

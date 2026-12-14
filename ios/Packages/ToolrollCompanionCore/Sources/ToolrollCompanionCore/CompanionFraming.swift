@@ -13,6 +13,11 @@ public enum CompanionFrameType: UInt8, Sendable {
     case end = 0x08
     case error = 0x09
     case reqChunk = 0x0a
+    case termIn = 0x0b
+}
+
+public enum CompanionTerminalRecord: UInt8, CaseIterable, Sendable {
+    case meta = 1, snapshot, ready, control, data, grid, ack, inputFull, exit
 }
 
 public enum CompanionFramingConstants {

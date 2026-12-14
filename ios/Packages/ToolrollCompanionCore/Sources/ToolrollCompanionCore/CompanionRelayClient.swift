@@ -1215,7 +1215,7 @@ public actor CompanionRelayClient {
             if error.code == CompanionRPCError.standingRevoked {
                 connectionLost(generation: gen, end: .refused(reason: CompanionStreamZeroCode.accountRevoked))
             }
-        case .req, .reqChunk, .credit, .cancel:
+        case .req, .reqChunk, .credit, .cancel, .termIn:
             break
         }
     }
