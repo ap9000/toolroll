@@ -84,6 +84,10 @@ private struct RootView: View {
                     }
                 }
                 .id(appState.activeMacID ?? "none")
+                // A workflow decision opened from Needs you or the deck, on iPhone and iPad alike.
+                .sheet(item: $appState.flowDecision) { read in
+                    FlowDecisionView(appState: appState, read: read)
+                }
                 .modifier(PhoneAppearance(app: appState))
                 .systemRoutes(app: appState)
             }

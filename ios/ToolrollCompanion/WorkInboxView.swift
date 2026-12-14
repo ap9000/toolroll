@@ -228,6 +228,10 @@ struct WorkInboxView: View {
                             showDeck = false
                             path.append(.task(taskId))
                         },
+                        onOpenFlow: { href in
+                            showDeck = false
+                            Task { _ = await appState.openFlowDecision(href: href) }
+                        },
                         onDismiss: { showDeck = false }
                     )
                 }
@@ -505,7 +509,7 @@ struct WorkInboxView: View {
             ForEach(entries) { entry in
                 switch entry {
                 case .task(let row): rowLink(row)
-                case .ask(let need): NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:))
+                case .ask(let need): NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:), onDecide: appState.openFlowDecision)
                 }
             }
         } header: {
@@ -654,7 +658,7 @@ struct WorkInboxView: View {
                         ForEach(section.entries) { entry in
                             switch entry {
                             case .task(let row): rowLink(row)
-                            case .ask(let need): NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:))
+                            case .ask(let need): NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:), onDecide: appState.openFlowDecision)
                             }
                         }
                     }
@@ -680,7 +684,7 @@ struct WorkInboxView: View {
                 switch entry {
                 case .task(let row): decisionLink(row, visible: current?.id == entry.id)
                 case .ask(let need):
-                    NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:))
+                    NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:), onDecide: appState.openFlowDecision)
                         .card()
                 }
             }
@@ -1291,9 +1295,64 @@ struct WorkProjectMenu: View {
 struct NeedOnlyRow: View {
     let need: NeedRow
     var onDismiss: (@MainActor (String) async -> (ok: Bool, message: String))? = nil
+    /// Opens a workflow card's decision; a refusal comes back as words.
+    var onDecide: (@MainActor (NeedRow) async -> String?)? = nil
     @State private var dismissal: LoadPhase = .idle
+    @State private var opening: LoadPhase = .idle
+
+    private var decidable: Bool { onDecide != nil && flowCardRef(need.action?.href ?? need.href) != nil }
 
     var body: some View {
+        if decidable { flowRow } else { askRow }
+    }
+
+    /// A workflow decision reads like a task waiting on you: glyph, title, project and age, what it waits for; the row
+    /// opens its decision sheet.
+    private var flowRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                guard opening != .loading, let onDecide else { return }
+                opening = .loading
+                Task {
+                    let refused = await onDecide(need)
+                    opening = refused.map(LoadPhase.failed) ?? .idle
+                }
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    StatusGlyph(tone: .needs)
+                        .font(.title3)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: need.title)
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(ToolrollTheme.ink)
+                            .lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        WorkMetadata(nil, project: need.project, age: need.age)
+                            .foregroundStyle(ToolrollTheme.muted)
+                        Text(verbatim: opening == .loading ? "Opening…" : (need.line ?? "Waiting for your decision"))
+                            .font(.footnote)
+                            .foregroundStyle(ToolrollTheme.muted)
+                            .lineLimit(2)
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.vertical, 5)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Opens the workflow decision")
+            if case .failed(let message) = opening {
+                Text(verbatim: message)
+                    .font(.footnote)
+                    .foregroundStyle(ToolrollTheme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var askRow: some View {
         VStack(alignment: .leading, spacing: 6) {
             let canDismiss = onDismiss != nil && need.id.hasPrefix("harness-problem:")
             let decision = HomeDecision(kind: need.ask == .wrong || canDismiss ? .attention : .note,

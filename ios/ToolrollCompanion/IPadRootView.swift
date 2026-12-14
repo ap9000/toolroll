@@ -224,7 +224,8 @@ struct IPadRootView: View {
             NavigationStack {
                 DecideDeckView(
                     appState: appState,
-                    onOpenTask: { taskId in select(.task(taskId)) }
+                    onOpenTask: { taskId in select(.task(taskId)) },
+                    onOpenFlow: { href in Task { _ = await appState.openFlowDecision(href: href) } }
                 )
             }
         case nil:
@@ -619,12 +620,12 @@ private struct IPadSidebar: View {
                     ForEach(NeedsEntry.sorted(tasks: shown, asks: value.otherNeeds, order: appState.needsOrder)) { entry in
                         switch entry {
                         case .task(let row): taskRow(row, diff: appState.diff(row.id).value)
-                        case .ask(let need): NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:))
+                        case .ask(let need): NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:), onDecide: appState.openFlowDecision)
                         }
                     }
                 } else {
                     ForEach(shown) { row in taskRow(row, diff: appState.diff(row.id).value) }
-                    ForEach(value.otherNeeds) { need in NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:)) }
+                    ForEach(value.otherNeeds) { need in NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:), onDecide: appState.openFlowDecision) }
                 }
                 if !running.isEmpty {
                     SectionLabel("Running").padding(.horizontal, 4).padding(.top, 10)

@@ -1281,6 +1281,73 @@ final class CompanionAppState {
         }
     }
 
+    // MARK: Workflow decisions (flow.card.*, CompanionFlow.swift)
+
+    /// The workflow card open in its decision sheet, read fresh when opened.
+    var flowDecision: FlowCardRead?
+
+    /// Reads the card behind a workflow ask and opens its decision; a refusal comes back as words for the row.
+    func openFlowDecision(_ need: NeedRow) async -> String? {
+        await openFlowDecision(href: need.action?.href ?? need.href)
+    }
+
+    /// The same, from a deck card's link.
+    func openFlowDecision(href: String) async -> String? {
+        guard let ref = flowCardRef(href) else { return nil }
+        do {
+            flowDecision = try await fetch { try await $0.flowCard(flow: ref.flow, card: ref.card) }
+            return nil
+        } catch let rpc as CompanionRPCError {
+            return rpc.message
+        } catch {
+            return "Couldn't read that card. Try again."
+        }
+    }
+
+    enum FlowDecisionResult: Equatable {
+        case done(String)
+        case changed
+        case failed(String)
+    }
+
+    /// Decides exactly the card on screen: a challenge for its digest and decision, a live passkey, then the act.
+    func decideFlow(_ read: FlowCardRead, choice: FlowDecisionChoice, note: String?) async -> FlowDecisionResult {
+        guard !actionInFlight else { return .failed("Another action is still finishing.") }
+        guard canRunActions else { return .failed("Approvals are paused until your Mac is back. Nothing is queued.") }
+        // The Mac on screen when the person tapped (the demo's own source in the demo), as plan approvals do.
+        let demo = isDemoMode || isDebugFrozen
+        let ticket = sessions.ticket()
+        let session = demo ? nil : sessions.current(ticket)
+        guard demo || session != nil else { return .failed("Your Mac isn't connected right now.") }
+        let source: any CompanionDataSource = session?.source ?? demoSource
+        let stillCurrent = { session == nil || self.isCurrent(ticket, session!) }
+        actionInFlight = true
+        defer { actionInFlight = false }
+        do {
+            let outcome = try await FlowDecisionRunner.run(read, choice: choice, note: note, source: source) { challenge in
+                try await self.confirmWithPasskey(challenge, demo: demo)
+            }
+            guard stillCurrent() else { return .failed("Your Mac changed. Nothing was decided here.") }
+            switch outcome {
+            case .done(let said):
+                await loadInbox(.needsYou, quiet: true)
+                return .done(said)
+            case .changed(let fresh):
+                flowDecision = fresh
+                return .changed
+            }
+        } catch {
+            guard stillCurrent() else { return .failed("Your Mac changed. Nothing was decided here.") }
+            await loadInbox(.needsYou, quiet: true)
+            if let failure = ApprovalCopy.failure(error, verb: .approve) {
+                if failure.kind == .outcomeUnknown { outcomeUnknownMessage = failure.message }
+                return .failed(failure.message)
+            }
+            return .failed("Nothing was decided.")
+        }
+    }
+
+
     private func noteSuccess() {
         guard !isDemoMode, !isDebugFrozen else { return }
         lastUpdated = Date()

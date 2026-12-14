@@ -14,6 +14,8 @@ import ToolrollSharedUI
 struct DecideDeckView: View {
     @Bindable var appState: CompanionAppState
     let onOpenTask: (String) -> Void
+    /// Opens a workflow card's decision (the deck closes first: its sheet comes from the app).
+    var onOpenFlow: ((String) -> Void)? = nil
     var onDismiss: (() -> Void)? = nil
 
     @Environment(\.toolrollAppearance) private var appearance
@@ -49,6 +51,13 @@ struct DecideDeckView: View {
             return idx
         }
         return 0
+    }
+
+    /// What "Open card" does for this card: its task, or its workflow decision; nil when it has neither.
+    private func opener(_ card: DecideCard) -> (() -> Void)? {
+        if let taskId = card.taskId { return { onOpenTask(taskId) } }
+        if flowCardRef(card.href) != nil, let onOpenFlow { return { onOpenFlow(card.href) } }
+        return nil
     }
 
     private var currentCard: DecideCard? {
@@ -261,9 +270,9 @@ struct DecideDeckView: View {
 
             Spacer(minLength: 8)
 
-            if let card = currentCard, let taskId = card.taskId {
+            if let card = currentCard, let open = opener(card) {
                 Button("Open card") {
-                    onOpenTask(taskId)
+                    open()
                 }
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(ToolrollTheme.ink)
@@ -472,7 +481,7 @@ struct DecideDeckView: View {
 
             if card.kind == "question" {
                 DeckAnswers(card: card, open: {
-                    if let taskId = card.taskId { onOpenTask(taskId) }
+                    opener(card)?()
                 }) { choice in
                     guard currentCard == card else { return }
                     applyIntent(card: card, intent: DecideDeckPolicy.evaluateChoice(card: card, choice: choice))
@@ -519,9 +528,9 @@ struct DecideDeckView: View {
                             .frame(minHeight: 44)
                             .background(appearance.signal, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             .accessibilityIdentifier("deck.act.main")
-                        } else if let taskId = card.taskId {
+                        } else if let open = opener(card) {
                             Button("Open card") {
-                                onOpenTask(taskId)
+                                open()
                             }
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(ToolrollTheme.ink)
@@ -667,7 +676,7 @@ struct DecideDeckView: View {
             flashBlocked(reason: reason, danger: danger)
         case .openCard(_, let reason):
             flashBlocked(reason: reason, danger: false)
-            if let taskId = card.taskId { onOpenTask(taskId) }
+            opener(card)?()
         case .menu(let choices):
             choicesPrompt = (card, choices)
         case .note(let choice):

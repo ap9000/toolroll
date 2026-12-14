@@ -12,6 +12,7 @@
 		AA0000030000000000000001 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000030000000000000001 /* Theme.swift */; };
 		AA0000040000000000000001 /* WelcomePairingView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000040000000000000001 /* WelcomePairingView.swift */; };
 		AA0000050000000000000001 /* WorkInboxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000050000000000000001 /* WorkInboxView.swift */; };
+		AA0000F70000000000000001 /* FlowDecisionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000F70000000000000001 /* FlowDecisionView.swift */; };
 		AA0000F60000000000000001 /* DecideDeckView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000F60000000000000001 /* DecideDeckView.swift */; };
 		AARM00010000000000000001 /* RoadmapView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBRM00010000000000000001 /* RoadmapView.swift */; };
 		AAUP00010000000000000001 /* UpdateSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUP00010000000000000001 /* UpdateSheet.swift */; };
@@ -116,6 +117,7 @@
 		BB0000030000000000000001 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		BB0000040000000000000001 /* WelcomePairingView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WelcomePairingView.swift; sourceTree = "<group>"; };
 		BB0000050000000000000001 /* WorkInboxView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkInboxView.swift; sourceTree = "<group>"; };
+		BB0000F70000000000000001 /* FlowDecisionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlowDecisionView.swift; sourceTree = "<group>"; };
 		BB0000F60000000000000001 /* DecideDeckView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DecideDeckView.swift; sourceTree = "<group>"; };
 		BBRM00010000000000000001 /* RoadmapView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RoadmapView.swift; sourceTree = "<group>"; };
 		BBUP00010000000000000001 /* UpdateSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UpdateSheet.swift; sourceTree = "<group>"; };
@@ -234,6 +236,7 @@
 				BB0000030000000000000001 /* Theme.swift */,
 				BB0000040000000000000001 /* WelcomePairingView.swift */,
 				BB0000050000000000000001 /* WorkInboxView.swift */,
+				BB0000F70000000000000001 /* FlowDecisionView.swift */,
 				BB0000F60000000000000001 /* DecideDeckView.swift */,
 				BBRM00010000000000000001 /* RoadmapView.swift */,
 				BBUP00010000000000000001 /* UpdateSheet.swift */,
@@ -503,6 +506,7 @@
 				AA0000030000000000000001 /* Theme.swift in Sources */,
 				AA0000040000000000000001 /* WelcomePairingView.swift in Sources */,
 				AA0000050000000000000001 /* WorkInboxView.swift in Sources */,
+				AA0000F70000000000000001 /* FlowDecisionView.swift in Sources */,
 				AA0000F60000000000000001 /* DecideDeckView.swift in Sources */,
 				AARM00010000000000000001 /* RoadmapView.swift in Sources */,
 				AAUP00010000000000000001 /* UpdateSheet.swift in Sources */,
