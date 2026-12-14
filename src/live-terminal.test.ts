@@ -534,7 +534,9 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
   test("at most the cap run at once; a missing program or a non-root folder starts nothing", async () => {
     const small = new TerminalHost({ spawn: spawn!, worktreeRoot: join(dir, "small"), maxSessions: 1, closeGraceMs: 300, programs: { shell: { file: "/bin/sh", args: [] } }, env: () => ({ PATH: "" }) });
     try {
+      expect(small.startLimit()).toBeNull();
       await small.start(ALEX, repo, "shell");
+      expect(small.startLimit()).toBe("running_limit");
       await expect(small.start(ALEX, repo, "shell")).rejects.toThrow(/At most 1/);
       await expect(new TerminalHost({ spawn: spawn!, worktreeRoot: join(dir, "x"), env: () => ({ PATH: "" }) }).start(ALEX, repo, "codex")).rejects.toThrow(/isn't installed/);
       execFileSync("mkdir", ["-p", join(repo, "sub")]);

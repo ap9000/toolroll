@@ -62,6 +62,7 @@ export class TerminalConnection {
     const initial = this.first;
     const operation = "operation" in params ? id(params.operation) : null;
     const redeem = initial && initial.operation === operation && initial.ticket.id === terminal && this.now() < initial.until;
+    requireTerminal(!host.viewerLimitReached(terminal, redeem ? initial.ticket : undefined), "too_many_viewers");
     if (initial?.ticket.id === terminal) this.first = undefined;
     const stream = new TerminalStream(host, terminal, { ...sink, subscribe: check => {
       const off = access.subscribe(check);
@@ -137,6 +138,8 @@ export class TerminalConnection {
           typeof params.run === "number" && Number.isSafeInteger(params.run) && params.run > 0, "invalid_params");
         from = access.task(this.p, a.repo, params.task, params.run);
       }
+      const limit = host.startLimit();
+      if (limit) throw new TerminalRefusal(limit);
       const ticket = host.reserveStart(from?.revision ?? host.reviewedCommit(a.repo));
       terminal = ticket.id;
       target = { action: "start-and-control", ticket, from };

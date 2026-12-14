@@ -563,6 +563,11 @@ export class TerminalHost {
     return session === undefined || session.withheld ? null : this.summary(session);
   }
 
+  startLimit(): "running_limit" | "kept_limit" | null {
+    if (this.running() + this.starting >= (this.options.maxSessions ?? MAX_LIVE_TERMINALS)) return "running_limit";
+    return this.kept() + this.starting >= MAX_KEPT_TERMINALS ? "kept_limit" : null;
+  }
+
   /** A person's terminals running now (agent sign-ins and installs aside: they have their own limit). */
   private running(): number {
     return [...this.sessions.values()].filter(one => one.endedAt === null && one.agent === null).length;
@@ -589,8 +594,9 @@ export class TerminalHost {
       throw new TerminalError("Invalid reservation.");
     if (this.stopped) throw new TerminalError("The console is stopping.");
     if (!TERMINAL_PROGRAMS.includes(program)) throw new TerminalError("Choose Claude, Codex, Gemini or a shell.");
-    if (this.running() + this.starting >= (this.options.maxSessions ?? MAX_LIVE_TERMINALS)) throw new TerminalError(`At most ${this.options.maxSessions ?? MAX_LIVE_TERMINALS} terminals can run at once. Close one first.`);
-    if (this.kept() + this.starting >= MAX_KEPT_TERMINALS) throw new TerminalError(`${MAX_KEPT_TERMINALS} terminals are kept already. Remove an ended one first.`);
+    const limit = this.startLimit();
+    if (limit === "running_limit") throw new TerminalError(`At most ${this.options.maxSessions ?? MAX_LIVE_TERMINALS} terminals can run at once. Close one first.`);
+    if (limit === "kept_limit") throw new TerminalError(`${MAX_KEPT_TERMINALS} terminals are kept already. Remove an ended one first.`);
     // A take-over's shell starts from a short list of the person's own settings, not the console's whole environment;
     // an interactive agent take-over keeps coding auth variables while scrubbing PATH to trusted folders.
     const roots = [this.options.worktreeRoot, ...(this.options.buildWritable?.() ?? []), ...this.moreBuildWritable.flatMap(more => more())];
@@ -870,8 +876,7 @@ export class TerminalHost {
     if (!session || session.withheld || session.viewerGates.has(viewer) || (passive && (session.sensitive || session.localGeneration !== null)))
       throw new TerminalError("No such terminal.");
     if (session.sensitive) return this.attachOnce(session, viewer);
-    const reserved = session.initial && session.initial.until > Date.now() && session.initial.ticket !== passive?.reservation;
-    if (session.viewers.size >= MAX_VIEWERS - (reserved ? 1 : 0)) throw new TerminalError(`This terminal is open in ${MAX_VIEWERS} places already. Close one of them.`);
+    if (this.viewerLimitReached(id, passive?.reservation)) throw new TerminalError(`This terminal is open in ${MAX_VIEWERS} places already. Close one of them.`);
     type Event = { output: Buffer } | { control: TerminalControl } | { grid: TerminalGrid };
     const held: Event[] = [];
     let live = false, heldBytes = 0, attaching = true;
@@ -1130,6 +1135,13 @@ export class TerminalHost {
   mirrorPending(id: string): number { return this.sessions.get(id)?.screen.pending ?? 0; }
 
   /** How many pages are attached now. */
+  viewerLimitReached(id: string, reservation?: StartReservation): boolean {
+    const session = this.sessions.get(id);
+    if (!session) return true;
+    const reserved = session.initial && session.initial.until > Date.now() && session.initial.ticket !== reservation;
+    return session.viewers.size >= MAX_VIEWERS - (reserved ? 1 : 0);
+  }
+
   viewerCount(id: string): number { return this.sessions.get(id)?.viewers.size ?? 0; }
 
   /** Type into the program. False (nothing queued) while it has MAX_PENDING_INPUT unread, or can't be measured. */

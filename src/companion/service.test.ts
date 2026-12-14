@@ -895,6 +895,9 @@ test("direct and hosted terminal watches share four slots, reject extra credit a
       terminal.change(p, "watch", route);
     }
     expect(await s.call("terminal.list.v1")).toMatchObject({ result: { terminals: [{ terminal: id }] } });
+    const viewers = Array.from({ length: 4 }, () => terminal.host.attach(id, { actor: "owner", output() {}, control() {} }));
+    expect(await s.call("terminal.attach.v1", { terminal: id })).toMatchObject({ code: "too_many_viewers" });
+    for (const detach of viewers) detach();
     for (const method of ["run.watch.subscribe", "chat.watch.subscribe", "workspace.events"]) {
       const streamId = await s.open(method, { run: "controlled" });
       expect(await s.frame()).toMatchObject({ type: FrameType.CHUNK, streamId });
