@@ -267,3 +267,27 @@ private func records() throws -> [Data] {
     await #expect(throws: TerminalFailure.self) { try await legacy.client.terminalGeneration() }
     await legacy.client.disconnect()
 }
+
+@Test func hostedRedrawPressureReservesOtherWatchGrants() throws {
+    var budget = TerminalBudget()
+    let output = try CompanionFrame.creditFrame(streamId: 3, grant: 8)
+    var paid = 0
+    // Offer 120 small redraws/s for a minute. Each eight would need a
+    // grant. The host must instead slow down while every other watch moves.
+    for tick in 0..<900 {
+        let now = Double(tick) / 15
+        do {
+            try budget.charge(output, terminalCredit: true, at: now)
+            paid += 1
+        } catch TerminalFailure.slow {}
+        if tick.isMultiple(of: 15) {
+            for sid: UInt32 in [5, 7, 9] {
+                try budget.charge(.creditFrame(streamId: sid, grant: 8), terminalCredit: false, at: now)
+            }
+        }
+        if tick.isMultiple(of: 150) {
+            try budget.charge(.init(type: .ping, streamId: 0, seq: UInt32(tick)), terminalCredit: false, at: now)
+        }
+    }
+    #expect((420...480).contains(paid))
+}
