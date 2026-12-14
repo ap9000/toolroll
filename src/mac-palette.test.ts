@@ -16,7 +16,10 @@ test.each([
   ["warning", "status.needs"], ["composer", "surface.raised"],
 ])("Mac %s and web use %s", (name, role) => {
   const token = role.replace(/\.([a-z])/g, (_, letter: string) => letter.toUpperCase());
-  expect(swift).toContain(`public static var ${name}: Color { DesignTokens.${token} }`);
+  // The token is the default; a workspace theme's own colour for the same key wins over it (Theme.swift pick).
+  const plain = `public static var ${name}: Color { DesignTokens.${token} }`;
+  const themed = `public static var ${name}: Color { pick(\\.${name}, DesignTokens.${token}) }`;
+  expect(swift.includes(plain) || swift.includes(themed), `${name} reads DesignTokens.${token}`).toBe(true);
   const { apple, web } = colors[role];
   const expression = typeof apple === "string" ? `Color.${apple}` : `Color(nsColor: .${apple.mac})`;
   expect(generated).toContain(`public static let ${token} = ${expression}`);

@@ -350,7 +350,6 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
   const rest = sections.filter(section => !cards.includes(section));
   const leaving = departing && stillListed(rawSections, departing) ? departing.id : null;
   const waiting = cards.flatMap(section => section.items).filter(item => item.id !== leaving);
-  const count = cards.reduce((sum, section) => sum + section.count, 0) - Number(cards.some(section => section.items.some(one => one.id === leaving)));
   const [selected, setSelected] = useState<string | null>(named ?? waiting[0]?.id ?? null);
   // The latest choice, for a late answer: it must not move the person off a row they picked meanwhile.
   const selectedNow = useRef(selected);
@@ -532,10 +531,8 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
           if (oneColumn) return;
           if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); move(event.key === "ArrowDown" ? 1 : -1); }
         }}>
-          {home && <div className="so-work-hero">
-            <h1>Work</h1>
-            {count > 0 && <span>{count === 1 ? "1 needs you" : `${count} need you`}</span>}
-          </div>}
+          {/* The sidebar and the Needs you filter already name the page and its count, as on Mac and iPhone. */}
+          {home && <h1 className="so-sr-only">Work</h1>}
           {said && <p className="so-home-approved" role="status" data-work-said><span className="so-work-said-t">{said.title}</span> {said.words}</p>}
           {selecting && !board && (
             <div className="so-work-select-bar" role="region" aria-label="Bulk actions" data-work-select-bar="">

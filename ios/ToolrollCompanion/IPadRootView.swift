@@ -107,8 +107,8 @@ struct IPadRootView: View {
         NavigationSplitView(columnVisibility: $columns) {
             IPadSidebar(
                 appState: appState, chat: chat, selection: $selection, filter: $filter,
-                newTask: { showNewTask = true }, canvas: { showCanvas = true }, browser: { showBrowser = true }, settings: { showSettings = true },
-                jump: { showJump = true }, pairAnother: { showScanner = true }, pairAgain: { showScanner = true },
+                newTask: { dismissKeyboard(); showNewTask = true }, canvas: { showCanvas = true }, browser: { showBrowser = true }, settings: { dismissKeyboard(); showSettings = true },
+                jump: { showJump = true }, pairAnother: { dismissKeyboard(); showScanner = true }, pairAgain: { dismissKeyboard(); showScanner = true },
                 remove: { confirmRemove = true },
                 watchLive: { taskId, runId, title in
                     watchTarget = WorkInboxView.LiveWatchTarget(taskId: taskId, run: runId, title: title)
@@ -128,9 +128,9 @@ struct IPadRootView: View {
                 Task { await appState.loadInbox(filter.view, quiet: true) }
             }
         }
-        .sheet(isPresented: $showCanvas) { CanvasHomeView(appState: appState, openProject: nil, openScreen: nil) }
-        .sheet(isPresented: $showBrowser) { BrowserHomeView(appState: appState) }
-        .sheet(isPresented: $showJump) {
+        .fullScreenCover(isPresented: $showCanvas) { CanvasHomeView(appState: appState, openProject: nil, openScreen: nil) }
+        .fullScreenCover(isPresented: $showBrowser) { BrowserHomeView(appState: appState) }
+        .popover(isPresented: $showJump) {
             JumpView(appState: appState, chat: chat) { target in
                 showJump = false
                 switch target {
@@ -145,7 +145,7 @@ struct IPadRootView: View {
                 appState.startPairing(payload: payload)
             }
         }
-        .sheet(item: $watchTarget) { target in
+        .fullScreenCover(item: $watchTarget) { target in
             LiveWatchView(
                 appState: appState,
                 taskId: target.taskId,
@@ -174,7 +174,6 @@ struct IPadRootView: View {
             takeRoutes()
             applyDebugScreen()
         }
-        .sensoryFeedback(.selection, trigger: selection)
         .environment(\.openRoute, { route in
             if case .diff = path.last { path.removeLast() }
             path.append(route)
@@ -225,11 +224,12 @@ struct IPadRootView: View {
             NavigationStack {
                 DecideDeckView(
                     appState: appState,
-                    onOpenTask: { taskId in select(.task(taskId)) }
+                    onOpenTask: { taskId in select(.task(taskId)) },
+                    onOpenFlow: { href in Task { _ = await appState.openFlowDecision(href: href) } }
                 )
             }
         case nil:
-            IPadEmptyDetail(appState: appState, newTask: { showNewTask = true })
+            IPadEmptyDetail(appState: appState, newTask: { dismissKeyboard(); showNewTask = true })
         }
     }
 
@@ -250,7 +250,7 @@ struct IPadRootView: View {
     private func handle(_ command: AppCommands.Command?) {
         switch command {
         case .newTask?:
-            if appState.canRunActions || appState.isDemoMode { showNewTask = true }
+            if appState.canRunActions || appState.isDemoMode { dismissKeyboard(); showNewTask = true }
         case .jump?: showJump = true
         case .refresh?:
             Task {
@@ -259,7 +259,7 @@ struct IPadRootView: View {
                 refreshed += 1
             }
             appState.refreshOtherMacs(force: true)
-        case .settings?: showSettings = true
+        case .settings?: dismissKeyboard(); showSettings = true
         case .filter(let next)?: filter = next
         case .lead?: select(.thread(chat.thread))
         case .roadmap?: select(.roadmap)
@@ -457,7 +457,6 @@ private struct IPadSidebar: View {
             guard appState.canAutoRefresh else { return }
             Task { await reloadQuietly() }
         }
-        .sensoryFeedback(.selection, trigger: filter)
     }
 
     /// The lists on show and the running fleet, read again without a loading state.
@@ -621,12 +620,12 @@ private struct IPadSidebar: View {
                     ForEach(NeedsEntry.sorted(tasks: shown, asks: value.otherNeeds, order: appState.needsOrder)) { entry in
                         switch entry {
                         case .task(let row): taskRow(row, diff: appState.diff(row.id).value)
-                        case .ask(let need): NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:))
+                        case .ask(let need): NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:), onDecide: appState.openFlowDecision)
                         }
                     }
                 } else {
                     ForEach(shown) { row in taskRow(row, diff: appState.diff(row.id).value) }
-                    ForEach(value.otherNeeds) { need in NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:)) }
+                    ForEach(value.otherNeeds) { need in NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:), onDecide: appState.openFlowDecision) }
                 }
                 if !running.isEmpty {
                     SectionLabel("Running").padding(.horizontal, 4).padding(.top, 10)
@@ -896,6 +895,7 @@ private struct JumpView: View {
             }
             .onAppear { focused = true }
         }
+        .choicePopover()
     }
 }
 
@@ -946,7 +946,7 @@ struct ComposerDropTarget: ViewModifier {
                         .transition(.opacity)
                 }
             }
-            .animation(.easeOut(duration: 0.15), value: targeted)
+            .animation(interactionSpring, value: targeted)
     }
 
     /// Room is reserved first (the composer's photos and files left); each item's bytes are read in place, bounded, and

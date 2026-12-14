@@ -276,7 +276,7 @@ public extension WorkRow {
         switch kind {
         case .running:
             if let progress = steps.flatMap(PlanSteps.progress) { return progress.label }
-            fact = project
+            fact = nil
         case .review:
             if let passed = steps?.passedChecks {
                 let summary = passed.hasPrefix("All ") ? String(passed.dropFirst(4)) : passed
@@ -285,21 +285,21 @@ public extension WorkRow {
                 let count = diff.totals?.files ?? diff.files.count
                 return summary + (count == 1 ? " · 1 file" : " · \(count) files")
             }
-            fact = steps?.review?.accept?.blockers.first ?? problem ?? project
+            fact = steps?.review?.accept?.blockers.first ?? problem
         case .decide:
             if let terms = steps?.waitingTerms,
                let count = terms.decision?.planFiles ?? terms.rows.first(where: { $0.label.lowercased() == "files" })?.lines.count,
                count > 0 {
                 fact = count == 1 ? "1 file" : "\(count) files"
             } else {
-                fact = project
+                fact = nil
             }
         case .done:
-            fact = landed ?? detail ?? project
+            fact = landed ?? detail
         case .queued:
-            fact = waiting?.lastFailure ?? project
+            fact = waiting?.lastFailure
         case .unblock, .failed, .stopped:
-            fact = problem ?? askLine ?? project
+            fact = problem ?? askLine
         }
         guard let fact, !fact.isEmpty, fact != action else { return action }
         return "\(action) · \(fact)"

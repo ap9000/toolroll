@@ -192,8 +192,8 @@ describe("ownerMode(store) precedence rules", () => {
         name: "robin", via: "cookie", role: "approver", authority: "full",
         session: { authority: "full", generation: robinGen, localGeneration: null, createdAt: NOW.getTime(), lastSeen: NOW.getTime() },
       }, null, { kind: "loopback" });
-      expect(fastOwnerMay("project-network", alexPrincipal, LATER(1_000))).toBe(false);
-      expect(fastOwnerMay("project-network", robinPrincipal, LATER(1_000))).toBe(false);
+      expect(fastOwnerMay("models", alexPrincipal, LATER(1_000))).toBe(false);
+      expect(fastOwnerMay("models", robinPrincipal, LATER(1_000))).toBe(false);
     } finally {
       store.close();
     }
@@ -295,27 +295,27 @@ describe("fastOwnerMay(act, principal)", () => {
       }
 
       // Omitted transport or non-loopback/non-Tailscale (public HTTPS / LAN) is ALWAYS denied in the shared predicate.
-      expect(fastOwnerMay("project-network", fastPrincipalOf(store, cookie), NOW)).toBe(false);
-      expect(fastOwnerMay("project-network", fastPrincipalOf(store, cookie, null, { kind: "other" }), NOW)).toBe(false);
+      expect(fastOwnerMay("models", fastPrincipalOf(store, cookie), NOW)).toBe(false);
+      expect(fastOwnerMay("models", fastPrincipalOf(store, cookie, null, { kind: "other" }), NOW)).toBe(false);
 
       // Tailscale Serve requires a registered owner login.
       const servePrincipal = fastPrincipalOf(store, cookie, null, { kind: "tailscale-serve", userLogin: "alex@example.com" });
-      expect(fastOwnerMay("project-network", servePrincipal, NOW)).toBe(false);
+      expect(fastOwnerMay("models", servePrincipal, NOW)).toBe(false);
       setRegisteredTailscaleLogins(store, ["alex@example.com"], "alex", NOW);
-      expect(fastOwnerMay("project-network", servePrincipal, NOW)).toBe(true);
-      expect(fastOwnerMay("project-network", fastPrincipalOf(store, cookie, null, { kind: "tailscale-serve", userLogin: "other@example.com" }), NOW)).toBe(false);
+      expect(fastOwnerMay("models", servePrincipal, NOW)).toBe(true);
+      expect(fastOwnerMay("models", fastPrincipalOf(store, cookie, null, { kind: "tailscale-serve", userLogin: "other@example.com" }), NOW)).toBe(false);
 
       // Direct Tailscale peer received on a Tailscale interface is allowed for owner full session.
-      expect(fastOwnerMay("project-network", fastPrincipalOf(store, cookie, null, { kind: "tailscale-direct", peerAddress: "100.64.0.9", localAddress: "100.64.0.1" }), NOW)).toBe(true);
+      expect(fastOwnerMay("models", fastPrincipalOf(store, cookie, null, { kind: "tailscale-direct", peerAddress: "100.64.0.9", localAddress: "100.64.0.1" }), NOW)).toBe(true);
 
       // Excluded acts are always denied even in fast mode.
-      for (const excluded of ["accounts", "invites", "tokens", "remote-access", "owner-mode-fast", "release-approve", "unknown"]) {
+      for (const excluded of ["project-network", "check-access", "sandbox", "chat-approval", "phone-settings", "lead-config", "accounts", "invites", "tokens", "remote-access", "owner-mode-fast", "release-approve", "unknown"]) {
         expect(fastOwnerMay(excluded, fullPrincipal, NOW), excluded).toBe(false);
       }
 
       // Bearer / CLI / non-cookie principals are always denied even in fast mode.
       const bearer = fastPrincipalOf(store, { name: "alex", via: "bearer", role: "approver", generation: gen }, null, { kind: "loopback" });
-      expect(fastOwnerMay("project-network", bearer, NOW)).toBe(false);
+      expect(fastOwnerMay("models", bearer, NOW)).toBe(false);
 
       // In secure mode every act is denied.
       setOwnerMode(store, "secure", "alex", NOW);
@@ -340,18 +340,18 @@ describe("fastOwnerMay(act, principal)", () => {
         authority: "local-owner" as const,
         session: { authority: "local-owner" as const, generation: account.generation, localGeneration: 1, createdAt: NOW.getTime(), lastSeen: NOW.getTime() },
       };
-      expect(fastOwnerMay("project-network", fastPrincipalOf(store, localCookie, null, { kind: "loopback" }), NOW)).toBe(true);
+      expect(fastOwnerMay("models", fastPrincipalOf(store, localCookie, null, { kind: "loopback" }), NOW)).toBe(true);
       // Local-owner session is loopback-only: never admitted over Tailscale or public transport.
-      expect(fastOwnerMay("project-network", fastPrincipalOf(store, localCookie, null, { kind: "tailscale-serve", userLogin: "alex@example.com" }), NOW)).toBe(false);
-      expect(fastOwnerMay("project-network", fastPrincipalOf(store, localCookie, null, { kind: "tailscale-direct", peerAddress: "100.64.0.9", localAddress: "100.64.0.1" }), NOW)).toBe(false);
-      expect(fastOwnerMay("project-network", fastPrincipalOf(store, localCookie, null, { kind: "other" }), NOW)).toBe(false);
+      expect(fastOwnerMay("models", fastPrincipalOf(store, localCookie, null, { kind: "tailscale-serve", userLogin: "alex@example.com" }), NOW)).toBe(false);
+      expect(fastOwnerMay("models", fastPrincipalOf(store, localCookie, null, { kind: "tailscale-direct", peerAddress: "100.64.0.9", localAddress: "100.64.0.1" }), NOW)).toBe(false);
+      expect(fastOwnerMay("models", fastPrincipalOf(store, localCookie, null, { kind: "other" }), NOW)).toBe(false);
 
       // Stale local generation is denied.
       const stale = fastPrincipalOf(store, {
         ...localCookie,
         session: { ...localCookie.session, localGeneration: 99 },
       }, null, { kind: "loopback" });
-      expect(fastOwnerMay("project-network", stale, NOW)).toBe(false);
+      expect(fastOwnerMay("models", stale, NOW)).toBe(false);
     } finally {
       store.close();
     }

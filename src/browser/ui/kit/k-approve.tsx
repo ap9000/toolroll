@@ -64,7 +64,7 @@ export function KApprove({ kind, facts, label, terms, text, primary = true, dock
         <KActs><KButton type="submit" variant="primary" label={label} busy={busy ? busyLabel : false} /><KButton variant="ghost" label="Cancel" data-k-close="" /></KActs>
       </form>
       <p className="k-pop-foot k-note">{termsOf(kind, { ...facts, remembered: false, passwordless: false }) === "Asks for your password." && kind === "standard"
-        ? "After this, standard approvals on this computer need no password for 15 minutes. You can switch to one-click approvals in Settings → People and sign-in." : termsOf(kind, facts)}</p>
+        ? "After this, standard approvals on this computer need no password for 1 hour. You can switch to one-click approvals in Settings → People and sign-in." : termsOf(kind, facts)}</p>
     </KOverlay>}
   </>;
 }

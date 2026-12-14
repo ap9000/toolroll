@@ -139,7 +139,6 @@ public struct DirectChatShipSheet: View {
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
                 .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
         }
     }
 
@@ -171,7 +170,6 @@ public struct DirectChatShipSheet: View {
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
         }
     }
 
@@ -210,8 +208,7 @@ public struct DirectChatShipSheet: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 
     private func detailsDisclosure(_ preview: DirectChatShipPreview) -> some View {
@@ -277,7 +274,6 @@ public struct DirectChatShipSheet: View {
                             .padding(.horizontal, 10)
                             .padding(.vertical, 7)
                             .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
                     }
 
                     HStack(spacing: 8) {
@@ -299,8 +295,7 @@ public struct DirectChatShipSheet: View {
                     }
                 }
                 .padding(12)
-                .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
         }
     }

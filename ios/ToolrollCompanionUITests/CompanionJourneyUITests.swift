@@ -2,9 +2,10 @@ import XCTest
 
 /// The phone's journeys against a seeded Mac (scripts/companion-e2e-mac.ts, "a"): real pairing (codes compared on the
 /// Mac), the passkey set up through the Mac's own checks (the authenticator is the DEBUG software passkey), then Wave 2
-/// acts and live cards on their real Mac paths. Ordered: each step starts from the pairing the first one made.
+/// acts and live cards on their real Mac paths. Ordered within a run: each step starts from the pairing test00 made
+/// (run-ui-journeys.sh runs test00 first in every shard).
 final class CompanionJourneyUITests: JourneyCase {
-    func test01PairingAndApprovalsPolicy() throws {
+    func test00PairingAndApprovalsPolicy() throws {
         let mac = try E2EMac.named("a")
         let console = MacConsole(mac)
         let payload = try onMac { try await console.signIn(); return try await console.startPairing() }
@@ -68,8 +69,9 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("How should webhook retries back off?")
         tap("Fixed 5-minute retries")
         shot("05-question-reversible")
-        tap("Send answer")
-        waitFor("Answered: Fixed 5-minute retries", timeout: 20)
+        tap("question.submit") // "Save & next"
+        // Answered, the page moves on to the next item waiting (a refused answer keeps the question on screen).
+        waitGone("How should webhook retries back off?", timeout: 20)
         shot("06-question-answered")
     }
 
@@ -79,17 +81,17 @@ final class CompanionJourneyUITests: JourneyCase {
         openTask("Retire the legacy sessions table")
         waitFor("Drop the legacy sessions table?")
         tap("Drop it now")
-        tap("Confirm irreversible answer")
+        tap("Review answer")
         waitFor("Confirm and send")
         shot("07-irreversible-confirm")
         tap("Confirm and send")
         // Locked: the Mac refuses the answer until this iPhone's approvals are unlocked; the passkey was declined.
-        waitFor("Confirm irreversible answer", timeout: 20)
+        waitFor("Review answer", timeout: 20)
         shot("08-irreversible-refused-locked")
         XCTAssertTrue(element(containing: "Drop the legacy sessions table?").exists, "the question is still open")
-        tap("Confirm irreversible answer")
+        tap("Review answer")
         tap("Confirm and send")
-        waitFor("Answered: Drop it now", timeout: 30)
+        waitGone("Drop the legacy sessions table?", timeout: 30)
         shot("09-irreversible-allowed-after-unlock")
     }
 
@@ -109,7 +111,12 @@ final class CompanionJourneyUITests: JourneyCase {
         openTask("Fix the flaky refund test")
         waitFor("Retry build")
         shot("12-retry")
-        tap("Retry build")
+        tap("With note")
+        let note = app.descendants(matching: .any)["Note for the next attempt"]
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        note.typeText("Run the refund test with the timezone set to UTC.")
+        shot("12b-retry-note")
+        app.buttons["Retry"].tap()
         // The Mac refuses a retry without the build and plan it was pressed on (invalid_params): this one carries them.
         waitFor("Retrying build", timeout: 30)
         shot("13-retried")
@@ -127,7 +134,8 @@ final class CompanionJourneyUITests: JourneyCase {
 
     func test07SteerAndStop() throws {
         launchLocked()
-        tap("Filter and sort")
+        // Status lives in More now (the segmented control holds Needs you and All).
+        tap("More")
         tap("Running")
         openTask("Harden webhook delivery")
         tap("Watch live output")
@@ -135,8 +143,9 @@ final class CompanionJourneyUITests: JourneyCase {
         if !field.waitForExistence(timeout: 20) { dump("07-no-steer-field") }
         field.tap()
         field.typeText("Keep backward compatibility with v1 consumers.")
+        shot("15b-steer-keyboard")
         tap("Send steering note")
-        waitFor("Note sent to run", timeout: 30)
+        waitFor("Delivered to run", timeout: 30)
         shot("16-steer-sent")
         tap("Stop")
         waitFor("Stop run #")
@@ -152,7 +161,8 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("Conversation:")
     }
 
-    func waitingCards() -> Int { app.staticTexts.matching(NSPredicate(format: "label == %@", "Waiting for you")).count }
+    /// Lead cards still waiting on the person (ChatCardView's state, by identifier: its words follow the web's).
+    func waitingCards() -> Int { app.descendants(matching: .any).matching(identifier: "chat.card.waiting").count }
 
     func waitForWaitingCards(_ n: Int, timeout: TimeInterval = 30, file: StaticString = #filePath, line: UInt = #line) {
         let deadline = Date().addingTimeInterval(timeout)
@@ -170,8 +180,9 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("Put away task: Put away Tidy the footer links")
         waitForWaitingCards(4)
         shot("20-card-confirmed")
-        // Dismiss.
-        tap("Dismiss: New task")
+        // Dismiss, from the card's More menu.
+        tap("More: New task")
+        tap("Dismiss")
         waitForWaitingCards(3)
         shot("21-card-dismissed")
         // A Stop card asks before it is sent.
@@ -197,6 +208,27 @@ final class CompanionJourneyUITests: JourneyCase {
         waitGone("Your Mac would do exactly this", timeout: 30)
         waitGone("Approve with passkey: Approve work", timeout: 30)
         shot("25-approve-card-done")
+    }
+
+    /// A workflow card waiting on this person (the Mac's seed 11): Needs you lists it like a task, its sheet shows the
+    /// draft, and Approve signs exactly that card with the passkey (flow.card.read → approval.challenge verb flow →
+    /// flow.card.decide); the Mac moves it on and Needs you no longer lists it.
+    func test09bWorkflowDecisionWithPasskey() throws {
+        launchLocked()
+        let row = element(containing: "Refund for order 42?")
+        XCTAssertTrue(row.waitForExistence(timeout: 30), "the workflow decision isn't in Needs you")
+        clearOfDock(row)
+        shot("24b-workflow-row")
+        row.tap()
+        waitFor("Hi Priya", timeout: 30)
+        shot("24c-workflow-sheet")
+        dump("24c-workflow-sheet")
+        tap("flow.approve")
+        // Decided: the sheet shows Approved for a moment and closes (a refusal keeps it open with the reason).
+        waitGone("Hi Priya", timeout: 30)
+        shot("24d-workflow-approved")
+        waitGone("Refund for order 42?", timeout: 30)
+        shot("24e-workflow-gone")
     }
 
     func test10ResumeCardWithPasskey() throws {
@@ -226,7 +258,7 @@ final class CompanionJourneyUITests: JourneyCase {
         reveal("I've prepared a pause", timeout: 60)
         dump("28-lead-reply-card")
         // The newest card's own button (its label is "<action>: <card>"; Dismiss and the conversation title aside).
-        let pause = NSPredicate(format: "label CONTAINS %@ AND NOT (label BEGINSWITH %@) AND NOT (label BEGINSWITH %@)", ": ", "Dismiss", "Conversation")
+        let pause = NSPredicate(format: "label CONTAINS %@ AND NOT (label BEGINSWITH %@) AND NOT (label BEGINSWITH %@) AND NOT (label BEGINSWITH %@)", ": ", "Dismiss", "Conversation", "More")
         let confirm = app.buttons.matching(pause).allElementsBoundByIndex.last ?? app.buttons.matching(pause).firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 10))
         confirm.scrollIntoViewIfNeeded(in: app)
@@ -247,13 +279,17 @@ final class CompanionJourneyUITests: JourneyCase {
         launchLocked()
         openLeadTab()
         tap("Conversation:")
+        waitFor("All projects")
+        shot("29b-threads")
         tap("models.scope")
         tap("app")
         waitFor("Using defaults")
         tap("models.role.lead")
+        XCTAssertTrue(scrollToExist(app.buttons["model.codex-subscription.default"]), "the lead's model list has the seeded provider")
+        shot("29c-model-search")
         tap("model.codex-subscription.default")
         waitGone("Using defaults")
-        tap("Done")
+        app.navigationBars.buttons.firstMatch.tap()
         waitFor("Conversation: app")
 
         launchLocked()
@@ -311,19 +347,26 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("How often should approvals ask?", timeout: 30)
         tap("Continue")
         waitFor("Needs you", timeout: 30)
-        waitFor("Studio B")
+        waitForMac("Studio B")
         shot("33-second-mac-paired")
+        openTitleMenu()
+        tap("All Macs")
+        let macs = app.navigationBars["All Macs"]
+        XCTAssertTrue(macs.waitForExistence(timeout: 10))
+        shot("33b-all-macs")
+        macs.buttons.firstMatch.tap()
+        XCTAssertTrue(macs.waitForNonExistence(timeout: 10))
     }
 
     func switchToMac(_ name: String) {
         app.navigationBars.buttons["Back"].firstMatch.exists ? app.navigationBars.buttons["Back"].firstMatch.tap() : ()
-        let header = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Studio ")).firstMatch
-        XCTAssertTrue(header.waitForExistence(timeout: 10))
-        header.tap()
-        let item = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        openTitleMenu()
+        let begins = NSPredicate(format: "label BEGINSWITH %@", name)
+        let menuItem = app.menuItems.matching(begins).firstMatch
+        let item = menuItem.waitForExistence(timeout: 5) ? menuItem : app.buttons.matching(begins).firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 10))
         item.tap()
-        waitFor("\(name) · ", timeout: 20)
+        waitForMac(name)
     }
 
     /// An answer that needs a passkey starts on Studio B; while the passkey sheet is up (held 25 s: switching through
@@ -331,11 +374,11 @@ final class CompanionJourneyUITests: JourneyCase {
     /// not take it either once B is off screen (the run script's Mac logs and databases show both).
     func test14SwitchMidActionNothingCrosses() throws {
         launchLocked(["--soft-passkey-delay", "25"])
-        if !element(containing: "Studio B · ").exists { switchToMac("Studio B") }
+        if !showsMac("Studio B") { switchToMac("Studio B") }
         openTask("Retire the legacy sessions table")
         waitFor("Drop the legacy sessions table?")
         tap("Drop it now")
-        tap("Confirm irreversible answer")
+        tap("Review answer")
         tap("Confirm and send")
         // B asks for approvals unlocked; the passkey is being asked for (6 s) — switch now.
         RunLoop.current.run(until: Date().addingTimeInterval(1.5))
@@ -408,7 +451,12 @@ final class CompanionJourneyUITests: JourneyCase {
         app.buttons.matching(NSPredicate(format: "label == %@", "Remove")).firstMatch.tap()
         waitGone("More for Studio B", timeout: 30)
         shot("40-mac-removed")
-        tap("Close Settings")
+        // With one Mac left the header names the project, not the Mac, so the pairing list is the proof.
+        if !button("Macs & Pairing").exists {
+            if button("settings.close").exists { tap("settings.close") }
+            openSettings()
+            tap("Macs & Pairing")
+        }
         waitFor("Studio A", timeout: 20)
         shot("41-other-mac-still-paired")
     }
@@ -439,9 +487,10 @@ final class CompanionJourneyUITests: JourneyCase {
         let line = element(containing: "Added, line 2")
         XCTAssertTrue(line.waitForExistence(timeout: 20))
         line.tap()
-        let field = app.textFields["Comment"].exists ? app.textFields["Comment"] : app.textViews["Comment"]
+        let field = app.descendants(matching: .any)["Comment"]
         XCTAssertTrue(field.waitForExistence(timeout: 10))
         field.typeText("Round each payout to cents before adding, as the test expects.")
+        shot("44b-line-comment")
         tap("Save")
         waitFor("Your comment, not sent yet: Round each payout to cents")
         shot("45-draft-comment")
@@ -455,6 +504,16 @@ final class CompanionJourneyUITests: JourneyCase {
         again.tap()
         waitFor("Your comment, not sent yet: Round each payout to cents", timeout: 20)
         shot("46-draft-after-restart")
+        tap("Send back")
+        let feedback = app.descendants(matching: .any)["Optional note"]
+        XCTAssertTrue(feedback.waitForExistence(timeout: 10))
+        feedback.typeText("Include a half-cent example in the regression test.")
+        shot("46b-send-back")
+        tap("Send back")
+        XCTAssertTrue(feedback.waitForNonExistence(timeout: 30))
+        XCTAssertTrue(app.buttons["Long lines"].waitForNonExistence(timeout: 30))
+        waitFor("Show totals in the payouts list")
+        shot("46c-revision")
 
         // A passing check (the demo result) is said once, and still opens to its command.
         launch(["--demo"])
@@ -486,12 +545,13 @@ final class CompanionJourneyUITests: JourneyCase {
         let toggle = app.switches["appearance.swipeToDecide"]
         toggle.scrollIntoViewIfNeeded(in: app)
         XCTAssertTrue(toggle.waitForExistence(timeout: 10))
-        toggle.tap()
+        turnOn(toggle)
         shot("48-settings-swipe-opt-in")
-        tap("Close Settings")
+        tap("settings.close")
 
         let openDeck = app.buttons["work.openDeck"]
-        XCTAssertTrue(openDeck.waitForExistence(timeout: 15))
+        if !openDeck.waitForExistence(timeout: 15) { dump("no-open-deck") }
+        XCTAssertTrue(openDeck.exists, "Review all opens the deck once swipe to decide is on")
         openDeck.tap()
         waitFor("Swipe to decide", timeout: 20)
         shot("49-deck-open")
@@ -500,7 +560,7 @@ final class CompanionJourneyUITests: JourneyCase {
         let countButton = app.buttons["deck.count"]
         XCTAssertTrue(countButton.waitForExistence(timeout: 15))
         countButton.tap()
-        let roadmapOption = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Show elapsed timer in Deck undo bar")).firstMatch
+        let roadmapOption = button("Show elapsed timer in Deck undo bar") // the count menu lists its cards as menu items
         XCTAssertTrue(roadmapOption.waitForExistence(timeout: 10))
         roadmapOption.tap()
         waitFor("Show elapsed timer in Deck undo bar", timeout: 10)
@@ -518,15 +578,14 @@ final class CompanionJourneyUITests: JourneyCase {
 
         // Send back a plan with a note.
         countButton.tap()
-        let sendBackOption = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Refine mobile filter chips")).firstMatch
+        let sendBackOption = button("Refine mobile filter chips") // the count menu lists its cards as menu items
         XCTAssertTrue(sendBackOption.waitForExistence(timeout: 10))
         sendBackOption.tap()
         waitFor("Refine mobile filter chips", timeout: 10)
         let leftAct = app.buttons["deck.act.left"]
         XCTAssertTrue(leftAct.waitForExistence(timeout: 10))
         leftAct.tap()
-        waitFor("What should change?", timeout: 10)
-        let noteInput = app.textViews["deck.note.input"]
+        let noteInput = app.descendants(matching: .any)["deck.note.input"]
         XCTAssertTrue(noteInput.waitForExistence(timeout: 10))
         noteInput.tap()
         noteInput.typeText("Keep the filter chips compact on narrow iPhones.")
@@ -536,7 +595,7 @@ final class CompanionJourneyUITests: JourneyCase {
 
         // Gated card (protected work -> requires live passkey): shows reason banner, declines first passkey, then approves on retry!
         countButton.tap()
-        let gatedOption = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Rotate auth signing keys")).firstMatch
+        let gatedOption = button("Rotate auth signing keys") // the count menu lists its cards as menu items
         XCTAssertTrue(gatedOption.waitForExistence(timeout: 10))
         gatedOption.tap()
         waitFor("Rotate auth signing keys", timeout: 10)
@@ -562,6 +621,11 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("Show elapsed timer in Deck undo bar", timeout: 30)
         shot("54-iphone-roadmap-list")
 
+        app.buttons["roadmap.filter.button"].tap()
+        XCTAssertTrue(app.buttons["Done"].waitForExistence(timeout: 10))
+        shot("54b-display")
+        app.buttons["Done"].tap()
+
         // Switch to horizontal Board pager.
         let boardButton = app.buttons["Board"].firstMatch
         if boardButton.waitForExistence(timeout: 5) {
@@ -576,11 +640,13 @@ final class CompanionJourneyUITests: JourneyCase {
         let addButton = app.buttons["roadmap.add.button"]
         XCTAssertTrue(addButton.waitForExistence(timeout: 10))
         addButton.tap()
-        let titleField = app.textFields["roadmap.quickadd.title"]
+        let titleField = app.descendants(matching: .any)["roadmap.quickadd.title"]
         XCTAssertTrue(titleField.waitForExistence(timeout: 10))
         titleField.tap()
         titleField.typeText("Verify iPhone Roadmap quick add")
+        shot("55b-quick-add-keyboard")
         app.buttons["roadmap.quickadd.submit"].tap()
+        XCTAssertTrue(titleField.waitForNonExistence(timeout: 15))
         waitFor("Verify iPhone Roadmap quick add", timeout: 20)
 
         // Open item detail and promote -> opens TaskDetailView directly for Gate 2 passkey approval.
@@ -591,7 +657,10 @@ final class CompanionJourneyUITests: JourneyCase {
         promoteBtn.tap()
         let confirmBtn = app.buttons["roadmap.promote.confirm"]
         XCTAssertTrue(confirmBtn.waitForExistence(timeout: 15))
+        XCTAssertTrue(confirmBtn.wait(for: \.isEnabled, toEqual: true, timeout: 15))
+        shot("56b-promote")
         confirmBtn.tap()
+        XCTAssertTrue(confirmBtn.waitForNonExistence(timeout: 15))
         waitFor("Verify iPhone Roadmap quick add", timeout: 25)
         shot("57-iphone-roadmap-promoted-task")
 
@@ -602,7 +671,7 @@ final class CompanionJourneyUITests: JourneyCase {
         let onScreen = app.buttons.matching(NSPredicate(format: "label ENDSWITH %@", "(on screen)")).firstMatch
         XCTAssertTrue(onScreen.waitForExistence(timeout: 10))
         onScreen.tap()
-        let prefilled = app.textFields["roadmap.quickadd.title"]
+        let prefilled = app.descendants(matching: .any)["roadmap.quickadd.title"]
         XCTAssertTrue(prefilled.waitForExistence(timeout: 15))
         XCTAssertEqual(prefilled.value as? String, "Shared roadmap draft from Safari")
         shot("59-iphone-roadmap-draft-prefilled")

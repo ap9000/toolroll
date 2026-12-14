@@ -174,3 +174,18 @@ private final class PermissionFixture {
             requestNotifications: { self.requests += 1 }, open: { self.opened.append($0); return self.canOpen })
     }
 }
+
+extension PermissionGuideTests {
+    @Test func computerUsePermissionsOnly() async {
+        let fake = PermissionFixture()
+        let guide = PermissionGuide(probes: fake.probes, bundle: bundle, permissions: [.screen, .accessibility], computerUse: true)
+        await guide.check()
+        #expect(fake.opened.isEmpty && fake.diskChecks == 0)
+        for permission in [MacPermission.screen, .accessibility] {
+            await guide.grant(permission)
+            #expect(guide.dragItem == bundle)
+            #expect(fake.opened.last == permission.pane)
+            guide.back()
+        }
+    }
+}

@@ -179,6 +179,8 @@ public protocol CompanionDataSource: Sendable {
     /// `task.resume` for exactly the stop the challenge bound, or inside this iPhone's approvals window.
     func resumeTask(task: String, runId: Int, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion?, useFreshSession: Bool) async throws -> TaskResumeResponse
     /// A live challenge bound to asking less often (`minutes`).
+    func fastChallenge(on: Bool, digest: String) async throws -> ApprovalChallengeResponse
+    func changeFast(on: Bool, digest: String, challenge: String, assertion: WebAuthnAssertion) async throws -> PhoneApprovalPolicyResponse
     func policyChallenge(minutes: Int) async throws -> ApprovalChallengeResponse
     /// `passkey.policy`: asking more often needs nothing; asking less often sends the live assertion.
     func setApprovalPolicy(minutes: Int, challenge: String?, assertion: WebAuthnAssertion?) async throws -> PhoneApprovalPolicyResponse
@@ -190,6 +192,15 @@ public protocol CompanionDataSource: Sendable {
     func releaseChallenge(task: String, cardDigest: String) async throws -> ApprovalChallengeResponse
     /// `release.approve`: the card digest and the live passkey bound to that release.
     func approveRelease(task: String, cardDigest: String, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) async throws -> TaskApproveResponse
+
+    // MARK: Workflow decisions (flow.card.*, CompanionFlow.swift)
+    /// `flow.card.read`: a workflow card as it waits on this person, with the digest a decision binds.
+    func flowCard(flow: Int, card: Int) async throws -> FlowCardRead
+    /// A live challenge for exactly the card read and this decision (never the unlocked window).
+    func flowChallenge(_ read: FlowCardRead, choice: FlowDecisionChoice, note: String?) async throws -> ApprovalChallengeResponse
+    /// `flow.card.decide` or `flow.card.choose` with the live passkey bound to that decision.
+    func flowAct(_ read: FlowCardRead, choice: FlowDecisionChoice, note: String?, challenge: String, idempotencyKey: String,
+                 assertion: WebAuthnAssertion) async throws -> FlowActResponse
 
     // MARK: Swipe to decide (`decide.v1`, `roadmap.v1`, CompanionDecideDeck.swift)
     /// `decide.deck`: ordered Needs-you + Roadmap Inbox cards with fail-closed swipe policy.
@@ -311,6 +322,12 @@ public extension CompanionDataSource {
 public extension CompanionDataSource {
     func resumeTask(task: String, runId: Int, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion?, useFreshSession: Bool) async throws -> TaskResumeResponse {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Resume this on your Mac.")
+    }
+    func fastChallenge(on: Bool, digest: String) async throws -> ApprovalChallengeResponse {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to change Fast.")
+    }
+    func changeFast(on: Bool, digest: String, challenge: String, assertion: WebAuthnAssertion) async throws -> PhoneApprovalPolicyResponse {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to change Fast.")
     }
     func policyChallenge(minutes: Int) async throws -> ApprovalChallengeResponse {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Change this on your Mac.")
@@ -875,6 +892,23 @@ public struct LiveCompanionSource: CompanionDataSource {
         try await client.call("task.resume", params: Self.resumeParams(task: task, runId: runId, challenge: challenge, idempotencyKey: idempotencyKey, assertion: assertion, useFreshSession: useFreshSession))
     }
 
+    private struct FastParams: Encodable, Sendable {
+        let action = "fast"
+        let on: Bool
+        let digest: String
+        let verb: String?
+        let challenge: String?
+        let assertion: WebAuthnAssertion?
+    }
+
+    public func fastChallenge(on: Bool, digest: String) async throws -> ApprovalChallengeResponse {
+        try await client.call("approval.challenge", params: FastParams(on: on, digest: digest, verb: "policy", challenge: nil, assertion: nil))
+    }
+
+    public func changeFast(on: Bool, digest: String, challenge: String, assertion: WebAuthnAssertion) async throws -> PhoneApprovalPolicyResponse {
+        try await client.call("passkey.policy", params: FastParams(on: on, digest: digest, verb: nil, challenge: challenge, assertion: assertion))
+    }
+
     private struct PolicyChallengeParams: Encodable, Sendable {
         let verb = "policy"
         let minutes: Int
@@ -1223,9 +1257,13 @@ public struct DemoCompanionSource: CompanionDataSource {
         case .running: rows = all.rows.filter { $0.group == .building }
         case .completed: rows = all.rows.filter { $0.rank == 3 }
         }
+        // The demo's one workflow decision waits beside its tasks, as a Mac sends it to an approver's iPhone.
+        let needs = all.needs.map { group in
+            group.key == .decide ? NeedGroup(key: group.key, label: group.label, count: group.count + 1, rows: [CompanionDemoFlow.need] + group.rows) : group
+        }
         return WorkRows(
-            version: all.version, project: all.project, projectName: all.projectName, needsCount: all.needsCount,
-            groups: nil, rows: rows, needs: all.needs, next: nil, room: all.room
+            version: all.version, project: all.project, projectName: all.projectName, needsCount: all.needsCount + 1,
+            groups: nil, rows: rows, needs: needs, next: nil, room: all.room
         )
     }
 

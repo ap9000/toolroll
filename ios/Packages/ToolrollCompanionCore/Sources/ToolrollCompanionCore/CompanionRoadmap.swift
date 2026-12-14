@@ -84,7 +84,7 @@ public struct CompanionRoadmapBoardRequest: Encodable, Equatable, Sendable {
     public var perColumnLimit: Int?
 
     public init(
-        boardId: String = "default",
+        boardId: String = "global",
         repo: String? = nil,
         q: String? = nil,
         columns: [String]? = nil,
@@ -140,6 +140,35 @@ public struct CompanionRoadmapBoardRequest: Encodable, Equatable, Sendable {
         case groupBy, groupLabelKey, sort, orderCompletedByRecency
         case showCompleted, showSubItems, showEmptyGroups, perColumnLimit
     }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(boardId, forKey: .boardId)
+        try c.encodeIfPresent(repo, forKey: .repo)
+        try c.encodeIfPresent(q, forKey: .q)
+        try c.encodeIfPresent(columns, forKey: .columns)
+        try c.encodeIfPresent(priorities, forKey: .priorities)
+        try c.encodeIfPresent(whereLabels, forKey: .whereLabels)
+        try c.encodeIfPresent(provenance, forKey: .provenance)
+        try c.encodeIfPresent(createdVia, forKey: .createdVia)
+        try c.encodeIfPresent(actor, forKey: .actor)
+        try c.encodeIfPresent(schema, forKey: .schema)
+        try c.encodeIfPresent(blocked, forKey: .blocked)
+        try c.encodeIfPresent(hasSubItems, forKey: .hasSubItems)
+        try c.encodeIfPresent(due, forKey: .due)
+        try c.encodeIfPresent(hasLinks, forKey: .hasLinks)
+        try c.encodeIfPresent(includeArchived, forKey: .includeArchived)
+        try c.encodeIfPresent(groupBy, forKey: .groupBy)
+        try c.encodeIfPresent(groupLabelKey, forKey: .groupLabelKey)
+        try c.encodeIfPresent(sort, forKey: .sort)
+        try c.encodeIfPresent(orderCompletedByRecency, forKey: .orderCompletedByRecency)
+        if let showCompleted {
+            try c.encode(showCompleted ? "all" : "hide", forKey: .showCompleted)
+        }
+        try c.encodeIfPresent(showSubItems, forKey: .showSubItems)
+        try c.encodeIfPresent(showEmptyGroups, forKey: .showEmptyGroups)
+        try c.encodeIfPresent(perColumnLimit, forKey: .perColumnLimit)
+    }
 }
 
 public struct CompanionRoadmapColumnRequest: Encodable, Equatable, Sendable {
@@ -162,7 +191,7 @@ public struct CompanionRoadmapColumnRequest: Encodable, Equatable, Sendable {
     public var includeArchived: Bool?
 
     public init(
-        boardId: String = "default",
+        boardId: String = "global",
         columnId: String,
         groupKey: String? = nil,
         cursor: String? = nil,
@@ -203,6 +232,29 @@ public struct CompanionRoadmapColumnRequest: Encodable, Equatable, Sendable {
         case boardId, columnId, groupKey, cursor, limit, repo, q, columns, priorities
         case whereLabels = "where"
         case groupBy, groupLabelKey, sort, orderCompletedByRecency, showCompleted, showSubItems, includeArchived
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(boardId, forKey: .boardId)
+        try c.encode(columnId, forKey: .columnId)
+        try c.encodeIfPresent(groupKey, forKey: .groupKey)
+        try c.encodeIfPresent(cursor, forKey: .cursor)
+        try c.encodeIfPresent(limit, forKey: .limit)
+        try c.encodeIfPresent(repo, forKey: .repo)
+        try c.encodeIfPresent(q, forKey: .q)
+        try c.encodeIfPresent(columns, forKey: .columns)
+        try c.encodeIfPresent(priorities, forKey: .priorities)
+        try c.encodeIfPresent(whereLabels, forKey: .whereLabels)
+        try c.encodeIfPresent(groupBy, forKey: .groupBy)
+        try c.encodeIfPresent(groupLabelKey, forKey: .groupLabelKey)
+        try c.encodeIfPresent(sort, forKey: .sort)
+        try c.encodeIfPresent(orderCompletedByRecency, forKey: .orderCompletedByRecency)
+        if let showCompleted {
+            try c.encode(showCompleted ? "all" : "hide", forKey: .showCompleted)
+        }
+        try c.encodeIfPresent(showSubItems, forKey: .showSubItems)
+        try c.encodeIfPresent(includeArchived, forKey: .includeArchived)
     }
 }
 
@@ -316,6 +368,12 @@ public struct CompanionRoadmapDepRequest: Encodable, Equatable, Sendable {
         self.otherItemId = otherItemId
         self.kind = kind
         self.idempotencyKey = idempotencyKey
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case itemId, action
+        case otherItemId = "targetItemId"
+        case kind, idempotencyKey
     }
 }
 
@@ -737,7 +795,7 @@ extension LiveCompanionSource {
 
 extension DemoCompanionSource {
     private static let demoBoardSummary = RoadmapBoardSummary(
-        id: "default",
+        id: "global",
         repo: nil,
         name: "Roadmap",
         agentInboxColumnId: "inbox",
@@ -753,7 +811,7 @@ extension DemoCompanionSource {
 
     private static let demoCards: [RoadmapCard] = [
         RoadmapCard(
-            id: "rm_demo_1", version: 1, boardId: "default", columnId: "inbox",
+            id: "rm_demo_1", version: 1, boardId: "global", columnId: "inbox",
             repo: "/demo/toolroll", projectName: "api-gateway", schemaId: "idea",
             title: "Show elapsed timer in Deck undo bar",
             priority: 1, assignee: nil, dueAt: nil,
@@ -765,7 +823,7 @@ extension DemoCompanionSource {
             createdAt: "2026-12-10T10:00:00.000Z", updatedAt: "2026-12-10T12:00:00.000Z"
         ),
         RoadmapCard(
-            id: "rm_demo_2", version: 2, boardId: "default", columnId: "next_up",
+            id: "rm_demo_2", version: 2, boardId: "global", columnId: "next_up",
             repo: "/demo/toolroll", projectName: "api-gateway", schemaId: "idea",
             title: "Tighten webhook signature replay window",
             priority: 3, assignee: "demo", dueAt: "2026-12-18T00:00:00.000Z",
@@ -789,7 +847,7 @@ extension DemoCompanionSource {
             createdAt: "2026-12-09T14:00:00.000Z", updatedAt: "2026-12-10T15:00:00.000Z"
         ),
         RoadmapCard(
-            id: "rm_demo_3", version: 1, boardId: "default", columnId: "next_up",
+            id: "rm_demo_3", version: 1, boardId: "global", columnId: "next_up",
             repo: "/demo/toolroll", projectName: "companion", schemaId: "idea",
             title: "Add iPad multi-column board drag",
             priority: 2, assignee: nil, dueAt: nil,
@@ -801,7 +859,7 @@ extension DemoCompanionSource {
             createdAt: "2026-12-09T18:00:00.000Z", updatedAt: "2026-12-10T11:00:00.000Z"
         ),
         RoadmapCard(
-            id: "rm_demo_4", version: 1, boardId: "default", columnId: "in_progress",
+            id: "rm_demo_4", version: 1, boardId: "global", columnId: "in_progress",
             repo: "/demo/toolroll", projectName: "api-gateway", schemaId: "idea",
             title: "Stream subagent progress on one watch",
             priority: 2, assignee: "demo", dueAt: nil,
@@ -825,7 +883,7 @@ extension DemoCompanionSource {
             createdAt: "2026-12-08T09:00:00.000Z", updatedAt: "2026-12-10T15:30:00.000Z"
         ),
         RoadmapCard(
-            id: "rm_demo_5", version: 1, boardId: "default", columnId: "done",
+            id: "rm_demo_5", version: 1, boardId: "global", columnId: "done",
             repo: "/demo/toolroll", projectName: "companion", schemaId: "idea",
             title: "Ship monochrome Signal palette on widgets",
             priority: 1, assignee: "demo", dueAt: nil,
@@ -995,7 +1053,7 @@ extension DemoCompanionSource {
             boardId: boardId,
             views: [],
             defaultDisplay: nil,
-            boards: [RoadmapBoardOption(id: "default", repo: nil, name: "Roadmap", itemCount: Self.demoCards.count)],
+            boards: [RoadmapBoardOption(id: "global", repo: nil, name: "Roadmap", itemCount: Self.demoCards.count)],
             schemas: [RoadmapSchemaDef(id: "idea", title: "Idea", fields: [])],
             ingestNotice: nil
         )

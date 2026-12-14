@@ -262,8 +262,7 @@ public struct RoadmapWorkspaceView: View {
             .padding(.horizontal, 8)
             .frame(height: 28)
             .frame(maxWidth: 240)
-            .background(RoadmapSignal.ground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(RoadmapSignal.line, lineWidth: 1))
+            .background(RoadmapSignal.field, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
 
             Button {
                 controller.showFilterPopover.toggle()
@@ -475,7 +474,6 @@ public struct RoadmapWorkspaceView: View {
         let isSelected = controller.selectedIds.contains(card.id)
         let isFocused = controller.activeTargetItemId == card.id
         let role = controller.board?.columns.first(where: { $0.id == card.columnId })?.role ?? fallbackRole
-        let borderColor: Color = (card.needsYou || isFocused || isSelected) ? RoadmapSignal.ink : RoadmapSignal.line
 
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
@@ -507,10 +505,10 @@ public struct RoadmapWorkspaceView: View {
         }
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(isSelected ? RoadmapSignal.selection : RoadmapSignal.paper, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .background(isSelected ? RoadmapSignal.selection : RoadmapSignal.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(borderColor, lineWidth: card.needsYou || isFocused ? 1.2 : 1)
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(isFocused ? Color.accentColor : .clear, lineWidth: 2)
         )
         .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
         .onTapGesture {
@@ -562,7 +560,7 @@ public struct RoadmapWorkspaceView: View {
             metadata(labels.joined(separator: " · ") + more)
         }
         if card.blockedByCount > 0 {
-            metadata("Blocked (\(card.blockedByCount))", strong: true)
+            metadata("Blocked by \(card.blockedByCount)", strong: true)
         }
         if let linked = card.linkedTasks.first, !linked.needsYou || !card.needsYou {
             metadata(linked.statusWord, strong: linked.needsYou)
@@ -786,8 +784,7 @@ public struct RoadmapWorkspaceView: View {
         }
         .padding(14)
         .frame(width: 320)
-        .background(RoadmapSignal.paper, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(RoadmapSignal.line, lineWidth: 1))
+        .background(RoadmapSignal.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .shadow(color: Color.black.opacity(0.12), radius: 10, y: 2)
     }
 

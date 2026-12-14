@@ -70,6 +70,8 @@ const FIXTURES: Record<string, EngineResponseName> = {
   "roadmap-split-refused.json": "roadmapSplit",
   "decide-deck.json": "decideDeck",
   "decide-deck-empty.json": "decideDeck",
+  "chat-tray.json": "chatTray",
+  "chat-thread.json": "chatThread",
 };
 const fixture = (name: string): unknown => JSON.parse(readFileSync(new URL(name, DIR), "utf8"));
 

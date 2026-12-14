@@ -56,6 +56,10 @@ public struct MainWorkbenchView: View {
                     .dismissSheetOnOutsideClick()
             }
         }
+        .sheet(item: $store.flowDecision) { session in
+            FlowDecisionSheet(store: store, session: session)
+                .dismissSheetOnOutsideClick()
+        }
         .sheet(isPresented: $store.isForkSheetOpen) {
             ForkTaskSheet(store: store)
                 .dismissSheetOnOutsideClick()

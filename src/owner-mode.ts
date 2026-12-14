@@ -326,7 +326,7 @@ export function setOwnerMode(
  * Closed list of acts authorized by `fastOwnerMay` in fast mode (plan-v2 §Slice B #2).
  *
  * Explicitly excluded (still proof-gated):
- * - accounts, invites and tokens;
+ * - accounts, invites, credentials, devices, project access and chat approvals;
  * - turning remote access on;
  * - switching secure → fast (password or passkey, once);
  * - release approval (live, exact-action passkey on every surface);
@@ -334,12 +334,6 @@ export function setOwnerMode(
  *   fallback off; letting paid agents spend still takes a password, decided from the stored grant inside the write).
  */
 export const FAST_OWNER_ACTS = Object.freeze([
-  "project-network",
-  "check-access",
-  "sandbox",
-  "chat-approval",
-  "phone-settings",
-  "lead-config",
   "mode-sign",
   "models",
   "project-fallback",

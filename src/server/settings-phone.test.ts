@@ -558,11 +558,11 @@ describe("passkey approvals", () => {
     const page = await handlers()("settings.phone", "/settings/phone");
     expect(page.body).toContain("Passkey prompt");
     expect(page.body).toContain('action="/settings/phone/passkey/window"');
-    expect(page.body).toMatch(/<option value="0"[^>]*>Every approval<\/option>/);
-    expect(page.body).toMatch(/<option value="15" selected(?:="")?>Once per 15 minutes<\/option>/);
-    expect(page.body).toMatch(/<option value="60"[^>]*>Once per hour<\/option>/);
+    expect(page.body).toMatch(/<option value="0"[^>]*>Ask every time<\/option>/);
+    expect(page.body).toMatch(/<option value="15" selected(?:="")?>Ask once every 15 minutes<\/option>/);
+    expect(page.body).toMatch(/<option value="60"[^>]*>Ask once, then 1 hour \(Recommended\)<\/option>/);
     expect(page.body).toContain("Shipping, landing, protected work and exceptions always ask.");
-    expect(page.body).not.toContain("recommended");
+    expect(page.body).toContain("Recommended");
     // Status colour only: no caution colour on the section (the design palette test guards the colours), and the one ink act
     // stays Pair an iPhone.
     expect(page.body).not.toMatch(/warn/i);

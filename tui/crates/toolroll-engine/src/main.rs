@@ -1,3 +1,5 @@
+mod peer_verify;
+
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -50,6 +52,7 @@ fn main() {
     }
 
     match args[0].as_str() {
+        "peer-verify" => println!("{}", peer_verify::run(3, &args[1..])),
         "backup-copy" => run_backup_copy(&args[1..]),
         "git-check" => run_git_check(&args[1..]),
         "liveness" => run_liveness(&args[1..]),

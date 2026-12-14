@@ -1,6 +1,8 @@
 import SwiftUI
 import UIKit
 import ToolrollCompanionCore
+import enum ToolrollShared.ChatReplyWords
+import enum ToolrollShared.RelativeTime
 import ToolrollSharedUI
 
 /// One message: the person's in a filled bubble on the right with how it's doing, the lead's as plain text across the
@@ -23,7 +25,10 @@ struct ChatMessageRow: View {
     var onApproveCard: (PhoneChatCard) -> Void = { _ in }
     var cardOutcomes: [Int: LeadChatModel.CardOutcome] = [:]
     var approvalAsksPasskey = true
+    // When the person's message this reply answers was sent: "Worked 1 s" is the time between the two.
+    var askedAt: String? = nil
     @State private var selecting = false
+    @State private var detailsOpen = false
 
     var body: some View {
         Group {
@@ -39,6 +44,8 @@ struct ChatMessageRow: View {
                 }
             case .message(let message):
                 VStack(alignment: .leading, spacing: 10) {
+                    ReplyHeader(leadName: leadName, sentAt: RelativeTime.date(message.createdAt), activity: message.activity,
+                                askedAt: RelativeTime.date(askedAt), detailsOpen: $detailsOpen)
                     ReplyText(text: message.text)
                     if message.truncated {
                         Text("This reply is too long to show here in full.")
@@ -61,11 +68,6 @@ struct ChatMessageRow: View {
                             onDismiss: { onDismissCard(card.id) },
                             onApprove: { onApproveCard(card) }
                         )
-                    }
-                    if let activity = message.activity, !activity.isEmpty {
-                        Text(activity)
-                            .font(.caption)
-                            .foregroundStyle(ToolrollTheme.subtle)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -114,8 +116,8 @@ struct ChatMessageRow: View {
                 }
             }
         }
-        .sheet(isPresented: $selecting) {
-            SelectTextSheet(text: plainText)
+        .fullScreenCover(isPresented: $selecting) {
+            SelectTextViewer(text: plainText)
         }
     }
 
@@ -131,6 +133,74 @@ struct ChatMessageRow: View {
         Button { UIPasteboard.general.string = text } label: { Label("Copy", systemImage: "doc.on.doc") }
         ShareLink(item: text) { Label("Share", systemImage: "square.and.arrow.up") }
         Button { selecting = true } label: { Label("Select text", systemImage: "selection.pin.in.out") }
+    }
+}
+
+// The lead's row header, the web's word for word: its mark and name, the time, then how long it worked with the counts
+// behind Details; the cache share is never shown to a person.
+private struct ReplyHeader: View {
+    let leadName: String
+    let sentAt: Date?
+    let activity: String?
+    let askedAt: Date?
+    @Binding var detailsOpen: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                LeadMark(name: leadName)
+                Text(leadName)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(ToolrollTheme.ink)
+                if let sentAt {
+                    Text(sentAt, style: .time)
+                        .font(.caption)
+                        .foregroundStyle(ToolrollTheme.muted)
+                }
+            }
+            if let counts = ChatReplyWords.counts(activity) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        Text(ChatReplyWords.workedLine(replyAt: sentAt, askedAt: askedAt))
+                        Button {
+                            withAnimation(.snappy(duration: 0.25)) { detailsOpen.toggle() }
+                        } label: {
+                            HStack(spacing: 3) {
+                                Text("Details")
+                                Image(systemName: "chevron.right")
+                                    .font(.caption2.weight(.semibold))
+                                    .rotationEffect(.degrees(detailsOpen ? 90 : 0))
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(detailsOpen ? "Hide details" : "Details")
+                        .accessibilityValue(counts)
+                    }
+                    if detailsOpen {
+                        Text(counts)
+                            .transition(.opacity.combined(with: .move(edge: .top)))
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(ToolrollTheme.muted)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+// The lead's own mark: a 20pt tile with its monogram (DESIGN.md: one colour tile with the monogram everywhere).
+private struct LeadMark: View {
+    let name: String
+
+    var body: some View {
+        Text(String(name.trimmingCharacters(in: .whitespaces).prefix(1)).uppercased())
+            .font(.system(size: 10, weight: .semibold))
+            .foregroundStyle(ToolrollTheme.onInk)
+            .frame(width: 20, height: 20)
+            .background(ToolrollTheme.ink, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .accessibilityHidden(true)
     }
 }
 
@@ -371,7 +441,7 @@ struct StreamingReply: View {
 }
 
 /// Select part of a message (iOS text selection on the whole text).
-private struct SelectTextSheet: View {
+private struct SelectTextViewer: View {
     let text: String
     @Environment(\.dismiss) private var dismiss
 
@@ -392,6 +462,5 @@ private struct SelectTextSheet: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
         }
-        .presentationDetents([.medium, .large])
     }
 }

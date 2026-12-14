@@ -4,6 +4,33 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.178 — 2026-12-14
+
+Decide anything that waits on you from your iPhone or Mac, in a calmer, more native app.
+
+### New
+- **Workflow decisions on iPhone and Mac.** A workflow card waiting on you sits in Needs you; open it to approve, send
+  back, pick an option or reply. On iPhone each choice is signed with Face ID for exactly that card.
+- **Fast approvals.** Settings → Approvals and safety → Fast: one Face ID covers routine plan approvals for an hour;
+  access changes, deletes, controlling your Mac and releases that aren't green still ask every time.
+- **One Needs-you count.** The badge, the Needs you filter and the deck count the same things on every surface,
+  workflow decisions and held releases included.
+- **Computer use: View (preview, off by default).** Allow an app and pair the Mac, and an agent can ask to see exactly
+  one window — never control. It pauses when you type or move the mouse; ⌘⎋ stops it outright.
+
+### Improved
+- **iPhone Work.** The title names the project you're looking at (tap to switch); status and sort live in ⋯, and
+  tasks and workflow decisions read alike.
+- **Polish everywhere.** Text boxes stand out by their fill in light and dark, cards drop their outlines, buttons say
+  the same words on iPhone, Mac and web, and sheets open only as tall as they need.
+- **Lead chat.** A jump-to-latest button, quieter grey badges, and the Needs you count rolls down as you clear it.
+- Text an agent reads on screen is treated as untrusted and kept out of logs; licences are checked across npm, Rust
+  and Swift dependencies.
+
+### Fixed
+- Voice input on iPhone and Mac no longer crashes when you tap the microphone.
+- Settings rows keep their icons instead of a clock for "not set up yet", and chat's send button is an arrow again.
+
 ## 0.9.177 — 2026-12-13
 
 Find and do anything from one place, and a proper Settings window on the Mac.

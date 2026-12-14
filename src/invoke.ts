@@ -1,3 +1,4 @@
+import { logEvent } from "./computer-use/retention.js";
 /**
  * The invocation gateway: the only door to any provider binary (§5).
  *
@@ -58,7 +59,7 @@ import type { Runner } from "./worktree.js";
 import { basename, dirname, join } from "node:path";
 import { poolRootOf } from "./worktree.js";
 import { prepareProtectedStorage, storageRefusalOf, type ProtectedStorage } from "./protected-storage.js";
-import { checkLaunchRoot, githubSignInGrants, signInGrants, signInIsItself, type NetworkFence, type SignInGrants } from "./agent-fence.js";
+import { computerNetwork, checkLaunchRoot, githubSignInGrants, signInGrants, signInIsItself, type NetworkFence, type SignInGrants } from "./agent-fence.js";
 import { localModeOn } from "./local-owner.js";
 import { ownerMode } from "./owner-mode.js";
 import { CHECK_STAMP_VERSION, EVERYWHERE, unfencedStamp, type CheckStamp } from "./check-stamp.js";
@@ -824,7 +825,7 @@ export async function invokeAgent(
   const serverUntrusted = workspace === null ? [] : toolUntrusted(store, workspace, keyHome);
   const launchTools = invocation.phase === "review"
     ? (launchReview?.brokerTools ?? null)
-    : await runTools(store, runId, spec, options.keyHome, clock, invocation.readOnlyTools, invocation.researchWithheld, containment, {
+    : await runTools(store, runId, spec, invocation.phase, options.keyHome, clock, invocation.readOnlyTools, invocation.researchWithheld, containment, {
     env: { ...process.env, ...runOptions.env },
     omitEnv: [...(runOptions.omitEnv ?? []), ...ALL_CREDENTIAL_ENV, ...leadTokenEnvNames(process.env)],
     pass: childDatabaseEnv(isolatedDb.file),
@@ -866,7 +867,7 @@ export async function invokeAgent(
       // Kept sessions of tasks that closed (or of an earlier database or generation here) go first, and this task's are
       // copied in, under the kept folder's one lock (a concurrent launch's prune never takes a folder being filled).
       const source = codexHomeDir({ ...process.env, ...runOptions.env }, keyHome ?? homedir());
-      const sessions = keptCodexSessions(store, run.taskRef);
+      const sessions = tools?.computerUse ? null : keptCodexSessions(store, run.taskRef);
       codexKeptSessions = sessions;
       codexHome = sessions === null ? isolatedCodexHome(source, undefined, { signIn: spec.provider === "codex", sessions: null })
         : withCodexSessionsLock(dirname(sessions), () => isolatedCodexHome(source, undefined, { signIn: spec.provider === "codex", sessions }));
@@ -911,7 +912,7 @@ export async function invokeAgent(
     ? (launchReview === undefined
       ? { fence: [], fileTools: [], grants: NO_GRANTS, gitPaths: [], cache: undefined, problem: undefined }
       : await reviewFence(store, spec.provider, options.keyHome, codexProfile ? null : ownTools, launchReview, options.evidenceRoot ?? null))
-    : await runFence(store, runId, spec.provider, options.keyHome, codexProfile ? null : ownTools, launchWrites ?? WRITES_DEFAULT, launchSandbox ?? LEGACY_SANDBOX, options.skills ?? null, options.evidenceRoot ?? null, readOnlyWorkspace, extraWritable);
+    : await runFence(store, runId, spec.provider, options.keyHome, codexProfile ? null : ownTools, launchWrites ?? WRITES_DEFAULT, launchSandbox ?? LEGACY_SANDBOX, options.skills ?? null, options.evidenceRoot ?? null, readOnlyWorkspace, extraWritable, !!tools?.computerUse);
   // A skill file that changed since Toolroll wrote it is not granted; the run says so, and the agent works without it.
   if ("skillsProblem" in fenceOf && fenceOf.skillsProblem !== undefined) {
     try { store.addRunNote(runId, "Toolroll", `Project skills weren't shared with the agent: ${fenceOf.skillsProblem}.`, clock()); } catch { /* the launch goes on without them either way */ }
@@ -928,7 +929,8 @@ export async function invokeAgent(
   // The run's network (egress.ts): reviews are ALWAYS provider-only (+ review broker loopback port); builds use their sealed policy.
   const network: LaunchNetwork = invocation.phase === "review"
     ? { policy: providerOnlyNetwork(spec.provider, spec.model) }
-    : (launchNetwork ?? { policy: providerOnlyNetwork(spec.provider, spec.model) });
+    : { ...(launchNetwork ?? { policy: providerOnlyNetwork(spec.provider, spec.model) }) };
+  if (tools?.computerUse && "policy" in network) network.policy = { ...network.policy, loopback: "proxy-only" };
   // Codex's command sandbox has no proxy (its argv is fixed just below): its commands are online only for a sealed
   // open network, and offline otherwise.
   if (fence.length > 0 && codexProfile) {
@@ -949,7 +951,7 @@ export async function invokeAgent(
   if (fence.length > 0 && extraWritable.length > 0) {
     grants.runFolders = { ...(grants.runFolders ?? runFolders(ownTools)), alsoOwn: [...new Set([...(grants.runFolders?.alsoOwn ?? []), ...extraWritable])] };
   }
-  const fastMode = ownerMode(store) === "fast";
+  const fastMode = !tools?.computerUse && ownerMode(store) === "fast";
   if (fence.length > 0 && (spec.provider === "antigravity" || (fastMode && invocation.phase !== "review")) && process.platform === "darwin") {
     grants.machLookup = [...new Set([...grants.machLookup ?? [], "com.apple.trustd.agent"])];
   }
@@ -996,7 +998,9 @@ export async function invokeAgent(
   }
   // The tools were chosen for the fence decided above: a launch that got any other starts nothing.
   // Only a prepared project-tool broker depends on the earlier decision. Empty Claude configs also have a privateDir.
-  if (tools?.serverPids !== undefined && fenced.method !== containment.fence) {
+  if ((tools?.computerUse && (requestedResumeSessionId !== null || runner !== undefined || ownTools === null || tools.brokerPort === undefined || fenced.method !== "macos-sandbox" || !fence.length ||
+      !("policy" in network) || network.policy.mode !== "allowlist")) ||
+      (tools?.serverPids !== undefined && fenced.method !== containment.fence)) {
     tools.cleanup();
     codexHome?.cleanup();
     piHome?.cleanup();
@@ -1056,7 +1060,7 @@ export async function invokeAgent(
       mkdirSync(runTemp, { recursive: true, mode: 0o700 });
     }
     const sshSocketRoot = (() => {
-      if (!fastMode || invocation.phase === "review") return null;
+      if (tools?.computerUse || !fastMode || invocation.phase === "review") return null;
       const sock = process.env["SSH_AUTH_SOCK"];
       if (!sock) return null;
       try { return dirname(realpathSync(sock)); } catch { return null; }
@@ -1074,8 +1078,11 @@ export async function invokeAgent(
         grants.network = { mode: "allowlist", proxyPort: 0, brokerPorts, loopback: network.policy.loopback, socketRoots };
       } else {
         egress = await startEgressProxy({ hosts: network.policy.hosts });
-        grants.network = { mode: "allowlist", proxyPort: egress.port, brokerPorts, loopback: network.policy.loopback, socketRoots, token: egress.secret };
+        grants.network = tools?.computerUse
+          ? computerNetwork(network.policy, egress, tools.brokerPort!, socketRoots)
+          : { mode: "allowlist", proxyPort: egress.port, brokerPorts, loopback: network.policy.loopback, socketRoots, token: egress.secret };
       }
+      tools?.bindComputerNetwork?.(grants.network);
       // On Linux the build has a network of its own, and the sandbox runtime relays only two ports into it: the
       // proxy's (3128) and a second (1080), which carries this run's tool broker. Claude's tool list names it there.
       // (An injected runner, in tests, runs outside every sandbox and keeps the broker's own address.)
@@ -1157,7 +1164,8 @@ export async function invokeAgent(
     // v105: how the CLI really billed this turn (its key source, its plan's windows), read off its own stream.
     onStreamEvent: event => {
       observeClaudeBilling(billingSeen, event);
-      runOptions.onStreamEvent?.(event);
+      const safe = tools?.computerUse ? logEvent(spec.provider, event) : event;
+      if (safe) runOptions.onStreamEvent?.(safe);
     },
     owner: runOwnerTag(store, runId),
     beforeSpawn: () => store.applicableStopFor(runId) === null && store.getRun(runId)?.outcome === null,
@@ -1622,7 +1630,7 @@ export async function invokeAgent(
       // Only once every process of the run is proven gone (the run's process witnesses, process-custody.ts): nothing of
       // it can then rewrite the home while Toolroll copies its sessions out.
       // A run host did this itself, once its agent's group was gone (run-host.ts): never twice.
-      if (codexHome !== null && !hostOwnsFolders) codexHome.keep(store.openRunProcessCount(runId, clock()) === 0);
+      if (!tools?.computerUse && codexHome !== null && !hostOwnsFolders) codexHome.keep(store.openRunProcessCount(runId, clock()) === 0);
       codexHome?.cleanup();
       // A renewed Pi sign-in goes back to the operator's file only once every process of the run is proven gone.
       if (piHome !== null && !hostOwnsFolders) piHome.keep(store.openRunProcessCount(runId, clock()) === 0);
@@ -1659,6 +1667,17 @@ export async function invokeAgent(
   recordRunBillingBasis(store, runId, acpBilling !== null || authMode === "api-key" || evidence !== null ? "evidence" : "default");
 
   const envelope = adapter.parse(result.stdout);
+  if (tools?.computerUse) {
+    // Diagnostics and the provider-failure sample can echo tool results too.
+    // After parsing, only the successful agent handoff can carry free text.
+    result = { ...result, stdout: "", stderr: "" };
+    if (result.code !== 0 || envelope.protocolError !== null || envelope.structuralTerminal?.failed) {
+      envelope.finalMessage = null;
+      envelope.structuredOutput = null;
+    }
+    if (envelope.protocolError !== null) envelope.protocolError = "The agent returned an invalid response.";
+    if (envelope.diagnostic) envelope.diagnostic = "The agent did not finish its response.";
+  }
   if (envelope.acp?.loadSession != null) {
     try { recordRunAcpCapabilities(store, runId, { loadSession: envelope.acp.loadSession }, clock()); } catch { /* observational */ }
   }
@@ -1768,7 +1787,7 @@ export async function invokeAgent(
     && !(result.code === 0 && envelope.structuralTerminal?.failed === true);
   store.stampTerminalClass(runId, authMode, terminalClass === "usage-exhausted" && !protocolClean ? "not-exhausted" : terminalClass);
   // What the provider said on its way out, saved for a person (provider-capture.ts). Nothing routes on it.
-  if (terminalClass !== "auth-expired" && !result.timedOut && !result.notFound && (result.code !== 0 || envelope.structuralTerminal?.failed === true)) {
+  if (!tools?.computerUse && terminalClass !== "auth-expired" && !result.timedOut && !result.notFound && (result.code !== 0 || envelope.structuralTerminal?.failed === true)) {
     captureProviderFailure(store, { run: runId, provider: spec.provider, model: spec.model ?? null, authMode, exitCode: result.code, code: envelope.structuralTerminal?.code ?? null,
       texts: [envelope.structuralTerminal?.text, envelope.finalMessage?.slice(-1_000), result.stderr.slice(-2_000), plainLines(result.stdout).slice(-1_000)] }, new Date());
   }
@@ -2003,7 +2022,7 @@ async function reviewFence(
 /** The paths this run's agent may not reach: the state folder around the live database (but not its own worktree),
  * ~/.toolroll (or its older name), its task boundary and other launches' private folders; what the fence gives back
  * (FenceGrants); and what only Claude's file tools refuse. */
-async function runFence(store: Store, runId: number, provider: AgentSpec["provider"] | "command", keyHome: string | undefined, ownTools: string | null, writes: WritesMode = WRITES_DEFAULT, sandbox: LaunchSandbox = LEGACY_SANDBOX, skills: LaunchSkills | null = null, customEvidenceRoot: string | null = null, readOnlyWorkspace = false, extraWritable: readonly string[] = []): Promise<{ fence: string[]; fileTools: string[]; grants: FenceGrants; gitPaths?: string[]; cache?: string; problem?: string; storageRefused?: true; skillsProblem?: string }> {
+async function runFence(store: Store, runId: number, provider: AgentSpec["provider"] | "command", keyHome: string | undefined, ownTools: string | null, writes: WritesMode = WRITES_DEFAULT, sandbox: LaunchSandbox = LEGACY_SANDBOX, skills: LaunchSkills | null = null, customEvidenceRoot: string | null = null, readOnlyWorkspace = false, extraWritable: readonly string[] = [], privateSession = false): Promise<{ fence: string[]; fileTools: string[]; grants: FenceGrants; gitPaths?: string[]; cache?: string; problem?: string; storageRefused?: true; skillsProblem?: string }> {
   let skillsProblem: { skillsProblem?: string } = {};
   try {
     // A plane always has a database file; an in-memory store (a test) has nothing to fence.
@@ -2053,6 +2072,7 @@ async function runFence(store: Store, runId: number, provider: AgentSpec["provid
           launchFolder: ownTools,
           cache: checkoutCache,
           readOnlyWorkspace,
+          privateSession,
           extraWritable,
         });
     // The shared install is granted only as the plane linked it: this checkout's project and stamped setup.
@@ -2486,9 +2506,9 @@ function fenceMethod(provider: AgentSpec["provider"], fenced: boolean, options: 
 }
 
 /** One launch's tools, or — when they cannot be prepared — the same isolation with none, never the operator's global servers. */
-async function runTools(store: Store, runId: number, spec: AgentSpec, keyHome: string | undefined, clock: () => Date, readOnly: Readonly<Record<string, readonly string[]>> | undefined, withheld: Readonly<Record<string, string>> | undefined, containment: ToolContainment, broker: BrokerOptions): Promise<ToolLaunchArgs | { refused: string }> {
+async function runTools(store: Store, runId: number, spec: AgentSpec, phase: string, keyHome: string | undefined, clock: () => Date, readOnly: Readonly<Record<string, readonly string[]>> | undefined, withheld: Readonly<Record<string, string>> | undefined, containment: ToolContainment, broker: BrokerOptions): Promise<ToolLaunchArgs | { refused: string }> {
   try {
-    return await prepareRunTools(store, runId, spec.provider, { ...(keyHome === undefined ? {} : { home: keyHome }), now: clock(), containment, ...(readOnly === undefined ? {} : { readOnly }), ...(withheld === undefined ? {} : { withheld }), broker });
+    return await prepareRunTools(store, runId, spec.provider, { phase, ...(keyHome === undefined ? {} : { home: keyHome }), now: clock(), containment, ...(readOnly === undefined ? {} : { readOnly }), ...(withheld === undefined ? {} : { withheld }), broker });
   } catch (error) {
     // Sign-ins made for this run couldn't all be kept (and were revoked): it doesn't start.
     if (error instanceof RunSignInError) return { refused: error.message };

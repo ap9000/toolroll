@@ -2678,6 +2678,7 @@ dependencies = [
 name = "toolroll-engine"
 version = "0.1.0"
 dependencies = [
+ "cc",
  "libc",
  "rusqlite",
  "serde",

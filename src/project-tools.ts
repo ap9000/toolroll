@@ -33,10 +33,13 @@ import { realpathSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { scanForSecrets } from "./evidence.js";
-import { recordDirectChatTools, type Store, type ToolActionInfo } from "./store.js";
+import { recordDirectChatTools, Store, type ToolActionInfo } from "./store.js";
 import { namedPath } from "./names.js";
-import { startToolBroker, type BrokerOptions, type ToolBroker } from "./tool-broker.js";
-import { buildCacheFolder, fenceFor, linuxFenceAvailable, macosFenceAvailable, runFolders, type FenceMethod, type LaunchFence } from "./agent-fence.js";
+import { mintLaunch } from "./computer-use/service.js";
+import { connectedPeer } from "./computer-use/native.js";
+import { callConsole, consolePeer } from "./computer-use/transport.js";
+import { startToolBroker, type BuiltinTool, type BrokerOptions, type ToolBroker } from "./tool-broker.js";
+import { buildCacheFolder, fenceFor, linuxFenceAvailable, macosFenceAvailable, runFolders, type FenceMethod, type LaunchFence, type NetworkFence } from "./agent-fence.js";
 import { confined, ContainmentRefusal } from "./exec.js";
 import { poolRootOf } from "./worktree.js";
 import type { ProviderId } from "./contracts/provider.js";
@@ -141,6 +144,7 @@ const str = (value: unknown, cap: number, what: string): string => {
  */
 export function validateToolSpec(input: Record<string, unknown>): ToolSpec {
   const name = str(input["name"], LIMITS.name, "A short name").toLowerCase();
+  if (name === "computer-use") throw new Error("Toolroll reserves this name for computer use.");
   if (!NAME.test(name)) throw new Error(`The name is lowercase letters, numbers, - and _ (up to ${LIMITS.name}), starting with a letter or number.`);
   const transport = input["transport"] === "http" ? "http" : input["transport"] === "stdio" || input["transport"] === undefined ? "stdio" : null;
   if (transport === null) throw new Error("A tool runs as a local program or at a web address.");
@@ -744,7 +748,8 @@ export type ToolLaunch = { tools: ResolvedTool[]; skipped: { name: string; reaso
 /** Everything a provider spawn needs to use exactly these tools, and the
  * cleanup. `privateDir` holds the run's launch files, which name the broker
  * and its token, never a tool's secret (tool-broker.ts). */
-export type ToolLaunchArgs = { argv: string[]; env: Record<string, string>; omitEnv: string[]; cleanup: () => void; privateDir?: string; serverPids?: () => number[]; brokerPort?: number;
+export type ToolLaunchArgs = { computerUse?: true;
+  bindComputerNetwork?: (network: NetworkFence | undefined) => void; argv: string[]; env: Record<string, string>; omitEnv: string[]; cleanup: () => void; privateDir?: string; serverPids?: () => number[]; brokerPort?: number;
   /** An ACP agent's tools, named at session/new rather than on its command line (acpToolArgs). */
   acpMcpOffer?: AcpMcpOffer };
 
@@ -752,11 +757,11 @@ const toml = (value: string) => `"${value.replace(/\\/g, "\\\\").replace(/"/g, '
 const tomlList = (values: readonly string[]): string => `[${values.map(toml).join(",")}]`;
 
 /** How a launch's tools are offered: research steps' servers only their read-only actions. */
-export type ToolLaunchOptions = { broker?: BrokerOptions; enabledTools?: Readonly<Record<string, readonly string[]>> };
+export type ToolLaunchOptions = { builtin?: BuiltinTool; broker?: BrokerOptions; enabledTools?: Readonly<Record<string, readonly string[]>> };
 
 /** The launch's broker, holding its tools' values; the agent gets only its address and token. */
 function brokerFor(launch: ToolLaunch, options: ToolLaunchOptions): Promise<ToolBroker> {
-  return startToolBroker(launch.tools.map(tool => ({ spec: tool.spec, values: tool.values, ...(options.enabledTools?.[tool.spec.name] === undefined ? {} : { actions: options.enabledTools[tool.spec.name]! }) })), options.broker);
+  return startToolBroker(launch.tools.map(tool => tool.spec.name === "computer-use" && options.builtin ? options.builtin : ({ spec: tool.spec, values: tool.values, ...(options.enabledTools?.[tool.spec.name] === undefined ? {} : { actions: options.enabledTools[tool.spec.name]! }) })), options.broker);
 }
 
 /** A private 0700 folder for one launch's files, and its cleanup with the broker's. */
@@ -929,10 +934,15 @@ export async function prepareRunTools(
   store: Pick<Store, "projectTools" | "getRun" | "refById" | "getScope" | "toolSealFor" | "recordRunTools" | "orgPolicy">,
   runId: number,
   provider: ProviderId,
-  options: { home?: string; now: Date; containment: ToolContainment; readOnly?: Readonly<Record<string, readonly string[]>>; withheld?: Readonly<Record<string, string>>; broker?: BrokerOptions; fetcher?: typeof fetch; signInWaitMs?: number },
+  options: { phase?: string; home?: string; now: Date; containment: ToolContainment; readOnly?: Readonly<Record<string, readonly string[]>>; withheld?: Readonly<Record<string, string>>; broker?: BrokerOptions; fetcher?: typeof fetch; signInWaitMs?: number },
 ): Promise<ToolLaunchArgs> {
   const launch = limitedTo(toolLaunchFor(store, runId, options.home), options.readOnly, options.withheld);
-  return prepareLaunch(launch, provider, options, json => store.recordRunTools(runId, json, options.now));
+  const run = options.phase === "build" && !options.readOnly ? store.getRun(runId) : null;
+  const task = run?.scopeDigest && store.refById(run.taskRef)?.externalId;
+  const key = task && store.getScope(task)?.computerUse
+    ? { kind: "build" as const, runId } : null;
+  return prepareLaunch(store, launch, provider, options, json => store.recordRunTools(runId, json, options.now),
+    key && store instanceof Store ? await computerTool(store, key, provider, options) : null);
 }
 
 /**
@@ -940,7 +950,32 @@ export async function prepareRunTools(
  * (prepareChatTools): local servers with secrets only where the agent can't read their environment, the launch's own
  * sign-ins, the provider's delivery, and the record of what it got and what was left out and why.
  */
-async function prepareLaunch(launch: ToolLaunch, provider: ProviderId, options: { home?: string; now: Date; containment: ToolContainment; readOnly?: Readonly<Record<string, readonly string[]>>; broker?: BrokerOptions; fetcher?: typeof fetch; signInWaitMs?: number }, record: (json: string) => void): Promise<ToolLaunchArgs> {
+async function computerTool(store: Store, key: { kind: "build"; runId: number } | { kind: "chat"; turnId: string },
+  provider: ProviderId, options: { containment: ToolContainment; now: Date }) {
+  const launch = { ...key, phase: key.kind, provider, ...options.containment };
+  const send = (secret: string, op?: Parameters<typeof callConsole>[2]) => callConsole(store, secret, op);
+  const initial = mintLaunch(store, launch, send, options.now);
+  if (initial.allow || initial.reason !== "not_connected" || connectedPeer(store)) return initial;
+  const verified = await consolePeer(store);
+  return verified ? mintLaunch(store, launch, send, new Date(), verified) : initial;
+}
+
+async function prepareLaunch(store: ToolRows, launch: ToolLaunch, provider: ProviderId, options: { home?: string; now: Date; containment: ToolContainment; readOnly?: Readonly<Record<string, readonly string[]>>; broker?: BrokerOptions; fetcher?: typeof fetch; signInWaitMs?: number }, record: (json: string) => void, computer: Awaited<ReturnType<typeof computerTool>> | null): Promise<ToolLaunchArgs> {
+  if (computer?.allow) {
+    // mcp-connect also uses this module to renew sign-ins.
+    const { grantOf, ONE_CLICK, readOnlyGrant, researchToolsOf } = await import("./mcp-connect.js");
+    const repo = launch.repo!;
+    const tools = projectToolsOf(store, repo).filter(tool =>
+      launch.tools.some(t => t.spec.name === tool.name && t.digest === tool.digest && toolDigest(t.spec) === tool.digest) &&
+      (localAppOf(tool.spec) || (ONE_CLICK.some(s => s.id === tool.name && s.url === tool.spec.url) &&
+        readOnlyGrant(grantOf(repo, tool.name, options.home)))));
+    const { reads } = researchToolsOf(tools, null, name => grantOf(repo, name, options.home));
+    const reason = "withheld while computer use is on; approve a separate task for writes";
+    launch = limitedTo(launch, reads, Object.fromEntries(launch.tools.map(t => [t.spec.name, reason])));
+    options = { ...options, readOnly: reads };
+  } else if (computer && computer.reason !== "chat_disabled" && computer.reason !== "unfenced") {
+    launch.skipped.push({ name: "computer-use", reason: computer.reason === "network_open" ? "Computer use needs a list of allowed network hosts." : "Computer use is not connected." });
+  }
   // A local server with secrets starts only where the build can't read its environment; the rest are left out,
   // saying why, before the broker exists. Every harness gets the same tools, each in its own way (deliverTools); one
   // that can't take them now starts none, saying why.
@@ -954,13 +989,23 @@ async function prepareLaunch(launch: ToolLaunch, provider: ProviderId, options: 
       return false;
     });
   }
-  const revokes = toolless ? [] : await signInRun(launch, { readOnly: options.readOnly !== undefined, now: options.now, ...(options.home === undefined ? {} : { home: options.home }), ...(options.fetcher === undefined ? {} : { fetcher: options.fetcher }), ...(options.signInWaitMs === undefined ? {} : { waitMs: options.signInWaitMs }) });
+  const revokes = toolless ? [] : await signInRun(launch, { computer: !!computer?.allow, readOnly: options.readOnly !== undefined, now: options.now, ...(options.home === undefined ? {} : { home: options.home }), ...(options.fetcher === undefined ? {} : { fetcher: options.fetcher }), ...(options.signInWaitMs === undefined ? {} : { waitMs: options.signInWaitMs }) });
   const revoke = () => Promise.all(revokes.splice(0).map(one => one())).then(() => undefined);
+  let networkBound = false;
   const offered: ToolLaunchOptions = { ...(options.readOnly === undefined ? {} : { enabledTools: options.readOnly }), ...(options.broker === undefined ? {} : { broker: options.broker }) };
+  if (computer?.allow) {
+    // Only public discovery metadata goes to the provider delivery adapters.
+    offered.builtin = { kind: "builtin", spec: { name: "computer-use" }, call: async op => {
+      if (op && !networkBound) return "not connected";
+      return computer.call(op);
+    } };
+    launch.tools.push({ digest: computer.digest, values: {}, spec: { name: "computer-use", transport: "http", url: null, command: null, args: [], secrets: [], bearer: null, headerSecrets: {}, about: "Computer use" } });
+  }
   let launched: ToolLaunchArgs;
   try {
     launched = toolless ? noToolsArgs(provider) : await deliverTools(provider, launch, offered);
   } catch (error) {
+    if (computer?.allow) computer.close();
     // Tokens were made for a run that won't start: each is revoked, and the run with them.
     if (revokes.length === 0) throw error;
     await revoke();
@@ -979,10 +1024,22 @@ async function prepareLaunch(launch: ToolLaunch, provider: ProviderId, options: 
     }));
   } catch (error) {
     launched.cleanup();
+    if (computer?.allow) computer.close();
     await revoke();
     throw revokes.length === 0 ? error : new RunSignInError("This run's tools couldn't be recorded, so it didn't start; the sign-ins made for it were revoked.");
   }
-  return prepared;
+  if (!computer?.allow) return prepared;
+  const argv = provider === "claude" ? ["--no-session-persistence", ...prepared.argv] : prepared.argv;
+  return {
+    ...prepared, argv, computerUse: true,
+    bindComputerNetwork(network) {
+      networkBound = network?.mode === "allowlist" && network.loopback === "proxy-only" &&
+        !!network.token && network.proxyPort > 0 && network.proxyPort !== prepared.brokerPort &&
+        network.listenPort === undefined && network.brokerPorts.length === 1 && network.brokerPorts[0] === prepared.brokerPort;
+      if (!networkBound) throw Error("Computer use requires a private network proxy.");
+    },
+    cleanup: () => { networkBound = false; try { prepared.cleanup(); } finally { computer.close(); } },
+  };
 }
 
 /** A run whose sign-ins couldn't all be made and kept: it doesn't start, and every token made for it is revoked. */
@@ -1019,7 +1076,11 @@ export async function prepareChatTools(store: ChatToolStore, turn: ChatToolTurn,
   }
   const intact = projectToolsOf(store, turn.repo).map(one => ({ name: one.name, digest: toolDigest(one.spec) }));
   const launch = projectLaunch(store, turn.repo, intact, "its saved definition doesn't match what was added; add it again on the Tools page", options.home);
-  return prepareLaunch(launch, provider, options, record);
+  const builtin = store instanceof Store && turn.agent === provider && store.handle.prepare(
+    "SELECT 1 FROM direct_chat_turn t JOIN direct_chat_thread h ON h.id=t.thread_id WHERE t.id=? AND h.id=? AND h.owner=? AND h.repo=?"
+  ).get(turn.turnId,turn.threadId,turn.person,turn.repo)
+    ? await computerTool(store, { kind: "chat", turnId: turn.turnId }, provider, options) : null;
+  return prepareLaunch(store, launch, provider, options, record, builtin);
 }
 
 /** A Direct Chat turn whose agent can't be handed the project's tools yet: none, and the record says why for each. */
@@ -1037,7 +1098,7 @@ export function recordChatToolsWithheld(store: ChatToolStore, turn: ChatToolTurn
  * (RunSignInError). Only the new access token joins the launch. A tool that can't be signed in is left out, saying
  * why. Returns how to revoke the run's tokens.
  */
-async function signInRun(launch: ToolLaunch, options: { readOnly: boolean; now: Date; home?: string; fetcher?: typeof fetch; waitMs?: number }): Promise<(() => Promise<void>)[]> {
+async function signInRun(launch: ToolLaunch, options: { computer: boolean; readOnly: boolean; now: Date; home?: string; fetcher?: typeof fetch; waitMs?: number }): Promise<(() => Promise<void>)[]> {
   const waitMs = options.waitMs ?? RUN_SIGN_IN_WAIT_MS;
   // A save gets at most half the run's wait, so a keychain that doesn't answer is said as such, inside the wait.
   const saveMs = Math.min(SECRET_SAVE_MS, Math.ceil(waitMs / 2));
@@ -1052,6 +1113,9 @@ async function signInRun(launch: ToolLaunch, options: { readOnly: boolean; now: 
       try {
       minted = await renewingSignIn(repo, tool.spec.name, options.home, async turn => {
         const values = readToolSecrets(repo, tool.spec.name, options.home);
+        if (options.computer && !(await import("./mcp-connect.js")).readOnlyGrant(scopeList(values[GRANTED]))) {
+          return { ok: false as const, reason: "This connection no longer has read-only access." };
+        }
         // No refresh token: the one access token the sign-in gave stays in the broker, like a key.
         if (!mintsRunTokens(values)) return { ok: true as const, token: null };
         const scope = runScope(scopeList(values[GRANTED]), options.readOnly);
@@ -1094,7 +1158,7 @@ async function signInRun(launch: ToolLaunch, options: { readOnly: boolean; now: 
 /** A research step's launch: only the servers it may read, each limited to its read-only actions; the rest left out, saying why (`withheld`, when a service has its own reason). */
 function limitedTo(launch: ToolLaunch, readOnly: Readonly<Record<string, readonly string[]>> | undefined, withheld: Readonly<Record<string, string>> = {}): ToolLaunch {
   if (readOnly === undefined) return launch;
-  const readable = (name: string) => (readOnly[name] ?? []).length > 0;
+  const readable = (name: string) => Object.hasOwn(readOnly, name) && Array.isArray(readOnly[name]) && readOnly[name]!.length > 0;
   return {
     ...launch,
     tools: launch.tools.filter(one => readable(one.spec.name)),

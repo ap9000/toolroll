@@ -329,7 +329,7 @@ public struct CanvasWorkspaceView: View {
 
     private var addScreenPopover: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("Add Screen")
+            Text("Add screen")
                 .font(.system(size: 12.5, weight: .semibold))
                 .foregroundStyle(ToolrollPalette.ink)
 
@@ -542,13 +542,13 @@ public struct CanvasWorkspaceView: View {
                                 .font(.system(size: 10.5, weight: .medium))
                                 .foregroundStyle(ToolrollPalette.muted)
                             if board.latestImagePath != nil {
-                                Button("Set Baseline") {
+                                Button("Set baseline") {
                                     _ = store.setArtboardBaselineCheckpoint(boardId: board.id)
                                 }
                                 .buttonStyle(KitButtonStyle(.primary, compact: true))
                                 .help("Lock this screen's current snapshot as its Before checkpoint")
                             }
-                            Button("Open Compare") {
+                            Button("Open compare") {
                                 focusedArtboardId = board.id
                             }
                             .buttonStyle(KitButtonStyle(.ghost, compact: true))
@@ -766,7 +766,7 @@ public struct CanvasWorkspaceView: View {
     private func draftPinPopover(_ draft: PendingPinDraft) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(draft.kind == .options ? "Explore UI Options (A/B/C/D)" : "Add Canvas Pin")
+                Text(draft.kind == .options ? "Explore UI options (A–D)" : "Add pin")
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.ink)
                 Spacer()
@@ -889,7 +889,7 @@ public struct CanvasWorkspaceView: View {
                 Button {
                     isSubmitBatchOpen.toggle()
                 } label: {
-                    Text(store.draftCanvasPins.count == 1 ? "Review draft" : "Review drafts (\(store.draftCanvasPins.count))")
+                    Text(store.draftCanvasPins.count == 1 ? "Review draft" : "Review \(store.draftCanvasPins.count) drafts")
                         .font(.system(size: 11.5, weight: .semibold))
                 }
                 .buttonStyle(KitButtonStyle(.primary))
@@ -967,7 +967,7 @@ public struct CanvasWorkspaceView: View {
             }
 
             if capturableCount > 0 {
-                Button(readyCount > 0 ? "Update Baselines" : "Lock Current as Before") {
+                Button(readyCount > 0 ? "Update baselines" : "Lock current as before") {
                     var locked = 0
                     for b in store.canvasArtboards where b.latestImagePath != nil {
                         if store.setArtboardBaselineCheckpoint(boardId: b.id) { locked += 1 }
@@ -996,7 +996,7 @@ public struct CanvasWorkspaceView: View {
                     Text("How Visual Compare Works")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(ToolrollPalette.ink)
-                    Text("1. Lock Before: Click Lock Current as Before (or start a pinned task — Toolroll locks Before automatically).")
+                    Text("1. Lock before: click Lock current as before (or start a pinned task — Toolroll locks Before automatically).")
                         .font(.system(size: 11.5))
                         .foregroundStyle(ToolrollPalette.muted)
                         .fixedSize(horizontal: false, vertical: true)

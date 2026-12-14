@@ -1,4 +1,4 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.2
 import PackageDescription
 
 let package = Package(
@@ -12,12 +12,14 @@ let package = Package(
         .executable(name: "ToolrollApp", targets: ["ToolrollApp"]),
     ],
     dependencies: [
+        .package(url: "https://github.com/openclaw/AXorcist.git", revision: "192906f44700948e29c3568d32c685c19516d190"),
         .package(path: "../swift/ToolrollShared"),
     ],
     targets: [
         .target(
             name: "ToolrollCore",
             dependencies: [
+                .product(name: "AXorcist", package: "AXorcist"),
                 .product(name: "ToolrollShared", package: "ToolrollShared"),
             ],
             path: "Sources/ToolrollCore"

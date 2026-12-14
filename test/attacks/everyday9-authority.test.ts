@@ -144,8 +144,9 @@ describe("Build again right away on a team install: the Approve button's empty-f
     secondPerson();
     const session = await fullSession();
     const later = fixtures.ready("ordinary");
-    const sixteen = Date.now() + 16 * 60_000;
-    vi.spyOn(Date, "now").mockReturnValue(sixteen);
+    // Past the remembered window (one hour by default, Alex 2026-12-13).
+    const pastWindow = Date.now() + 61 * 60_000;
+    vi.spyOn(Date, "now").mockReturnValue(pastWindow);
     try {
       await sendBack(session, later, { approve: "1", request: "2".repeat(32) });
     } finally { vi.restoreAllMocks(); }

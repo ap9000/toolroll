@@ -877,7 +877,7 @@ describe("lead-for-owner plan auto-approval", () => {
       expect(publicNoPw.headers.get("location")).toContain("problem=");
       expect(leadPlanApprovalSetting(store, dir, later(1_000)).enabled).toBe(false);
 
-      // On in Fast mode over loopback succeeds via fastOwnerMay("lead-config") without password
+      // Enabling delegation requires a fresh credential even on loopback.
       const fastOn = await serverRequest(
         server,
         "/settings/project/lead-plans",
@@ -885,7 +885,15 @@ describe("lead-for-owner plan auto-approval", () => {
         { method: "POST", body: new URLSearchParams({ csrf, repo: dir, action: "on" }).toString() },
       );
       expect(fastOn.status).toBe(303);
-      expect(fastOn.headers.get("location")).toContain("said=");
+      expect(fastOn.headers.get("location")).toContain("problem=");
+      expect(leadPlanApprovalSetting(store, dir, later(1_000)).enabled).toBe(false);
+      const confirmed = await serverRequest(
+        server,
+        "/settings/project/lead-plans",
+        { cookie, origin: "http://127.0.0.1:4180", "content-type": "application/x-www-form-urlencoded" },
+        { method: "POST", body: new URLSearchParams({ csrf, repo: dir, action: "on", password: added.token }).toString() },
+      );
+      expect(confirmed.headers.get("location")).toContain("said=");
       expect(leadPlanApprovalSetting(store, dir, later(1_000)).enabled).toBe(true);
 
       // In Secure mode, Settings -> Project shows "Only in Fast mode."

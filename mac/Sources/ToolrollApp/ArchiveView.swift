@@ -45,11 +45,7 @@ public struct ArchiveView: View {
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
-                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(ToolrollPalette.line, lineWidth: 1)
-                )
+                .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 14)
@@ -62,7 +58,7 @@ public struct ArchiveView: View {
                     Image(systemName: "archivebox")
                         .font(.system(size: 24))
                         .foregroundStyle(ToolrollPalette.muted)
-                    Text(searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Archive is empty." : "No matching archived tasks.")
+                    Text(searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "Archive is empty" : "No matching archived tasks.")
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(ToolrollPalette.ink)
                     Text("Put-away tasks you're done with live here. Tasks you still want tracked belong on the Roadmap.")

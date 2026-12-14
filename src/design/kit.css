@@ -92,7 +92,7 @@
 .k-field { display: grid; gap: 6px; margin: 0; min-width: 0; }
 .k-label { display: block; margin: 0; font: 500 12.5px/1.35 var(--so-font-sans); color: var(--so-muted); }
 .k-hint { margin: 0; font-size: 12px; color: var(--so-muted); line-height: 1.45; }
-.k-input.k-input, .k-textarea.k-textarea, .k-sel.k-sel { box-sizing: border-box; width: 100%; margin: 0; border: 1px solid var(--so-field-line); border-radius: 12px; background: var(--so-field); color: var(--so-ink); font: 400 13.5px/1.4 var(--so-font-sans); box-shadow: none; transition: background-color var(--m-quick) var(--m-ease); }
+.k-input.k-input, .k-textarea.k-textarea, .k-sel.k-sel { box-sizing: border-box; width: 100%; margin: 0; border: 1px solid transparent; border-radius: 12px; background: var(--so-field); color: var(--so-ink); font: 400 13.5px/1.4 var(--so-font-sans); box-shadow: none; transition: background-color var(--m-quick) var(--m-ease); }
 .k-input.k-input { height: 36px; min-height: 0; padding: 0 12px; }
 .k-textarea.k-textarea { min-height: 76px; max-height: 360px; padding: 10px 12px; resize: none; field-sizing: content; overflow-y: auto; max-width: 640px; line-height: 1.5; }
 .k-input::placeholder, .k-textarea::placeholder { color: var(--so-muted); opacity: 1; }
@@ -183,7 +183,7 @@
 .k-row-msg { grid-column: 2 / -1; }
 
 /* ---------- List tools: the text filter, the List / Board switch, the phone's tool row ---------- */
-.k-filter { display: inline-flex; align-items: center; gap: 6px; box-sizing: border-box; height: 28px; width: 168px; margin: 0; padding: 0 8px; border: 1px solid var(--so-field-line); border-radius: var(--so-radius-md); background: var(--so-paper); color: var(--so-muted); cursor: text; }
+.k-filter { display: inline-flex; align-items: center; gap: 6px; box-sizing: border-box; height: 28px; width: 168px; margin: 0; padding: 0 8px; border: 1px solid transparent; border-radius: var(--so-radius-md); background: var(--so-field); color: var(--so-muted); cursor: text; }
 .k-filter > input { flex: 1; min-width: 0; height: 100%; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; outline: none; color: var(--so-ink); font: 400 12.5px/1 var(--so-font-sans); }
 .k-filter > input::placeholder { color: var(--so-muted); }
 .k-filter > input::-webkit-search-cancel-button { display: none; }
@@ -741,7 +741,7 @@ main:has(> .k-out) { max-width: none; margin: 0; padding: 0; }
 .k-ssave-err:empty { display: none; }
 .k-ssave-err .k-notice { margin: 0 0 8px; }
 .k-sproof label, .k-sproof .k-field { display: grid; gap: 6px; margin: 8px 0 0; font: var(--so-typography-caption); color: var(--so-ink); max-width: 320px; }
-.k-sproof input[type="password"] { box-sizing: border-box; width: 100%; height: 32px; min-height: 0; margin: 0; padding: 0 10px; border: 1px solid var(--so-field-line); border-radius: 8px; background: var(--so-paper); color: var(--so-ink); font: 400 13px/1.4 var(--so-font-sans); box-shadow: none; }
+.k-sproof input[type="password"] { box-sizing: border-box; width: 100%; height: 32px; min-height: 0; margin: 0; padding: 0 10px; border: 1px solid transparent; border-radius: 8px; background: var(--so-field); color: var(--so-ink); font: 400 13px/1.4 var(--so-font-sans); box-shadow: none; }
 .k-pop .k-sproof label { margin: 0; max-width: none; }
 html.k-js .k-sform > .k-sproof { display: none; }
 html.k-js .k-sform[data-k-gate]:not([data-dirty]) .k-ssave .k-btn { display: none; }
@@ -783,7 +783,7 @@ pre.k-scode { white-space: pre-wrap; }
 .k-phone-qr svg { display: block; width: 100%; height: auto; background: #fff; border-radius: 8px; }
 .k-phone-paste { margin: 0 0 8px; }
 .k-phone-paste summary { cursor: pointer; }
-.k-phone-paste textarea { box-sizing: border-box; width: 100%; margin-top: 8px; padding: 8px 10px; border: 1px solid var(--so-field-line); border-radius: 7px; background: var(--so-raised); color: var(--so-ink); font: 12px/1.45 var(--so-font-mono); resize: vertical; }
+.k-phone-paste textarea { box-sizing: border-box; width: 100%; margin-top: 8px; padding: 8px 10px; border: 1px solid transparent; border-radius: 7px; background: var(--so-field); color: var(--so-ink); font: 12px/1.45 var(--so-font-mono); resize: vertical; }
 .k-phone-code { margin: 8px 0 12px; font: 600 32px/1.2 var(--so-font-mono); letter-spacing: .08em; color: var(--so-ink); font-variant-numeric: tabular-nums; }
 .k-phone-wait { margin: 0 0 6px; font-size: 13.5px; color: var(--so-ink); }
 .k-phone-pairing .k-acts { margin-top: 12px; }

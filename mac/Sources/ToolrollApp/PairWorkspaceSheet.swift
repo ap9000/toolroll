@@ -57,7 +57,6 @@ public struct PairWorkspaceSheet: View {
                 .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ToolrollPalette.line, lineWidth: 1))
             }
 
             VStack(alignment: .leading, spacing: 5) {
@@ -70,8 +69,7 @@ public struct PairWorkspaceSheet: View {
                     .foregroundStyle(ToolrollPalette.ink)
                     .padding(.horizontal, 10)
                     .padding(.vertical, 9)
-                    .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                    .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 6))
                     .onSubmit {
                         if !showManualToken { startPairing() }
                     }
@@ -94,7 +92,6 @@ public struct PairWorkspaceSheet: View {
                 .padding(16)
                 .frame(maxWidth: .infinity)
                 .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 8))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(ToolrollPalette.line, lineWidth: 1))
             }
 
             VStack(alignment: .leading, spacing: 10) {
@@ -121,16 +118,14 @@ public struct PairWorkspaceSheet: View {
                             .font(.system(size: 12.5, design: .monospaced))
                             .padding(.horizontal, 9)
                             .padding(.vertical, 7)
-                            .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 5))
-                            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                            .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 5))
 
                         TextField("Account name (optional)", text: $manualAccount)
                             .textFieldStyle(.plain)
                             .font(.system(size: 12.5, design: .monospaced))
                             .padding(.horizontal, 9)
                             .padding(.vertical, 7)
-                            .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 5))
-                            .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                            .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 5))
                     }
                 }
             }

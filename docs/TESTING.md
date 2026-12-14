@@ -239,6 +239,11 @@ Page times and memory are for reference. Timed engine reads have a separate 300 
 two attempts. The run prints the table and saves `evidence/wire-budgets.json` (or `WIRE_OUT`).
 Compare runs with `node scripts/wire-report.mjs <report> [<main's report>]`.
 
+`test/perf/chat-timeline.wire.test.ts` holds one page of the Chat v2 timeline (src/chat-v2/timeline.ts) to
+`chat-timeline-ceilings.json` on the `chat-world` fixture (`test/chat-world.ts`: 5,000 items in 12 threads): bytes and
+SQL statements of the heaviest thread's newest and second page, the shared thread as a viewer and a direct chat, with
+the projection's own time held to the slow-phone server bar of 60 ms.
+
 Use `WIRE_WRITE_CEILINGS=1 npm run test:perf:wire -- test/perf/wire.wire.test.ts` to add new limits
 and tighten existing ones. Bytes get 5% headroom (at least 512 bytes) and counts get 10% (at least 2),
 rounded up. The writer keeps any tighter limit. Review the diff and disclose changes with a `Gate-change:` trailer.

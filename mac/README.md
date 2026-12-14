@@ -1,6 +1,6 @@
 # Toolroll for macOS (Native SwiftUI + AppKit)
 
-A native macOS desktop workbench for Toolroll's central multiplayer Engine — built in pure **Swift 6 + SwiftUI + AppKit** (no Electron, no Tauri, zero external SPM dependencies).
+A native macOS desktop workbench for Toolroll's central multiplayer Engine — built with SwiftUI and AppKit for macOS 14 or later. The pinned AXorcist library for computer use requires Swift tools 6.2. See [Mac verification](../docs/guide/mac-computer-use.md) and the [third-party notices](../THIRD_PARTY_NOTICES.md).
 
 ## Architecture
 
@@ -39,6 +39,7 @@ On launch, `Toolroll.app` automatically discovers a running local Toolroll daemo
 
 ## Keyboard Shortcuts
 
+- `⌘⎋` — Stop computer use on this Mac, even while View is paused or disconnected. The task keeps running.
 - `⌘K` — Command Palette (jump to task, promote Candidate, open PR, hand off, attach Live Terminal)
 - `⌘J` — Toggle Inspector pane
 - `⌘1` / `⌘2` / `⌘L` — Focus Live Terminal / Diff / Lead Thread

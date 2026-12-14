@@ -53,7 +53,7 @@ export const RESOURCE: Readonly<Record<"idle" | "building" | "offline", { word: 
 
 /**
  * none = one click (answer, accept, retry, merge, remove a hold);
- * standard = a password unless Passwordless is on or a password was typed in the last 15 minutes here;
+ * standard = a password unless Passwordless is on or a password was typed in the last hour here;
  * step-up = a password unless Passwordless is on;
  * way-in = anything that creates or widens a way in (invites, tokens, sign-in methods, widening access):
  *          always the password typed now.
@@ -213,6 +213,7 @@ export const KIT_ICONS = {
   people: [path("M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"), circle(9, 7, 4), path("M22 21v-2a4 4 0 0 0-3-3.87"), path("M16 3.13a4 4 0 0 1 0 7.75")],
   coin: [circle(12, 12, 10), path("M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8M12 18V6")],
   monitor: [["rect", { x: 2, y: 3, width: 20, height: 14, rx: 2 }], path("M8 21h8M12 17v4")],
+  keyboard: [["rect", { x: 2, y: 5, width: 20, height: 14, rx: 2 }], path("M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M10 13h.01M14 13h.01M18 13h.01M8 16.5h8")],
   list: [path("M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01")],
   board: [["rect", { x: 3, y: 3, width: 18, height: 18, rx: 2 }], path("M9 3v18M15 3v18")],
   panel: [["rect", { x: 3, y: 3, width: 18, height: 18, rx: 2 }], path("M15 3v18")],

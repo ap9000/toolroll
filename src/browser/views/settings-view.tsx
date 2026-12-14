@@ -84,11 +84,13 @@ function settingsPage(view: Exclude<SettingsBrowserView, { kind: "settings-home"
     case "settings-approval":
       return (
         <ApprovalPageView
+          fast={view.fast}
           facts={view.facts}
           projects={view.projects}
           chosen={view.chosen}
           rules={view.rules}
           release={view.release}
+          computer={view.computer ?? null}
           autoFinish={view.autoFinish ?? null}
           mode={view.mode}
           advanced={view.advanced}

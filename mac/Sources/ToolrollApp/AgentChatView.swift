@@ -434,7 +434,7 @@ public struct AgentChatView: View {
                 .foregroundStyle(ToolrollPalette.ink)
                 .lineLimit(2)
             Spacer()
-            Button("Repair Git Binding") {
+            Button("Repair git binding") {
                 Task { await store.repairChatGitBinding(threadId: thread.id) }
             }
             .buttonStyle(KitButtonStyle(.primary, compact: true))
@@ -506,13 +506,13 @@ public struct AgentChatView: View {
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
             }
             if let taskId = ship.taskId, !taskId.isEmpty {
-                Button("View Task") {
+                Button("View task") {
                     Task { await store.selectTask(taskId) }
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
             }
             if ship.canCancel {
-                Button("Cancel Auto-Merge") {
+                Button("Cancel auto-merge") {
                     Task { await store.cancelChatShip(threadId: thread.id, shipId: ship.id) }
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
@@ -550,8 +550,7 @@ public struct AgentChatView: View {
                     }
                 }
                 .padding(2)
-                .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6))
 
                 Spacer()
 
@@ -649,8 +648,7 @@ public struct AgentChatView: View {
                     .padding(6)
                 }
                 .frame(maxHeight: 280)
-                .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             } else if !shownDiff.diffText.isEmpty {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 1) {
@@ -668,8 +666,7 @@ public struct AgentChatView: View {
                     .padding(.vertical, 6)
                 }
                 .frame(maxHeight: 240)
-                .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
             } else if store.chatDiffScope == .turn {
                 Text("The last turn made no file changes. Switch to Branch to see earlier changes.")
                     .font(.system(size: 11))
@@ -860,8 +857,7 @@ public struct AgentChatView: View {
                     }
                 }
                 .padding(8)
-                .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6))
             }
 
             HStack(spacing: 8) {
@@ -890,7 +886,7 @@ public struct AgentChatView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(ToolrollPalette.muted)
 
-                Button("Send Batch (⌘⏎)") {
+                Button("Send batch (⌘⏎)") {
                     isDiffBatchExpanded = false
                     Task { await store.sendQueuedChatReviewBatch(threadId: thread.id) }
                 }
@@ -1322,10 +1318,10 @@ public struct AgentChatView: View {
             }
         }
         .padding(12)
-        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(isComposerDropTargeted ? ToolrollPalette.live : (replyFocused ? ToolrollPalette.inputLine : ToolrollPalette.line), lineWidth: 1)
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .strokeBorder(isComposerDropTargeted ? ToolrollPalette.live : .clear, lineWidth: 1)
         )
         .onComposerPaste(isActive: !store.activeProfile.isDemo && replyFocused) { incoming in
             addChatAttachments(incoming)

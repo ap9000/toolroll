@@ -34,7 +34,12 @@ import { adoptDispatchSkip, dispatchSkipShapeProblem, V217_STEPS } from "./dispa
 import { adoptProjectReviewCheck, projectReviewCheckShapeProblem, V218_STEPS } from "./review-check-schema.js";
 import { adoptGrokCredential, grokCredentialShapeProblem, V219_STEPS } from "./grok-credential-schema.js";
 import { adoptMoveToRoadmap, moveToRoadmapShapeProblem, V220_STEPS } from "./move-to-roadmap-schema.js";
+import { decisionOpened, runEnding } from "./computer-use/lifecycle.js";
+import { readTerm, termDigest, termJson } from "./computer-use/term.js";
+import { adoptComputerUse, computerUseShapeProblem, V225_STEPS } from "./computer-use/schema.js";
 import { adoptAppearance, appearanceShapeProblem, V224_STEPS } from "./appearance-schema.js";
+import { adoptChatTimeline, chatTimelineShapeProblem, V226_STEPS } from "./chat-timeline-schema.js";
+import { adoptPasskeyFlowVerb, passkeyFlowVerbShapeProblem, V227_STEPS } from "./flow-passkey-schema.js";
 import { adoptLibrary, libraryShapeProblem, V223_STEPS } from "./library-schema.js";
 import { adoptPlanCommittee, planCommitteeShapeProblem, V221_STEPS } from "./plan-committee-schema.js";
 import { runHostPointerPath, runHostsRoot } from "./run-host.js";
@@ -310,17 +315,17 @@ export type CheckProgress = CheckProgressSnapshot & { run: number; updatedAt: st
 const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
-export const SCHEMA_VERSION = 224;
+export const SCHEMA_VERSION = 227;
 /** The ledger action recorded when a person explicitly releases a follow-up parent wait (Start now / store.unhold). */
 export const PARENT_WAIT_OVERRIDDEN_ACTION = "follow-up parent wait overridden";
 export const MIN_COMPAT_SCHEMA_VERSION = 190;
 /** v200: an unchanged usage-window reading this soon after the last is not sampled again; samples are kept 90 days. */
 const LIMIT_SAMPLE_SAME_MS = 5 * 60_000;
 const LIMIT_SAMPLE_KEEP_MS = 90 * 86_400_000;
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224]);
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227]);
 /** v201, v202, v204, v207, v208, v211 and v222 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V218_STEPS, V219_STEPS, V220_STEPS, V221_STEPS, V223_STEPS, V224_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number] | (typeof V218_STEPS)[number] | (typeof V219_STEPS)[number] | (typeof V220_STEPS)[number] | (typeof V221_STEPS)[number] | (typeof V223_STEPS)[number] | (typeof V224_STEPS)[number];
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V218_STEPS, V219_STEPS, V220_STEPS, V221_STEPS, V223_STEPS, V224_STEPS, V225_STEPS, V226_STEPS, V227_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number] | (typeof V218_STEPS)[number] | (typeof V219_STEPS)[number] | (typeof V220_STEPS)[number] | (typeof V221_STEPS)[number] | (typeof V223_STEPS)[number] | (typeof V224_STEPS)[number] | (typeof V225_STEPS)[number] | (typeof V226_STEPS)[number] | (typeof V227_STEPS)[number];
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -1663,7 +1668,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db) ?? passkeyUpdateVerbShapeProblem(db) ?? waitUntilLandedShapeProblem(db) ?? dispatchSkipShapeProblem(db) ?? projectReviewCheckShapeProblem(db) ?? grokCredentialShapeProblem(db) ?? moveToRoadmapShapeProblem(db) ?? planCommitteeShapeProblem(db) ?? libraryShapeProblem(db) ?? appearanceShapeProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db) ?? passkeyUpdateVerbShapeProblem(db) ?? passkeyFlowVerbShapeProblem(db) ?? waitUntilLandedShapeProblem(db) ?? dispatchSkipShapeProblem(db) ?? projectReviewCheckShapeProblem(db) ?? grokCredentialShapeProblem(db) ?? moveToRoadmapShapeProblem(db) ?? planCommitteeShapeProblem(db) ?? libraryShapeProblem(db) ?? appearanceShapeProblem(db) ?? computerUseShapeProblem(db) ?? chatTimelineShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     removeImportedPiSidecar(db, file);
@@ -1727,6 +1732,9 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("plan-committee", adoptPlanCommittee, planCommitteeShapeProblem);
   runStep("library", adoptLibrary, libraryShapeProblem);
   runStep("appearance", adoptAppearance, appearanceShapeProblem);
+  runStep("computer-use", adoptComputerUse, computerUseShapeProblem, true);
+  runStep("chat-timeline", adoptChatTimeline, chatTimelineShapeProblem);
+  runStep("passkey-flow-verb", adoptPasskeyFlowVerb, passkeyFlowVerbShapeProblem, true);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
   if (Number(dbRun(db, "UPDATE schema_version SET version = ? WHERE version = ?", SCHEMA_VERSION, expectedMarker).changes) !== 1) {
@@ -3407,7 +3415,7 @@ export class Store {
       if (releaseTerms !== null && releaseCheck !== null) throw new Error("A scope carries release terms or a release check purpose, never both.");
       const digestInput = {
                             goal: scope.goal, outOfScope: scope.outOfScope, touches: scope.touches, budgetMicrousd: scope.budgetMicrousd, acceptance: scope.acceptance,
-                            qualityMode, candidate: scope.candidate ?? null, releaseTerms, releaseCheck,
+                            qualityMode, candidate: scope.candidate ?? null, releaseTerms, releaseCheck, computerUse: scope.computerUse ?? null,
                           };
       // EVERY route filed since v47 binds into the digest — routine-shaped
       // ones included — so approval freezes exactly which agent runs each
@@ -3453,13 +3461,13 @@ export class Store {
         }
       }
       this.runSql(`INSERT INTO task_scope (task_id, goal, out_of_scope, touches, budget_microusd, proposed_at, digest, approved_at, approved_by, approved_digest, profile_json, profile_state, unresolved_reason,
-                    digest_version, profile_provenance, proposed_chain_json, acceptance_json, quality_mode, risk_level, proposed_route_json, route_era, candidate, release_terms_json, release_check_json) VALUES (?,
+                    digest_version, profile_provenance, proposed_chain_json, acceptance_json, quality_mode, risk_level, proposed_route_json, route_era, candidate, release_terms_json, release_check_json, computer_use_json) VALUES (?, ?,
                     ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (task_id) DO UPDATE SET goal = excluded.goal, out_of_scope = excluded.out_of_scope, touches = excluded.touches,
                     budget_microusd = excluded.budget_microusd, proposed_at = excluded.proposed_at, digest = excluded.digest, approved_at = excluded.approved_at, approved_by = excluded.approved_by, approved_digest
                     = excluded.approved_digest, profile_json = excluded.profile_json, profile_state = excluded.profile_state, unresolved_reason = excluded.unresolved_reason, digest_version =
                     excluded.digest_version, profile_provenance = excluded.profile_provenance, proposed_chain_json = excluded.proposed_chain_json, acceptance_json = excluded.acceptance_json, quality_mode =
                     excluded.quality_mode, risk_level = excluded.risk_level, proposed_route_json = excluded.proposed_route_json, route_era = excluded.route_era, candidate = excluded.candidate, release_terms_json =
-                    excluded.release_terms_json, release_check_json = excluded.release_check_json`, scope.taskId, scope.goal, scope.outOfScope, JSON.stringify(scope.touches), scope.budgetMicrousd ?? null, scope.proposedAt, boundDigest, scope.approvedAt, scope.approvedBy, scope.approvedDigest, profile === null ? null : canonicalProfileJson(profile), profile === null ? "unresolved" : "resolved", unresolvedReason, profile === null ? 1 : 2, provenance, chain === null ? null : chainJsonOf(chain), scope.acceptance.length === 0 ? null : JSON.stringify(scope.acceptance), qualityMode, "routine", route === null ? null : canonicalRouteJson(route), ROUTE_ERA, scope.candidate ?? null, releaseTerms === null ? null : serializeReleaseTerms(releaseTerms), releaseCheck === null ? null : serializeReleaseCheckPurpose(releaseCheck));
+                    excluded.release_terms_json, release_check_json = excluded.release_check_json, computer_use_json = excluded.computer_use_json`, scope.taskId, scope.goal, scope.outOfScope, JSON.stringify(scope.touches), scope.budgetMicrousd ?? null, scope.proposedAt, boundDigest, scope.approvedAt, scope.approvedBy, scope.approvedDigest, profile === null ? null : canonicalProfileJson(profile), profile === null ? "unresolved" : "resolved", unresolvedReason, profile === null ? 1 : 2, provenance, chain === null ? null : chainJsonOf(chain), scope.acceptance.length === 0 ? null : JSON.stringify(scope.acceptance), qualityMode, "routine", route === null ? null : canonicalRouteJson(route), ROUTE_ERA, scope.candidate ?? null, releaseTerms === null ? null : serializeReleaseTerms(releaseTerms), releaseCheck === null ? null : serializeReleaseCheckPurpose(releaseCheck), scope.computerUse == null ? null : termJson(scope.computerUse));
       // Who wrote THIS text (mate arc, ruling 2): set per write, so a human
       // rewrite clears the lead's mark and a mate rewrite sets it — but only a
       // person's write clears one (approval policy §1.4): the lead (its token)
@@ -3638,6 +3646,10 @@ export class Store {
         if (working === undefined) return false;
         const authority = scopeAuthorityOf(readScope(working), { authMode: provider => readAuthModeStrict(provider) });
         if (!authority.ok) return false;
+        // No inherited approvals. Chat must have shown all the terms in this exact card.
+        if (working["computer_use_json"] != null && basis !== undefined &&
+          !(basis.kind === "chat" && basis.card === "shown" && basis.shownTerms !== undefined &&
+            cardShowsScope(readScope(working), basis.shownTerms))) return false;
         if (routeProblems(authority.route).length > 0) return false;
         // RESULTS ROUTING (route v3): a build leg selected by an earned rule that switched itself off since it was
         // filed seals nothing — re-filing routes it on the configured builder (route-rules.ts holds what was approved).
@@ -4542,6 +4554,7 @@ export class Store {
   recordProjectDeleted(by: string, repo: string, held: string, how: string, now: Date): number { this.recordPolicy(by, repo, "project deleted", held, how, now, "deleted"); return this.ledgerHeadId(); }
 
   recordAction(entry: Omit<LedgerEntry, "id" | "detail"> & { detail?: string | null }): number {
+    if (entry.source === "computer") throw Error("Computer events require a complete cu.v1 record");
     if (entry.action === MERGE_FIRING_ADMITTED) throw new Error("Merge firing admission is written only by the firing transaction");
     const detail = entry.detail == null ? null : entry.detail.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, 300);
     return this.insertId("INSERT INTO action_ledger(at,actor,repo,task_id,run_id,action,outcome,source,detail) VALUES (?,?,?,?,?,?,?,?,?)", entry.at, entry.actor, entry.repo, entry.taskId, entry.runId, entry.action, entry.outcome, entry.source, detail);
@@ -8189,7 +8202,7 @@ export class Store {
     if (route === null) {
       return { ok: false, reason: "unreadable", detail: scope.approvedRouteJson == null ? "the approval sealed no agent route — re-file the scope and approve it again" : "the approval's sealed agent route cannot be read — re-file the scope and approve it again" };
     }
-    const fields = { goal: scope.goal, outOfScope: scope.outOfScope, touches: scope.touches, budgetMicrousd: scope.budgetMicrousd, acceptance: scope.acceptance, candidate: scope.candidate ?? null, qualityMode: scope.qualityMode ?? "default", releaseTerms: scope.releaseTerms ?? null, releaseCheck: scope.releaseCheck ?? null };
+    const fields = { goal: scope.goal, outOfScope: scope.outOfScope, touches: scope.touches, budgetMicrousd: scope.budgetMicrousd, acceptance: scope.acceptance, candidate: scope.candidate ?? null, qualityMode: scope.qualityMode ?? "default", releaseTerms: scope.releaseTerms ?? null, releaseCheck: scope.releaseCheck ?? null, computerUse: scope.computerUse ?? null };
     const liveChain = scope.approvalKind === "chain" ? liveChainFromJson(scope.approvedChainJson ?? null) : null;
     const chain = liveChain ?? (scope.approvalKind === "chain" ? chainFromJson(scope.approvedChainJson ?? null) : null);
     const target = chain !== null ? { chain, version: liveChain !== null ? LIVE_CHAIN_VERSION : CHAIN_DIGEST_VERSION } : (scope.approvedProfile ?? null);
@@ -9585,6 +9598,7 @@ export class Store {
     // An outcome alone does not prove subprocess exit. Settlement checks
     // retained witnesses and every owned run; recovery revisits a pending
     // stop after an orphan finishes shutdown.
+    runEnding(this, id, "launch_ended", result.now);
     this.recordRunProcessExits(id, result.now);
     // An ended attempt's open questions close unanswered: a reply would reach no one.
     closeRunQuestions(this, id, result.now);
@@ -10314,7 +10328,11 @@ export class Store {
    * is the write, not the policy.
    */
   saveDecision(decision: { run: number; urgency: "blocking"; recap: string; question: string; options: DecisionOption[]; recommendation: string; assignee?: string; deadline?: string; }, now: Date,): number {
-    return this.insertId(`INSERT INTO decision (run, urgency, recap, question, options, recommendation, assignee, deadline, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, decision.run, decision.urgency, decision.recap, decision.question, JSON.stringify(decision.options), decision.recommendation, decision.assignee ?? null, decision.deadline ?? null, now.toISOString());
+    return this.transact(() => {
+      const id = this.insertId(`INSERT INTO decision (run, urgency, recap, question, options, recommendation, assignee, deadline, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, decision.run, decision.urgency, decision.recap, decision.question, JSON.stringify(decision.options), decision.recommendation, decision.assignee ?? null, decision.deadline ?? null, now.toISOString());
+      decisionOpened(this, decision.run, now);
+      return id;
+    });
   }
 
   getDecision(id: number): Decision | null { return this.mapOne("SELECT * FROM decision WHERE id = ?", readDecision, id); }
@@ -12529,6 +12547,7 @@ export class Store {
 
   /** Add one tool; false when the project already has an active tool of that name. */
   addProjectTool(tool: { repo: string; name: string; specJson: string; digest: string; source: string; by: string }, now: Date): boolean {
+    if (tool.name.toLowerCase() === "computer-use") return false;
     const clash = this.getOne("SELECT 1 AS hit FROM project_tool WHERE repo = ? AND name = ? AND state = 'active'", tool.repo, tool.name);
     if (clash !== undefined) return false;
     this.runSql("INSERT INTO project_tool (repo, name, spec_json, digest, source, state, created_at, created_by) VALUES (?, ?, ?, ?, ?, 'active', ?, ?)", tool.repo, tool.name, tool.specJson, tool.digest, tool.source, now.toISOString(), tool.by);
@@ -12549,7 +12568,14 @@ export class Store {
   sealProjectTools(taskId: string, approvedDigest: string, now: Date): void {
     const repo = this.getOne("SELECT repo FROM task_ref WHERE backend = ? AND external_id = ?", BUILT_IN, taskId)?.["repo"];
     if (typeof repo !== "string") return;
-    const tools = this.projectTools(repo).map(one => ({ name: one.name, digest: one.digest }));
+    const tools = this.projectTools(repo).filter(one => one.name !== "computer-use").map(one => ({ name: one.name, digest: one.digest }));
+    const scope = this.getScope(taskId);
+    if (scope?.computerUse != null && scope.digest === approvedDigest && scope.approvedDigest === approvedDigest &&
+      approvalOf(scope).approved && scopeAuthorityOf(scope).ok) {
+      this.runSql("INSERT INTO computer_use_term(task, approved_digest, terms_json) VALUES (?,?,?) ON CONFLICT(task, approved_digest) DO UPDATE SET terms_json=excluded.terms_json",
+        taskId, approvedDigest, termJson(scope.computerUse));
+      tools.push({ name: "computer-use", digest: termDigest(scope.computerUse) });
+    }
     this.runSql("INSERT INTO tool_seal (task, approved_digest, tools_json, sealed_at) VALUES (?, ?, ?, ?) ON CONFLICT (task, approved_digest) DO UPDATE SET tools_json = excluded.tools_json, sealed_at = excluded.sealed_at", taskId, approvedDigest, JSON.stringify(tools), now.toISOString());
   }
 
@@ -13586,6 +13612,7 @@ export class Store {
         return { ok: false as const, reason: "publication" as const, detail: `run #${args.runId} has already admitted its publication — an external request in flight is not recalled by a stop` };
       }
       this.runSql("INSERT INTO run_stop (run, task_ref, requested_by, requested_via, requested_at) VALUES (?, ?, ?, ?, ?)", args.runId, run.taskRef, args.by, args.via, now.toISOString());
+      runEnding(this, args.runId, "task_stopped", now);
       // The pause this stop OWNS: one row keyed to the run, beside — never
       // over — any operator, decision, incident, or backoff hold already
       // standing. A review has no queue to pause (retries are explicit),
@@ -15904,6 +15931,7 @@ export function scopeTermsProblem(row: Record<string, unknown>): string | null {
     const terms = storedReleaseTerms(row["release_terms_json"]);
     if (!terms.ok) return terms.problem;
   }
+  if (row["computer_use_json"] != null && !readTerm(row["computer_use_json"])) return "the computer use terms cannot be read";
   // v138: likewise the release check purpose, and never beside terms.
   if ("release_check_json" in row) {
     const purpose = storedReleaseCheckPurpose(row["release_check_json"]);
@@ -15919,7 +15947,7 @@ export function scopeTermsProblem(row: Record<string, unknown>): string | null {
 function readScope(row: Record<string, unknown>): Scope {
   const terms = storedReleaseTerms(row["release_terms_json"]), check = storedReleaseCheckPurpose(row["release_check_json"]);
   return {
-           termsProblem: scopeTermsProblem(row), taskId: String(row["task_id"]), goal: String(row["goal"]), outOfScope: optStr(row["out_of_scope"]),
+           computerUse: readTerm(row["computer_use_json"]), termsProblem: scopeTermsProblem(row), taskId: String(row["task_id"]), goal: String(row["goal"]), outOfScope: optStr(row["out_of_scope"]),
            touches: readStoreTextList("task_scope.touches", row["touches"]), proposedAt: String(row["proposed_at"]), digest: String(row["digest"]),
            budgetMicrousd: optNum(row["budget_microusd"]),
            approvalBasis: row["approval_basis"] == null ? null : APPROVAL_BASES.find(one => one === row["approval_basis"]) ?? "unknown",

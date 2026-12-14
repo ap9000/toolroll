@@ -12,13 +12,15 @@ import { ActionCards, CHAT_COMMANDS } from "./chat-cards.js";
 import { returnSends } from "./return-sends.js";
 import { FirstRequest, FirstRun, withSuggestion } from "./first-run.js";
 import { ChatMark, LiveReplyBubble, useLiveReply } from "./live-reply.js";
-import { KButton, KComposer, KLinkButton, KOverlay, KPageHeader, type KComposerAttachment } from "./ui/kit/index.js";
+import { KButton, KComposer, KDisclose, KLinkButton, KOverlay, KPageHeader, type KComposerAttachment } from "./ui/kit/index.js";
 import { fullWhen, shortWhen } from "../when.js";
 import type { useWorkspace } from "./app.js";
 import { renderNow, renderZone } from "./render-env.js";
 import { ATTACHMENT_ACCEPT, formatAttachmentBytes, uploadChatAttachment, validateAttachmentFile } from "./chat-attachments.js";
 import { makePastedSnippetFile, newestOperatorMessageId, takeBackRemainingMs } from "./smart-composer.js";
 import { takeBackMessage, type ChatAttachment } from "./workspace-client.js";
+import { keyed } from "./mutation-key.js";
+import { mergeThreadItems, threadItemsOf, ThreadView, type ReadMark, type ThreadItem } from "./thread-view.js";
 
 type Controller = ReturnType<typeof useWorkspace>;
 
@@ -119,7 +121,8 @@ function LeadMessage({ message, workspace, onChanged, took, retry, arrived = fal
   const readOnly = retry === null;
   return <article className={arrived ? "lc-msg lc-lead lc-new" : "lc-msg lc-lead"} data-message-id={message.id} aria-label={name}>
     <header className="lc-who"><ChatMark /><b>{name}</b><When at={message.createdAt} /></header>
-    {message.activity && <p className="lc-activity" data-activity>{took === null ? "Worked" : `Worked ${took}`} · {message.activity}</p>}
+    {message.activity && <div className="lc-activity" data-activity><span>{took === null ? "Worked" : `Worked ${took}`}</span>
+      <KDisclose summary="Details"><span className="lc-activity-counts">{message.activity.replace(/ · \d+% cached$/, "")}</span></KDisclose></div>}
     <div className="lc-body"><ReplyBlocks blocks={message.blocks} wrapCopy /></div>
     {message.cards.length > 0 && <ActionCards look="row" cards={message.cards} csrf={workspace.csrf} onChanged={onChanged} readOnly={readOnly} />}
     {!readOnly && <div className="lc-meta">
@@ -386,6 +389,44 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   };
   useTurnEscape(busy && commandMatches.length === 0, () => { void stop(); });
   const previous = !dock ? chat.previous?.messages ?? [] : [];
+  // Chat v2: the thread's other items (asides, the pin, decisions) and earlier messages come from the thread window after
+  // first paint; the page's own messages stay the SSR'd copy. Where this person has read to arrives with the page.
+  const threadKey = chat.threadKey ?? null;
+  const [extras, setExtras] = useState<ThreadItem[]>([]);
+  const [earlier, setEarlier] = useState<{ cursor: string | null; items: ThreadItem[]; loading: boolean }>({ cursor: null, items: [], loading: false });
+  const [readMark, setReadMark] = useState<ReadMark>(chat.readMark ?? null);
+  useEffect(() => {
+    if (threadKey === null || dock) return;
+    let gone = false;
+    void fetch(`/engine/chat/thread/${encodeURIComponent(threadKey)}?limit=20`, { credentials: "same-origin", headers: { accept: "application/json" } })
+      .then(async response => response.ok ? await response.json() as { items: ThreadItem[]; older: string | null; readMark: ReadMark } : null)
+      .then(window => {
+        if (gone || window === null) return;
+        setExtras(window.items.filter(one => one.kind !== "message"));
+        setEarlier(previous => previous.items.length === 0 ? { ...previous, cursor: window.older } : previous);
+      }).catch(() => undefined);
+    return () => { gone = true; };
+  }, [threadKey, chat.version, dock]);
+  const loadEarlier = () => {
+    if (threadKey === null || earlier.cursor === null || earlier.loading) return;
+    setEarlier(previous => ({ ...previous, loading: true }));
+    void fetch(`/engine/chat/thread/${encodeURIComponent(threadKey)}?limit=40&before=${encodeURIComponent(earlier.cursor)}`, { credentials: "same-origin", headers: { accept: "application/json" } })
+      .then(async response => response.ok ? await response.json() as { items: ThreadItem[]; older: string | null } : null)
+      .then(window => setEarlier(previous => window === null ? { ...previous, loading: false } : { cursor: window.older, items: [...window.items, ...previous.items], loading: false }))
+      .catch(() => setEarlier(previous => ({ ...previous, loading: false })));
+  };
+  const threadItems = mergeThreadItems([...earlier.items, ...threadItemsOf(chat.messages, chat.user, leadName)], extras);
+  // The newest item this person has seen: marked once it has been on screen a moment, never while the tab is hidden.
+  const newest = threadItems.at(-1);
+  useEffect(() => {
+    if (threadKey === null || dock || newest === undefined || readMark?.key === newest.key || document.visibilityState !== "visible") return;
+    const timer = window.setTimeout(() => {
+      void fetch(`/engine/chat/thread/${encodeURIComponent(threadKey)}/read`, { method: "POST", credentials: "same-origin", headers: keyed({ "content-type": "application/json", "x-csrf-token": workspace.csrf, accept: "application/json" }), body: JSON.stringify({ key: newest.key, at: newest.at }) })
+        .then(() => setReadMark({ key: newest.key, at: newest.at })).catch(() => undefined);
+    }, 1_500);
+    return () => window.clearTimeout(timer);
+  }, [threadKey, dock, newest?.key, newest?.at, readMark?.key, workspace.csrf]);
+  const byId = new Map(chat.messages.map(message => [message.id, message] as const));
   // The messages the page opened with: only ones arriving later fade in.
   const opened = useRef<ReadonlySet<number>>(new Set(chat.messages.map(message => message.id)));
   const empty = chat.messages.length === 0 && previous.length === 0;
@@ -431,7 +472,10 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
           : <ChatEmpty title="What should we work on?" text="Builds start after approval.">
               {starters(["What needs me?", "File a task: "])}
             </ChatEmpty>)}
-      <div id="chat-thread" className="lc-messages" data-chat-region="thread">{chat.messages.map((message, index) => {
+      <ThreadView id="chat-thread" className="lc-messages" items={threadItems} readMark={readMark} earlier={threadKey === null || dock ? null : { more: earlier.cursor !== null, loading: earlier.loading, load: loadEarlier }} renderMessage={item => {
+        const message = item.key.startsWith("lm:") ? byId.get(Number(item.key.slice(3))) : undefined;
+        if (message === undefined) return undefined;
+        const index = chat.messages.indexOf(message);
         if (message.role === "operator") {
           const canUndo = message.id === newestYouId && newestRemainingMs > 0;
           const takeBack = canUndo
@@ -442,15 +486,15 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
                 onTakeBack: () => { void performTakeBack(message.id); },
               }
             : null;
-          return <YourMessage key={message.id} message={message} arrived={!opened.current.has(message.id)} takeBack={takeBack} onEdit={() => { edit(message.text); focusBox(); }} />;
+          return <YourMessage message={message} arrived={!opened.current.has(message.id)} takeBack={takeBack} onEdit={() => { edit(message.text); focusBox(); }} />;
         }
         const asked = questionBefore(chat.messages, index);
-        return <LeadMessage key={message.id} message={message} workspace={workspace} arrived={!opened.current.has(message.id)} took={replyTook(message, chat.messages[index - 1])} onChanged={() => { void controller.check(); }}
+        return <LeadMessage message={message} workspace={workspace} arrived={!opened.current.has(message.id)} took={replyTook(message, chat.messages[index - 1])} onChanged={() => { void controller.check(); }}
           retry={asked === null ? null : () => controller.steer(asked)} />;
-      })}
+      }}>
         {(busy || live !== null) && <LiveReplyBubble look="lead" live={live} leadName={leadName} />}
         {!busy && live === null && chat.failure && <p className="so-live-failed" role="alert" data-lead-failed>{chat.failure}</p>}
-      </div>
+      </ThreadView>
     </ConversationContent><JumpToLatest /></Conversation>
     <div className="so-composer-area lc-dock">
       {delivery && <div className="lc-connection" role={stale ? "alert" : "status"}><span>{delivery}</span>

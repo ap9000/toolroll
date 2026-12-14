@@ -157,8 +157,27 @@ struct NewTaskView: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }.disabled(model.filing)
                 }
+                if case .ready = model.phase {
+                    ToolbarItem(placement: .confirmationAction) {
+                        if model.filing {
+                            ProgressView()
+                        } else {
+                            Button(model.problem == nil ? "File" : "Retry") {
+                                Task {
+                                    if let made = await model.file(app: appState) {
+                                        finish(made)
+                                    }
+                                }
+                            }
+                            .fontWeight(.semibold)
+                            .disabled(!model.canFile)
+                            .accessibilityLabel(model.problem == nil ? "File task" : "Retry")
+                        }
+                    }
+                }
             }
         }
+        .presentationDetents([.large])
         .interactiveDismissDisabled(model.filing)
         .tint(ToolrollTheme.ink)
         .task {
@@ -212,39 +231,27 @@ struct NewTaskView: View {
                     planToggle
                     linkEntry
                 }
+                VStack(alignment: .leading, spacing: 6) {
+                    if let problem = model.problem {
+                        Text(problem)
+                            .font(.footnote)
+                            .foregroundStyle(ToolrollTheme.danger)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityAddTraits(.updatesFrequently)
+                    }
+                    Text("Nothing is built until you approve its plan.")
+                        .font(.footnote)
+                        .foregroundStyle(ToolrollTheme.muted)
+                }
+                .padding(.horizontal, 4)
             }
             .padding(20)
             .disabled(model.filing || model.readingLink)
         }
         .scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .bottom) {
-            VStack(spacing: 8) {
-                if let problem = model.problem {
-                    Text(problem)
-                        .font(.footnote)
-                        .foregroundStyle(ToolrollTheme.danger)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .accessibilityAddTraits(.updatesFrequently)
-                }
-                Button {
-                    Task {
-                        if let made = await model.file(app: appState) {
-                            finish(made)
-                        }
-                    }
-                } label: {
-                    if model.filing { ProgressView().tint(ToolrollTheme.onInk) } else { Text(model.problem == nil ? "File task" : "Retry") }
-                }
-                .buttonStyle(SignalButtonStyle())
-                .disabled(!model.canFile)
-                Text("Nothing is built until you approve its plan.")
-                    .font(.footnote)
-                    .foregroundStyle(ToolrollTheme.muted)
-            }
-            .padding(.horizontal, 20)
-            .padding(.top, 10)
-            .padding(.bottom, 8)
-            .background(ToolrollTheme.paper)
+        .task {
+            try? await Task.sleep(for: .milliseconds(350))
+            if model.title.isEmpty, model.link == nil { focus = .title }
         }
     }
 
@@ -278,27 +285,31 @@ struct NewTaskView: View {
     }
 
     private var words: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            TextField("What should change?", text: $model.title, axis: .vertical)
-                .lineLimit(1...4)
-                .font(.body)
-                .focused($focus, equals: .title)
-                .padding(14)
-                .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .accessibilityLabel("What should change")
+        VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 0) {
+                TextField("What should change?", text: $model.title, axis: .vertical)
+                    .lineLimit(1...4)
+                    .font(.body)
+                    .focused($focus, equals: .title)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 13)
+                    .accessibilityLabel("What should change")
+                Divider().padding(.leading, 16)
+                TextField("Details (optional)", text: $model.details, axis: .vertical)
+                    .lineLimit(3...10)
+                    .font(.callout)
+                    .focused($focus, equals: .details)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 13)
+                    .accessibilityLabel("Details, optional")
+            }
+            .card()
             if model.titleCount > WorkLimits.titleChars - 40 {
                 Text("\(model.titleCount) / \(WorkLimits.titleChars)")
                     .font(.footnote.monospacedDigit())
                     .foregroundStyle(model.titleCount > WorkLimits.titleChars ? ToolrollTheme.danger : ToolrollTheme.muted)
                     .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            TextField("Details (optional)", text: $model.details, axis: .vertical)
-                .lineLimit(3...10)
-                .font(.callout)
-                .focused($focus, equals: .details)
-                .padding(14)
-                .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .accessibilityLabel("Details, optional")
         }
     }
 

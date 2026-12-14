@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import CryptoKit
 import Foundation
 import Observation
@@ -196,6 +197,7 @@ public final class WorkbenchStore {
     private var pendingLeadResumePrompt: String? = nil
     private var returnToLeadAfterProjectAdd: Bool = false
     public var isForkSheetOpen: Bool = false
+    public var flowDecision: FlowDecisionSession?
     public var isPhonePairSheetOpen: Bool = false
     var shortcutRevision = 0
     var settingsPane: SettingsPane = .general {
@@ -406,6 +408,9 @@ public final class WorkbenchStore {
     public var activeArtifactId: String? = nil
 
     public let terminalSession = LiveTerminalSession()
+    let computerUse = ComputerUseSession()
+    @ObservationIgnored private let viewPanel = ComputerUsePanel()
+    @ObservationIgnored private var computerEvents = Set<AnyCancellable>()
     public let roadmapController = RoadmapController()
     public let decideController = DecideDeckController()
 
@@ -413,7 +418,10 @@ public final class WorkbenchStore {
     private let preferences: UserDefaults
     private(set) var client: ToolrollClient? {
         didSet {
-            if oldValue !== client { cancelQueuedReplies() }
+            if oldValue !== client {
+                computerUse.reset()
+                cancelQueuedReplies()
+            }
         }
     }
     private var sseTask: Task<Void, Never>?
@@ -441,6 +449,22 @@ public final class WorkbenchStore {
             self.profiles = [local]
             self.activeProfile = local
             self.client = nil
+        }
+        computerUse.view.present = { [weak self] in
+            guard let self else { return }
+            viewPanel.update(self.computerUse.view, store: self)
+        }
+        let events = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.sessionDidResignActiveNotification, NSWorkspace.willPowerOffNotification,
+                     NSWorkspace.sessionDidBecomeActiveNotification, NSWorkspace.willSleepNotification,
+                     NSWorkspace.screensDidSleepNotification] {
+            events.publisher(for: name).receive(on: DispatchQueue.main).sink { [weak computerUse] _ in
+                switch name {
+                case NSWorkspace.sessionDidBecomeActiveNotification: computerUse?.becameActive()
+                case NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification: computerUse?.view.sleep()
+                default: computerUse?.resigned()
+                }
+            }.store(in: &computerEvents)
         }
         if demoMode {
             useSampleWorkspace()
@@ -538,6 +562,8 @@ public final class WorkbenchStore {
             guard let self else { return }
             if let itemId = card.roadmapItemId {
                 self.openRoadmap(itemId: itemId)
+            } else if flowCardRef(href: card.href) != nil {
+                Task { await self.openFlowDecision(href: card.href) }
             } else if let taskId = card.taskId {
                 self.workspaceMode = .workbench
                 Task { await self.selectTask(taskId) }
@@ -3734,7 +3760,7 @@ public final class WorkbenchStore {
         }
     }
 
-    private func refreshWorkList() async {
+    func refreshWorkList() async {
         refreshAgentRequests(notifyNew: true)
         guard !activeProfile.isDemo, let client else { await refreshAll(); return }
         let order = needsOrder

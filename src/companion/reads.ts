@@ -290,6 +290,12 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         // no local owner, no remote-terminal path, no instance-operator spend.
         who: { name: principal.accountName, via: "bearer", role: "viewer", generation: account.generation },
       };
+      // An approver's iPhone lists what else waits on them (held releases, flow decisions) beside its tasks, scoped to
+      // the projects this device may see; setup and folder access stay with the Mac that serves them.
+      if (account.role === "approver") {
+        const flows = runtime.managedRepos().filter(repo => runtime.visible(repo));
+        ctx.companionAsks = { name: principal.accountName, phone: true, managed: [], flows, steps: null, blocked: [] };
+      }
       const signature = accessSignature(principal);
       ctx.proveWork = () => {
         gate.admit(principal);
@@ -354,7 +360,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
             passkeyUnlocked,
           },
           surface: "companion",
-          asks: approver ? { name: principal.accountName, phone: true, managed: [], flows: [], steps: null, blocked: [] } : null,
+          asks: approver ? { name: principal.accountName, phone: true, managed: [], flows: managed, steps: null, blocked: [] } : null,
         };
       }, result => {
         if (result.kind !== "deck") refuse("unavailable", "Work is unavailable. Try again shortly.");

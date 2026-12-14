@@ -181,8 +181,7 @@ public struct ProjectSettingsSheet: View {
                         .font(.system(size: 12))
                         .padding(.horizontal, 9)
                         .padding(.vertical, 6)
-                        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 5))
-                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 5))
                         .onSubmit {
                             guard !liveViewPassword.isEmpty else { return }
                             Task { await toggleLiveCommands(snap: snap, show: true) }
@@ -250,8 +249,7 @@ public struct ProjectSettingsSheet: View {
                         .font(.system(size: 11.5))
                         .padding(.horizontal, 9)
                         .padding(.vertical, 6)
-                        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 5))
-                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 5))
                 }
 
                 HStack(spacing: 8) {
@@ -260,8 +258,7 @@ public struct ProjectSettingsSheet: View {
                         .font(.system(size: 12))
                         .padding(.horizontal, 9)
                         .padding(.vertical, 6)
-                        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 5))
-                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 5))
                         .onSubmit {
                             guard !networkPassword.isEmpty else { return }
                             Task { await saveNetwork(snap: snap) }
@@ -302,8 +299,7 @@ public struct ProjectSettingsSheet: View {
                     .font(.system(size: 11.5, design: .monospaced))
                     .padding(.horizontal, 9)
                     .padding(.vertical, 6)
-                    .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 5))
-                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                    .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 5))
 
                 HStack(spacing: 8) {
                     SecureField("Toolroll password to approve setup…", text: $setupPassword)
@@ -311,8 +307,7 @@ public struct ProjectSettingsSheet: View {
                         .font(.system(size: 12))
                         .padding(.horizontal, 9)
                         .padding(.vertical, 6)
-                        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 5))
-                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 5))
                         .onSubmit {
                             guard !setupCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !setupPassword.isEmpty else { return }
                             Task { await saveSetup(snap: snap) }
@@ -395,8 +390,7 @@ public struct ProjectSettingsSheet: View {
                         .font(.system(size: 12))
                         .padding(.horizontal, 9)
                         .padding(.vertical, 6)
-                        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 5))
-                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 5))
                         .onSubmit {
                             enableTouchIDFromDraft()
                         }
@@ -496,16 +490,14 @@ public struct ProjectSettingsSheet: View {
                     .menuIndicator(.hidden)
                     .padding(.horizontal, 9)
                     .frame(height: 26)
-                    .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 5))
-                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                    .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 5))
 
                     TextField("Add a standing rule (max 500 chars)…", text: $newDirectionText)
                         .textFieldStyle(.plain)
                         .font(.system(size: 12))
                         .padding(.horizontal, 9)
                         .padding(.vertical, 6)
-                        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 5))
-                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                        .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 5))
                         .onSubmit {
                             Task { await addDirection() }
                         }
@@ -574,8 +566,7 @@ public struct ProjectSettingsSheet: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: 6))
-        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6))
     }
 
     private func addDirection() async {

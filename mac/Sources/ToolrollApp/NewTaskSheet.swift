@@ -17,17 +17,10 @@ public struct NewTaskSheet: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Text("New Task")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.ink)
-                Spacer()
-                Button("Close") {
-                    store.isNewTaskSheetOpen = false
-                    dismiss()
-                }
-                .buttonStyle(KitButtonStyle(.ghost, compact: true))
-            }
+            Text("New task")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(ToolrollPalette.ink)
+                .accessibilityAddTraits(.isHeader)
 
             VStack(alignment: .leading, spacing: 4) {
                 Text("What should Toolroll work on?")
@@ -40,8 +33,7 @@ public struct NewTaskSheet: View {
                     .focused($titleFocused)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 8)
-                    .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 5))
-                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                    .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .onSubmit { submit() }
             }
 
@@ -62,7 +54,7 @@ public struct NewTaskSheet: View {
             }
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("Notes / Context (optional)")
+                Text("Details (optional)")
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(ToolrollPalette.muted)
                 TextEditor(text: $details)
@@ -70,15 +62,19 @@ public struct NewTaskSheet: View {
                     .scrollContentBackground(.hidden)
                     .padding(6)
                     .frame(height: 90)
-                    .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 5))
-                    .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                    .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
 
             HStack(spacing: 8) {
-                Toggle("Plan first (review & approve plan in-app before building)", isOn: $planFirst)
+                Toggle("Plan first", isOn: $planFirst)
                     .toggleStyle(.checkbox)
                     .font(.system(size: 12))
                     .foregroundStyle(ToolrollPalette.ink)
+                if planFirst {
+                    Text("Nothing is built until you approve its plan.")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(ToolrollPalette.muted)
+                }
                 Spacer()
             }
 

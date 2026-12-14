@@ -122,8 +122,7 @@ private struct AgentRequestRowCard: View {
                             .foregroundStyle(ToolrollPalette.ink)
                             .padding(.horizontal, 8)
                             .padding(.vertical, 5)
-                            .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+                            .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                             .textSelection(.enabled)
                     }
                 }
@@ -202,10 +201,6 @@ private struct AgentRequestRowCard: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(ToolrollPalette.line, lineWidth: 1)
-        )
         .task(id: request) { await readTerms() }
         .sheet(isPresented: Binding(
             get: { stepUpPrompt != nil },

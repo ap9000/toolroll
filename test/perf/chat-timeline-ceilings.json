@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "note": "Wire budget ceilings for one page of the Chat v2 timeline on the chat-world fixture (test/perf/chat-timeline.wire.test.ts). Raise one only on purpose.",
+  "ceilings": {
+    "owner · Chat · heaviest thread, newest page | bytes": 12861,
+    "owner · Chat · heaviest thread, newest page | SQL statements": 29,
+    "owner · Chat · heaviest thread, second page | bytes": 12043,
+    "owner · Chat · heaviest thread, second page | SQL statements": 29,
+    "owner · Chat · shared thread as a viewer | bytes": 5191,
+    "owner · Chat · shared thread as a viewer | SQL statements": 21,
+    "owner · Chat · direct chat | bytes": 10693,
+    "owner · Chat · direct chat | SQL statements": 12
+  }
+}

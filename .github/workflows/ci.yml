@@ -109,6 +109,10 @@ jobs:
           key: cargo-target-engine-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/rust-toolchain.toml', 'tui/rust-toolchain', 'rust-toolchain.toml', 'rust-toolchain', 'tui/Cargo.lock', 'tui/Cargo.toml', 'tui/.cargo/**', '.cargo/**', 'tui/crates/toolroll-engine/**') }}
           restore-keys: |
             cargo-target-engine-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('tui/rust-toolchain.toml', 'tui/Cargo.lock') }}-
+      - name: Check production npm, engine and SwiftPM licences
+        run: |
+          node --test scripts/licence-check.test.mjs
+          node scripts/licence-check.mjs
       - name: Build and self-check host engine binary
         if: ${{ steps.engine-cached.outputs.ok != 'true' }}
         run: node scripts/engine-build.mjs --bundle-host dist/engine --profile ci
@@ -124,6 +128,8 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 25
     env:
+      # The Mac package needs Swift tools 6.2 (AXorcist); the image defaults to Xcode 16.4.
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       TESTED_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       CARGO_TERM_COLOR: never
     steps:
@@ -139,6 +145,8 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: "24.22"
+      - name: Require a complete Mac package lock
+        run: swift package --package-path mac --force-resolved-versions show-dependencies --format json > /dev/null
       - name: Host toolroll-engine binary (exact source hash)
         id: engine-cache
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0

@@ -592,7 +592,7 @@ public enum AppLockPolicy {
         if passkeyRegistered == false { return .deviceOwner(.noPasskey) }
         if let macWindow, macWindow <= 0 { return .deviceOwner(.macAsksEveryTime) }
         guard macSupportsUnlock else { return .deviceOwner(.macCantUnlock) }
-        return .passkey(minutes: minutes(chosen: chosenMinutes, macWindow: macWindow ?? 15))
+        return .passkey(minutes: minutes(chosen: chosenMinutes, macWindow: macWindow ?? PhoneApprovalPolicy.defaultMinutes))
     }
 
     /// The unlock RPC failed: whether to fall back to viewing only (and why), or to stay covered.

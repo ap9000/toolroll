@@ -445,8 +445,7 @@ public struct DecideDeckMacView: View {
                 .font(.system(size: 12.5))
                 .frame(height: 92)
                 .padding(6)
-                .background(RoadmapSignal.ground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(RoadmapSignal.inputLine, lineWidth: 1))
+                .background(RoadmapSignal.field, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             HStack {
                 Spacer()
                 Button("Cancel") {

@@ -137,11 +137,15 @@ describe("FAST_OWNER_ACTS: fast-mode allow vs secure-mode deny at handler gates"
     const fast = await makeHarness("fast");
     const secure = await makeHarness("secure");
     try {
-      // 1. project-network (fast mode defaults to open+any; verify narrowing & re-opening without password; secure refuses)
-      const netFastNarrow = await fast.post("/settings/project/network", { repo: fast.repo, mode: "allowlist", hosts: "example.com", local: "proxy-only", password: "" });
+      // 1. project-network (fast mode defaults to open+any; both changes need a live credential)
+      const deniedNetFastNarrow = await fast.post("/settings/project/network", { repo: fast.repo, mode: "allowlist", hosts: "example.com", local: "proxy-only", password: "" });
+      expect(deniedNetFastNarrow.location).toMatch(/password/i);
+      const netFastNarrow = await fast.post("/settings/project/network", { repo: fast.repo, mode: "allowlist", hosts: "example.com", local: "proxy-only", password: fast.password });
       expect(netFastNarrow.status).toBe(303);
       expect(fast.store.projectNetwork(fast.repo)).toMatchObject({ mode: "allowlist", hosts: ["example.com"], loopback: "proxy-only" });
-      const netFast = await fast.post("/settings/project/network", { repo: fast.repo, mode: "open", local: "any", password: "" });
+      const deniedNetFast = await fast.post("/settings/project/network", { repo: fast.repo, mode: "open", local: "any", password: "" });
+      expect(deniedNetFast.location).toMatch(/password/i);
+      const netFast = await fast.post("/settings/project/network", { repo: fast.repo, mode: "open", local: "any", password: fast.password });
       expect(netFast.status).toBe(303);
       expect(fast.store.projectNetwork(fast.repo)).toMatchObject({ mode: "open", loopback: "any" });
       const netSec = await secure.post("/settings/project/network", { repo: secure.repo, mode: "open", local: "any", password: "" });
@@ -149,7 +153,9 @@ describe("FAST_OWNER_ACTS: fast-mode allow vs secure-mode deny at handler gates"
       expect(secure.store.projectNetwork(secure.repo).mode).toBe("allowlist");
 
       // 2. check-access widening
-      const caFast = await fast.post("/settings/project/check-access", { repo: fast.repo, level: "unsandboxed", password: "" });
+      const deniedCheckAccessFast = await fast.post("/settings/project/check-access", { repo: fast.repo, level: "unsandboxed", password: "" });
+      expect(deniedCheckAccessFast.location).toMatch(/password/i);
+      const caFast = await fast.post("/settings/project/check-access", { repo: fast.repo, level: "unsandboxed", password: fast.password });
       expect(caFast.status).toBe(303);
       expect(fast.store.projectCheckAccess(fast.repo)).toBe("unsandboxed");
       const caSec = await secure.post("/settings/project/check-access", { repo: secure.repo, level: "unsandboxed", password: "" });
@@ -157,7 +163,9 @@ describe("FAST_OWNER_ACTS: fast-mode allow vs secure-mode deny at handler gates"
       expect(secure.store.projectCheckAccess(secure.repo)).toBe("sandboxed");
 
       // 3. sandbox
-      const sbFast = await fast.post("/settings/project/sandbox", { repo: fast.repo, "read-deny": "~/.secret-notes", mach: "", password: "" });
+      const deniedSandboxFast = await fast.post("/settings/project/sandbox", { repo: fast.repo, "read-deny": "~/.secret-notes", mach: "", password: "" });
+      expect(deniedSandboxFast.location).toMatch(/password/i);
+      const sbFast = await fast.post("/settings/project/sandbox", { repo: fast.repo, "read-deny": "~/.secret-notes", mach: "", password: fast.password });
       expect(sbFast.status).toBe(303);
       expect(fast.store.projectSandbox(fast.repo).readDeny).toEqual(["~/.secret-notes"]);
       const sbSec = await secure.post("/settings/project/sandbox", { repo: secure.repo, "read-deny": "~/.secret-notes", mach: "", password: "" });
@@ -193,20 +201,20 @@ describe("FAST_OWNER_ACTS: fast-mode allow vs secure-mode deny at handler gates"
       // 7. lead-config (POST /chat/config)
       const leadFast = await fast.post("/chat/config", { off: "1", token: "" });
       expect(leadFast.status).toBe(303);
-      expect(leadFast.location).not.toMatch(/takes your password/);
+      expect(leadFast.location).toMatch(/takes your password/);
       const leadSec = await secure.post("/chat/config", { off: "1", token: "" });
       expect(leadSec.location).toMatch(/takes your password, typed again/);
 
       // 8. phone-settings (passkey window & push subscribe — while turning hosted remote access on stays proof-gated!)
       const winFast = await fast.post("/settings/phone/passkey/window", { window: "15", password: "" });
-      expect(winFast.status).toBe(303);
-      expect(winFast.location).not.toMatch(/password didn't match|Enter your Toolroll password/i);
+      expect(winFast.status).toBe(403);
+      expect(winFast.body).toMatch(/password/i);
       const winSec = await secure.post("/settings/phone/passkey/window", { window: "15", password: "" });
       expect(winSec.status).toBe(403);
       expect(winSec.body).toMatch(/password/i);
 
       const pushFast = await fast.post("/push/subscribe", { token: "" });
-      expect(pushFast.location).not.toMatch(/takes your password/);
+      expect(pushFast.location).toMatch(/takes your password/);
       const pushSec = await secure.post("/push/subscribe", { token: "" });
       expect(pushSec.location).toMatch(/takes your password, typed again/);
 
@@ -222,16 +230,18 @@ describe("FAST_OWNER_ACTS: fast-mode allow vs secure-mode deny at handler gates"
       };
       const modeFastFields = await confirmMode(fast);
       const modeFast = await fast.post("/mode/sign", { ...modeFastFields, token: "" });
-      expect(modeFast.status).toBe(303);
+      expect(modeFast.status).toBe(403);
+      expect(fast.store.activeMode(fast.repo, new Date())).toBeNull();
+      expect((await fast.post("/mode/sign", { ...await confirmMode(fast), token: fast.password })).status).toBe(303);
       expect(fast.store.activeMode(fast.repo, new Date())).not.toBeNull();
       const modeSecFields = await confirmMode(secure);
       const modeSec = await secure.post("/mode/sign", { ...modeSecFields, token: "" });
       expect(modeSec.status).toBe(403);
       expect(modeSec.body).toMatch(/signing a mode takes your password, typed again/);
 
-      // 10. chat-approval (POST /settings/chat-approval/save without password passes password gate in fast, denied in secure)
+      // 10. chat-approval (a stale confirmation is refused in either mode)
       const caSaveFast = await fast.post("/settings/chat-approval/save", { nonce: "missing", digest: "missing", scope: "standard", token: "" });
-      expect(caSaveFast.body + caSaveFast.location).not.toMatch(/takes your password, typed again/);
+      expect(caSaveFast.body + caSaveFast.location).toMatch(/password|nonce|expired/i);
       const caSaveSec = await secure.post("/settings/chat-approval/save", { nonce: "missing", digest: "missing", scope: "standard", token: "" });
       expect(caSaveSec.body + caSaveSec.location).toMatch(/takes your password|password|nonce|expired/i);
 
@@ -342,7 +352,7 @@ describe("FAST_OWNER_ACTS: fast-mode allow vs secure-mode deny at handler gates"
       }
 
       // Public HTTPS arriving via proxy in Fast mode: settings bypass is REFUSED (falls back to password)!
-      const netNarrow = await fast.post("/settings/project/network", { repo: fast.repo, mode: "allowlist", hosts: "example.com", local: "proxy-only", password: "" });
+      const netNarrow = await fast.post("/settings/project/network", { repo: fast.repo, mode: "allowlist", hosts: "example.com", local: "proxy-only", password: fast.password });
       expect(netNarrow.status).toBe(303);
       expect(fast.store.projectNetwork(fast.repo).mode).toBe("allowlist");
       const netPublic = await fast.post("/settings/project/network", { repo: fast.repo, mode: "open", local: "any", password: "" }, publicHttps);
@@ -474,4 +484,41 @@ describe("FAST_OWNER_ACTS: fast-mode allow vs secure-mode deny at handler gates"
       await fast.close();
     }
   });
+});
+
+test("Fast binds current projects, requires fresh proof on both changes and restores saved choices", async () => {
+  const h = await makeHarness("fast");
+  try {
+    const { setLeadPlanApproval, leadPlanApprovalSetting } = await import("./lead-plan-approval.js");
+    const { setReleaseApproval, releaseApprovalSetting } = await import("./release-auto.js");
+    const { setPasskeyApprovalWindowMinutes, passkeyApprovalWindowMinutes } = await import("./companion/passkey-gate.js");
+    setPasskeyApprovalWindowMinutes(h.store, 15);
+    setLeadPlanApproval(h.store, h.repo, false, "alex", NOW);
+    const read = async () => JSON.parse((await h.get("/settings/approval?fast=1")).body).fast;
+    const change = async (on: boolean, digest: string, password = "") => {
+      const response = await h.post("/settings/fast-approvals", { on: on ? "1" : "0", digest, password, quiet: "1" });
+      expect(response.status).toBe(200);
+      return JSON.parse(response.body);
+    };
+    expect((await h.get("/settings/approval")).status).toBe(200);
+    const initial = await read();
+    expect(initial).toMatchObject({ on: false, projects: ["shop"], problem: null });
+    expect((await change(true, initial.digest)).problem).toBeTruthy();
+    const invalid = await h.post("/settings/fast-approvals", { digest: initial.digest, password: h.password, on: "invalid", quiet: "1" });
+    expect(JSON.parse(invalid.body).problem).toBeTruthy();
+    expect(releaseApprovalSetting(h.store, h.repo).auto).toBe(false);
+    expect((await change(true, initial.digest, h.password)).fast.on).toBe(true);
+    expect(passkeyApprovalWindowMinutes(h.store)).toBe(60);
+    expect(leadPlanApprovalSetting(h.store, h.repo, NOW).effective).toBe(true);
+    expect(releaseApprovalSetting(h.store, h.repo).auto).toBe(true);
+    expect((await change(true, initial.digest, h.password)).problem).toBeTruthy();
+    const active = await read();
+    expect((await change(false, active.digest)).problem).toBeTruthy();
+    setReleaseApproval(h.store, h.repo, false, "alex", NOW);
+    expect((await change(false, active.digest, h.password)).problem).toBeTruthy();
+    expect((await change(false, (await read()).digest, h.password)).fast.on).toBe(false);
+    expect(passkeyApprovalWindowMinutes(h.store)).toBe(15);
+    expect(leadPlanApprovalSetting(h.store, h.repo, NOW).enabled).toBe(false);
+    expect(releaseApprovalSetting(h.store, h.repo).auto).toBe(false);
+  } finally { await h.close(); }
 });

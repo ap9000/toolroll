@@ -64,7 +64,7 @@ export function sameVisitCheck(authTime: number | null, startedAt: number, now: 
   return Math.min(Math.max(at, startedAt), now);
 }
 export function createPeopleHandlers(runtime: ServerRuntime) {
-  const { joinBySource, ssoOffer, ssoVisits, ssoSettings, options, clock, ssoHandoffs, managedRepos, store, visible, admissionList, sendScreen, chromeFor, restricted, sessions, consoleProjects, authenticateApprover, authenticateCredential, bustBadge, projectOf, fromThisComputer, recordSignIn, passwordAllowed, arrival, cookieSecure, consoleOrigin, providerKnown, joinSourceOf, signInBudget, signInActor, minutesWords, browserKeys } = runtime;
+  const { joinBySource, ssoOffer, ssoVisits, ssoSettings, options, clock, ssoHandoffs, managedRepos, store, visible, admissionList, sendScreen, chromeFor, restricted, sessions, consoleProjects, authenticateCredential, bustBadge, projectOf, fromThisComputer, recordSignIn, passwordAllowed, arrival, cookieSecure, consoleOrigin, providerKnown, joinSourceOf, signInBudget, signInActor, minutesWords, browserKeys } = runtime;
 
   // v101: Settings → Sessions & tokens: where you're signed in, and your API tokens. An instance operator can see everyone's.
   async function sessionsPage(ctx: HandlerContext): Promise<void> {
@@ -221,20 +221,8 @@ export function createPeopleHandlers(runtime: ServerRuntime) {
       if (others.length > 0) recordSignIn(who.name, "signed out", `everywhere else (${others.length})`);
       return back("said", others.length === 0 ? "You aren't signed in anywhere else." : `Signed out of ${others.length} other session${others.length === 1 ? "" : "s"}.`);
     }
-    if (action === "revoke-token") {
-      const token = store.apiTokens(null).find(one => one.id === (body.get("token") ?? ""));
-      if (token === undefined || token.revokedAt !== null) return back("problem", "That token was already revoked.");
-      if (token.account !== who.name && !operator) return refuse(response, who, 403, "You can revoke only your own tokens.", "/settings/sessions");
-      store.revokeApiToken(token.id, who.name, now);
-      return back("said", `Revoked ${token.name}. Anything using it stops working now.`);
-    }
-    if (action === "create-token") {
-      const name = (body.get("name") ?? "").trim().replace(/[\u0000-\u001f\u007f]+/g, " ");
-      const access = body.get("access") === "act" ? "act" as const : "read" as const;
-      const days = Number(body.get("days"));
-      if (name === "" || name.length > 60) return back("problem", "Name the token, in 60 characters or fewer.");
-      if (!(TOKEN_DAYS as readonly number[]).includes(days)) return back("problem", "Choose when it expires.");
-      if (access === "act" && who.role !== "approver") return back("problem", "A viewer's token can only read.");
+    if (action !== "create-token" && action !== "revoke-token") return back("problem", "Choose an action.");
+    return store.transact(() => {
       // A token is a credential: made with the person's password typed now (or an explicit identity-provider re-check,
       // spent by it), counted once. Never a remembered password: this act is outside every freshness allowlist.
       const typed = body.get("password") ?? "";
@@ -242,7 +230,20 @@ export function createPeopleHandlers(runtime: ServerRuntime) {
       const viewerProof = who.role === "approver" || who.via !== "cookie" ? null : proveAccountNow(store, who.name, typed, { credential: true });
       const confirmed = who.role === "approver" ? authenticateCredential(who, typed).ok
         : viewerProof !== null && viewerProof.ok && credentialProof(viewerProof.method);
-      if (!confirmed) return back("problem", "Enter your Toolroll password to make a token.");
+      if (!confirmed) return back("problem", "Enter your Toolroll password to change tokens.");
+      if (action === "revoke-token") {
+        const token = store.apiTokens(null).find(one => one.id === (body.get("token") ?? ""));
+        if (token === undefined || token.revokedAt !== null) return back("problem", "That token was already revoked.");
+        if (token.account !== who.name && !store.isInstanceOperator(who.name)) return refuse(response, who, 403, "You can revoke only your own tokens.", "/settings/sessions");
+        store.revokeApiToken(token.id, who.name, now);
+        return back("said", `Revoked ${token.name}. Anything using it stops working now.`);
+      }
+      const name = (body.get("name") ?? "").trim().replace(/[\u0000-\u001f\u007f]+/g, " ");
+      const access = body.get("access") === "act" ? "act" as const : "read" as const;
+      const days = Number(body.get("days"));
+      if (name === "" || name.length > 60) return back("problem", "Name the token, in 60 characters or fewer.");
+      if (!(TOKEN_DAYS as readonly number[]).includes(days)) return back("problem", "Choose when it expires.");
+      if (access === "act" && who.role !== "approver") return back("problem", "A viewer's token can only read.");
       const minted = mintApiToken();
       const expiresAt = new Date(now.getTime() + days * 86_400_000).toISOString();
       store.createApiToken({ id: minted.id, account: who.name, name, secretHash: minted.hash, access, expiresAt, by: who.name }, now);
@@ -261,8 +262,7 @@ export function createPeopleHandlers(runtime: ServerRuntime) {
         backHref: "/settings/sessions",
         backLabel: "Back to Sessions and tokens",
       }));
-    }
-    return back("problem", "Choose an action.");
+    });
   }
 
   async function peopleProjects(ctx: HandlerContext): Promise<void> {
@@ -309,7 +309,7 @@ export function createPeopleHandlers(runtime: ServerRuntime) {
     const body = readForm(posted, CONSOLE_FORMS.peopleInviteRevoke);
     if (who.via !== "cookie") return refuse(response, who, 403, "inviting is a browser surface");
     const token = body.get("token") ?? "";
-    if (!authenticateApprover(who, token).ok) {
+    if (!authenticateCredential(who, token).ok) {
       return refuse(response, who, 403, "cancelling an invite takes your password, typed again", "/people");
     }
     const id = Number(body.get("id") ?? "");
@@ -322,7 +322,7 @@ export function createPeopleHandlers(runtime: ServerRuntime) {
     const body = readForm(posted, CONSOLE_FORMS.peopleRevoke);
     if (who.via !== "cookie") return refuse(response, who, 403, "removing a person is a browser surface");
     const token = body.get("token") ?? "";
-    if (!authenticateApprover(who, token).ok) {
+    if (!authenticateCredential(who, token).ok) {
       return refuse(response, who, 403, "removing a person takes your password, typed again", "/people");
     }
     const name = (body.get("name") ?? "").trim();

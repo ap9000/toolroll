@@ -54,12 +54,12 @@ const COOKIE_ONLY_POSTS = [
   // Saving a credential (a provider key, the Telegram bot token, the mail account, a Google account): from a browser.
   'settings.provider-key-send', 'settings.telegram-token-send', 'settings.email-send', 'settings.google-send',
   // Release approval: an approver's project switch, from a browser (automatic proves a typed password in the handler).
-  'settings.release-approval-send',
+  'settings.release-approval-send', 'settings.fast-approvals',
   // Finish green results automatically: an approver's project switch, from a browser (on proves a typed password in the handler).
-  'settings.auto-finish-send',
+  'settings.computer-pair', 'settings.computer-stop', 'settings.computer-use', 'settings.auto-finish-send',
   // Flexible projects: an approver's project switch, from a browser (turning on proves a typed password in the handler).
   'settings.project-flexible',
-  // Lead plan approval: an approver's project switch, from a browser (off is one click; on checks fastOwnerMay("lead-config") or password).
+  // Lead plan approval: an approver's project switch, from a browser (off is one click; on checks a fresh credential).
   'settings.project-lead-plans',
   // Quiet page visits (docs/plans/get-side-effects.md): asking this computer's agent CLIs again, listing GitHub
   // repositories, from the person's own page.
@@ -109,7 +109,7 @@ test('cookie-only POST routes match the independent browser-only list exactly', 
 const PASSWORD_CEREMONIES = [
   '/code/start', `/code/${'a'.repeat(32)}/answer`, '/term/start',
   '/flows/1/triggers/1/secret', '/flows/1/triggers/1/setup', '/flows/1/triggers/1/sender', '/flows/1/triggers/1/scope', '/flows/1/linear-key', '/spend/budget', '/spend/chat-charge', '/settings/openrouter-key/keep', '/settings/models/agent', '/settings/models/apply', '/settings/project/delete',
-  '/settings/policy', '/settings/approval', '/settings/request-limits', '/settings/sessions', '/settings/sign-in',
+  '/settings/computer-use/apps', '/settings/policy', '/settings/approval', '/settings/fast-approvals', '/settings/request-limits', '/settings/sessions', '/settings/sign-in',
   '/settings/storage/deep-check',
   '/settings/updates', '/settings/retention', '/settings/storage', '/settings/storage/clean', '/settings/storage/discard',
   '/settings/pull-requests', '/settings/checks', '/settings/backups', '/settings/data', '/settings/monitoring',

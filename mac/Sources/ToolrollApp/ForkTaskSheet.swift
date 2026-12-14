@@ -44,8 +44,7 @@ struct ForkTaskSheet: View {
                     .textFieldStyle(.plain)
                     .font(.system(size: 13))
                     .padding(9)
-                    .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 6))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                    .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 6))
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -61,8 +60,7 @@ struct ForkTaskSheet: View {
                 .font(.system(size: 12.5))
                 .lineLimit(3...6)
                 .padding(9)
-                .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 6))
-                .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 6))
             }
 
             HStack(spacing: 12) {

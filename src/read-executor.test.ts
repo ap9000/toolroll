@@ -214,7 +214,7 @@ test("chrome completed before another worker job is revalidated at render after 
     const counts = workCountsByProject(store, now, { ...access, repos: [project], viewer: "alex" });
     // Each row carries its project's Needs-you count, read as current as the rest.
     expect(workspace.projectStates).toEqual(current.map(one => ({ ...one, needsYou: counts.find(row => row.repo === one.path)?.totals["needs-you"] ?? 0 })));
-    expect(workspace.navigation.find((one: { label: string }) => one.label === "Home").count).toBe(counts.filter(one => one.repo === project).reduce((n, one) => n + one.totals["needs-you"], 0));
+    expect(workspace.navigation.find((one: { label: string }) => one.label === "Home").count).toBe(counts.filter(one => one.repo === project).reduce((n, one) => n + one.totals["needs-you"], 0) + 1); // + the setup step: no builder here
   } finally { release?.(); await new Promise<void>(resolve => server.close(() => resolve())); }
 });
 

@@ -8,6 +8,10 @@ import { askInputs, workVisit } from "./work-visit.js";
 import { projectOutcomes } from '../project-outcomes.js';
 import { steerControlsFor } from "../steer-controls.js";
 import { canReveal, cdCommandOf, localCheckoutOf } from "../checkout-proof.js";
+import { readBoundedHttpBody } from "../broker-body.js";
+import { connections } from "../computer-use/native.js";
+import { validPeerRequest } from "../computer-use/transport.js";
+import { viewCall } from "../computer-use/view.js";
 import { instanceHttpAnswer } from "../console-instance.js";
 import { commandsHandler } from "../commands/registry.js";
 import { handlersOf } from './handler-registry.js';
@@ -1233,6 +1237,7 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     // Bound to what THIS console saw as the receiving end of this very connection — never the Host header.
     const answer = instanceHttpAnswer(secret, url.searchParams.getAll("c").length === 1 ? url.searchParams.get("c") : null, { address: request.socket.localAddress, port: request.socket.localPort });
     response.setHeader("Cache-Control", "no-store");
+    response.setHeader("Content-Length", Buffer.byteLength(answer.body));
     return respond(response, answer.status, "application/json; charset=utf-8", answer.body);
   }
 
@@ -1379,6 +1384,22 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     "engine.projects": engineProjects,
   }, {
     "edge.healthz": healthzEdge,
+    "edge.computer-use": async (ctx: EdgeContext) => {
+      const { request, response } = ctx;
+      const secret = options.instanceSecret?.();
+      const local = request.socket.remoteAddress === "127.0.0.1" && request.socket.localAddress === "127.0.0.1";
+      const raw = local && secret ? await readBoundedHttpBody(request, 4096) : null;
+      if (!raw || !secret || secret !== options.instanceSecret?.()) return respond(response, 403, "application/json", "{}");
+      let input;
+      try { input = JSON.parse(raw); } catch { return respond(response, 400, "application/json", "{}"); }
+      const auth = request.headers.authorization;
+      const connection = connections.get(store);
+      const result = validPeerRequest(secret, input?.nonce, auth)
+        ? { status: 200, body: (connection?.app && connection.current()) ?? null }
+        : await viewCall(store, auth, secret, input);
+      response.setHeader("Cache-Control", "no-store");
+      respond(response, result.status, "application/json; charset=utf-8", JSON.stringify(result.body));
+    },
     "edge.instance": instanceEdge,
     "edge.browser-asset": browserAsset,
     "edge.workspace-style": workspaceStyle,
@@ -1589,7 +1610,8 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     const make = (now: Date): ListRead => {
       const managed = runtime.managedRepos(), projectScoped = restricted();
       const operator = browser && store.isInstanceOperator(who.name);
-      const asks = approver && options.state === null && options.cursor === null ? askInputs(runtime, who.name, project, now) : null;
+      const asks = options.state !== null || options.cursor !== null ? null
+        : ctx.companionAsks ?? (approver ? askInputs(runtime, who.name, project, now) : null);
       return {
         kind: "list", options, access: workAccess(), evidenceRoot, project, projects: runtime.sidebarProjects(),
         role: who.role, approver, projectScoped, chat: !projectScoped && !unscopedMode && managed.length > 0,

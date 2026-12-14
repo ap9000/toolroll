@@ -94,9 +94,8 @@ struct SectionLabel: View {
     init(_ text: String) { self.text = text }
 
     var body: some View {
-        Text(text.uppercased())
-            .font(.caption.weight(.semibold))
-            .tracking(0.4)
+        Text(text)
+            .font(.footnote.weight(.semibold))
             .foregroundStyle(ToolrollTheme.muted)
             .accessibilityAddTraits(.isHeader)
     }
@@ -169,7 +168,7 @@ struct SignalButtonStyle: ButtonStyle {
             .background(isEnabled ? appearance.signal : ToolrollTheme.disabledFill, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
             .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
             .opacity(configuration.isPressed ? 0.88 : 1)
-            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
+            .animation(interactionSpring, value: configuration.isPressed)
     }
 }
 
@@ -188,7 +187,7 @@ struct DeliberateButtonStyle: ButtonStyle {
             .background(isEnabled ? appearance.signalSoft : ToolrollTheme.disabledFill, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
             .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
             .opacity(configuration.isPressed ? 0.84 : 1)
-            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
+            .animation(interactionSpring, value: configuration.isPressed)
     }
 }
 
@@ -206,7 +205,7 @@ struct OutlineButtonStyle: ButtonStyle {
             .background(ToolrollTheme.ink.opacity(0.09), in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
             .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
             .opacity(configuration.isPressed ? 0.84 : 1)
-            .animation(.easeOut(duration: 0.14), value: configuration.isPressed)
+            .animation(interactionSpring, value: configuration.isPressed)
     }
 }
 
@@ -219,7 +218,7 @@ struct PillButtonStyle: ButtonStyle {
         configuration.label
             .font(.subheadline.weight(filled ? .semibold : .medium))
             .padding(.horizontal, 14)
-            .frame(minHeight: 34)
+            .frame(minHeight: 44)
             .foregroundStyle(filled ? appearance.onSignal : ToolrollTheme.ink)
             .background(RoundedRectangle(cornerRadius: DesignTokens.radiusMd).fill(filled ? appearance.signal : ToolrollTheme.ink.opacity(0.09)))
             .opacity(configuration.isPressed ? 0.8 : 1)
@@ -256,5 +255,45 @@ struct BrandMark: View {
             borderTopOpacity: 0,
             borderBottomOpacity: 0
         )
+    }
+}
+
+@MainActor
+var interactionSpring: Animation? {
+    UIAccessibility.isReduceMotionEnabled ? nil : .spring()
+}
+
+@MainActor
+func dismissKeyboard() {
+    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+}
+
+extension View {
+    func choicePopover() -> some View {
+        frame(idealWidth: 360, idealHeight: 440)
+            .presentationCompactAdaptation(.popover)
+    }
+}
+
+// Measure the unconstrained content, never the keyboard-constrained viewport.
+struct FittedSheet<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    @State private var height: CGFloat = 280
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12, content: content)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.top, 24)
+                .padding(.bottom, 12)
+                .onGeometryChange(for: CGFloat.self) { ceil($0.size.height) } action: {
+                    if $0 > 0 { height = $0 }
+                }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .scrollDismissesKeyboard(.interactively)
+        .presentationDetents([.height(height)])
+        .presentationDragIndicator(.visible)
     }
 }

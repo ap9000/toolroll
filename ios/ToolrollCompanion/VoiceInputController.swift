@@ -79,9 +79,7 @@ final class VoiceInputController {
             speechGranted = true
         case .notDetermined:
             speechGranted = await withCheckedContinuation { continuation in
-                SFSpeechRecognizer.requestAuthorization { status in
-                    continuation.resume(returning: status == .authorized)
-                }
+                SFSpeechRecognizer.requestAuthorization(Self.authorizationHandler(continuation))
             }
         default:
             speechGranted = false
@@ -145,17 +143,9 @@ final class VoiceInputController {
         recognitionRequest = request
         audioEngine = engine
         isListening = true
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
 
         inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak request, weak self] buffer, _ in
-            request?.append(buffer)
-            let level = Self.computeAudioLevel(from: buffer)
-            Task { @MainActor [weak self] in
-                guard let self, self.activeToken == token, self.isListening else { return }
-                self.audioLevel = self.audioLevel * 0.55 + level * 0.45
-            }
-        }
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: format, block: Self.tapHandler(request: request, owner: self, token: token))
 
         do {
             engine.prepare()
@@ -166,12 +156,40 @@ final class VoiceInputController {
             return
         }
 
-        recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
+        recognitionTask = recognizer.recognitionTask(with: request, resultHandler: Self.resultHandler(owner: self, token: token))
+    }
+
+    private func mergedText(transcript: String) -> String {
+        let trimmedPrefix = prefixText.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedPrefix.isEmpty {
+            return transcript
+        }
+        let needsSpace = !prefixText.hasSuffix(" ") && !prefixText.hasSuffix("\n")
+        return prefixText + (needsSpace ? " " : "") + transcript
+    }
+
+    private nonisolated static func authorizationHandler(_ continuation: CheckedContinuation<Bool, Never>) -> @Sendable (SFSpeechRecognizerAuthorizationStatus) -> Void {
+        { status in continuation.resume(returning: status == .authorized) }
+    }
+
+    private nonisolated static func tapHandler(request: SFSpeechAudioBufferRecognitionRequest, owner: VoiceInputController, token: UUID) -> AVAudioNodeTapBlock {
+        { [weak request, weak owner] buffer, _ in
+            request?.append(buffer)
+            let level = computeAudioLevel(from: buffer)
+            Task { @MainActor [weak owner] in
+                guard let owner, owner.activeToken == token, owner.isListening else { return }
+                owner.audioLevel = owner.audioLevel * 0.55 + level * 0.45
+            }
+        }
+    }
+
+    private nonisolated static func resultHandler(owner: VoiceInputController, token: UUID) -> @Sendable (SFSpeechRecognitionResult?, (any Error)?) -> Void {
+        { [weak owner] result, error in
             let transcript = result?.bestTranscription.formattedString
             let isFinal = result?.isFinal ?? false
             let hasError = error != nil
-            Task { @MainActor [weak self] in
-                guard let self, self.activeToken == token else { return }
+            Task { @MainActor [weak owner] in
+                guard let self = owner, self.activeToken == token else { return }
                 if let transcript, !transcript.isEmpty {
                     let combined = self.mergedText(transcript: transcript)
                     self.onUpdateText?(combined)
@@ -183,15 +201,6 @@ final class VoiceInputController {
                 }
             }
         }
-    }
-
-    private func mergedText(transcript: String) -> String {
-        let trimmedPrefix = prefixText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmedPrefix.isEmpty {
-            return transcript
-        }
-        let needsSpace = !prefixText.hasSuffix(" ") && !prefixText.hasSuffix("\n")
-        return prefixText + (needsSpace ? " " : "") + transcript
     }
 
     private nonisolated static func computeAudioLevel(from buffer: AVAudioPCMBuffer) -> Float {
@@ -298,6 +307,6 @@ struct VoiceListeningBanner: View {
             }
         }
         .frame(height: 16)
-        .animation(.linear(duration: 0.08), value: controller.audioLevel)
+        .animation(interactionSpring, value: controller.audioLevel)
     }
 }

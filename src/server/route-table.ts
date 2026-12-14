@@ -159,6 +159,11 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "chat.send": "lead-send",
   "chat.attachments": "lead-send",
   "engine.chat.send": "lead-send",
+  "engine.chat.ask-answer": "lead-send",
+  "engine.chat.ask-dismiss": "lead-send",
+  "engine.chat.tray-draft": "lead-send",
+  "engine.chat.tray-draft-remove": "lead-send",
+  "engine.chat.thread-read": "mark-seen",
   "engine.chat.take-back": "lead-send",
   "engine.chat.reorder": "lead-send",
   "chat.queued-remove": "lead-send",
@@ -358,6 +363,7 @@ const LOCAL_GET_DENY: ReadonlySet<string> = new Set<string>([]);
  * cookie is ever read there). A new edge row fails the table's load until it is listed here. */
 export const EDGE_LOCAL: Readonly<Record<string, { local: "allow" | "deny"; why: string }>> = Object.freeze({
   "edge.healthz": { local: "allow", why: "public read" },
+  "edge.computer-use": { local: "deny", why: "only the launch broker credential, never a browser session" },
   "edge.instance": { local: "allow", why: "public read (the CLI proves the console)" },
   "edge.telegram-hook": { local: "deny", why: "signed webhook; never a cookie" },
   "edge.flow-form": { local: "deny", why: "a flow's public form; never a cookie" },
@@ -452,6 +458,7 @@ const LARGE_FORM = 1024 * 1024;
 edge("pages", "edge.healthz", "GET,HEAD", "/healthz", { host: "before" });
 // Cockpit B1: the running console proves itself to this installation's CLI (a fresh challenge, answered with the
 // instance secret and the address this connection was received on). It reveals nothing and changes nothing.
+edge("pages", "edge.computer-use", "POST", "/engine/computer-use/call", { callers: ["service"], proof: "adapter" });
 edge("pages", "edge.instance", "GET", "/__instance");
 edge("remote", "edge.telegram-hook", "POST", "/hooks/telegram", { callers: ["service"], host: "before", proof: "adapter" });
 edge("remote", "edge.flow-form", "GET,HEAD", "^\\/hooks\\/form\\/[^/]+$", { project: "flow", sample: "/hooks/form/abc", host: "before", proof: "adapter" });
@@ -659,6 +666,10 @@ get("flows", "engine.automations", "/engine/automations", { limited: "resource",
 // browser or this computer's session, the repositories the picker's own look finds that they could add. Writes nothing.
 get("pages", "engine.projects", "/engine/projects", { limited: "unscoped", ...free });
 get("pages", "engine.chat", "/engine/chat", { project: "conversation", limited: "conversation", callers: ["cookie", "bearer"], ...free });
+// The Needs-you tray (chat-v2.md V2-B1): the deck read as a tray plus the lead's own asks, admitted as the deck is.
+get("chat", "engine.chat.tray", "/engine/chat/tray", { limited: "collection", ...free });
+// One thread's timeline window (chat-v2.md V2-A2): admitted per thread by the store's own records (chat-thread.ts).
+get("chat", "engine.chat.thread", "^\\/engine\\/chat\\/thread\\/[A-Za-z0-9%._:-]{1,4200}$", { project: "none", limited: "unscoped", ...free, sample: "/engine/chat/thread/lead%3A1" });
 // Look for this computer's agents again (the bounded status checks; no model call), for a browser or terminal session.
 post("pages", "engine.agents-check", "/engine/agents/check", { limited: "unscoped", callers: ["cookie"], ...free });
 // Check agent (plan-v2 §Slice B #2 & #8): request ACP conformance check and optional subscription/metered billing from console.
@@ -987,11 +998,15 @@ post("settings", "settings.just-me", "/settings/install-mode/solo", { callers: [
 // Fast or Secure owner mode (plan-v2 §Slice B #1): switching to Secure is one tap; switching Secure → Fast proves a
 // typed password or live passkey inside the write transaction.
 post("settings", "settings.owner-mode", "/settings/owner-mode", { callers: ["cookie"], scope: "step-up", ...operator("An instance operator switches Fast or Secure mode.", "/settings/general?section=owner-mode") });
+post("settings", "settings.fast-approvals", "/settings/fast-approvals", { callers: ["cookie"], scope: "step-up", ...operator("Only an owner changes Fast.", "/settings/approval") });
 // Release approval (docs/plans/auto-approve-green.md): an approver of the project, from a browser. Approving releases
 // automatically takes a typed password (the handler proves it as a credential act); asking again is one click.
 post("settings", "settings.release-approval-send", "/settings/release-approval", { callers: ["cookie"], ...approver("An approver sets how releases are approved.", "/settings/approval") });
 // Finish green results automatically (auto-finish.ts): an approver of the project, from a browser. On takes a typed
 // password (the handler proves it as a credential act); off is one click.
+post("settings", "settings.computer-stop", "/settings/computer-use/stop", { callers: ["cookie"], project: "none", bodyCap: 2048, ...approver("Sign in as an approver to stop computer use.") });
+post("settings", "settings.computer-pair", "/settings/computer-use/pair", { callers: ["cookie"], project: "none", bodyCap: 2048, ...approver("Sign in as an approver to pair this Mac.") });
+post("settings", "settings.computer-use", "/settings/computer-use/apps", { callers: ["cookie"], scope: "step-up", ...operator("Only an operator can change computer use.", "/settings/approval") });
 post("settings", "settings.auto-finish-send", "/settings/auto-finish", { callers: ["cookie"], ...approver("An approver sets whether green results finish automatically.", "/settings/approval") });
 post("pages", "ledger.checkpoint", "/ledger/checkpoint", operator("An instance operator makes ledger checkpoints.", "/ledger"));
 post("settings", "settings.storage-deep-check", "/settings/storage/deep-check", {
@@ -1170,6 +1185,14 @@ post("chat", "chat.send", "/chat", { scope: "step-up", project: "conversation", 
 post("chat", "chat.attachments", "/chat/attachments", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", bodyCap: 16 * 1024 * 1024, jsonBody: true, ...anyApprover("Sign in as an approver to attach files in Lead chat.", "/chat") });
 post("chat", "engine.chat.send", "/engine/chat/send", { callers: ["cookie", "bearer"], project: "conversation", bodyCap: 16 * 1024 * 1024, jsonBody: true, ...anyApprover("Sign in as an approver to message the Lead.", "/chat") });
 post("chat", "engine.chat.take-back", "/engine/chat/take-back", { callers: ["cookie", "bearer"], project: "conversation", jsonBody: true, ...anyApprover("Sign in as an approver to message the Lead.", "/chat") });
+// The lead's question answered or dismissed from the tray: the asked person's own message through the send door,
+// admitted exactly as /engine/chat/send is (its conversation binding; a project-limited person is refused).
+for (const one of ["answer", "dismiss"]) post("chat", `engine.chat.ask-${one}`, `^\\/engine\\/chat\\/ask\\/${ID}\\/${one}$`, { callers: ["cookie", "bearer"], project: "conversation", jsonBody: true, sample: `/engine/chat/ask/1/${one}`, ...anyApprover("Sign in as an approver to answer the Lead.", "/chat") });
+// Where this person has read to in a thread: their own mark, a watch-only account's included.
+post("chat", "engine.chat.thread-read", "^\\/engine\\/chat\\/thread\\/[A-Za-z0-9%._:-]{1,4200}\\/read$", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, viewer: true, sample: "/engine/chat/thread/lead%3A1/read" });
+// "Save & next": a question's answer kept for later, never an approval's; no flush route exists.
+post("chat", "engine.chat.tray-draft", "/engine/chat/tray/draft", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, ...anyApprover("Sign in as an approver to save an answer.", "/chat") });
+post("chat", "engine.chat.tray-draft-remove", "/engine/chat/tray/draft/remove", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, ...anyApprover("Sign in as an approver to save an answer.", "/chat") });
 post("chat", "engine.chat.reorder", "/engine/chat/reorder", { callers: ["cookie", "bearer"], project: "conversation", jsonBody: true, ...anyApprover("Sign in as an approver to message the Lead.", "/chat") });
 post("chat", "chat.file", "^\\/chat\\/file\\/[0-9a-f]{32}$", { scope: "step-up", sample: `/chat/file/${"a".repeat(32)}` });
 post("chat", "chat.ack-send", `^\\/chat\\/ack\\/${ID}$`, { scope: "step-up", sample: "/chat/ack/1" });

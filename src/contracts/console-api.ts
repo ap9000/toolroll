@@ -134,8 +134,13 @@ export const CONSOLE_FORMS = {
   flexibleSignIn: formContract("POST /settings/flexible-sign-in", ["token", "password"]),
   flexibleSignInCheck: formContract("POST /settings/flexible-sign-in-check", ["password"]),
   flexibleSignInClear: formContract("POST /settings/flexible-sign-in-clear", ["person", "password"]),
+  fastApprovals: formContract("POST /settings/fast-approvals", ["on", "digest", "password", "quiet"]),
   releaseApproval: formContract("POST /settings/release-approval", ["repo", "action", "password"]),
   // Finish green results automatically (auto-finish.ts): an approver's project switch; on takes a typed password.
+  computerUse: formContract("POST /settings/computer-use/apps", ["repo", "app", "action", "password"]),
+  // The Mac's own pairing (local, signed) and a person's Stop for one viewing launch.
+  computerPair: formContract("POST /settings/computer-use/pair", ["csrf", "previous", "sessionId", "build", "spki", "signature"]),
+  computerStop: formContract("POST /settings/computer-use/stop", ["launchId"]),
   autoFinish: formContract("POST /settings/auto-finish", ["repo", "on", "password"]),
   // Flexible projects (flexible.ts, slice F1): turn on (the shown terms' digest and a password), lower (max), turn off.
   projectFlexible: formContract("POST /settings/project/flexible", ["repo", "action", "max", "digest", "password"]),
@@ -311,6 +316,11 @@ export const CONSOLE_FORMS = {
   coordinatorProposal: formContract("POST /proposals/<id>/confirm|dismiss", ["return", "confirm"]),
   // The engine API's send is the same message, read the same way (a JSON body becomes these fields).
   chat: formContract("POST /chat, /engine/chat/send", ["task", "project", "result", "mode", "request", "request-session", "message", "images", "attachmentIds", "attachments", "instant", "token"]),
+  // Chat v2: a lead's open question answered or dismissed in its thread, and a question's saved answer in the tray
+  // (a JSON body becomes these fields; approvals are never saved).
+  chatAsk: formContract("POST /engine/chat/ask/<id>/answer|dismiss", ["option", "text"]),
+  chatTrayDraft: formContract("POST /engine/chat/tray/draft, /engine/chat/tray/draft/remove", ["need", "payload"]),
+  chatThreadRead: formContract("POST /engine/chat/thread/<key>/read", ["key", "at"]),
   chatAttachment: formContract("POST /chat/attachments", ["filename", "mime", "dataBase64"]),
   chatFile: formContract("POST /chat/file/<id>", ["token"]),
   chatAck: formContract("POST /chat/ack/<id>", ["token", "nonce"]),

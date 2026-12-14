@@ -1,0 +1,50 @@
+# UI glossary
+
+The names we use for interface patterns, so a screenshot, a brief and a review all say the same thing. Each entry: the
+name, what it is, and where Toolroll uses it on each platform. DESIGN.md holds the rules; design/vocabulary.json holds
+the words people read; this file holds the words builders and reviewers use. Add a pattern here when a spec needs one.
+
+## Navigation and chrome
+
+| Name | What it is | Toolroll |
+|---|---|---|
+| Navigation bar, inline title | Small centered or leading title in the bar, no large title | iPhone Work, Lead, Roadmap (SwiftUI `.navigationBarTitleDisplayMode(.inline)`) |
+| Title menu | The title opens a menu with a chevron (`toolbarTitleMenu`) | iPhone Work: project scope; Macs when several |
+| Navigation subtitle | One quiet line under the title (iOS 26 `navigationSubtitle`) | "Demo", "Reconnecting…", the Mac's name with several Macs |
+| Toolbar glass group | Grouped icon buttons on Liquid Glass at a bar's edge | iPhone Work trailing: More, Settings; Mac task toolbar |
+| Floating tab bar | iOS 26 glass tab bar above content, with badges | iPhone: Work, Lead, Roadmap; monochrome badge |
+| Bottom accessory | A control docked above the tab bar | iPhone Work composer |
+| Sidebar (source list) | Mac/iPad leading column of destinations and sections | Mac sidebar: Work, Roadmap, …; Needs you N, Threads N |
+| Sheet, detents | Modal card at medium/large height, drag indicator | iPhone decision sheets (`.presentationDetents([.medium, .large])`) |
+| Full-screen cover | Modal that hides the tab bar | iPhone swipe deck |
+
+## Content
+
+| Name | What it is | Toolroll |
+|---|---|---|
+| Inset grouped list | Rounded groups inset from the edges on a grouped background | iPhone Needs you, Settings |
+| Section header with count | Plain header, count as a quiet trailing number | "Needs you 3" (numericText, rolls down) |
+| Work row | Status glyph · title (body medium, ≤2 lines) · metadata (footnote secondary "project · age") · summary · chevron | Tasks and asks in Needs you on every platform |
+| Status glyph | SF Symbol for state, no colored dot | needs, live, done, failed tones |
+| Card (raised fill) | Grouped content on the raised fill, no outline | Mac task page cards, web approval card |
+| Field (contrast fill) | Text input defined by its fill, never an outline (DESIGN.md rule 2) | Mac `ToolrollPalette.field`, web `--so-field`, iPhone tertiarySystemFill |
+| Composer | Rounded field + attach + model/project + send arrow | Lead chat, Work, task steer |
+| Done toast | Glass capsule with a drawn checkmark, ~1 s, then advances | Approve / Accept / workflow decisions |
+
+## Controls
+
+| Name | What it is | Toolroll |
+|---|---|---|
+| Segmented control | 2–4 exclusive options in one capsule | iPhone Work: Needs you / All |
+| Prominent capsule button | Filled, tinted, capsule (`.borderedProminent` + `.capsule`) | The one primary act per surface: Approve, Accept result |
+| Bordered capsule button | Quiet capsule (`.bordered`) | Secondary act beside a primary: Send back, Change plan |
+| Menu (ellipsis) | `ellipsis.circle` menu for the rarely used acts | Decline, Send back, Open pull request |
+| Face ID glyph | `faceid` symbol on a button that signs with the passkey | Approve and build, workflow Approve |
+| Filter menu | Icon menu holding status and sort | iPhone Work (status, sort) |
+
+## Words for review
+
+- "Defined by contrast": an element reads by its fill against what's behind it, in light and dark.
+- "Quiet": secondary label color, smaller type style, no emphasis.
+- "One primary": a surface has at most one prominent button.
+- "Sentence case": buttons and labels on screen; macOS menu items keep title case.

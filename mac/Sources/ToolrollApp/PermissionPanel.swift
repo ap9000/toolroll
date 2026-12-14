@@ -50,19 +50,20 @@ final class PermissionPanel: NSObject, NSWindowDelegate {
         surfaces.contains { $0.kind == "mac" }
     }
 
-    func show(store: WorkbenchStore, introduction: Bool = false) {
+    func show(store: WorkbenchStore, introduction: Bool = false, computerUse: Bool = false) {
+        if computerUse { panel?.close() }
         if let panel {
             panel.makeKeyAndOrderFront(nil)
             return
         }
         let network: Bool
         if #available(macOS 15, *) { network = true } else { network = false }
-        let rows = MacPermission.available(
+        let rows: [MacPermission] = computerUse ? [.screen, .accessibility] : MacPermission.available(
             localEngine: store.isLocalSession || store.activeProfile == ProfileStore.disconnectedLocalProfile(),
             macCapture: Self.hasMacCapture(store.canvasAppSections.map(\.surface)),
             localNetwork: network
         )
-        let guide = PermissionGuide(probes: .live(store: store), bundle: Bundle.main.bundleURL, permissions: rows)
+        let guide = PermissionGuide(probes: .live(store: store), bundle: Bundle.main.bundleURL, permissions: rows, computerUse: computerUse)
         let rect = CGRect(x: 0, y: 0, width: 520, height: 144 + 64 * rows.count)
         let panel = NSPanel(contentRect: rect, styleMask: [.titled, .closable], backing: .buffered, defer: false)
         self.panel = panel

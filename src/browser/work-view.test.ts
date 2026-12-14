@@ -693,7 +693,7 @@ test("Home renders a single Work title and scoped count, keeps the first complet
     () => renderToString(createElement(WorkView, { view: data, workspace: { user: "alex.pelletier" } as import("../browser-workspace.js").BrowserWorkspace })));
   expect([...host.querySelectorAll("h1")].map(one => one.textContent)).toEqual(["Work"]);
   expect(host.textContent).not.toContain("Alex");
-  expect(host.querySelector(".so-work-hero")?.textContent).toContain("1 needs you");
+  expect(host.querySelector(".so-work-hero")).toBeNull();
   expect(host.querySelector("[data-card]")?.textContent).toContain(goal);
   expect(host.textContent).not.toContain("streaming wr");
 });

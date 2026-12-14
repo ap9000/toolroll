@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, vi } from "vitest";
-import { compare, runComparison } from "../scripts/speed-compare.mjs";
+import { compare, filterOf, runComparison } from "../scripts/speed-compare.mjs";
 import { judgeTimings } from "../scripts/speed-stats.mjs";
 
 const sequence = (start: number, step = 1) => Array.from({ length: 10 }, (_, i) => start + step * i);
@@ -49,10 +49,11 @@ test("exact tied ranks and Holm step-down retain the strongest result and suppre
   expect(() => judgeTimings([{ base: base.slice(1), candidate: base.slice(1) }], true)).toThrow(/ten/);
 });
 
-async function simulate(after: { browserBenchMs: number; nodeBenchMs: number }) {
+async function simulate(after: { browserBenchMs: number; nodeBenchMs: number }, filter: Record<string, string[]> = {}) {
   const events: string[] = [];
   const before = { browserBenchMs: 100, nodeBenchMs: 100 };
   const result = await compare({
+    filter,
     tolerance: 0.2,
     calibrate: () => {
       const point = events.length ? after : before;
@@ -90,6 +91,24 @@ test("visits alternate within each page and use cold and repeat timings from sep
     { metric: "repeatPaint", samples: { base: sequence(200, 0), candidate: sequence(230, 0) }, verdict: "REGRESSION" },
   ]);
   expect(result.verdict).toBe("REGRESSION");
+});
+
+test("a filtered run measures only the pages, profiles and protocols asked for, and says so", async () => {
+  const { result, events } = await simulate({ browserBenchMs: 100, nodeBenchMs: 100 }, filterOf({ only: "Work", profiles: "slow", protocols: "h1" }));
+  const visited = events.filter(one => one !== "calibrate");
+  expect(new Set(visited.map(one => one.split(" ").slice(0, 3).join(" ")))).toEqual(new Set(["slow h1 Work"]));
+  expect(result.rows).toHaveLength(3);
+  expect(result.filter).toEqual({ only: ["Work"], profiles: ["slow"], protocols: ["h1"] });
+  const whole = await simulate({ browserBenchMs: 100, nodeBenchMs: 100 });
+  expect(whole.result.filter).toBeUndefined();
+  expect(whole.result.rows).toHaveLength(24);
+});
+
+test("an unknown page, profile or protocol is refused rather than silently measuring nothing", async () => {
+  await expect(simulate({ browserBenchMs: 100, nodeBenchMs: 100 }, filterOf({ only: "Nope" }))).rejects.toThrow(/No such page: Nope/);
+  expect(() => filterOf({ profiles: "fast" })).toThrow(/Unknown profiles: fast/);
+  expect(() => filterOf({ protocols: "h3" })).toThrow(/Unknown protocols: h3/);
+  expect(filterOf({})).toEqual({});
 });
 
 test.each([[80, 100], [100, 125]])("browser or Node drift invalidates even clear changes (%i, %i)", async (browserBenchMs, nodeBenchMs) => {

@@ -150,6 +150,24 @@ public actor ToolrollClient {
         return req
     }
 
+    public struct FastReply: Decodable, Sendable {
+        public let fast: FastApprovals?
+        public let problem: String?
+    }
+
+    public func fastApprovals() async throws -> FastReply {
+        try await send(try makeRequest(path: "/settings/approval?fast=1"), as: FastReply.self)
+    }
+
+    public func changeFast(_ preview: FastApprovals, password: String) async throws -> FastReply {
+        guard case .localSession(let session) = transport else { throw ToolrollClientError.fullSignInNeeded("Sign in locally to change Fast.") }
+        let fields = [("csrf", session.csrf), ("on", preview.on ? "0" : "1"), ("digest", preview.digest),
+                      ("password", password), ("quiet", "1")]
+        let request = try makeRequest(path: "/settings/fast-approvals", method: "POST",
+                                      body: Data(Self.formEncoded(fields).utf8), contentType: "application/x-www-form-urlencoded")
+        return try await send(request, as: FastReply.self)
+    }
+
     public func appearance(_ value: AppearancePreference?, migrate: Bool) async throws -> AppearancePreference {
         guard let value else {
             return try await send(try makeRequest(path: "/settings/general?appearance=1"), as: AppearancePreference.self)
@@ -235,6 +253,12 @@ public actor ToolrollClient {
         let passwordSet: Bool?
     }
 
+    private final class LocalLogin: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest) async -> URLRequest? { nil }
+    }
+
     public func signInWithPassword(account: String, password: String) async throws -> LocalSessionCredentials {
         guard case .localSession(let current) = transport else {
             throw ToolrollClientError.refused("Sign in with your password on a local workspace.")
@@ -248,10 +272,12 @@ public actor ToolrollClient {
             accept: "application/json"
         )
         req.setValue("terminal", forHTTPHeaderField: "X-Toolroll-Client")
-        req.setValue(nil, forHTTPHeaderField: "Cookie")
+        for header in ["Origin", "Cookie", "x-toolroll-key", "x-csrf-token", "x-toolroll-act"] {
+            req.setValue(nil, forHTTPHeaderField: header)
+        }
         let (data, response): (Data, URLResponse)
         do {
-            (data, response) = try await session.data(for: req)
+            (data, response) = try await session.data(for: req, delegate: LocalLogin())
         } catch {
             throw ToolrollClientError.unreachable(error.localizedDescription)
         }
@@ -271,7 +297,9 @@ public actor ToolrollClient {
         } catch {
             throw ToolrollClientError.decoding(error.localizedDescription)
         }
-        let upgraded = LocalSessionCredentials(
+        guard parsed.account == account, case .localSession(let latest) = transport, latest == current
+        else { throw ToolrollClientError.unauthenticated }
+        var upgraded = LocalSessionCredentials(
             origin: current.origin,
             account: parsed.account,
             cookieHeader: "\(parsed.cookie.name)=\(parsed.cookie.value)",
@@ -281,6 +309,7 @@ public actor ToolrollClient {
             databasePath: current.databasePath,
             passwordSet: parsed.passwordSet ?? true
         )
+        upgraded.fullSignIn = true
         transport = .localSession(upgraded)
         sessionRenewed?(upgraded)
         return upgraded

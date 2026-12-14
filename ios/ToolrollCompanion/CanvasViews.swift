@@ -2,10 +2,11 @@ import SwiftUI
 import ToolrollCompanionCore
 import ToolrollSharedUI
 
-/// Where the Canvas sheet navigates: a project's screens, or a task a pin became.
+// Keep the route type consistent when a pin leads to a task and its changes.
 enum CanvasRoute: Hashable {
     case project(CanvasProject)
     case task(String)
+    case diff(DiffRoute)
 }
 
 /// Open a project from Work's Canvas to review screens and add pins.
@@ -56,12 +57,6 @@ struct CanvasHomeView: View {
                     CanvasProjectView(store: store, project: project, openScreen: openScreen) { task in path.append(.task(task)) }
                 case .task(let id):
                     TaskDetailView(appState: appState, taskId: id)
-                }
-            }
-            .navigationDestination(for: Route.self) { route in
-                switch route {
-                case .task(let id):
-                    TaskDetailView(appState: appState, taskId: id)
                 case .diff(let diff):
                     DiffFileView(appState: appState, route: diff)
                 }
@@ -71,6 +66,17 @@ struct CanvasHomeView: View {
                 if appState.canvasSupport == .yes { await store.loadProjects() }
             }
         }
+        .environment(\.openRoute, { route in
+            if case .diff = path.last { path.removeLast() }
+            switch route {
+            case .task(let id): path.append(.task(id))
+            case .diff(let diff): path.append(.diff(diff))
+            }
+        })
+        .environment(\.replaceTaskRoute, { id in
+            if case .task = path.last { path.removeLast() }
+            path.append(.task(id))
+        })
         .discardingLinks()
         // Removed, refused, paired again, demo in or out: the old store is retired for good (nothing it read stays on
         // screen), a new one stands in for the new session, and the Canvas closes.

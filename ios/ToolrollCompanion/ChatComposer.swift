@@ -81,8 +81,8 @@ struct ChatComposer: View {
                     .accessibilityLabel(uploading ? "Send, waiting for attachments to upload" : "Send")
                 }
             }
-            .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-            .animation(.snappy(duration: 0.22), value: attachments.isEmpty)
+            .composerFill()
+            .animation(interactionSpring, value: attachments.isEmpty)
 
             if count > ChatLimits.counterFrom || caption != nil {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -142,5 +142,91 @@ struct ChatComposer: View {
         guard sendable else { return }
         if voice.isListening { voice.stop() }
         onSend()
+    }
+}
+
+extension View {
+    func composerFill() -> some View {
+        background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+    }
+
+    func composerDock() -> some View {
+        frame(maxWidth: 680)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity)
+            .background(ToolrollTheme.paper)
+    }
+}
+
+// The parent owns the draft and the action. Only an explicitly opened editor takes focus.
+struct InlineComposer: View {
+    @Binding var text: String
+    let prompt: String
+    let action: String
+    var label: String?
+    var identifier: String?
+    var fieldIdentifier: String?
+    var busy = false
+    var enabled = true
+    var cancel: (() -> Void)?
+    let submit: () -> Void
+    @FocusState private var focused: Bool
+    @Environment(\.verticalSizeClass) private var size
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let stacked = typeSize.isAccessibilitySize && cancel != nil
+        let layout = stacked ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(alignment: .bottom, spacing: 0))
+        layout {
+            if !stacked, let cancel { cancelButton(cancel) }
+            TextField(prompt, text: $text, axis: .vertical)
+                .textFieldStyle(.plain)
+                .lineLimit(1...(size == .compact || stacked ? 2 : 5))
+                .focused($focused)
+                .padding(.vertical, 11)
+                .padding(.leading, stacked || cancel == nil ? 16 : 0)
+                .accessibilityLabel(label ?? prompt)
+                .accessibilityIdentifier(fieldIdentifier ?? identifier.map { "\($0).input" } ?? (label ?? prompt))
+            HStack(spacing: 0) {
+                if stacked, let cancel {
+                    cancelButton(cancel)
+                    Spacer()
+                }
+                Button(action: submit) {
+                    Group {
+                        if busy {
+                            ProgressView()
+                        } else if cancel == nil {
+                            Image(systemName: "arrow.up.circle.fill").font(.title)
+                        } else {
+                            Text(action).font(.callout.weight(.semibold)).lineLimit(1)
+                        }
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .layoutPriority(1)
+                .disabled(!enabled)
+                .keyboardShortcut(focused ? KeyboardShortcut(.return, modifiers: .command) : nil)
+                .accessibilityLabel(action)
+                .accessibilityIdentifier(identifier.map { "\($0).submit" } ?? action)
+            }
+            .fixedSize(horizontal: !stacked, vertical: true)
+        }
+        .buttonStyle(.borderless)
+        .disabled(busy)
+        .composerFill()
+        .onAppear { if cancel != nil { focused = true } }
+    }
+
+    private func cancelButton(_ cancel: @escaping () -> Void) -> some View {
+        Button(action: cancel) {
+            Image(systemName: "xmark").frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .accessibilityLabel("Cancel")
+        .foregroundStyle(.secondary)
+        .keyboardShortcut(.cancelAction)
     }
 }

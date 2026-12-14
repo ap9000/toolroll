@@ -58,14 +58,17 @@ export function listOptions(url: URL, cookie: string | undefined) {
   };
 }
 
-function otherAsks(store: Store, now: Date, job: Common): HomeAsks {
+/** The asks that are not tasks (held releases, workflow decisions, blocked projects, harness problems, setup). The
+ * console badge counts the same ones (serve.ts askCount), so the badge, the Needs you filter and the deck agree. */
+export function otherAsks(store: Store, now: Date, job: Pick<Common, "access" | "project" | "asks">): HomeAsks {
   const { access, project, asks } = job;
   if (asks === null) return NO_HOME_ASKS;
-  const { name, managed, steps, blocked, phone } = asks;
+  const { name, managed, steps, blocked } = asks;
   const visible = (repo: string | null) => repo === null ? access.includeUnplaced : access.repos === null || access.repos.includes(repo);
   return {
     ...releaseAsks(store, now, access, project, true),
-    flows: phone ? [] : flowAsks(store, asks.flows, { name, approver: true }, project),
+    // A paired iPhone decides flow cards too (companion/flow-acts.ts); its `flows` are the projects its access shows.
+    flows: flowAsks(store, asks.flows, { name, approver: true }, project),
     setup: steps === null ? [] : setupAsks(withBuilderStep(steps, builderReadyFor(store, firstRunBuilderRepo(store, project, visible, managed), now)), true),
     projects: blocked ?? [],
     harnessProblems: harnessProblemAsks(store, project, true, repo => store.accountCanAccess(name, repo), store.accountOf(name)?.projects === null, now),
@@ -220,7 +223,7 @@ export function readWork(store: Store, now: Date, job: WorkRead) {
       { project: projectName, subagent: id => subagentNames(store.handle).get(id) ?? `Subagent ${id}` }, now) : null,
   });
   const needs = workNeeds({ store, now, access, evidenceRoot, project, projects, chat: false, canAnswer: approver, approver,
-    closedDoor, asks: otherAsks(store, now, job) }, work, state !== null || cursor !== null);
+    asksAdmitted: job.asks !== null, closedDoor, asks: otherAsks(store, now, job) }, work, state !== null || cursor !== null);
   if (list.limits) limitWorkReuse(); // Live usage tiles also have their own countdowns.
   // relativeAge rounds to the nearest minute before formatting. Include board columns and non-task asks.
   const age = (iso: string) => {

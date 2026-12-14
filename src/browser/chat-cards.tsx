@@ -32,7 +32,7 @@ async function act(card: BrowserActionCard, verb: "confirm" | "dismiss", csrf: s
 
 /** A Toolroll card: data to read and its fixed links. It confirms nothing, so it has no state to show. */
 function DataCard({ card }: { card: BrowserActionCard }) {
-  return <section data-view="chat-card" data-action-card={card.id} data-card-kind="data" className="so-chat-card mt-3 overflow-hidden bg-card text-card-foreground">
+  return <section data-view="chat-card" data-action-card={card.id} data-card-kind="data" className="so-chat-card mt-3 overflow-hidden">
     <header className="px-4 pt-3 pb-1 font-semibold">{card.label}</header>
     <div className="px-4 py-2"><CardBody blocks={card.body} className="so-card-body" /></div>
     {card.links.length > 0 && <footer className="flex flex-wrap gap-2 px-4 pb-3.5 pt-1">{card.links.map(link => <KLinkButton key={link.href} variant="ghost" sm href={link.href} label={link.label} />)}</footer>}
@@ -59,7 +59,7 @@ function ActionCard({ card, csrf, onChanged }: { card: BrowserActionCard; csrf: 
   const finished = card.state === "confirmed" || card.state === "refused" || card.state === "dismissed" || card.state === "expired";
   const extraLinks = card.links.filter(link => !(primary?.kind === "link" && link.href === primary.href));
   return <section data-view="chat-card" data-action-card={card.id} data-card-kind={card.kind} data-card-state={card.state}
-    className={cn("so-chat-card mt-3 overflow-hidden bg-card text-card-foreground", finished && "opacity-90")}>
+    className={cn("so-chat-card mt-3 overflow-hidden", finished && "opacity-90")}>
     <header className="flex items-center gap-2 px-4 pt-3 pb-1 font-semibold">
       {/* A decision still waiting on the person says so first: the one black chip in the thread. */}
       {card.state === "pending" && isConfirmPrimary && <span className="so-needs-you">Needs you</span>}

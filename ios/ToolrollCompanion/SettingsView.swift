@@ -2,10 +2,11 @@ import SwiftUI
 import ToolrollCompanionCore
 import UserNotifications
 import ToolrollSharedUI
+import struct ToolrollShared.FastApprovals
 
 private enum SettingsPage: String {
     case general = "General", agents = "Agents & Models", lead = "Lead", projects = "Projects"
-    case macs = "Macs & Pairing", approvals = "Approvals & Passkey", notifications = "Notifications"
+    case macs = "Macs & Pairing", approvals = "Approvals and safety", notifications = "Notifications"
     case appearance = "Appearance", demo = "Demo", security = "Security & Details", about = "About"
 
     var tile: (symbol: String, tint: Color) {
@@ -54,13 +55,14 @@ struct SettingsView: View {
     @State private var confirmUnpair = false
     @State private var removing = false
     @State private var showScanner = false
-    @State private var showUpdates = false
     @State private var search = ""
     @FocusState private var searching: Bool
     @State private var models: AgentSettings?
     @State private var modelProblem: String?
     @State private var alerts: String?
     @State private var policyProblem: String?
+    @State private var savingFast = false
+    @State private var fastProblem: String?
 
     private var paired: Bool { appState.pairedRecord != nil && !appState.isDemoMode }
     private var updates: Bool { paired && (appState.supportsUpdates || appState.lastUpdateStatus != nil) }
@@ -98,6 +100,7 @@ struct SettingsView: View {
         links += [
             SettingsLink(.general, "Swipe to decide", "swipe", "deck review roadmap inbox"),
             SettingsLink(.agents, "Project defaults", "scope", "all projects overrides reset"),
+            SettingsLink(.approvals, "Fast", "fast", "lead plans green releases"),
             SettingsLink(.approvals, "Approval frequency", "policy", "passkey prompt ask every time minutes hours"),
             SettingsLink(.approvals, "Unlock on open", "unlock", "unlock approvals when I open Toolroll"),
             SettingsLink(.approvals, "Always ask", "always", DeviceUnlockName.current),
@@ -176,8 +179,8 @@ struct SettingsView: View {
             }
             .onDisappear { searching = false }
         }
+        .presentationDetents([.large])
         .onChange(of: appState.chatScope) { _, _ in dismiss() }
-        .sensoryFeedback(.selection, trigger: appearance.model.value)
         .task(id: phase) {
             guard phase == .active, paired else { return }
             let settings = await UNUserNotificationCenter.current().notificationSettings()
@@ -188,21 +191,13 @@ struct SettingsView: View {
             default: alerts = nil
             }
         }
-        .sheet(isPresented: $showScanner) {
-            PairingScannerSheet(deviceName: $appState.deviceName) { payload in
-                showScanner = false
-                appState.startPairing(payload: payload)
-            }
-        }
-        .sheet(isPresented: $showUpdates) {
-            if let mac = appState.activeMacID { UpdateSheet(appState: appState, targetMacID: mac) }
-        }
         .onChange(of: showScanner) { _, shown in appState.presentingSystemUI = shown }
     }
 
     private var closeButton: some ToolbarContent {
-        ToolbarItem(placement: .topBarTrailing) {
+        ToolbarItem(placement: .cancellationAction) {
             Button("Close Settings", systemImage: Vocabulary.Symbols.close) { dismiss() }
+                .accessibilityIdentifier("settings.close")
                 .labelStyle(.iconOnly)
                 .foregroundStyle(.primary)
                 .background {
@@ -252,6 +247,12 @@ struct SettingsView: View {
             destination(link)
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { closeButton }
+                .navigationDestination(isPresented: $showScanner) {
+                    PairingScannerSheet(deviceName: $appState.deviceName, embedded: true) { payload in
+                        showScanner = false
+                        appState.startPairing(payload: payload)
+                    }
+                }
         } label: {
             Label {
                 ViewThatFits(in: .horizontal) {
@@ -267,8 +268,11 @@ struct SettingsView: View {
                 }
             } icon: {
                 Image(systemName: tile.symbol)
-                    .font(.system(size: 15, weight: .semibold))
+                    .resizable()
+                    .scaledToFit()
+                    .fontWeight(.semibold)
                     .foregroundStyle(.white)
+                    .frame(width: 17, height: 17)
                     .frame(width: 26, height: 26)
                     .background(tile.tint, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm))
             }
@@ -359,13 +363,14 @@ struct SettingsView: View {
         Section {
             Toggle("Swipe to decide", isOn: Bindable(appearance).swipeToDecide)
                 .accessibilityIdentifier("appearance.swipeToDecide")
-                .sensoryFeedback(.selection, trigger: appearance.swipeToDecide)
                 .id("swipe")
         } footer: {
             Text("Review decisions and Roadmap Inbox as a deck on this \(CompanionDeviceName.current).")
         }
-        if updates {
-            Button { showUpdates = true } label: {
+        if updates, let mac = appState.activeMacID {
+            NavigationLink {
+                UpdateSheet(appState: appState, targetMacID: mac, embedded: true)
+            } label: {
                 LabeledContent("Toolroll updates", value: updateRowSummary ?? "")
             }.id("updates")
         }
@@ -439,6 +444,29 @@ struct SettingsView: View {
     private var macWindow: Int? { appState.passkeyStatus?.windowMinutes }
 
     @ViewBuilder private var approvals: some View {
+        if paired, let fast = appState.passkeyStatus?.fast {
+            Section {
+                Toggle("Fast", isOn: Binding(get: { fast.on }, set: { wanted in
+                    savingFast = true
+                    Task {
+                        fastProblem = await appState.changeFast(on: wanted, digest: fast.digest)
+                        savingFast = false
+                    }
+                }))
+                .disabled(!registered || savingFast || appState.actionInFlight || fast.problem != nil)
+                .id("fast")
+                Text(FastApprovals.summary)
+                if !fast.projects.isEmpty {
+                    DisclosureGroup("Projects (\(fast.projects.count))") { Text(fast.projects.joined(separator: ", ")) }
+                }
+                if let restore = fast.restore { Text(restore) }
+                if let problem = fast.problem ?? fastProblem { Text(problem).foregroundStyle(ToolrollTheme.danger) }
+                if !registered { Text("Set up a passkey below to use Fast.") }
+            } footer: {
+                Text(FastApprovals.exceptions)
+            }
+            .tint(appearance.toggleTint)
+        }
         Section {
             TimelineView(.periodic(from: .now, by: 30)) { context in
                 if let until = appState.approvalsUnlockedUntil(now: context.date) {
@@ -458,7 +486,7 @@ struct SettingsView: View {
                     set: { chosen in Task { policyProblem = await appState.setApprovalPolicy(minutes: chosen) } }
                 )) {
                     ForEach(PhoneApprovalPolicy.choices, id: \.self) { minutes in
-                        Text(PhoneApprovalPolicy.words(minutes)).tag(minutes)
+                        Text(minutes == PhoneApprovalPolicy.defaultMinutes ? "Ask once, then 1 hour (Recommended)" : PhoneApprovalPolicy.words(minutes)).tag(minutes)
                     }
                 } label: {
                     labelStack("Approvals", policy.source == "phone" ? "Saved on your Mac for this \(CompanionDeviceName.current)" : "Uses your Mac’s setting")

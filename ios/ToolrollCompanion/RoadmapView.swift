@@ -78,6 +78,28 @@ struct RoadmapView: View {
                 contentBody
             }
             .background(ToolrollTheme.paper.ignoresSafeArea())
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if showQuickAdd {
+                    RoadmapQuickAddComposer(
+                        appState: appState,
+                        cancel: { showQuickAdd = false },
+                        initialDraft: activeDraft,
+                        columns: state.value?.columns ?? [],
+                        projects: state.value?.projects ?? [],
+                        defaultColumnId: layout == .board ? selectedBoardColumn : nil,
+                        reloadRequest: boardRequest
+                    ) { _ in
+                        showQuickAdd = false
+                        hapticCount += 1
+                    }
+                }
+            }
+            .onChange(of: showQuickAdd) { _, open in
+                if !open {
+                    activeDraft = nil
+                    syncPendingFromAppState()
+                }
+            }
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(for: RoadmapRoute.self) { route in
                 switch route {
@@ -95,7 +117,12 @@ struct RoadmapView: View {
                 }
             }
         }
+        .environment(\.replaceTaskRoute, { id in
+            if case .task = path.last { path.removeLast() }
+            path.append(.task(id))
+        })
         .environment(\.openRoute, { route in
+            if case .diff = path.last { path.removeLast() }
             switch route {
             case .task(let id): path.append(.task(id))
             case .diff(let diff): path.append(.diff(diff))
@@ -125,18 +152,6 @@ struct RoadmapView: View {
                 selectedPriority: $selectedPriority,
                 projects: state.value?.projects ?? []
             )
-        }
-        .sheet(isPresented: $showQuickAdd, onDismiss: { activeDraft = nil }) {
-            RoadmapQuickAddSheet(
-                appState: appState,
-                initialDraft: activeDraft,
-                columns: state.value?.columns ?? [],
-                projects: state.value?.projects ?? [],
-                defaultColumnId: layout == .board ? selectedBoardColumn : nil,
-                reloadRequest: boardRequest
-            ) { _ in
-                hapticCount += 1
-            }
         }
         .sheet(item: $promoteTargetCard) { card in
             RoadmapPromoteSheet(
@@ -173,8 +188,9 @@ struct RoadmapView: View {
     }
 
     private func syncPendingFromAppState() {
-        if let draft = appState.pendingRoadmapDraft {
+        if !showQuickAdd, let draft = appState.pendingRoadmapDraft {
             appState.pendingRoadmapDraft = nil
+            path = []
             activeDraft = draft
             showQuickAdd = true
         }
@@ -203,24 +219,26 @@ struct RoadmapView: View {
                 .accessibilityIdentifier("roadmap.layout.picker")
 
                 Button {
+                    dismissKeyboard()
                     showDisplaySheet = true
                 } label: {
                     Image(systemName: hasActiveFilters ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
                         .font(.title3)
                         .foregroundStyle(ToolrollTheme.ink)
                 }
+                .frame(minWidth: 44, minHeight: 44)
                 .accessibilityLabel("Display and filter")
                 .accessibilityIdentifier("roadmap.filter.button")
 
                 if state.value?.canEdit ?? appState.canRunActions {
                     Button {
-                        activeDraft = nil
                         showQuickAdd = true
                     } label: {
                         Image(systemName: "plus.circle.fill")
                             .font(.title3)
                             .foregroundStyle(appearance.signal)
                     }
+                    .frame(minWidth: 44, minHeight: 44)
                     .accessibilityLabel("New roadmap item")
                     .accessibilityIdentifier("roadmap.add.button")
                 }
@@ -248,7 +266,6 @@ struct RoadmapView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
             .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
         }
         .padding(.horizontal, 16)
         .padding(.top, 12)
@@ -334,7 +351,6 @@ struct RoadmapView: View {
                             .foregroundStyle(ToolrollTheme.ink)
                         if board.canEdit {
                             Button("Add item") {
-                                activeDraft = nil
                                 showQuickAdd = true
                             }
                             .buttonStyle(OutlineButtonStyle())
@@ -396,7 +412,7 @@ struct RoadmapView: View {
                                         }
 
                                         Button {
-                                            promoteTargetCard = card
+                                            dismissKeyboard(); promoteTargetCard = card
                                         } label: {
                                             Label("Task", systemImage: "arrow.up.right.square")
                                         }
@@ -434,7 +450,7 @@ struct RoadmapView: View {
                             let toggle = {
                                 if isCollapsed { collapsedGroups.remove(group.id) } else { collapsedGroups.insert(group.id) }
                             }
-                            if reduceMotion { toggle() } else { withAnimation(.snappy(duration: 0.2)) { toggle() } }
+                            if reduceMotion { toggle() } else { withAnimation(interactionSpring) { toggle() } }
                         } label: {
                             HStack(spacing: 6) {
                                 Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
@@ -466,6 +482,24 @@ struct RoadmapView: View {
         }
     }
 
+    private func roadmapMeta(_ card: RoadmapCard) -> some View {
+        let parts = [
+            card.projectName,
+            card.labels.first.map { $0.v.isEmpty ? $0.k : $0.v },
+            card.subItemsTotal > 0 ? "\(card.subItemsDone) of \(card.subItemsTotal)" : nil,
+        ].compactMap { $0 }.filter { !$0.isEmpty }
+        let base = Text(verbatim: parts.joined(separator: " · ")).foregroundStyle(ToolrollTheme.muted)
+        let status: Text? = card.linkedTasks.first.map { task in
+            Text(verbatim: (parts.isEmpty ? "" : " · ") + task.statusWord)
+                .fontWeight(.medium)
+                .foregroundStyle(task.needsYou ? appearance.signalText : ToolrollTheme.muted)
+        }
+        return (status.map { base + $0 } ?? base)
+            .font(.caption.monospacedDigit())
+            .lineLimit(1)
+            .truncationMode(.tail)
+    }
+
     private func groupedRow(_ card: RoadmapCard, role: String) -> some View {
         HStack(alignment: .top, spacing: 10) {
             RoadmapStatusGlyph(role: role, needsYou: card.needsYou)
@@ -476,31 +510,7 @@ struct RoadmapView: View {
                     .foregroundStyle(ToolrollTheme.ink)
                     .lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 6) {
-                    if card.needsYou {
-                        Text("Needs you").font(.caption).foregroundStyle(.secondary)
-                    }
-                    if let proj = card.projectName, !proj.isEmpty {
-                        Text(proj)
-                            .font(.caption2)
-                            .foregroundStyle(ToolrollTheme.muted)
-                    }
-                    if let firstLabel = card.labels.first {
-                        Text(firstLabel.k.isEmpty ? firstLabel.v : "\(firstLabel.k)=\(firstLabel.v)")
-                            .font(.caption2)
-                            .foregroundStyle(ToolrollTheme.muted)
-                    }
-                    if card.subItemsTotal > 0 {
-                        Text("\(card.subItemsDone)/\(card.subItemsTotal)")
-                            .font(.caption2.monospacedDigit())
-                            .foregroundStyle(ToolrollTheme.muted)
-                    }
-                    if let task = card.linkedTasks.first {
-                        Text("· \(task.statusWord)")
-                            .font(.caption2.weight(.medium))
-                            .foregroundStyle(task.needsYou ? appearance.signalText : ToolrollTheme.muted)
-                    }
-                }
+                roadmapMeta(card)
             }
             Spacer(minLength: 4)
             RoadmapPriorityBars(priority: card.priority)
@@ -521,7 +531,7 @@ struct RoadmapView: View {
                         let active = col.id == activeId
                         Button {
                             let select = { selectedBoardColumn = col.id }
-                            if reduceMotion { select() } else { withAnimation(.snappy(duration: 0.2)) { select() } }
+                            if reduceMotion { select() } else { withAnimation(interactionSpring) { select() } }
                         } label: {
                             HStack(spacing: 5) {
                                 RoadmapStatusGlyph(role: col.role)
@@ -534,8 +544,9 @@ struct RoadmapView: View {
                             .foregroundStyle(active ? appearance.onSignal : ToolrollTheme.ink)
                             .padding(.horizontal, 12)
                             .padding(.vertical, 7)
-                            .background(active ? appearance.signal : ToolrollTheme.surface, in: Capsule())
-                            .overlay(Capsule().strokeBorder(active ? Color.clear : ToolrollTheme.border, lineWidth: 1))
+                            .frame(minHeight: 44)
+                            .background(active ? appearance.signal : ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 10))
+                            .accessibilityAddTraits(active ? .isSelected : [])
                         }
                         .buttonStyle(.plain)
                     }
@@ -622,7 +633,7 @@ struct RoadmapView: View {
                 }
             }
             Button {
-                promoteTargetCard = card
+                dismissKeyboard(); promoteTargetCard = card
             } label: {
                 Label("Turn into task", systemImage: "arrow.right.circle")
             }
@@ -730,12 +741,38 @@ struct IPadRoadmapView: View {
                         onOpenTask: onOpenTask,
                         onDismissInspector: { showInspector = false }
                     )
+                    .id(selectedItemId)
                     .frame(width: 360)
                     .background(ToolrollTheme.paper)
                 }
             }
         }
         .background(ToolrollTheme.paper.ignoresSafeArea())
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if showQuickAdd {
+                RoadmapQuickAddComposer(
+                    appState: appState,
+                    cancel: { showQuickAdd = false },
+                    initialDraft: activeDraft,
+                    columns: state.value?.columns ?? [],
+                    projects: state.value?.projects ?? [],
+                    reloadRequest: boardRequest
+                ) { newId in
+                    if let newId {
+                        selectedItemId = newId
+                        showInspector = true
+                    }
+                    showQuickAdd = false
+                    hapticCount += 1
+                }
+            }
+        }
+        .onChange(of: showQuickAdd) { _, open in
+            if !open {
+                activeDraft = nil
+                syncPendingFromAppState()
+            }
+        }
         .focusable()
         .focused($boardFocused)
         .onKeyPress { press in
@@ -747,7 +784,7 @@ struct IPadRoadmapView: View {
             if selectedItemId == nil {
                 selectedItemId = orderedCards.first?.id
             }
-            boardFocused = true
+            if !showQuickAdd { boardFocused = true }
         }
         .onChange(of: boardRequest) { _, req in
             Task { await appState.loadRoadmap(req, quiet: true) }
@@ -770,23 +807,8 @@ struct IPadRoadmapView: View {
                 projects: state.value?.projects ?? []
             )
         }
-        .sheet(isPresented: $showQuickAdd, onDismiss: { activeDraft = nil }) {
-            RoadmapQuickAddSheet(
-                appState: appState,
-                initialDraft: activeDraft,
-                columns: state.value?.columns ?? [],
-                projects: state.value?.projects ?? [],
-                reloadRequest: boardRequest
-            ) { newId in
-                if let newId {
-                    selectedItemId = newId
-                    showInspector = true
-                }
-                hapticCount += 1
-            }
-        }
-        .sheet(isPresented: $showShortcuts) {
-            RoadmapShortcutsSheet()
+        .popover(isPresented: $showShortcuts) {
+            RoadmapShortcutsSheet().choicePopover()
         }
         .sheet(item: $promoteTargetCard) { card in
             RoadmapPromoteSheet(
@@ -839,7 +861,7 @@ struct IPadRoadmapView: View {
     }
 
     private func syncPendingFromAppState() {
-        if let draft = appState.pendingRoadmapDraft {
+        if !showQuickAdd, let draft = appState.pendingRoadmapDraft {
             appState.pendingRoadmapDraft = nil
             activeDraft = draft
             showQuickAdd = true
@@ -894,7 +916,6 @@ struct IPadRoadmapView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
             .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
 
             Picker("Layout", selection: $layout) {
                 Label("Board", systemImage: "rectangle.split.3x1").tag(RoadmapLayoutMode.board)
@@ -905,6 +926,7 @@ struct IPadRoadmapView: View {
             .accessibilityIdentifier("ipad.roadmap.layout")
 
             Button {
+                dismissKeyboard()
                 showDisplaySheet = true
             } label: {
                 Image(systemName: "line.3.horizontal.decrease.circle")
@@ -930,7 +952,6 @@ struct IPadRoadmapView: View {
 
             if state.value?.canEdit ?? appState.canRunActions {
                 Button {
-                    activeDraft = nil
                     showQuickAdd = true
                 } label: {
                     Label("New", systemImage: "plus")
@@ -1010,7 +1031,7 @@ struct IPadRoadmapView: View {
                                     .contextMenu {
                                         Button("Move to…") { moveTargetCard = card }
                                         Button("Priority…") { priorityTargetCard = card }
-                                        Button("Turn into task") { promoteTargetCard = card }
+                                        Button("Turn into task") { dismissKeyboard(); promoteTargetCard = card }
                                     }
                                 }
                                 if col.hasMore {
@@ -1029,12 +1050,8 @@ struct IPadRoadmapView: View {
                     .frame(width: 300)
                     .frame(maxHeight: .infinity, alignment: .top)
                     .background(
-                        isDropTargeted ? ToolrollTheme.raised : ToolrollTheme.paper,
+                        isDropTargeted ? appearance.signalSoft : ToolrollTheme.paper,
                         in: RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 12, style: .continuous)
-                            .strokeBorder(isDropTargeted ? appearance.signal : ToolrollTheme.border, lineWidth: isDropTargeted ? 1.5 : 1)
                     )
                     .dropDestination(for: String.self) { droppedIds, _ in
                         guard board.canEdit, let itemId = droppedIds.first else { return false }
@@ -1049,7 +1066,7 @@ struct IPadRoadmapView: View {
                         return true
                     } isTargeted: { targeted in
                         let update = { dragTargetColumnId = targeted ? col.id : (dragTargetColumnId == col.id ? nil : dragTargetColumnId) }
-                        if reduceMotion { update() } else { withAnimation(.snappy(duration: 0.15)) { update() } }
+                        if reduceMotion { update() } else { withAnimation(interactionSpring) { update() } }
                     }
                     .accessibilityIdentifier("ipad.roadmap.column.\(col.id)")
                 }
@@ -1108,7 +1125,7 @@ struct IPadRoadmapView: View {
     }
 
     private func handleKeyPress(_ press: KeyPress) -> KeyPress.Result {
-        if searchFocused { return .ignored }
+        if searchFocused || showQuickAdd { return .ignored }
         let keyStr: String = {
             switch press.key {
             case .downArrow: return "ArrowDown"
@@ -1184,17 +1201,17 @@ struct IPadRoadmapView: View {
         case .goMine:
             columnFilter = nil
         case .create:
-            activeDraft = nil
             showQuickAdd = true
         case .status:
             if let card = selectedCard { moveTargetCard = card }
         case .priority:
             if let card = selectedCard { priorityTargetCard = card }
         case .promote:
-            if let card = selectedCard { promoteTargetCard = card }
+            if let card = selectedCard { dismissKeyboard(); promoteTargetCard = card }
         case .labelAdd, .comment:
             if selectedItemId != nil { showInspector = true }
         case .filter:
+            dismissKeyboard()
             showDisplaySheet = true
         case .copyId:
             if let id = selectedItemId {

@@ -304,7 +304,7 @@ public enum WorkspaceThemeStore {
         case "paper": pal.paper = value
         case "ground": pal.ground = value
         case "raised": pal.raised = value
-        case "fill": pal.fill = value
+        case "fill", "field": pal.fill = value
         case "ink": pal.ink = value
         case "muted": pal.muted = value
         case "line", "rule": pal.line = value

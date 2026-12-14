@@ -8,18 +8,29 @@ cd "$SCRIPT_DIR"
 UNIVERSAL=0
 TARGET_ARCH=""
 REQUIRE_SIGNING=0
+PREPARE_VERIFICATION=0
+PAIRING_PROFILE=""
 APP_VERSION="${TOOLROLL_APP_VERSION:-}"
 BUILD_NUMBER="${TOOLROLL_BUILD_NUMBER:-}"
 APP_OUT="$SCRIPT_DIR/build/Toolroll.app"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --prepare-computer-use-verification)
+      PREPARE_VERIFICATION=1
+      shift
+      ;;
     --universal)
       UNIVERSAL=1
       shift
       ;;
     --arch)
       TARGET_ARCH="${2:-}"
+      shift 2
+      ;;
+    --provisioning-profile)
+      PAIRING_PROFILE="${2:?Specify the Developer ID provisioning profile for com.toolroll.mac}"
+      REQUIRE_SIGNING=1
       shift 2
       ;;
     --require-signing|--release)
@@ -64,6 +75,14 @@ echo "==> Checking the Canvas capture script built into the app..."
 "$SCRIPT_DIR/scripts/embed-canvas-capture.sh" --check
 
 SWIFT_BUILD_ARGS=(-c release)
+if [[ "$PREPARE_VERIFICATION" -eq 1 ]]; then
+  if [[ "$REQUIRE_SIGNING" -eq 1 || -n "$PAIRING_PROFILE" ]]; then
+    echo "The verification build is signed separately in CI." >&2
+    exit 2
+  fi
+  APP_OUT="$SCRIPT_DIR/build/verification/Toolroll.app"
+  SWIFT_BUILD_ARGS+=(--force-resolved-versions --scratch-path "$SCRIPT_DIR/.build/verification" -Xswiftc -DCU_SIGNED_VERIFICATION)
+fi
 if [[ "$UNIVERSAL" -eq 1 ]]; then
   echo "==> Building ToolrollApp (release, universal arm64 + x86_64)..."
   SWIFT_BUILD_ARGS+=(--arch arm64 --arch x86_64)
@@ -90,6 +109,7 @@ RESOURCES_DIR="$CONTENTS_DIR/Resources"
 
 rm -rf "$APP_DIR"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
+cp "$REPO_ROOT/THIRD_PARTY_NOTICES.md" "$RESOURCES_DIR/"
 
 cp "$BIN_PATH" "$MACOS_DIR/ToolrollApp"
 chmod +x "$MACOS_DIR/ToolrollApp"
@@ -153,6 +173,11 @@ PLIST
 find "$APP_DIR" -exec xattr -d com.apple.FinderInfo {} \; 2>/dev/null || true # guard: allow — FileProvider FinderInfo cleanup before codesign
 xattr -cr "$APP_DIR" 2>/dev/null || true # guard: allow — a missing xattr tool only skips the cleanup
 
+if [[ "$PREPARE_VERIFICATION" -eq 1 ]]; then
+  echo "Verification fixture assembled. Signing and identity checks still required."
+  exit 0
+fi
+
 if command -v codesign >/dev/null 2>&1; then
   SIGN_ID="${TOOLROLL_SIGN_IDENTITY:-}"
   if [[ -z "$SIGN_ID" ]] && command -v security >/dev/null 2>&1; then
@@ -178,6 +203,17 @@ if command -v codesign >/dev/null 2>&1; then
       exit 1
     fi
     ENTITLEMENTS="$SCRIPT_DIR/entitlements.plist"
+    if [[ -n "$PAIRING_PROFILE" ]]; then
+      [[ -f "$PAIRING_PROFILE" && ! -L "$PAIRING_PROFILE" ]] || { echo "Invalid provisioning profile" >&2; exit 1; }
+      cp "$PAIRING_PROFILE" "$CONTENTS_DIR/embedded.provisionprofile"
+      ENTITLEMENTS="$(mktemp)"
+      trap 'rm -f "$ENTITLEMENTS"' EXIT
+      cp "$SCRIPT_DIR/entitlements.plist" "$ENTITLEMENTS"
+      /usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string R2LSGQ532L.com.toolroll.mac" \
+        -c "Add :com.apple.developer.team-identifier string R2LSGQ532L" \
+        -c "Add :keychain-access-groups array" \
+        -c "Add :keychain-access-groups:0 string R2LSGQ532L.com.toolroll.mac" "$ENTITLEMENTS"
+    fi
     echo "==> Signing release bundle with hardened runtime: $SIGN_ID"
     codesign --force --deep --options runtime --timestamp --entitlements "$ENTITLEMENTS" --sign "$SIGN_ID" "$APP_DIR"
     codesign --verify --deep --strict --verbose=2 "$APP_DIR"

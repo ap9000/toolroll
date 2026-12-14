@@ -1,4 +1,5 @@
 import Foundation
+import struct ToolrollShared.FastApprovals
 
 // MARK: - Gate 2 Passkey Registration & Approval RPC Contracts (ADR 0005)
 
@@ -15,12 +16,14 @@ public struct PasskeyStatus: Codable, Equatable, Sendable {
     public let passkeys: [PasskeySummary]?
     /// This iPhone's own approvals setting (Macs from v193), kept on the Mac.
     public let policy: PhoneApprovalPolicy?
+    public let fast: FastApprovals?
 
     public init(
         registered: Bool, count: Int, enrollmentOpen: Bool, rpId: String, windowMinutes: Int? = nil,
-        freshUntil: String? = nil, passkeys: [PasskeySummary]? = nil, policy: PhoneApprovalPolicy? = nil
+        freshUntil: String? = nil, passkeys: [PasskeySummary]? = nil, policy: PhoneApprovalPolicy? = nil, fast: FastApprovals? = nil
     ) {
         self.policy = policy
+        self.fast = fast
         self.registered = registered
         self.count = count
         self.enrollmentOpen = enrollmentOpen
@@ -39,6 +42,7 @@ public struct PasskeyStatus: Codable, Equatable, Sendable {
         windowMinutes = try c.decodeIfPresent(Int.self, forKey: .windowMinutes)
         freshUntil = try c.decodeIfPresent(String.self, forKey: .freshUntil)
         passkeys = (try? c.decodeIfPresent([PasskeySummary].self, forKey: .passkeys)) ?? nil
+        fast = try c.decodeIfPresent(FastApprovals.self, forKey: .fast)
         policy = (try? c.decodeIfPresent(PhoneApprovalPolicy.self, forKey: .policy)) ?? nil
     }
 
@@ -46,7 +50,7 @@ public struct PasskeyStatus: Codable, Equatable, Sendable {
     public func with(freshUntil: String?) -> PasskeyStatus {
         PasskeyStatus(
             registered: registered, count: count, enrollmentOpen: enrollmentOpen, rpId: rpId,
-            windowMinutes: windowMinutes, freshUntil: freshUntil, passkeys: passkeys, policy: policy
+            windowMinutes: windowMinutes, freshUntil: freshUntil, passkeys: passkeys, policy: policy, fast: fast
         )
     }
 }
@@ -261,6 +265,7 @@ public struct ChallengeBinding: Codable, Equatable, Sendable {
     public let model: String?
     public let repairFollowed: [RepairChange]?
     /** Update (`verb: "update"`): exact action, attemptId, escalate flag, versions, and schedule. */
+    public let on: Bool?
     public let action: String?
     public let attemptId: String?
     public let escalate: Bool?
@@ -275,7 +280,7 @@ public struct ChallengeBinding: Codable, Equatable, Sendable {
         githubRepo: String? = nil, base: String? = nil, destination: PublishDestination? = nil, sawDigest: String? = nil,
         stopRequestedAt: String? = nil, stopSettledAt: String? = nil,
         project: String? = nil, title: String? = nil, digest: String? = nil, role: String? = nil, provider: String? = nil, model: String? = nil,
-        action: String? = nil, attemptId: String? = nil, escalate: Bool? = nil,
+        on: Bool? = nil, action: String? = nil, attemptId: String? = nil, escalate: Bool? = nil,
         from: String? = nil, to: String? = nil, when: String? = nil, at: String? = nil
     ) {
         self.project = project
@@ -288,6 +293,7 @@ public struct ChallengeBinding: Codable, Equatable, Sendable {
         self.sawDigest = sawDigest
         self.stopRequestedAt = stopRequestedAt
         self.stopSettledAt = stopSettledAt
+        self.on = on
         self.action = action
         self.attemptId = attemptId
         self.escalate = escalate

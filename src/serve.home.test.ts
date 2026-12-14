@@ -59,7 +59,7 @@ test("Work's segments are the Tasks list's own counts, scoped the same way, and 
   // The rail's Work carries the one Needs-you count the server sends; its list is Work's Needs you view.
   expect(workspace.navigation.map(one => one.label)).toEqual(["Home", "Library", "Chat", "Agents", "Settings"]);
   expect(workspace.navigation[0]).toMatchObject({ label: "Home", href: "/", active: true });
-  expect(workspace.needsYou).toMatchObject({ scope: null, count: tab("needs-you").count, href: "/?view=needs-you" });
+  expect(workspace.needsYou).toMatchObject({ scope: null, count: work.needsCount, href: "/?view=needs-you" });
   // One scope for the page and its chrome: /?project=B scopes Work's list and the rail's count alike.
   for (const repo of [repoA, repoB]) {
     const scopedPage = await page(`/?project=${encodeURIComponent(repo)}`, cookie);
@@ -137,10 +137,11 @@ test("with a project open in the session, Work still covers every project, and i
   // Work covers every project; the rail's count and the list it opens say so by name.
   expect(work.project).toBeNull();
   expect(workspace.needsYou).toMatchObject({ scope: null, href: "/?view=needs-you" });
-  const list = ((await page(workspace.needsYou!.href, cookie)).view as BrowserWorkView).list;
-  expect(list.needsYou).toBe(workspace.needsYou!.count);
-  expect(list.rows.length).toBe(2);
-  expect(workspace.needsYou!.count).toBe(2);
+  // One count: the two tasks and the setup step (no builder yet), the same figure Work's Needs you view lists.
+  const needs = (await page(workspace.needsYou!.href, cookie)).view as BrowserWorkView;
+  expect(needs.needsCount).toBe(workspace.needsYou!.count);
+  expect(needs.list.rows.length).toBe(2);
+  expect(workspace.needsYou!.count).toBe(3);
 });
 
 test("before anything is filed, Work is the first-run checklist in the chat; the chat itself stays where it was", async () => {

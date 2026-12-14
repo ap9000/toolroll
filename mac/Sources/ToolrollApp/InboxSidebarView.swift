@@ -122,7 +122,7 @@ public struct InboxSidebarView: View {
                         ForEach(store.needsRows) { row in activeRow(row) }
                     } header: {
                         HStack {
-                            Text("Needs you (\(store.needsRows.count))")
+                            SidebarCountHeader(title: "Needs you", count: store.needsRows.count)
                             Spacer()
                             if store.needsRows.count > 1 { NeedsOrderMenu(order: $store.needsOrder) }
                         }
@@ -321,18 +321,22 @@ public struct InboxSidebarView: View {
     }
 
     private var historySection: some View {
-        Section("History (\(store.settledRows.count))", isExpanded: $store.isSettledExpanded) {
+        Section(isExpanded: $store.isSettledExpanded) {
             ForEach(store.settledRows.prefix(store.settledDisplayLimit)) { row in settledRow(row) }
             if store.settledRows.count > store.settledDisplayLimit {
                 Button("Show \(store.settledRows.count - store.settledDisplayLimit) more") { store.settledDisplayLimit += 15 }
             }
+        } header: {
+            SidebarCountHeader(title: "History", count: store.settledRows.count)
         }
     }
 
     private func unifiedThreadsSection(title: String, tasks: [WorkRow], chats: [AgentChatThread]) -> some View {
-        Section("\(title) (\(tasks.count + chats.count))") {
+        Section {
             ForEach(tasks) { row in activeRow(row) }
             ForEach(chats) { thread in chatThreadRow(thread) }
+        } header: {
+            SidebarCountHeader(title: title, count: tasks.count + chats.count)
         }
     }
 
@@ -684,5 +688,22 @@ private struct SidebarHoverPeekTaskRow: View {
         if isPeeking {
             isPeeking = false
         }
+    }
+}
+
+struct SidebarCountHeader: View {
+    let title: String
+    let count: Int
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(title)
+            Text("\(count)")
+                .monospacedDigit()
+                .foregroundStyle(.tertiary)
+                .contentTransition(.numericText(countsDown: true))
+                .animation(.snappy, value: count)
+        }
+        .accessibilityElement(children: .combine)
     }
 }

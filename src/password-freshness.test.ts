@@ -1,6 +1,6 @@
 /**
- * Password freshness (docs/plans/agents-cockpit.md B2): a password verified on this session in the last fifteen
- * minutes stands in for one typed now ONLY inside an allowlisted act on an allowlisted route, for that person, on a
+ * Password freshness (docs/plans/agents-cockpit.md B2): a password verified on this session in the last hour
+ * stands in for one typed now ONLY inside an allowlisted act on an allowlisted route, for that person, on a
  * direct local request, on a live session, within its window, after any Forget. An explicit identity-provider re-check
  * stands in for ONE step-up (spent by it). Every fact is read at the moment of the act. And the routes, the call sites
  * and every honouring of an empty password field are exactly where the plan says.
@@ -31,13 +31,14 @@ const read = (over: Over, op = true, by = "alex", now = NOW) =>
 const NO_STORE = {} as Store;
 
 describe("the window", () => {
-  test("only inside an allowlisted act on an allowlisted route, for that person, on a direct local live request, within fifteen minutes, after any Forget", () => {
+  test("only inside an allowlisted act on an allowlisted route, for that person, on a direct local live request, within one hour, after any Forget", () => {
     expect(read({})).toEqual({ method: "fresh-password", at: NOW - 60_000 });
     expect(read({}, false)).toBeNull();
     expect(read({}, true, "robin")).toBeNull();
     expect(read({ local: false })).toBeNull();
     expect(read({ allowlisted: false })).toBeNull();
     expect(read({ live: false })).toBeNull();
+    expect(read({ passwordAt: NOW - 59 * 60_000 })?.method).toBe("fresh-password");
     expect(read({ passwordAt: NOW - FRESH_WINDOW_MS - 1 })).toBeNull();
     expect(read({ floor: NOW - 30_000 })).toBeNull();
     expect(read({ passwordAt: null, ssoReauthAt: NOW - 120_000 })).toEqual({ method: "fresh-sso", at: NOW - 120_000 });
@@ -418,12 +419,12 @@ describe("where freshness may be honoured", () => {
       // suggestions on) are an instance operator's step-up; the rule door re-proves the session in the write.
       // server/engine-api.ts: starting a Flexible thread (pre-enable) is a person's yes to its terms card, proved as an
       // approval's is (a password typed now, or where the existing rules let it stand in, a session or the local owner's act).
-      "src/release-cli.ts": 3, "src/scope.ts": 2, "src/server/chat.ts": 5, "src/server/engine-api.ts": 4, "src/server/flows.ts": 9, "src/server/pages.ts": 2, "src/server/people-tokens.ts": 2,
+      "src/release-cli.ts": 3, "src/scope.ts": 2, "src/server/chat.ts": 5, "src/server/engine-api.ts": 4, "src/server/flows.ts": 9, "src/server/pages.ts": 2,
       // Settings → General: your own Claude sign-in for threads, checked again or removed with the ordinary step-up.
       // Spend: accepting a Direct Chat charge whose cost wasn't seen; Settings → Lead: choosing which of two saved
       // OpenRouter keys to keep. Each an instance operator's step-up (docs/every-agent-plan.md step 5).
-      "src/server/settings.ts": 29,
-      "src/server/tasks.ts": 6, "src/server/terminals.ts": 2, "src/task-outcome-cli.ts": 1 });
+      "src/server/settings.ts": 17,
+      "src/server/tasks.ts": 4, "src/server/terminals.ts": 2, "src/task-outcome-cli.ts": 1 });
     expect(using(/freshFacts\.run\(/)).toEqual(["src/device-pair.ts", "src/serve.ts", "src/server/chat.ts", "src/server/remote.ts"]);
     // chat.ts only ever CLEARS the facts, for the lead's detached turn (Passwordless: background work carries no session).
     const chatRuns = files.find(one => one.path === "src/server/chat.ts")!.text.match(/freshFacts\.run\([^,]*,/g) ?? [];
@@ -636,17 +637,12 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/pages.ts#createPagesHandlers@1": 2,
     "src/server/pages.ts#createPagesHandlers@1>fleetRetire@1": 1,
     "src/server/pages.ts#createPagesHandlers@1>onboardConfirm@1": 1,
-    "src/server/people-tokens.ts#createPeopleHandlers@1": 2,
-    "src/server/people-tokens.ts#createPeopleHandlers@1>peopleInviteRevoke@1": 1,
-    "src/server/people-tokens.ts#createPeopleHandlers@1>peopleRevoke@1": 1,
     "src/server/runtime.ts#<module>": 2,
     "src/server/settings.ts#createSettingsHandlers@1": 2,
-    "src/server/settings.ts#createSettingsHandlers@1>approvalSave@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>backupsSave@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>checksSave@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>controlAct@1><anonymous>@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>dataExport@1": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>discordAct@1><anonymous>@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>modeAct@1><anonymous>@1": 1,
     // Settings → Models (spend-dashboard slice 3): the editor's save and a preset's or switch's apply.
     "src/server/settings.ts#createSettingsHandlers@1>modelsApply@1": 1,
@@ -656,17 +652,9 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     // Results routing (slice 2): Settings → Models → Suggested's step-up acts (accept, keep, suggestions on), last in
     // the handlers so the reviewed positions above stay as they were.
     "src/server/settings.ts#createSettingsHandlers@1>modelsRuleAct@1><anonymous>@1": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>policySave@1": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>projectDelete@1": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>projectLiveView@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>pullRequestsSave@1": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>requestLimitsSave@1": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>retentionSave@1": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>slackAct@1><anonymous>@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>spendBudget@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>spendChatCharge@1": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>openRouterKeyKeep@1": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>storageAct@1><anonymous>@1": 1,
     // Settings → General: task sizing, an instance operator's step-up proved and written in one transaction.
     "src/server/settings.ts#createSettingsHandlers@1>taskSizingAct@1>saved:store.transact(_)@1": 1,
     // Settings → General: interactive agent threads, an instance operator's step-up proved and written in one transaction.
@@ -675,14 +663,11 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/settings.ts#createSettingsHandlers@1>flexibleSignInCheckAct@1>proved:store.transact(_)@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>flexibleSignInClearAct@1>removed:store.transact(_)@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>flexibleSwitchAct@1>saved:store.transact(_)@1": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>teamsAct@1><anonymous>@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>updatesAct@1><anonymous>@1": 1,
     "src/server/tasks.ts#createTasksHandlers@1": 2,
     "src/server/tasks.ts#createTasksHandlers@1>codeAct@1><anonymous>@1": 1,
     "src/server/tasks.ts#createTasksHandlers@1>taskMutation@1": 3,
     // Put away old tasks (task-tidy.md): the bulk put-away's step-up, and the runtime it reads it from.
-    "src/server/tasks.ts#createTidyHandlers@1": 2,
-    "src/server/tasks.ts#createTidyHandlers@1>applyPutAway@1": 1,
     // Live terminals: starting one is a step-up (a fresh password every time; never a remembered one).
     "src/server/terminals.ts#createTerminalHandlers@1>start@1": 1,
     // The Agents screen: an agent's own sign-in or confirmed install, proved as a terminal start is.
@@ -692,11 +677,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     // Passwordless (docs/plans/passwordless.md): reviewed new sites.
     "src/operate.ts#credentialApprover@1": 1,
     "src/scope.ts#proveCredential@1": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>telegramPairAct@1><anonymous>@1": 1,
     // "Approve it to keep it" (fast-start.ts) and a held release's Let it go on (release-next.ts): a person, proved now.
     "src/operate.ts#keepGrownCommand@1": 1,
-    "src/server/tasks.ts#createReleaseSheetHandlers@1": 2,
-    "src/server/tasks.ts#createReleaseSheetHandlers@1>goOn@1": 1,
     // `toolroll map`: Check now and a person's door for on/off, each a typed credential proved now, as `models` does.
     "src/operate.ts#mapCommand@1>runMapCommand(positional,flags,_).approver@1": 1,
     "src/operate.ts#mapCommand@1>runMapCommand(positional,flags,_).door@1": 1,
@@ -753,6 +735,10 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/store.ts#resetAccountPassword@1>store.transact(_)@1": 1,
   },
   "credential_hash": {
+    // Computer use stores and looks up the hash of a random launch credential.
+    "src/computer-use/schema.ts#<module>": 1,
+    "src/computer-use/service.ts#computerCall@1>store.transact(_)@1": 1,
+    "src/computer-use/service.ts#mintLaunch@1>store.transact(_)@1": 1,
     "src/export.ts#<module>": 2,
     "src/store-baseline.ts#<module>": 1,
     "src/store.ts#Store.accountOf@1": 2,
@@ -783,7 +769,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/browser/chime.ts#createChime@1>see@1>window.setTimeout(_,CHIME_SETTLE_MS)@1>exclusively(_)@1": 2,
     "src/browser/live-task.tsx#ActivityLine@1": 1,
     "src/browser/team-chat.tsx#<module>": 1,
-    "src/browser/team-chat.tsx#TeamChat@1><anonymous>@11>execute(send,_).then(_)@1": 1,
+    "src/browser/team-chat.tsx#TeamChat@1><anonymous>@12>execute(send,_).then(_)@1": 1,
     "src/browser/team-chat.tsx#TeamChat@1>accept:useCallback(_,_)@1": 1,
     "src/browser/team-chat.tsx#TeamChat@1>send@1": 1,
     "src/browser/team-chat.tsx#restore@1": 1,
@@ -965,7 +951,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/scope.ts#authenticateApprover@1": 1,
     "src/scope.ts#proveAccountNow@1": 1,
     "src/server/people-tokens.ts#<module>": 2,
-    "src/server/people-tokens.ts#createPeopleHandlers@1>sessionsSend@1": 1,
+    "src/server/people-tokens.ts#createPeopleHandlers@1>sessionsSend@1>store.transact(_)@1": 1,
     "src/server/remote.ts#<module>": 2,
     "src/server/remote.ts#createRemoteHandlers@1>oauthHttp:createOAuthHttp(_).confirm@1>freshFacts.run(runtime.freshFactsOf(request,who),_)@1": 1,
   },
@@ -1085,6 +1071,22 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
   },
   // Passwordless (docs/plans/passwordless.md): the credential checks and the session reading, each site reviewed.
   authenticateCredential: {
+    // Sensitive changes require a fresh credential even for an owner.
+    "src/server/people-tokens.ts#createPeopleHandlers@1>peopleInviteRevoke@1": 1,
+    "src/server/people-tokens.ts#createPeopleHandlers@1>peopleRevoke@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>approvalSave@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>policySave@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>projectDelete@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>projectLiveView@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>requestLimitsSave@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>retentionSave@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>openRouterKeyKeep@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>storageAct@1><anonymous>@1": 1,
+    "src/server/tasks.ts#createTidyHandlers@1": 2,
+    "src/server/tasks.ts#createTidyHandlers@1>applyPutAway@1": 1,
+    "src/server/tasks.ts#createReleaseSheetHandlers@1": 2,
+    "src/server/tasks.ts#createReleaseSheetHandlers@1>goOn@1": 1,
+    "src/server/settings.ts#createSettingsHandlers@1>fastApprovalsSave@1>proof@1": 1,
     // The handler runtime names it once (a plain property of the container, no longer a getter).
     "src/serve.ts#buildDecisionServer@1": 4,
     // Fast/Secure owner mode: Check agent from console requires operator credential proof in secure mode.
@@ -1097,7 +1099,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/pages.ts#createPagesHandlers@1>fleetRegister@1": 1,
     "src/server/pages.ts#createPagesHandlers@1>projectsOpen@1": 1,
     "src/server/people-tokens.ts#createPeopleHandlers@1": 2,
-    "src/server/people-tokens.ts#createPeopleHandlers@1>sessionsSend@1": 1,
+    "src/server/people-tokens.ts#createPeopleHandlers@1>sessionsSend@1>store.transact(_)@1": 1,
     "src/server/people-tokens.ts#createPeopleHandlers@1>peopleProjects@1": 1,
     "src/server/people-tokens.ts#createPeopleHandlers@1>peopleInvite@1": 1,
     "src/server/runtime.ts#<module>": 1,
@@ -1119,7 +1121,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     // or a password; turning paid fallback on always a password), reviewed.
     "src/server/settings.ts#createSettingsHandlers@1>projectFallback@1>done:store.transact(_)@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>projectFlexible@1": 1,
-    // Lead plan approval: Settings → Project → Build plans, fastOwnerMay("lead-config") or password (reviewed new site).
+    // Lead plan approval: Settings → Project → Build plans, a fresh credential (reviewed new site).
     "src/server/settings.ts#createSettingsHandlers@1>projectLeadPlans@1": 1,
     // Solo or team: "It's just me" is a credential act from a full session, proved inside the declaration's transaction.
     "src/server/settings.ts#createSettingsHandlers@1>justMe@1>said:store.transact(_)@1": 1,
@@ -1130,6 +1132,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     // Auto-approve green: Settings → Approval rules → Release approval, a password typed now (reviewed new site).
     "src/server/settings.ts#createSettingsHandlers@1>releaseApprovalSave@1": 1,
     // Finish green results automatically: Settings → Approvals and safety, a password typed now to turn it on (reviewed new site).
+    "src/server/settings.ts#createSettingsHandlers@1>computerUseSave@1>problem:changeComputerPolicy(store,who.name,repo,body.get(app),body.get(action),ctx.now,_)@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>autoFinishSave@1": 1,
     // Solo or team (Codex round 1): connections, tools and their secrets, monitoring, Full access, pull requests on, a
     // coding session's additional access and a flow's key and browser are credential acts, never the session.

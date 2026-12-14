@@ -23,6 +23,7 @@ import { existsSync, writeFileSync } from "node:fs";
 import { lstat, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { RETENTION_NOTE } from "./evidence.js";
+import { cascadeRemovedMessages, leadMessageKeys } from "./chat-v2/cascade.js";
 import { expireStaleHarnessProblems } from "./harness-problems.js";
 import { finishedTask } from "./finished-task-sql.js";
 import { lifecycleWords, NOTIFICATION_RETENTION_WORDS, sweepNotificationLifecycle, UNDER_LIFECYCLE_KEY, type NotificationLifecycleSweep } from "./notification-retention.js";
@@ -250,8 +251,9 @@ export async function sweepRetention(store: Store, evidenceRoot: string, now: Da
         team.run(one.id);
         const turn = asked.get(one.id)?.["turn"];
         if (Number(message.run(one.id, one.id).changes) === 1) {
-          // Its search copy goes with it (search never shows words the store no longer keeps).
+          // Its search copy goes with it (search never shows words the store no longer keeps), and its timeline side rows.
           searchCopy.run(`message:${one.id}`);
+          cascadeRemovedMessages(db, leadMessageKeys([one.id]));
           done.chat.count++; done.chat.bytes += one.bytes;
           if (turn !== undefined && turn !== null) ask.run(Number(turn), Number(turn));
         }

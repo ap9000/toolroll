@@ -101,8 +101,8 @@ const CASES: Case[] = [
   { name: "a password needed (no remembered password)", outcome: "refused", status: 400, approved: false, words: /requires your password/,
     setup: async (alex, id) => {
       const plan = await filed(alex, id);
-      // Sixteen minutes on: the sign-in's password no longer stands in. The form is drawn then, so its nonce is current.
-      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 16 * 60_000);
+      // Past the hour: the sign-in's password no longer stands in. The form is drawn then, so its nonce is current.
+      vi.spyOn(Date, "now").mockReturnValue(Date.now() + 61 * 60_000);
       return { nonce: nonceOf(await alex.page(id)), digest: plan.digest };
     } },
   { name: "a closed door (the task was cancelled)", outcome: "refused", status: "4xx", approved: false, words: /cancelled/,

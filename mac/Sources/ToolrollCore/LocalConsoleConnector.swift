@@ -12,6 +12,7 @@ public struct LocalSessionCredentials: Sendable, Equatable {
     public let epoch: String
     public let databasePath: String
     public let passwordSet: Bool?
+    var fullSignIn = false
 
     public init(
         origin: String,
@@ -174,7 +175,7 @@ public enum LocalConsoleConnector {
         }
     }
 
-    private static func withSocket<T>(socketPath: String, body: (Int32) -> T?) -> T? {
+    static func withSocket<T>(socketPath: String, body: (Int32) throws -> T?) rethrows -> T? {
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
         defer { Darwin.close(fd) }
@@ -203,7 +204,7 @@ public enum LocalConsoleConnector {
         guard connectResult == 0 else { return nil }
         var noSignal: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
-        return body(fd)
+        return try body(fd)
     }
 
     private static func requestOneTimeLink(socketPath: String, secret: String) -> String? {

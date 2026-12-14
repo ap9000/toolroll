@@ -2565,13 +2565,30 @@ function AutoFinishSection({ view }: { view: AutoFinishView }): React.ReactEleme
   );
 }
 
+function ComputerSetting({ name, app, repo, allowed }: { name: string; app: string; repo: string; allowed: boolean }) {
+  const label = app ? name : "Project · " + name;
+  return (
+    <SettingsSectionForm form={{
+      id: "computer-" + (app || "project"), action: "/settings/computer-use/apps",
+      hidden: { app, repo, action: allowed ? "remove" : "add" }, fields: [], save: null,
+      ...(allowed ? {} : { proof: "computer-use", confirm: app ? "Allow tasks to request " + name + " in all enabled projects" : "Allow tasks in " + name + " to request computer use" }),
+    }}>
+      <KFormRow label={label} hint={allowed ? "Allowed" : "Off"} variant="inline">
+        <KButton sm type="submit" variant="tinted" label={allowed ? "Remove" : "Allow"} />
+      </KFormRow>
+    </SettingsSectionForm>
+  );
+}
+
 export function ApprovalPageView({
+  fast,
   facts,
   projects,
   chosen,
   rules,
   release,
   autoFinish,
+  computer,
   mode,
   advanced,
   said,
@@ -2582,7 +2599,9 @@ export function ApprovalPageView({
   chosen: string;
   rules: ApprovalRulesView;
   release: ReleaseApprovalView | null;
+  fast?: import("../../fast-approvals.js").FastApprovalView | null | undefined;
   autoFinish?: AutoFinishView | null;
+  computer?: Extract<import("./settings-types.js").SettingsBrowserView, { kind: "settings-approval" }>["computer"];
   mode: string;
   advanced?: { on: boolean; modeActive: boolean; policy?: string | null } | undefined;
   said: string | null;
@@ -2591,6 +2610,21 @@ export function ApprovalPageView({
   return (
     <KSettingsShell group="approval" title="Approvals and safety" lead="How much runs without asking, and who approves the rest.">
       <SettingsAnswer said={facts.said} problem={facts.problem} />
+      {fast ? (
+        <KSettingsSection id="fast-approvals" title="Fast" lead="Unlock routine phone approvals for 1 hour. People and the lead can approve plans within saved settings. Toolroll approves releases only after all required checks pass.">
+          <KNote>Always confirm changes to people, roles, access or tokens, permanent deletion or archiving, computer viewing or control, and releases without passing checks.</KNote>
+          <details><summary>Projects ({fast.projects.length}) and phones ({fast.phones})</summary>
+            <KNote>{fast.projects.join(", ")}</KNote>
+          </details>
+          {fast.restore ? <KNote>{fast.restore}</KNote> : null}
+          {fast.problem ? <><KSwitchInput disabled label="Use Fast" checked={fast.on} /><KNote>{fast.problem}</KNote></> : (
+            <SettingsSectionForm form={{ id: "fast-approvals-form", proof: "fast-approvals", action: "/settings/fast-approvals",
+              native: true, hidden: { digest: fast.digest }, confirm: fast.on ? "Restore previous approvals" : "Turn on Fast", fields: [] }}>
+              <KSwitchInput id="fast-approvals-on" name="on" label="Use Fast" defaultChecked={fast.on} value="1" />
+            </SettingsSectionForm>
+          )}
+        </KSettingsSection>
+      ) : null}
       {facts.permission !== null || facts.quality !== null ? (
         <KSettingsSection id="defaults" title="Defaults for new tasks" lead="Approved tasks keep their own setting.">
           {facts.permission !== null ? (
@@ -2673,6 +2707,20 @@ export function ApprovalPageView({
           {release !== null ? <ReleaseApprovalSection release={release} /> : null}
           {autoFinish != null ? <AutoFinishSection view={autoFinish} /> : null}
         </>
+      )}
+
+      {computer && (
+        <KSettingsSection id="computer-use" title="Computer use" lead="Pair this Mac in the Toolroll app under Settings → Connection & Account → Computer use. Each window needs your permission.">
+          <SettingsAnswer said={null} problem={computer.problem} />
+          <h3>Apps for all enabled projects</h3>
+          {computer.apps.map(({ id, name, allowed }) => (
+            <ComputerSetting key={id} name={name} app={id} repo={chosen} allowed={allowed} />
+          ))}
+          {chosen && computer.open && <KNote>Computer use is blocked until you limit this project’s network access to allowed hosts.</KNote>}
+          {chosen && (!computer.open || computer.enabled) && (
+            <ComputerSetting name={projects.find(p => p.repo === chosen)?.name ?? chosen} app="" repo={chosen} allowed={computer.enabled} />
+          )}
+        </KSettingsSection>
       )}
 
       <KNote>
@@ -3530,7 +3578,7 @@ export function ChatApprovalConfirmPageView({ view }: { view: Extract<SettingsBr
           <p>Your own taps in your paired chat approve plans and merges until you turn this off. It doesn't expire.</p>
           <p className="recap">Limits: {view.limitsWords}.</p>
           <p className="recap">Plans written for you, protected paths, two-person rules and your organisation's policy still open in Toolroll.</p>
-          <ReauthProof kind="typed-password" field="token" fastAct="chat-approval">
+          <ReauthProof kind="typed-password" field="token">
             <KField label="Your password">
               {(ids) => (
                 <input

@@ -123,6 +123,12 @@ describe("the groups", () => {
     const viewer = { ...both, approver: false, canAnswer: false };
     expect(workNeeds(viewer, needsPage(), false).groups.flatMap(group => group.rows).map(row => row.id).sort()).toEqual(homeView(viewer).groups.flatMap(group => group.rows).map(row => row.id).sort());
     expect(workNeeds(viewer, needsPage(), false).groups.flatMap(group => group.rows).some(row => row.id.includes(":"))).toBe(false);
+    // A paired iPhone approver reads Work as a bearer viewer; the asks its read admitted and scoped (reads.ts
+    // companionAsks) are listed all the same, and nothing else changes: its task rows carry no release terms.
+    const phone = workNeeds({ ...viewer, asksAdmitted: true }, needsPage(), false).groups.flatMap(group => group.rows);
+    expect(phone.some(row => row.id === "flow:4")).toBe(true);
+    expect(phone.some(row => row.id === "release:held-1")).toBe(true);
+    expect(workNeeds({ ...viewer, asksAdmitted: true }, needsPage(), true).groups.flatMap(group => group.rows).some(row => row.id.includes(":"))).toBe(false);
     // Work's pages (Codex round 1, finding 3): its Needs you comes from the very page shown, so a later page lists the
     // later tasks, nothing repeats, every waiting task is reachable, and the other asks ride the first page only.
     const access = { principal: "operator" as const, repos: [REPO] };

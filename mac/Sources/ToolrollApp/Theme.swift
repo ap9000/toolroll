@@ -147,18 +147,29 @@ public enum ToolrollPalette {
         WorkspaceThemeEngine.shared.appearance.value.palette
     }
 
-    public static var ground: Color { DesignTokens.surfaceWindow }
-    public static var paper: Color { DesignTokens.surfaceCell }
-    public static var raised: Color { DesignTokens.surfaceRaised }
-    public static var ink: Color { DesignTokens.textPrimary }
+    private static var custom: CustomThemePalette? { WorkspaceThemeEngine.shared.config.effectiveCustomPalette }
+    private static func pick(_ key: KeyPath<CustomThemePalette, String?>, _ token: Color) -> Color {
+        themed(custom, key, token)
+    }
+
+    nonisolated static func themed(_ custom: CustomThemePalette?, _ key: KeyPath<CustomThemePalette, String?>, _ token: Color) -> Color {
+        guard let custom, let hex = custom[keyPath: key], let color = Color(themeHex: hex) else { return token }
+        return color
+    }
+
+    public static var ground: Color { pick(\.ground, DesignTokens.surfaceWindow) }
+    public static var paper: Color { pick(\.paper, DesignTokens.surfaceCell) }
+    public static var raised: Color { pick(\.raised, DesignTokens.surfaceRaised) }
+    public static var field: Color { pick(\.fill, DesignTokens.surfaceField) }
+    public static var ink: Color { pick(\.ink, DesignTokens.textPrimary) }
     public static var inverseInk: Color { DesignTokens.surfaceContent }
-    public static var muted: Color { DesignTokens.textSecondary }
-    public static var line: Color { DesignTokens.separator }
-    public static var inputLine: Color { DesignTokens.separator }
-    public static var live: Color { DesignTokens.statusWorking }
-    public static var success: Color { DesignTokens.statusDone }
-    public static var danger: Color { DesignTokens.statusFailed }
-    public static var warning: Color { DesignTokens.statusNeeds }
+    public static var muted: Color { pick(\.muted, DesignTokens.textSecondary) }
+    public static var line: Color { pick(\.line, DesignTokens.separator) }
+    public static var inputLine: Color { pick(\.line, DesignTokens.separator) }
+    public static var live: Color { pick(\.live, DesignTokens.statusWorking) }
+    public static var success: Color { pick(\.success, DesignTokens.statusDone) }
+    public static var danger: Color { pick(\.danger, DesignTokens.statusFailed) }
+    public static var warning: Color { pick(\.warning, DesignTokens.statusNeeds) }
     public static var signal: Color {
         WorkspaceThemeEngine.shared.appearance.value.action
     }
@@ -170,9 +181,9 @@ public enum ToolrollPalette {
     }
     public static var codeBg: Color { theme.colors.surfaceContent }
     public static var composer: Color { DesignTokens.surfaceRaised }
-    public static var selection: Color { WorkspaceThemeEngine.shared.appearance.value.accentChoice == .system ? DesignTokens.selection : signalSoft }
-    public static var chatBubble: Color { theme == .system ? raised : theme.colors.surfaceContent }
-    public static var chatBubbleInk: Color { ink }
+    public static var selection: Color { pick(\.selection, WorkspaceThemeEngine.shared.appearance.value.accentChoice == .system ? DesignTokens.selection : signalSoft) }
+    public static var chatBubble: Color { pick(\.chatBubble, theme == .system ? raised : theme.colors.surfaceContent) }
+    public static var chatBubbleInk: Color { pick(\.chatBubbleInk, ink) }
     public static var chatBubbleBorder: Color { .clear }
     static var terminal: ThemeColors { theme.colors }
 }
@@ -595,5 +606,15 @@ private struct DismissSheetOnOutsideClickModifier: ViewModifier {
 public extension View {
     func dismissSheetOnOutsideClick() -> some View {
         modifier(DismissSheetOnOutsideClickModifier())
+    }
+}
+
+extension Color {
+    init?(themeHex raw: String) {
+        var hex = raw.trimmingCharacters(in: .whitespaces)
+        if hex.hasPrefix("#") { hex.removeFirst() }
+        if hex.count == 3 { hex = hex.map { "\($0)\($0)" }.joined() }
+        guard hex.count == 6, let value = UInt32(hex, radix: 16) else { return nil }
+        self.init(.sRGB, red: Double((value >> 16) & 0xFF) / 255, green: Double((value >> 8) & 0xFF) / 255, blue: Double(value & 0xFF) / 255)
     }
 }

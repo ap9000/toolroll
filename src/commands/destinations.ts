@@ -1,6 +1,6 @@
 /** Every place a person might look for, by the name they'd type; `also` holds the other words that should find it. */
 export const DESTINATIONS: readonly (readonly [title: string, href: string, where: string, also?: string])[] = [
-  ["Keyboard Shortcuts", "/settings?section=shortcuts", "Settings", "keys hotkeys rebind"],
+  ["Keyboard shortcuts", "/settings?section=shortcuts", "Settings", "keys hotkeys rebind"],
   ["Computers", "/settings/computers", "Settings → Computers", "builder builders runner fleet connect toolroll up register retire start a builder"],
   ["Models", "/settings/models", "Settings → Agents and models", "planner builder reviewer opus sonnet haiku codex model per phase"],
   ["Lead and subagents", "/settings/lead", "Settings → Agents and models", "lead chat subagent"],
@@ -10,7 +10,7 @@ export const DESTINATIONS: readonly (readonly [title: string, href: string, wher
   ["Learning", "/settings/learning", "Settings → Agents and models", "lessons"],
   ["Chat apps", "/settings/alerts#chat-apps", "Settings → Chat apps and alerts", "telegram slack discord teams phone"],
   ["Operating mode", "/mode", "Settings → Approvals and safety", "hands-off mode"],
-  ["Approval rules", "/settings/approval", "Settings → Approvals and safety", "automatic approval auto-approve"],
+  ["Approval rules", "/settings/approval", "Settings → Approvals and safety", "automatic approval auto-approve Fast passkey Face ID"],
   ["Policy", "/settings/policy", "Settings → Approvals and safety", "protected paths"],
   ["Checks", "/settings/checks", "Settings → Approvals and safety", "tests release check"],
   ["Pull requests", "/settings/pull-requests", "Settings → Projects", "github publish merge"],
