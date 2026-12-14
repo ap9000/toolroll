@@ -379,10 +379,6 @@ struct ToolrollMacApp: App {
 
                 Divider()
 
-                Button("Toggle Live Terminal") {
-                    store.toggleInspector(tab: .terminal)
-                }
-
                 Button("Toggle Diff Inspector") {
                     store.toggleInspector(tab: .diff)
                 }
@@ -428,11 +424,11 @@ struct ToolrollMacApp: App {
                     .disabled(store.selectedChatThread == nil)
 
                     Button("Open Shell in Project") {
-                        if let project = store.selectedChatThread?.projectName ?? store.selectedRow?.project ?? store.activeProject {
-                            Task { await store.startProjectTerminal(project: project, program: "shell") }
+                        if let project = store.terminalProject {
+                            store.openNewTerminal(project: project)
                         }
                     }
-                    .disabled((store.selectedChatThread?.projectName ?? store.selectedRow?.project ?? store.activeProject) == nil)
+                    .disabled(!store.supportsProjectTerminals || store.terminalProject == nil)
 
                     Divider()
 

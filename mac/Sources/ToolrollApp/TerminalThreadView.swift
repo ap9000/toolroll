@@ -3,10 +3,10 @@ import ToolrollCore
 
 struct StandaloneTerminalThreadView: View {
     @Bindable var store: WorkbenchStore
-    let terminalId: String
+    let terminalId: String?
 
     var body: some View {
-        let primarySession = store.terminalStore.session(for: terminalId)
+        let primarySession = terminalId.flatMap { store.terminalStore.session(for: $0) }
         let primarySummary = store.terminalSummary(forId: terminalId)
 
         VStack(spacing: 0) {
@@ -40,7 +40,7 @@ struct StandaloneTerminalThreadView: View {
                         session: primarySession,
                         summary: primarySummary,
                         inMainPane: true,
-                        projectOverride: primarySummary?.project ?? primarySession?.project
+                        projectOverride: store.terminalDraftProject ?? primarySummary?.repo ?? primarySession?.project
                     )
                     .frame(minWidth: 280, maxWidth: .infinity, maxHeight: .infinity)
 
@@ -50,7 +50,7 @@ struct StandaloneTerminalThreadView: View {
                         summary: store.terminalSummary(forId: store.terminalStore.splitTerminalId),
                         inMainPane: true,
                         isSplitSecondary: true,
-                        projectOverride: primarySummary?.project ?? primarySession?.project,
+                        projectOverride: store.terminalDraftProject ?? primarySummary?.repo ?? primarySession?.project,
                         onCloseSplit: {
                             store.closeTerminalSplit()
                         }
@@ -63,7 +63,7 @@ struct StandaloneTerminalThreadView: View {
                     session: primarySession,
                     summary: primarySummary,
                     inMainPane: true,
-                    projectOverride: primarySummary?.project ?? primarySession?.project
+                    projectOverride: store.terminalDraftProject ?? primarySummary?.repo ?? primarySession?.project
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }

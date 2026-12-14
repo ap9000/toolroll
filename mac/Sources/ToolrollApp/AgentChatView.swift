@@ -168,17 +168,18 @@ public struct AgentChatView: View {
                 HairlineDivider()
             }
 
-            if store.chatThreadViewMode == .terminal {
+            if store.chatMode(for: thread.id) == .terminal {
                 LiveTerminalPaneView(
                     store: store,
                     session: store.terminalSession(forChatThreadId: thread.id),
                     summary: store.terminalSummary(forChatThreadId: thread.id),
                     inMainPane: true,
                     projectOverride: thread.projectName,
-                    threadKey: TerminalSessionStore.chatThreadKey(thread.id)
+                    threadKey: TerminalSessionStore.chatThreadKey(thread.id),
+                    isFocused: paneFocused != false
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if store.chatThreadViewMode == .split {
+            } else if store.chatMode(for: thread.id) == .split {
                 HSplitView {
                     structuredChatPane
                         .frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
@@ -192,9 +193,10 @@ public struct AgentChatView: View {
                         threadKey: TerminalSessionStore.chatThreadKey(thread.id),
                         onCloseSplit: {
                             withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
-                                store.setChatThreadViewMode(.chat)
+                                store.setChatThreadViewMode(.chat, for: thread.id)
                             }
-                        }
+                        },
+                        isFocused: paneFocused != false
                     )
                     .frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -204,7 +206,7 @@ public struct AgentChatView: View {
         }
         .background(ToolrollPalette.ground)
         .onAppear {
-            if store.chatThreadViewMode == .chat {
+            if store.chatMode(for: thread.id) == .chat && paneFocused != false {
                 replyFocused = true
             }
             if !thread.id.hasPrefix("pending-") {
@@ -265,43 +267,16 @@ public struct AgentChatView: View {
     }
 
     private var chatModeGlassSwitch: some View {
-        let termState = store.terminalStore.terminalState(forChatThreadId: thread.id)
-        return HStack(spacing: 2) {
-            ForEach(ChatThreadViewMode.allCases) { mode in
-                let selected = store.chatThreadViewMode == mode
-                Button {
-                    withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
-                        store.setChatThreadViewMode(mode)
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        if mode == .terminal, let termState, termState.isRunning {
-                            Circle()
-                                .fill(termState.isControlling ? ToolrollPalette.success : ToolrollPalette.live)
-                                .frame(width: 5, height: 5)
-                        }
-                        Text(mode.rawValue)
-                            .font(.system(size: 11, weight: selected ? .semibold : .medium))
-                            .foregroundStyle(selected ? ToolrollPalette.ink : ToolrollPalette.muted)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .padding(.horizontal, 9)
-                    .frame(height: 21)
-                    .background(
-                        selected ? Color.white.opacity(0.14) : Color.clear,
-                        in: Capsule()
-                    )
-                    .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .contentShape(Capsule())
-            }
+        Picker("Thread view", selection: Binding(
+            get: { store.chatMode(for: thread.id) },
+            set: { store.setChatThreadViewMode($0, for: thread.id) }
+        )) {
+            ForEach(ChatThreadViewMode.allCases) { mode in Text(mode.rawValue).tag(mode) }
         }
-        .padding(2)
-        .toolrollGlassCapsule(interactive: true)
+        .labelsHidden()
+        .pickerStyle(.segmented)
         .fixedSize()
-        .help("Chat, Terminal (⌘T), or side-by-side Split (⌥⌘T)")
+        .help("Chat or Terminal (⌘T), Split (⌥⌘T)")
     }
 
     private var workspaceStatusStrip: some View {
@@ -1319,7 +1294,7 @@ public struct AgentChatView: View {
             .lineLimit(1...6)
             .focused($replyFocused)
             .onChange(of: paneFocused) { _, focused in
-                if focused == true { replyFocused = true }
+                replyFocused = focused == true && store.chatMode(for: thread.id) == .chat
             }
             .draftHistory(store: store, thread: "chat:" + thread.id, focused: replyFocused, draft: Binding(
                 get: { store.chatReplyDrafts[thread.id] ?? ComposerDraft() },

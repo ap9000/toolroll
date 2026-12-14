@@ -246,6 +246,7 @@ public final class WorkbenchStore {
             if !activeProfile.isDemo { preferences.set(isInspectorVisible, forKey: "toolroll.inspectorVisible") }
             roadmapController.isInspectorVisible = isInspectorVisible
             if !isInspectorVisible {
+                drawerFocused = false
                 detachHiddenTerminals()
             }
         }
@@ -253,6 +254,7 @@ public final class WorkbenchStore {
     public var inspectorTab: InspectorTab = .diff {
         didSet {
             if inspectorTab != oldValue && inspectorTab != .terminal {
+                drawerFocused = false
                 detachHiddenTerminals()
             }
         }
@@ -302,7 +304,44 @@ public final class WorkbenchStore {
     public private(set) var sharedBrowserError: String? = nil
     public var taskViewMode: TaskViewMode = .activity
     public var chatThreadViewMode: ChatThreadViewMode = .chat
-    public var selectedTerminalId: String? = nil
+    public var selectedTerminalId: String? {
+        didSet {
+            terminalDraftProject = nil
+            if oldValue != selectedTerminalId {
+                isTerminalSplitOpen = false
+                terminalStore.splitTerminalId = nil
+                secondaryTerminalFocused = false
+            }
+        }
+    }
+    private(set) var terminalDraftProject: String?
+    var showingStandaloneTerminal: Bool { selectedTerminalId != nil || terminalDraftProject != nil }
+    private enum TerminalOrigin {
+        case chat(String), task(String), history(String), home(Bool), workspace(WorkspaceMode)
+    }
+    private var terminalOrigin: TerminalOrigin?
+    var secondaryTerminalFocused = false
+    var drawerFocused = false
+    var drawerTerminalId: String?
+    var drawerTaskId: String?
+    var drawerProgram = "shell"
+    var pendingEndTerminalId: String?
+    var terminalDragScope = UUID()
+    private var otherChatModes: [String: ChatThreadViewMode] = [:]
+    private var reattaching = Set<String>()
+    var supportsProjectTerminals: Bool { activeProfile.isDemo || isLocalSession }
+    var terminalProject: String? {
+        selectedChatThread?.projectName ?? selectedRow?.project ?? activeProject ?? selectedProject
+    }
+
+    func terminalProjects(matching project: String?) -> [String] {
+        if activeProfile.isDemo { return [project.flatMap { $0.isEmpty ? nil : $0 } ?? "toolroll"] }
+        let projects = terminalsResponse?.projects ?? []
+        guard let project, !project.isEmpty else { return projects.map(\.path) }
+        if project.hasPrefix("/") { return projects.filter { $0.path == project }.map(\.path) }
+        return projects.filter { $0.name == project }.map(\.path)
+    }
+
     public var isTerminalSplitOpen: Bool = false
     public var terminalIsScratch: Bool = false
     @ObservationIgnored private var terminalStartInFlight = Set<String>()
@@ -322,13 +361,12 @@ public final class WorkbenchStore {
     public var bulkSelection: Set<String> = []
     var bulkAnchorId: String?
     public var settledDisplayLimit: Int = 10
-    public var isCliThreadsExpanded: Bool = true
+    public var isCliThreadsExpanded: Bool = false
     public var cliThreadsDisplayLimit: Int = 10
     public private(set) var discoveredGitRepos: [DiscoveredGitRepo] = []
     public internal(set) var projectsRead: ProjectsResponse?
     public private(set) var localCliThreads: [LocalCliThread] = []
     public var selectedCliThreadId: String? = nil
-    public private(set) var selectedCliThreadMessages: [LocalCliMessage] = []
     public var pendingComposerDraft: String? = nil
     public var workDraft = ComposerDraft()
     public var workDraftText: String {
@@ -500,7 +538,26 @@ public final class WorkbenchStore {
     public private(set) var openArtifacts: [WorkbenchArtifact] = []
     public var activeArtifactId: String? = nil
 
-    public let terminalStore = TerminalSessionStore()
+    public let terminalStore = TerminalSessionStore(surfaceFactory: { WorkbenchSurfaces.make() })
+    private(set) var terminalsAwaitingReconnect: Set<String> = []
+
+    func terminalEngineChanged() {
+        terminalsAwaitingReconnect = Set(terminalStore.sessions.keys.filter {
+            $0 != activeAgentSetupTerminalId && terminalStore.session(for: $0)?.isExited != true
+        })
+    }
+
+    func reconnectTerminals() async {
+        let generation = terminalStore.sessionGeneration
+        for id in terminalsAwaitingReconnect.intersection(visibleTerminalIds) {
+            guard generation == terminalStore.sessionGeneration else { return }
+            guard id != activeAgentSetupTerminalId, visibleTerminalIds.contains(id),
+                  terminalStore.session(for: id)?.isExited != true else { continue }
+            detachTerminal(id: id)
+            await reattachTerminal(id: id, makeActive: terminalStore.activeTerminalId == id)
+        }
+    }
+
     let computerUse = ComputerUseSession()
     @ObservationIgnored private let viewPanel = ComputerUsePanel()
     @ObservationIgnored private var computerEvents = Set<AnyCancellable>()
@@ -515,12 +572,25 @@ public final class WorkbenchStore {
         activeAgentSetupTerminalId.flatMap { terminalStore.session(for: $0) }
     }
 
+    var drawerVisible: Bool { isInspectorVisible && inspectorTab == .terminal && !isSetupOpen }
+    var drawerSessionId: String? {
+        guard let id = drawerTerminalId, id != activeAgentSetupTerminalId,
+              !canvasTerminalIds.contains(id), !terminalStore.paneOwnedTerminalIds.contains(id),
+              terminalStore.terminalState(forTerminalId: id) != nil else { return nil }
+        return id
+    }
+
     public var visibleTerminalIds: Set<String> {
+        var ids = canvasTerminalIds
+        if let id = activeAgentSetupTerminalId { ids.insert(id) }
+        if drawerVisible, let id = drawerSessionId { ids.insert(id) }
+        return ids
+    }
+
+    private var canvasTerminalIds: Set<String> {
         var ids = Set<String>()
-        if let setupId = activeAgentSetupTerminalId {
-            ids.insert(setupId)
-        }
-        if workspaceMode == .workbench {
+        guard workspaceMode == .workbench, !isSetupOpen else { return ids }
+        if paneWorkspace.zoomedPane == nil || paneWorkspace.zoomedPane?.content == .activeWork {
             if let selectedTerm = selectedTerminalId {
                 ids.insert(selectedTerm)
                 if isTerminalSplitOpen, let split = terminalStore.splitTerminalId, split != selectedTerm {
@@ -530,39 +600,48 @@ public final class WorkbenchStore {
                 if let bound = terminalStore.terminalId(forChatThreadId: chatId) {
                     ids.insert(bound)
                 }
-            } else if let taskId = selectedTaskId, taskViewMode != .activity {
-                if let bound = terminalStore.terminalId(forTaskId: taskId) {
+            } else if selectedChatThreadId == nil, let taskId = selectedTaskId, taskViewMode != .activity {
+                if let bound = taskTerminalId(taskId) {
                     ids.insert(bound)
                 }
             }
         }
-        if isInspectorVisible && inspectorTab == .terminal, let active = terminalStore.activeTerminalId {
-            ids.insert(active)
-        }
-        if workspaceMode == .workbench {
-            for pane in paneWorkspace.allLeaves {
-                guard case .terminal = pane.content else { continue }
-                if let paneTerminal = terminalStore.terminalId(forPane: pane.id, project: paneTerminalProject(pane)) {
-                    ids.insert(paneTerminal)
-                }
+        for pane in paneWorkspace.allLeaves where paneWorkspace.zoomedPaneId == nil || paneWorkspace.zoomedPaneId == pane.id {
+            if case .terminal = pane.content, let id = terminalStore.terminalId(forPane: pane.id, project: paneTerminalProject(pane)) {
+                ids.insert(id)
+            }
+            if case .agentChat(let chat) = pane.content, chat != selectedChatThreadId,
+               chatMode(for: chat) != .chat, let id = terminalStore.terminalId(forChatThreadId: chat) {
+                ids.insert(id)
             }
         }
         return ids
     }
 
     public func detachHiddenTerminals() {
+        // A session has one native view. When its thread takes it back, close
+        // the drawer instead of replacing that view with another Start button.
+        if drawerVisible, let id = drawerTerminalId, canvasTerminalIds.contains(id) {
+            isInspectorVisible = false
+            return
+        }
         terminalStore.detachAll(except: visibleTerminalIds)
+    }
+
+    var drawerCandidates: [TerminalSummary] {
+        let excluded = canvasTerminalIds.union(terminalStore.paneOwnedTerminalIds)
+        return terminalStore.summaries.filter { !excluded.contains($0.id) && $0.id != activeAgentSetupTerminalId }
     }
 
     public var standaloneTerminalRows: [TerminalSummary] {
         var items: [TerminalSummary] = []
         var seen = Set<String>()
-        let activeTaskIds = Set(workRowsResponse.rows.map(\.id))
+        let activeTaskIds = Set(workRowsResponse.rows.compactMap { taskTerminalId($0.id) })
         let boundToChatIds = Set(chatThreads.compactMap { terminalStore.terminalId(forChatThreadId: $0.id) })
             .union(terminalStore.paneOwnedTerminalIds)
 
         for summary in terminalStore.summaries {
-            if let taskId = summary.task, activeTaskIds.contains(taskId) {
+            if activeTaskIds.contains(summary.id) || summary.id == activeAgentSetupTerminalId {
                 continue
             }
             if boundToChatIds.contains(summary.id) {
@@ -576,7 +655,7 @@ public final class WorkbenchStore {
 
         if activeProfile.isDemo {
             for (id, session) in terminalStore.sessions where !seen.contains(id) {
-                if let taskId = session.taskId, activeTaskIds.contains(taskId) { continue }
+                if activeTaskIds.contains(id) { continue }
                 if boundToChatIds.contains(id) { continue }
                 let project = session.project.isEmpty ? "toolroll" : session.project
                 if matchesSidebarFilter(project: project, queryTarget: "\(session.program) \(project) \(session.branch)") {
@@ -616,25 +695,47 @@ public final class WorkbenchStore {
         return true
     }
 
+    func taskBuildRun(_ taskId: String) -> Int? {
+        guard let cards = stepCards, cards.task.id == taskId else { return nil }
+        let builds = cards.cards.filter { $0.label.localizedCaseInsensitiveContains("build") }.flatMap(\.runs)
+        if let selectedLiveRunId, builds.contains(selectedLiveRunId) { return selectedLiveRunId }
+        return cards.review?.run ?? builds.max()
+    }
+
+    func taskTerminalId(_ taskId: String) -> String? {
+        let run = taskBuildRun(taskId)
+        let owned = terminalStore.paneOwnedTerminalIds
+        let key = TerminalSessionStore.taskThreadKey(taskId)
+        if let id = terminalStore.boundTerminalId(forThreadKey: key), !owned.contains(id) {
+            guard let summary = terminalStore.summariesById[id] else { return id }
+            if summary.run == run || run == nil || !isLocalSession { return id }
+        }
+        let matches = terminalStore.summaries.filter {
+            $0.task == taskId && !owned.contains($0.id) && (run == nil || $0.run == run || !isLocalSession)
+        }
+        let live = matches.filter { $0.endedAt == nil }
+        return live.count == 1 ? live.first?.id : (matches.count == 1 ? matches.first?.id : nil)
+    }
+
     public func terminalSession(forTaskId taskId: String) -> LiveTerminalSession? {
-        if let id = terminalStore.terminalId(forTaskId: taskId) {
-            return terminalStore.session(for: id)
-        }
-        if terminalStore.activeSession?.taskId == taskId {
-            return terminalStore.activeSession
-        }
-        return nil
+        taskTerminalId(taskId).flatMap { terminalStore.session(for: $0) }
     }
 
     /// The terminal the app menu's Take/Release Terminal Control acts on: the one on screen in front.
     public var commandTerminalSession: LiveTerminalSession? {
+        if drawerFocused && drawerVisible { return drawerSessionId.flatMap { terminalStore.session(for: $0) } }
+        if let focused = paneWorkspace.focusedPane, case .agentChat(let id) = focused.content {
+            return chatMode(for: id) == .chat ? nil : terminalSession(forChatThreadId: id)
+        }
         if let focused = paneWorkspace.focusedPane, case .terminal = focused.content, paneWorkspace.isSplit {
             return paneTerminalSession(for: focused)
         }
+        guard paneWorkspace.isPrimaryWorkFocused else { return nil }
+        if secondaryTerminalFocused && isTerminalSplitOpen { return terminalStore.splitSession }
         if let terminalId = selectedTerminalId { return terminalStore.session(for: terminalId) }
         if let chatId = selectedChatThreadId, chatThreadViewMode != .chat { return terminalSession(forChatThreadId: chatId) }
         if let taskId = selectedTaskId, taskViewMode != .activity { return terminalSession(forTaskId: taskId) }
-        return terminalStore.activeSession
+        return nil
     }
 
     public func terminalSession(forChatThreadId threadId: String) -> LiveTerminalSession? {
@@ -758,7 +859,6 @@ public final class WorkbenchStore {
         pendingDroppedFolderURL = nil
         localCliThreads = []
         selectedCliThreadId = nil
-        selectedCliThreadMessages = []
         selectedChatThreadId = nil
         directChatAlerts = []
         openArtifacts = []
@@ -1964,7 +2064,7 @@ public final class WorkbenchStore {
         return merged
     }
 
-    public var isShowingWorkHome: Bool { !isComposingNewWork && selectedTaskId == nil && selectedCliThreadId == nil && selectedChatThreadId == nil && selectedTerminalId == nil }
+    public var isShowingWorkHome: Bool { !isComposingNewWork && selectedTaskId == nil && selectedCliThreadId == nil && selectedChatThreadId == nil && !showingStandaloneTerminal }
 
     public var selectedChatThread: AgentChatThread? {
         guard let id = selectedChatThreadId else { return nil }
@@ -1994,6 +2094,7 @@ public final class WorkbenchStore {
         pastLeadChat = nil
         if let current = selectedTaskId { backStack.append(current); forwardStack.removeAll() }
         workspaceMode = .workbench
+        drawerFocused = false
         paneWorkspace.focusPrimaryWork()
         isComposingNewWork = false
         selectedCliThreadId = nil
@@ -2061,6 +2162,7 @@ public final class WorkbenchStore {
 
     public func selectChatThread(_ id: String) {
         workspaceMode = .workbench
+        drawerFocused = false
         paneWorkspace.focusPrimaryWork()
         isComposingNewWork = false
         selectedCliThreadId = nil
@@ -2165,14 +2267,16 @@ public final class WorkbenchStore {
                 return nil
             })
             terminalStore.releasePaneTerminals(keeping: terminalPanes)
+            if oldValue.zoomedPaneId != paneWorkspace.zoomedPaneId || oldValue.allLeaves != paneWorkspace.allLeaves {
+                detachHiddenTerminals()
+            }
         }
     }
 
     /// The project a terminal pane runs in: the one it was opened for, else the current workspace project.
     public func paneTerminalProject(_ pane: WorkbenchPane) -> String? {
         guard case .terminal(_, let project) = pane.content else { return nil }
-        let raw = project ?? activeProject ?? selectedProject ?? allProjects.first
-        return raw.map { URL(fileURLWithPath: $0).lastPathComponent }
+        return project
     }
 
     public func paneTerminalSession(for pane: WorkbenchPane) -> LiveTerminalSession? {
@@ -2209,7 +2313,6 @@ public final class WorkbenchStore {
         await startProjectTerminal(
             project: paneProject ?? project,
             program: program,
-            reuseExisting: false,
             openDrawer: false,
             threadKey: key,
             inSplitPane: false,
@@ -2236,8 +2339,10 @@ public final class WorkbenchStore {
             existing: paneWorkspace.allLeaves.map(\.content),
             chatThreadIds: chatThreads.map(\.id).filter { $0 != selectedChatThread?.id },
             cliThreadIds: localCliThreads.map(\.id),
-            terminalProject: .some(project)
+            terminalProject: supportsProjectTerminals ? .some(project) : nil
         )
+        if case .terminal = nextContent, !supportsProjectTerminals { return }
+        drawerFocused = false
         paneWorkspace.split(paneId: id, axis: axis, newContent: nextContent)
     }
 
@@ -2254,14 +2359,17 @@ public final class WorkbenchStore {
     }
 
     public func focusPane(id: UUID) {
+        drawerFocused = false
         paneWorkspace.focus(paneId: id)
     }
 
     public func focusNextPane() {
+        drawerFocused = false
         paneWorkspace.focusAdjacent(step: 1)
     }
 
     public func focusPreviousPane() {
+        drawerFocused = false
         paneWorkspace.focusAdjacent(step: -1)
     }
 
@@ -3218,19 +3326,20 @@ public final class WorkbenchStore {
         }
     }
 
-    public func selectCliThread(_ thread: LocalCliThread) {
-        guard !activeProfile.isDemo else { return }
-        isComposingNewWork = false
-        workspaceMode = .workbench
-        selectedCliThreadId = thread.id
-        selectedCliThreadMessages = []
-        Task.detached(priority: .userInitiated) {
-            let msgs = LocalWorkspaceDiscovery.loadCliThreadMessages(thread: thread, limit: 80)
-            await MainActor.run { [weak self] in
-                guard let self, self.selectedCliThreadId == thread.id else { return }
-                self.selectedCliThreadMessages = msgs
-            }
+    func loadCliHistory() {
+        guard isLocalSession, !activeProfile.isDemo else { return }
+        let generation = terminalStore.sessionGeneration
+        Task {
+            let threads = await Task.detached(priority: .utility) { LocalWorkspaceDiscovery.scanCliThreads() }.value
+            guard isLocalSession, generation == terminalStore.sessionGeneration else { return }
+            localCliThreads = threads
         }
+    }
+
+    public func selectCliThread(_ thread: LocalCliThread) {
+        guard isLocalSession, !activeProfile.isDemo, localCliThreads.contains(thread) else { return }
+        openWorkHome()
+        selectedCliThreadId = thread.id
     }
 
     public func continueCliThreadAsTask(_ thread: LocalCliThread) async {
@@ -3302,6 +3411,13 @@ public final class WorkbenchStore {
         if isInspectorVisible && inspectorTab == tab {
             isInspectorVisible = false
         } else {
+            if tab == .terminal {
+                let last = drawerSessionId ?? terminalStore.activeTerminalId.flatMap { id in
+                    canvasTerminalIds.contains(id) || terminalStore.paneOwnedTerminalIds.contains(id) ? nil : id
+                }
+                showTerminalDrawer(id: last, task: last == drawerTerminalId ? drawerTaskId : nil)
+                return
+            }
             inspectorTab = tab
             isInspectorVisible = true
             if tab == .artifact {
@@ -4128,6 +4244,19 @@ public final class WorkbenchStore {
 
     private func resetTerminalWorkspaceState(for nextClient: ToolrollClient?) {
         terminalStore.reset(for: nextClient)
+        terminalsAwaitingReconnect.removeAll()
+        drawerFocused = false
+        drawerTerminalId = nil
+        drawerTaskId = nil
+        pendingEndTerminalId = nil
+        terminalOrigin = nil
+        terminalDragScope = UUID()
+        isCliThreadsExpanded = false
+        otherChatModes.removeAll()
+        reattaching.removeAll()
+        paneWorkspace = PaneWorkspaceState()
+        localCliThreads = []
+        selectedCliThreadId = nil
         terminalsResponse = nil
         activeAgentSetupTerminalId = nil
         activeAgentSetupTitle = nil
@@ -4405,6 +4534,7 @@ public final class WorkbenchStore {
 
     public func selectTask(_ taskId: String, recordHistory: Bool = true) async {
         workspaceMode = .workbench
+        drawerFocused = false
         paneWorkspace.focusPrimaryWork()
         if recordHistory && (selectedTaskId != taskId || isComposingNewWork) {
             backStack.append(isComposingNewWork ? nil : selectedTaskId)
@@ -4442,9 +4572,8 @@ public final class WorkbenchStore {
 
     public func selectLiveRun(_ runId: Int) async {
         selectedLiveRunId = runId
-        if let cached = liveRunRecordsById[runId] {
-            liveRunRecords = cached
-        }
+        liveRunRecords = liveRunRecordsById[runId] ?? []
+        detachHiddenTerminals()
         if let cachedSub = liveRunSubRecordsById[runId] {
             liveRunSubRecords = cachedSub
         } else {
@@ -4610,7 +4739,7 @@ public final class WorkbenchStore {
                 selectedDiffPath = firstPath
                 selectedDiffFile = DemoFixtures.diffFile(path: firstPath)
             }
-            if taskId == "t-handoff-rebase" && terminalStore.terminalId(forTaskId: taskId) == nil {
+            if taskId == "t-handoff-rebase" && taskTerminalId(taskId) == nil {
                 _ = try? terminalStore.attachDemo(
                     terminalId: "demo-term-\(taskId)",
                     taskId: taskId,
@@ -5347,6 +5476,112 @@ public final class WorkbenchStore {
         }
     }
 
+    func openNewTerminal(project: String?) {
+        guard supportsProjectTerminals, !isSetupOpen else { return }
+        presentStandalone(id: nil)
+        terminalDraftProject = project ?? ""
+    }
+
+    private func presentStandalone(id: String?) {
+        if !showingStandaloneTerminal {
+            if workspaceMode != .workbench { terminalOrigin = .workspace(workspaceMode) }
+            else if let chat = selectedChatThreadId { terminalOrigin = .chat(chat) }
+            else if let task = selectedTaskId { terminalOrigin = .task(task) }
+            else if let history = selectedCliThreadId { terminalOrigin = .history(history) }
+            else { terminalOrigin = .home(isComposingNewWork) }
+        }
+        workspaceMode = .workbench
+        paneWorkspace.focusPrimaryWork()
+        drawerFocused = false
+        isComposingNewWork = false
+        selectedCliThreadId = nil
+        selectedChatThreadId = nil
+        selectedTaskId = nil
+        selectedTerminalId = id
+        terminalStore.activeTerminalId = id
+        if notice?.kind == .info { notice = nil }
+        detachHiddenTerminals()
+    }
+
+    func leaveStandaloneTerminal() {
+        selectedTerminalId = nil
+        let origin = terminalOrigin
+        terminalOrigin = nil
+        switch origin {
+        case .chat(let id) where chatThreads.contains(where: { $0.id == id }):
+            selectChatThread(id)
+        case .task(let id):
+            // Opening a standalone shell leaves the selected build and activity cursor intact.
+            if stepCards?.task.id == id {
+                selectedTaskId = id
+                setTaskViewMode(.activity)
+                restartSSE()
+            } else {
+                Task { await selectTask(id, recordHistory: false) }
+            }
+        case .history(let id):
+            if let thread = localCliThreads.first(where: { $0.id == id }) { selectCliThread(thread) }
+            else { openWorkHome() }
+        case .workspace(let mode): workspaceMode = mode
+        case .home(let composing): isComposingNewWork = composing
+        default: openWorkHome()
+        }
+        detachHiddenTerminals()
+    }
+
+    func showTerminalDrawer(id: String?, task: String? = nil) {
+        drawerTerminalId = id
+        drawerTaskId = task == selectedTaskId ? task : nil
+        inspectorTab = .terminal
+        isInspectorVisible = true
+        drawerFocused = true
+        detachHiddenTerminals()
+    }
+
+    func showTaskDrawer(_ task: String, program: String = "shell") {
+        drawerProgram = program
+        if selectedTaskId == task { setTaskViewMode(.activity) }
+        showTerminalDrawer(id: taskTerminalId(task), task: task)
+    }
+
+    /// An existing pane keeps its key. A sidebar or thread session is rebound
+    /// synchronously, before SwiftUI can mount either side of the move.
+    @discardableResult
+    func moveTerminal(_ id: String, from source: UUID?, beside target: UUID, axis: PaneSplitAxis) -> Bool {
+        guard !isSetupOpen, workspaceMode == .workbench, id != activeAgentSetupTerminalId,
+              paneWorkspace.root.pane(id: target) != nil,
+              let state = terminalStore.terminalState(forTerminalId: id) else { return false }
+        if let source {
+            guard terminalStore.boundTerminalId(forThreadKey: TerminalSessionStore.paneThreadKey(source)) == id,
+                  paneWorkspace.moveTerminal(source, beside: target, axis: axis) else { return false }
+            drawerFocused = false
+            return true
+        }
+        guard !terminalStore.paneOwnedTerminalIds.contains(id) else { return false }
+        let project = terminalStore.summariesById[id]?.repo ?? terminalStore.session(for: id)?.project
+        var next = paneWorkspace
+        let pane = next.split(paneId: target, axis: axis, newContent: .terminal(program: state.program, project: project))
+        let prior = terminalStore.threadTerminalBindings.filter { $0.value == id }
+        guard prior.count <= 1 else { return false }
+        let wasSecondary = terminalStore.splitTerminalId == id
+        guard terminalStore.transfer(terminalId: id, fromThreadKey: prior.first?.key, toPane: pane.id, project: project) else { return false }
+        paneWorkspace = next
+        if selectedTerminalId == id { leaveStandaloneTerminal() }
+        if wasSecondary { closeTerminalSplit() }
+        if drawerTerminalId == id {
+            drawerTerminalId = nil
+            if drawerVisible { isInspectorVisible = false }
+        }
+        if let chat = selectedChatThreadId, prior.keys.contains(TerminalSessionStore.chatThreadKey(chat)) {
+            chatThreadViewMode = .chat
+        }
+        if let task = selectedTaskId, terminalStore.summariesById[id]?.task == task || prior.keys.contains(TerminalSessionStore.taskThreadKey(task)) {
+            taskViewMode = .activity
+        }
+        focusPane(id: pane.id)
+        return true
+    }
+
     public func attachOrStartTerminal(
         taskId: String,
         program: String = "shell",
@@ -5354,15 +5589,15 @@ public final class WorkbenchStore {
         password: String? = nil
     ) async {
         if openDrawer {
-            isInspectorVisible = true
-            inspectorTab = .terminal
+            showTaskDrawer(taskId, program: program)
+            return
         }
         busyLabel = "Attaching \(program) Live Terminal…"
         defer { busyLabel = nil }
 
         let taskThreadKey = TerminalSessionStore.taskThreadKey(taskId)
         if activeProfile.isDemo {
-            let demoId = "demo-term-\(taskId)-\(program)"
+            let demoId = "demo-term-\(taskId)-\(program)-\(UUID().uuidString.prefix(6))"
             do {
                 _ = try terminalStore.attachDemo(
                     terminalId: demoId,
@@ -5375,6 +5610,7 @@ public final class WorkbenchStore {
                     makeActive: true
                 )
                 terminalStore.bind(terminalId: demoId, toThreadKey: taskThreadKey)
+                if drawerVisible && drawerTaskId == taskId { drawerTerminalId = demoId }
                 detachHiddenTerminals()
             } catch {
                 notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
@@ -5387,18 +5623,19 @@ public final class WorkbenchStore {
         let taskRow = workRowsResponse.rows.first(where: { $0.id == taskId })
             ?? archivedRows.first(where: { $0.id == taskId })
         let stepProject = stepCards?.task.id == taskId ? stepCards?.task.project : nil
-        let rawProject = [taskRow?.project, stepProject, selectedRow?.project, selectedProject, allProjects.first]
+        let rawProject = [taskRow?.project, stepProject]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first(where: { !$0.isEmpty })
-        let targetProject = rawProject.flatMap { resolvedProjectPath(for: $0) } ?? rawProject
+        let targetProject = rawProject
         let targetProjectName = rawProject.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "the project"
-        let buildStepRun = stepCards?.cards
-            .first(where: { $0.label.lowercased().contains("build") })?
-            .runs.max()
-        let targetRun = stepCards?.review?.run ?? buildStepRun ?? stepCards?.liveRun ?? stepCards?.cards.flatMap(\.runs).max()
+        let targetRun = taskBuildRun(taskId)
+        if isLocalSession && targetRun == nil {
+            notice = WorkbenchNotice(kind: .refusal, message: "Choose a saved build or open a project terminal.")
+            return
+        }
         let paneOwned = terminalStore.paneOwnedTerminalIds
 
-        if let existingId = terminalStore.terminalId(forTaskId: taskId),
+        if let existingId = taskTerminalId(taskId),
            let state = terminalStore.terminalState(forTerminalId: existingId),
            state.isRunning,
            state.program == program {
@@ -5428,7 +5665,7 @@ public final class WorkbenchStore {
                 runId: targetRun,
                 project: targetProjectName,
                 program: program,
-                reuseExisting: true
+                reuseExisting: !isLocalSession
             )
             let outcome = try await terminalStore.startAndAttach(
                 client: boundClient,
@@ -5437,7 +5674,11 @@ public final class WorkbenchStore {
                 project: targetProjectName,
                 makeActive: true,
                 start: { client in
-                    try await client.startOrReuseTerminal(
+                    if self.isLocalSession {
+                        return try await client.startNewTerminal(project: targetProject, taskId: taskId,
+                                                                 runId: targetRun, program: program, password: password)
+                    }
+                    return try await client.startOrReuseTerminal(
                         taskId: taskId,
                         project: targetProject,
                         runId: targetRun,
@@ -5451,27 +5692,16 @@ public final class WorkbenchStore {
             guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
             let started = outcome.started
             terminalStore.bind(terminalId: started.id, toThreadKey: taskThreadKey)
+            if drawerVisible && drawerTaskId == taskId { drawerTerminalId = started.id }
             detachHiddenTerminals()
             if let fresh = try? await boundClient.fetchTerminals(),
                terminalStore.isCurrent(generation: generation, client: boundClient) {
                 terminalsResponse = fresh
             }
             guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
-            let isRepoScratch = started.scratch ?? (started.branch == "main")
-            terminalIsScratch = isRepoScratch
-            if isRepoScratch {
-                let why = started.note.map { " \($0)" } ?? " This task has no saved build to open yet."
-                notice = WorkbenchNotice(
-                    kind: .info,
-                    message: "Opened a scratch shell on \(targetProjectName)'s own branch.\(why) Agents run in the background; watch them in Activity."
-                )
-            } else {
-                notice = WorkbenchNotice(
-                    kind: .info,
-                    message: started.reused
-                        ? "Attached to \(started.program) take-over shell on \(started.branch)."
-                        : "Opened \(started.program) take-over shell on \(started.branch)."
-                )
+            terminalIsScratch = started.scratch == true
+            if terminalIsScratch {
+                notice = WorkbenchNotice(kind: .refusal, message: started.note ?? "This terminal opened outside the selected build.")
             }
         } catch TerminalSessionStoreError.staleSession {
             return
@@ -5483,7 +5713,7 @@ public final class WorkbenchStore {
                 runId: targetRun,
                 program: program,
                 openDrawer: openDrawer,
-                reuseExisting: true,
+                reuseExisting: !isLocalSession,
                 threadKey: taskThreadKey,
                 inSplitPane: false,
                 selectAsStandalone: false,
@@ -5507,25 +5737,23 @@ public final class WorkbenchStore {
     public func startProjectTerminal(
         project: String?,
         program: String = "shell",
-        reuseExisting: Bool = false,
         openDrawer: Bool = false,
         threadKey: String? = nil,
         inSplitPane: Bool = false,
         selectAsStandalone: Bool = true,
         password: String? = nil
     ) async {
-        if openDrawer {
-            isInspectorVisible = true
-            inspectorTab = .terminal
-        }
+        if openDrawer { showTerminalDrawer(id: nil) }
         busyLabel = "Starting \(program) Live Terminal…"
         defer { busyLabel = nil }
 
-        let targetProject = project ?? activeProject ?? selectedProject ?? allProjects.first
-        let resolvedPath = targetProject.flatMap { resolvedProjectPath(for: $0) } ?? targetProject
-        let projectLabel = targetProject.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "workspace"
+        let matches = terminalProjects(matching: project)
+        guard supportsProjectTerminals, matches.count == 1, let resolvedPath = matches.first else {
+            notice = WorkbenchNotice(kind: .refusal, message: "Choose a registered project on this Mac.")
+            return
+        }
+        let projectLabel = URL(fileURLWithPath: resolvedPath).lastPathComponent
         let isPaneKey = threadKey.map(TerminalSessionStore.isPaneKey) ?? false
-        let paneOwned = terminalStore.paneOwnedTerminalIds
         if activeProfile.isDemo {
             let demoId = "demo-term-\(program)-\(UUID().uuidString.prefix(6))"
             do {
@@ -5542,7 +5770,7 @@ public final class WorkbenchStore {
                 applyStartedTerminalPlacement(
                     terminalId: demoId,
                     threadKey: threadKey,
-                    project: projectLabel,
+                    project: resolvedPath,
                     inSplitPane: inSplitPane,
                     selectAsStandalone: selectAsStandalone
                 )
@@ -5560,7 +5788,7 @@ public final class WorkbenchStore {
                 runId: nil,
                 project: projectLabel,
                 program: program,
-                reuseExisting: reuseExisting
+                reuseExisting: false
             )
             let outcome = try await terminalStore.startAndAttach(
                 client: boundClient,
@@ -5569,24 +5797,7 @@ public final class WorkbenchStore {
                 project: projectLabel,
                 makeActive: !inSplitPane && !isPaneKey,
                 start: { client in
-                    if reuseExisting && !isPaneKey {
-                        return try await client.startOrReuseTerminal(
-                            taskId: "",
-                            project: resolvedPath,
-                            runId: nil,
-                            program: program,
-                            password: password,
-                            excluding: paneOwned
-                        )
-                    } else {
-                        return try await client.startNewTerminal(
-                            project: resolvedPath,
-                            taskId: nil,
-                            runId: nil,
-                            program: program,
-                            password: password
-                        )
-                    }
+                    try await client.startNewTerminal(project: resolvedPath, program: program, password: password)
                 }
             )
             guard let outcome else { return }
@@ -5595,7 +5806,7 @@ public final class WorkbenchStore {
             applyStartedTerminalPlacement(
                 terminalId: started.id,
                 threadKey: threadKey,
-                project: projectLabel,
+                project: resolvedPath,
                 inSplitPane: inSplitPane,
                 selectAsStandalone: selectAsStandalone
             )
@@ -5603,22 +5814,18 @@ public final class WorkbenchStore {
                terminalStore.isCurrent(generation: generation, client: boundClient) {
                 terminalsResponse = fresh
             }
-            guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
-            notice = WorkbenchNotice(
-                kind: .info,
-                message: started.reused ? "Attached to \(started.program) in \(projectLabel)." : "Started \(started.program) in \(projectLabel)."
-            )
+
         } catch TerminalSessionStoreError.staleSession {
             return
         } catch ToolrollClientError.passwordRequired(let msg) {
             guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
             pendingTerminalStart = PendingTerminalStart(
                 taskId: nil,
-                project: targetProject,
+                project: resolvedPath,
                 runId: nil,
                 program: program,
                 openDrawer: openDrawer,
-                reuseExisting: reuseExisting,
+                reuseExisting: false,
                 threadKey: threadKey,
                 inSplitPane: inSplitPane,
                 selectAsStandalone: selectAsStandalone,
@@ -5639,8 +5846,11 @@ public final class WorkbenchStore {
         }
     }
 
-    public func submitPendingTerminalStart(password: String) async -> String? {
-        guard let pending = pendingTerminalStart else { return nil }
+    public func submitPendingTerminalStart(password: String, request: UUID) async -> String? {
+        guard let pending = pendingTerminalStart, pending.id == request else { return Self.reconnectedWords }
+        let placement = pending.threadKey ?? (pending.inSplitPane ? "split" : "standalone")
+        guard terminalStartInFlight.insert(placement).inserted else { return "A terminal is already starting." }
+        defer { terminalStartInFlight.remove(placement) }
         guard !password.isEmpty else { return "Enter your Toolroll password to start a terminal." }
         let generation = pending.connectionGeneration
         let bound = connectionBinding
@@ -5695,11 +5905,21 @@ public final class WorkbenchStore {
                 return error.localizedDescription
             }
         }
-        let resolvedPath = pending.project.flatMap { resolvedProjectPath(for: $0) } ?? pending.project
+        let resolvedPath = pending.project
+        if let task = pending.taskId, isLocalSession, pending.runId == nil || pending.runId != taskBuildRun(task) {
+            return "The selected build changed. Reopen the terminal."
+        }
+        if pending.taskId == nil, !terminalProjects(matching: resolvedPath).contains(resolvedPath ?? "") {
+            return "This project is no longer available."
+        }
+        if let key = pending.threadKey, TerminalSessionStore.isPaneKey(key),
+           !paneWorkspace.allLeaves.contains(where: { TerminalSessionStore.paneThreadKey($0.id) == key }) {
+            return "This pane has closed."
+        }
         let paneOwned = terminalStore.paneOwnedTerminalIds
         let projectLabel = pending.project.map { URL(fileURLWithPath: $0).lastPathComponent } ?? "workspace"
         do {
-            let canReuse = pending.reuseExisting || !(pending.taskId?.isEmpty ?? true)
+            let canReuse = pending.reuseExisting && pending.taskId != nil && !isLocalSession
             try terminalStore.validateCanStartOrReuseTerminal(
                 taskId: pending.taskId,
                 runId: pending.runId,
@@ -5714,7 +5934,7 @@ public final class WorkbenchStore {
                 project: projectLabel,
                 makeActive: !pending.inSplitPane && !(pending.threadKey.map(TerminalSessionStore.isPaneKey) ?? false),
                 start: { client in
-                    if let taskId = pending.taskId, !taskId.isEmpty {
+                    if canReuse, let taskId = pending.taskId, !taskId.isEmpty {
                         return try await client.startOrReuseTerminal(
                             taskId: taskId,
                             project: resolvedPath,
@@ -5723,24 +5943,10 @@ public final class WorkbenchStore {
                             password: password,
                             excluding: paneOwned
                         )
-                    } else if pending.reuseExisting && !(pending.threadKey.map(TerminalSessionStore.isPaneKey) ?? false) {
-                        return try await client.startOrReuseTerminal(
-                            taskId: "",
-                            project: resolvedPath,
-                            runId: nil,
-                            program: pending.program,
-                            password: password,
-                            excluding: paneOwned
-                        )
-                    } else {
-                        return try await client.startNewTerminal(
-                            project: resolvedPath,
-                            taskId: nil,
-                            runId: nil,
-                            program: pending.program,
-                            password: password
-                        )
                     }
+                    return try await client.startNewTerminal(project: resolvedPath,
+                                                             taskId: pending.taskId, runId: pending.runId,
+                                                             program: pending.program, password: password)
                 }
             )
             guard let outcome else {
@@ -5755,7 +5961,7 @@ public final class WorkbenchStore {
             applyStartedTerminalPlacement(
                 terminalId: outcome.started.id,
                 threadKey: pending.threadKey,
-                project: projectLabel,
+                project: pending.taskId == nil ? resolvedPath : nil,
                 inSplitPane: pending.inSplitPane,
                 selectAsStandalone: pending.selectAsStandalone
             )
@@ -5787,6 +5993,11 @@ public final class WorkbenchStore {
             let paneStillOpen = !TerminalSessionStore.isPaneKey(threadKey) || paneWorkspace.allLeaves.contains {
                 TerminalSessionStore.paneThreadKey($0.id) == threadKey
             }
+            if paneStillOpen, TerminalSessionStore.isPaneKey(threadKey),
+               let old = terminalStore.boundTerminalId(forThreadKey: threadKey),
+               terminalStore.session(for: old)?.isExited == true || terminalStore.summariesById[old]?.endedAt != nil {
+                terminalStore.unbind(threadKey: threadKey)
+            }
             if !paneStillOpen || !terminalStore.bind(terminalId: terminalId, toThreadKey: threadKey, project: project) {
                 terminalStore.detach(terminalId: terminalId)
                 detachHiddenTerminals()
@@ -5797,36 +6008,17 @@ public final class WorkbenchStore {
             terminalStore.splitTerminalId = terminalId
             isTerminalSplitOpen = true
         } else if selectAsStandalone && threadKey == nil {
-            workspaceMode = .workbench
-            isComposingNewWork = false
-            selectedCliThreadId = nil
-            selectedChatThreadId = nil
-            selectedTaskId = nil
-            selectedTerminalId = terminalId
-            if terminalStore.splitTerminalId == terminalId {
-                terminalStore.splitTerminalId = nil
-                isTerminalSplitOpen = false
-            }
+            presentStandalone(id: terminalId)
+        } else if threadKey == nil || (drawerVisible && drawerTaskId.map(TerminalSessionStore.taskThreadKey) == threadKey) {
+            drawerTerminalId = terminalId
         }
         detachHiddenTerminals()
     }
 
     public func selectTerminalThread(_ terminalId: String) async {
         guard !terminalStore.paneOwnedTerminalIds.contains(terminalId) else { return }
-        workspaceMode = .workbench
-        isComposingNewWork = false
-        selectedCliThreadId = nil
-        selectedChatThreadId = nil
-        selectedTaskId = nil
-        selectedTerminalId = terminalId
-        terminalStore.activeTerminalId = terminalId
-        if notice?.kind == .info {
-            notice = nil
-        }
-        if terminalStore.splitTerminalId == terminalId {
-            terminalStore.splitTerminalId = nil
-            isTerminalSplitOpen = false
-        }
+        guard terminalId != activeAgentSetupTerminalId, terminalStore.terminalState(forTerminalId: terminalId) != nil else { return }
+        presentStandalone(id: terminalId)
         await reattachTerminal(id: terminalId, makeActive: true)
     }
 
@@ -5838,22 +6030,11 @@ public final class WorkbenchStore {
             await reattachTerminal(id: terminalId, makeActive: false)
             return
         }
-        if let chatId = selectedChatThreadId {
-            terminalStore.bind(terminalId: terminalId, toThreadKey: TerminalSessionStore.chatThreadKey(chatId))
-            chatThreadViewMode = .split
-            await reattachTerminal(id: terminalId, makeActive: true)
-            return
-        }
-        if let taskId = selectedTaskId {
-            terminalStore.bind(terminalId: terminalId, toThreadKey: TerminalSessionStore.taskThreadKey(taskId))
-            taskViewMode = .split
-            await reattachTerminal(id: terminalId, makeActive: true)
-            return
-        }
-        await selectTerminalThread(terminalId)
+        moveTerminal(terminalId, from: nil, beside: paneWorkspace.focusedPaneId, axis: .horizontal)
     }
 
     public func closeTerminalSplit() {
+        secondaryTerminalFocused = false
         isTerminalSplitOpen = false
         terminalStore.splitTerminalId = nil
         if selectedChatThreadId != nil && chatThreadViewMode == .split {
@@ -5866,6 +6047,15 @@ public final class WorkbenchStore {
     }
 
     public func reattachTerminal(id: String, makeActive: Bool = true) async {
+        guard visibleTerminalIds.contains(id), id != activeAgentSetupTerminalId,
+              reattaching.insert(id).inserted else { return }
+        defer { reattaching.remove(id) }
+        if let session = terminalStore.session(for: id), !session.isAttached, !session.isExited,
+           terminalsAwaitingReconnect.remove(id) != nil {
+            session.replaceSurface(WorkbenchSurfaces.make())
+        }
+        if let session = terminalStore.session(for: id), session.isAttached,
+           session.isExited || session.connectionState == .connecting { return }
         if activeProfile.isDemo {
             if let existing = terminalStore.session(for: id), existing.isAttached {
                 if makeActive { terminalStore.activeTerminalId = id }
@@ -5909,50 +6099,18 @@ public final class WorkbenchStore {
         threadKey: String? = nil,
         inSplitPane: Bool = false
     ) async {
-        if inSplitPane {
-            let proj = projectOverride ?? activeProject ?? selectedProject ?? allProjects.first
-            await startProjectTerminal(
-                project: proj,
-                program: program,
-                reuseExisting: false,
-                openDrawer: false,
-                threadKey: nil,
-                inSplitPane: true,
-                selectAsStandalone: false
-            )
-            return
-        }
-        if let chatThread = selectedChatThread {
-            let key = threadKey ?? TerminalSessionStore.chatThreadKey(chatThread.id)
-            if chatThreadViewMode == .chat {
-                chatThreadViewMode = .terminal
-            }
-            await startProjectTerminal(
-                project: projectOverride ?? chatThread.projectName,
-                program: program,
-                reuseExisting: false,
-                openDrawer: false,
-                threadKey: key,
-                inSplitPane: false,
-                selectAsStandalone: false
-            )
-            return
-        }
-        if let taskId = selectedTaskId {
-            if taskViewMode == .activity {
-                taskViewMode = .terminal
-            }
-            await attachOrStartTerminal(taskId: taskId, program: program, openDrawer: false)
+        guard pendingTerminalStart == nil, !isSetupOpen else { return }
+        let placement = threadKey ?? (inSplitPane ? "split" : "standalone")
+        guard terminalStartInFlight.insert(placement).inserted else { return }
+        defer { terminalStartInFlight.remove(placement) }
+        if let key = threadKey, key.hasPrefix("task:") {
+            await attachOrStartTerminal(taskId: String(key.dropFirst(5)), program: program, openDrawer: false)
             return
         }
         await startProjectTerminal(
-            project: projectOverride ?? activeProject ?? selectedProject ?? allProjects.first,
-            program: program,
-            reuseExisting: false,
-            openDrawer: false,
-            threadKey: threadKey,
-            inSplitPane: false,
-            selectAsStandalone: true
+            project: projectOverride, program: program,
+            threadKey: threadKey == "drawer" ? nil : threadKey,
+            inSplitPane: inSplitPane, selectAsStandalone: !inSplitPane && threadKey == nil
         )
     }
 
@@ -5960,8 +6118,17 @@ public final class WorkbenchStore {
         terminalStore.detach(terminalId: id)
     }
 
-    public func closeTerminal(id: String) async {
-        terminalStore.detach(terminalId: id)
+    func confirmEndTerminal(_ id: String) {
+        guard pendingEndTerminalId == id, id != activeAgentSetupTerminalId else { return }
+        let generation = terminalStore.sessionGeneration
+        pendingEndTerminalId = nil
+        Task {
+            guard generation == terminalStore.sessionGeneration else { return }
+            await closeTerminal(id: id)
+        }
+    }
+
+    private func closeTerminal(id: String) async {
         if activeProfile.isDemo {
             terminalStore.markExited(terminalId: id, code: 0, signal: nil)
             return
@@ -5971,7 +6138,6 @@ public final class WorkbenchStore {
         do {
             try await boundClient.closeTerminal(terminalId: id)
             guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
-            terminalStore.markExited(terminalId: id, code: 0, signal: nil)
             if let fresh = try? await boundClient.fetchTerminals(),
                terminalStore.isCurrent(generation: generation, client: boundClient) {
                 terminalsResponse = fresh
@@ -5983,15 +6149,15 @@ public final class WorkbenchStore {
     }
 
     public func removeTerminal(id: String) async {
-        if selectedTerminalId == id {
-            selectedTerminalId = nil
-        }
-        if terminalStore.splitTerminalId == id {
-            terminalStore.splitTerminalId = nil
-            isTerminalSplitOpen = false
+        guard terminalStore.session(for: id)?.isExited == true || terminalStore.summariesById[id]?.endedAt != nil else { return }
+        func clearRemovedTerminal() {
+            if selectedTerminalId == id { leaveStandaloneTerminal() }
+            if terminalStore.splitTerminalId == id { closeTerminalSplit() }
+            if drawerTerminalId == id { drawerTerminalId = nil }
+            terminalStore.remove(terminalId: id)
         }
         if activeProfile.isDemo {
-            terminalStore.remove(terminalId: id)
+            clearRemovedTerminal()
             return
         }
         guard let boundClient = client else { return }
@@ -5999,7 +6165,7 @@ public final class WorkbenchStore {
         do {
             try await boundClient.removeTerminal(terminalId: id)
             guard terminalStore.isCurrent(generation: generation, client: boundClient) else { return }
-            terminalStore.remove(terminalId: id)
+            clearRemovedTerminal()
             if let fresh = try? await boundClient.fetchTerminals(),
                terminalStore.isCurrent(generation: generation, client: boundClient) {
                 terminalsResponse = fresh
@@ -6010,63 +6176,49 @@ public final class WorkbenchStore {
         }
     }
 
-    public func setChatThreadViewMode(_ mode: ChatThreadViewMode) {
-        chatThreadViewMode = mode
-        guard let chatId = selectedChatThreadId else {
-            detachHiddenTerminals()
-            return
-        }
-        if mode == .chat {
-            detachHiddenTerminals()
-            return
-        }
-        if let boundId = terminalStore.terminalId(forChatThreadId: chatId) {
-            Task { await reattachTerminal(id: boundId, makeActive: true) }
-        } else {
-            detachHiddenTerminals()
-        }
+    func chatMode(for id: String) -> ChatThreadViewMode {
+        selectedChatThreadId == id ? chatThreadViewMode : otherChatModes[id] ?? .chat
+    }
+
+    public func setChatThreadViewMode(_ mode: ChatThreadViewMode, for thread: String? = nil) {
+        guard let id = thread ?? selectedChatThreadId else { return }
+        drawerFocused = false
+        if selectedChatThreadId == id { chatThreadViewMode = mode }
+        else { otherChatModes[id] = mode }
+        detachHiddenTerminals()
+    }
+
+    private var focusedChatId: String? {
+        if case .agentChat(let id) = paneWorkspace.focusedPane?.content { return id }
+        return selectedChatThreadId
     }
 
     public func toggleThreadTerminalMode() {
-        if selectedChatThreadId != nil {
-            setChatThreadViewMode(chatThreadViewMode == .terminal ? .chat : .terminal)
-            return
-        }
-        if selectedTaskId != nil {
+        guard !isSetupOpen else { return }
+        if let id = focusedChatId {
+            setChatThreadViewMode(chatMode(for: id) == .terminal ? .chat : .terminal, for: id)
+        } else if selectedTaskId != nil {
             toggleTaskTerminalMode()
-            return
-        }
-        if selectedTerminalId != nil {
-            if let firstChat = chatThreads.first {
-                selectChatThread(firstChat.id)
-            } else if let firstTask = workRowsResponse.rows.first {
-                Task { await selectTask(firstTask.id) }
-            }
-            return
-        }
-        if let firstLive = standaloneTerminalRows.first {
-            Task { await selectTerminalThread(firstLive.id) }
+        } else if showingStandaloneTerminal {
+            leaveStandaloneTerminal()
+        } else if supportsProjectTerminals {
+            openNewTerminal(project: selectedCliThread?.projectPath ?? terminalProject)
+        } else {
+            toggleInspector(tab: .terminal)
         }
     }
 
     public func toggleThreadSplitMode() {
-        if selectedChatThreadId != nil {
-            setChatThreadViewMode(chatThreadViewMode == .split ? .chat : .split)
-            return
-        }
-        if selectedTaskId != nil {
+        guard !isSetupOpen else { return }
+        if let id = focusedChatId {
+            setChatThreadViewMode(chatMode(for: id) == .split ? .chat : .split, for: id)
+        } else if selectedTaskId != nil {
             setTaskViewMode(taskViewMode == .split ? .activity : .split)
-            return
-        }
-        if let primary = selectedTerminalId {
-            if isTerminalSplitOpen {
-                closeTerminalSplit()
-            } else if let other = standaloneTerminalRows.first(where: { $0.id != primary && $0.endedAt == nil })
-                ?? terminalStore.summaries.first(where: { $0.id != primary && $0.endedAt == nil }) {
-                Task { await openTerminalInSplit(other.id) }
-            } else {
-                isTerminalSplitOpen = true
-            }
+        } else if selectedTerminalId != nil {
+            if isTerminalSplitOpen { closeTerminalSplit() }
+            else { isTerminalSplitOpen = true }
+        } else if supportsProjectTerminals {
+            splitPane(axis: .horizontal, content: .terminal(program: "shell", project: terminalProject))
         }
     }
 
@@ -6075,24 +6227,17 @@ public final class WorkbenchStore {
     }
 
     public func setTaskViewMode(_ mode: TaskViewMode) {
+        drawerFocused = false
         taskViewMode = mode
-        guard let taskId = selectedTaskId else {
-            detachHiddenTerminals()
-            return
-        }
-        if mode == .activity {
-            detachHiddenTerminals()
-            return
-        }
-        if let boundId = terminalStore.terminalId(forTaskId: taskId) {
-            Task { await reattachTerminal(id: boundId, makeActive: true) }
+        if mode != .activity, drawerVisible, let task = drawerTaskId, task == selectedTaskId {
+            isInspectorVisible = false
         } else {
             detachHiddenTerminals()
         }
     }
 
     public func activeWorktreeBranch(for row: WorkRow) -> String {
-        if let id = terminalStore.terminalId(forTaskId: row.id),
+        if let id = taskTerminalId(row.id),
            let state = terminalStore.terminalState(forTerminalId: id),
            !state.branch.isEmpty,
            (taskViewMode != .activity || !terminalIsScratch) {
@@ -7501,16 +7646,18 @@ public final class WorkbenchStore {
         case .openCandidatePr(let taskId, let candidateId):
             await openCandidatePr(taskId: taskId, candidateId: candidateId)
         case .openTerminal(let taskId, let program):
-            await attachOrStartTerminal(taskId: taskId, program: program)
+            if selectedTaskId != taskId { await selectTask(taskId) }
+            guard selectedTaskId == taskId else { return }
+            showTaskDrawer(taskId, program: program)
         case .releaseTerminalControl:
-            terminalStore.activeSession?.releaseControl()
+            commandTerminalSession?.releaseControl()
         case .openInBrowser(let taskId):
             openTaskInBrowser(taskId: taskId)
         case .pingApproval(let taskId):
             await pingApproval(taskId: taskId)
         case .switchInspectorTab(let tab):
             isInspectorVisible = true
-            if tab == "terminal" { inspectorTab = .terminal }
+            if tab == "terminal" { showTerminalDrawer(id: drawerSessionId, task: drawerTaskId) }
             else if tab == "diff" { inspectorTab = .diff }
             else if tab == "lead" { inspectorTab = .lead }
         case .toggleInspector:
@@ -7721,5 +7868,37 @@ public final class WorkbenchStore {
             }
             restartSSE()
         }
+    }
+}
+
+// Use the store's native transfer when available. This default keeps the
+// SwiftTerm baseline buildable until the transport slice is merged.
+@MainActor
+private protocol TerminalPaneTransfer: AnyObject {
+    func transfer(terminalId: String, fromThreadKey: String?, toPane: UUID, project: String?) -> Bool
+}
+
+extension TerminalSessionStore: TerminalPaneTransfer {}
+
+private extension TerminalPaneTransfer where Self == TerminalSessionStore {
+    func transfer(terminalId id: String, fromThreadKey source: String?, toPane pane: UUID, project: String?) -> Bool {
+        let store: TerminalSessionStore = self
+        let key = Self.paneThreadKey(pane)
+        guard store.threadTerminalBindings[key] == nil,
+              store.threadTerminalBindings.first(where: { $0.value == id })?.key == source else { return false }
+        let priorProject = source.flatMap { store.threadTerminalProjects[$0] }
+        if let source {
+            guard store.boundTerminalId(forThreadKey: source) == id else { return false }
+            store.unbind(threadKey: source)
+        }
+        guard store.bind(terminalId: id, toThreadKey: key, project: project),
+              store.terminalId(forPane: pane, project: project) == id else {
+            store.unbind(threadKey: key)
+            if let source { store.bind(terminalId: id, toThreadKey: source, project: priorProject) }
+            return false
+        }
+        if store.activeTerminalId == id { store.activeTerminalId = nil }
+        if store.splitTerminalId == id { store.splitTerminalId = nil }
+        return true
     }
 }
