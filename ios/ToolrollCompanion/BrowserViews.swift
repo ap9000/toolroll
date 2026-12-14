@@ -328,12 +328,13 @@ struct BrowserSessionView: View {
         }
         .background(ToolrollTheme.paper.ignoresSafeArea())
         .task { await streamFrames() }
-        .popover(isPresented: $showCredentials) {
+        .sheet(isPresented: $showCredentials) {
             BrowserCredentialsSheet(appState: appState, sessionId: session.id) { filled in
                 notice = "Filled \(filled) on your Mac"
                 Task { await fetchOneFrame() }
             }
-            .choicePopover()
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
     }
 

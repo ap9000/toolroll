@@ -5,6 +5,9 @@ import struct ToolrollShared.AppearancePreference
 /// so every screen has one decode path and one rendering path.
 public protocol CompanionDataSource: Sendable {
     func appearance(_ value: AppearancePreference?, migrate: Bool) async throws -> AppearancePreference
+    func listPreferences() async throws -> ListPreferences
+    func setListItem(_ item: String, state: ListState, key: String) async throws
+    func fileTask(_ task: String, stamp: String, operation: TaskFiling, key: String) async throws
     func workRows(view: WorkView, cursor: String?) async throws -> WorkRows
     /// The same rows with what waits on the person in `order` (the Mac sorts and pages it; a cursor keeps its order).
     func workRows(view: WorkView, cursor: String?, order: NeedsOrder) async throws -> WorkRows
@@ -1282,6 +1285,7 @@ public struct DemoCompanionSource: CompanionDataSource {
         case .all: rows = all.rows
         case .needsYou: rows = all.rows.filter { $0.rank == 0 }
         case .running: rows = all.rows.filter { $0.group == .building }
+        case .archived: rows = all.rows
         case .completed: rows = all.rows.filter { $0.rank == 3 }
         }
         // The demo's one workflow decision waits beside its tasks, as a Mac sends it to an approver's iPhone.

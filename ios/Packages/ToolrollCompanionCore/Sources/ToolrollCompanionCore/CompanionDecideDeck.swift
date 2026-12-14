@@ -20,12 +20,14 @@ public struct CompanionRoadmapMoveRequest: Encodable, Equatable, Sendable {
 public struct CompanionRoadmapArchiveRequest: Encodable, Equatable, Sendable {
     public let itemId: String
     public let version: Int?
+    public let reason: String?
     public let fromSwipe: Bool
     public let idempotencyKey: String
 
-    public init(itemId: String, version: Int? = nil, fromSwipe: Bool = true, idempotencyKey: String) {
+    public init(itemId: String, version: Int? = nil, fromSwipe: Bool = true, reason: String? = nil, idempotencyKey: String) {
         self.itemId = itemId
         self.version = version
+        self.reason = reason
         self.fromSwipe = fromSwipe
         self.idempotencyKey = idempotencyKey
     }

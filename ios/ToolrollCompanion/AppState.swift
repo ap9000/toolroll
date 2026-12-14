@@ -27,6 +27,7 @@ struct Loadable<Value: Equatable>: Equatable {
 
 /// Everything fetched in one mode. Demo and live each have their own; both are cleared on unpair / exit demo.
 struct CompanionCache {
+    var lists = ListPreferences()
     var inbox: [WorkView: Loadable<InboxPage>] = [:]
     var needsCount: Int?
     var rows: [String: WorkRow] = [:]
@@ -247,6 +248,7 @@ final class CompanionAppState {
     /// Approvals and mutations never queue offline (ADR 0004).
     var canRunActions: Bool { !isOffline && (isDemoMode || connection == .connected) }
 
+    private var listRevision = 0
     private var demoCache = CompanionCache()
     private var liveCache = CompanionCache()
 
@@ -486,7 +488,13 @@ final class CompanionAppState {
     // MARK: Reads for views
 
     func inbox(_ view: WorkView) -> Loadable<InboxPage> { cache.inbox[view] ?? Loadable() }
-    var needsCount: Int? { cache.needsCount }
+    var needsCount: Int? {
+        guard let total = cache.needsCount else { return nil }
+        guard let page = cache.inbox[.needsYou]?.value ?? cache.inbox[.all]?.value else { return total }
+        let hidden = page.otherNeeds.filter { lists[$0.listKey].hidden }.count
+        let demoHidden = usesDemoData ? page.rows.filter { $0.kind.isNeedsYou && lists["task:" + $0.id].hidden }.count : 0
+        return max(0, total - hidden - demoHidden)
+    }
     func row(_ task: String) -> WorkRow? { cache.rows[task] }
     func steps(_ task: String) -> Loadable<StepCards> { cache.steps[task] ?? Loadable() }
     func diff(_ task: String) -> Loadable<ResultDiff> { cache.diffs[task] ?? Loadable() }
@@ -574,6 +582,7 @@ final class CompanionAppState {
             for row in page.rows { c.rows[row.id] = row }
         }
         c.needsCount = snapshot.needsCount
+        c.lists = snapshot.lists ?? ListPreferences()
         c.roadmapNextUp = snapshot.roadmapNextUp
         for (task, entry) in snapshot.tasks {
             if let row = entry.row { c.rows[task] = row }
@@ -611,6 +620,7 @@ final class CompanionAppState {
             workspaceLabel: workspaceLabel, consoleUrl: consoleUrl, needsCount: c.needsCount,
             roadmapNextUp: c.roadmapNextUp, update: lastUpdateStatus, updateSeenAt: lastUpdateSeenAt
         )
+        snapshot.lists = c.lists
         for (view, loadable) in c.inbox {
             if let page = loadable.value { snapshot.inbox[view.rawValue] = page }
         }
@@ -2659,11 +2669,11 @@ final class CompanionAppState {
     }
 
     @discardableResult
-    func archiveRoadmapItem(itemId: String, version: Int? = nil, fromSwipe: Bool = false, reload: CompanionRoadmapBoardRequest = .init()) async -> (ok: Bool, message: String?) {
+    func archiveRoadmapItem(itemId: String, version: Int? = nil, fromSwipe: Bool = false, reason: String? = nil, reload: CompanionRoadmapBoardRequest = .init()) async -> (ok: Bool, message: String?) {
         guard let owner = actOwner() else { return (false, "Your Mac isn't connected.") }
         let token = roadmapGuard.beginSessionOperation()
         do {
-            let req = CompanionRoadmapArchiveRequest(itemId: itemId, version: version, fromSwipe: fromSwipe, idempotencyKey: UUID().uuidString)
+            let req = CompanionRoadmapArchiveRequest(itemId: itemId, version: version, fromSwipe: fromSwipe, reason: reason, idempotencyKey: UUID().uuidString)
             let res = try await owner.source.roadmapArchive(req)
             guard roadmapGuard.isCurrent(token), owns(owner.ticket, owner.session) else { return (res.ok, nil) }
             await loadRoadmap(reload, quiet: true)
@@ -3042,7 +3052,8 @@ final class CompanionAppState {
             guard owns(owner.ticket, owner.session) else { return false }
             if !demo { await refreshAfterAction(task) }
             guard owns(owner.ticket, owner.session) else { return false }
-            setNotice(.init(kind: .failed, text: loadFailureMessage(error)), for: task)
+            let message = (error as? CompanionRPCError)?.message ?? (error as? ApprovalLocalRefusal)?.message ?? loadFailureMessage(error)
+            setNotice(.init(kind: .failed, text: message), for: task)
             return false
         }
     }
@@ -4172,5 +4183,69 @@ extension CompanionAppState {
         }
         guard sessions.current(ticket) != nil || isDemoMode else { return }
         approvalsSetup = nil
+    }
+}
+
+extension CompanionAppState {
+    var supportsLists: Bool { usesDemoData || macFeatures?.contains("lists.v1") == true }
+    var lists: ListPreferences { cache.lists }
+
+    func loadLists() async {
+        guard supportsLists, !usesDemoData, canRunActions else { return }
+        listRevision += 1
+        let scope = canvasSession, ticket = listRevision
+        do {
+            let saved = try await fetch { try await $0.listPreferences() }
+            guard scope == canvasSession, ticket == listRevision else { return }
+            if cache.lists != saved { cache.lists = saved; scheduleSnapshot() }
+        } catch {
+            guard scope == canvasSession, !Task.isCancelled else { return }
+            notice = loadFailureMessage(error)
+        }
+    }
+
+    func setListItem(_ id: String, to state: ListState) async throws {
+        guard canRunActions, let owner = actOwner() else { throw OfflineError() }
+        if owner.session != nil {
+            try await owner.source.setListItem(id, state: state, key: UUID().uuidString.lowercased())
+            guard owns(owner.ticket, owner.session) else { return }
+        }
+        listRevision += 1
+        cache.lists[id] = state
+        scheduleSnapshot()
+    }
+
+    func fileTask(_ task: String, stamp: String?, operation: TaskFiling) async throws {
+        if usesDemoData {
+            try await setListItem("task:" + task, to: operation == .restore ? .normal : operation == .delete ? .deleted : .archived)
+            return
+        }
+        guard let stamp, !actionInFlight else { throw ApprovalLocalRefusal("Refresh Work and try again.") }
+        let scope = canvasSession
+        let result = await runWorkControl(task: task, action: .filing(task: task, stamp: stamp, operation: operation),
+                                          confirmMessage: operation == .restore ? "Restored." : operation == .delete ? "Deleted." : "Archived.") { source, key in
+            try await source.fileTask(task, stamp: stamp, operation: operation, key: key)
+        }
+        guard scope == canvasSession else { return }
+        guard result else {
+            if let failure = notice(for: task), failure.kind == .failed { throw ApprovalLocalRefusal(failure.text) }
+            throw CancellationError()
+        }
+        // InboxMerge keeps a loaded tail across refreshes. Remove this row there too.
+        for view in WorkView.allCases where (view == .archived) == (operation == .restore) {
+            cache.inbox[view]?.value?.rows.removeAll { $0.id == task }
+        }
+        for view in WorkView.allCases where view != .needsYou && cache.inbox[view] != nil && (view == .archived) != (operation == .restore) {
+            await loadInbox(view, quiet: true)
+            guard scope == canvasSession else { return }
+        }
+    }
+
+    func listURL(_ path: String) -> URL? {
+        guard path.hasPrefix("/"), !path.hasPrefix("//"), !path.contains("\\"),
+              let origin = handoffURL(task: "item"),
+              let url = URL(string: path, relativeTo: origin)?.absoluteURL, url.host == origin.host,
+              url.scheme == origin.scheme, url.port == origin.port, url.user == nil, url.password == nil else { return nil }
+        return url
     }
 }

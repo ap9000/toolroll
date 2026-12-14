@@ -305,6 +305,7 @@ public struct CompanionRoadmapCreateRequest: Encodable, Equatable, Sendable {
 }
 
 public struct CompanionRoadmapUpdateRequest: Encodable, Equatable, Sendable {
+    public var archived: Bool?
     public var itemId: String
     public var version: Int?
     public var title: String?
@@ -319,6 +320,7 @@ public struct CompanionRoadmapUpdateRequest: Encodable, Equatable, Sendable {
     public init(
         itemId: String,
         version: Int? = nil,
+        archived: Bool? = nil,
         title: String? = nil,
         body: String? = nil,
         priority: Int? = nil,
@@ -328,6 +330,7 @@ public struct CompanionRoadmapUpdateRequest: Encodable, Equatable, Sendable {
         links: [RoadmapLink]? = nil,
         idempotencyKey: String
     ) {
+        self.archived = archived
         self.itemId = itemId
         self.version = version
         self.title = title

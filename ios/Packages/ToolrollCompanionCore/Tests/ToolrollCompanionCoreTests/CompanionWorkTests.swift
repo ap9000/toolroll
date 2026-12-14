@@ -359,3 +359,20 @@ func homeEvidence() throws {
     #expect(running.homeChanges(steps: steps, diff: own, tile: nil) == nil)
     #expect(row.workSummary(steps: steps, diff: other) == row.workSummary(steps: steps, diff: nil))
 }
+
+@Test("List preferences keep task, ask and chat identities separate and preserve order across pins and restore")
+func listPreferencesRoundTrip() throws {
+    let key = ListPreferences.digest("task:one")
+    #expect(key.count == 64)
+    let wire = try JSONEncoder().encode(["items": [key: "pinned"]])
+    var list = try JSONDecoder().decode(ListPreferences.self, from: wire)
+    let rows = ["ask:one", "task:two", "task:one", "chat:task:one"]
+    list["task:two"] = .pinned
+    #expect(list.ordered(rows) { $0 } == ["task:two", "task:one", "ask:one", "chat:task:one"])
+    list["ask:one"] = .archived
+    list["chat:task:one"] = .deleted
+    #expect(rows.filter { list[$0].hidden } == ["ask:one", "chat:task:one"])
+    list["ask:one"] = .normal
+    #expect(!list["ask:one"].hidden && list["task:one"] == .pinned)
+    #expect(WorkAction.filing(task: "one", stamp: "before", operation: .restore).ridesApprovalsWindow)
+}

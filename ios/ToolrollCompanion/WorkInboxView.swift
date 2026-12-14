@@ -6,6 +6,7 @@ enum WorkFilter: String, CaseIterable, Identifiable {
     case needsYou
     case running
     case done
+    case archived
     case all
 
     var id: String { rawValue }
@@ -15,6 +16,7 @@ enum WorkFilter: String, CaseIterable, Identifiable {
         case .needsYou: return Vocabulary.Groups.you
         case .all: return "All"
         case .running: return "Running"
+        case .archived: return "Archived"
         case .done: return Vocabulary.Groups.done
         }
     }
@@ -24,6 +26,7 @@ enum WorkFilter: String, CaseIterable, Identifiable {
         case .needsYou: return "Needs"
         case .all: return "All"
         case .running: return "Running"
+        case .archived: return "Archived"
         case .done: return Vocabulary.Groups.done
         }
     }
@@ -33,6 +36,7 @@ enum WorkFilter: String, CaseIterable, Identifiable {
         case .needsYou: return .needsYou
         case .all: return .all
         case .running: return .running
+        case .archived: return .archived
         case .done: return .completed
         }
     }
@@ -52,7 +56,7 @@ struct WorkInboxView: View {
     @State private var focusedCard: String?
     @State private var leadFigure: (key: String, image: HomeFigure)?
     @State private var showActivity = false
-    @State private var activity: [WorkActivity]?
+    @State private var activity: [WorkRow]?
     @State private var activityFailure: String?
     @State private var activityRetry = 0
     @State private var deck: [DecideCard] = []
@@ -101,7 +105,7 @@ struct WorkInboxView: View {
                                 terminalCard
                             } else {
                                 if appState.approvalsNeedPasskey { ApprovalsNeedPasskeyCard(appState: appState) }
-                                if !appState.isOffline { filterControl }
+                                if !appState.isOffline || filter == .archived { filterControl }
                             }
                         }
                         .buttonStyle(.borderless)
@@ -118,18 +122,22 @@ struct WorkInboxView: View {
                 .listSectionSpacing(.compact)
                 .animation(reduceMotion ? nil : .snappy(duration: 0.4), value: appState.needsCount)
                 .contentMargins(.top, 12, for: .scrollContent)
+                .contentMargins(.bottom, 12, for: .scrollContent)
                 .environment(\.showsStaleData, appState.isOffline)
                 .refreshable {
                     guard !appState.isTerminal else { return }
                     await appState.loadInbox(filter.view)
+                    if filter == .archived { await appState.loadInbox(.needsYou, quiet: true) }
                     if filter != .running { await appState.loadInbox(.running, quiet: true) }
+                    await appState.loadLists()
                     await appState.loadWorkProjects()
                     await appState.loadLiveFleet(quiet: true)
                     if page.phase == .loaded { refreshed += 1 }
                 }
                 .scrollDismissesKeyboard(.interactively)
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
+            .softTopScrollEdge(ToolrollTheme.paper)
+            .composerBar {
                 if !appState.isTerminal { homeComposer }
             }
             .background(ToolrollTheme.paper.ignoresSafeArea())
@@ -162,7 +170,6 @@ struct WorkInboxView: View {
                             showActivity.toggle()
                         }
                         .keyboardShortcut(".", modifiers: .command)
-                        .popover(isPresented: $showActivity) { activityPopover }
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
@@ -175,6 +182,7 @@ struct WorkInboxView: View {
                                         Text("Any status").tag(scope.wrappedValue)
                                         Text("Running").tag(WorkFilter.running)
                                         Text("Finished").tag(WorkFilter.done)
+                                        if appState.supportsLists { Text("Archived").tag(WorkFilter.archived) }
                                     }
                                     .pickerStyle(.inline)
                                 }
@@ -217,6 +225,7 @@ struct WorkInboxView: View {
                 if filter == .all { Task { await appState.loadInbox(.all) } }
             }
             .task(id: "\(filter.rawValue)#\(appState.refreshTick)#\(appState.isDemoMode)#\(appState.workProject?.id ?? "")") {
+                if filter == .archived { await appState.loadInbox(.needsYou, quiet: true) }
                 await appState.loadInbox(filter.view)
                 if filter != .running {
                     await appState.loadInbox(.running, quiet: true)
@@ -242,6 +251,9 @@ struct WorkInboxView: View {
             // DEBUG only, for screenshots: `--screen settings` opens Settings once.
             .task { if appState.debugScreen == "settings" { appState.debugScreen = nil; promptFocused = false; showSettings = true } }
             #endif
+            .sheet(isPresented: $showActivity) {
+                activitySheet
+            }
             .sheet(isPresented: $showSettings) {
                 SettingsView(appState: appState)
             }
@@ -340,7 +352,9 @@ struct WorkInboxView: View {
 
     /// The lists on show and the running fleet, read again without a loading state.
     private func reloadQuietly() async {
+        await appState.loadLists()
         await appState.loadInbox(filter.view, quiet: true)
+        if filter == .archived { await appState.loadInbox(.needsYou, quiet: true) }
         if filter != .running { await appState.loadInbox(.running, quiet: true) }
         await appState.loadLiveFleet(quiet: true)
     }
@@ -361,7 +375,7 @@ struct WorkInboxView: View {
 
     // MARK: Header
 
-    private var activityPopover: some View {
+    private var activitySheet: some View {
         NavigationStack {
             Group {
                 if let activityFailure {
@@ -370,10 +384,7 @@ struct WorkInboxView: View {
                         Button("Try again") { activityRetry += 1 }.buttonStyle(PillButtonStyle())
                     }.padding()
                 } else if let activity {
-                    WorkActivityList(activity) { id in
-                        showActivity = false
-                        path.append(.task(id))
-                    }
+                    activityList(activity)
                 } else {
                     ProgressView()
                 }
@@ -386,7 +397,8 @@ struct WorkInboxView: View {
                 }
             }
         }
-        .choicePopover()
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
         .task(id: "\(activityRetry)-\(appState.liveWorkTick)") {
             let scope = appState.chatScope
             activityFailure = nil
@@ -395,15 +407,60 @@ struct WorkInboxView: View {
                     try await source.workRows(view: .all, cursor: nil)
                 }
                 guard !Task.isCancelled, appState.chatScope == scope else { return }
-                activity = response.rows.compactMap { row in
-                    WorkActivity(task: row.id, title: row.title, project: row.project,
-                                 tone: row.workStatus(steps: nil), waiting: row.kind.isNeedsYou)
-                }
+                activity = response.rows
             } catch {
                 guard !Task.isCancelled, appState.chatScope == scope else { return }
                 activityFailure = loadFailureMessage(error)
             }
         }
+    }
+
+    private func activityList(_ rows: [WorkRow]) -> some View {
+        let lists = appState.lists
+        let entries = rows.compactMap { row -> (row: WorkRow, item: WorkActivity)? in
+            if appState.usesDemoData && lists["task:" + row.id].hidden { return nil }
+            guard let item = WorkActivity(task: row.id, title: row.title, project: row.project,
+                                          tone: row.workStatus(steps: nil), waiting: row.kind.isNeedsYou) else { return nil }
+            return (row, item)
+        }
+        return List {
+            if entries.isEmpty { ContentUnavailableView("No recent activity", systemImage: "tray") }
+            ForEach(WorkActivity.Section.allCases, id: \.self) { section in
+                let group = entries.filter { $0.item.section == section }
+                if !group.isEmpty {
+                    Section(section.rawValue) {
+                        ForEach(lists.ordered(group) { "task:" + $0.row.id }, id: \.row.id) { entry in
+                            activityButton(entry.row, item: entry.item)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func activityButton(_ row: WorkRow, item: WorkActivity) -> some View {
+        let open = { showActivity = false; path.append(.task(row.id)) }
+        return Button(action: open) {
+            HStack {
+                WorkStatusSymbol(item.tone)
+                VStack(alignment: .leading) {
+                    Text(item.title).font(.body.weight(.medium))
+                    if let project = item.project { Text(project).font(.footnote).foregroundStyle(.secondary) }
+                }
+                Spacer(minLength: 0)
+                RowPin(appState.lists["task:" + row.id] == .pinned)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("activity.task." + row.id)
+        .accessibilityValue(item.tone == .failed ? "Failed" : item.section.rawValue)
+        .modifier(WorkRowPeekContextMenu(appState: appState, row: row, steps: appState.steps(row.id).value,
+                                         liveTile: appState.liveTile(for: row.id), onOpen: open, onWatchLive: { run in
+            showActivity = false
+            watchTarget = LiveWatchTarget(taskId: row.id, run: run, title: row.title)
+        }, onFiled: { activity?.removeAll { $0.id == row.id } }))
     }
 
     private func startTask() {
@@ -432,6 +489,7 @@ struct WorkInboxView: View {
                 .textFieldStyle(.plain)
                 .accessibilityIdentifier("work.prompt")
                 .lineLimit(1...4)
+                .padding(.vertical, 10)
                 .frame(minHeight: 44)
                 .padding(.horizontal, 8)
             if promptFocused {
@@ -449,7 +507,7 @@ struct WorkInboxView: View {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.system(size: 30))
                     .symbolRenderingMode(.palette)
-                    .foregroundStyle(empty ? ToolrollTheme.paper : Color.white, empty ? ToolrollTheme.muted.opacity(0.35) : ToolrollTheme.ink)
+                    .foregroundStyle(empty ? ToolrollTheme.surface : ToolrollTheme.onInk, empty ? ToolrollTheme.muted.opacity(0.35) : ToolrollTheme.ink)
                     .animation(.snappy(duration: 0.18), value: empty)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
@@ -563,31 +621,126 @@ struct WorkInboxView: View {
         }
     }
 
-    private func needsSection(_ entries: [NeedsEntry]) -> some View {
-        Section {
+    private struct WorkSection {
+        let name: String
+        var waiting = false
+        var reviewAll = false
+        let entries: [NeedsEntry]
+    }
+
+    private func visibleSections(_ page: InboxPage) -> [WorkSection] {
+        let lists = appState.lists
+        if filter == .archived {
+            let tasks = page.rows.filter { !appState.usesDemoData || lists["task:" + $0.id].hidden }
+            let asks = appState.inbox(.needsYou).value?.otherNeeds ?? []
+            let entries = tasks.map(NeedsEntry.task) + asks.filter { lists[$0.listKey].hidden }.map(NeedsEntry.ask)
+            var archived = [NeedsEntry](), deleted = [NeedsEntry]()
+            for entry in entries {
+                let removed: Bool
+                switch entry {
+                case .task(let row): removed = row.archived?.reason == "Deleted from iPhone" || lists[entry.id] == .deleted
+                case .ask(let ask): removed = lists[ask.listKey] == .deleted
+                }
+                if removed { deleted.append(entry) } else { archived.append(entry) }
+            }
+            return [WorkSection(name: "", entries: archived), WorkSection(name: "Deleted", entries: deleted)]
+                .filter { !$0.entries.isEmpty }
+        }
+        var groups = [WorkSection](), pinned = [NeedsEntry]()
+        var waitingCount = 0
+        for section in page.sections(needsOnly: filter == .needsYou, running: runningRows, order: appState.needsOrder, unifiedDeck: true) {
+            var entries = [NeedsEntry]()
+            for entry in section.entries {
+                let key: String
+                switch entry {
+                case .ask(let need): key = need.listKey
+                case .task: key = entry.id
+                }
+                switch lists[key] {
+                case .pinned: pinned.append(entry)
+                case .normal: entries.append(entry)
+                case .archived, .deleted:
+                    // Only the family archive can hide a real task.
+                    if case .task = entry, !appState.usesDemoData { entries.append(entry) }
+                }
+            }
+            if section.id == .decide { waitingCount = entries.count + pinned.count }
+            if !entries.isEmpty { groups.append(WorkSection(name: section.id.rawValue, waiting: section.id == .decide, entries: entries)) }
+        }
+        if !pinned.isEmpty { groups.insert(WorkSection(name: "Pinned", entries: pinned), at: 0) }
+        if waitingCount > 1 { groups[0].reviewAll = true }
+        return groups
+    }
+
+    private func askLink(_ need: NeedRow) -> some View {
+        let archived = filter == .archived
+        return NeedOnlyRow(
+            need: need,
+            pinned: !archived && appState.lists[need.listKey] == .pinned,
+            onDismiss: appState.dismissHarnessProblem(needId:),
+            onDecide: appState.openFlowDecision
+        )
+        .modifier(ListActions(app: appState, id: need.listKey, title: need.title, link: appState.listURL(need.href),
+                              archived: archived, canFile: appState.supportsLists,
+                              deleteDetail: "Removes this request from your list. It stays unanswered and can be restored from Archived.") {
+            if let task = need.restoreTask, appState.canRunActions {
+                Button("Restore task", systemImage: "arrow.uturn.backward") {
+                    Task {
+                        do { try await appState.fileTask(task, stamp: need.familyStamp, operation: .restore) }
+                        catch is CancellationError {}
+                        catch { appState.notice = (error as? ApprovalLocalRefusal)?.message ?? loadFailureMessage(error) }
+                    }
+                }
+            }
+            if flowCardRef(need.action?.href ?? need.href) != nil {
+                Button("Open", systemImage: "arrow.up.right.square") {
+                    Task { if let error = await appState.openFlowDecision(need) { appState.notice = error } }
+                }
+            }
+            if need.id.hasPrefix("harness-problem:"), appState.canRunActions {
+                Button("Dismiss", systemImage: "checkmark") {
+                    Task {
+                        let result = await appState.dismissHarnessProblem(needId: need.id)
+                        if !result.ok { appState.notice = result.message }
+                    }
+                }
+            }
+        } preview: { EmptyView() })
+    }
+
+    private func workSection(_ section: WorkSection) -> some View {
+        let entries = section.entries
+        let hasHeader = !section.name.isEmpty || section.waiting || (appearance.swipeToDecide && section.reviewAll)
+        return Section {
             ForEach(entries) { entry in
                 switch entry {
                 case .task(let row): rowLink(row)
-                case .ask(let need): NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:), onDecide: appState.openFlowDecision)
+                case .ask(let need): askLink(need)
                 }
             }
         } header: {
-            HStack(spacing: 6) {
-                Text("Needs you")
-                Text("\(entries.count)")
-                    .monospacedDigit()
-                    .foregroundStyle(ToolrollTheme.muted)
-                    .contentTransition(.numericText(countsDown: true))
-                    .animation(.snappy(duration: 0.35), value: entries.count)
-                Spacer()
-                if appearance.swipeToDecide && entries.count > 1 {
-                    Button("Review all") { promptFocused = false; showDeck = true }
-                        .font(.subheadline)
-                        .textCase(nil)
-                        .accessibilityIdentifier("work.openDeck")
+            if hasHeader {
+                HStack(spacing: 6) {
+                    Text(section.waiting ? "Needs you" : section.name)
+                    if section.waiting {
+                        Text("\(entries.count)")
+                            .monospacedDigit()
+                            .foregroundStyle(ToolrollTheme.muted)
+                            .contentTransition(.numericText(countsDown: true))
+                            .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: entries.count)
+                    }
+                    Spacer()
+                    if appearance.swipeToDecide && section.reviewAll {
+                        Button("Review all") { promptFocused = false; showDeck = true }
+                            .font(.subheadline)
+                            .textCase(nil)
+                            .accessibilityIdentifier("work.openDeck")
+                    }
                 }
             }
         }
+        .listRowSeparator(section.waiting ? .automatic : .hidden)
+        .listSectionSeparator(section.waiting ? .automatic : .hidden)
         .textCase(nil)
     }
 
@@ -626,12 +779,12 @@ struct WorkInboxView: View {
     }
 
     private var isStatusNarrowed: Bool {
-        filter == .running || filter == .done
+        filter == .running || filter == .done || filter == .archived
     }
 
     private var moreMenuValue: String {
         guard !appState.isOffline else { return "" }
-        let status = filter == .running ? "Running" : filter == .done ? "Finished" : nil
+        let status = filter == .archived ? "Archived" : filter == .running ? "Running" : filter == .done ? "Finished" : nil
         let order = InboxTicket.ordered(filter.view) && appState.needsOrder != .newest ? appState.needsOrder.title : nil
         return [status, order].compactMap { $0 }.joined(separator: ", ")
     }
@@ -652,7 +805,7 @@ struct WorkInboxView: View {
     }
 
     private var statusFilterLine: some View {
-        let label = Text(filter == .running ? "Running only" : "Finished only")
+        let label = Text(filter == .archived ? "Archived" : filter == .running ? "Running only" : "Finished only")
             .font(.footnote)
             .foregroundStyle(ToolrollTheme.muted)
         let clear = Button("Show all") { filter = .all }
@@ -678,8 +831,8 @@ struct WorkInboxView: View {
     @ViewBuilder
     private var content: some View {
         if let value = page.value {
-            let sections = value.sections(needsOnly: filter == .needsYou, running: runningRows, order: appState.needsOrder, unifiedDeck: true)
-            if sections.isEmpty {
+            let sections = visibleSections(value)
+            if sections.isEmpty && value.next == nil {
                 if let failure = page.failure {
                     failedState(failure)
                 } else if page.phase == .loaded {
@@ -696,21 +849,8 @@ struct WorkInboxView: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
-                if let waiting = sections.first, waiting.id == .decide {
-                    needsSection(waiting.entries)
-                }
-                ForEach(sections.filter { $0.id != .decide }) { section in
-                    Section(section.id.rawValue) {
-                        ForEach(section.entries) { entry in
-                            switch entry {
-                            case .task(let row): rowLink(row)
-                            case .ask(let need): NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:), onDecide: appState.openFlowDecision)
-                            }
-                        }
-                    }
-                    .listRowSeparator(.hidden)
-                    .listSectionSeparator(.hidden)
-                    .textCase(nil)
+                ForEach(sections, id: \.name) { section in
+                    workSection(section)
                 }
                 if value.next != nil {
                     loadMore(failure: value.moreFailure)
@@ -836,8 +976,10 @@ struct WorkInboxView: View {
                 diff: appState.diff(row.id).value,
                 liveTile: tile,
                 offline: appState.isOffline,
+                archived: filter == .archived,
                 notificationPreferences: appState.notificationPreferences
             )
+            RowPin(filter != .archived && appState.lists["task:" + row.id] == .pinned)
         }
         .listRowBackground(ToolrollTheme.surface)
         .accessibilityIdentifier("work.task.\(row.id)")
@@ -910,6 +1052,7 @@ struct WorkInboxView: View {
         case .needsYou: return "All caught up"
         case .all: return "No tasks yet"
         case .running: return "Nothing running"
+        case .archived: return "Nothing archived"
         case .done: return "Nothing finished yet"
         }
     }
@@ -920,6 +1063,7 @@ struct WorkInboxView: View {
             case .needsYou: return "Nothing is waiting on you in \(project.name)."
             case .all: return "No tasks in \(project.name)."
             case .running: return "Nothing is running in \(project.name)."
+            case .archived: return nil
             case .done: return "Nothing has finished in \(project.name)."
             }
         }
@@ -1165,9 +1309,11 @@ struct WorkRowCard: View {
     let diff: ResultDiff?
     var liveTile: LiveFleetTile? = nil
     var offline = false
+    var archived = false
     var notificationPreferences: NotificationStatePreferences = .default
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    private var isArchived: Bool { archived || row.archived != nil }
     private var paused: Bool { row.kind == .running && (liveTile?.isPaused == true || row.status.token.contains("paused")) }
 
     private var summary: String {
@@ -1180,7 +1326,7 @@ struct WorkRowCard: View {
     var body: some View {
         let tone = paused || (offline && row.kind == .running) ? WorkTone.neutral : row.workStatus(steps: steps)
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            if notificationPreferences.showsListBadge(for: tone) {
+            if !isArchived && notificationPreferences.showsListBadge(for: tone) {
                 StatusGlyph(tone: tone, size: 18)
             }
             VStack(alignment: .leading, spacing: 4) {
@@ -1190,7 +1336,9 @@ struct WorkRowCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 row.metadata(steps: steps, diff: diff, tile: liveTile, offline: offline)
                     .foregroundStyle(ToolrollTheme.muted)
-                if row.kind == .running && !paused && !offline && row.workStatus(steps: steps) == .live {
+                if isArchived {
+                    EmptyView()
+                } else if row.kind == .running && !paused && !offline && row.workStatus(steps: steps) == .live {
                     Text("Working").font(.footnote).foregroundStyle(ToolrollTheme.muted)
                 } else if (row.kind != .done && row.kind != .queued) || row.checkIssue(steps) != nil || row.problem != nil || row.waiting != nil {
                     Text(verbatim: summary)
@@ -1209,7 +1357,7 @@ struct WorkRowCard: View {
 
     private var accessibilityDetails: String {
         let text = summary
-        let action = row.kind.isNeedsYou ? row.kind.word(for: row) : nil
+        let action = !isArchived && row.kind.isNeedsYou ? row.kind.word(for: row) : nil
         return [action, row.project, liveTile?.agentLabel].compactMap { $0 }
             .filter { !$0.isEmpty && !text.contains($0) }
             .joined(separator: ", ")
@@ -1362,6 +1510,7 @@ struct WorkProjectMenu: View {
 /// A waiting request that isn't a task.
 struct NeedOnlyRow: View {
     let need: NeedRow
+    var pinned = false
     var onDismiss: (@MainActor (String) async -> (ok: Bool, message: String))? = nil
     /// Opens a workflow card's decision; a refusal comes back as words.
     var onDecide: (@MainActor (NeedRow) async -> String?)? = nil
@@ -1402,6 +1551,7 @@ struct NeedOnlyRow: View {
                             .foregroundStyle(ToolrollTheme.muted)
                             .lineLimit(2)
                     }
+                    RowPin(pinned)
                     Image(systemName: "chevron.right")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.tertiary)
@@ -1428,6 +1578,9 @@ struct NeedOnlyRow: View {
             HomeDecisionLabel(title: need.title, decision: decision, action: nil,
                               metadata: WorkMetadata(nil, project: need.project, age: need.age),
                               tone: need.ask == .wrong ? .failed : .needs)
+                .overlay(alignment: .topTrailing) {
+                    RowPin(pinned).padding(.top, 2)
+                }
             if let quote = need.agentQuote {
                 let byLine = (quote.count ?? 1) > 1
                     ? "\(quote.attribution) (\(quote.count ?? 1) reports)"
@@ -1486,6 +1639,8 @@ struct WorkRowPeekContextMenu: ViewModifier {
     let liveTile: LiveFleetTile?
     let onOpen: () -> Void
     let onWatchLive: (Int) -> Void
+    var onFiled: (() -> Void)? = nil
+    var allowFiling = true
     /// The run a Stop was tapped for, waiting on the confirmation.
     @State private var stopRun: Int?
     @State private var failure: Failure?
@@ -1501,7 +1656,15 @@ struct WorkRowPeekContextMenu: ViewModifier {
     }
 
     func body(content: Content) -> some View {
-        content.contextMenu {
+        let id = "task:" + row.id
+        let archived = row.archived != nil || (appState.usesDemoData && appState.lists[id].hidden)
+        content.modifier(ListActions(app: appState, id: id, title: row.title, link: appState.handoffURL(task: row.id),
+                                     archived: archived, canPin: allowFiling, canFile: allowFiling && appState.supportsLists && (row.familyStamp != nil || appState.usesDemoData),
+                                     deleteDetail: "Moves all versions to Archived for everyone. You can restore the task there.",
+                                     file: { operation, _ in
+            try await appState.fileTask(row.id, stamp: row.familyStamp, operation: operation)
+            onFiled?()
+        }) {
             if let runId = activeRunId, !appState.isOffline {
                 Button {
                     onWatchLive(runId)
@@ -1539,7 +1702,7 @@ struct WorkRowPeekContextMenu: ViewModifier {
             }
         } preview: {
             PeekSummaryPreviewCard(row: row, steps: steps, liveTile: liveTile)
-        }
+        })
         // Stop ends the attempt: ask first, and send only after the person confirms.
         .confirmationDialog("Stop this task?", isPresented: Binding(get: { stopRun != nil }, set: { if !$0 { stopRun = nil } }), titleVisibility: .visible, presenting: stopRun) { run in
             Button("Stop task", role: .destructive) {
@@ -1708,4 +1871,10 @@ private struct NavigationBarSubtitle: ViewModifier {
             content
         }
     }
+}
+
+
+extension NeedRow {
+    // A later visit to the same flow is a new request.
+    var listKey: String { "ask:" + id + ":" + (at ?? "") }
 }

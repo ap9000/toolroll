@@ -130,7 +130,7 @@ struct IPadRootView: View {
         }
         .fullScreenCover(isPresented: $showCanvas) { CanvasHomeView(appState: appState, openProject: nil, openScreen: nil) }
         .fullScreenCover(isPresented: $showBrowser) { BrowserHomeView(appState: appState) }
-        .popover(isPresented: $showJump) {
+        .sheet(isPresented: $showJump) {
             JumpView(appState: appState, chat: chat) { target in
                 showJump = false
                 switch target {
@@ -577,7 +577,7 @@ private struct IPadSidebar: View {
     @ViewBuilder
     private var filterPicker: some View {
         Picker("Show", selection: $filter) {
-            ForEach(WorkFilter.allCases) { item in
+            ForEach(WorkFilter.allCases.filter { $0 != .archived }) { item in
                 Text(label(item)).tag(item)
             }
         }
@@ -675,7 +675,8 @@ private struct IPadSidebar: View {
             },
             onWatchLive: { runId in
                 watchLive(row.id, runId, row.title)
-            }
+            },
+            allowFiling: false
         ))
     }
 
@@ -684,6 +685,7 @@ private struct IPadSidebar: View {
         case .needsYou: return "Nothing waiting on you"
         case .all: return "No tasks yet"
         case .running: return "Nothing running"
+        case .archived: return "Nothing archived"
         case .done: return "Nothing finished yet"
         }
     }
@@ -895,7 +897,8 @@ private struct JumpView: View {
             }
             .onAppear { focused = true }
         }
-        .choicePopover()
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 }
 

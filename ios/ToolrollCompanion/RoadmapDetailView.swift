@@ -84,6 +84,8 @@ struct RoadmapBoardCardView: View {
     let card: RoadmapCard
     let columnRole: String
     var isSelected: Bool = false
+    var pinned: Bool = false
+    var archived: Bool = false
     @Environment(\.toolrollAppearance) private var appearance
 
     var body: some View {
@@ -97,6 +99,16 @@ struct RoadmapBoardCardView: View {
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                if archived {
+                    Image(systemName: "archivebox")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 3)
+                        .accessibilityLabel("Archived")
+                } else if pinned {
+                    RowPin(true)
+                        .padding(.top, 3)
+                }
                 if card.priority > 0 {
                     RoadmapPriorityBars(priority: card.priority)
                         .padding(.top, 3)
@@ -161,6 +173,7 @@ struct RoadmapDetailView: View {
     let itemId: String
     var reloadRequest: CompanionRoadmapBoardRequest = .init()
     var onOpenTask: (String) -> Void
+    var onOpenItem: ((String) -> Void)? = nil
     var onDismissInspector: (() -> Void)? = nil
 
     @State private var showPromote = false
@@ -177,32 +190,40 @@ struct RoadmapDetailView: View {
     private var state: Loadable<RoadmapItemDetailResponse> { appState.roadmapDetail(itemId) }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                if let detail = state.value {
-                    detailContent(detail)
-                } else if state.isLoading {
-                    ProgressView("Loading item…")
-                        .frame(maxWidth: .infinity, minHeight: 160)
-                } else if let failure = state.failure {
-                    VStack(spacing: 10) {
-                        Text(failure)
-                            .font(.subheadline)
-                            .foregroundStyle(ToolrollTheme.muted)
-                            .multilineTextAlignment(.center)
-                        Button("Try again") {
-                            Task { await appState.loadRoadmapItem(id: itemId) }
+        Group {
+            if let detail = state.value, let onOpenItem, !detail.subItems.isEmpty {
+                childList(detail, open: onOpenItem)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if let detail = state.value {
+                            detailContent(detail)
+                            staticSubItems(detail)
+                            discussion(detail)
+                        } else if state.isLoading {
+                            ProgressView("Loading item…")
+                                .frame(maxWidth: .infinity, minHeight: 160)
+                        } else if let failure = state.failure {
+                            VStack(spacing: 10) {
+                                Text(failure)
+                                    .font(.subheadline)
+                                    .foregroundStyle(ToolrollTheme.muted)
+                                    .multilineTextAlignment(.center)
+                                Button("Try again") {
+                                    Task { await appState.loadRoadmapItem(id: itemId) }
+                                }
+                                .buttonStyle(OutlineButtonStyle())
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 160)
                         }
-                        .buttonStyle(OutlineButtonStyle())
                     }
-                    .frame(maxWidth: .infinity, minHeight: 160)
+                    .padding(16)
                 }
             }
-            .padding(16)
         }
         .background(ToolrollTheme.paper.ignoresSafeArea())
         .scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        .composerBar {
             if let detail = state.value, detail.canEdit {
                 let trimmed = commentText.trimmingCharacters(in: .whitespacesAndNewlines)
                 VStack(alignment: .leading, spacing: 6) {
@@ -579,7 +600,43 @@ struct RoadmapDetailView: View {
             }
         }
 
-        // Sub-items & Dependencies
+    }
+
+    private func childList(_ detail: RoadmapItemDetailResponse, open: @escaping (String) -> Void) -> some View {
+        let lists = appState.lists
+        let children = detail.subItems.filter { !appState.usesDemoData || !lists["roadmap:" + $0.id].hidden }
+        return List {
+            VStack(alignment: .leading, spacing: 16) { detailContent(detail) }
+                .buttonStyle(.borderless)
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            if !children.isEmpty {
+                Section("Sub-items (\(detail.item.subItemsDone)/\(detail.item.subItemsTotal))") {
+                    ForEach(lists.ordered(children) { "roadmap:" + $0.id }) { sub in
+                        NavigationLink(value: RoadmapRoute.item(sub.id)) {
+                            RoadmapStatusGlyph(role: detail.columns.first(where: { $0.id == sub.columnId })?.role ?? "inbox")
+                            Text(sub.title)
+                            Spacer(minLength: 0)
+                            RowPin(lists["roadmap:" + sub.id] == .pinned)
+                        }
+                        .modifier(RoadmapRowActions(appState: appState, card: sub, canEdit: detail.canEdit,
+                                                    archived: false, request: reloadRequest, parent: itemId) {
+                            Button("Open item", systemImage: "doc.text") { open(sub.id) }
+                        })
+                    }
+                }
+            }
+            VStack(alignment: .leading, spacing: 16) { discussion(detail) }
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+        }
+        .listStyle(.plain)
+        .scrollContentBackground(.hidden)
+    }
+
+    @ViewBuilder
+    private func staticSubItems(_ detail: RoadmapItemDetailResponse) -> some View {
+        let item = detail.item
         if !detail.subItems.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Sub-items (\(item.subItemsDone)/\(item.subItemsTotal))")
@@ -599,6 +656,11 @@ struct RoadmapDetailView: View {
             }
         }
 
+    }
+
+    @ViewBuilder
+    private func discussion(_ detail: RoadmapItemDetailResponse) -> some View {
+        let item = detail.item
         if !detail.deps.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Dependencies")
@@ -954,6 +1016,7 @@ struct RoadmapDisplaySheet: View {
     @Binding var groupBy: RoadmapGroupBy
     @Binding var sort: RoadmapOrdering
     @Binding var showCompleted: Bool
+    var includeArchived: Binding<Bool>? = nil
     @Binding var selectedRepo: String?
     @Binding var selectedPriority: Int?
     let projects: [RoadmapProjectOption]
@@ -984,6 +1047,7 @@ struct RoadmapDisplaySheet: View {
                     .labelsHidden()
                 }
                 Toggle("Show completed", isOn: $showCompleted)
+                if let includeArchived { Toggle("Show archived", isOn: includeArchived) }
                 Divider()
                 if !projects.isEmpty {
                     LabeledContent("Project") {
@@ -1012,11 +1076,12 @@ struct RoadmapDisplaySheet: View {
                     }
                     .labelsHidden()
                 }
-                if selectedRepo != nil || selectedPriority != nil || groupBy != .column || sort != .manual || !showCompleted {
+                if selectedRepo != nil || selectedPriority != nil || groupBy != .column || sort != .manual || !showCompleted || includeArchived?.wrappedValue == true {
                     Button("Reset view") {
                         groupBy = .column
                         sort = .manual
                         showCompleted = true
+                        includeArchived?.wrappedValue = false
                         selectedRepo = nil
                         selectedPriority = nil
                     }

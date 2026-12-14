@@ -77,6 +77,8 @@ struct LeadChatView: View {
     let appState: CompanionAppState
     @Bindable var chat: LeadChatModel
     @State private var showThreads = false
+    @State private var showConversations = false
+    @State private var showArchived = false
     @State private var editingQueue = false
     @State private var queueBefore: [Int] = []
     @State private var queueOrder: [Int] = []
@@ -135,6 +137,7 @@ struct LeadChatView: View {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(ToolrollTheme.content)
+                .softTopScrollEdge(ToolrollTheme.content)
                 // A tap anywhere on the conversation (or its empty, loading or offline state) puts the keyboard away,
                 // as in Messages. Simultaneous, so links, cards and buttons still get the same tap.
                 .contentShape(Rectangle())
@@ -145,7 +148,17 @@ struct LeadChatView: View {
             .navigationBarTitleDisplayMode(.inline)
             .modifier(LeadNavigationSubtitle(text: subtitle))
             .toolbarTitleMenu { conversationMenu }
+            .sheet(isPresented: $showConversations) { conversationList }
             .toolbar {
+                if appState.supportsLists {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button("Conversations", systemImage: "list.bullet") {
+                            dismissKeyboard()
+                            showArchived = false
+                            showConversations = true
+                        }
+                    }
+                }
                 if chat.handoffURL != nil {
                     ToolbarItem(placement: .topBarTrailing) {
                         Button { handoffTask = nil; showOpenOnMac = true } label: { Image(systemName: "laptopcomputer") }
@@ -153,7 +166,7 @@ struct LeadChatView: View {
                     }
                 }
             }
-            .safeAreaInset(edge: .bottom) {
+            .composerBar {
                 if chat.thread.isPast {
                     pastFooter
                 } else {
@@ -330,33 +343,35 @@ struct LeadChatView: View {
             }
         }
         Picker("Conversation", selection: Binding(get: { chat.thread }, set: { openThread($0) })) {
-            Label("All projects", systemImage: "bubble.left.and.bubble.right").tag(ChatThread.lead)
-            ForEach(projectThreads, id: \.thread) { item in
-                Label(item.title, systemImage: "folder").tag(item.thread)
+            ForEach(visible(currentChoices), id: \.thread) { item in
+                Label(item.title, systemImage: icon(item)).tag(item.thread)
             }
         }
         .pickerStyle(.inline)
-        if !chat.recents.isEmpty || chat.thread.taskId != nil {
+        if !visible(taskThreads).isEmpty {
             Section("Tasks") {
                 Picker("Task conversation", selection: Binding(get: { chat.thread }, set: { openThread($0) })) {
-                    ForEach(taskThreads, id: \.thread) { item in
-                        Text(item.title).tag(item.thread)
+                    ForEach(visible(taskThreads), id: \.thread) { item in
+                        Label(item.title, systemImage: icon(item)).tag(item.thread)
                     }
                 }
                 .pickerStyle(.inline)
             }
         }
-        if !chat.earlierConversations.isEmpty {
+        if !visible(earlierChoices).isEmpty {
             Section("Earlier") {
-                ForEach(chat.earlierConversations) { earlier in
-                    Button { dismissKeyboard(); chat.openEarlier(earlier) } label: {
-                        if let place = earlier.place {
-                            Text(earlier.title)
-                            Text(place)
-                        } else {
-                            Text(earlier.title)
+                ForEach(visible(earlierChoices), id: \.thread) { choice in
+                    if let earlier = choice.past {
+                        Button { dismissKeyboard(); chat.openEarlier(earlier) } label: {
+                            if let place = earlier.place {
+                                Text(earlier.title)
+                                Text(place)
+                            } else {
+                                Text(earlier.title)
+                            }
+                            if chat.thread == .past(earlier.id) { Image(systemName: "checkmark") }
+                            RowPin(appState.lists[choice.key] == .pinned)
                         }
-                        if chat.thread == .past(earlier.id) { Image(systemName: "checkmark") }
                     }
                 }
             }
@@ -368,7 +383,112 @@ struct LeadChatView: View {
         }
     }
 
-    private struct ThreadChoice { let thread: ChatThread; let title: String }
+    private struct ThreadChoice {
+        let thread: ChatThread
+        let title: String
+        var past: ChatEarlierConversation?
+        var key: String { "chat:" + thread.key }
+    }
+
+    private var currentChoices: [ThreadChoice] {
+        [ThreadChoice(thread: .lead, title: "All projects")] + projectThreads
+    }
+
+    private var earlierChoices: [ThreadChoice] {
+        chat.earlierConversations.map { ThreadChoice(thread: .past($0.id), title: $0.title, past: $0) }
+    }
+
+    private func visible(_ choices: [ThreadChoice], archived: Bool = false) -> [ThreadChoice] {
+        let lists = appState.lists
+        return lists.ordered(choices.filter { lists[$0.key].hidden == archived }, id: \.key)
+    }
+
+    private func threadIcon(_ choice: ThreadChoice) -> String {
+        switch choice.thread {
+        case .lead: return "bubble.left.and.bubble.right"
+        case .project: return "folder"
+        case .task: return "checklist"
+        case .past: return "clock"
+        }
+    }
+
+    private func icon(_ choice: ThreadChoice) -> String {
+        if appState.lists[choice.key] == .pinned { return "pin.fill" }
+        return threadIcon(choice)
+    }
+
+    private var conversationList: some View {
+        let choices = visible(currentChoices + taskThreads + earlierChoices, archived: showArchived)
+        return NavigationStack {
+            List {
+                Section {
+                    Picker("Show", selection: $showArchived) {
+                        Text("Conversations").tag(false)
+                        Text("Archived").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
+                }
+                if choices.isEmpty {
+                    Section {
+                        ContentUnavailableView(showArchived ? "Nothing archived" : "No conversations", systemImage: "bubble.left.and.bubble.right")
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                } else {
+                    Section {
+                        ForEach(choices, id: \.thread) { choice in
+                            conversationRow(choice)
+                        }
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .listSectionSpacing(.compact)
+            .navigationTitle("Conversations")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Done") { showConversations = false } }
+            .task { await appState.loadLists() }
+        }
+    }
+
+    private func conversationRow(_ choice: ThreadChoice) -> some View {
+        let open = {
+            showConversations = false
+            if let past = choice.past { chat.openEarlier(past) } else { openThread(choice.thread) }
+        }
+        return Button(action: open) {
+            HStack {
+                Label {
+                    VStack(alignment: .leading) {
+                        Text(choice.title).lineLimit(2)
+                        if let place = choice.past?.place { Text(place).font(.footnote).foregroundStyle(.secondary) }
+                    }
+                } icon: {
+                    if appState.lists[choice.key] == .deleted {
+                        Image(systemName: "trash").accessibilityLabel("Deleted")
+                    } else {
+                        Image(systemName: threadIcon(choice))
+                    }
+                }
+                Spacer()
+                RowPin(!showArchived && appState.lists[choice.key] == .pinned)
+                if choice.thread == chat.thread { Image(systemName: "checkmark").accessibilityLabel("Current") }
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("lead.conversation." + choice.thread.key)
+        .modifier(ListActions(app: appState, id: choice.key, title: choice.title,
+                              link: CompanionHandoff.chatURL(consoleUrl: appState.consoleUrl, thread: choice.thread),
+                              archived: showArchived,
+                              deleteDetail: "Removes this conversation from your list. Messages and drafts stay available in Archived.") {
+            Button("Open", systemImage: "arrow.up.right.square", action: open)
+        } preview: { EmptyView() })
+    }
 
     /// Every project on the Mac, plus the project conversation open now if the list hasn't arrived yet.
     private var projectThreads: [ThreadChoice] {
@@ -865,20 +985,43 @@ private struct EndOvershootFix18: ViewModifier {
     }
 }
 
-/// The keyboard and the composer don't resize the conversation: they deepen its bottom inset. When that inset grows while
-/// the end of the conversation was in view, this scrolls the end back into view above it, as Messages does.
+/// The keyboard and the composer either deepen the bottom inset or shrink the visible viewport. When either happens
+/// while the end of the conversation was in view, this scrolls the end back into view above it, as Messages does.
 private struct KeepsEndInView: ViewModifier {
     let scrollToEnd: () -> Void
     @State private var keyboardPinned = false
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
-            content.onScrollGeometryChange(for: EndState.self) { geometry in
-                EndState(inset: geometry.contentInsets.bottom,
-                         gap: geometry.contentSize.height - (geometry.contentOffset.y + geometry.contentInsets.top + geometry.containerSize.height))
-            } action: { old, new in
-                if new.inset > old.inset + 1 && old.gap < 80 { withAnimation(interactionSpring) { scrollToEnd() } }
-            }
+            content
+                .onScrollPhaseChange { _, phase in
+                    if phase == .interacting { keyboardPinned = false }
+                }
+                .onScrollGeometryChange(for: EndState.self) { geometry in
+                    let visibleBottom = geometry.contentOffset.y + geometry.contentInsets.top + geometry.containerSize.height
+                    return EndState(
+                        inset: geometry.contentInsets.bottom,
+                        viewport: geometry.containerSize.height,
+                        gap: geometry.contentSize.height - visibleBottom
+                    )
+                } action: { old, new in
+                    let shrank = new.inset > old.inset + 1 || new.viewport < old.viewport - 1
+                    if shrank && (old.gap < 80 || keyboardPinned) {
+                        keyboardPinned = true
+                        withAnimation(interactionSpring) { scrollToEnd() }
+                    } else if !shrank && new.gap >= 80 {
+                        keyboardPinned = false
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                    if keyboardPinned {
+                        withAnimation(interactionSpring) { scrollToEnd() }
+                        keyboardPinned = false
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                    keyboardPinned = false
+                }
         } else {
             content
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardPinned = true }
@@ -891,6 +1034,7 @@ private struct KeepsEndInView: ViewModifier {
 
     private struct EndState: Equatable {
         let inset: CGFloat
+        let viewport: CGFloat
         let gap: CGFloat
     }
 }

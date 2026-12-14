@@ -32,7 +32,8 @@ import { boundedContext, phoneDiffPart } from "./diff-parts.js";
 import { readChildWindow } from "../live-children-read.js";
 import { readMainWindow } from "../live-main-read.js";
 import { steerCapabilityOf } from "../steer-capabilities.js";
-import { runLiveCommands, type Artifact, type Run, type Store, type TaskFamily } from "../store.js";
+import { familyStamp } from "./list-actions.js";
+import { archiveOf, runLiveCommands, type Artifact, type Run, type Store, type TaskFamily } from "../store.js";
 import type { HandlerContext } from "../server/handler-context.js";
 import { requestContext } from "../server/request-context.js";
 import { ROUTES } from "../server/route-table.js";
@@ -83,7 +84,7 @@ const RESULT_IMAGE_PIECE_BYTES = 256 * 1024;
 /** taskResultOf's link to a screenshot: `/r/<run>/evidence/<artifact>`. */
 const RESULT_SCREENSHOT_URL = /^\/r\/([0-9]+)\/evidence\/([0-9]+)$/;
 /** The phone's view names: the web's own (workspace-ui.ts parseWorkView), and "done" as the web's Finished link says it. */
-const WORK_VIEWS = new Map([["all", "all"], ["needs-you", "needs-you"], ["running", "running"], ["queued", "queued"], ["ready", "ready"], ["completed", "completed"], ["done", "completed"]]);
+const WORK_VIEWS = new Map([["archived", "archived"], ["all", "all"], ["needs-you", "needs-you"], ["running", "running"], ["queued", "queued"], ["ready", "ready"], ["completed", "completed"], ["done", "completed"]]);
 const MAX_CURSOR = 4_096;
 const WORK_ROUTE = ROUTES.find(route => route.id === "work.rows");
 
@@ -313,7 +314,21 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       }
       // The web's `next` is a link to the next page; the phone gets that page's cursor itself.
       const nextCursor = rows.next === null ? null : new URL(rows.next, "http://companion.invalid").searchParams.get("cursor");
-      return { ...rows, next: nextCursor, spend: null, limits: null };
+      const stamp = (task: string) => familyStamp(store, task, repo => gate.canSee(principal, repo));
+      const tasks = rows.rows.map(row => account.role === "approver" ? { ...row, familyStamp: stamp(row.id) } : row);
+      // A flow may be held on its current or primary task. Never infer the task from the displayed text.
+      const needs = rows.needs.map(group => ({ ...group, rows: group.rows.map(need => {
+        if (account.role !== "approver" || !/^flow:[1-9][0-9]*$/.test(need.id)) return need;
+        const card = store.getFlowCard(Number(need.id.slice(5)));
+        if (!card || !gate.canSee(principal, store.getFlow(card.flow)?.repo ?? null)) return need;
+        for (const task of [card.task, card.primaryTask]) {
+          if (!task || !archiveOf(store, task)) continue;
+          const familyStamp = stamp(task);
+          if (familyStamp) return { ...need, restoreTask: task, familyStamp };
+        }
+        return need;
+      }) }));
+      return { ...rows, rows: tasks, needs, next: nextCursor, spend: null, limits: null };
     }),
 
     appearance: (principal, params, save) => store.transact(() => {

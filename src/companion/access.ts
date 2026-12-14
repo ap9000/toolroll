@@ -15,6 +15,7 @@
  */
 
 import { hostname } from "node:os";
+import { thisComputerName } from "../machine-identity.js";
 import type { Store } from "../store.js";
 import type { CompanionReadHandlers } from "./daemon.js";
 import type { CompanionActionHandlers } from "./actions.js";
@@ -230,8 +231,11 @@ export function hostedRelayRoomOf(store: Store): { relayUrl: string; keys: Compa
   }
 }
 
-/** This Mac's name for the phone's header: a "Studio-Mac.local" hostname reads as "Studio Mac". */
+/** This Mac's name for the phone's header: macOS's ComputerName ("Robin’s Workstation") when available for this host,
+ * otherwise a "Studio-Mac.local" hostname read as "Studio Mac". */
 export function workspaceLabelOf(): string {
+  const computer = thisComputerName();
+  if (computer !== null) return computer;
   const name = hostname().replace(/\.local$/i, "").replace(/-/g, " ").trim();
   return name.length === 0 ? "Your Mac" : name.slice(0, 64);
 }

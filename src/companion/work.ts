@@ -46,7 +46,9 @@ import { moveRoadmapItem, previewRoadmapPromote, promoteRoadmapItem, updateRoadm
 import { repoVisibleTo, type RoadmapViewerAccess } from "../roadmap-reads.js";
 import type { ServerRuntime } from "../server/runtime.js";
 import { steerCapabilityOf } from "../steer-capabilities.js";
-import { PLAN_AGAIN_ACTIONS, planAgain, verifiedAuthor, type Store, type TaskRef } from "../store.js";
+import { familyStamp, listPreferences, setListPreference } from "./list-actions.js";
+import { approverStandsNow } from "../tidy.js";
+import { archiveTaskFamily, restoreTaskFamily, PLAN_AGAIN_ACTIONS, planAgain, verifiedAuthor, type Store, type TaskRef } from "../store.js";
 import { requestTaskStop } from "../task-control.js";
 import { TASK_TEXT_LIMITS, validateTaskText } from "../task-text.js";
 import { canvasIdKey } from "./canvas.js";
@@ -501,7 +503,34 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     });
   }
 
+  function changeFamily(principal: PairedDevicePrincipal, params: Record<string, unknown>, method: "task.archive" | "task.delete" | "task.restore") {
+    const stamp = stringOf(params, "stamp", true)!;
+    const result = taskControl(principal, params, method, ["stamp"], () => ({ stamp }), ({ who, task, now }) => {
+      if (familyStamp(store, task, repo => canSee(principal, repo)) !== stamp)
+        refuse("stale_task", "The task changed. Refresh Work and try again.");
+      const guard = (refs: readonly number[], linked: readonly (string | null)[] = []) => {
+        for (const repo of [...new Set([...refs.map(id => store.refById(id)?.repo ?? null), ...linked])]) {
+          if (!canSee(principal, repo) || approverStandsNow(store, who.name, repo)) refuse("not_found", NO_TASK);
+          // Restore can restart work. Require this phone's own window for the whole family.
+          unlockedOrRefuse(principal, who.name, repo, now);
+        }
+        return null;
+      };
+      const changed = method === "task.restore"
+        ? restoreTaskFamily(store, task, who.name, now, guard)
+        : archiveTaskFamily(store, task, { by: who.name, byKind: "person", rule: null,
+            reason: method === "task.delete" ? "Deleted from iPhone" : "Archived from iPhone" }, now, { guard });
+      if (!changed.ok) refuse("refused", changed.message);
+      return { ok: true };
+    });
+    if (result["replayed"] !== true) renewPasskeyLease(store, { deviceId: principal.deviceId, accountName: principal.accountName, now: runtime.clock() });
+    return result;
+  }
+
   const controls: Record<string, (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Record<string, unknown>> = {
+    "task.archive": (p, params) => changeFamily(p, params, "task.archive"),
+    "task.restore": (p, params) => changeFamily(p, params, "task.restore"),
+    "task.delete": (p, params) => changeFamily(p, params, "task.delete"),
     "task.unhold": (principal, params) => {
       // The exact hold the person saw (Codex Wave 2 #2): never "whatever holds it now".
       let hold = 0, who: string | null = null;
@@ -705,6 +734,26 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
   };
 
   const methods: Record<string, (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown> = {
+    "list.preferences": (principal, params) => {
+      onlyKeys(params, []);
+      admit(principal);
+      return { items: listPreferences(store, principal.accountName) };
+    },
+    "list.set": (principal, params) => {
+      onlyKeys(params, ["item", "state", "idempotencyKey"]);
+      const key = keyOf(params), item = stringOf(params, "item", true)!, state = stringOf(params, "state", true)!;
+      if (!/^[0-9a-f]{64}$/.test(item) || !["normal", "pinned", "archived", "deleted"].includes(state)) refuse("invalid_params", "Unknown list change.");
+      admit(principal);
+      if (store.isDemo()) refuse("refused", "The demo authorizes nothing.");
+      const hash = sha256(JSON.stringify({ v: 1, method: "list.set", item, state }));
+      const replay = receiptOf(principal, key, "list.set", hash);
+      if (replay !== null) return replay;
+      take(writeLimits, principal);
+      return claimAndFile(principal, key, "list.set", hash, () => {
+        setListPreference(store, principal.accountName, item, state);
+        return { ok: true };
+      });
+    },
     "task.projects": projects, "task.link.read": linkRead, "task.create": create, "task.revise": revise, "decision.answer": answerDecision, ...controls,
     "roadmap.move": (principal, params) => {
       onlyKeys(params, ["itemId", "columnId", "version", "idempotencyKey"]);

@@ -157,7 +157,7 @@ class JourneyCase: XCTestCase {
     /// lead's settings). The title is the bar's one button that isn't a toolbar control.
     /// `expect`: an item the open menu shows (iOS 26 lists some menu items as buttons, not menu items).
     func openTitleMenu(expect: String? = nil, file: StaticString = #filePath, line: UInt = #line) {
-        let toolbar = ["Activity", "More", "Settings", "Back", "Done", "Cancel", "Open on your Mac"]
+        let toolbar = ["Activity", "Conversations", "More", "Settings", "Back", "Done", "Cancel", "Open on your Mac"]
         let title = app.navigationBars.firstMatch.buttons.matching(NSPredicate(format: "NOT (label IN %@) AND label != ''", toolbar)).firstMatch
         if !title.waitForExistence(timeout: 10) { dump("no-title-menu"); XCTFail("no title menu", file: file, line: line); return }
         // A title menu opened through accessibility sometimes needs a press rather than a tap.

@@ -62,4 +62,5 @@ public enum WorkView: String, CaseIterable, Sendable, Hashable {
     case all = "all"
     case running = "running"
     case completed = "completed"
+    case archived
 }

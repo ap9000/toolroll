@@ -876,6 +876,8 @@ public struct AgentReportQuote: Codable, Equatable, Sendable {
 }
 
 public struct NeedRow: Codable, Equatable, Sendable, Identifiable {
+    public var familyStamp: String?
+    public var restoreTask: String?
     public let id: String
     public let title: String
     public let href: String
@@ -950,6 +952,7 @@ public struct WorkRowMovedToRoadmap: Codable, Equatable, Sendable {
 }
 
 public struct WorkRow: Codable, Equatable, Sendable, Identifiable {
+    public var familyStamp: String?
     public let id: String
     public let title: String
     public let href: String

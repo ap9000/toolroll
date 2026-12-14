@@ -378,6 +378,7 @@ export const IDEMPOTENCY_MAX_PER_DEVICE = 1_000;
  */
 const DURABLE_IDEMPOTENCY_METHODS: readonly string[] = Object.freeze(["task.create", "task.revise", "canvas.pin.create",
   // Wave 2's acts and the cards' (Codex Wave 2 #5): a late replay must get its answer, never act again.
+  "list.set", "task.archive", "task.restore", "task.delete",
   "decision.answer", "task.unhold", "task.requeue", "task.plan", "task.steer", "task.stop", "chat.card.confirm", "chat.card.dismiss",
   "task.replan", "task.decline",
   // task.resume (Codex final #6): its receipt commits with the resume and lasts for the pairing.

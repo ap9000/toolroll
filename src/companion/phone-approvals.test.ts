@@ -17,6 +17,7 @@ import { activePasskeyLease, deviceApprovalWindowMinutes, phoneApprovalPolicyOf,
 import type { CompanionReadRuntime } from "./reads.js";
 import { activatePendingDevice, loadOrCreateCompanionHostKeys, savePendingDevice } from "./store.js";
 import { derivePasskeyUserHandle } from "./webauthn.js";
+import { familyStamp } from "./list-actions.js";
 import { CompanionWorkError, createCompanionWork } from "./work.js";
 
 const T0 = new Date("2026-11-29T10:00:00.000Z");
@@ -283,4 +284,22 @@ test("Fast signs its own exact preview, ends the window and restores the phone's
     expect(activePasskeyLease(store, phone.deviceId, "alex", clock())).toBeNull();
     expect(await codeOf(() => handlers.passkeyPolicy(phone, signed))).toBe("changed");
   }
+});
+
+test("task filing actions need the phone window, current family and a distinct receipt for each operation", async () => {
+  const phone = pairPhone("dev-archive"), w = work(), task = "t-archive";
+  store.createTask({ id: task, title: "Later" }, clock());
+  store.placeTask(store.lookupRef(task)!.id, repo, {}, clock());
+  const fields = (n: number) => ({ task, stamp: familyStamp(store, task, r => r === repo), idempotencyKey: KEY(n) });
+  const first = fields(1);
+  expect(await codeOf(() => w.call(phone, "task.archive", first))).toBe("passkey_step_up_required");
+  await enrollAndUnlock(actions(), phone, simulatedPasskey(), handle());
+  expect(await w.call(phone, "task.archive", first)).toMatchObject({ ok: true });
+  expect(await w.call(phone, "task.archive", first)).toMatchObject({ replayed: true });
+  expect(await codeOf(() => w.call(phone, "task.delete", first))).toBe("idempotency_key_conflict");
+  expect(await codeOf(() => w.call(phone, "task.restore", { ...first, idempotencyKey: KEY(2) }))).toBe("stale_task");
+  expect(await w.call(phone, "task.restore", fields(3))).toMatchObject({ ok: true });
+  expect(await w.call(phone, "task.delete", fields(4))).toMatchObject({ ok: true });
+  expect(store.handle.prepare("SELECT reason FROM task_archive").get()).toEqual({ reason: "Deleted from iPhone" });
+  expect(store.getTask(task)?.title).toBe("Later");
 });

@@ -53,7 +53,7 @@ struct AgentsModelsView: View {
             if let settings { setup(settings) }
         }
         .onChange(of: editing?.id) { _, id in if id == nil { modelQuery = "" } }
-        .popover(item: $editing) { choice in
+        .sheet(item: $editing) { choice in
             if let settings {
                 ModelList(appState: appState, settings: settings, choice: choice, saved: { updated in
                     self.settings = updated
@@ -98,21 +98,32 @@ struct AgentsModelsView: View {
                 ProgressView("Loading settings…")
             }
             if let chat, !chat.recents.isEmpty {
+                let lists = appState.lists
+                let recentTasks = chat.recents.filter { !lists["chat:" + $0.thread.key].hidden }
                 Section("Tasks") {
-                    ForEach(chat.recents) { recent in
-                        Button {
+                    ForEach(lists.ordered(recentTasks) { "chat:" + $0.thread.key }) { recent in
+                        let key = "chat:" + recent.thread.key
+                        let open = {
                             chat.open(recent.thread, title: recent.title)
                             dismiss()
-                        } label: {
+                        }
+                        Button(action: open) {
                             HStack {
                                 Label(recent.title, systemImage: Vocabulary.Symbols.thread)
                                 Spacer()
+                                RowPin(lists[key] == .pinned)
                                 if recent.thread == chat.thread { Image(systemName: Vocabulary.Symbols.selected) }
                             }
                             .frame(minHeight: 44)
                         }
                         .foregroundStyle(.primary)
                         .accessibilityAddTraits(recent.thread == chat.thread ? .isSelected : [])
+                        .modifier(ListActions(app: appState, id: key, title: recent.title,
+                                              link: CompanionHandoff.chatURL(consoleUrl: appState.consoleUrl, thread: recent.thread),
+                                              canFile: appState.supportsLists,
+                                              deleteDetail: "Removes this conversation from your list. Messages and drafts stay available in Archived.") {
+                            Button("Open", systemImage: "arrow.up.right.square", action: open)
+                        } preview: { EmptyView() })
                     }
                 }
             }
@@ -382,7 +393,8 @@ private struct ModelList: View {
                 Button("OK") { dismiss() }
             } message: { Text(problem ?? "") }
         }
-        .choicePopover()
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
         .interactiveDismissDisabled(saving)
     }
 

@@ -38,7 +38,7 @@ struct FlowDecisionView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .background(ToolrollTheme.paper)
-            .safeAreaInset(edge: .bottom, spacing: 0) { dock }
+            .composerBar { dock }
             .navigationTitle(read.flow.name)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
