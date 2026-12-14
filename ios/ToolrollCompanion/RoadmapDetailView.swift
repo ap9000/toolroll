@@ -202,7 +202,7 @@ struct RoadmapDetailView: View {
         }
         .background(ToolrollTheme.paper.ignoresSafeArea())
         .scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        .composerBar {
             if let detail = state.value, detail.canEdit {
                 let trimmed = commentText.trimmingCharacters(in: .whitespacesAndNewlines)
                 VStack(alignment: .leading, spacing: 6) {

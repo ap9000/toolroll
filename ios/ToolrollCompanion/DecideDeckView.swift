@@ -186,7 +186,7 @@ struct DecideDeckView: View {
             flashTask?.cancel()
         }
         .scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        .composerBar {
             if let prompt = notePrompt {
                 VStack(alignment: .leading, spacing: 6) {
                     if let noteError {

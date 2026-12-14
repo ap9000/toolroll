@@ -150,7 +150,7 @@ struct DiffFileView: View {
             }
         }
         .scrollDismissesKeyboard(.interactively)
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        .composerBar {
             if let target = commenting {
                 LineCommentComposer(target: target, initial: review.draft(for: target.key)?.note ?? "",
                                     cancel: { commenting = nil }) { note in

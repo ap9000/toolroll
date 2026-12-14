@@ -129,7 +129,7 @@ struct WorkInboxView: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
+            .composerBar {
                 if !appState.isTerminal { homeComposer }
             }
             .background(ToolrollTheme.paper.ignoresSafeArea())

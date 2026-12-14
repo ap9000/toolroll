@@ -147,7 +147,14 @@ struct ChatComposer: View {
 
 extension View {
     func composerFill() -> some View {
-        background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        // System fills are translucent. Composite on a grouped cell, never the moving rows.
+        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        return background(ToolrollTheme.raised, in: shape)
+            .background(ToolrollTheme.surface, in: shape)
+    }
+
+    func composerBar<Bar: View>(@ViewBuilder _ bar: () -> Bar) -> some View {
+        modifier(ComposerBar(bar: bar()))
     }
 
     func composerDock() -> some View {
@@ -228,5 +235,28 @@ struct InlineComposer: View {
         .accessibilityLabel("Cancel")
         .foregroundStyle(.secondary)
         .keyboardShortcut(.cancelAction)
+    }
+}
+
+private struct ComposerBar<Bar: View>: ViewModifier {
+    let bar: Bar
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 26.0, *), !opaque {
+            content.safeAreaBar(edge: .bottom, spacing: 0) { bar }
+                .scrollEdgeEffectStyle(.soft, for: .bottom)
+        } else {
+            content.safeAreaInset(edge: .bottom, spacing: 0) {
+                bar.background {
+                    if opaque {
+                        ToolrollTheme.paper.ignoresSafeArea(edges: .bottom)
+                    } else {
+                        Rectangle().fill(.thickMaterial)
+                            .ignoresSafeArea(edges: .bottom)
+                    }
+                }
+            }
+        }
     }
 }

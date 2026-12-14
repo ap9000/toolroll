@@ -153,7 +153,7 @@ struct LeadChatView: View {
                     }
                 }
             }
-            .safeAreaInset(edge: .bottom) {
+            .composerBar {
                 if chat.thread.isPast {
                     pastFooter
                 } else {

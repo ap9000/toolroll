@@ -105,7 +105,7 @@ struct LiveWatchView: View {
                 }
             }
             .scrollDismissesKeyboard(.interactively)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
+            .composerBar {
                 if segment != .output, shouldShowControlBar { liveControlBar }
             }
             .background(ToolrollTheme.terminalBg.ignoresSafeArea())

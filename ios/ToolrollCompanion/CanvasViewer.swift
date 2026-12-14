@@ -192,7 +192,7 @@ struct CanvasScreenViewer: View {
                 )
             }
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        .composerBar {
             if let point = draftPinPoint {
                 CanvasPinComposer(
                     store: store,

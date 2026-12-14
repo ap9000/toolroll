@@ -133,7 +133,7 @@ struct TaskDetailView: View {
             .animation(.spring(response: 0.3, dampingFraction: 0.8), value: approvedFlash)
             .sensoryFeedback(.success, trigger: actionSuccessCount)
             .scrollDismissesKeyboard(.interactively)
-            .safeAreaInset(edge: .bottom, spacing: 0) {
+            .composerBar {
                 if let target = sendBackTarget {
                     SendBackComposer(review: DiffReviews.shared.review(task: taskId, run: target.run, app: appState),
                                      current: isCurrent(target), cancel: { sendBackTarget = nil }) { await sendBack(target) }

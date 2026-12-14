@@ -78,7 +78,7 @@ struct RoadmapView: View {
                 contentBody
             }
             .background(ToolrollTheme.paper.ignoresSafeArea())
-            .safeAreaInset(edge: .bottom, spacing: 0) {
+            .composerBar {
                 if showQuickAdd {
                     RoadmapQuickAddComposer(
                         appState: appState,
@@ -748,7 +748,7 @@ struct IPadRoadmapView: View {
             }
         }
         .background(ToolrollTheme.paper.ignoresSafeArea())
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        .composerBar {
             if showQuickAdd {
                 RoadmapQuickAddComposer(
                     appState: appState,
