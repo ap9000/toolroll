@@ -64,7 +64,8 @@ public actor ToolrollClient {
     public private(set) var transport: ClientTransport
     private var pinnedInstall: String?
     // Only successful agent-setup starts grant a single-viewer attachment.
-    private var pendingSetupTerminals: Set<String> = []
+    private enum SetupAttachment { case pending, consumed }
+    private var setupTerminals: [String: SetupAttachment] = [:]
     private var terminalRepositories: [String: String] = [:]
     public var profile: ConnectionProfile {
         switch transport {
@@ -1029,18 +1030,14 @@ public actor ToolrollClient {
         guard case .localSession = transport else {
             throw ToolrollClientError.refused("Agent setup requires a local Toolroll session on this Mac.")
         }
-        let (verifiedSession, verifiedPassword) = try await requireFreshPasswordForLocalTerminalStart(password: password)
-        var items = [
-            URLQueryItem(name: "csrf", value: verifiedSession.csrf),
-            URLQueryItem(name: "agent", value: agentId),
-            URLQueryItem(name: "password", value: verifiedPassword),
-        ]
-        if let confirmCommand {
-            items.append(URLQueryItem(name: "confirm", value: confirmCommand))
+        guard kind == "sign-in" || kind == "install" else {
+            throw ToolrollClientError.refused("Choose installation or sign-in.")
         }
-        var comps = URLComponents()
-        comps.queryItems = items
-        let form = comps.percentEncodedQuery ?? ""
+        let (verifiedSession, verifiedPassword) = try await requireFreshPasswordForLocalTerminalStart(password: password)
+        try Task.checkCancellation()
+        var fields = [("csrf", verifiedSession.csrf), ("agent", agentId), ("password", verifiedPassword)]
+        if let confirmCommand { fields.append(("confirm", confirmCommand)) }
+        let form = Self.formEncoded(fields)
         let req = try makeRequest(
             path: "/term/agent/\(kind)",
             method: "POST",
@@ -1063,7 +1060,10 @@ public actor ToolrollClient {
         if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
            reply?.ok == true, let id = reply?.id {
             try Self.validateTerminalId(id)
-            pendingSetupTerminals.insert(id)
+            guard setupTerminals[id] == nil, terminalRepositories[id] == nil else {
+                throw ToolrollClientError.refused("This setup terminal is already in use.")
+            }
+            setupTerminals[id] = .pending
             return id
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -2692,9 +2692,21 @@ public actor ToolrollClient {
         }
     }
 
-    func terminalAdmission(_ id: String) throws -> (request: URLRequest, setup: Bool, repo: String?) {
+    struct TerminalAdmission: Sendable {
+        let request: URLRequest
+        let setup: Bool
+        let repo: String?
+        let account: String
+    }
+
+    func terminalAdmission(_ id: String) throws -> TerminalAdmission {
         let request = try webSocketRequest(terminalId: id)
-        return (request, pendingSetupTerminals.remove(id) != nil, terminalRepositories[id])
+        guard setupTerminals[id] != .consumed else {
+            throw ToolrollClientError.refused("Start setup again to open a new terminal.")
+        }
+        let setup = setupTerminals[id] == .pending
+        if setup { setupTerminals[id] = .consumed }
+        return TerminalAdmission(request: request, setup: setup, repo: terminalRepositories[id], account: transport.account)
     }
 
     public func webSocketRequest(terminalId: String) throws -> URLRequest {
