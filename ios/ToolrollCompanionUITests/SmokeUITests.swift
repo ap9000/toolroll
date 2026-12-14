@@ -48,8 +48,9 @@ final class SmokeUITests: XCTestCase {
         XCTAssertTrue(tabs.waitForExistence(timeout: 5))
         app.swipeDown()
         XCTAssertTrue(scope.wait(for: \.isHittable, toEqual: true, timeout: 5))
-        app.buttons["Filter and sort"].tap()
-        app.buttons["Running"].firstMatch.tap()
+        app.buttons["More"].firstMatch.tap()
+        let running = app.menuItems["Running"].exists ? app.menuItems["Running"] : app.buttons["Running"].firstMatch
+        running.tap()
         XCTAssertTrue(finished.waitForNonExistence(timeout: 10))
         XCTAssertTrue(elements["work.task.t-live-watch"].waitForExistence(timeout: 10))
         scope.buttons["Needs you"].tap()

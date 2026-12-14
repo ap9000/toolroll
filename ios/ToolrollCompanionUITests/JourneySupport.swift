@@ -153,9 +153,11 @@ class JourneyCase: XCTestCase {
         XCTAssertEqual(toggle.value as? String, "1", "the switch didn't turn on", file: file, line: line)
     }
 
-    /// Opens the Work title's menu (which lists the Macs when there are several).
+    /// Opens the Work title's menu (projects, and the Macs when there are several). The title names the project scope
+    /// now, so it is the bar's one button that isn't a toolbar control.
     func openTitleMenu(file: StaticString = #filePath, line: UInt = #line) {
-        let title = app.navigationBars.firstMatch.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Studio ")).firstMatch
+        let toolbar = ["Activity", "More", "Settings", "Back", "Done", "Cancel"]
+        let title = app.navigationBars.firstMatch.buttons.matching(NSPredicate(format: "NOT (label IN %@) AND label != ''", toolbar)).firstMatch
         if !title.waitForExistence(timeout: 10) { dump("no-title-menu"); XCTFail("no title menu", file: file, line: line); return }
         // A title menu opened through accessibility sometimes needs a press rather than a tap.
         title.tap()

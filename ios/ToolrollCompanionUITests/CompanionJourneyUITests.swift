@@ -134,7 +134,8 @@ final class CompanionJourneyUITests: JourneyCase {
 
     func test07SteerAndStop() throws {
         launchLocked()
-        tap("Filter and sort")
+        // Status lives in More now (the segmented control holds Needs you and All).
+        tap("More")
         tap("Running")
         openTask("Harden webhook delivery")
         tap("Watch live output")
@@ -450,9 +451,13 @@ final class CompanionJourneyUITests: JourneyCase {
         app.buttons.matching(NSPredicate(format: "label == %@", "Remove")).firstMatch.tap()
         waitGone("More for Studio B", timeout: 30)
         shot("40-mac-removed")
-        // Removing the Mac on screen switches to the other one, which rebuilds the screens (Settings closes with them).
-        if button("settings.close").exists { tap("settings.close") }
-        waitForMac("Studio A", timeout: 20)
+        // With one Mac left the header names the project, not the Mac, so the pairing list is the proof.
+        if !button("Macs & Pairing").exists {
+            if button("settings.close").exists { tap("settings.close") }
+            openSettings()
+            tap("Macs & Pairing")
+        }
+        waitFor("Studio A", timeout: 20)
         shot("41-other-mac-still-paired")
     }
 
