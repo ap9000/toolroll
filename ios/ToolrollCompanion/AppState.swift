@@ -101,7 +101,21 @@ final class CompanionAppState {
     private(set) var connection: CompanionConnectionState = .unpaired
     /// The Lead tab's conversation (LeadChatModel); AppState only routes its lifecycle to it.
     @ObservationIgnored let leadChat = LeadChatModel()
-    /// What the Mac's last hello said it serves (`chat.v1`, `canvas.v1`); nil until a hello arrives.
+    // Keep only the operation binding across Mac switches, never a grant or a passkey assertion.
+    @ObservationIgnored var pendingTerminalStarts: [String: PhoneTerminalReview.Binding] = [:]
+    @ObservationIgnored private lazy var liveTerminals = PhoneTerminalStore(app: self)
+    var phoneTerminals: PhoneTerminalStore { isDemoMode ? .demo : liveTerminals }
+    var supportsPhoneTerminals: Bool {
+        isDemoMode || (CompanionRelayClient.terminalJourneys && macFeatures?.contains("terminals.v1") == true)
+    }
+
+    func signTerminal(_ review: PhoneTerminalReview) async throws -> WebAuthnAssertion {
+        guard !isDemoMode, isActive, !actionInFlight, !presentingSystemUI else { throw CancellationError() }
+        actionInFlight = true
+        defer { actionInFlight = false }
+        return try await confirmWithPasskey(review.approval, demo: false)
+    }
+
     private(set) var macFeatures: [String]?
     /// Which scan owns the pairing UI (a late callback from an older scan never overwrites a newer one).
     private var pairingGate = CompanionPairingGate()
@@ -1041,6 +1055,7 @@ final class CompanionAppState {
         guard !isDemoMode, pairedRecord != nil, mac == activeMacID else { return }
         switch end {
         case .refused(let reason):
+            liveTerminals.clear()
             becomeTerminal(.refused(reason: reason))
         case .rekey:
             // The Mac's session limit: reconnect straight away, with no "Reconnecting…".
@@ -1079,6 +1094,7 @@ final class CompanionAppState {
     /// Keep everything on screen; end the approvals window at once and close the socket after a short grace. The next
     /// foreground finds it open, or reconnects quietly.
     func handleBackground() async {
+        liveTerminals.clear()
         isActive = false
         stopLiveEvents()
         lifecycle += 1
@@ -2084,6 +2100,7 @@ final class CompanionAppState {
 
     @discardableResult
     func lockPasskeyApprovals() async -> Bool {
+        liveTerminals.activeSurface?.lockInput()
         guard !actionInFlight else { return false }
         passkeyMessage = nil
         if isDemoMode || isDebugFrozen {
@@ -3532,6 +3549,8 @@ final class CompanionAppState {
     /// The Mac on screen is being left for another: its approvals window is locked over its own session (owed until it
     /// answers), and then its connection closes unless it came back on screen meanwhile.
     private func leaveActiveMac() {
+        liveTerminals.clear()
+        liveTerminals = PhoneTerminalStore(app: self)
         guard let session = sessions.active, !isDemoMode, !isDebugFrozen else { return }
         oweLock()
         Task { [weak self] in

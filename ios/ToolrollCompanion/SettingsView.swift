@@ -49,6 +49,7 @@ private struct SettingsLink: Identifiable {
 struct SettingsView: View {
     @AppStorage("toolroll.fullResolution") private var fullResolution = false
     @Bindable var appState: CompanionAppState
+    var terminalSetup = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.toolrollAppearance) private var appearance
     @Environment(\.scenePhase) private var phase
@@ -148,6 +149,15 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationStack {
+            if terminalSetup {
+                destination(SettingsLink(.approvals, "Set up passkey", "enroll"))
+                    .toolbar { Button("Done") { dismiss() } }
+            } else { settingsHome }
+        }
+    }
+
+    private var settingsHome: some View {
+        Group {
             List {
                 if search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     ForEach(groups, id: \.self) { pages in

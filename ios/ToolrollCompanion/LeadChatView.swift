@@ -108,6 +108,8 @@ struct LeadChatView: View {
 
     @State private var showOpenOnMac = false
     @State private var showNewLead = false
+    @State private var showNewShell = false
+    @State private var terminalUnavailable = false
     @State private var handoffTask: String?
     @State private var atBottom = true
     @State private var newReply = false
@@ -202,10 +204,10 @@ struct LeadChatView: View {
                 case .task(let id): TaskDetailView(appState: appState, taskId: id)
                 case .diff(let diff): DiffFileView(appState: appState, route: diff)
                 case .terminals(let project):
-                    TerminalsListView(store: DemoTerminalStore.shared, initialProjectName: project)
+                    TerminalsListView(store: appState.phoneTerminals, initialProjectName: project)
                 case .taskTerminal(let target):
                     TaskTerminalsView(
-                        store: DemoTerminalStore.shared,
+                        store: appState.phoneTerminals,
                         taskID: target.taskID,
                         taskTitle: target.taskTitle,
                         projectName: target.projectName,
@@ -215,7 +217,7 @@ struct LeadChatView: View {
                         commitIsResult: target.commitIsResult
                     )
                 case .terminalSession(let id, let direction):
-                    InteractiveTerminalScreen(store: DemoTerminalStore.shared, sessionID: id, direction: direction)
+                    InteractiveTerminalScreen(store: appState.phoneTerminals, sessionID: id, direction: direction)
                 }
             }
         }
@@ -301,6 +303,21 @@ struct LeadChatView: View {
             }
         }
         .task(id: appState.macFeatures) { await chat.loadTeamLeads() }
+        .sheet(isPresented: $showNewShell) {
+            let store = appState.phoneTerminals
+            NewShellSheet(store: store, fixedTarget: shellProject.map { .project($0, macName: store.macName) }) { created in
+                showNewShell = false
+                path.append(.terminalSession(id: created.id, direction: .fullWidth))
+            }
+        }
+        .alert("Terminal unavailable", isPresented: $terminalUnavailable) {
+            Button("View terminals") { path.append(.terminals(project: terminalProjectName)) }
+        }
+        .task(id: chat.thread) {
+            guard appState.supportsPhoneTerminals else { return }
+            if let task = chat.thread.taskId { await appState.loadSteps(task, quiet: true) }
+            if appState.phoneTerminals.activeSurface == nil { await appState.phoneTerminals.refresh() }
+        }
         .onChange(of: SystemRouter.shared.generation) { _, _ in
             if case .lead = SystemRouter.shared.latest {
                 path = []
@@ -337,12 +354,69 @@ struct LeadChatView: View {
         return chat.handoffURL
     }
 
+    private var terminalProjectName: String? {
+        if case .project(let project) = chat.thread {
+            return appState.workProjectChoices.first { $0.id == project }?.name
+        }
+        if let task = chat.thread.taskId, let path = appState.steps(task).value?.task.project {
+            return (path as NSString).lastPathComponent
+        }
+        return appState.workProject?.name
+    }
+
+    private var shellProject: TerminalProjectOption? {
+        let matches = appState.phoneTerminals.startProjects.filter { terminalProjectName == nil || $0.name == terminalProjectName }
+        return matches.count == 1 ? matches.first : nil
+    }
+
+    private var linkedTerminal: InteractiveTerminalSession? {
+        guard let task = chat.thread.taskId, appState.steps(task).phase == .loaded,
+              let cards = appState.steps(task).value, let run = cards.liveRun ?? cards.latestRun else { return nil }
+        let matches = appState.phoneTerminals.sessions(forTask: task).filter { $0.runNumber == run }
+        return matches.count == 1 ? matches.first : nil
+    }
+
     // MARK: Title
 
     /// The navigation title names the conversation; its menu (the system title menu) switches between the lead, a
     /// project's conversation and recent task conversations, and opens the lead's model and project settings.
     @ViewBuilder
     private var conversationMenu: some View {
+        if appState.supportsPhoneTerminals {
+            let store = appState.phoneTerminals
+            let thread = chat.thread
+            let linked = linkedTerminal
+            let project = shellProject
+            Button(linked == nil ? "Open terminals" : "Open terminal", systemImage: "terminal") {
+                dismissKeyboard()
+                Task {
+                    if let task = thread.taskId { await appState.loadSteps(task) }
+                    await store.refresh()
+                    guard appState.phoneTerminals === store, thread == chat.thread else { return }
+                    if let linked {
+                        guard linkedTerminal?.id == linked.id else { terminalUnavailable = true; return }
+                        path.append(.terminalSession(id: linked.id, direction: .fullWidth))
+                    } else {
+                        path.append(.terminals(project: terminalProjectName))
+                    }
+                }
+            }
+            if project != nil || (terminalProjectName == nil && !store.startProjects.isEmpty) {
+                Button("New shell", systemImage: "plus") {
+                    dismissKeyboard()
+                    Task {
+                        await store.refresh()
+                        guard appState.phoneTerminals === store, thread == chat.thread else { return }
+                        guard !store.startProjects.isEmpty, shellProject?.id == project?.id else {
+                            terminalUnavailable = true
+                            return
+                        }
+                        showNewShell = true
+                    }
+                }
+            }
+        }
+
         if chat.canStartNewConversation || chat.canAddLead {
             Section {
                 if chat.canStartNewConversation {

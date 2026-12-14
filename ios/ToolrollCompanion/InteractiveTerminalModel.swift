@@ -1,3 +1,4 @@
+import ToolrollCompanionCore
 import Foundation
 import Observation
 
@@ -12,6 +13,7 @@ enum TerminalProgram: String, Hashable, Sendable {
     case claudeCode
     case codex
     case gemini
+    case antigravity
 
     var displayPrefix: String {
         switch self {
@@ -19,6 +21,7 @@ enum TerminalProgram: String, Hashable, Sendable {
         case .claudeCode: return "Claude Code"
         case .codex: return "Codex"
         case .gemini: return "Gemini"
+        case .antigravity: return "Gemini"
         }
     }
 
@@ -28,6 +31,7 @@ enum TerminalProgram: String, Hashable, Sendable {
         case .claudeCode: return "Claude Code"
         case .codex: return "Codex"
         case .gemini: return "Gemini"
+        case .antigravity: return "Gemini"
         }
     }
 }
@@ -102,7 +106,7 @@ struct InteractiveTerminalSession: Identifiable, Hashable, Sendable {
     let id: String
     let shortID: String
     let program: TerminalProgram
-    let macName: String
+    var macName: String
     let projectID: String
     let projectName: String
     let branch: String
@@ -115,6 +119,7 @@ struct InteractiveTerminalSession: Identifiable, Hashable, Sendable {
     var owner: TerminalControlOwner
     var canControl: Bool
     let startedAt: Date
+    var shortened = false
     var isAlternateScreen: Bool
     var connectionState: TerminalConnectionState
     let initialANSI: String
@@ -221,6 +226,12 @@ struct NewShellTarget: Identifiable, Hashable, Sendable {
 /// Canned ANSI fixtures for the iPhone terminal design prototype.
 /// Uses standard 16 ANSI color codes so light and dark themes retain >= 4.5:1 contrast.
 enum DemoTerminalFixtures {
+    /// Only the standalone fixture grid receives this responder. It has no client or PTY.
+    static func response(to key: String) -> Data {
+        guard key.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }) else { return Data() }
+        return Data(key.utf8)
+    }
+
     private static let reset = "\u{1b}[0m"
     private static let bold = "\u{1b}[1m"
     private static let dim = "\u{1b}[2m"
@@ -405,11 +416,31 @@ enum DemoTerminalFixtures {
     }
 }
 
-/// Demo-only interactive terminal store. Production will back this view model with the companion bridge.
+/// One live store per active Mac. Only the demo instance constructs local sessions.
 @MainActor
 @Observable
-final class DemoTerminalStore {
-    static let shared = DemoTerminalStore()
+final class PhoneTerminalStore {
+    static let demo = PhoneTerminalStore()
+    @ObservationIgnored weak var app: CompanionAppState?
+    @ObservationIgnored weak var activeSurface: TerminalSurfaceController?
+    let demoMode: Bool
+    var loaded = false
+    var failure: String?
+    var starting = false
+    var pendingStart: PhoneTerminalReview.Binding? {
+        didSet {
+            guard let device else { return }
+            app?.pendingTerminalStarts[device] = pendingStart
+        }
+    }
+    private var device: String?
+    var redemption: (id: String, operation: String, generation: UInt64)?
+    var canStart = Set<String>()
+    var startOnMac = Set<String>()
+    private(set) var grantVersions: [String: Int] = [:]
+    var startProjects: [TerminalProjectOption] { projects.filter { demoMode || canStart.contains($0.id) } }
+    private var requestID = UUID()
+    private var life = UUID()
 
     private static let fontOffsetStorageKey = "terminal.fontSizeOffset.v1"
     static let defaultFontSize: Int = 13
@@ -437,9 +468,19 @@ final class DemoTerminalStore {
     /// DEBUG-only scenario override driven by `--demo-terminal <scenario>`.
     var debugScenario: String?
 
-    init() {
+    init(app: CompanionAppState? = nil) {
+        self.app = app
+        demoMode = app == nil
         let savedOffset = UserDefaults.standard.integer(forKey: Self.fontOffsetStorageKey)
         self.fontOffset = min(Self.maxFontOffset, max(Self.minFontOffset, savedOffset))
+        if let app {
+            self.projects = []
+            self.sessions = []
+            self.macName = app.workspaceLabel
+            self.showsMacSubtitle = app.hasSeveralMacs
+            return
+        }
+        loaded = true
         self.projects = Self.makeProjects()
         self.sessions = Self.makeDefaultSessions()
         #if DEBUG
@@ -453,6 +494,7 @@ final class DemoTerminalStore {
     }
 
     func resetToDefault() {
+        guard demoMode else { return }
         listUnreachable = false
         selectedProjectID = nil
         projects = Self.makeProjects()
@@ -503,7 +545,8 @@ final class DemoTerminalStore {
         sessions.filter { $0.taskID == taskID }.sorted { $0.startedAt > $1.startedAt }
     }
 
-    func project(named name: String) -> TerminalProjectOption {
+    func demoProject(named name: String) -> TerminalProjectOption {
+        precondition(demoMode)
         if let match = projects.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
             return match
         }
@@ -516,6 +559,7 @@ final class DemoTerminalStore {
     }
 
     func takeControl(sessionID: String) {
+        guard demoMode else { return }
         guard let idx = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
         // Fixed 5-minute hard cap per design.md §6.5.
         let lockTime = Date().addingTimeInterval(5 * 60)
@@ -539,7 +583,8 @@ final class DemoTerminalStore {
     }
 
     @discardableResult
-    func startNewShell(target: NewShellTarget) -> InteractiveTerminalSession {
+    func startDemoShell(target: NewShellTarget) -> InteractiveTerminalSession {
+        precondition(demoMode)
         let hexID = Self.nextDemoHexID(existing: Set(sessions.map(\.shortID)))
         let fullID = hexID.lowercased() + "9d4e21a8"
         let branch = "toolroll/live-\(fullID)"
@@ -669,6 +714,7 @@ final class DemoTerminalStore {
 
     #if DEBUG
     func applyScenario(_ scenario: String) {
+        guard demoMode else { return }
         resetToDefault()
         switch scenario {
         case "empty":
@@ -767,129 +813,214 @@ final class DemoTerminalStore {
     #endif
 }
 
-#if DEBUG
-/// DEBUG/DEMO ONLY — local shell echo simulator so typing looks realistic in the design prototype.
-/// Production never performs optimistic local echo (design.md §5.5).
-@MainActor
-final class DemoLocalEchoResponder {
-    private let projectName: String
-    private let isAlternateScreen: Bool
-    private var lineBuffer: String = ""
-    private var history: [String] = [
-        "git status --short",
-        "git diff --stat",
-        "swift test --filter ExportRetry"
-    ]
-    private var historyIndex: Int?
 
-    init(projectName: String, isAlternateScreen: Bool) {
-        self.projectName = projectName
-        self.isAlternateScreen = isAlternateScreen
+struct TerminalReviewContext {
+    let client: CompanionRelayClient
+    let generation: UInt64
+    let life: UUID
+    let review: PhoneTerminalReview
+}
+
+extension PhoneTerminalStore {
+    func clear() {
+        life = UUID()
+        requestID = UUID()
+        activeSurface?.detach(blank: true)
+        activeSurface = nil
+        redemption = nil
+        sessions = []
+        projects = []
+        canStart = []
+        startOnMac = []
+        grantVersions = [:]
+        loaded = false
+        failure = nil
     }
 
-    private var prompt: String {
-        "\u{1b}[34m~/\(projectName)\u{1b}[0m \u{1b}[2m%\u{1b}[0m "
+    func connection() async throws -> (CompanionRelayClient, UInt64) {
+        guard let app, app.phoneTerminals === self, app.appIsActive,
+              let session = app.currentSession(app.sessionTicket()),
+              await app.reconnect(quiet: true), app.currentSession(app.sessionTicket()) === session,
+              app.phoneTerminals === self, app.appIsActive else { throw TerminalFailure.closed }
+        return (session.client, try await session.client.terminalGeneration())
     }
 
-    func handleInput(_ bytes: String) -> Data {
-        guard !isAlternateScreen else {
-            return Data()
+    // Changes made in Mac terminal settings are independent of Work events.
+    func observeList() async {
+        guard !demoMode else { return }
+        while !Task.isCancelled {
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            guard app?.phoneTerminals === self else { return }
+            if app?.canAutoRefresh == true, activeSurface == nil, !starting { await refresh() }
         }
-        var out = ""
-        for scalar in bytes.unicodeScalars {
-            switch scalar.value {
-            case 0x03: // Ctrl-C (ETX)
-                lineBuffer = ""
-                historyIndex = nil
-                out += "^C\r\n\(prompt)"
-            case 0x04: // Ctrl-D
-                if lineBuffer.isEmpty {
-                    out += "^D\r\n\(prompt)"
-                }
-            case 0x09: // Tab
-                if lineBuffer.hasSuffix("Sources/") || lineBuffer.hasSuffix("Ex") {
-                    let completion = lineBuffer.hasSuffix("Sources/") ? "Export.swift" : "port.swift"
-                    lineBuffer += completion
-                    out += completion
-                } else if lineBuffer.isEmpty {
-                    lineBuffer = "git status --short"
-                    out += lineBuffer
-                }
-            case 0x0D, 0x0A: // Return
-                let command = lineBuffer.trimmingCharacters(in: .whitespaces)
-                lineBuffer = ""
-                historyIndex = nil
-                out += "\r\n"
-                if !command.isEmpty {
-                    history.append(command)
-                    out += runDemoCommand(command)
-                }
-                out += prompt
-            case 0x7F, 0x08: // Backspace
-                if !lineBuffer.isEmpty {
-                    lineBuffer.removeLast()
-                    out += "\u{08} \u{08}"
-                }
-            case 0x1B: // ESC or escape sequence (handled below at string level)
-                break
-            default:
-                if scalar.value >= 0x20 {
-                    let ch = String(scalar)
-                    lineBuffer += ch
-                    out += ch
-                }
-            }
-        }
-        // Handle multi-byte CSI/SS3 arrow sequences and Alt-B cleanly.
-        if bytes == "\u{1b}[A" || bytes == "\u{1b}OA" {
-            let nextIdx: Int
-            if let current = historyIndex {
-                nextIdx = max(0, current - 1)
-            } else {
-                nextIdx = max(0, history.count - 1)
-            }
-            if nextIdx < history.count {
-                historyIndex = nextIdx
-                out = replaceCurrentLine(with: history[nextIdx])
-            }
-        } else if bytes == "\u{1b}[B" || bytes == "\u{1b}OB" {
-            if let current = historyIndex {
-                if current + 1 < history.count {
-                    historyIndex = current + 1
-                    out = replaceCurrentLine(with: history[current + 1])
-                } else {
-                    historyIndex = nil
-                    out = replaceCurrentLine(with: "")
-                }
-            }
-        } else if bytes == "\u{1b}b" {
-            // Alt-B: jump cursor back one word visually.
-            if !lineBuffer.isEmpty {
-                out = "\u{1b}[D"
-            }
-        }
-        return Data(out.utf8)
     }
 
-    private func replaceCurrentLine(with replacement: String) -> String {
-        let erase = String(repeating: "\u{08} \u{08}", count: lineBuffer.count)
-        lineBuffer = replacement
-        return erase + replacement
+    func refresh() async {
+        guard !demoMode, !Task.isCancelled else { return }
+        let request = UUID()
+        requestID = request
+        do {
+            let (client, generation) = try await connection()
+            let list = try await client.terminalList(generation)
+            guard request == requestID, !Task.isCancelled, let app, app.appIsActive else { return }
+            device = app.pairedRecord?.deviceId
+            if let device { pendingStart = app.pendingTerminalStarts[device] }
+            macName = app.workspaceLabel
+            showsMacSubtitle = app.hasSeveralMacs
+            projects = list.projects.map { .init(id: $0.project, name: $0.name, commitShort: "", commitFull: "") }
+            canStart = Set(list.projects.filter(\.start).map(\.project))
+            startOnMac = Set(list.projects.filter { $0.control && !$0.start }.map(\.project))
+            grantVersions = Dictionary(uniqueKeysWithValues: list.projects.map { ($0.project, $0.revision) })
+            let previous = activeSurface?.mountedID.flatMap { session(id: $0) }
+            sessions = list.terminals.compactMap { item in
+                guard let project = projects.first(where: { $0.id == item.project }),
+                      let program = TerminalProgram(rawValue: item.program == "claude" ? "claudeCode" : item.program) else { return nil }
+                if let surface = activeSurface, surface.mountedID == item.terminal,
+                   let current = session(id: item.terminal), current.canControl == item.control { return current }
+                var length = 4
+                while length < 32, list.terminals.contains(where: {
+                    $0.terminal != item.terminal && $0.terminal.prefix(length) == item.terminal.prefix(length)
+                }) { length += 1 }
+                return InteractiveTerminalSession(
+                    id: item.terminal, shortID: item.terminal.prefix(length).uppercased(), program: program,
+                    macName: macName, projectID: project.id, projectName: project.name, branch: item.branch,
+                    taskID: item.task, taskTitle: item.taskTitle, runNumber: item.run,
+                    commitShort: String((item.revision ?? "").prefix(12)), commitFull: item.revision ?? "",
+                    commitIsResult: item.source == "result", owner: item.occupied == true ? .anotherDevice(name: nil) : .none,
+                    canControl: item.control, startedAt: RelativeTime.date(item.startedAt) ?? .distantPast,
+                    isAlternateScreen: false, connectionState: .connecting, initialANSI: "")
+            }
+            if let previous, case .ended = previous.connectionState,
+               projects.contains(where: { $0.id == previous.projectID }), session(id: previous.id) == nil {
+                sessions.append(previous)
+            }
+            failure = projects.isEmpty ? "Allow terminal access in Settings → Phone on \(macName)." : nil
+            listUnreachable = false
+        } catch {
+            guard request == requestID, !Task.isCancelled else { return }
+            sessions = []
+            projects = []
+            canStart = []
+            startOnMac = []
+            grantVersions = [:]
+            failure = nil
+            listUnreachable = true
+            if (error as? CompanionRPCError)?.code == "not_found" {
+                listUnreachable = false
+                failure = "Allow terminal access in Settings → Phone on \(macName)."
+            } else if case TerminalFailure.unavailable = error {
+                listUnreachable = false
+                failure = "Update Toolroll on \(macName) to use terminals."
+            }
+        }
+        loaded = true
     }
 
-    private func runDemoCommand(_ command: String) -> String {
-        switch command {
-        case "ls", "ls -la":
-            return "\u{1b}[34mSources\u{1b}[0m   \u{1b}[34mTests\u{1b}[0m   Package.swift   README.md\r\n"
-        case "pwd":
-            return "/Users/alex/Developer/\(projectName)\r\n"
-        case "git status", "git status --short":
-            return " \u{1b}[31mM\u{1b}[0m Sources/Export.swift\r\n \u{1b}[31mM\u{1b}[0m Sources/RetryPolicy.swift\r\n\u{1b}[32m??\u{1b}[0m Tests/ExportRetryTests.swift\r\n"
-        case "git diff --stat":
-            return " Sources/Export.swift | 6 \u{1b}[32m++++\u{1b}[0m\u{1b}[31m--\u{1b}[0m\r\n 1 file changed, 4 insertions(+), 2 deletions(-)\r\n"
-        default:
-            return "\u{1b}[2m[demo]\u{1b}[0m \(command)\r\n"
+    func change(_ id: String, _ update: (inout InteractiveTerminalSession) -> Void) {
+        guard let index = sessions.firstIndex(where: { $0.id == id }) else { return }
+        update(&sessions[index])
+    }
+
+    func prepare(_ target: NewShellTarget?, session: InteractiveTerminalSession?) async throws -> TerminalReviewContext {
+        let current = life
+        let (client, generation) = try await connection()
+        let review: PhoneTerminalReview
+        if let target {
+            guard pendingStart == nil, !starting else { throw TerminalFailure.unknown }
+            review = try await client.terminalChallenge(generation, project: target.project.id, task: target.taskID, run: target.runNumber)
+            guard review.scope.name == target.project.name else { throw TerminalFailure.unavailable }
+        } else if let session, let surface = activeSurface, surface.mountedID == session.id,
+                  let attachment = surface.attachment, surface.generation == generation {
+            review = try await client.terminalChallenge(generation, project: session.projectID, task: session.taskID,
+                run: session.runNumber, terminal: session.id, attachment: attachment, epoch: surface.writerEpoch)
+            let s = review.scope
+            guard s.occupied == session.owner.isAnotherDevice, s.branch == session.branch,
+                  s.taskTitle == session.taskTitle, s.name == session.projectName,
+                  s.program == (session.program == .claudeCode ? "claude" : session.program.rawValue)
+            else { throw TerminalFailure.controlChanged }
+        } else { throw TerminalFailure.closed }
+        guard current == life, !Task.isCancelled else { throw CancellationError() }
+        return .init(client: client, generation: generation, life: current, review: review)
+    }
+
+    func approve(_ context: TerminalReviewContext) async throws -> InteractiveTerminalSession? {
+        let review = context.review, scope = review.scope
+        let start = scope.action == "start-and-control"
+        guard let app, context.life == life, !starting, !start || pendingStart == nil else { throw TerminalFailure.unknown }
+        starting = true
+        defer { starting = false }
+        guard try await context.client.terminalGeneration() == context.generation,
+              context.life == life, start || (activeSurface?.writerEpoch == scope.epoch &&
+              activeSurface?.attachment == scope.attachment && activeSurface?.mountedID == scope.terminal)
+        else { throw TerminalFailure.controlChanged }
+        let proof = try await app.signTerminal(review)
+        try Task.checkCancellation()
+        guard context.life == life, app.appIsActive, app.phoneTerminals === self,
+              app.currentSession(app.sessionTicket())?.client === context.client else { throw CancellationError() }
+        if start { pendingStart = review.binding }
+        else {
+            guard let surface = activeSurface, surface.mountedID == scope.terminal,
+                  surface.attachment == scope.attachment, surface.writerEpoch == scope.epoch else { throw TerminalFailure.controlChanged }
+            surface.expectedGrant = surface.writerEpoch + 1
         }
+        let receipt: PhoneTerminalReceipt
+        var direct = true
+        do {
+            receipt = try await context.client.terminalCommit(context.generation, review: review, assertion: proof)
+        } catch {
+            if let code = (error as? CompanionRPCError)?.code, ["passkey_failed","control_changed","commit_changed","local_confirmation"].contains(code) {
+                if start { pendingStart = nil } else { activeSurface?.expectedGrant = nil }
+                throw error
+            }
+            direct = false
+            guard start else { activeSurface?.lockInput(); throw TerminalFailure.controlChanged }
+            guard let (client, generation) = try? await connection(),
+                  let result = try? await client.terminalOperation(generation, binding: review.binding) else {
+                throw TerminalFailure.unknown
+            }
+            receipt = result
+        }
+        guard life == context.life else { throw CancellationError() }
+        if !start {
+            guard receipt.outcome == "controlled", receipt.epoch == scope.epoch.map({ $0 + 1 }) else {
+                activeSurface?.expectedGrant = nil
+                throw TerminalFailure.controlChanged
+            }
+            return nil
+        }
+        guard receipt.outcome == "started" else { throw TerminalFailure.unknown }
+        await refresh()
+        guard life == context.life, let created = session(id: receipt.terminal) else { throw TerminalFailure.unknown }
+        pendingStart = nil
+        if direct { redemption = (receipt.terminal, receipt.operation, context.generation) }
+        return created
+    }
+
+    func reconcile() async throws -> InteractiveTerminalSession {
+        let current = life
+        guard let binding = pendingStart, !starting else { throw TerminalFailure.unknown }
+        starting = true
+        defer { starting = false }
+        guard let (client, generation) = try? await connection(),
+              let receipt = try? await client.terminalOperation(generation, binding: binding),
+              current == life, pendingStart?.operation == receipt.operation,
+              ["started", "failed"].contains(receipt.outcome) else { throw TerminalFailure.unknown }
+        pendingStart = nil
+        await refresh()
+        guard current == life else { throw CancellationError() }
+        guard receipt.outcome == "started", let session = session(id: receipt.terminal) else {
+            throw TerminalFailure.unavailable
+        }
+        return session
     }
 }
-#endif
+
+extension NewShellTarget {
+    func reviewed(_ scope: PhoneTerminalReview.Scope) -> Self {
+        let sha = scope.revision ?? ""
+        return Self(id: id, macName: scope.machine,
+            project: .init(id: scope.project, name: scope.name, commitShort: String(sha.prefix(12)), commitFull: sha),
+            taskID: scope.task, taskTitle: scope.taskTitle, runNumber: scope.run,
+            commitShort: String(sha.prefix(12)), commitFull: sha, commitIsResult: scope.source == "result", isTaskStart: scope.task != nil)
+    }
+}

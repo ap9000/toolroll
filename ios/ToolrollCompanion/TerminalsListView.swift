@@ -3,7 +3,7 @@ import ToolrollSharedUI
 
 /// Work → More → Terminals inset grouped list (design.md §3A).
 struct TerminalsListView: View {
-    @Bindable var store: DemoTerminalStore
+    @Bindable var store: PhoneTerminalStore
     let initialProjectName: String?
 
     @Environment(\.openRoute) private var openRoute
@@ -21,27 +21,41 @@ struct TerminalsListView: View {
         return store.projects.first(where: { $0.id == filterProjectID })
     }
 
+    private var eligible: [TerminalProjectOption] {
+        store.startProjects.filter { filterProjectID == nil || filterProjectID == $0.id }
+    }
+
+    private var needsLocalStart: Bool {
+        eligible.isEmpty && store.projects.contains {
+            (filterProjectID == nil || $0.id == filterProjectID) && store.startOnMac.contains($0.id)
+        }
+    }
+
     private var hasSessions: Bool {
         !groups.isEmpty
     }
 
     private var showsPlusInBar: Bool {
-        !store.listUnreachable && hasSessions && !store.projects.isEmpty
+        !store.listUnreachable && hasSessions && !eligible.isEmpty
     }
 
     var body: some View {
         Group {
-            if store.listUnreachable {
+            if !store.loaded {
+                ProgressView("Connecting…")
+            } else if let failure = store.failure {
+                terminalEmptyState(title: failure, actionTitle: nil) {}
+            } else if store.listUnreachable {
                 terminalEmptyState(
                     title: "Can’t reach \(store.macName)",
                     actionTitle: "Retry"
                 ) {
-                    store.listUnreachable = false
+                    if store.demoMode { store.listUnreachable = false } else { Task { await store.refresh() } }
                 }
             } else if !hasSessions {
                 terminalEmptyState(
-                    title: "No open terminals",
-                    actionTitle: store.projects.isEmpty ? nil : "New shell"
+                    title: needsLocalStart ? "Start this shell on \(store.macName)." : "No open terminals",
+                    actionTitle: eligible.isEmpty ? nil : "New shell"
                 ) {
                     showNewShell = true
                 }
@@ -67,7 +81,7 @@ struct TerminalsListView: View {
                 .listStyle(.insetGrouped)
                 .scrollContentBackground(.hidden)
                 .refreshable {
-                    // Demo refresh preserves live state cleanly.
+                    await store.refresh()
                 }
             }
         }
@@ -101,24 +115,28 @@ struct TerminalsListView: View {
                 }
             }
         }
+        .onChange(of: store.projects) { _, projects in
+            if !projects.contains(where: { $0.id == filterProjectID }) { filterProjectID = nil }
+        }
         .sheet(isPresented: $showNewShell) {
             NewShellSheet(
                 store: store,
                 fixedTarget: filteredProject.map { .project($0, macName: store.macName) }
-                    ?? (store.projects.count == 1 ? .project(store.projects[0], macName: store.macName) : nil),
+                    ?? (eligible.count == 1 ? .project(eligible[0], macName: store.macName) : nil),
                 onStarted: { created in
                     showNewShell = false
                     openRoute(.terminalSession(id: created.id, direction: .fullWidth))
                 }
             )
         }
-        .onAppear {
-            guard !didApplyInitialFilter else { return }
-            didApplyInitialFilter = true
-            if let name = initialProjectName,
-               let match = store.projects.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
-                filterProjectID = match.id
+        .task(id: store.app?.refreshTick) {
+            await store.refresh()
+            if !didApplyInitialFilter, let name = initialProjectName {
+                let matches = store.projects.filter { $0.name.caseInsensitiveCompare(name) == .orderedSame }
+                if matches.count == 1 { filterProjectID = matches.first?.id }
+                didApplyInitialFilter = true
             }
+            await store.observeList()
         }
     }
 
@@ -148,7 +166,7 @@ struct TerminalsListView: View {
 
 /// Task → Terminal list / task-specific empty state (design.md §2 & §3A).
 struct TaskTerminalsView: View {
-    @Bindable var store: DemoTerminalStore
+    @Bindable var store: PhoneTerminalStore
     let taskID: String
     let taskTitle: String
     let projectName: String
@@ -163,29 +181,46 @@ struct TaskTerminalsView: View {
     @State private var showNewShell = false
 
     private var matchingSessions: [InteractiveTerminalSession] {
-        store.sessions(forTask: taskID)
+        store.sessions(forTask: taskID).filter { $0.runNumber == runNumber }
+    }
+
+    private var emptyMessage: String {
+        if taskTarget == nil && store.demoMode { return "No saved commit" }
+        if store.projects.contains(where: { $0.name == projectName && store.startOnMac.contains($0.id) }) {
+            return "Start this shell on \(store.macName)."
+        }
+        return "No terminal for run \(runNumber)"
     }
 
     private var taskTarget: NewShellTarget? {
-        guard let commitShort, let commitFull else { return nil }
-        let project = store.project(named: projectName)
+        let matches = store.startProjects.filter { $0.name == projectName }
+        guard matches.count == 1, let project = matches.first else { return nil }
+        let short = commitShort ?? "", full = commitFull ?? ""
+        guard !store.demoMode || !full.isEmpty else { return nil }
         return .task(
             macName: store.macName,
             project: project,
             taskID: taskID,
             taskTitle: taskTitle,
             runNumber: runNumber,
-            commitShort: commitShort,
-            commitFull: commitFull,
+            commitShort: short,
+            commitFull: full,
             commitIsResult: commitIsResult
         )
     }
 
     var body: some View {
         Group {
-            if matchingSessions.isEmpty {
+            if !store.loaded { ProgressView("Connecting…") }
+            else if let failure = store.failure { Text(failure).padding() }
+            else if store.listUnreachable {
+                VStack {
+                    Text("Can’t reach \(store.macName)")
+                    Button("Retry") { Task { await store.refresh() } }
+                }
+            } else if matchingSessions.isEmpty {
                 VStack(spacing: 12) {
-                    Text(taskTarget == nil ? "No saved commit" : "No terminal for run \(runNumber)")
+                    Text(emptyMessage)
                         .font(.headline)
                         .foregroundStyle(ToolrollTheme.ink)
                         .multilineTextAlignment(.center)
@@ -239,6 +274,7 @@ struct TaskTerminalsView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(ToolrollTheme.paper.ignoresSafeArea())
+        .task(id: store.app?.refreshTick) { await store.refresh(); await store.observeList() }
         .navigationTitle("Terminal")
         .navigationBarTitleDisplayMode(.inline)
         .modifier(TerminalNavSubtitle(text: "Run \(runNumber)"))
@@ -279,11 +315,11 @@ struct TerminalSessionRow: View {
             Text(session.title)
                 .font(.body)
                 .foregroundStyle(ToolrollTheme.ink)
-                .lineLimit(1)
+                .fixedSize(horizontal: false, vertical: true)
             Text(session.detailLine)
                 .font(.footnote)
                 .foregroundStyle(ToolrollTheme.muted)
-                .lineLimit(1)
+                .lineLimit(2)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)

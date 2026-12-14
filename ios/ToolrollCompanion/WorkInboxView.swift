@@ -196,7 +196,7 @@ struct WorkInboxView: View {
                                 }
                             }
                             Section("Tools") {
-                                if appState.isDemoMode {
+                                if appState.supportsPhoneTerminals {
                                     Button("Terminals", systemImage: "terminal") {
                                         promptFocused = false
                                         path.append(.terminals(project: appState.workProject?.name))
@@ -220,10 +220,10 @@ struct WorkInboxView: View {
                 case .diff(let diff):
                     DiffFileView(appState: appState, route: diff)
                 case .terminals(let project):
-                    TerminalsListView(store: DemoTerminalStore.shared, initialProjectName: project)
+                    TerminalsListView(store: appState.phoneTerminals, initialProjectName: project)
                 case .taskTerminal(let target):
                     TaskTerminalsView(
-                        store: DemoTerminalStore.shared,
+                        store: appState.phoneTerminals,
                         taskID: target.taskID,
                         taskTitle: target.taskTitle,
                         projectName: target.projectName,
@@ -234,7 +234,7 @@ struct WorkInboxView: View {
                     )
                 case .terminalSession(let id, let direction):
                     InteractiveTerminalScreen(
-                        store: DemoTerminalStore.shared,
+                        store: appState.phoneTerminals,
                         sessionID: id,
                         direction: direction
                     )
@@ -1172,7 +1172,7 @@ struct WorkInboxView: View {
             guard appState.isDemoMode else { break }
             promptFocused = false
             let mode = parts.count >= 2 ? parts[1] : "list"
-            let store = DemoTerminalStore.shared
+            let store = appState.phoneTerminals
             store.applyScenario(mode)
             switch mode {
             case "list", "empty", "unreachable":

@@ -208,10 +208,10 @@ struct IPadRootView: View {
                         case .task(let other): TaskDetailView(appState: appState, taskId: other)
                         case .diff(let diff): DiffFileView(appState: appState, route: diff)
                         case .terminals(let project):
-                            TerminalsListView(store: DemoTerminalStore.shared, initialProjectName: project)
+                            TerminalsListView(store: appState.phoneTerminals, initialProjectName: project)
                         case .taskTerminal(let target):
                             TaskTerminalsView(
-                                store: DemoTerminalStore.shared,
+                                store: appState.phoneTerminals,
                                 taskID: target.taskID,
                                 taskTitle: target.taskTitle,
                                 projectName: target.projectName,
@@ -221,7 +221,7 @@ struct IPadRootView: View {
                                 commitIsResult: target.commitIsResult
                             )
                         case .terminalSession(let id, let direction):
-                            InteractiveTerminalScreen(store: DemoTerminalStore.shared, sessionID: id, direction: direction)
+                            InteractiveTerminalScreen(store: appState.phoneTerminals, sessionID: id, direction: direction)
                         }
                     }
             }

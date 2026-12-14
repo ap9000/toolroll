@@ -1,3 +1,4 @@
+import ToolrollCompanionCore
 import CoreText
 import GhosttyTerminal
 import Observation
@@ -23,12 +24,10 @@ final class TerminalSurfaceController {
     var isClearedLocally: Bool = false
     var pendingPastePreview: String?
     var pasteRejectedMessage: String?
-    var surfaceFailed: Bool = false
     var ctrlArmed: Bool = false
     var altArmed: Bool = false
 
     @ObservationIgnored weak var view: InteractiveGhosttyView?
-    @ObservationIgnored var onUserInput: ((String) -> Void)?
     @ObservationIgnored var onFontOffsetChange: ((Int) -> Void)?
     @ObservationIgnored var currentScaledDefault: CGFloat = 13
     @ObservationIgnored var currentFontOffset: Int = 0
@@ -100,67 +99,415 @@ final class TerminalSurfaceController {
     }
 
     func recordFeedBytes(_ data: Data) {
+        guard canRestore else { return }
+        guard savedScrollbackBytes.count + data.count <= 512 * 1024 else {
+            isClearedLocally = false
+            canRestore = false
+            savedScrollbackBytes = Data()
+            return
+        }
         savedScrollbackBytes.append(data)
     }
 
     func resetRecordedBytes(_ data: Data) {
+        isClearedLocally = false
+        canRestore = true
         savedScrollbackBytes = data
     }
 
     func clearScreenLocally() {
-        guard let view, !isClearedLocally else { return }
+        guard let view, !isClearedLocally, canRestore, modes.atTextBoundary, !view.isAlternateScreen else { return }
         isClearedLocally = true
         // Hide current screen and scrollback locally without sending clear or Ctrl-L to the host PTY.
         view.session.receiveReplay(Data("\u{1b}[3J\u{1b}[2J\u{1b}[H".utf8))
     }
 
     func restoreClearedScreen() {
-        guard let view, isClearedLocally else { return }
+        guard let view, isClearedLocally, canRestore, modes.atTextBoundary else { return }
         isClearedLocally = false
         var restore = Data("\u{1b}[3J\u{1b}[2J\u{1b}[H".utf8)
         restore.append(savedScrollbackBytes)
         view.session.receiveReplay(restore)
     }
 
-    func requestPasteFromClipboard() {
-        guard let view, view.isWritable else { return }
+    @ObservationIgnored weak var store: PhoneTerminalStore?
+    @ObservationIgnored var gate = TerminalInputGate()
+    @ObservationIgnored var modes = TerminalOutputFilter()
+    @ObservationIgnored private var snapshot = Data()
+    @ObservationIgnored private var client: CompanionRelayClient?
+    @ObservationIgnored private var token = UUID()
+    @ObservationIgnored private var writes: Task<Void, Never>?
+    @ObservationIgnored private var resize: Task<Void, Never>?
+    @ObservationIgnored private var expiry: Task<Void, Never>?
+    @ObservationIgnored private var deadline: Date?
+    @ObservationIgnored private var acknowledged: TerminalSize?
+    @ObservationIgnored private var awaiting: TerminalSize?
+    @ObservationIgnored private var queued = 0
+    @ObservationIgnored private var uncertain = false
+    @ObservationIgnored private var frozenPaste: (TerminalPaste, TerminalPermit, UInt64)?
+    @ObservationIgnored var expectedGrant: UInt64?
+    @ObservationIgnored var mountedID: String?
+    @ObservationIgnored var generation: UInt64 = 0
+    @ObservationIgnored var attachment: String?
+    @ObservationIgnored var writerEpoch: UInt64 = 0
+    var retry = UUID()
+    var failure: String?
+    var revoked = false
+    var link: URL?
+    var mounted: UUID?
+    var pasteChanged = false
+    var reviewing = false
+    var hostSize: TerminalSize?
+    var canRestore = true
+    @ObservationIgnored var onFind: (() -> Void)?
+
+    func stopEvents() {
+        gate.invalidate()
+        frozenPaste = nil
+        pendingPastePreview = nil
         clearModifiers()
-        let raw = UIPasteboard.general.string ?? ""
-        guard !raw.isEmpty else { return }
-        if raw.utf8.count > 16 * 1024 {
+        view?.cancelMarkedText()
+        view?.accessoryBar.stopArrowRepeat()
+    }
+
+    func detach(blank: Bool = false) {
+        let previous = token
+        token = UUID()
+        if let client { Task { await client.cancelTerminal(previous) } }
+        expiry?.cancel()
+        resize?.cancel()
+        writes?.cancel()
+        writes = nil
+        queued = 0
+        stopEvents()
+        hideKeyboard()
+        deadline = nil
+        expectedGrant = nil
+        attachment = nil
+        writerEpoch = 0
+        acknowledged = nil
+        awaiting = nil
+        snapshot.removeAll()
+        if let id = mountedID { store?.releaseControl(sessionID: id) }
+        if blank {
+            view?.isHidden = true
+            view?.session.discardPendingOutput()
+            view?.clearSpokenLine()
+            savedScrollbackBytes = Data()
+            modes = TerminalOutputFilter()
+            link = nil
+            searchNeedle = ""
+            isFinding = false
+            hostSize = nil
+        }
+    }
+
+    func lockInput() {
+        guard let id = mountedID, deadline != nil || expectedGrant != nil else { return }
+        if deadline != nil { submit(.release, permit: TerminalPermit()) }
+        deadline = nil
+        expectedGrant = nil
+        stopEvents()
+        hideKeyboard()
+        store?.change(id) { $0.owner = .none; $0.connectionState = .inputLocked }
+    }
+
+    func release() {
+        lockInput()
+        if let id = mountedID { store?.change(id) { $0.connectionState = .connected } }
+    }
+
+    func start(store: PhoneTerminalStore, id: String) async {
+        guard !store.demoMode, let view, mounted == view.instance, view.window != nil, !view.isHidden else { return }
+        if store.activeSurface !== self { store.activeSurface?.detach(blank: true) }
+        store.activeSurface = self
+        self.store = store
+        mountedID = id
+        let run = token
+        do {
+            let (client, gen) = try await store.connection()
+            guard token == run, !Task.isCancelled else { return }
+            self.client = client
+            generation = gen
+            guard let project = store.session(id: id)?.projectID, let revision = store.grantVersions[project] else {
+                throw CompanionRPCError(code: "not_found", message: "")
+            }
+            let ticket = store.redemption
+            store.redemption = nil
+            let redeem = ticket?.id == id && ticket?.generation == gen ? ticket?.operation : nil
+            expectedGrant = redeem == nil ? nil : 2
+            try await client.terminalWatch(gen, id: id, operation: redeem, token: run) { [weak self] event in
+                guard let self, self.token == run, self.view === view, view.window != nil,
+                      store.activeSurface === self, store.app?.appIsActive == true else { throw CancellationError() }
+                try self.receive(event, view: view, store: store, id: id)
+            }
+            // END removes the subscription. A retained final screen still needs current permission.
+            while token == run, !Task.isCancelled {
+                try await Task.sleep(for: .seconds(5))
+                guard token == run, store.activeSurface === self else { return }
+                let projects = try? await client.terminalList(gen).projects
+                guard projects?.contains(where: { $0.project == project && $0.revision == revision }) == true else {
+                    throw CompanionRPCError(code: "not_found", message: "")
+                }
+            }
+        } catch {
+            guard token == run, !Task.isCancelled else { return }
+            let code = (error as? CompanionRPCError)?.code
+            uncertain = uncertain || deadline != nil || queued > 0 || code == "input_stopped"
+            detach()
+            view.accessibilityElementsHidden = true
+            view.isAccessibilityElement = false
+            switch code {
+            case "not_found","denied","standing_revoked":
+                detach(blank: true)
+                store.sessions.removeAll { $0.id == id }
+                revoked = true
+                failure = "Terminal access ended"
+            case "too_many_viewers": failure = "This terminal is open in four places."
+            case "too_many_streams": failure = "Too many live views are open."
+            case "overflow","memory_limit": failure = "Too much output to display."
+            case "snapshot_failed","grid_changed": failure = "Couldn’t restore the screen."
+            case "connection_slow": failure = "Connection too slow for typing."
+            default:
+                if case TerminalFailure.invalid = error { failure = "Couldn’t restore the screen."; return }
+                store.change(id) { $0.connectionState = uncertain ? .inputStopped(reconnecting: true) : .reconnecting }
+                let waiting = token
+                guard let app = store.app, app.appIsActive, await app.reconnect(quiet: true),
+                      token == waiting, !Task.isCancelled else {
+                    if token == waiting { failure = "Can’t reach \(store.macName)" }
+                    return
+                }
+                if (try? await client?.terminalGeneration()) != generation || code == "input_stopped" {
+                    retry = UUID()
+                } else { failure = "Couldn’t restore the screen." }
+            }
+        }
+    }
+
+    private func receive(_ event: TerminalEvent, view: InteractiveGhosttyView, store: PhoneTerminalStore, id: String) throws {
+        switch event {
+        case .meta(let size, let shortened):
+            modes = TerminalOutputFilter()
+            snapshot = Data()
+            hostSize = size
+            store.change(id) { $0.shortened = shortened }
+            try view.fitHost(size)
+        case .replay(let bytes): snapshot.append(bytes)
+        case .ready:
+            let replay = modes.filter(snapshot)
+            snapshot = Data()
+            resetRecordedBytes(replay)
+            view.session.receiveReplay(replay)
+            guard view.session.waitForPendingOutput() else { throw TerminalFailure.invalid }
+            store.change(id) { $0.isAlternateScreen = modes.alternate }
+        case .role(let nonce, let epoch, let occupied, let until):
+            attachment = nonce
+            let previous = writerEpoch
+            writerEpoch = epoch
+            if let until {
+                guard (expectedGrant == epoch || (previous == epoch && deadline != nil)), !uncertain,
+                      until > Date(), until.timeIntervalSinceNow <= 65 else { throw TerminalFailure.stopped }
+                expectedGrant = nil
+                setExpiry(until)
+                store.change(id) { $0.owner = .thisDevice(locksAt: until); $0.connectionState = .connected }
+                if previous != epoch {
+                    scrollToBottom()
+                    acknowledged = nil
+                    view.superview?.setNeedsLayout()
+                    scheduleGrid()
+                }
+            } else {
+                let locked = deadline != nil && !occupied
+                deadline = nil
+                if epoch != previous {
+                    stopEvents()
+                    hideKeyboard()
+                    acknowledged = nil
+                    awaiting = nil
+                    if expectedGrant != nil && epoch >= expectedGrant! { expectedGrant = nil }
+                }
+                store.change(id) {
+                    $0.owner = occupied ? .anotherDevice(name: nil) : .none
+                    $0.connectionState = uncertain ? .inputStopped(reconnecting: false) : locked ? .inputLocked : .connected
+                }
+                view.superview?.setNeedsLayout()
+            }
+        case .output(let bytes):
+            let alternate = modes.alternate
+            let filtered = modes.filter(bytes)
+            if alternate != modes.alternate { store.change(id) { $0.isAlternateScreen = modes.alternate } }
+            if view.session.pendingOutputByteCount + filtered.count > 512 * 1024 {
+                guard view.session.waitForPendingOutput(), view.session.pendingOutputByteCount <= 128 * 1024 else {
+                    throw CompanionRPCError(code: "overflow", message: "")
+                }
+            }
+            view.feedLiveData(filtered)
+        case .grid(let size):
+            hostSize = size
+            guard view.session.waitForPendingOutput() else { throw TerminalFailure.invalid }
+            if deadline == nil { try view.fitHost(size) }
+            else if awaiting != size { throw TerminalFailure.stopped }
+        case .accepted(let epoch, let until, let size):
+            guard deadline != nil, writerEpoch == epoch else { return }
+            setExpiry(until)
+            store.change(id) { $0.owner = .thisDevice(locksAt: until) }
+            if let size {
+                guard size == awaiting else { throw TerminalFailure.stopped }
+                awaiting = nil
+                acknowledged = size
+                if size == measured { resumeEvents() } else { scheduleGrid() }
+            }
+        case .stopped: stopped()
+        case .exit(let code, let signal):
+            deadline = nil
+            stopEvents()
+            hideKeyboard()
+            store.change(id) { $0.owner = .none; $0.connectionState = .ended(exitCode: code, signal: signal) }
+        }
+    }
+
+    private func setExpiry(_ until: Date) {
+        deadline = until
+        expiry?.cancel()
+        expiry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, min(60, until.timeIntervalSinceNow))))
+            guard !Task.isCancelled, self?.deadline == until else { return }
+            self?.lockInput()
+        }
+    }
+
+    private var measured: TerminalSize { .init(min(500,max(2,columns)), min(200,max(1,rows))) }
+    func scheduleGrid() {
+        guard deadline != nil else { return }
+        stopEvents()
+        resize?.cancel()
+        resize = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(120))
+            guard let self, !Task.isCancelled, self.awaiting == nil, self.deadline != nil,
+                  self.view?.isWritable == true else { return }
+            let size = self.measured
+            if size == self.acknowledged { self.resumeEvents(); return }
+            self.awaiting = size
+            self.submit(.grid(size), permit: TerminalPermit())
+        }
+    }
+
+    func resumeEvents() {
+        guard !isFinding, !reviewing, view?.isFirstResponder == true else { return }
+        if store == nil { gate.enable(epoch: 1); return }
+        guard deadline.map({ $0 > Date() }) == true, acknowledged == measured, awaiting == nil,
+              gate.epoch != writerEpoch else { return }
+        gate.enable(epoch: writerEpoch)
+    }
+
+    func send(_ text: String, paste: Bool = false) {
+        guard let view, view.isWritable, view.window?.isKeyWindow == true, !isFinding,
+              !reviewing, !view.hasSelectedText,
+              store?.app?.appIsActive == true, gate.epoch == writerEpoch, !text.isEmpty,
+              deadline.map({ $0 > Date() }) == true, acknowledged == measured, awaiting == nil,
+              paste || view.isFirstResponder else { return }
+        submit(.input(text), permit: gate.permit, paste: paste)
+    }
+
+    private func submit(_ command: TerminalCommand, permit: TerminalPermit, paste: Bool = false) {
+        guard let client else { return }
+        guard queued < 16 else { stopped(); return }
+        let previous = writes, run = token, epoch = writerEpoch, gen = generation
+        queued += 1
+        writes = Task { [weak self] in
+            await previous?.value
+            guard let self, !Task.isCancelled, self.token == run else { return }
+            self.queued -= 1
+            guard self.writerEpoch == epoch else { return }
+            guard permit.valid else { self.stopped(); return }
+            do { try await client.terminalSend(gen, token: run, epoch: epoch, command: command, permit: permit, paste: paste) }
+            catch {
+                guard self.token == run, self.writerEpoch == epoch else { return }
+                if case TerminalFailure.slow = error { self.failure = "Connection too slow for typing." }
+                self.stopped()
+            }
+        }
+    }
+
+    func stopped() {
+        uncertain = true
+        detach()
+        if let id = mountedID { store?.change(id) { $0.connectionState = .inputStopped(reconnecting: true) } }
+        if failure == nil { retry = UUID() }
+    }
+
+    func reviewed() {
+        uncertain = false
+        if let id = mountedID, attachment != nil { store?.acknowledgeInputStopped(sessionID: id) }
+        scrollToBottom()
+    }
+
+    func requestPasteFromClipboard() {
+        guard let view, view.isWritable, !isFinding, !reviewing else { return }
+        view.endSelection()
+        if !view.isFirstResponder { focusKeyboard() }
+        guard gate.epoch != nil, view.isFirstResponder else { return }
+        clearModifiers()
+        view.cancelMarkedText()
+        guard let raw = UIPasteboard.general.string, let paste = TerminalPaste(raw, bracketed: modes.bracketedPaste) else {
             pasteRejectedMessage = "Remove control characters or paste less text."
             return
         }
-        // Check for disallowed control characters (allow tab \t, LF \n, CR \r after review).
-        for scalar in raw.unicodeScalars {
-            let v = scalar.value
-            if (v < 0x20 && v != 0x09 && v != 0x0A && v != 0x0D) || v == 0x7F {
-                pasteRejectedMessage = "Remove control characters or paste less text."
-                return
-            }
-        }
-        // Strip embedded bracketed-paste escape sequences.
-        let sanitized = raw
-            .replacingOccurrences(of: "\u{1b}[200~", with: "")
-            .replacingOccurrences(of: "\u{1b}[201~", with: "")
-        let needsReview = sanitized.contains("\n") || sanitized.contains("\r") || sanitized.contains("\t")
-        if needsReview {
-            pendingPastePreview = sanitized
-        } else {
-            onUserInput?(sanitized)
-        }
+        if paste.requiresReview {
+            frozenPaste = (paste, gate.permit, modes.pasteRevision)
+            pendingPastePreview = paste.text
+        } else { send(paste.payload, paste: true) }
+    }
+
+    func cancelPaste() {
+        pendingPastePreview = nil
+        frozenPaste = nil
     }
 
     func commitReviewedPaste(_ text: String) {
-        pendingPastePreview = nil
-        guard let view, view.isWritable else { return }
-        onUserInput?(text)
+        defer { pendingPastePreview = nil; frozenPaste = nil }
+        guard let (paste, permit, version) = frozenPaste, permit.valid, paste.text == text else { return }
+        guard version == modes.pasteRevision, modes.bracketedPaste == paste.bracketed else { pasteChanged = true; return }
+        send(paste.payload, paste: true)
     }
 }
 
+/// The viewport clips a watcher to the Mac grid, without resizing the Mac. A writer uses the safe rectangle.
+@MainActor
+final class PhoneGridViewport: UIScrollView {
+    let grid = InteractiveGhosttyView(frame: .zero)
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        contentInsetAdjustmentBehavior = .never
+        isDirectionalLockEnabled = true
+        delaysContentTouches = false
+        addSubview(grid)
+    }
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard !bounds.isEmpty else { return }
+        let target = grid.isWritable ? nil : grid.surfaceController?.hostSize
+        let size = target.flatMap { grid.pixelSize($0) } ?? bounds.size
+        if grid.frame.size != size {
+            grid.frame = CGRect(origin: .zero, size: size)
+            contentSize = size
+            grid.setNeedsLayout()
+        }
+    }
+
+    func followCursor() {
+        guard !isTracking, !isDecelerating, !grid.hasSelectedText, grid.surfaceController?.isScrolledUp != true else { return }
+        let rect = grid.caretRect(for: grid.endOfDocument)
+        if !rect.isEmpty { scrollRectToVisible(rect.insetBy(dx: -8, dy: -4), animated: false) }
+    }
+}
 // MARK: - SwiftUI Representable
 
 struct InteractiveTerminalSurface: UIViewRepresentable {
+    let demo: Bool
     let sessionID: String
     let initialANSI: String
     let isAlternateScreen: Bool
@@ -183,12 +530,18 @@ struct InteractiveTerminalSurface: UIViewRepresentable {
         return (matches?.isEmpty == false) ? "SF Mono" : "Menlo"
     }()
 
-    func makeUIView(context: Context) -> InteractiveGhosttyView {
-        let view = InteractiveGhosttyView(frame: .zero)
+    func makeUIView(context: Context) -> PhoneGridViewport {
+        let viewport = PhoneGridViewport(frame: .zero)
+        let view = viewport.grid
         controller.view = view
         controller.currentScaledDefault = scaledDefault
         controller.currentFontOffset = fontOffset
         view.surfaceController = controller
+        if demo {
+            view.onExplicitKey = { [weak view] key in view?.feedLiveData(DemoTerminalFixtures.response(to: key)) }
+        } else {
+            view.onExplicitKey = { [weak controller] key in controller?.send(key) }
+        }
         view.delegate = view
         view.isWritable = isWritable
         view.isAlternateScreen = isAlternateScreen
@@ -203,7 +556,7 @@ struct InteractiveTerminalSurface: UIViewRepresentable {
         let ghosttyController = TerminalController(configuration: config, theme: TerminalTheme())
         guard ghosttyController.lastConfigurationIssue == nil else {
             view.reportFailure()
-            return view
+            return viewport
         }
         view.appliedVisualSignature = visualSignature
         view.appliedFontSize = pointSize
@@ -212,13 +565,14 @@ struct InteractiveTerminalSurface: UIViewRepresentable {
         view.isAccessibilityElement = true
         view.accessibilityLabel = "Terminal"
         view.interactions.filter { $0 is UIDropInteraction }.forEach(view.removeInteraction)
-        if !isConnecting {
+        if demo && !isConnecting {
             view.loadInitialANSI(initialANSI)
         }
-        return view
+        return viewport
     }
 
-    func updateUIView(_ view: InteractiveGhosttyView, context: Context) {
+    func updateUIView(_ viewport: PhoneGridViewport, context: Context) {
+        let view = viewport.grid
         controller.view = view
         controller.currentScaledDefault = scaledDefault
         controller.currentFontOffset = fontOffset
@@ -247,7 +601,7 @@ struct InteractiveTerminalSurface: UIViewRepresentable {
         // Handle session swap cleanly.
         if view.sessionID != sessionID {
             view.sessionID = sessionID
-            if !isConnecting {
+            if demo && !isConnecting {
                 view.reloadSessionANSI(initialANSI)
             }
         }
@@ -266,8 +620,11 @@ struct InteractiveTerminalSurface: UIViewRepresentable {
         }
     }
 
-    static func dismantleUIView(_ view: InteractiveGhosttyView, coordinator: ()) {
+    static func dismantleUIView(_ viewport: PhoneGridViewport, coordinator: ()) {
+        let view = viewport.grid
+        if view.surfaceController?.view === view { view.surfaceController?.stopEvents() }
         view.accessoryBar.stopArrowRepeat()
+        view.onExplicitKey = nil
         view.delegate = nil
         view.surfaceController = nil
         view.controller = nil
@@ -362,13 +719,18 @@ final class InteractiveGhosttyView: UITerminalView,
     TerminalSurfaceClipboardConfirmationDelegate,
     TerminalSurfaceOpenURLDelegate
 {
+    static weak var keyboardOwner: InteractiveGhosttyView?
+    let instance = UUID()
+
     /// Keep InMemoryTerminalSession.write a sink in every state (design.md §6 Ghostty boundary).
     let session = InMemoryTerminalSession(write: { _ in }, resize: { _ in })
 
     weak var surfaceController: TerminalSurfaceController?
+    var onExplicitKey: ((String) -> Void)?
     var isWritable: Bool = false {
         didSet {
             if isWritable != oldValue {
+                superview?.setNeedsLayout()
                 reloadInputViews()
             }
         }
@@ -390,6 +752,7 @@ final class InteractiveGhosttyView: UITerminalView,
 
     lazy var accessoryBar: TerminalAccessoryBarView = {
         let bar = TerminalAccessoryBarView()
+        bar.applicationCursor = { [weak self] in self?.surfaceController?.modes.applicationCursor == true }
         bar.onSendSequence = { [weak self] seq in
             self?.emitExplicitInput(seq)
         }
@@ -435,8 +798,11 @@ final class InteractiveGhosttyView: UITerminalView,
     @discardableResult
     override func becomeFirstResponder() -> Bool {
         guard isWritable, !isFinding else { return false }
+        Self.keyboardOwner = self
         let acquired = super.becomeFirstResponder()
+        if !acquired && Self.keyboardOwner === self { Self.keyboardOwner = nil }
         if acquired {
+            surfaceController?.resumeEvents()
             surfaceController?.isKeyboardVisible = true
         }
         return acquired
@@ -446,7 +812,10 @@ final class InteractiveGhosttyView: UITerminalView,
     override func resignFirstResponder() -> Bool {
         accessoryBar.stopArrowRepeat()
         accessoryBar.clearModifiers()
+        surfaceController?.stopEvents()
+        rightOption = false
         let resigned = super.resignFirstResponder()
+        if resigned && Self.keyboardOwner === self { Self.keyboardOwner = nil }
         surfaceController?.isKeyboardVisible = false
         surfaceController?.keyboardBottomPadding = 0
         return resigned
@@ -454,6 +823,10 @@ final class InteractiveGhosttyView: UITerminalView,
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        if window == nil, surfaceController?.view === self {
+            surfaceController?.stopEvents()
+            if Self.keyboardOwner === self { Self.keyboardOwner = nil }
+        }
         if window != nil, autoFocusOnAttach, isWritable, !isFinding, !isFirstResponder {
             autoFocusOnAttach = false
             DispatchQueue.main.async { [weak self] in
@@ -465,70 +838,142 @@ final class InteractiveGhosttyView: UITerminalView,
 
     // MARK: - Direct Input Interception (never via InMemoryTerminalSession.write)
 
+    func cancelMarkedText() {
+        surfaceController?.gate.mark(nil)
+        if markedTextRange != nil { super.setMarkedText(nil, selectedRange: NSRange(location: 0, length: 0)) }
+    }
+
+    private var acceptsKey: Bool {
+        isWritable && isFirstResponder && !isFinding && window?.isKeyWindow == true &&
+        surfaceController?.gate.epoch != nil && surfaceController?.pendingPastePreview == nil &&
+        surfaceController?.reviewing == false && !hasSelectedText
+    }
+
+    override func setMarkedText(_ markedText: String?, selectedRange: NSRange) {
+        guard acceptsKey else { cancelMarkedText(); return }
+        surfaceController?.gate.mark(markedText)
+        super.setMarkedText(markedText, selectedRange: selectedRange)
+    }
+
+    override func unmarkText() {
+        let commit = surfaceController?.gate.commit()
+        cancelMarkedText()
+        if let commit, acceptsKey { emitExplicitInput(commit) }
+    }
+
+    override func replace(_ range: UITextRange, withText text: String) {
+        guard acceptsKey, surfaceController?.gate.composing == true else { return }
+        insertText(text)
+    }
+
     override func insertText(_ text: String) {
-        guard isWritable, !isFinding, !text.isEmpty else { return }
+        guard acceptsKey, !text.isEmpty else { return }
+        if surfaceController?.gate.composing == true {
+            guard let commit = surfaceController?.gate.commit(text) else { return }
+            cancelMarkedText()
+            emitExplicitInput(commit)
+            return
+        }
         let mods = accessoryBar.consumeModifiersForNextKey()
-        if text == "\n" || text == "\r" {
-            let prefix = mods.alt ? "\u{1b}" : ""
-            emitExplicitInput(prefix + "\r")
-            return
+        let code: UInt16 = text == "\r" || text == "\n" ? 36 : text == "\t" ? 48 : .max
+        if let encoded = TerminalCodec.key(code, characters: text, control: mods.ctrl, alt: mods.alt) {
+            emitExplicitInput(encoded)
+        } else if mods.ctrl || mods.alt {
+            UIAccessibility.post(notification: .announcement, argument: "Key combination unavailable")
+        } else if !text.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) {
+            emitExplicitInput(text)
         }
-        if mods.ctrl || mods.alt {
-            if let encoded = encodeModifiedText(text, ctrl: mods.ctrl, alt: mods.alt) {
-                emitExplicitInput(encoded)
-            } else {
-                UIAccessibility.post(notification: .announcement, argument: "Key combination unavailable")
-            }
-            return
-        }
-        emitExplicitInput(text)
     }
 
     override func deleteBackward() {
-        guard isWritable, !isFinding else { return }
+        guard acceptsKey else { return }
+        if surfaceController?.gate.composing == true { super.deleteBackward(); return }
         let mods = accessoryBar.consumeModifiersForNextKey()
-        let prefix = mods.alt ? "\u{1b}" : ""
-        let del = mods.ctrl ? "\u{08}" : "\u{7f}"
-        emitExplicitInput(prefix + del)
+        if let key = TerminalCodec.key(51, control: mods.ctrl, alt: mods.alt) { emitExplicitInput(key) }
     }
 
-    private func encodeModifiedText(_ text: String, ctrl: Bool, alt: Bool) -> String? {
-        guard text.unicodeScalars.count == 1, let scalar = text.unicodeScalars.first else {
-            return nil
-        }
-        let meta = alt ? "\u{1b}" : ""
-        if ctrl {
-            let raw = scalar.value
-            let key: UInt32 = (97...122).contains(raw) ? raw - 32 : raw
-            switch key {
-            case 32, 50: return meta + "\u{00}"
-            case 51: return meta + "\u{1b}"
-            case 52: return meta + "\u{1c}"
-            case 53: return meta + "\u{1d}"
-            case 54: return meta + "\u{1e}"
-            case 55, 45, 47: return meta + "\u{1f}"
-            case 56, 63: return meta + "\u{7f}"
-            case 64...95:
-                if let u = UnicodeScalar(key & 31) {
-                    return meta + String(u)
+    private var rightOption = false
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        var system = Set<UIPress>()
+        for press in presses {
+            guard let key = press.key else { system.insert(press); continue }
+            let usage = key.keyCode.rawValue
+            if usage == 230 { rightOption = true }
+            let flags = key.modifierFlags
+            if flags.contains(.command) {
+                switch key.charactersIgnoringModifiers.lowercased() {
+                case "f": surfaceController?.onFind?()
+                case "v": surfaceController?.requestPasteFromClipboard()
+                case "c": _ = copySelectedTextToPasteboard()
+                case "k" where !isAlternateScreen:
+                    if surfaceController?.isClearedLocally == true { surfaceController?.restoreClearedScreen() }
+                    else { surfaceController?.clearScreenLocally() }
+                case "+","=","-","0":
+                    let value = key.charactersIgnoringModifiers
+                    if let c = surfaceController {
+                        c.onFontOffsetChange?(value == "0" ? 0 : max(-3, min(11, c.currentFontOffset + (value == "-" ? -1 : 1))))
+                    }
+                default: next?.pressesBegan([press], with: event)
                 }
-                return nil
-            default:
-                return nil
+                continue
             }
+            guard acceptsKey, markedTextRange == nil, !rightOption else { system.insert(press); continue }
+            let codes: [Int: UInt16] = [40:36,41:53,42:51,43:48,73:114,74:115,75:116,76:117,77:119,78:121,
+                79:124,80:123,81:125,82:126,88:76,58:122,59:120,60:99,61:118,62:96,63:97,64:98,65:100,66:101,67:109,68:103,69:111]
+            if usage >= 224 { system.insert(press); continue }
+            let mods = accessoryBar.consumeModifiersForNextKey()
+            let ctrl = flags.contains(.control) || mods.ctrl, alt = flags.contains(.alternate) || mods.alt
+            if let encoded = TerminalCodec.key(codes[usage] ?? .max, characters: key.charactersIgnoringModifiers,
+                    applicationCursor: surfaceController?.modes.applicationCursor == true, shift: flags.contains(.shift),
+                    control: ctrl, alt: alt) {
+                emitExplicitInput(encoded)
+            } else if ctrl || alt {
+                UIAccessibility.post(notification: .announcement, argument: "Key combination unavailable")
+            } else if textInputMode?.primaryLanguage?.hasPrefix("en") == true, !key.characters.isEmpty {
+                insertText(key.characters)
+            } else { system.insert(press) }
         }
-        if alt, (0x20...0x7E).contains(scalar.value) {
-            return "\u{1b}" + text
-        }
-        return nil
+        if !system.isEmpty { super.pressesBegan(system, with: event) }
+    }
+
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        if presses.contains(where: { $0.key?.keyCode.rawValue == 230 }) { rightOption = false }
+        super.pressesEnded(presses, with: event)
     }
 
     private func emitExplicitInput(_ encoded: String) {
-        guard isWritable, !isFinding, !encoded.isEmpty else { return }
-        surfaceController?.onUserInput?(encoded)
+        guard acceptsKey, surfaceController?.gate.composing == false else { return }
+        onExplicitKey?(encoded)
     }
 
     // MARK: - Edit Menu (Select, Copy, Paste)
+
+    var hasSelectedText: Bool { selectedLine != nil || super.canPerformAction(#selector(copy(_:)), withSender: nil) }
+
+    func endSelection() {
+        guard hasSelectedText else { return }
+        clearSpokenLine()
+        if usesInlineTextSelection {
+            usesInlineTextSelection = false
+            usesInlineTextSelection = true
+        }
+        _ = performBindingAction("clear_selection")
+    }
+
+    override func copySelectedTextToPasteboard() -> Bool {
+        if let selectedLine {
+            defer { clearSpokenLine() }
+            guard selectedLine == currentLine else {
+                UIAccessibility.post(notification: .announcement, argument: "Selected text is no longer available.")
+                return false
+            }
+            UIPasteboard.general.string = selectedLine
+            return true
+        }
+        guard super.copySelectedTextToPasteboard() else { return false }
+        endSelection()
+        return true
+    }
 
     override func paste(_ sender: Any?) {
         guard isWritable, !isFinding else { return }
@@ -546,22 +991,23 @@ final class InteractiveGhosttyView: UITerminalView,
     }
 
     override func touchMenuItems(for context: TerminalTouchMenuContext) -> [UIMenuElement] {
-        guard isWritable else { return [] }
-        var items: [UIMenuElement] = []
-        if UIPasteboard.general.hasStrings {
-            items.append(UIAction(title: "Paste", image: UIImage(systemName: "doc.on.clipboard")) { [weak self] _ in
-                self?.surfaceController?.requestPasteFromClipboard()
-            })
-        }
-        return items
+        terminalMenu(super.touchMenuItems(for: context))
     }
 
     override func touchSelectionMenuItems(for context: TerminalTouchSelectionMenuContext) -> [UIMenuElement] {
-        var items: [UIMenuElement] = [
-            UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
-                _ = self?.copySelectedTextToPasteboard()
-            }
-        ]
+        terminalMenu(super.touchSelectionMenuItems(for: context))
+    }
+
+    private func terminalMenu(_ defaults: [UIMenuElement]) -> [UIMenuElement] {
+        surfaceController?.clearModifiers()
+        accessoryBar.stopArrowRepeat()
+        cancelMarkedText()
+        // Only keep the library's local selection actions and deliberate link activation.
+        // Its default paste bypasses review.
+        var items = defaults.filter {
+            guard let action = $0 as? UIAction else { return false }
+            return ["terminal.openLink", "terminal.select", "terminal.selectAll", "terminal.copy"].contains(action.identifier.rawValue)
+        }
         if isWritable && UIPasteboard.general.hasStrings {
             items.append(UIAction(title: "Paste", image: UIImage(systemName: "doc.on.clipboard")) { [weak self] _ in
                 self?.surfaceController?.requestPasteFromClipboard()
@@ -586,17 +1032,17 @@ final class InteractiveGhosttyView: UITerminalView,
         case .began:
             pinchBaseOffset = controller.currentFontOffset
             let base = Int(controller.currentScaledDefault.rounded())
-            pinchBasePointSize = max(DemoTerminalStore.minFontSize, base + pinchBaseOffset)
+            pinchBasePointSize = max(PhoneTerminalStore.minFontSize, base + pinchBaseOffset)
             controller.pinchingPointSize = pinchBasePointSize
         case .changed:
             // One point per 8% scale change from starting size, snapped to whole points.
             let deltaSteps = Int(((gesture.scale - 1.0) / 0.08).rounded())
             let nextOffset = min(
-                DemoTerminalStore.maxFontOffset,
-                max(DemoTerminalStore.minFontOffset, pinchBaseOffset + deltaSteps)
+                PhoneTerminalStore.maxFontOffset,
+                max(PhoneTerminalStore.minFontOffset, pinchBaseOffset + deltaSteps)
             )
             let base = Int(controller.currentScaledDefault.rounded())
-            let nextPointSize = max(DemoTerminalStore.minFontSize, base + nextOffset)
+            let nextPointSize = max(PhoneTerminalStore.minFontSize, base + nextOffset)
             if controller.pinchingPointSize != nextPointSize {
                 controller.pinchingPointSize = nextPointSize
             }
@@ -604,8 +1050,8 @@ final class InteractiveGhosttyView: UITerminalView,
             if let finalPointSize = controller.pinchingPointSize {
                 let base = Int(controller.currentScaledDefault.rounded())
                 let finalOffset = min(
-                    DemoTerminalStore.maxFontOffset,
-                    max(DemoTerminalStore.minFontOffset, finalPointSize - base)
+                    PhoneTerminalStore.maxFontOffset,
+                    max(PhoneTerminalStore.minFontOffset, finalPointSize - base)
                 )
                 appliedFontSize = finalPointSize
                 controller.applyFontPointSize(finalPointSize)
@@ -654,6 +1100,7 @@ final class InteractiveGhosttyView: UITerminalView,
         guard !data.isEmpty, surface != nil else { return }
         surfaceController?.recordFeedBytes(data)
         session.receive(data)
+        (superview as? PhoneGridViewport)?.followCursor()
     }
 
     private func flushPendingReplay() {
@@ -690,7 +1137,8 @@ final class InteractiveGhosttyView: UITerminalView,
     func reportFailure() {
         DispatchQueue.main.async { [weak self] in
             guard let self, self.surfaceController?.view === self else { return }
-            self.surfaceController?.surfaceFailed = true
+            self.surfaceController?.detach(blank: true)
+            self.surfaceController?.failure = "Can’t display this terminal."
         }
     }
 
@@ -771,8 +1219,60 @@ final class InteractiveGhosttyView: UITerminalView,
 
     // MARK: - Accessibility
 
+    private var lineIndex: Int?
+    private var selectedLine: String?
+    private var viewportLines: [String] {
+        session.readViewportText()?.components(separatedBy: .newlines) ?? []
+    }
+    private var currentLine: String? {
+        let lines = viewportLines
+        guard let index = lineIndex ?? lines.indices.last, lines.indices.contains(index) else { return nil }
+        return lines[index]
+    }
+
+    func clearSpokenLine() {
+        lineIndex = nil
+        selectedLine = nil
+    }
+
+    private func moveLine(_ delta: Int) -> Bool {
+        let lines = viewportLines
+        guard !lines.isEmpty else { return false }
+        let next = min(lines.count - 1, max(0, (lineIndex ?? (delta < 0 ? lines.count : -1)) + delta))
+        selectedLine = nil
+        lineIndex = next
+        UIAccessibility.post(notification: .announcement, argument: lines[next].isEmpty ? "Blank line" : lines[next])
+        return true
+    }
+
+    override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
+        get {
+            guard !isHidden, window != nil else { return nil }
+            if selectedLine != nil {
+                return [
+                    UIAccessibilityCustomAction(name: "Copy") { [weak self] _ in self?.copySelectedTextToPasteboard() ?? false },
+                    UIAccessibilityCustomAction(name: "Cancel") { [weak self] _ in self?.clearSpokenLine(); return true }
+                ]
+            }
+            return [
+                UIAccessibilityCustomAction(name: "Previous line") { [weak self] _ in self?.moveLine(-1) ?? false },
+                UIAccessibilityCustomAction(name: "Next line") { [weak self] _ in self?.moveLine(1) ?? false },
+                UIAccessibilityCustomAction(name: "Select line") { [weak self] _ in
+                    guard let self, let line = currentLine, !line.isEmpty else { return false }
+                    surfaceController?.clearModifiers()
+                    accessoryBar.stopArrowRepeat()
+                    cancelMarkedText()
+                    selectedLine = line
+                    UIAccessibility.post(notification: .announcement, argument: line)
+                    return true
+                }
+            ]
+        }
+        set {}
+    }
+
     override var accessibilityValue: String? {
-        get { session.readViewportText() }
+        get { isHidden ? nil : lineIndex == nil ? session.readViewportText() : currentLine }
         set {}
     }
 
@@ -803,6 +1303,7 @@ final class InteractiveGhosttyView: UITerminalView,
         lastGrid = (columns, rows)
         surfaceController?.columns = columns
         surfaceController?.rows = rows
+        if changed && isWritable { surfaceController?.scheduleGrid() }
         let expectedMinRows = bounds.height >= 400 ? 18 : 5
         if !hasMeasuredLayoutGrid && bounds.width >= 200 && columns >= 20 && rows >= expectedMinRows {
             hasMeasuredLayoutGrid = true
@@ -829,7 +1330,33 @@ final class InteractiveGhosttyView: UITerminalView,
         handleGridResized(columns: columns, rows: rows)
     }
 
+    private var metrics: TerminalGridMetrics?
+    func pixelSize(_ size: TerminalSize) -> CGSize? {
+        guard let metrics, metrics.cellWidthPixels > 0, metrics.cellHeightPixels > 0 else { return nil }
+        let scale = window?.screen.scale ?? traitCollection.displayScale
+        return CGSize(width: CGFloat(size.columns * Int(metrics.cellWidthPixels)) / scale + 16,
+                      height: CGFloat(size.rows * Int(metrics.cellHeightPixels)) / scale + 8)
+    }
+
+    func fitHost(_ size: TerminalSize) throws {
+        guard let viewport = superview as? PhoneGridViewport, surface != nil, pixelSize(size) != nil else {
+            throw TerminalFailure.invalid
+        }
+        viewport.setNeedsLayout()
+        viewport.layoutIfNeeded()
+        layoutIfNeeded()
+        fitToSize()
+        guard lastGrid.columns == size.columns, lastGrid.rows == size.rows else { throw TerminalFailure.invalid }
+    }
+
     func terminalDidResize(_ size: TerminalGridMetrics) {
+        metrics = size
+        superview?.setNeedsLayout()
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.window != nil, self.surface != nil else { return }
+            guard self.surfaceController?.view === self else { return }
+            self.surfaceController?.mounted = self.instance
+        }
         handleGridResized(columns: Int(size.columns), rows: Int(size.rows))
     }
 
@@ -840,13 +1367,22 @@ final class InteractiveGhosttyView: UITerminalView,
         }
     }
 
-    func terminalDidChangeFocus(_ focused: Bool) {}
+    func terminalDidChangeFocus(_ focused: Bool) {
+        guard surfaceController?.view === self else { return }
+        if focused { surfaceController?.resumeEvents() }
+        else { surfaceController?.stopEvents() }
+    }
 
     func terminalDidRequestClipboardConfirmation(_ request: TerminalClipboardConfirmationRequest) {
         request.respond(allow: false)
     }
 
-    func terminalDidRequestOpenURL(_ url: String, kind: TerminalOpenURLKind) {}
+    func terminalDidRequestOpenURL(_ url: String, kind: TerminalOpenURLKind) {
+        guard kind == .osc8 || kind == .unknown, window?.isKeyWindow == true, !isHidden,
+              let controller = surfaceController, controller.view === self, !controller.reviewing,
+              controller.pendingPastePreview == nil, let destination = TerminalCodec.link(url) else { return }
+        controller.link = destination
+    }
 
     func terminalDidStartSearch(needle: String?) {}
     func terminalDidEndSearch() {}
@@ -914,6 +1450,7 @@ final class TerminalAccessoryBarView: UIInputView {
         }
     }
 
+    var applicationCursor: () -> Bool = { false }
     var onSendSequence: ((String) -> Void)?
     var onModifiersChanged: ((Bool, Bool) -> Void)?
     var onLayout: (() -> Void)?
@@ -982,33 +1519,11 @@ final class TerminalAccessoryBarView: UIInputView {
         let height = bounds.height
         scrollView.frame = CGRect(x: leftSafe, y: 0, width: safeWidth, height: height)
 
-        let isLandscape = traitCollection.verticalSizeClass == .compact || bounds.width > 500
         let ordered = KeyID.allCases.compactMap { buttons[$0] }
         let minContentWidths = ordered.map { max(44, ceil($0.minimumContentWidth + 12)) }
         let maxRequiredCell = minContentWidths.max() ?? 44
 
-        if isLandscape {
-            // Landscape: two groups of four aligned toward each thumb, 56 pt per key when space permits.
-            let margin: CGFloat = 8
-            let preferredKeyWidth: CGFloat = 56
-            let keyWidth = max(maxRequiredCell, min(preferredKeyWidth, floor((safeWidth - margin * 2 - 24) / 8)))
-            let groupWidth = keyWidth * 4
-            if groupWidth * 2 + margin * 2 <= safeWidth {
-                scrollView.isScrollEnabled = false
-                scrollView.contentSize = CGSize(width: safeWidth, height: height)
-                for i in 0..<4 {
-                    ordered[i].frame = CGRect(x: margin + CGFloat(i) * keyWidth, y: 0, width: keyWidth, height: height)
-                }
-                let trailingStart = safeWidth - margin - groupWidth
-                for i in 0..<4 {
-                    ordered[4 + i].frame = CGRect(x: trailingStart + CGFloat(i) * keyWidth, y: 0, width: keyWidth, height: height)
-                }
-                onLayout?()
-                return
-            }
-        }
-
-        // Portrait (design.md §3C):
+        // A single row across the safe width in either orientation.
         // At 402 pt with 8 pt end margins -> 48.25 pt per key.
         // At 375 pt -> 44.875 pt per key.
         // Reduce margins to zero down to 352 pt.
@@ -1111,7 +1626,7 @@ final class TerminalAccessoryBarView: UIInputView {
 
     @objc private func modifierTouchUp(_ sender: AccessoryKeyButton) {
         let now = ProcessInfo.processInfo.systemUptime
-        if sender.key == .ctrl {
+        if sender.key == .ctrl, ctrlHeld {
             let elapsed = now - ctrlTouchDownAt
             let used = ctrlUsedInChord
             ctrlHeld = false
@@ -1121,7 +1636,7 @@ final class TerminalAccessoryBarView: UIInputView {
                 selectionHaptic.selectionChanged()
                 UIAccessibility.post(notification: .announcement, argument: ctrlArmed ? "On for next key" : "Off")
             }
-        } else if sender.key == .alt {
+        } else if sender.key == .alt, altHeld {
             let elapsed = now - altTouchDownAt
             let used = altUsedInChord
             altHeld = false
@@ -1174,19 +1689,15 @@ final class TerminalAccessoryBarView: UIInputView {
     }
 
     private func encodeArrow(_ key: KeyID, ctrl: Bool, alt: Bool) -> String {
-        let final: String
+        let code: UInt16
         switch key {
-        case .left: final = "D"
-        case .down: final = "B"
-        case .up: final = "A"
-        case .right: final = "C"
+        case .left: code = 123
+        case .down: code = 125
+        case .up: code = 126
+        case .right: code = 124
         default: return ""
         }
-        let mod = 1 + (alt ? 2 : 0) + (ctrl ? 4 : 0)
-        if mod > 1 {
-            return "\u{1b}[1;\(mod)\(final)"
-        }
-        return "\u{1b}[\(final)"
+        return TerminalCodec.key(code, applicationCursor: applicationCursor(), control: ctrl, alt: alt) ?? ""
     }
 }
 
@@ -1259,6 +1770,13 @@ private final class AccessoryKeyButton: UIControl {
     @available(*, unavailable)
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
+    }
+
+    override func accessibilityActivate() -> Bool {
+        guard isEnabled else { return false }
+        sendActions(for: .touchDown)
+        sendActions(for: .touchUpInside)
+        return true
     }
 
     override var isHighlighted: Bool {

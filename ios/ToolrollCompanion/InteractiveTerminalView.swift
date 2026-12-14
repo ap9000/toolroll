@@ -1,9 +1,10 @@
+import ToolrollCompanionCore
 import SwiftUI
 import ToolrollSharedUI
 
 /// Main interactive terminal screen — Direction A (full-width grid) and Direction B (inset workspace comparison).
 struct InteractiveTerminalScreen: View {
-    @Bindable var store: DemoTerminalStore
+    @Bindable var store: PhoneTerminalStore
     let sessionID: String
     let direction: TerminalVisualDirection
 
@@ -23,9 +24,7 @@ struct InteractiveTerminalScreen: View {
     @State private var restoreFocusAfterFind = false
     @FocusState private var findFieldFocused: Bool
 
-    #if DEBUG
-    @State private var demoEcho: DemoLocalEchoResponder?
-    #endif
+    @Environment(\.scenePhase) private var scenePhase
 
     private var session: InteractiveTerminalSession? {
         store.session(id: sessionID)
@@ -52,12 +51,12 @@ struct InteractiveTerminalScreen: View {
         if let pinching = surfaceController.pinchingPointSize {
             return "\(pinching) pt"
         }
-        guard let session else { return "Terminal" }
+        guard !surfaceController.revoked, let session else { return "Terminal" }
         return direction == .insetWorkspace ? session.projectName : session.title
     }
 
     private var navSubtitleText: String? {
-        guard let session else { return nil }
+        guard surfaceController.failure == nil, let session else { return nil }
         if surfaceController.pinchingPointSize != nil { return nil }
         // Collapse subtitle in landscape (design.md §3B).
         if isLandscape && !session.connectionState.showsReconnectingSubtitle && !session.connectionState.showsConnectingSubtitle {
@@ -70,7 +69,19 @@ struct InteractiveTerminalScreen: View {
 
     var body: some View {
         Group {
-            if let session {
+            if let problem = surfaceController.failure {
+                VStack(spacing: 12) {
+                    Text(problem).font(.headline).multilineTextAlignment(.center)
+                    if surfaceController.revoked {
+                        Button("Back") { dismiss() }
+                    } else {
+                        Button(problem.contains("open") || problem.contains("reach") ? "Retry" : "Reconnect") {
+                            surfaceController.failure = nil
+                            surfaceController.retry = UUID()
+                        }
+                    }
+                }.padding()
+            } else if let session {
                 if direction == .insetWorkspace {
                     directionBLayout(session)
                 } else {
@@ -81,7 +92,7 @@ struct InteractiveTerminalScreen: View {
                     Text("Terminal unavailable")
                         .font(.headline)
                         .foregroundStyle(ToolrollTheme.ink)
-                    Button("Back") { dismiss() }
+                    Button("View terminals") { openRoute(.terminals(project: nil)) }
                         .buttonStyle(.plain)
                         .font(.body.weight(.semibold))
                         .foregroundStyle(appearance.signalText)
@@ -97,19 +108,16 @@ struct InteractiveTerminalScreen: View {
         .toolbar(surfaceController.isFinding ? .hidden : .visible, for: .navigationBar)
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
-            if let session, !surfaceController.isFinding {
+            if let session, !surfaceController.isFinding, surfaceController.failure == nil {
                 terminalToolbar(session)
             }
         }
         .sheet(isPresented: $showTakeControl) {
             if let session {
-                TakeControlSheet(session: session) {
+                TerminalDecision(store: store, session: session) { _ in
                     showTakeControl = false
                     shouldAutoFocus = true
-                    store.takeControl(sessionID: session.id)
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
-                        surfaceController.focusKeyboard()
-                    }
+                    surfaceController.focusKeyboard()
                 }
             }
         }
@@ -141,7 +149,7 @@ struct InteractiveTerminalScreen: View {
         }
         .sheet(isPresented: Binding(
             get: { surfaceController.pendingPastePreview != nil },
-            set: { if !$0 { surfaceController.pendingPastePreview = nil } }
+            set: { if !$0 { surfaceController.cancelPaste() } }
         )) {
             if let preview = surfaceController.pendingPastePreview {
                 TerminalPasteReviewSheet(text: preview) {
@@ -159,15 +167,70 @@ struct InteractiveTerminalScreen: View {
         }
         .onAppear {
             configureControllerCallbacks()
+            if surfaceController.view?.isHidden == true { surfaceController.retry = UUID() }
             if session?.owner.isThisDevice == true {
                 shouldAutoFocus = true
             }
         }
         .onDisappear {
-            // Releasing back from the screen drops write ownership (design.md §2).
-            if !showTakeControl && !showDetails && !showTextSize && !showNewShell {
-                surfaceController.hideKeyboard()
-                store.releaseControl(sessionID: sessionID)
+            surfaceController.onFind = nil
+            surfaceController.onFontOffsetChange = nil
+            surfaceController.detach(blank: true)
+            if store.activeSurface === surfaceController { store.activeSurface = nil }
+            store.releaseControl(sessionID: sessionID)
+        }
+        .onChange(of: showDetails || showTextSize || showNewShell || surfaceController.link != nil) { _, suspended in
+            surfaceController.reviewing = suspended
+            if suspended { surfaceController.stopEvents() } else { surfaceController.resumeEvents() }
+        }
+        .onChange(of: surfaceController.failure) { _, failure in
+            guard failure != nil else { return }
+            showDetails = false
+            showTakeControl = false
+            showTextSize = false
+            showNewShell = false
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { surfaceController.stopEvents() }
+            if phase == .background {
+                showTakeControl = false
+                showDetails = false
+                showTextSize = false
+                showNewShell = false
+                surfaceController.detach(blank: true)
+            } else if phase == .active {
+                if store.session(id: sessionID) == nil {
+                    Task { await store.refresh(); surfaceController.retry = UUID() }
+                } else { surfaceController.resumeEvents() }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            surfaceController.detach(blank: true)
+            surfaceController.failure = "Too much output to display."
+        }
+        .alert("Paste mode changed.", isPresented: $surfaceController.pasteChanged) {
+            Button("Review again") { surfaceController.requestPasteFromClipboard() }
+        }
+        .sheet(isPresented: Binding(get: { surfaceController.link != nil }, set: { if !$0 { surfaceController.link = nil } })) {
+            if let url = surfaceController.link {
+                NavigationStack {
+                    ScrollView {
+                        Text(url.host ?? "").font(.headline)
+                        Text(url.absoluteString).textSelection(.enabled).padding()
+                    }
+                    .navigationTitle("Open link in browser?")
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { surfaceController.link = nil } }
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Open") {
+                                guard surfaceController.link == url, TerminalCodec.link(url.absoluteString) == url else { return }
+                                surfaceController.link = nil
+                                UIApplication.shared.open(url)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -224,34 +287,25 @@ struct InteractiveTerminalScreen: View {
 
     @ViewBuilder
     private func terminalCanvas(_ session: InteractiveTerminalSession) -> some View {
-        if surfaceController.surfaceFailed {
-            VStack(spacing: 12) {
-                Text("Can’t display this terminal.")
-                    .font(.headline)
-                    .foregroundStyle(ToolrollTheme.ink)
-                Button("Back") { dismiss() }
-                    .buttonStyle(.plain)
-                    .font(.body.weight(.semibold))
-                    .foregroundStyle(appearance.signalText)
-                    .frame(minHeight: DesignTokens.targetTouch)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            InteractiveTerminalSurface(
-                sessionID: session.id,
-                initialANSI: session.initialANSI,
-                isAlternateScreen: session.isAlternateScreen,
-                isWritable: isWriting,
-                isConnecting: session.connectionState == .connecting,
-                autoFocusWhenWritable: shouldAutoFocus,
-                direction: direction,
-                pointSize: effectivePointSize,
-                scaledDefault: scaledDefaultPointSize,
-                fontOffset: store.fontOffset,
-                controller: surfaceController
-            )
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .clipped()
+        InteractiveTerminalSurface(
+            demo: store.demoMode,
+            sessionID: session.id,
+            initialANSI: session.initialANSI,
+            isAlternateScreen: session.isAlternateScreen,
+            isWritable: isWriting,
+            isConnecting: session.connectionState == .connecting,
+            autoFocusWhenWritable: shouldAutoFocus || !store.demoMode,
+            direction: direction,
+            pointSize: effectivePointSize,
+            scaledDefault: scaledDefaultPointSize,
+            fontOffset: store.fontOffset,
+            controller: surfaceController
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+        .id(surfaceController.retry)
+        .task(id: surfaceController.mounted) {
+            await surfaceController.start(store: store, id: session.id)
         }
     }
 
@@ -328,7 +382,7 @@ struct InteractiveTerminalScreen: View {
                         surfaceController.clearScreenLocally()
                     }
                 }
-                .disabled(session.isAlternateScreen)
+                .disabled(session.isAlternateScreen || !surfaceController.canRestore)
                 .keyboardShortcut("k", modifiers: .command)
 
                 Button("Details", systemImage: "info.circle") {
@@ -338,7 +392,7 @@ struct InteractiveTerminalScreen: View {
                     Divider()
                     Button("Release control", systemImage: "lock") {
                         surfaceController.hideKeyboard()
-                        store.releaseControl(sessionID: session.id)
+                        if store.demoMode { store.releaseControl(sessionID: session.id) } else { surfaceController.release() }
                     }
                 }
             } label: {
@@ -511,8 +565,8 @@ struct InteractiveTerminalScreen: View {
             return nil
         case .inputStopped:
             return BottomStatusModel(
-                message: "Input stopped. Check what arrived.",
-                actionTitle: "Review output",
+                message: "Input stopped.",
+                actionTitle: "Review",
                 actionID: "terminal.reviewOutput",
                 actionKind: .reviewOutput
             )
@@ -524,12 +578,13 @@ struct InteractiveTerminalScreen: View {
                 actionKind: .takeControl
             )
         case .ended:
+            let eligible = store.startProjects.contains { $0.id == session.projectID }
             let message = session.endedMessage() ?? "Terminal ended"
             return BottomStatusModel(
                 message: message,
-                actionTitle: session.canControl ? "New shell" : "Back",
-                actionID: session.canControl ? "terminal.ended.newShell" : "terminal.ended.back",
-                actionKind: session.canControl ? .newShell : .back
+                actionTitle: eligible ? "New shell" : "Back",
+                actionID: eligible ? "terminal.ended.newShell" : "terminal.ended.back",
+                actionKind: eligible ? .newShell : .back
             )
         case .connected:
             if session.owner.isThisDevice { return nil }
@@ -627,8 +682,8 @@ struct InteractiveTerminalScreen: View {
         case .takeControl:
             showTakeControl = true
         case .reviewOutput:
-            store.acknowledgeInputStopped(sessionID: sessionID)
-            surfaceController.scrollToBottom()
+            if store.demoMode { store.acknowledgeInputStopped(sessionID: sessionID) }
+            surfaceController.reviewed()
         case .newShell:
             showNewShell = true
         case .back:
@@ -639,7 +694,8 @@ struct InteractiveTerminalScreen: View {
     // MARK: - Helpers
 
     private func makeNewShellTarget(from session: InteractiveTerminalSession) -> NewShellTarget {
-        let project = store.project(named: session.projectName)
+        let project = TerminalProjectOption(id: session.projectID, name: session.projectName,
+            commitShort: session.commitShort, commitFull: session.commitFull)
         if let taskID = session.taskID, let taskTitle = session.taskTitle, let run = session.runNumber {
             return .task(
                 macName: session.macName,
@@ -656,22 +712,7 @@ struct InteractiveTerminalScreen: View {
     }
 
     private func configureControllerCallbacks() {
-        #if DEBUG
-        if let session {
-            let echo = DemoLocalEchoResponder(
-                projectName: session.projectName,
-                isAlternateScreen: session.isAlternateScreen
-            )
-            demoEcho = echo
-            surfaceController.onUserInput = { [weak surfaceController] encoded in
-                guard let surfaceController else { return }
-                let response = echo.handleInput(encoded)
-                if !response.isEmpty {
-                    surfaceController.view?.feedLiveData(response)
-                }
-            }
-        }
-        #endif
+        surfaceController.onFind = { openFind() }
         surfaceController.onFontOffsetChange = { newOffset in
             store.fontOffset = newOffset
         }
@@ -704,8 +745,6 @@ struct TakeControlSheet: View {
                     sheetFactRow("Project", session.projectName)
                     rowSeparator
                     sheetFactRow("Terminal", session.title)
-                    rowSeparator
-                    sheetFactRow("Branch", session.branch, monospaced: true)
                     if let taskTitle = session.taskTitle {
                         rowSeparator
                         sheetFactRow("Task", taskTitle)
@@ -751,7 +790,6 @@ struct TakeControlSheet: View {
                     onPrimary: {
                         guard !submitting else { return }
                         submitting = true
-                        // Prototype stubs the system passkey verification step cleanly.
                         onConfirm()
                     }
                 )
@@ -778,7 +816,7 @@ struct TakeControlSheet: View {
 // MARK: - New Shell Sheet (design.md §3A & §3F)
 
 struct NewShellSheet: View {
-    @Bindable var store: DemoTerminalStore
+    @Bindable var store: PhoneTerminalStore
     let fixedTarget: NewShellTarget?
     let onStarted: (InteractiveTerminalSession) -> Void
 
@@ -787,15 +825,7 @@ struct NewShellSheet: View {
     var body: some View {
         NavigationStack {
             if let fixedTarget {
-                NewShellReviewView(
-                    target: fixedTarget,
-                    showsCancelInBar: false,
-                    onCancel: { dismiss() },
-                    onStart: {
-                        let created = store.startNewShell(target: fixedTarget)
-                        onStarted(created)
-                    }
-                )
+                TerminalDecision(store: store, target: fixedTarget) { if let item = $0 { onStarted(item) } }
             } else {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
@@ -804,7 +834,7 @@ struct NewShellSheet: View {
                             .foregroundStyle(ToolrollTheme.muted)
                             .padding(.horizontal, 16)
                         VStack(spacing: 0) {
-                            ForEach(Array(store.projects.enumerated()), id: \.element.id) { idx, project in
+                            ForEach(Array(store.startProjects.enumerated()), id: \.element.id) { idx, project in
                                 if idx > 0 {
                                     Divider().overlay(ToolrollTheme.hairline).padding(.leading, 16)
                                 }
@@ -846,21 +876,126 @@ struct NewShellSheet: View {
                     }
                 }
                 .navigationDestination(for: NewShellTarget.self) { target in
-                    NewShellReviewView(
-                        target: target,
-                        showsCancelInBar: false,
-                        onCancel: { dismiss() },
-                        onStart: {
-                            let created = store.startNewShell(target: target)
-                            onStarted(created)
-                        }
-                    )
+                    TerminalDecision(store: store, target: target) { if let item = $0 { onStarted(item) } }
                 }
             }
         }
         .presentationBackground(DesignTokens.surfaceWindow)
         .presentationDetents(fixedTarget == nil ? [.height(260), .medium, .large] : [.height(510), .large])
         .presentationDragIndicator(.visible)
+    }
+}
+
+/// The only path from a live review to the system passkey UI. Demo fixtures have no connection.
+private struct TerminalDecision: View {
+    @Bindable var store: PhoneTerminalStore
+    var session: InteractiveTerminalSession?
+    var target: NewShellTarget?
+    let finish: (InteractiveTerminalSession?) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var context: TerminalReviewContext?
+    @State private var issue: String?
+    @State private var action = "Review again"
+    @State private var attempt = UUID()
+    @State private var busy = false
+    @State private var submission: Task<Void, Never>?
+    @State private var settings = false
+
+    var body: some View {
+        Group {
+            if let issue {
+                VStack(spacing: 12) {
+                    Text(issue).font(.headline).multilineTextAlignment(.center)
+                    Button(action) {
+                        switch action {
+                        case "Back", "View terminals": dismiss()
+                        case "Set up passkey": settings = true
+                        default: self.issue = nil; context = nil; attempt = UUID()
+                        }
+                    }.frame(minHeight: 44)
+                }.padding()
+            } else if let target, context != nil || store.demoMode {
+                NewShellReviewView(target: context.map { target.reviewed($0.review.scope) } ?? target,
+                    showsCancelInBar: false, onCancel: { dismiss() }, onStart: submit)
+            } else if let session, context != nil || store.demoMode {
+                TakeControlSheet(session: context.map { reviewedSession(session, $0.review.scope) } ?? session, onConfirm: submit)
+            } else {
+                ProgressView(store.pendingStart == nil ? "Connecting…" : "Checking whether the shell started…")
+                    .padding()
+            }
+        }
+        .interactiveDismissDisabled(busy)
+        .navigationBarBackButtonHidden(busy)
+        .sheet(isPresented: $settings, onDismiss: {
+            issue = nil
+            context = nil
+            attempt = UUID()
+        }) {
+            if let app = store.app { SettingsView(appState: app, terminalSetup: true) }
+        }
+        .task(id: attempt) {
+            guard !store.demoMode else { return }
+            do {
+                if target != nil, store.pendingStart != nil {
+                    let existing = try await store.reconcile()
+                    try Task.checkCancellation()
+                    finish(existing)
+                    return
+                }
+                context = try await store.prepare(target, session: session)
+            } catch { handle(error) }
+        }
+        .onDisappear { submission?.cancel() }
+    }
+
+    private func reviewedSession(_ session: InteractiveTerminalSession, _ scope: PhoneTerminalReview.Scope) -> InteractiveTerminalSession {
+        var copy = session
+        copy.macName = scope.machine
+        copy.owner = scope.occupied == true ? .anotherDevice(name: nil) : .none
+        return copy
+    }
+
+    private func submit() {
+        guard !busy else { return }
+        busy = true
+        if store.demoMode {
+            if let target { finish(store.startDemoShell(target: target)) }
+            else if let session { store.takeControl(sessionID: session.id); finish(nil) }
+            return
+        }
+        guard let context else { busy = false; return }
+        submission = Task {
+            defer { busy = false }
+            do { finish(try await store.approve(context)) }
+            catch { handle(error) }
+        }
+    }
+
+    private func handle(_ error: Error) {
+        if error is CancellationError { dismiss(); return }
+        action = "Review again"
+        if case TerminalFailure.unknown = error {
+            issue = "Couldn’t confirm the start."
+            action = "View terminals"
+            return
+        }
+        switch (error as? CompanionRPCError)?.code {
+        case "passkey_required": issue = "Set up a passkey to type."; action = "Set up passkey"
+        case "passkey_failed": issue = "Couldn’t verify your passkey."; action = "Try again"
+        case "local_confirmation": issue = "Start this shell on \(store.macName)."; action = "Back"
+        case "commit_changed": issue = "The starting commit changed."
+        case "control_changed": issue = "Control changed."
+        case "running_limit": issue = "Close a terminal on \(store.macName) first."; action = "View terminals"
+        case "kept_limit": issue = "Remove an ended terminal on \(store.macName) first."; action = "View terminals"
+        case "not_found":
+            issue = target?.taskID != nil ? "No saved commit" : "Terminal unavailable"
+            action = "Back"
+        default:
+            if case TerminalFailure.controlChanged = error { issue = "Control changed." }
+            else if case TerminalFailure.unavailable = error { issue = "Terminal unavailable"; action = "View terminals" }
+            else if error is CompanionConnectionError { issue = "Can’t reach \(store.macName)"; action = "Retry" }
+            else { issue = busy ? "Couldn’t verify your passkey." : "Couldn’t start the shell." }
+        }
     }
 }
 
@@ -938,10 +1073,7 @@ private struct NewShellReviewView: View {
                     onPrimary: {
                         guard !starting else { return }
                         starting = true
-                        // Prototype stubs passkey verification, then creates and opens the demo shell.
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                            onStart()
-                        }
+                        onStart()
                     }
                 )
             }
@@ -1008,6 +1140,7 @@ struct TerminalDetailsSheet: View {
                         in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)
                     )
 
+                    if session.shortened { Text("Earlier output unavailable").font(.footnote) }
                     VStack(spacing: 0) {
                         detailRow("Screen size", "\(columns) columns, \(rows) rows")
                         rowSeparator
@@ -1083,7 +1216,7 @@ struct TerminalDetailsSheet: View {
 // MARK: - Text Size Sheet (design.md §3E)
 
 struct TerminalTextSizeSheet: View {
-    @Bindable var store: DemoTerminalStore
+    @Bindable var store: PhoneTerminalStore
     let scaledDefault: CGFloat
     let onApply: (Int) -> Void
 
@@ -1192,12 +1325,14 @@ struct TerminalPasteReviewSheet: View {
     @Environment(\.toolrollAppearance) private var appearance
 
     private var hasTrailingReturn: Bool {
-        text.hasSuffix("\n") || text.hasSuffix("\r")
+        text.last?.isNewline == true
     }
 
     private var displayLines: [String] {
         text.replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
+            .replacingOccurrences(of: "\u{2028}", with: "↵\n")
+            .replacingOccurrences(of: "\u{2029}", with: "¶\n")
             .split(separator: "\n", omittingEmptySubsequences: false)
             .map { $0.replacingOccurrences(of: "\t", with: "⇥") }
     }
@@ -1217,12 +1352,13 @@ struct TerminalPasteReviewSheet: View {
 
                 ScrollView {
                     VStack(alignment: .leading, spacing: 4) {
-                        ForEach(Array(displayLines.enumerated()), id: \.offset) { idx, line in
+                        let lines = displayLines
+                        ForEach(Array(lines.enumerated()), id: \.offset) { idx, line in
                             HStack(spacing: 6) {
-                                Text(line.isEmpty && idx == displayLines.count - 1 && hasTrailingReturn ? "Return" : line)
+                                Text(line.isEmpty && idx == lines.count - 1 && hasTrailingReturn ? "Return" : line)
                                     .font(.footnote.monospaced())
                                     .foregroundStyle(
-                                        line.isEmpty && idx == displayLines.count - 1 && hasTrailingReturn
+                                        line.isEmpty && idx == lines.count - 1 && hasTrailingReturn
                                             ? ToolrollTheme.muted
                                             : ToolrollTheme.ink
                                     )

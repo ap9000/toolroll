@@ -178,6 +178,10 @@ final class CompanionPushCoordinator {
 /// UIApplicationDelegate wired via `@UIApplicationDelegateAdaptor` in `ToolrollCompanionApp`.
 @MainActor
 final class ToolrollAppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(_ application: UIApplication, shouldAllowExtensionPointIdentifier identifier: UIApplication.ExtensionPointIdentifier) -> Bool {
+        identifier != .keyboard || InteractiveGhosttyView.keyboardOwner == nil
+    }
+
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil

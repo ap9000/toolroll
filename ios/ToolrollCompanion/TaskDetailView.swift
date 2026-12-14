@@ -1542,23 +1542,25 @@ struct TaskDetailView: View {
     /// Plain Task → Terminal entry above the changes section, off the primary action dock (design.md §2).
     @ViewBuilder
     private func taskTerminalRow(_ cards: StepCards) -> some View {
-        if appState.isDemoMode, let run = cards.liveRun ?? cards.latestRun {
-            let store = DemoTerminalStore.shared
-            let matching = store.sessions(forTask: taskId)
-            let projectTitle = row?.project ?? cards.task.project.map(projectName) ?? "Atlas"
+        if appState.supportsPhoneTerminals, let run = cards.liveRun ?? cards.latestRun {
+            let store = appState.phoneTerminals
+            let matching = store.sessions(forTask: taskId).filter { $0.runNumber == run }
+            let projectTitle = (cards.task.project ?? row?.project).map(projectName) ?? ""
             Button {
-                if matching.count == 1, let single = matching.first {
-                    openRoute(.terminalSession(id: single.id, direction: .fullWidth))
-                } else {
-                    openRoute(.taskTerminal(TaskTerminalRoute(
-                        taskID: taskId,
-                        taskTitle: title,
-                        projectName: projectTitle,
-                        runNumber: run,
-                        commitShort: "e2a07bd",
-                        commitFull: "e2a07bd41f089c41f084a284284ee25232b3b5e1",
-                        commitIsResult: cards.liveRun == nil
-                    )))
+                Task {
+                    await store.refresh()
+                    guard appState.phoneTerminals === store else { return }
+                    let resolved = store.sessions(forTask: taskId).filter { $0.runNumber == run }
+                    if resolved.count == 1, let single = resolved.first {
+                        openRoute(.terminalSession(id: single.id, direction: .fullWidth))
+                    } else {
+                        openRoute(.taskTerminal(TaskTerminalRoute(
+                            taskID: taskId, taskTitle: title, projectName: projectTitle, runNumber: run,
+                            commitShort: store.demoMode ? "e2a07bd" : nil,
+                            commitFull: store.demoMode ? store.demoProject(named: projectTitle).commitFull : nil,
+                            commitIsResult: cards.liveRun == nil
+                        )))
+                    }
                 }
             } label: {
                 HStack(spacing: 12) {
@@ -1592,6 +1594,7 @@ struct TaskDetailView: View {
             .buttonStyle(.plain)
             .card()
             .accessibilityIdentifier("task.terminal.row")
+            .task(id: appState.refreshTick) { await store.refresh() }
         }
     }
 
