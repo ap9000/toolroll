@@ -356,15 +356,15 @@ enum DemoTerminalFixtures {
             " \(cyan)Swp\(reset)[\(green)|\(reset)                        \(bold)0.4G/4G\(reset)]",
             " \(dim)Tasks: 64, 218 thr; 3 running · Up 4d 11:22\(reset)",
             "",
-            "\(invert)  PID USER    CPU% MEM%  TIME+  COMMAND         \(reset)",
-            " 8412 alex    18.4  2.1  1:14.2 swift-frontend",
-            "\(cyan)\(invert) 8409 alex     6.2  1.4  0:42.8 toolroll-worker \(reset)",
-            " 8102 alex     2.8  0.9  2:09.1 ghostty-host",
-            " 8088 alex     1.9  0.7  0:18.4 clangd",
-            " 7944 alex     0.4  0.3  0:04.2 zsh -l",
-            " 7811 alex     0.2  0.2  0:01.9 git-fsmonitor",
-            " 7604 alex     0.1  0.4  0:12.6 node companion",
-            " 7419 alex     0.0  0.1  0:00.4 ssh-agent",
+            "\(invert)  PID USER      CPU% MEM%  TIME+  COMMAND         \(reset)",
+            " 8412 operator  18.4  2.1  1:14.2 swift-frontend",
+            "\(cyan)\(invert) 8409 operator   6.2  1.4  0:42.8 toolroll-worker \(reset)",
+            " 8102 operator   2.8  0.9  2:09.1 ghostty-host",
+            " 8088 operator   1.9  0.7  0:18.4 clangd",
+            " 7944 operator   0.4  0.3  0:04.2 zsh -l",
+            " 7811 operator   0.2  0.2  0:01.9 git-fsmonitor",
+            " 7604 operator   0.1  0.4  0:12.6 node companion",
+            " 7419 operator   0.0  0.1  0:00.4 ssh-agent",
             "",
             "\(dim)Alternate screen · use arrows or q to quit\(reset)",
             "\(invert)F1\(reset)Help \(invert)F3\(reset)Search \(invert)F5\(reset)Tree \(invert)F9\(reset)Kill \(invert)F10\(reset)Quit"
@@ -814,6 +814,8 @@ final class PhoneTerminalStore {
 }
 
 
+enum ShellStartError: Error { case failed }
+
 struct TerminalReviewContext {
     let client: CompanionRelayClient
     let generation: UInt64
@@ -824,6 +826,8 @@ struct TerminalReviewContext {
 extension PhoneTerminalStore {
     func clear() {
         life = UUID()
+        device = nil
+        pendingStart = nil
         requestID = UUID()
         activeSurface?.detach(blank: true)
         activeSurface = nil
@@ -864,7 +868,7 @@ extension PhoneTerminalStore {
             let list = try await client.terminalList(generation)
             guard request == requestID, !Task.isCancelled, let app, app.appIsActive else { return }
             device = app.pairedRecord?.deviceId
-            if let device { pendingStart = app.pendingTerminalStarts[device] }
+            pendingStart = device.flatMap { app.pendingTerminalStarts[$0] }
             macName = app.workspaceLabel
             showsMacSubtitle = app.hasSeveralMacs
             projects = list.projects.map { .init(id: $0.project, name: $0.name, commitShort: "", commitFull: "") }
@@ -968,6 +972,7 @@ extension PhoneTerminalStore {
         do {
             receipt = try await context.client.terminalCommit(context.generation, review: review, assertion: proof)
         } catch {
+            guard life == context.life else { throw CancellationError() }
             if let code = (error as? CompanionRPCError)?.code, ["passkey_failed","control_changed","commit_changed","local_confirmation"].contains(code) {
                 if start { pendingStart = nil } else { activeSurface?.expectedGrant = nil }
                 throw error
@@ -988,10 +993,7 @@ extension PhoneTerminalStore {
             }
             return nil
         }
-        guard receipt.outcome == "started" else { throw TerminalFailure.unknown }
-        await refresh()
-        guard life == context.life, let created = session(id: receipt.terminal) else { throw TerminalFailure.unknown }
-        pendingStart = nil
+        let created = try await resolveStart(receipt, for: context.life)
         if direct { redemption = (receipt.terminal, receipt.operation, context.generation) }
         return created
     }
@@ -1003,14 +1005,23 @@ extension PhoneTerminalStore {
         defer { starting = false }
         guard let (client, generation) = try? await connection(),
               let receipt = try? await client.terminalOperation(generation, binding: binding),
-              current == life, pendingStart?.operation == receipt.operation,
-              ["started", "failed"].contains(receipt.outcome) else { throw TerminalFailure.unknown }
+              current == life else { throw TerminalFailure.unknown }
+        return try await resolveStart(receipt, for: current)
+    }
+
+    func forgetStart(_ operation: String) {
+        guard !starting, pendingStart?.operation == operation, device == app?.pairedRecord?.deviceId else { return }
         pendingStart = nil
+    }
+
+    private func resolveStart(_ receipt: PhoneTerminalReceipt, for current: UUID) async throws -> InteractiveTerminalSession {
+        guard life == current, pendingStart?.operation == receipt.operation else { throw CancellationError() }
+        guard ["started", "failed"].contains(receipt.outcome) else { throw TerminalFailure.unknown }
+        pendingStart = nil
+        if receipt.outcome == "failed" { throw ShellStartError.failed }
         await refresh()
         guard current == life else { throw CancellationError() }
-        guard receipt.outcome == "started", let session = session(id: receipt.terminal) else {
-            throw TerminalFailure.unavailable
-        }
+        guard let session = session(id: receipt.terminal) else { throw TerminalFailure.unavailable }
         return session
     }
 }

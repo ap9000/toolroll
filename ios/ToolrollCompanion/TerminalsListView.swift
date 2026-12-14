@@ -11,6 +11,8 @@ struct TerminalsListView: View {
     @State private var filterProjectID: String?
     @State private var didApplyInitialFilter = false
     @State private var showNewShell = false
+    @State private var unresolved: String?
+    @State private var startMessage: String?
 
     private var groups: [(project: String, projectID: String, sessions: [InteractiveTerminalSession])] {
         store.groupedSessions(projectID: filterProjectID)
@@ -43,6 +45,11 @@ struct TerminalsListView: View {
         Group {
             if !store.loaded {
                 ProgressView("Connecting…")
+            } else if let pending = store.pendingStart, !hasSessions {
+                terminalEmptyState(title: "Shell start unconfirmed", actionTitle: "Check start") {
+                    checkStart(pending.operation)
+                }
+                .disabled(store.starting)
             } else if let failure = store.failure {
                 terminalEmptyState(title: failure, actionTitle: nil) {}
             } else if store.listUnreachable {
@@ -54,13 +61,17 @@ struct TerminalsListView: View {
                 }
             } else if !hasSessions {
                 terminalEmptyState(
-                    title: needsLocalStart ? "Start this shell on \(store.macName)." : "No open terminals",
+                    title: needsLocalStart ? "Start this shell on Mac" : "No open terminals",
                     actionTitle: eligible.isEmpty ? nil : "New shell"
                 ) {
                     showNewShell = true
                 }
             } else {
                 List {
+                    if let pending = store.pendingStart {
+                        Button("Check shell start") { checkStart(pending.operation) }
+                            .disabled(store.starting)
+                    }
                     ForEach(groups, id: \.projectID) { group in
                         Section {
                             ForEach(group.sessions) { session in
@@ -105,6 +116,18 @@ struct TerminalsListView: View {
                 }
             }
         }
+        .alert(startMessage ?? "", isPresented: Binding(get: { startMessage != nil }, set: { if !$0 { startMessage = nil } })) {
+            if let operation = unresolved {
+                Button("Forget request", role: .destructive) { store.forgetStart(operation) }
+                Button("Cancel", role: .cancel) {}
+            } else {
+                Button("OK", role: .cancel) {}
+            }
+        } message: {
+            if unresolved != nil {
+                Text("Check Terminals on your Mac first. Forgetting this request won’t stop a running shell.")
+            }
+        }
         .onChange(of: store.projects) { _, projects in
             if !projects.contains(where: { $0.id == filterProjectID }) { filterProjectID = nil }
         }
@@ -127,6 +150,24 @@ struct TerminalsListView: View {
                 didApplyInitialFilter = true
             }
             await store.observeList()
+        }
+    }
+
+    private func checkStart(_ operation: String) {
+        Task {
+            guard !store.starting, store.pendingStart?.operation == operation else { return }
+            unresolved = nil
+            do {
+                let session = try await store.reconcile()
+                openRoute(.terminalSession(id: session.id, direction: .fullWidth))
+            } catch is CancellationError { return }
+            catch ShellStartError.failed { startMessage = "The shell didn’t start." }
+            catch {
+                if store.pendingStart?.operation == operation {
+                    unresolved = operation
+                    startMessage = "Couldn’t confirm the start."
+                } else { startMessage = "Terminal unavailable" }
+            }
         }
     }
 
@@ -177,7 +218,7 @@ struct TaskTerminalsView: View {
     private var emptyMessage: String {
         if taskTarget == nil && store.demoMode { return "No saved commit" }
         if store.projects.contains(where: { $0.name == projectName && store.startOnMac.contains($0.id) }) {
-            return "Start this shell on \(store.macName)."
+            return "Start this shell on Mac"
         }
         return "No terminal for run \(runNumber)"
     }

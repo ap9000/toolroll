@@ -1046,6 +1046,10 @@ private struct TerminalDecision: View {
     private func handle(_ error: Error) {
         if error is CancellationError { dismiss(); return }
         action = "Review again"
+        if case ShellStartError.failed = error {
+            issue = "The shell didn’t start."
+            return
+        }
         if case TerminalFailure.unknown = error {
             issue = "Couldn’t confirm the start."
             action = "View terminals"
@@ -1054,7 +1058,7 @@ private struct TerminalDecision: View {
         switch (error as? CompanionRPCError)?.code {
         case "passkey_required": issue = "Set up a passkey to type."; action = "Set up passkey"
         case "passkey_failed": issue = "Couldn’t verify your passkey."; action = "Try again"
-        case "local_confirmation": issue = "Start this shell on \(store.macName)."; action = "Back"
+        case "local_confirmation": issue = "Start this shell on Mac"; action = "Back"
         case "commit_changed": issue = "The starting commit changed."
         case "control_changed": issue = "Control changed."
         case "running_limit": issue = "Close a terminal on \(store.macName) first."; action = "View terminals"
