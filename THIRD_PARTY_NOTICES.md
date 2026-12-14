@@ -1062,7 +1062,9 @@ SOFTWARE.
 
 ### Fonts in the static archive
 
-- JetBrains Mono 2.304 Regular and Italic — Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)
+Toolroll uses macOS system `SF Mono` as its primary terminal font; the fonts below are embedded inside `libghostty.a` and serve only as fallback glyphs.
+
+- JetBrains Mono 2.304 Regular and Italic — Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono), with Reserved Font Name "JetBrains Mono".
 - Inconsolata 3.001 Regular — Copyright 2006 The Inconsolata Project Authors (https://github.com/cyrealtype/Inconsolata)
 - Kawkab Mono Light 0.501 Bold — Copyright (c) 2015, Abdullah Arif (abdullah.a@gmail.com). Copyright 2010, 2012, 2014 Adobe Systems Incorporated (http://www.adobe.com/), with Reserved Font Name 'Source'. All Rights Reserved. Source is a trademark of Adobe Systems Incorporated in the United States and/or other countries.
 - Symbols Nerd Font 3.4.0 — Copyright (c) 2016, Ryan McIntyre. Copyright (c) 2014, Ryan L McIntyre (https://ryanlmcintyre.com).

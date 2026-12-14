@@ -76,6 +76,8 @@ echo "==> Checking the Canvas capture script built into the app..."
 
 if [[ -n "${TOOLROLL_GHOSTTY_VENDOR:-}" ]]; then
   "$SCRIPT_DIR/scripts/seed-ghostty.sh" "$TOOLROLL_GHOSTTY_VENDOR"
+elif [[ "${TOOLROLL_GHOSTTY_FETCH:-}" == "1" ]]; then
+  "$SCRIPT_DIR/scripts/seed-ghostty.sh" --fetch
 fi
 
 SWIFT_BUILD_ARGS=(-c release)

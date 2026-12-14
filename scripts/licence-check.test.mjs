@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { check, crates, npmPackages, permits, swiftPackages } from "./licence-check.mjs";
+import { check, crates, ghosttyBundledFonts, npmPackages, permits, swiftPackages } from "./licence-check.mjs";
 
 await test("an available licence must satisfy every obligation", () => {
   for (const value of ["MIT", "(GPL-2.0 OR Apache-2.0)", "ISC AND (BSD-3-Clause OR GPL-3.0)",
@@ -46,4 +46,18 @@ await test("renderer pins require the reviewed revision and source together", ()
     assert.throws(() => verify({ ...pin, location: "https://example.org/fork.git" }), /unknown licence/);
     assert.throws(() => verify({ ...pin, state: { ...pin.state, revision: "0".repeat(40) } }), /unknown licence/);
   }
+});
+
+await test("GhosttyKit bundled fonts require the reviewed pin and THIRD_PARTY_NOTICES entries", () => {
+  const lock = JSON.parse(readFileSync(new URL("../mac/Package.resolved", import.meta.url), "utf8"));
+  const notices = readFileSync(new URL("../THIRD_PARTY_NOTICES.md", import.meta.url), "utf8");
+  const rows = ghosttyBundledFonts(lock, notices);
+  assert.equal(rows.length, 4);
+  check(rows);
+  const bumped = {
+    ...lock,
+    pins: lock.pins.map(p => p.identity === "libghostty-spm" ? { ...p, state: { ...p.state, revision: "f".repeat(40) } } : p),
+  };
+  assert.throws(() => check(ghosttyBundledFonts(bumped, notices)), /ghosttykit-font:jetbrains-mono@2\.304/);
+  assert.throws(() => check(ghosttyBundledFonts(lock, notices.replace("Symbols Nerd Font 3.4.0", ""))), /ghosttykit-font:symbols-nerd-font@3\.4\.0/);
 });
