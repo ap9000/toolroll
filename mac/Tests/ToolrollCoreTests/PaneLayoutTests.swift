@@ -87,3 +87,40 @@ func paletteExposesPaneCommands() {
     #expect(paneActions.contains(.movePaneNext))
     #expect(paneActions.contains(.movePanePrevious))
 }
+
+@MainActor
+@Test("Each terminal pane keeps its own session and project, whatever is opened later")
+func paneTerminalSessionsStayBoundToTheirPane() {
+    var workspace = PaneWorkspaceState(initialContent: .activeWork)
+    let paneA = workspace.split(axis: .horizontal, newContent: .terminal(program: "shell", project: "project-a"))
+    let paneB = workspace.split(axis: .vertical, newContent: .terminal(program: "shell", project: "project-b"))
+    let sessions = PaneTerminalSessions()
+
+    #expect(PaneTerminalBinding(pane: workspace.allLeaves[0]) == nil)
+    let bindingA = try! #require(PaneTerminalBinding(pane: paneA))
+    let bindingB = try! #require(PaneTerminalBinding(pane: paneB))
+    #expect(bindingA.project == "project-a")
+    #expect(bindingB.project == "project-b")
+
+    let sessionA = sessions.session(for: bindingA)
+    let sessionB = sessions.session(for: bindingB)
+    #expect(sessionA !== sessionB)
+    #expect(sessions.session(for: bindingA) === sessionA)
+    #expect(sessions.binding(for: paneA.id)?.project == "project-a")
+
+    sessionA.attachDemo(taskId: "pane", program: "shell", branch: "project-a")
+    sessionB.attachDemo(taskId: "pane", program: "shell", branch: "project-b")
+    #expect(sessionA.branch == "project-a")
+    #expect(sessions.session(for: bindingA).branch == "project-a")
+
+    let closedB = workspace.close(paneId: paneB.id)
+    #expect(closedB)
+    sessions.retain(paneIds: Set(workspace.allLeaves.map(\.id)))
+    #expect(sessions.paneIds == [paneA.id])
+    #expect(sessionB.connectionState == .idle)
+    #expect(sessionA.connectionState == .connected)
+
+    let rebound = PaneTerminalBinding(paneId: paneA.id, program: "shell", project: "project-c")
+    #expect(sessions.session(for: rebound) !== sessionA)
+    #expect(sessionA.connectionState == .idle)
+}

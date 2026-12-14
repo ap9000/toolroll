@@ -103,6 +103,9 @@ struct LiveTerminalPaneView: View {
     @Bindable var session: LiveTerminalSession
     var inMainPane: Bool = false
     var embeddedInCard: Bool = false
+    var isFocused: Bool = true
+    var paneTerminal: PaneTerminalBinding? = nil
+    var onActivate: (() -> Void)? = nil
     @State private var selectedProgram: String = "shell"
     @State private var finding = false
     @State private var query = ""
@@ -153,7 +156,6 @@ struct LiveTerminalPaneView: View {
         .padding(8)
         .onChange(of: session.renderLines) { find() }
     }
-
 
     private var availablePrograms: [String] {
         var list = ["shell", "claude", "codex"]
@@ -265,9 +267,9 @@ struct LiveTerminalPaneView: View {
             Spacer()
 
             Button("Find") { finding = true; findFocused = true }
-                .keyboardShortcut("f", modifiers: .command)
+                .keyboardShortcut(isFocused ? KeyboardShortcut("f", modifiers: .command) : nil)
 
-            if inMainPane {
+            if inMainPane && paneTerminal == nil {
                 Button {
                     withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
                         store.setTaskViewMode(.activity)
@@ -302,7 +304,31 @@ struct LiveTerminalPaneView: View {
                 }
             }
 
-            if let taskId = store.selectedTaskId {
+            if let paneTerminal {
+                Menu {
+                    ForEach(availablePrograms, id: \.self) { prog in
+                        Button("Start \(prog)") {
+                            selectedProgram = prog
+                            Task { await store.startPaneTerminal(paneTerminal, program: prog, force: true) }
+                        }
+                    }
+                    if session.connectionState != .idle {
+                        Divider()
+                        Button("Detach Terminal") {
+                            session.disconnect(clearOutput: true)
+                        }
+                    }
+                } label: {
+                    programMenuLabel
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .padding(.horizontal, 7)
+                .frame(height: 24)
+                .toolrollHoverSurface(cornerRadius: 4)
+                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+            } else if let taskId = store.selectedTaskId {
                 Menu {
                     ForEach(availablePrograms, id: \.self) { prog in
                         Button("Attach / Start \(prog)") {
@@ -327,13 +353,7 @@ struct LiveTerminalPaneView: View {
                         }
                     }
                 } label: {
-                    HStack(spacing: 4) {
-                        Text(session.terminalId == nil ? selectedProgram : session.program)
-                            .font(.system(size: 11, design: .monospaced))
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 8.5, weight: .semibold))
-                    }
-                    .foregroundStyle(ToolrollPalette.ink)
+                    programMenuLabel
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
@@ -347,6 +367,16 @@ struct LiveTerminalPaneView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(ToolrollPalette.raised)
+    }
+
+    private var programMenuLabel: some View {
+        HStack(spacing: 4) {
+            Text(session.terminalId == nil ? selectedProgram : session.program)
+                .font(.system(size: 11, design: .monospaced))
+            Image(systemName: "chevron.down")
+                .font(.system(size: 8.5, weight: .semibold))
+        }
+        .foregroundStyle(ToolrollPalette.ink)
     }
 
     private var leaseTone: TaskStatusTone {
@@ -428,6 +458,8 @@ struct LiveTerminalPaneView: View {
 
             TerminalKeyCaptureView(
                 finding: finding,
+                isFocused: isFocused,
+                onActivate: onActivate,
                 onInput: { input in
                     session.sendInput(input)
                 },
@@ -466,9 +498,18 @@ struct LiveTerminalPaneView: View {
         ContentUnavailableView {
             Label("No terminal attached", systemImage: "terminal")
         } description: {
-            Text(store.selectedTaskId == nil ? "Select a task to open its terminal." : "Teammates can watch this terminal live.")
+            if let paneTerminal {
+                Text("A shell in \(paneTerminal.project ?? "the workspace").")
+            } else {
+                Text(store.selectedTaskId == nil ? "Select a task to open its terminal." : "Teammates can watch this terminal live.")
+            }
         } actions: {
-            if let taskId = store.selectedTaskId {
+            if let paneTerminal {
+                Button("Start Terminal") {
+                    Task { await store.startPaneTerminal(paneTerminal, force: true) }
+                }
+                .buttonStyle(KitButtonStyle(.primary))
+            } else if let taskId = store.selectedTaskId {
                 ViewThatFits {
                     HStack(spacing: 8) { terminalActions(taskId) }
                     VStack(spacing: 8) { terminalActions(taskId) }
@@ -493,25 +534,40 @@ struct LiveTerminalPaneView: View {
 
 private struct TerminalKeyCaptureView: NSViewRepresentable {
     let finding: Bool
+    var isFocused: Bool = true
+    var onActivate: (() -> Void)? = nil
     let onInput: (String) -> Void
     let onResize: (Int, Int) -> Void
 
     func makeNSView(context: Context) -> KeyCaptureNSView {
         let view = KeyCaptureNSView()
+        view.isPaneFocused = isFocused
+        view.onActivate = onActivate
         view.onInput = onInput
         view.onResize = onResize
         return view
     }
 
     func updateNSView(_ nsView: KeyCaptureNSView, context: Context) {
-        if nsView.finding && !finding { nsView.window?.makeFirstResponder(nsView) }
+        if nsView.finding && !finding && isFocused { nsView.window?.makeFirstResponder(nsView) }
+        if isFocused != nsView.isPaneFocused {
+            nsView.isPaneFocused = isFocused
+            if isFocused {
+                if !finding { nsView.window?.makeFirstResponder(nsView) }
+            } else if nsView.window?.firstResponder === nsView {
+                nsView.window?.makeFirstResponder(nil)
+            }
+        }
         nsView.finding = finding
+        nsView.onActivate = onActivate
         nsView.onInput = onInput
         nsView.onResize = onResize
     }
 
     final class KeyCaptureNSView: NSView, TerminalInputResponder {
         var finding = false
+        var isPaneFocused = true
+        var onActivate: (() -> Void)?
         var onInput: ((String) -> Void)?
         var onResize: ((Int, Int) -> Void)?
         private var lastCols: Int = 0
@@ -524,7 +580,7 @@ private struct TerminalKeyCaptureView: NSViewRepresentable {
             super.viewDidMoveToWindow()
             if window != nil {
                 DispatchQueue.main.async { [weak self] in
-                    guard let self, let win = self.window else { return }
+                    guard let self, let win = self.window, self.isPaneFocused else { return }
                     if !(win.firstResponder is NSTextView) {
                         win.makeFirstResponder(self)
                     }
@@ -534,6 +590,7 @@ private struct TerminalKeyCaptureView: NSViewRepresentable {
 
         override func mouseDown(with event: NSEvent) {
             window?.makeFirstResponder(self)
+            if !isPaneFocused { onActivate?() }
         }
 
         override func layout() {
@@ -1048,7 +1105,7 @@ private struct DiffLineRowView: View {
             .onHover { isHovered = $0 }
 
             if isCommenting {
-                Button("Quote in message", action: onQuote).keyboardShortcut("q", modifiers: [.command, .shift])
+                Button("Quote in message", action: onQuote).keyboardShortcut("'", modifiers: [.command])
                 HStack(spacing: 6) {
                     Text(activeRangeLabel ?? "L\(targetLine ?? 0)")
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))

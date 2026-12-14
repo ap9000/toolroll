@@ -27,6 +27,7 @@ Start a fresh lead anywhere, see every status the same way, and add pstack in on
 ### Fixed
 - The iPhone Lead tab no longer shows an empty black area in long conversations or at large text sizes.
 - The web warning about an old Node SQLite is one line, with the steps under How to fix.
+- Quote selected lines in a message is now ⌘' (Ctrl+' on web elsewhere). ⇧⌘Q is the Mac's Log Out.
 
 ## 0.9.178 — 2026-12-14
 

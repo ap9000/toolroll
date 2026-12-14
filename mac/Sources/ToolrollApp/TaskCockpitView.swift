@@ -70,7 +70,12 @@ public struct TaskCockpitView: View {
                 }
 
                 if store.taskViewMode == .terminal {
-                    LiveTerminalPaneView(store: store, session: store.terminalSession, inMainPane: true)
+                    LiveTerminalPaneView(
+                        store: store,
+                        session: store.terminalSession,
+                        inMainPane: true,
+                        isFocused: !store.paneWorkspace.isSplit || store.paneWorkspace.allLeaves.first(where: { $0.id == store.paneWorkspace.focusedPaneId })?.content == .activeWork
+                    )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollViewReader { proxy in

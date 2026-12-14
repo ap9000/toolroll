@@ -55,9 +55,9 @@ struct KeyboardSettings: View {
 
     private static let paneShortcuts: [(title: String, shortcut: String)] = [
         ("Split Right", "⌘D"),
-        ("Split Down", "⌘⇧D"),
+        ("Split Down", "⇧⌘D"),
         ("Zoom Pane", "⌥⌘Z"),
-        ("Close Pane", "⌘⇧W"),
+        ("Close Pane", "⇧⌘W"),
         ("Focus Next Pane", "⌥⌘]"),
         ("Focus Previous Pane", "⌥⌘["),
         ("Move Pane Forward", "⌃⌥⌘]"),

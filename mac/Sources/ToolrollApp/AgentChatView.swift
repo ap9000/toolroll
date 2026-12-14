@@ -30,7 +30,10 @@ public struct AgentChatView: View {
     @State private var isLocalLightboxOpen = false
     @FocusState private var replyFocused: Bool
 
-    public init(store: WorkbenchStore, thread: AgentChatThread) {
+    var paneFocused: Bool? = nil
+
+    public init(store: WorkbenchStore, thread: AgentChatThread, paneFocused: Bool? = nil) {
+        self.paneFocused = paneFocused
         self.store = store
         self.thread = thread
     }
@@ -751,7 +754,7 @@ public struct AgentChatView: View {
                         replyFocused = true
                         clearChatDiffSelection()
                     }
-                    .keyboardShortcut("q", modifiers: [.command, .shift])
+                    .keyboardShortcut("'", modifiers: [.command])
                 }
                 let rangeLabel = range.lowerBound == range.upperBound ? "L\(range.lowerBound)" : "L\(range.lowerBound)-\(range.upperBound)"
                 HStack(spacing: 6) {
@@ -1233,6 +1236,9 @@ public struct AgentChatView: View {
             .foregroundStyle(ToolrollPalette.ink)
             .lineLimit(1...6)
             .focused($replyFocused)
+            .onChange(of: paneFocused) { _, focused in
+                if focused == true { replyFocused = true }
+            }
             .draftHistory(store: store, thread: "chat:" + thread.id, focused: replyFocused, draft: Binding(
                 get: { store.chatReplyDrafts[thread.id] ?? ComposerDraft() },
                 set: { store.chatReplyDrafts[thread.id] = $0 }

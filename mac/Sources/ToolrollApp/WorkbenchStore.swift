@@ -411,6 +411,7 @@ public final class WorkbenchStore {
     public var activeArtifactId: String? = nil
 
     public let terminalSession = LiveTerminalSession()
+    @ObservationIgnored public let paneTerminals = PaneTerminalSessions()
     let computerUse = ComputerUseSession()
     @ObservationIgnored private let viewPanel = ComputerUsePanel()
     @ObservationIgnored private var computerEvents = Set<AnyCancellable>()
@@ -666,6 +667,7 @@ public final class WorkbenchStore {
         chatThreads = []
         chatThreadDiffs = [:]
         terminalSession.disconnect(clearOutput: true)
+        paneTerminals.retain(paneIds: [])
     }
 
     public func startLocalEngine(silent: Bool = false, allowNpxFallback: Bool = true) async {
@@ -1863,7 +1865,33 @@ public final class WorkbenchStore {
         defaultChatEffort = effort
     }
 
-    public var paneWorkspace = PaneWorkspaceState()
+    public var paneWorkspace = PaneWorkspaceState() {
+        didSet {
+            paneTerminals.retain(paneIds: Set(paneWorkspace.allLeaves.map(\.id)))
+        }
+    }
+
+    public func paneTerminalSession(for binding: PaneTerminalBinding) -> LiveTerminalSession {
+        paneTerminals.session(for: binding)
+    }
+
+    public func startPaneTerminal(_ binding: PaneTerminalBinding, program: String? = nil, force: Bool = false) async {
+        let session = paneTerminals.session(for: binding)
+        if !force, session.connectionState != .idle { return }
+        let program = program ?? binding.program
+        if activeProfile.isDemo {
+            session.attachDemo(taskId: "pane", program: program, branch: binding.project ?? "workspace", controller: "alex", me: "alex")
+            return
+        }
+        guard let client else { return }
+        do {
+            let started = try await client.startOrReuseTerminal(taskId: "", project: binding.project, runId: nil, program: program)
+            guard paneTerminals.binding(for: binding.paneId) == binding else { return }
+            await session.attach(client: client, terminalId: started.id, taskId: nil, program: started.program, branch: started.branch)
+        } catch {
+            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+        }
+    }
 
     public func splitPaneRight() {
         splitPane(id: nil, axis: .horizontal)
@@ -3699,6 +3727,7 @@ public final class WorkbenchStore {
             self.localSessionCookie = (cname, cval, creds.origin)
         }
         self.terminalSession.disconnect(clearOutput: true)
+        self.paneTerminals.retain(paneIds: [])
         self.selectedTaskId = nil
         self.notice = silent ? nil : WorkbenchNotice(kind: .info, message: "Connected to Local Toolroll at \(creds.origin) as \(creds.account).")
         await refreshAll()
@@ -3762,6 +3791,7 @@ public final class WorkbenchStore {
         }
         syncRoadmapAndDecideClient()
         terminalSession.disconnect(clearOutput: true)
+        paneTerminals.retain(paneIds: [])
         selectedTaskId = nil
         approvalCard = nil
         approvalPasswordPrompt = nil
@@ -3781,6 +3811,7 @@ public final class WorkbenchStore {
             syncRoadmapAndDecideClient()
             isPairSheetOpen = false
             terminalSession.disconnect(clearOutput: true)
+            paneTerminals.retain(paneIds: [])
             selectedTaskId = nil
             approvalCard = nil
             approvalPasswordPrompt = nil
@@ -5174,7 +5205,7 @@ public final class WorkbenchStore {
 
     public func refreshTeamLeads() async {
         if activeProfile.isDemo {
-            teamLeads = TeamLeadsRead(leads: [], canCreateLead: true, projects: ["/Users/demo/Developer/toolroll", "/Users/demo/Developer/payments-api"])
+            teamLeads = TeamLeadsRead(leads: [], canCreateLead: true, projects: ["/Users/alex/Developer/toolroll", "/Users/alex/Developer/payments-api"])
             return
         }
         guard let client else { teamLeads = TeamLeadsRead(); return }

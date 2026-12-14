@@ -60,29 +60,40 @@ struct PaneSplitCanvasView<PrimaryContent: View>: View {
             onToggleZoom: store.paneWorkspace.isSplit ? { store.toggleZoomPane(id: pane.id) } : nil,
             onClose: { store.closePane(id: pane.id) }
         ) {
-            paneBody(for: pane)
+            paneBody(for: pane, isFocused: isFocused)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     @ViewBuilder
-    private func paneBody(for pane: WorkbenchPane) -> some View {
+    private func paneBody(for pane: WorkbenchPane, isFocused: Bool) -> some View {
         switch pane.content {
         case .activeWork:
             primaryContent()
         case .terminal:
-            LiveTerminalPaneView(store: store, session: store.terminalSession, inMainPane: true, embeddedInCard: true)
+            if let binding = PaneTerminalBinding(pane: pane) {
+                LiveTerminalPaneView(
+                    store: store,
+                    session: store.paneTerminalSession(for: binding),
+                    inMainPane: true,
+                    embeddedInCard: true,
+                    isFocused: isFocused,
+                    paneTerminal: binding,
+                    onActivate: { store.focusPane(id: pane.id) }
+                )
+                .task(id: pane.id) { await store.startPaneTerminal(binding) }
+            }
         case .artifact:
             ArtifactPaneView(store: store, embeddedInCard: true)
         case .cliThread(let threadId):
             if let thread = store.localCliThreads.first(where: { $0.id == threadId }) {
-                LocalCliThreadView(store: store, thread: thread, embeddedInCard: true)
+                LocalCliThreadView(store: store, thread: thread, isFocused: isFocused, embeddedInCard: true)
             } else {
                 ContentUnavailableView("Session unavailable", systemImage: "terminal")
             }
         case .agentChat(let threadId):
             if let thread = store.chatThreads.first(where: { $0.id == threadId }) {
-                AgentChatView(store: store, thread: thread)
+                AgentChatView(store: store, thread: thread, paneFocused: isFocused)
                     .id(thread.id)
             } else {
                 primaryContent()
