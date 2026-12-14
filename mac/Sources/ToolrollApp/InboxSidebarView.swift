@@ -117,6 +117,25 @@ public struct InboxSidebarView: View {
 
             List {
                 Section { navigationRows }
+                if store.isLocalSession && !store.activeProfile.isDemo {
+                    Section("On this Mac") {
+                        DisclosureGroup("CLI history", isExpanded: $store.isCliThreadsExpanded) {
+                            ForEach(store.filteredCliThreads) { thread in
+                                Button { store.selectCliThread(thread) } label: {
+                                    Label(thread.title, systemImage: "terminal").lineLimit(1)
+                                }
+                                .buttonStyle(.plain)
+                                .help(thread.projectName)
+                            }
+                            if store.filteredCliThreads.isEmpty {
+                                Text("No matching sessions").foregroundStyle(.secondary)
+                            }
+                        }
+                        .onChange(of: store.isCliThreadsExpanded) { _, open in
+                            if open { store.loadCliHistory() }
+                        }
+                    }
+                }
                 if !store.needsRows.isEmpty {
                     Section {
                         ForEach(store.needsRows) { row in activeRow(row) }
@@ -173,7 +192,7 @@ public struct InboxSidebarView: View {
 
                     if !store.settledRows.isEmpty {
                         historySection
-                    } else if activeTasks.isEmpty && activeChats.isEmpty && store.needsRows.isEmpty && !store.isLoading {
+                    } else if activeTasks.isEmpty && activeChats.isEmpty && activeTerminals.isEmpty && store.needsRows.isEmpty && !store.isLoading {
                         let filtered = hasActiveFilter || !store.sidebarSearch.isEmpty
                         ContentUnavailableView {
                             Label(filtered ? "No matching threads" : "No threads yet",
@@ -373,42 +392,34 @@ public struct InboxSidebarView: View {
                 SidebarCountHeader(title: title, count: tasks.count + chats.count + terminals.count)
                 Spacer()
                 if targetProject != nil || store.activeProfile.isDemo {
-                    newTerminalMenu(project: targetProject)
+                    newTerminalButton(project: targetProject)
                 }
             }
         }
     }
 
-    private func newTerminalMenu(project: String?) -> some View {
-        let live = "\(store.terminalStore.liveTerminalCount)/\(store.terminalStore.maxLiveTerminals) live"
-        return Menu {
-            Section("New terminal (\(live))") {
-                ForEach([("Shell", "shell"), ("Claude Code", "claude"), ("Codex", "codex")], id: \.1) { item in
-                    Button(item.0) {
-                        Task { await store.startProjectTerminal(project: project, program: item.1, openDrawer: false, selectAsStandalone: true) }
-                    }
-                    .disabled(!store.terminalStore.canStartNewTerminal)
-                }
-            }
+    private func newTerminalButton(project: String?) -> some View {
+        Button {
+            store.openNewTerminal(project: project)
         } label: {
-            Image(systemName: "terminal")
+            Label("New terminal", systemImage: "terminal").labelStyle(.iconOnly)
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("New terminal (\(live))")
-        .accessibilityLabel("New terminal")
+        .buttonStyle(.borderless)
+        .disabled(!store.supportsProjectTerminals)
+        .help("New terminal")
     }
 
     private func terminalThreadRow(_ summary: TerminalSummary) -> some View {
         let state = store.terminalStore.terminalState(forTerminalId: summary.id)
         let isSelected = store.selectedTerminalId == summary.id
         let isSplit = store.isTerminalSplitOpen && store.terminalStore.splitTerminalId == summary.id
-        let isRunning = state?.isRunning ?? (summary.endedAt == nil)
+        let isRunning = summary.endedAt == nil && store.terminalStore.session(for: summary.id)?.isExited != true
         let isAttached = state?.phase == .liveAttached
         let statusColor = ThreadTerminalStateBadge.dotColor(for: state, endedAt: summary.endedAt)
         let statusLabel = isSplit ? "Split" : (state?.shortLabel ?? (summary.endedAt == nil ? "Running" : "Ended"))
-        let subtitle = summary.branch.isEmpty ? summary.project : "\(summary.project) · \(summary.branch)"
+        let peers = store.standaloneTerminalRows.filter { $0.project == summary.project && $0.program == summary.program }
+        let detail = peers.count > 1 ? String(summary.id.prefix(8)) : summary.branch
+        let subtitle = detail.isEmpty ? summary.project : "\(summary.project) · \(detail)"
 
         return Button {
             Task { await store.selectTerminalThread(summary.id) }
@@ -446,25 +457,22 @@ public struct InboxSidebarView: View {
         .listRowBackground((isSelected || isSplit) ? Color.accentColor.opacity(isSelected ? 0.14 : 0.08) : Color.clear)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityLabel("\(LiveTerminalPaneView.programDisplayName(summary.program)) terminal in \(summary.project), \(statusLabel)")
+        .draggable(TerminalDrag(scope: store.terminalDragScope, id: summary.id, pane: nil))
         .contextMenu {
-            if store.selectedTerminalId != summary.id {
-                Button("Split Right") {
-                    Task { await store.openTerminalInSplit(summary.id) }
-                }
-            }
+            TerminalPaneMenu(store: store, id: summary.id)
             if isAttached {
                 Button("Detach") {
                     store.detachTerminal(id: summary.id)
                 }
             } else if isRunning {
                 Button("Reattach") {
-                    Task { await store.reattachTerminal(id: summary.id, makeActive: true) }
+                    Task { await store.selectTerminalThread(summary.id) }
                 }
             }
             Divider()
             if isRunning {
-                Button("Close Terminal", role: .destructive) {
-                    Task { await store.closeTerminal(id: summary.id) }
+                Button("End terminal…", role: .destructive) {
+                    store.pendingEndTerminalId = summary.id
                 }
             } else {
                 Button("Remove Terminal", role: .destructive) {

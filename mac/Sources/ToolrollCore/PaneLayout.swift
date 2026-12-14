@@ -179,6 +179,20 @@ public struct PaneWorkspaceState: Sendable, Equatable {
         return created
     }
 
+    /// Reparent the original leaf. Keeping its UUID preserves the terminal binding
+    /// and allows a late or cancelled drop to fail without changing focus.
+    @discardableResult
+    public mutating func moveTerminal(_ source: UUID, beside target: UUID, axis: PaneSplitAxis) -> Bool {
+        guard source != target, let leaf = root.pane(id: source), case .terminal = leaf.content,
+              let remaining = root.removing(targetId: source), remaining.pane(id: target) != nil else {
+            return false
+        }
+        root = remaining.splitting(targetId: target, axis: axis, with: leaf)
+        zoomedPaneId = nil
+        focusedPaneId = source
+        return true
+    }
+
     public mutating func toggleZoom(paneId: UUID? = nil) {
         let target = paneId ?? focusedPaneId
         guard isSplit, root.pane(id: target) != nil else {

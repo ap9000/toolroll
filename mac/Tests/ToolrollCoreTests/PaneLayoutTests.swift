@@ -121,6 +121,24 @@ func paneTerminalSessionsStayBoundToTheirPane() throws {
     // A pane asked about a different project does not resolve to the other project's terminal.
     #expect(store.terminalId(forPane: paneA.id, project: "project-b") == nil)
 
+    let beforeDrop = workspace
+    let stale = workspace.moveTerminal(paneA.id, beside: UUID(), axis: .vertical)
+    #expect(!stale)
+    let same = workspace.moveTerminal(paneA.id, beside: paneA.id, axis: .horizontal)
+    #expect(!same)
+    let primary = workspace.moveTerminal(workspace.allLeaves[0].id, beside: paneB.id, axis: .horizontal)
+    #expect(!primary)
+    #expect(workspace == beforeDrop)
+    workspace.toggleZoom(paneId: paneB.id)
+    let moved = workspace.moveTerminal(paneA.id, beside: paneB.id, axis: .horizontal)
+    #expect(moved)
+    #expect(workspace.zoomedPane == nil)
+    #expect(workspace.focusedPane == paneA)
+    #expect(workspace.allLeaves.map(\.id) == [beforeDrop.allLeaves[0].id, paneB.id, paneA.id])
+    store.releasePaneTerminals(keeping: Set(workspace.allLeaves.map(\.id)))
+    #expect(store.session(for: "demo-term-a") === sessionA)
+    #expect(sessionA.isAttached && sessionB.isAttached)
+
     let closedB = workspace.close(paneId: paneB.id)
     #expect(closedB)
     store.releasePaneTerminals(keeping: [paneA.id])
