@@ -175,6 +175,7 @@ public struct MainWorkbenchView: View {
         .task {
             await store.start()
             #if DEBUG
+            DebugTerminalJourney.runIfRequested(store: store)
             if store.activeProfile.isDemo, let requested = store.demoScreen, !store.isSetupOpen {
                 DispatchQueue.main.async {
                     guard let window = NSApp.windows.first(where: { $0.canBecomeMain && !($0 is NSPanel) }) else { return }

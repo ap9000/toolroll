@@ -49,6 +49,15 @@ let package = Package(
             ],
             path: "Sources/ToolrollApp"
         ),
+        .executableTarget(
+            name: "ToolrollTerminalProof",
+            dependencies: [
+                "ToolrollCore",
+                .product(name: "GhosttyTerminal", package: "libghostty-spm"),
+                .product(name: "SwiftTerm", package: "SwiftTerm"),
+            ],
+            path: "Sources/ToolrollTerminalProof"
+        ),
         .testTarget(
             name: "ToolrollCoreTests",
             dependencies: [
