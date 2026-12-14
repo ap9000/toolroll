@@ -5,7 +5,16 @@ public struct TerminalOutputFilter: Sendable {
     private enum State { case text, escape, csi, osc, discard, discardEscape }
     private var state = State.text
     private var parameters: [UInt8] = []
+    public private(set) var pasteRevision: UInt64 = 0
     public private(set) var bracketedPaste = false
+    public var atTextBoundary: Bool { state == .text }
+
+    private mutating func resetModes() {
+        pasteRevision &+= 1
+        bracketedPaste = false
+        applicationCursor = false
+        alternate = false
+    }
     public private(set) var applicationCursor = false
     public private(set) var alternate = false
 
@@ -40,7 +49,7 @@ public struct TerminalOutputFilter: Sendable {
                     output.append(27)
                     output.append(byte)
                     state = byte == 91 ? .csi : .text
-                    if byte == 99 { self = Self() }
+                    if byte == 99 { resetModes() }
                 }
             case .csi:
                 output.append(byte)
@@ -80,7 +89,7 @@ public struct TerminalOutputFilter: Sendable {
                     output.append(byte)
                     parameters.removeAll(keepingCapacity: true)
                     state = byte == 91 ? .csi : .text
-                    if byte == 99 { self = Self() }
+                    if byte == 99 { resetModes() }
                 }
             }
         }
@@ -96,7 +105,9 @@ public struct TerminalOutputFilter: Sendable {
             switch Int(String(decoding: field, as: UTF8.self)) {
             case 1: applicationCursor = enabled
             case 47, 1047, 1049: alternate = enabled
-            case 2004: bracketedPaste = enabled
+            case 2004:
+                if bracketedPaste != enabled { pasteRevision &+= 1 }
+                bracketedPaste = enabled
             default: break
             }
         }

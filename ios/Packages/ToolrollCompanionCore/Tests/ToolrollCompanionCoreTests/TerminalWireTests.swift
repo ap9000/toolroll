@@ -70,6 +70,9 @@ private func records() throws -> [Data] {
         #expect(!parser.filter(Data([byte])).contains(83))
     }
     #expect(parser.applicationCursor && parser.bracketedPaste)
+    let reviewedMode = parser.pasteRevision
+    _ = parser.filter(Data("\u{1b}[?2004l\u{1b}[?2004h".utf8))
+    #expect(parser.bracketedPaste && parser.pasteRevision != reviewedMode)
     #expect(TerminalCodec.key(126, applicationCursor: parser.applicationCursor) == "\u{1b}OA")
     #expect(TerminalCodec.key(123, control: true, alt: true) == "\u{1b}[1;7D")
     #expect(TerminalCodec.key(characters: "c", control: true) == "\u{3}")
@@ -93,4 +96,48 @@ private func records() throws -> [Data] {
         gate.enable(epoch: 3)
         #expect(!queuedPaste.valid && gate.commit() == nil)
     }
+}
+
+@Test @MainActor func terminalDiscardsInvalidatedPasteBeforeNoiseWrite() async throws {
+    let h = try Harness(terminals: true, now: { Date(timeIntervalSince1970: 1) })
+    _ = try await h.connect()
+    let gen = try await h.client.terminalGeneration()
+    let socket = try #require(h.box.socket)
+    let token = UUID(), granted = Signal(), resized = Signal()
+    let r = try records()
+    var initial = Array(r.prefix(6)).map { String(decoding: $0, as: UTF8.self) }
+    initial.append("\u{4}{\"role\":\"controller\",\"epoch\":2,\"owner\":\"self\",\"deadline\":61000}")
+    await h.mac.set("terminal.attach.v1", .watch(initial))
+    let watch = Task {
+        try await h.client.terminalWatch(gen, id: terminal, operation: nil, token: token) { event in
+            switch event {
+            case .role(_, 2, _, _): await granted.fire()
+            case .accepted: await resized.fire()
+            default: break
+            }
+        }
+    }
+    try await waitUntil("positive role") { await granted.isFired }
+    try await h.client.terminalSend(gen, token: token, epoch: 2, command: .grid(.init(90, 30)), permit: .init())
+    try await waitUntil("host received grid") { await h.mac.terminalFrames.count == 1 }
+    await h.mac.push(.init(type: .chunk, streamId: 3, seq: 7, payload: r[6]), socket)
+    try await waitUntil("writer grid acknowledged") { await resized.isFired }
+    var gate = TerminalInputGate()
+    gate.enable(epoch: 2)
+    for _ in 0..<3 {
+        let old = gate.permit
+        gate.invalidate()
+        gate.enable(epoch: 2)
+        await #expect(throws: TerminalFailure.self) {
+            try await h.client.terminalSend(gen, token: token, epoch: 2, command: .input("discard"), permit: old, paste: true)
+        }
+    }
+    try await h.client.terminalSend(gen, token: token, epoch: 2, command: .input("ok"), permit: gate.permit)
+    try await waitUntil("only the current key arrived") { await h.mac.terminalFrames.count >= 2 }
+    let sent = await h.mac.terminalFrames
+    #expect(sent.map(\.seq) == [1, 2])
+    #expect(sent.last?.payload.dropFirst(25) == Data("ok".utf8))
+    await h.client.cancelTerminal(token)
+    _ = await watch.result
+    await h.client.disconnect()
 }

@@ -210,7 +210,12 @@ public actor CompanionRelayClient {
     private var confirmedGeneration: UInt64?
     private var socket: (any CompanionSocket)?
     private var session: NoiseTransportSession?
+    // The renderer may be suspended when a refusal overtakes buffered records.
+    // Keep the reason local to that subscription, even after another one opens.
+    private final class TerminalEnd { var error: Error? }
     private struct TerminalWatchState {
+        let end: TerminalEnd
+        var writer = TerminalPermit()
         let id: UInt32
         let token: UUID
         var wire: TerminalWire
@@ -223,7 +228,10 @@ public actor CompanionRelayClient {
     private let acceptTerminals: Bool
     private var hostedTerminal = false
     private var budget = TerminalBudget()
-    private struct Outgoing: Sendable { let ciphertext: Data; let permit: TerminalPermit? }
+    private struct Outgoing: Sendable {
+        let ciphertext: Data
+        let permit, writer: TerminalPermit?
+    }
     private var outbox: AsyncStream<Outgoing>.Continuation?
     private var readerTask: Task<Void, Never>?
     private var writerTask: Task<Void, Never>?
@@ -1065,7 +1073,7 @@ public actor CompanionRelayClient {
             for await ciphertext in stream {
                 do {
                     // A cancelled ciphertext cannot be skipped without desynchronizing Noise nonces.
-                    guard !Task.isCancelled, ciphertext.permit?.valid != false else { throw TerminalFailure.closed }
+                    guard !Task.isCancelled, ciphertext.permit?.valid != false, ciphertext.writer?.valid != false else { throw TerminalFailure.closed }
                     try await ws.send(ciphertext.ciphertext)
                 } catch {
                     await self?.connectionLost(generation: gen, end: .lost)
@@ -1110,7 +1118,7 @@ public actor CompanionRelayClient {
             connectionLost(generation: generation, end: .lost)
             throw CompanionConnectionError.closed
         }
-        outbox.yield(Outgoing(ciphertext: ciphertext, permit: permit))
+        outbox.yield(Outgoing(ciphertext: ciphertext, permit: permit, writer: permit == nil ? nil : terminalWatchState?.writer))
     }
 
     /// One PING with a PONG deadline (A6). A ping already awaiting its PONG isn't doubled.
@@ -1321,6 +1329,8 @@ public actor CompanionRelayClient {
     }
 
     private func teardown(_ error: Error) {
+        terminalWatchState?.end.error = error
+        terminalWatchState?.writer.cancel()
         terminalWatchState?.flush?.cancel()
         terminalWatchState = nil
         generation &+= 1
@@ -1594,17 +1604,29 @@ extension CompanionRelayClient {
         let sid = allocateStreamId()
         let request = try JSONEncoder().encode(RPCRequest(method: "terminal.attach.v1", params: params))
         let (records, continuation) = AsyncThrowingStream<Data, Error>.makeStream(bufferingPolicy: .bufferingOldest(16))
-        terminalWatchState = TerminalWatchState(id: sid, token: token, wire: .init(terminal: id))
+        let end = TerminalEnd()
+        terminalWatchState = TerminalWatchState(end: end, id: sid, token: token, wire: .init(terminal: id))
         watches[sid] = WatchState(continuation: continuation)
         defer { cancelTerminal(token) }
         try enqueue(.init(type: .req, streamId: sid, seq: 0, payload: request))
         for try await data in records {
             try checkTerminal(gen)
+            let previous = terminalWatchState?.wire.epoch
             guard terminalWatchState?.token == token, let event = try terminalWatchState?.wire.read(data) else {
-                throw TerminalFailure.closed
+                throw end.error ?? TerminalFailure.closed
+            }
+            if previous != terminalWatchState?.wire.epoch || terminalWatchState?.wire.writing == false {
+                if terminalWatchState?.writer.valid == true {
+                    terminalWatchState?.writer.cancel()
+                    terminalWatchState?.flush?.cancel()
+                    terminalWatchState?.flush = nil
+                    terminalWatchState?.group = Data()
+                    terminalWatchState?.permit = nil
+                }
+                if terminalWatchState?.wire.writing == true { terminalWatchState?.writer = TerminalPermit() }
             }
             try await consume(event)
-            guard terminalWatchState?.token == token else { throw TerminalFailure.closed }
+            guard terminalWatchState?.token == token else { throw end.error ?? TerminalFailure.closed }
             terminalWatchState?.owed += 1
             if terminalWatchState?.owed == 8 && watches[sid] != nil {
                 try enqueue(CompanionFrame.creditFrame(streamId: sid, grant: 8))
@@ -1617,6 +1639,7 @@ extension CompanionRelayClient {
 
     public func cancelTerminal(_ token: UUID) {
         guard let t = terminalWatchState, t.token == token else { return }
+        t.writer.cancel()
         t.flush?.cancel()
         terminalWatchState = nil
         guard let watch = removeWatch(t.id) else { return }
@@ -1647,6 +1670,7 @@ extension CompanionRelayClient {
             return
         }
         if case .release = command {
+            t.writer.cancel()
             t.flush?.cancel()
             terminalWatchState?.group = Data()
             terminalWatchState?.flush = nil
@@ -1674,6 +1698,8 @@ extension CompanionRelayClient {
 
     private func abortTerminal(_ sid: UInt32, _ error: Error) {
         guard terminalWatchState?.id == sid else { return }
+        terminalWatchState?.end.error = error
+        terminalWatchState?.writer.cancel()
         terminalWatchState?.flush?.cancel()
         terminalWatchState = nil
         removeWatch(sid)?.continuation.finish(throwing: error)
