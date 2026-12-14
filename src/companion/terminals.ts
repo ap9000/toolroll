@@ -250,7 +250,7 @@ export class TerminalConnection {
       try {
         await host.start({ name: accountName, generation: a.generation }, a.repo, "shell", undefined, admit, t.from, t.ticket);
       } catch {
-        this.finish(r, "unknown", null);
+        this.finish(r, host.failedBeforeSpawn(t.ticket) ? "failed" : "unknown", null);
         return this.receipt(operation);
       } finally { this.starting = false; }
       this.finish(r, "started", null);

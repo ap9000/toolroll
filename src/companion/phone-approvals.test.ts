@@ -495,6 +495,23 @@ describe("one terminal approval per writer", () => {
     vi.spyOn(f.handlers.access, "read").mockImplementation((...args) => ({ ...read(...args), mayStart: true }));
   }
 
+  test("a preparation failure has a final receipt and replay never retries spawn", async () => {
+    const f = await fixture();
+    try {
+      allowFixtureStart(f);
+      f.change(f.p, "control");
+      const signed = await f.sign({ action: "start-and-control", project: f.project() });
+      let preparations = 0;
+      f.hook.prepared = () => { preparations++; throw Error("preparation failed"); };
+      const result = await f.call("commit", signed);
+      expect(result).toMatchObject({ outcome: "failed" });
+      expect(await f.call("operation", { operation: signed.operation })).toEqual(result);
+      expect(await f.call("commit", signed)).toEqual(result);
+      expect(preparations).toBe(1);
+      expect(f.exits).toHaveLength(0);
+    } finally { await f.stop(); }
+  });
+
   test.each(["none", "prepared", "spawned"] as const)("start consumes once, redemption is exclusive, revocation at %s", async revoke => {
     const f = await fixture();
     try {
@@ -510,6 +527,8 @@ describe("one terminal approval per writer", () => {
         };
         await expect(f.call("commit", signed)).rejects.toThrow();
         expect(spawns).toBe(revoke === "spawned" ? 1 : 0);
+        expect(store.handle.prepare("SELECT outcome FROM terminal_operation WHERE operation=?").get(signed.operation))
+          .toMatchObject({ outcome: revoke === "prepared" ? "failed" : "unknown" });
         expect(f.host.list(f.p.accountName)).toEqual([]);
         expect(f.frames).toEqual([]);
         expect(f.input).toEqual([]);

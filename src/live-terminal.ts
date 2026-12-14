@@ -515,12 +515,18 @@ function defaultProgram(program: TerminalProgram, env: NodeJS.ProcessEnv, prompt
 export class TerminalHost {
   private readonly sessions = new Map<string, Session>();
   private starting = 0;
-  private readonly reservations = new WeakSet<StartReservation>();
+  private readonly reservations = new WeakMap<StartReservation, "reserved" | "preparing">();
+
+  /** Only the same in-process reservation can prove we never called spawn.
+   * Missing state, including after a restart, says nothing about the outcome. */
+  failedBeforeSpawn(ticket: StartReservation): boolean {
+    return this.reservations.get(ticket) === "preparing";
+  }
 
   reserveStart(revision: string): StartReservation {
     if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(revision)) throw new TerminalError("Invalid revision.");
     const ticket = Object.freeze({ id: randomBytes(16).toString("hex"), revision, viewer: randomBytes(16).toString("hex") });
-    this.reservations.add(ticket);
+    this.reservations.set(ticket, "reserved");
     return ticket;
   }
 
@@ -590,8 +596,11 @@ export class TerminalHost {
   async start({ name: owner, generation, localGeneration = null }: { name: string; generation: number; localGeneration?: number | null }, repoPath: string, program: TerminalProgram,
     size: { cols: number; rows: number } = { cols: 100, rows: 30 }, admit: () => string | null = () => null,
     from: { revision: string; task: string; run: number; prompt?: string } | null = null, ticket?: StartReservation): Promise<TerminalSummary> {
-    if (ticket && (!this.reservations.delete(ticket) || program !== "shell" || localGeneration !== null || this.sessions.has(ticket.id)))
-      throw new TerminalError("Invalid reservation.");
+    if (ticket) {
+      if (this.reservations.get(ticket) !== "reserved") throw new TerminalError("Invalid reservation.");
+      this.reservations.set(ticket, "preparing");
+      if (program !== "shell" || localGeneration !== null || this.sessions.has(ticket.id)) throw new TerminalError("Invalid reservation.");
+    }
     if (this.stopped) throw new TerminalError("The console is stopping.");
     if (!TERMINAL_PROGRAMS.includes(program)) throw new TerminalError("Choose Claude, Codex, Gemini or a shell.");
     const limit = this.startLimit();
@@ -657,6 +666,7 @@ export class TerminalHost {
           throw new TerminalError("Start changed.");
         const refused = admit();
         if (refused !== null) throw new TerminalError(refused);
+        if (ticket) this.reservations.delete(ticket);
         pty = this.options.spawn(command.file, command.args, { cwd: worktree, env: launchEnv, cols, rows });
       } catch (error) {
         if (skillsDir !== null) rmSync(skillsDir, { recursive: true, force: true });
