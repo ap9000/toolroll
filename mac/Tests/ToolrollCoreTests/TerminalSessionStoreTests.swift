@@ -447,6 +447,64 @@ struct TerminalSessionStoreTests {
         #expect(chatState?.phase == .liveDetached)
     }
 
+    @Test("Only the selected repository or build can start, and a refusal cannot start a different shell")
+    func explicitStartScope() async throws {
+        let server = StubServer { request, _ in
+            switch request.path {
+            case "/term/state":
+                return .json(200, #"{"available":true,"programs":["shell"],"projects":[{"path":"/a/demo","name":"demo"},{"path":"/b/demo","name":"demo"}],"sessions":[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","repo":"/a/demo","project":"demo","program":"shell","branch":"main","startedAt":"now"}]}"#)
+            case "/term/start":
+                if request.form["task"] != nil {
+                    return .json(409, #"{"ok":false,"error":"Build changed."}"#)
+                }
+                return .json(200, #"{"ok":true,"id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}"#)
+            default: return .json(404, "{}")
+            }
+        }
+        let client = ToolrollClient(localSession: .stub(port: StubRegistry.register(server), authMethod: .localOwnerProver),
+                                    session: StubURLProtocol.session())
+        for project in [nil, "demo", "/unknown/demo", "/a/Demo"] {
+            await #expect(throws: ToolrollClientError.self) { _ = try await client.startNewTerminal(project: project) }
+        }
+        await #expect(throws: ToolrollClientError.self) {
+            _ = try await client.startNewTerminal(project: "/a/demo", taskId: "build")
+        }
+        let first = String(repeating: "a", count: 32)
+        await #expect(throws: ToolrollClientError.self) {
+            _ = try await client.startOrReuseTerminal(taskId: "", project: "/b/demo", existingId: first)
+        }
+        await #expect(throws: ToolrollClientError.self) {
+            _ = try await client.startOrReuseTerminal(taskId: "", project: "/a/demo", existingId: first, excluding: [first])
+        }
+        #expect(server.requests.allSatisfy { $0.path == "/term/state" })
+        await #expect(throws: ToolrollClientError.refused("Build changed.")) {
+            _ = try await client.startOrReuseTerminal(taskId: "build", project: "/a/demo", runId: 2)
+        }
+        let fresh = try await client.startOrReuseTerminal(taskId: "", project: "/a/demo")
+        #expect(!fresh.reused && fresh.id == String(repeating: "b", count: 32))
+        let posts = server.requests.filter { $0.path == "/term/start" }
+        #expect(posts.count == 2)
+        #expect(posts.first?.form["task"] == "build" && posts.first?.form["run"] == "2")
+        #expect(posts.first?.form["repo"] == nil)
+        #expect(posts.last?.form["repo"] == "/a/demo" && posts.last?.form["task"] == nil)
+    }
+
+    @Test("Terminal IDs must be exact and remote starts stay task-only")
+    func terminalAdmission() async throws {
+        let server = StubServer { _, _ in .json(500, "{}") }
+        let port = StubRegistry.register(server)
+        let local = ToolrollClient(localSession: .stub(port: port), session: StubURLProtocol.session())
+        for id in ["../other", String(repeating: "A", count: 32), String(repeating: "a", count: 31)] {
+            await #expect(throws: ToolrollClientError.self) { _ = try await local.webSocketRequest(terminalId: id) }
+            await #expect(throws: ToolrollClientError.self) { try await local.closeTerminal(terminalId: id) }
+        }
+        let remote = ToolrollClient(profile: ConnectionProfile(name: "remote", origin: "http://127.0.0.1:\(port)",
+            account: "test", token: "stub", label: "Remote"), session: StubURLProtocol.session())
+        await #expect(throws: ToolrollClientError.self) { _ = try await remote.startNewTerminal(project: "/a/demo") }
+        await #expect(throws: ToolrollClientError.self) { _ = try await remote.startNewTerminal(taskId: "t1", runId: 1) }
+        #expect(server.requests.isEmpty)
+    }
+
     @Test("ToolrollClient enforces the server password gate on /term/start and forwards typed passwords")
     func terminalStartPasswordGateContract() async throws {
         let server = StubServer { req, _ in
@@ -652,10 +710,10 @@ struct TerminalSessionStoreTests {
                 return .json(200, #"{"available":true,"problem":null,"programs":["claude","codex","shell"],"projects":[{"path":"/tmp/demo","name":"demo"}],"sessions":[]}"#)
             }
             if req.path == "/term/start" {
-                return .json(200, #"{"ok":true,"id":"fast-mode-term-1"}"#)
+                return .json(200, #"{"ok":true,"id":"11111111111111111111111111111111"}"#)
             }
             if req.path == "/term/agent/sign-in" {
-                return .json(200, #"{"ok":true,"id":"fast-mode-agent-1"}"#)
+                return .json(200, #"{"ok":true,"id":"22222222222222222222222222222222"}"#)
             }
             if req.path.hasPrefix("/api/handoff/task/") && req.path.hasSuffix("/terminal") {
                 return .json(200, #"{"ok":true,"id":"remote-term-1","branch":"tr/t-1","program":"shell","reused":false,"scratch":false}"#)
@@ -709,14 +767,14 @@ struct TerminalSessionStoreTests {
         #expect(fastModeServer.requests.filter { $0.path == "/term/start" || $0.path == "/term/agent/sign-in" }.isEmpty)
 
         let started = try await client.startNewTerminal(project: "/tmp/demo", program: "shell", password: "fresh-secret-pw")
-        #expect(started.id == "fast-mode-term-1")
+        #expect(started.id == "11111111111111111111111111111111")
         let termStarts = fastModeServer.requests.filter { $0.path == "/term/start" }
         #expect(termStarts.count == 1)
         #expect(termStarts[0].form["password"] == "fresh-secret-pw")
         #expect(termStarts[0].form["csrf"] == "csrf-3")
 
         let agentTermId = try await client.startAgentTerminal(kind: "sign-in", agentId: "claude", password: "fresh-secret-pw")
-        #expect(agentTermId == "fast-mode-agent-1")
+        #expect(agentTermId == "22222222222222222222222222222222")
         let agentStarts = fastModeServer.requests.filter { $0.path == "/term/agent/sign-in" }
         #expect(agentStarts.count == 1)
         #expect(agentStarts[0].form["password"] == "fresh-secret-pw")
@@ -743,7 +801,7 @@ struct TerminalSessionStoreTests {
 
         let localOwnerClient = ToolrollClient(localSession: .stub(port: port, authMethod: .localOwnerProver), session: urlSession)
         let localOwnerStarted = try await localOwnerClient.startNewTerminal(project: "/tmp/demo", program: "shell", password: nil)
-        #expect(localOwnerStarted.id == "fast-mode-term-1")
+        #expect(localOwnerStarted.id == "11111111111111111111111111111111")
 
         let macRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -894,15 +952,15 @@ struct TerminalSessionStoreTests {
         ) { _ in
             StartRemoteTerminalResponse(
                 ok: true,
-                id: "term-current-a",
+                id: "33333333333333333333333333333333",
                 branch: "tr/current",
                 program: "shell",
                 reused: false,
                 scratch: false
             )
         }
-        #expect(liveOutcome?.started.id == "term-current-a")
-        #expect(store.activeTerminalId == "term-current-a")
+        #expect(liveOutcome?.started.id == "33333333333333333333333333333333")
+        #expect(store.activeTerminalId == "33333333333333333333333333333333")
         #expect(sockets.all.count == 1)
 
         let macRoot = URL(fileURLWithPath: #filePath)
@@ -1024,7 +1082,7 @@ struct TerminalSessionStoreTests {
         let priorGen = termStore.sessionGeneration
         let priorSession = try await termStore.attach(
             client: priorClient,
-            terminalId: "prior-term",
+            terminalId: "44444444444444444444444444444444",
             program: "shell",
             branch: "main",
             expectedGeneration: priorGen
@@ -1090,7 +1148,7 @@ struct TerminalSessionStoreTests {
     func clientSideCapPreflightBlocksTermStartBeforePost() async throws {
         let eightLiveSessions = (1...8).map { idx -> String in
             let taskField = idx == 1 ? #""task":"t-existing","run":1"# : #""task":null,"run":null"#
-            return #"{"id":"live-\#(idx)","repo":"/tmp/demo","project":"demo","program":"shell","branch":"b-\#(idx)","startedAt":"2026-12-10T20:00:00Z","endedAt":null,"exit":null,"cleanup":null,\#(taskField)}"#
+            return #"{"id":"\#(String(format: "%032x", idx))","repo":"/tmp/demo","project":"demo","program":"shell","branch":"b-\#(idx)","startedAt":"2026-12-10T20:00:00Z","endedAt":null,"exit":null,"cleanup":null,\#(taskField)}"#
         }.joined(separator: ",")
         let liveStateBody = #"{"available":true,"problem":null,"programs":["claude","codex","shell"],"projects":[{"path":"/tmp/demo","name":"demo"}],"sessions":[\#(eightLiveSessions)]}"#
 
@@ -1127,14 +1185,15 @@ struct TerminalSessionStoreTests {
             project: "/tmp/demo",
             runId: 1,
             program: "shell",
-            password: "pw"
+            password: "pw",
+            existingId: String(format: "%032x", 1)
         )
-        #expect(reused.id == "live-1")
+        #expect(reused.id == String(format: "%032x", 1))
         #expect(reused.reused == true)
         #expect(liveServer.requests.filter { $0.path == "/term/start" }.isEmpty)
 
         let sixteenEndedSessions = (1...16).map { idx -> String in
-            #"{"id":"ended-\#(idx)","repo":"/tmp/demo","project":"demo","program":"shell","branch":"b-\#(idx)","startedAt":"2026-12-10T20:00:00Z","endedAt":"2026-12-10T20:10:00Z","exit":{"code":0,"signal":null},"cleanup":"clean","task":null,"run":null}"#
+            return #"{"id":"\#(String(format: "%032x", idx))","repo":"/tmp/demo","project":"demo","program":"shell","branch":"b-\#(idx)","startedAt":"2026-12-10T20:00:00Z","endedAt":"2026-12-10T20:10:00Z","exit":{"code":0,"signal":null},"cleanup":"clean","task":null,"run":null}"#
         }.joined(separator: ",")
         let keptStateBody = #"{"available":true,"problem":null,"programs":["claude","codex","shell"],"projects":[{"path":"/tmp/demo","name":"demo"}],"sessions":[\#(sixteenEndedSessions)]}"#
 
