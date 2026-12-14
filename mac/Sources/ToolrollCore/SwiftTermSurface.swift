@@ -657,11 +657,7 @@ extension SwiftTermSurface: TerminalViewDelegate {
 
     nonisolated public func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
         MainActor.assumeIsolated {
-            guard let url = URL(string: link),
-                  let scheme = url.scheme?.lowercased(),
-                  scheme == "http" || scheme == "https"
-            else { return }
-            NSWorkspace.shared.open(url)
+            confirmTerminalLink(link, in: source.window) { NSWorkspace.shared.open($0) }
         }
     }
 

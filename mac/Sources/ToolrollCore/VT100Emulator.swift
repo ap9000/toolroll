@@ -33,7 +33,7 @@ public struct TerminalSurfaceTheme: Sendable, Equatable {
         cursor: TerminalSurfaceRGB,
         selection: TerminalSurfaceRGB,
         ansiPalette: [TerminalSurfaceRGB] = [],
-        fontSize: Double = 12.5
+        fontSize: Double = 12
     ) {
         self.foreground = foreground
         self.background = background
@@ -43,55 +43,8 @@ public struct TerminalSurfaceTheme: Sendable, Equatable {
         self.fontSize = fontSize
     }
 
-    public static let defaultDark = TerminalSurfaceTheme(
-        foreground: TerminalSurfaceRGB(hex: 0xEDEDED),
-        background: TerminalSurfaceRGB(hex: 0x111111),
-        cursor: TerminalSurfaceRGB(hex: 0xEDEDED),
-        selection: TerminalSurfaceRGB(hex: 0x2F4663),
-        ansiPalette: [
-            TerminalSurfaceRGB(hex: 0x1E1E22),
-            TerminalSurfaceRGB(hex: 0xF16B5D),
-            TerminalSurfaceRGB(hex: 0x45D483),
-            TerminalSurfaceRGB(hex: 0xE5B567),
-            TerminalSurfaceRGB(hex: 0x6BB5FF),
-            TerminalSurfaceRGB(hex: 0xC792EA),
-            TerminalSurfaceRGB(hex: 0x5CCFE6),
-            TerminalSurfaceRGB(hex: 0xD4D4D8),
-            TerminalSurfaceRGB(hex: 0x6E6E78),
-            TerminalSurfaceRGB(hex: 0xFF977D),
-            TerminalSurfaceRGB(hex: 0x72E3A5),
-            TerminalSurfaceRGB(hex: 0xF2CE85),
-            TerminalSurfaceRGB(hex: 0x99CCFF),
-            TerminalSurfaceRGB(hex: 0xDDB6F2),
-            TerminalSurfaceRGB(hex: 0x8CE1F0),
-            TerminalSurfaceRGB(hex: 0xFFFFFF),
-        ]
-    )
-
-    public static let defaultLight = TerminalSurfaceTheme(
-        foreground: TerminalSurfaceRGB(hex: 0x171717),
-        background: TerminalSurfaceRGB(hex: 0xFAFAFA),
-        cursor: TerminalSurfaceRGB(hex: 0x171717),
-        selection: TerminalSurfaceRGB(hex: 0xCFE3FA),
-        ansiPalette: [
-            TerminalSurfaceRGB(hex: 0x171717),
-            TerminalSurfaceRGB(hex: 0xC4320A),
-            TerminalSurfaceRGB(hex: 0x218358),
-            TerminalSurfaceRGB(hex: 0x9A6700),
-            TerminalSurfaceRGB(hex: 0x0D74CE),
-            TerminalSurfaceRGB(hex: 0x8250DF),
-            TerminalSurfaceRGB(hex: 0x0B7A8F),
-            TerminalSurfaceRGB(hex: 0x666666),
-            TerminalSurfaceRGB(hex: 0x52525B),
-            TerminalSurfaceRGB(hex: 0xD9451E),
-            TerminalSurfaceRGB(hex: 0x289968),
-            TerminalSurfaceRGB(hex: 0xB07A00),
-            TerminalSurfaceRGB(hex: 0x218BFF),
-            TerminalSurfaceRGB(hex: 0x9E6DF5),
-            TerminalSurfaceRGB(hex: 0x1491A8),
-            TerminalSurfaceRGB(hex: 0x171717),
-        ]
-    )
+    public static let defaultDark = resolvedSystemTheme(dark: true)
+    public static let defaultLight = resolvedSystemTheme(dark: false)
 }
 
 public enum TerminalColor: Sendable, Equatable, Hashable {
@@ -163,6 +116,7 @@ public struct TerminalRenderLine: Sendable, Equatable, Identifiable {
 public protocol TerminalSurfaceProtocol {
     var cols: Int { get }
     var rows: Int { get }
+    var reportsCursorPosition: Bool { get }
     var cursorRow: Int { get }
     var cursorCol: Int { get }
     var scrollbackCount: Int { get }
@@ -191,13 +145,13 @@ public protocol TerminalSurfaceProtocol {
     mutating func suspendRendering()
     mutating func resumeRendering()
     func applyTheme(_ theme: TerminalSurfaceTheme)
-    /// Opens the surface's own find UI, if it has one.
     func showFindBar()
     func snapshotLines(includeScrollback: Bool) -> [TerminalRenderLine]
     func plainText() -> String
 }
 
 public extension TerminalSurfaceProtocol {
+    var reportsCursorPosition: Bool { true }
     var isAlternateScreen: Bool { false }
     var rendersDirectly: Bool { false }
     var hostView: NSView? { nil }
