@@ -4,6 +4,24 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.181 — 2026-12-14
+
+Quick actions on every iPhone list, a steadier chat bar, and a fixed model picker.
+
+### New
+- **Pin, archive, delete, and restore on every iPhone list.** Swipe or long-press tasks in Work and Activity,
+  conversations in Lead → **Conversations**, and items on Roadmap to organize them; recover items from **Archived**.
+
+### Improved
+- **Solid iPhone chat bar.** The message box on Work and Lead stays anchored with a clean bottom edge and keeps
+  scrolling text out of the input area while reading or typing.
+- **Real Mac display name.** Paired iPhones show your Mac's actual computer name (including apostrophes) instead of a
+  hyphen-stripped hostname.
+
+### Fixed
+- **iPhone model picker.** Tapping a role in Settings → **Agents & Models** or Lead settings now opens a searchable
+  sheet instead of a squashed popover over the back button (Activity, 1Password fill, and shortcuts use sheets too).
+
 ## 0.9.180 — 2026-12-14
 
 Faster, sharper terminals powered by Ghostty on Mac and read-only live output on iPhone.
