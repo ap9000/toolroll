@@ -1643,14 +1643,18 @@ extension CompanionRelayClient {
     }
 
     /// At most 16 unconsumed 16 KiB records, including the one at the renderer. No second byte queue.
-    public func terminalWatch(_ gen: UInt64, id: String, operation: String?, token: UUID,
+    public func terminalWatch(_ gen: UInt64, id: String, operation: String?, token: UUID, retainRevision: Int? = nil,
                               consume: @escaping @MainActor @Sendable (TerminalEvent) async throws -> Void) async throws {
         try checkTerminal(gen)
         guard terminalWatchState == nil, watches.count < CompanionWire.maxWatches, openStreams < CompanionWire.maxStreams else {
             throw CompanionRPCError(code: CompanionRPCError.tooManyStreams, message: "Too many live views")
         }
-        var params = ["terminal": id]
-        if let operation { params["operation"] = operation }
+        struct Attach: Encodable {
+            let terminal: String
+            let operation: String?
+            let retainRevision: Int?
+        }
+        let params = Attach(terminal: id, operation: operation, retainRevision: retainRevision)
         let sid = allocateStreamId()
         let request = try JSONEncoder().encode(RPCRequest(method: "terminal.attach.v1", params: params))
         let (records, continuation) = AsyncThrowingStream<Data, Error>.makeStream(bufferingPolicy: .bufferingOldest(16))

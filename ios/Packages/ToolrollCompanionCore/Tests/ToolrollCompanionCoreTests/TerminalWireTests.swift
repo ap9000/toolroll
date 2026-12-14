@@ -223,3 +223,30 @@ private func records() throws -> [Data] {
     #expect(try await h.client.terminalGeneration() == gen)
     await h.client.disconnect()
 }
+
+@Test @MainActor func terminalExitKeepsRevocationSubscription() async throws {
+    let h = try Harness(terminals: true)
+    _ = try await h.connect()
+    let gen = try await h.client.terminalGeneration()
+    let socket = try #require(h.box.socket)
+    var initial = try records().prefix(5).map { String(decoding: $0, as: UTF8.self) }
+    initial.append("\u{9}{\"code\":0,\"signal\":null}")
+    await h.mac.set("terminal.attach.v1", .watch(initial))
+    let exit = Signal()
+    let watch = Task {
+        try await h.client.terminalWatch(gen, id: terminal, operation: nil, token: UUID(), retainRevision: 3) { event in
+            if case .exit = event { await exit.fire() }
+        }
+    }
+    try await waitUntil("renderer received exit") { await exit.isFired }
+    #expect(await h.mac.params.last?["retainRevision"] == "3")
+    await h.mac.push(.init(type: .error, streamId: 3, seq: 0, payload: Data(#"{"code":"not_found"}"#.utf8)), socket)
+    do {
+        try await watch.value
+        Issue.record("Retained screen lost the revocation")
+    } catch let error as CompanionRPCError {
+        #expect(error.code == "not_found")
+    }
+    #expect(!socket.isClosed)
+    await h.client.disconnect()
+}

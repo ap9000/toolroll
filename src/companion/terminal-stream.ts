@@ -30,6 +30,7 @@ export type TerminalSink = {
   backlog(): number;
   wake(): void;
   abort(code: string): void;
+  retain?: boolean;
   subscribe?(check: () => void): () => void;
 };
 type Pending = { tag: number; payload: Buffer; sent?: () => void };
@@ -104,7 +105,8 @@ export class TerminalStream {
     const detach = this.host.attach(this.id, this.viewer);
     if (this.closed) detach();
     else {
-      this.detach = detach;
+      if (this.ended && this.sink.retain) detach();
+      else this.detach = detach;
       this.unsubscribe = this.sink.subscribe?.(() => { this.check(); });
     }
   }
@@ -296,6 +298,14 @@ export class TerminalStream {
         if (!emit({ type: FrameType.CHUNK, streamId, seq: this.out++, payload: item.payload })) return;
         item.sent?.();
         if (item.tag === Tag.exit) {
+          // A phone retaining scrollback keeps only the authorization
+          // subscription until CANCEL or refusal. Other clients get END.
+          if (this.sink.retain) {
+            this.initial = undefined;
+            this.detach?.();
+            this.detach = undefined;
+            return;
+          }
           if (this.check()) emit({ type: FrameType.END, streamId, seq: this.out++, payload: Buffer.alloc(0) });
           this.close();
           return;

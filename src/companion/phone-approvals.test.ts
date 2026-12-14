@@ -324,8 +324,8 @@ describe("one terminal approval per writer", () => {
     };
     const frames: CompanionFrame[] = [], errors: string[] = [];
     const pacing = { allow: true };
-    const attach = (terminal: string, operation?: string) => {
-      const stream = connection.attach({ terminal, ...(operation ? { operation } : {}) }, {
+    const attach = (terminal: string, operation?: string, retainRevision?: number) => {
+      const stream = connection.attach({ terminal, ...(operation ? { operation } : {}), ...(retainRevision ? { retainRevision } : {}) }, {
         now: () => clockAt, backlog: () => 0, abort: reason => errors.push(reason),
         wake: () => stream.pump(3, () => pacing.allow, frame => { frames.push(frame); return true; }),
       });
@@ -391,6 +391,23 @@ describe("one terminal approval per writer", () => {
       expect(f.frames[1]!.payload.subarray(1).toString()).toContain("before");
       expect(f.frames[5]!.payload.subarray(1).toString()).toBe("after");
       expect(JSON.parse(f.frames[3]!.payload.subarray(1).toString()).role).toBe("observer");
+    } finally { await f.stop(); }
+  });
+
+  test("retained exit drops the PTY viewer and loses scrollback authority immediately on revocation", async () => {
+    const f = await fixture();
+    try {
+      f.change(f.p, "watch");
+      const { id } = await f.host.start({ name: f.p.accountName, generation: store.accountOf(f.p.accountName)!.generation }, f.repo, "shell");
+      expect(() => f.attach(id, undefined, 2)).toThrow();
+      const stream = f.attach(id, undefined, 1);
+      await vi.waitFor(() => expect(stream.liveEdge).toBe(true));
+      f.exits.pop()!();
+      expect(f.frames.at(-1)?.payload[0]).toBe(TerminalTag.exit);
+      expect(f.host.viewerCount(id)).toBe(0);
+      expect(f.errors).toEqual([]);
+      f.change(f.p, "off");
+      expect(f.errors).toEqual(["not_found"]);
     } finally { await f.stop(); }
   });
 

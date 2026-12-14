@@ -53,18 +53,20 @@ export class TerminalConnection {
   }
 
   attach(params: Params, sink: TerminalSink) {
-    fields(params, "terminal", ...("operation" in params ? ["operation"] : []));
+    const retain = "retainRevision" in params;
+    fields(params, "terminal", ...("operation" in params ? ["operation"] : []), ...(retain ? ["retainRevision"] : []));
     requireTerminal(!this.stream && this.connected(), "too_many_streams");
     const terminal = id(params.terminal);
     const { access, host } = this.handlers;
     const { a } = access.visible(this.p, this.route, host.get(terminal));
+    requireTerminal(!retain || params.retainRevision === a.revision);
     const stamp = access.policy(this.p, a.repo);
     const initial = this.first;
     const operation = "operation" in params ? id(params.operation) : null;
     const redeem = initial && initial.operation === operation && initial.ticket.id === terminal && this.now() < initial.until;
     requireTerminal(!host.viewerLimitReached(terminal, redeem ? initial.ticket : undefined), "too_many_viewers");
     if (initial?.ticket.id === terminal) this.first = undefined;
-    const stream = new TerminalStream(host, terminal, { ...sink, subscribe: check => {
+    const stream = new TerminalStream(host, terminal, { ...sink, retain, subscribe: check => {
       const off = access.subscribe(check);
       const stop = this.handlers.subscribe?.(check);
       return () => { off(); stop?.(); };

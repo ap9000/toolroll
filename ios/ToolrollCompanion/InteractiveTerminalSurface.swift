@@ -250,23 +250,18 @@ final class TerminalSurfaceController {
             store.redemption = nil
             let redeem = ticket?.id == id && ticket?.generation == gen ? ticket?.operation : nil
             expectedGrant = redeem == nil ? nil : 2
-            try await client.terminalWatch(gen, id: id, operation: redeem, token: run) { [weak self] event in
+            try await client.terminalWatch(gen, id: id, operation: redeem, token: run, retainRevision: revision) { [weak self] event in
                 guard let self, self.token == run, self.view === view, view.window != nil,
                       store.activeSurface === self, store.app?.appIsActive == true else { throw CancellationError() }
                 try self.receive(event, view: view, store: store, id: id)
             }
-            // END removes the subscription. A retained final screen still needs current permission.
-            while token == run, !Task.isCancelled {
-                try await Task.sleep(for: .seconds(5))
-                guard token == run, store.activeSurface === self else { return }
-                let projects = try? await client.terminalList(gen).projects
-                guard projects?.contains(where: { $0.project == project && $0.revision == revision }) == true else {
-                    throw CompanionRPCError(code: "not_found", message: "")
-                }
-            }
+            // A retained screen needs a live authorization subscription.
+            // Even a clean END leaves no authority to display it.
+            throw CompanionRPCError(code: "not_found", message: "")
         } catch {
             guard token == run, !Task.isCancelled else { return }
-            let code = (error as? CompanionRPCError)?.code
+            let ended = store.session(id: id)?.connectionState.isEnded == true
+            let code = ended ? "not_found" : (error as? CompanionRPCError)?.code
             uncertain = uncertain || deadline != nil || queued > 0 || code == "input_stopped"
             detach()
             view.accessibilityElementsHidden = true
