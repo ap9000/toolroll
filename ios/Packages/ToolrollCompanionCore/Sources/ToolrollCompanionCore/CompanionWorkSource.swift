@@ -147,8 +147,14 @@ extension DemoCompanionSource {
                         rows: all.rows.filter { mine($0.project) }, needs: needs, next: nil, room: all.room, spend: all.spend, limits: all.limits)
     }
 
+    /// The projects the demo's own work names (its tasks and asks), so the picker lists what the rows show.
     public func workProjects() async throws -> WorkProjects {
-        WorkProjects(canCreate: true, problem: nil, projects: [WorkProject(id: "p0000000000000001", name: "toolroll"), WorkProject(id: "p0000000000000002", name: "payments-api")])
+        let all = try CompanionDemoFixtures.workRows()
+        let named = all.rows.compactMap(\.project) + all.needs.flatMap(\.rows).compactMap(\.project) + [CompanionDemoFlow.need.project].compactMap { $0 }
+        let names = Set(named.map { ($0 as NSString).lastPathComponent }).sorted()
+        return WorkProjects(canCreate: true, problem: nil, projects: names.enumerated().map { index, name in
+            WorkProject(id: String(format: "p%016d", index + 1), name: name)
+        })
     }
 
     public func readLink(project: String, url: String) async throws -> LinkPreview { throw Self.demoCantWrite }
