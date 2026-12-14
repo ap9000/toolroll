@@ -129,16 +129,11 @@ public protocol TerminalSurfaceProtocol {
     var onProtocolResponse: ((String) -> Void)? { get set }
     var onResizeRequest: ((Int, Int) -> Void)? { get set }
     mutating func feed(_ data: Data)
-    /// Restore a serialized screen without generating terminal responses.
     mutating func receiveReplay(_ data: Data)
-    /// Queue after preceding bytes. Preserve the final screen.
     mutating func finish(code: Int?, signal: Int?)
-    /// Async renderers report false until mounted and notify the backlog
-    /// handler on readiness changes too. The host rechecks both properties.
     var isReadyForOutput: Bool { get }
     var pendingOutputByteCount: Int { get }
     mutating func setOutputBacklogHandler(highWater: Int, lowWater: Int, _ handler: (@Sendable (Bool) -> Void)?)
-    /// Rechecked at dispatch, including between chunks of an explicit paste.
     var hasInputFocus: Bool { get }
     mutating func resize(cols: Int, rows: Int)
     mutating func clear()
@@ -175,7 +170,6 @@ public extension TerminalSurfaceProtocol {
         get { nil }
         set {}
     }
-    // Synchronous surfaces parse inline and already suppress parser replies.
     mutating func receiveReplay(_ data: Data) { feed(data) }
     mutating func finish(code: Int?, signal: Int?) {}
     var isReadyForOutput: Bool { true }
