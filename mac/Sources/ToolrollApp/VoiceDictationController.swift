@@ -250,9 +250,7 @@ public final class VoiceDictationController {
             speechGranted = true
         case .notDetermined:
             speechGranted = await withCheckedContinuation { continuation in
-                SFSpeechRecognizer.requestAuthorization { status in
-                    continuation.resume(returning: status == .authorized)
-                }
+                SFSpeechRecognizer.requestAuthorization(Self.authorizationHandler(continuation))
             }
         default:
             speechGranted = false
@@ -321,14 +319,7 @@ public final class VoiceDictationController {
         store?.composerFocusTick += 1
 
         inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { [weak request, weak self] buffer, _ in
-            request?.append(buffer)
-            let level = Self.computeAudioLevel(from: buffer)
-            Task { @MainActor [weak self] in
-                guard let self, self.activeSessionToken == token, self.isListening else { return }
-                self.audioLevel = self.audioLevel * 0.55 + level * 0.45
-            }
-        }
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat, block: Self.tapHandler(request: request, owner: self, token: token))
 
         do {
             engine.prepare()
@@ -339,23 +330,7 @@ public final class VoiceDictationController {
             return
         }
 
-        recognitionTask = recognizer.recognitionTask(with: request) { [weak self] result, error in
-            let text = result?.bestTranscription.formattedString
-            let isFinal = result?.isFinal ?? false
-            let hasError = error != nil
-            Task { @MainActor [weak self] in
-                guard let self, self.activeSessionToken == token else { return }
-                if let text, !text.isEmpty {
-                    self.liveTranscript = text
-                    self.applyTranscriptToDraft(text)
-                }
-                if isFinal || hasError {
-                    if self.isListening {
-                        self.stopListening()
-                    }
-                }
-            }
-        }
+        recognitionTask = recognizer.recognitionTask(with: request, resultHandler: Self.resultHandler(owner: self, token: token))
     }
 
     private func applyTranscriptToDraft(_ transcript: String) {
@@ -366,6 +341,41 @@ public final class VoiceDictationController {
         } else {
             let needsSpace = !draftPrefix.hasSuffix(" ") && !draftPrefix.hasSuffix("\n")
             store.leadDraft = draftPrefix + (needsSpace ? " " : "") + transcript
+        }
+    }
+
+    private nonisolated static func authorizationHandler(_ continuation: CheckedContinuation<Bool, Never>) -> @Sendable (SFSpeechRecognizerAuthorizationStatus) -> Void {
+        { status in continuation.resume(returning: status == .authorized) }
+    }
+
+    private nonisolated static func tapHandler(request: SFSpeechAudioBufferRecognitionRequest, owner: VoiceDictationController, token: UUID) -> AVAudioNodeTapBlock {
+        { [weak request, weak owner] buffer, _ in
+            request?.append(buffer)
+            let level = computeAudioLevel(from: buffer)
+            Task { @MainActor [weak owner] in
+                guard let owner, owner.activeSessionToken == token, owner.isListening else { return }
+                owner.audioLevel = owner.audioLevel * 0.55 + level * 0.45
+            }
+        }
+    }
+
+    private nonisolated static func resultHandler(owner: VoiceDictationController, token: UUID) -> @Sendable (SFSpeechRecognitionResult?, (any Error)?) -> Void {
+        { [weak owner] result, error in
+            let text = result?.bestTranscription.formattedString
+            let isFinal = result?.isFinal ?? false
+            let hasError = error != nil
+            Task { @MainActor [weak owner] in
+                guard let self = owner, self.activeSessionToken == token else { return }
+                if let text, !text.isEmpty {
+                    self.liveTranscript = text
+                    self.applyTranscriptToDraft(text)
+                }
+                if isFinal || hasError {
+                    if self.isListening {
+                        self.stopListening()
+                    }
+                }
+            }
         }
     }
 
