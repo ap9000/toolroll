@@ -205,6 +205,27 @@ final class CompanionJourneyUITests: JourneyCase {
         shot("25-approve-card-done")
     }
 
+    /// A workflow card waiting on this person (the Mac's seed 11): Needs you lists it like a task, its sheet shows the
+    /// draft, and Approve signs exactly that card with the passkey (flow.card.read → approval.challenge verb flow →
+    /// flow.card.decide); the Mac moves it on and Needs you no longer lists it.
+    func test09bWorkflowDecisionWithPasskey() throws {
+        launchLocked()
+        let row = element(containing: "Refund for order 42?")
+        XCTAssertTrue(row.waitForExistence(timeout: 30), "the workflow decision isn't in Needs you")
+        row.scrollIntoViewIfNeeded(in: app)
+        shot("24b-workflow-row")
+        row.tap()
+        waitFor("Hi Priya", timeout: 30)
+        shot("24c-workflow-sheet")
+        dump("24c-workflow-sheet")
+        app.buttons.matching(NSPredicate(format: "label == %@", "Approve")).firstMatch.tap()
+        waitFor("Approved", timeout: 30)
+        shot("24d-workflow-approved")
+        waitGone("Hi Priya", timeout: 30)
+        waitGone("Refund for order 42?", timeout: 30)
+        shot("24e-workflow-gone")
+    }
+
     func test10ResumeCardWithPasskey() throws {
         launchLocked()
         openLeadTab()

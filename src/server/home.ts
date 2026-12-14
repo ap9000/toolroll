@@ -48,6 +48,9 @@ export type HomeFacts = {
   /** An approver in a browser session (default: `canAnswer`): a release is then read in Approve a release, never
    * approved here; for anyone else it stays an ordinary task row. */
   approver?: boolean;
+  /** The non-task asks were already admitted and scoped for this reader by the caller (a paired iPhone approver reads
+   * Work as a bearer viewer, reads.ts companionAsks): list them even though `approver` is false. */
+  asksAdmitted?: boolean;
   /** What else waits on this person (home-asks.ts), already read through each page's own admission. */
   asks?: HomeAsks;
   /** Why this task's plan can't take a yes right now (render-tasks.ts consentDoorOf), or null when it can. */
@@ -234,10 +237,11 @@ export function workNeeds(facts: HomeFacts, page: WorkIndexPage, filtered: boole
   const yours = page.items.filter(one => one.status.views.includes("needs-you") && one.archived === undefined);
   const approver = facts.approver ?? facts.canAnswer;
   const asks = facts.asks ?? NO_HOME_ASKS;
+  const askable = approver || facts.asksAdmitted === true;
   // The same rules as homeView: held publications, flow cards, unreadable projects and setup steps are an approver's;
   // the builder step waits behind a task row that already asks for a builder. They are no task's row: listed once, on the first page.
-  const held = approver && !filtered ? asks.held : [], flows = approver && !filtered ? asks.flows : [], blockedProjects = approver && !filtered ? (asks.projects ?? []) : [], harnessProblems = approver && !filtered ? (asks.harnessProblems ?? []) : [];
-  const setup = approver && !filtered ? asks.setup.filter(one => one.key !== "builder" || page.builderWaits === 0) : [];
+  const held = askable && !filtered ? asks.held : [], flows = askable && !filtered ? asks.flows : [], blockedProjects = askable && !filtered ? (asks.projects ?? []) : [], harnessProblems = askable && !filtered ? (asks.harnessProblems ?? []) : [];
+  const setup = askable && !filtered ? asks.setup.filter(one => one.key !== "builder" || page.builderWaits === 0) : [];
   const multi = project === null && new Set(yours.map(one => one.repo ?? "").concat([...held, ...flows, ...blockedProjects, ...harnessProblems, ...setup].flatMap(one => one.repo === null ? [] : [one.repo]))).size > 1;
   const rows = [
     ...yours.map(one => rowOf(store, one, now, multi, facts.canAnswer, facts.closedDoor, "needs", approver ? asks.release : null)),

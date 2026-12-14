@@ -223,7 +223,7 @@ export function readWork(store: Store, now: Date, job: WorkRead) {
       { project: projectName, subagent: id => subagentNames(store.handle).get(id) ?? `Subagent ${id}` }, now) : null,
   });
   const needs = workNeeds({ store, now, access, evidenceRoot, project, projects, chat: false, canAnswer: approver, approver,
-    closedDoor, asks: otherAsks(store, now, job) }, work, state !== null || cursor !== null);
+    asksAdmitted: job.asks !== null, closedDoor, asks: otherAsks(store, now, job) }, work, state !== null || cursor !== null);
   if (list.limits) limitWorkReuse(); // Live usage tiles also have their own countdowns.
   // relativeAge rounds to the nearest minute before formatting. Include board columns and non-task asks.
   const age = (iso: string) => {

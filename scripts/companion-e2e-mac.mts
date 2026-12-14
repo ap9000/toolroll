@@ -179,6 +179,18 @@ propose(store, { taskId: "swipe-gated-plan", goal: "Update signing key rotation 
 createRoadmapItem(store, { actor: { person: name, agent: null }, createdVia: "console", provenance: "person", repos: null, includeUnscoped: true, role: "approver", now: ago(8) }, { title: "Show elapsed timer in Deck undo bar", body: "Display remaining seconds clearly.", repo });
 createRoadmapItem(store, { actor: { person: name, agent: null }, createdVia: "console", provenance: "person", repos: null, includeUnscoped: true, role: "approver", now: ago(9) }, { title: "Audit token storage boundary", body: "Verify no token leaks in logs.", repo, schemaId: "security-finding@1", fields: { severity: "high", surface: "companion" } });
 
+// 11. A workflow card waiting on this person's decision (the phone's flow.card.* path, Face ID bound to the card):
+// drafted by its write zone and waiting at its approval zone, as src/demo.ts builds its own.
+const { FLOW_TEMPLATES } = await import("../src/flows.js");
+const replyFlow = store.createFlow({ repo, name: "Customer replies", definitionJson: JSON.stringify(FLOW_TEMPLATES.find(one => one.id === "email-replies")!.definition), by: name }, ago(40));
+const refundCard = store.addFlowCard({ flow: replyFlow, title: "Refund for order 42?", description: "I was charged twice for order 42. Can I get one refunded? — priya@example.com", stage: "write", by: "Contact form", byKind: "automation" }, ago(30));
+const refundDraft = "Hi Priya,\n\nSorry about that! We've refunded the duplicate charge for order 42.\n\nThe team";
+store.claimFlowStep({ card: refundCard, entry: store.getFlowCard(refundCard)!.entry, stage: "write", kind: "draft", script: null, scriptVersion: null }, ago(29));
+store.finishFlowStep(refundCard, store.getFlowCard(refundCard)!.entry, { state: "passed", result: "Drafted 14 words.", durationMs: 4200 }, ago(29));
+store.updateFlowCard(refundCard, { outputs: { ...store.getFlowCard(refundCard)!.outputs, write: refundDraft } }, ago(29));
+store.moveFlowCard(refundCard, { to: "check", outcome: "ok", actor: "flow" }, ago(29));
+store.updateFlowCard(refundCard, { waiting: `Waiting for ${name} to approve or send it back` }, ago(28));
+
 // The lead's cards, in the account's central thread, as a finished lead turn leaves them.
 const standing = verifyApproverStanding(store, name, store.accountOf(name)!.generation, [repo]);
 if (!standing.ok) throw new Error("standing");
