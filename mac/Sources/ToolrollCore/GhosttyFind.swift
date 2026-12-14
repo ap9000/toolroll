@@ -14,12 +14,16 @@ final class GhosttyFind: NSObject, NSSearchFieldDelegate, NSPopoverDelegate {
         super.init()
         field.delegate = self
         field.placeholderString = "Find"
-        field.widthAnchor.constraint(greaterThanOrEqualToConstant: 148).isActive = true
+        field.widthAnchor.constraint(greaterThanOrEqualToConstant: 156).isActive = true
+        count.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        count.textColor = .secondaryLabelColor
+        count.setContentHuggingPriority(.required, for: .horizontal)
         let buttons = NSSegmentedControl(images: ["chevron.up", "chevron.down"].map {
             NSImage(systemSymbolName: $0, accessibilityDescription: $0 == "chevron.up" ? "Previous" : "Next")!
         }, trackingMode: .momentary, target: self, action: #selector(navigate(_:)))
         let stack = NSStackView(views: [field, count, buttons])
-        stack.edgeInsets = NSEdgeInsets(top: 8, left: 8, bottom: 8, right: 8)
+        stack.spacing = 6
+        stack.edgeInsets = NSEdgeInsets(top: 8, left: 10, bottom: 8, right: 10)
         stack.setFrameSize(stack.fittingSize)
         let content = NSViewController()
         content.view = stack
@@ -51,6 +55,9 @@ final class GhosttyFind: NSObject, NSSearchFieldDelegate, NSPopoverDelegate {
 
     func popoverDidClose(_ notification: Notification) {
         view?.performBindingAction("end_search")
+        if let view, let window = view.window, window.isKeyWindow {
+            window.makeFirstResponder(view)
+        }
     }
 
     func controlTextDidChange(_ obj: Notification) { search() }

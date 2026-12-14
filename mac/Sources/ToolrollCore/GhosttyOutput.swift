@@ -1,7 +1,7 @@
 import Foundation
 
 struct GhosttyOutput {
-    private enum State { case text, escape, csi, osc, discard }
+    private enum State { case text, escape, csi, osc, discard, discardEscape }
     private var state = State.text
     private var parameters: [UInt8] = []
     private(set) var bracketedPaste = false
@@ -14,9 +14,19 @@ struct GhosttyOutput {
         output.reserveCapacity(data.count)
         for byte in data {
             if byte == 27 {
-                if state == .escape { output.append(27) }
-                state = .escape
-                parameters.removeAll(keepingCapacity: true)
+                switch state {
+                case .discard:
+                    state = .discardEscape
+                case .discardEscape:
+                    state = .escape
+                    parameters.removeAll(keepingCapacity: true)
+                case .escape:
+                    output.append(27)
+                    parameters.removeAll(keepingCapacity: true)
+                default:
+                    state = .escape
+                    parameters.removeAll(keepingCapacity: true)
+                }
                 continue
             }
             switch state {
@@ -58,6 +68,19 @@ struct GhosttyOutput {
                 }
             case .discard:
                 if isTerminator(byte) { state = .text }
+            case .discardEscape:
+                if byte == 92 {
+                    state = .text
+                } else if byte == 93 {
+                    parameters.removeAll(keepingCapacity: true)
+                    state = .osc
+                } else {
+                    output.append(27)
+                    output.append(byte)
+                    parameters.removeAll(keepingCapacity: true)
+                    state = byte == 91 ? .csi : .text
+                    if byte == 99 { self = Self() }
+                }
             }
         }
         return output

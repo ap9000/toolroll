@@ -33,7 +33,7 @@ protocol GhosttyInputTarget: AnyObject {
 }
 
 @MainActor
-final class GhosttyInputView: AppTerminalView {
+final class GhosttyInputView: AppTerminalView, NSUserInterfaceValidations {
     weak var owner: (any GhosttyInputTarget)?
     var attachmentChanged: (() -> Void)?
     private var focused: Bool {
@@ -124,29 +124,92 @@ final class GhosttyInputView: AppTerminalView {
         if let code = numbered[event.keyCode] {
             return "\u{1b}[\(code)" + (modifier == 1 ? "~" : ";\(modifier)~")
         }
-        if flags.contains(.control), let key = event.charactersIgnoringModifiers?.uppercased().utf8.first {
-            if key == 63 { return meta + "\u{7f}" }
-            if key == 32 || (64...95).contains(key) { return meta + String(UnicodeScalar(key & 31)) }
-            if key == 47 { return meta + "\u{1f}" }
+        if flags.contains(.control), let raw = event.charactersIgnoringModifiers?.utf8.first {
+            let key = (97...122).contains(raw) ? raw - 32 : raw
+            switch key {
+            case 32, 50: return meta + "\u{00}"
+            case 51: return meta + "\u{1b}"
+            case 52: return meta + "\u{1c}"
+            case 53: return meta + "\u{1d}"
+            case 54: return meta + "\u{1e}"
+            case 55, 45, 47: return meta + "\u{1f}"
+            case 56, 63: return meta + "\u{7f}"
+            case 64...95: return meta + String(UnicodeScalar(key & 31))
+            default: break
+            }
+        }
+        if flags.contains(.option), !flags.contains(.control),
+           let chars = event.charactersIgnoringModifiers,
+           chars.unicodeScalars.count == 1,
+           let scalar = chars.unicodeScalars.first,
+           (0x20...0x7e).contains(scalar.value) {
+            return "\u{1b}" + chars
         }
         return nil
     }
 
+    func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        switch item.action {
+        case #selector(copy(_:)):
+            return focused && owner?.selectedText?.isEmpty == false
+        case #selector(paste(_:)):
+            return focused && owner?.isReadyForOutput == true && owner?.finished == false && owner?.isControlling == true
+        case #selector(selectAll(_:)):
+            return focused && owner?.isReadyForOutput == true
+        default:
+            return responds(to: item.action)
+        }
+    }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard event.type == .keyDown, event.windowNumber == window?.windowNumber, let owner, focused,
-              event.modifierFlags.contains(.command),
-              event.modifierFlags.isDisjoint(with: [.option, .control]), !hasMarkedText() else { return false }
-        switch event.charactersIgnoringModifiers?.lowercased() {
-        case "c": copy(self)
-        case "v": paste(self)
-        case "a": selectAll(self)
-        case "f": owner.showFindBar()
-        case "=", "+": performBindingAction("increase_font_size:1")
-        case "-": performBindingAction("decrease_font_size:1")
-        case "0": performBindingAction("reset_font_size")
-        default: return false
+              !hasMarkedText() else { return false }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        let onlyCommand = flags == [.command]
+        let commandShift = flags == [.command, .shift]
+        guard onlyCommand || commandShift else { return false }
+        let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
+        if (onlyCommand || commandShift) && (key == "=" || key == "+") {
+            performBindingAction("increase_font_size:1")
+            return true
         }
-        return true
+        guard onlyCommand else { return false }
+        switch key {
+        case "c":
+            guard owner.selectedText?.isEmpty == false else { return false }
+            copy(self)
+            return true
+        case "v":
+            paste(self)
+            return true
+        case "a":
+            selectAll(self)
+            return true
+        case "f":
+            owner.showFindBar()
+            return true
+        case "-":
+            performBindingAction("decrease_font_size:1")
+            return true
+        case "0":
+            performBindingAction("reset_font_size")
+            return true
+        default:
+            break
+        }
+        switch event.keyCode {
+        case 51:
+            activeOwner()?.send("\u{15}")
+            return true
+        case 123:
+            activeOwner()?.send("\u{01}")
+            return true
+        case 124:
+            activeOwner()?.send("\u{05}")
+            return true
+        default:
+            return false
+        }
     }
 
     override func copy(_ sender: Any?) {
@@ -155,13 +218,21 @@ final class GhosttyInputView: AppTerminalView {
         NSPasteboard.general.setString(text, forType: .string)
     }
 
+    static func sanitizedPaste(_ text: String, bracketed: Bool) -> String {
+        guard bracketed else { return text }
+        let cleaned = text
+            .replacingOccurrences(of: "\u{1b}[200~", with: "")
+            .replacingOccurrences(of: "\u{1b}[201~", with: "")
+        return "\u{1b}[200~\(cleaned)\u{1b}[201~"
+    }
+
     override func paste(_ sender: Any?) {
         guard !hasMarkedText(), let owner = activeOwner(), let window,
               let text = readPaste(), !text.isEmpty else { return }
         let epoch = owner.inputEpoch
         let send = { [weak self, weak owner] in
             guard let self, let owner, owner.inputEpoch == epoch, self.activeOwner() === owner else { return }
-            owner.send(owner.bracketedPaste ? "\u{1b}[200~\(text)\u{1b}[201~" : text)
+            owner.send(Self.sanitizedPaste(text, bracketed: owner.bracketedPaste))
         }
         guard text.rangeOfCharacter(from: .controlCharacters) != nil else { return send() }
         let alert = NSAlert()
@@ -170,7 +241,8 @@ final class GhosttyInputView: AppTerminalView {
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Paste")
         alert.beginSheetModal(for: window) { response in
-            if response == .alertSecondButtonReturn { send() }
+            guard response == .alertSecondButtonReturn else { return }
+            DispatchQueue.main.async { send() }
         }
     }
 }

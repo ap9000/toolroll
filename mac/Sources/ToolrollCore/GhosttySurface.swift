@@ -6,15 +6,18 @@ public enum TerminalEngine: String, CaseIterable, Sendable {
 
     public static let preferenceKey = "terminalEngine"
     public static var preferred: Self {
-        Self(rawValue: UserDefaults.standard.string(forKey: preferenceKey) ?? "") ?? .swiftTerm
+        Self(rawValue: UserDefaults.standard.string(forKey: preferenceKey) ?? "") ?? .ghostty
     }
 }
 
 @MainActor
-public func makeTerminalSurface(engine: TerminalEngine = .preferred) -> any TerminalSurfaceProtocol {
+public func makeTerminalSurface(
+    engine: TerminalEngine = .preferred,
+    theme: TerminalSurfaceTheme = .currentSystemTheme
+) -> any TerminalSurfaceProtocol {
     switch engine {
-    case .ghostty: GhosttySurface()
-    case .swiftTerm: SwiftTermSurface()
+    case .ghostty: GhosttySurface(theme: theme)
+    case .swiftTerm: SwiftTermSurface(theme: theme)
     }
 }
 
@@ -42,10 +45,17 @@ public final class GhosttySurface: NSObject, TerminalSurfaceProtocol, GhosttyInp
     public var onResizeRequest: ((Int, Int) -> Void)?
     public var onProtocolResponse: ((String) -> Void)?
     public var isReadyForOutput: Bool { attached != nil && view?.window != nil }
+    public var hasInputFocus: Bool {
+        guard isReadyForOutput, !finished, configurationIssue == nil,
+              let view, let window = view.window else { return false }
+        return window.isKeyWindow && window.isVisible && window.firstResponder === view
+            && !view.isHiddenOrHasHiddenAncestor && window.attachedSheet == nil
+    }
     public var pendingOutputByteCount: Int { session?.pendingOutputByteCount ?? 0 }
     public private(set) var configurationIssue: String?
 
     private var theme: TerminalSurfaceTheme
+    private var renderedBlinkCursor: Bool
     private var view: GhosttyInputView?
     private var failure: NSView?
     private var attached: TerminalSurface?
@@ -64,10 +74,16 @@ public final class GhosttySurface: NSObject, TerminalSurfaceProtocol, GhosttyInp
     var bracketedPaste: Bool { output.bracketedPaste }
     var applicationCursor: Bool { output.applicationCursor }
 
-    public init(theme: TerminalSurfaceTheme = .defaultDark) {
+    public init(theme: TerminalSurfaceTheme = .currentSystemTheme) {
         self.theme = theme
+        self.renderedBlinkCursor = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         super.init()
         resumeRendering()
+    }
+
+    private func currentGhosttyConfig() -> String {
+        renderedBlinkCursor = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        return theme.ghosttyConfig(blinkCursor: renderedBlinkCursor)
     }
 
     func send(_ text: String) {
@@ -85,9 +101,10 @@ public final class GhosttySurface: NSObject, TerminalSurfaceProtocol, GhosttyInp
         let grid = requestedGrid
         requestedGrid = nil
         if let grid, let view, let cellSize, isReadyForOutput, grid != (cols, rows) {
-            let padding = CGFloat(TerminalSurfaceTheme.ghosttyPadding * 2)
-            view.setBoundsSize(NSSize(width: CGFloat(grid.0) * cellSize.width + padding,
-                                      height: CGFloat(grid.1) * cellSize.height + padding))
+            let padX = CGFloat(TerminalSurfaceTheme.ghosttyPaddingX * 2)
+            let padY = CGFloat(TerminalSurfaceTheme.ghosttyPaddingY * 2)
+            view.setBoundsSize(NSSize(width: CGFloat(grid.0) * cellSize.width + padX,
+                                      height: CGFloat(grid.1) * cellSize.height + padY))
             view.fitToSize()
             session.receiveReplay(output.filter(data))
             Task { [weak self, weak view] in
@@ -103,10 +120,10 @@ public final class GhosttySurface: NSObject, TerminalSurfaceProtocol, GhosttyInp
 
     public func finish(code: Int?, signal: Int?) {
         guard !finished else { return }
+        session?.receive(Data("\u{1b}[?25l".utf8))
         finished = true
         inputEpoch &+= 1
-        let status = code ?? signal.map { 128 + Int(UInt8(clamping: $0)) } ?? 1
-        session?.finish(exitCode: UInt32(clamping: status), runtimeMilliseconds: 0)
+        view?.unmarkText()
     }
 
     public func setOutputBacklogHandler(highWater: Int, lowWater: Int, _ handler: (@Sendable (Bool) -> Void)?) {
@@ -180,11 +197,13 @@ public final class GhosttySurface: NSObject, TerminalSurfaceProtocol, GhosttyInp
 
     public func resumeRendering() {
         guard view == nil, failure == nil else { return }
-        installController(TerminalController(configSource: .generated(theme.ghosttyConfig), theme: .init()))
+        let config = currentGhosttyConfig()
+        installController(TerminalController(configSource: .generated(config), theme: .init()), expectedConfig: config)
     }
 
-    func installController(_ controller: TerminalController) {
-        guard controller.lastConfigurationIssue == nil, controller.renderedConfig == theme.ghosttyConfig else {
+    func installController(_ controller: TerminalController, expectedConfig: String? = nil) {
+        let expected = expectedConfig ?? currentGhosttyConfig()
+        guard controller.lastConfigurationIssue == nil, controller.renderedConfig == expected else {
             fail(controller.lastConfigurationIssue)
             return
         }
@@ -222,11 +241,13 @@ public final class GhosttySurface: NSObject, TerminalSurfaceProtocol, GhosttyInp
     }
 
     public func applyTheme(_ theme: TerminalSurfaceTheme) {
-        guard theme != self.theme else { return }
+        let blink = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        guard theme != self.theme || blink != renderedBlinkCursor else { return }
         self.theme = theme
         guard let controller = view?.controller else { return }
-        guard controller.updateConfigSource(.generated(theme.ghosttyConfig)),
-              controller.lastConfigurationIssue == nil, controller.renderedConfig == theme.ghosttyConfig else {
+        let config = currentGhosttyConfig()
+        guard controller.updateConfigSource(.generated(config)),
+              controller.lastConfigurationIssue == nil, controller.renderedConfig == config else {
             fail(controller.lastConfigurationIssue)
             return
         }
