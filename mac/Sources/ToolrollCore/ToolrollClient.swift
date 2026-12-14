@@ -2934,3 +2934,47 @@ public enum SSEParser {
         return LiveLeadTurn(room: room, turnId: turnId, status: status, text: text, tools: tools, done: done, ok: ok)
     }
 }
+
+public struct PhoneTerminalAccess: Decodable, Sendable {
+    public enum Level: String, CaseIterable, Decodable, Sendable {
+        case off, watch, control
+        public var label: String {
+            switch self {
+            case .off: "Off"
+            case .watch: "Watch"
+            case .control: "Watch and control"
+            }
+        }
+    }
+    public struct Row: Decodable, Identifiable, Sendable {
+        public let account, device, deviceName, name, project, principal: String
+        public let revision: Int
+        public let before: Level
+        public let previousRelay, approvedRelay: String?
+        public var id: String { "\(principal):\(revision):\(deviceName):\(approvedRelay ?? "")" }
+    }
+    public let enabled: Bool
+    public let rows: [Row]
+}
+
+extension ToolrollClient {
+    public func phoneTerminalAccess() async throws -> PhoneTerminalAccess {
+        guard transport.isLocalSession else { throw ToolrollClientError.fullSignInNeeded("Open Settings on your Mac.") }
+        return try await send(makeRequest(path: "/settings/phone?terminals=1"), as: PhoneTerminalAccess.self, allowRedirects: false)
+    }
+
+    public func changePhoneTerminalAccess(_ row: PhoneTerminalAccess.Row, level: PhoneTerminalAccess.Level,
+                                          relay: Bool, password: String) async throws {
+        guard case .localSession(let local) = transport, local.account == row.account else { throw ToolrollClientError.unauthenticated }
+        let fields = [("csrf", local.csrf), ("account", row.account), ("device", row.device), ("deviceName", row.deviceName),
+            ("project", row.project), ("revision", String(row.revision)), ("principal", row.principal),
+            ("before", row.before.rawValue), ("previousRelay", row.previousRelay ?? ""), ("level", level.rawValue),
+            ("relay", relay && level != .off ? row.approvedRelay ?? "" : ""), ("password", password)]
+        let request = try makeRequest(path: "/settings/phone/terminals", method: "POST",
+            body: Data(Self.formEncoded(fields).utf8), contentType: "application/x-www-form-urlencoded")
+        struct Result: Decodable { let saved: Bool }
+        guard try await send(request, as: Result.self, allowRedirects: false).saved else {
+            throw ToolrollClientError.refused("Review terminal access again.")
+        }
+    }
+}
