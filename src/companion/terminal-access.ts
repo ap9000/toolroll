@@ -128,7 +128,10 @@ export function terminalAccess(runtime: ServerRuntime, host: TerminalHost) {
       } catch { return []; }
     });
     const terminals = host.list(p.accountName).flatMap(t => {
-      try { return [visible(p, route, t).meta]; } catch { return []; }
+      try {
+        const { meta } = visible(p, route, t);
+        return [{ ...meta, ...(meta.control ? { occupied: host.writerState(t.id)?.identity != null } : {}) }];
+      } catch { return []; }
     });
     return { projects, terminals };
   }
@@ -139,6 +142,15 @@ export function terminalAccess(runtime: ServerRuntime, host: TerminalHost) {
       keys.map(k => [k.credentialId, k.publicKeySpki, k.userHandle])]);
   }
 
-  return { project, read, change, visible, list, task, policy, subscribe };
+  function options(p: PairedDevicePrincipal) {
+    return actor.as(p, () => runtime.consoleProjects()).flatMap(repo => {
+      try {
+        const a = project(p, projectId(repo));
+        return [{ project: a.id, name: a.name, principal: a.principal, revision: a.revision, before: a.level,
+          previousRelay: a.relay, approvedRelay: typeof a.approvedRelay === "string" ? a.approvedRelay : null }];
+      } catch { return []; }
+    });
+  }
+  return { project, read, change, visible, list, task, policy, subscribe, options };
 }
 export type TerminalAccess = ReturnType<typeof terminalAccess>;

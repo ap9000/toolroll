@@ -227,6 +227,7 @@ export const CONSOLE_FORMS = {
   phonePair: formContract("POST /settings/phone/pair", ["password"]),
   phonePairing: formContract("POST /settings/phone/confirm, /settings/phone/cancel", ["pairing", "setup"]),
   phoneRemove: formContract("POST /settings/phone/remove", ["password", "device"]),
+  phoneTerminal: formContract("POST /settings/phone/terminals", ["password", "device", "deviceName", "account", "project", "principal", "revision", "before", "previousRelay", "level", "relay"]),
   phoneApprovals: formContract("POST /settings/phone/approvals", ["password", "device", "minutes"]),
   phonePasskeyEnable: formContract("POST /settings/phone/passkey/enable", ["password"]),
   phonePasskeyRevoke: formContract("POST /settings/phone/passkey/revoke", ["password", "credential"]),

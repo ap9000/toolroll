@@ -138,7 +138,7 @@ export interface PhoneSettingsDeps {
 }
 
 /** What the page is drawing on: the QR (the pair POST's answer only), or a problem to say first. */
-type PageOptions = { problem?: string; qr?: { payload: string; pairSessionId: string; expiresAtMs: number } };
+type PageOptions = { local?: boolean; problem?: string; qr?: { payload: string; pairSessionId: string; expiresAtMs: number } };
 
 export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store" | "clock" | "sendScreen" | "chromeFor" | "fastPrincipalOf">, deps: PhoneSettingsDeps) {
   const { store } = runtime;
@@ -324,6 +324,7 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
               : `Paired ${pairedOn(phone.pairedAt)} · ${seen} · Approvals: ${phoneApprovalWords(policy.minutes).toLowerCase()}`,
             state: phone.state,
             minutes: policy.minutes,
+            ...(options.local ? { terminalGrants: terminalRows(who, phone.deviceId, phone.name) } : {}),
             minuteChoices: PHONE_APPROVAL_WINDOWS.map(m => [String(m), windowChoice(m)] as const),
           };
         }),
@@ -375,7 +376,15 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
   };
 
   async function phonePage(ctx: HandlerContext): Promise<void> {
-    return render(ctx.response, 200, browserCaller(ctx.who));
+    const who = browserCaller(ctx.who);
+    const local = deps.terminalSettings?.runtime.fromThisComputer(ctx.request) === true;
+    if (ctx.url.searchParams.get("terminals") === "1") {
+      const rows = local ? listPhones(store, { accountName: who.name }, runtime.clock())
+        .flatMap(phone => phone.state === "retired" ? [] : terminalRows(who, phone.deviceId, phone.name)) : [];
+      ctx.response.setHeader("Cache-Control", "no-store");
+      return respond(ctx.response, 200, "application/json", JSON.stringify({ enabled: local && who.authority === "full" && store.isInstanceOperator(who.name), rows }));
+    }
+    return render(ctx.response, 200, who, { local });
   }
 
   /** GET /settings/phone/pairings/:id — this session's own pairing as JSON (PairingView), or 404 for any other. */
@@ -558,19 +567,65 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
     return redirect(ctx.response, "/settings/phone#phone-passkeys");
   }
 
+  function terminalPrincipal(who: CookieWho, deviceId: string) {
+    const identity = store.workspaceIdentity();
+    return { kind: "paired-device" as const, deviceId, accountName: who.name, workspaceId: identity.id,
+      recoveryGeneration: identity.recoveryGeneration, requestFromThisComputer: false as const };
+  }
+
+  function terminalRows(who: CookieWho, deviceId: string, name: string) {
+    const settings = deps.terminalSettings;
+    if (!settings || who.authority !== "full" || !store.isInstanceOperator(who.name)) return [];
+    return settings.access.options(terminalPrincipal(who, deviceId)).map(item => ({
+      ...item, device: deviceId, deviceName: name, account: who.name,
+    }));
+  }
+
+  async function terminalGrantAct(ctx: HandlerContext) {
+    const who = browserCaller(ctx.who);
+    const settings = deps.terminalSettings;
+    const native = ctx.request.headers?.accept === "application/json";
+    const problem = (status: number, message: string) => native
+      ? respond(ctx.response, status, "application/json", JSON.stringify({ error: message }))
+      : render(ctx.response, status, who, { problem: message, local: settings?.runtime.fromThisComputer(ctx.request) === true });
+    if (!settings || who.authority !== "full" || !settings.runtime.fromThisComputer(ctx.request))
+      return problem(403, "Change terminal access on this Mac.");
+    const form = readForm(ctx.posted, CONSOLE_FORMS.phoneTerminal);
+    const one = (key: Parameters<typeof form.get>[0]) => {
+      requireTerminal(form.getAll(key).length === 1);
+      return form.get(key)!;
+    };
+    let badPassword = false;
+    try {
+      const device = one("device"), project = one("project");
+      const level = one("level"), relay = one("relay") || null;
+      requireTerminal(level === "off" || level === "watch" || level === "control");
+      requireTerminal(form.getAll("password").length <= 1);
+      const p = terminalPrincipal(who, device);
+      const current = settings.access.project(p, project);
+      requireTerminal(String(current.revision) === one("revision"));
+      const edit: GrantChange = { device, project, principal: one("principal"), revision: current.revision,
+        before: current.level, previousRelay: current.relay, level, relay };
+      requireTerminal(current.level === one("before") && current.relay === (one("previousRelay") || null) &&
+        (current.level !== level || current.relay !== relay));
+      settings.access.change(p, edit, widening => {
+        const phone = listPhones(store, { accountName: who.name }, runtime.clock()).find(item => item.deviceId === device);
+        if (!phone || phone.name !== one("deviceName") || who.name !== one("account") ||
+            !settings.runtime.fromThisComputer(ctx.request) || rereadBrowser(settings.runtime, ctx.request, who)?.authority !== "full") return false;
+        badPassword = widening && (!hasPassword(who) || !passwordHolds(who, form.get("password") ?? ""));
+        return !badPassword;
+      });
+    } catch {
+      return badPassword ? problem(403, passwordProblem(who)) : problem(409, "Terminal access changed. Review it again.");
+    }
+    if (native) return respond(ctx.response, 200, "application/json", JSON.stringify({ saved: true }));
+    return redirect(ctx.response, "/settings/phone#phone-devices");
+  }
+
   return {
-    // Protected settings adapter for the forthcoming Mac review. Never registered as a phone RPC.
-    saveTerminalGrant(ctx: HandlerContext, edit: GrantChange, password: string) {
-      const settings = deps.terminalSettings;
-      const who = browserCaller(ctx.who);
-      requireTerminal(settings && who.authority === "full");
-      const identity = store.workspaceIdentity();
-      settings.access.change({ kind: "paired-device", deviceId: edit.device, accountName: who.name,
-        workspaceId: identity.id, recoveryGeneration: identity.recoveryGeneration, requestFromThisComputer: false }, edit, widening =>
-        rereadBrowser(settings.runtime, ctx.request, who)?.authority === "full" && (!widening || passwordHolds(who, password)));
-    },
     registrations: handlersOf("settings", {
       "settings.phone": phonePage,
+      "settings.phone-terminal": terminalGrantAct,
       "settings.phone-pairing": pairingJson,
       "settings.phone-access": accessAct,
       "settings.phone-pair": pairAct,
