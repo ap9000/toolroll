@@ -17,7 +17,7 @@ afterEach(async () => { if (root) await act(async () => root!.unmount()); root =
 async function mount(snapshot = fixture()) { const element = document.createElement('div'); document.body.append(element); root = createRoot(element); await act(async () => root!.render(createElement(FormToken.Provider, { value: 'csrf' }, createElement(TeamChat, { initial: snapshot, user: 'alex', csrf: 'csrf' })))); }
 const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>('button')].find(node => node.textContent === text)!;
 test('idle room opens a stream and never sends a model request', async () => {
-  const fetcher = vi.fn(async (_url: string, _init?: RequestInit) => new Response('{}', { status: 404 })); vi.stubGlobal('fetch', fetcher);
+  const fetcher = vi.fn<(url: string, init?: RequestInit) => Promise<Response>>(async () => new Response('{}', { status: 404 })); vi.stubGlobal('fetch', fetcher);
   // The one read is the thread's own window (decisions and the read mark), a GET; nothing is posted, so no model runs.
   await mount(); expect(Events.latest.url).toBe('/live?room=team%3Fconversation%3Droom');
   expect(fetcher.mock.calls.map(([url, init]) => [url, init?.method ?? 'GET', init?.body ?? null])).toEqual([['/engine/chat/thread/team%3Aroom?limit=20', 'GET', null]]); expect(document.body.textContent).toContain('Shared'); expect(document.body.textContent).toContain('What would you like to work on?');
