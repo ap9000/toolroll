@@ -23,16 +23,20 @@ public final class DesktopNotifier: NSObject, @preconcurrency UNUserNotification
     }
 
     public func updateDockBadge(needsCount: Int) {
-        NSApp.dockTile.badgeLabel = needsCount > 0 ? "\(needsCount)" : nil
+        updateDockBadge(count: needsCount)
     }
 
-    public func notify(taskId: String, title: String, subtitle: String, body: String) {
+    public func updateDockBadge(count: Int) {
+        NSApp.dockTile.badgeLabel = count > 0 ? "\(count)" : nil
+    }
+
+    public func notify(taskId: String, title: String, subtitle: String, body: String, playSound: Bool = true) {
         guard isBundledApp else { return }
         let content = UNMutableNotificationContent()
         content.title = title
         content.subtitle = subtitle
         content.body = body
-        content.sound = .default
+        content.sound = playSound ? .default : nil
         content.userInfo = ["taskId": taskId]
 
         let req = UNNotificationRequest(
@@ -43,13 +47,13 @@ public final class DesktopNotifier: NSObject, @preconcurrency UNUserNotification
         UNUserNotificationCenter.current().add(req)
     }
 
-    public func notifyDirectChat(threadId: String, title: String, subtitle: String, body: String) {
+    public func notifyDirectChat(threadId: String, title: String, subtitle: String, body: String, playSound: Bool = true) {
         guard isBundledApp else { return }
         let content = UNMutableNotificationContent()
         content.title = title
         content.subtitle = subtitle
         content.body = body
-        content.sound = .default
+        content.sound = playSound ? .default : nil
         content.userInfo = ["chatThreadId": threadId]
 
         let req = UNNotificationRequest(
@@ -64,7 +68,7 @@ public final class DesktopNotifier: NSObject, @preconcurrency UNUserNotification
         _ center: UNUserNotificationCenter,
         willPresent notification: UNNotification
     ) async -> UNNotificationPresentationOptions {
-        return [.banner, .sound]
+        notification.request.content.sound != nil ? [.banner, .sound] : [.banner]
     }
 
     public func userNotificationCenter(

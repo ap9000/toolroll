@@ -102,6 +102,7 @@ struct LiveTerminalPaneView: View {
     @Bindable var store: WorkbenchStore
     @Bindable var session: LiveTerminalSession
     var inMainPane: Bool = false
+    var embeddedInCard: Bool = false
     @State private var selectedProgram: String = "shell"
     @State private var finding = false
     @State private var query = ""
@@ -168,7 +169,51 @@ struct LiveTerminalPaneView: View {
         return dirs.contains { FileManager.default.isExecutableFile(atPath: "\($0)/\(name)") }
     }
 
+    private var terminalProgramName: String {
+        switch selectedProgram.lowercased() {
+        case "claude": "Claude Code"
+        case "codex": "Codex"
+        case "antigravity": "Antigravity"
+        default: "Terminal"
+        }
+    }
+
+    private var terminalProgramSymbol: String {
+        switch selectedProgram.lowercased() {
+        case "claude": "sparkles"
+        case "codex": "cpu"
+        default: "terminal"
+        }
+    }
+
+    private var terminalFolder: String? {
+        store.selectedRow?.project ?? store.activeProject ?? store.selectedProject
+    }
+
     var body: some View {
+        if embeddedInCard {
+            terminalBody
+        } else {
+            ThreadPaneCard(
+                symbol: terminalProgramSymbol,
+                name: terminalProgramName,
+                folder: terminalFolder,
+                isFocused: true,
+                isZoomed: inMainPane && store.paneWorkspace.zoomedPaneId != nil,
+                canClose: inMainPane ? store.paneWorkspace.canClose() : true,
+                onSplitRight: inMainPane ? { store.splitPaneRight() } : nil,
+                onSplitDown: inMainPane ? { store.splitPaneDown() } : nil,
+                onToggleZoom: inMainPane && store.paneWorkspace.isSplit ? { store.toggleZoomPane() } : nil,
+                onClose: inMainPane ? { store.closeFocusedPane() } : { store.isInspectorVisible = false }
+            ) {
+                terminalBody
+            }
+            .padding(PaneSplitCanvasView<EmptyView>.paneGap)
+            .background(ToolrollPalette.ground)
+        }
+    }
+
+    private var terminalBody: some View {
         VStack(spacing: 0) {
             leaseControlBar
             if finding { findBar }

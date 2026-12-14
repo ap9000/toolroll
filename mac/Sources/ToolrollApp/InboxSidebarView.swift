@@ -407,7 +407,9 @@ public struct InboxSidebarView: View {
             Task { await store.handleRowClick(row) }
         } label: {
             HStack(spacing: 7) {
-                StatusGlyph(tone: row.displayTone)
+                if store.notificationPreferences.showsListBadge(for: row.displayTone.workTone) {
+                    StatusGlyph(tone: row.displayTone, bounce: store.newlyNeedsYouBounceCounts[row.id] ?? 0)
+                }
                 Text(row.title)
                     .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
                     .tracking(-0.1)
@@ -448,7 +450,7 @@ public struct InboxSidebarView: View {
             store.selectChatThread(thread.id)
         } label: {
             HStack(alignment: .center, spacing: 7) {
-                if isRunning {
+                if isRunning && store.notificationPreferences.working.listBadge {
                     StatusGlyph(tone: .running)
                         .frame(width: 20, height: 20)
                 } else {
@@ -617,8 +619,11 @@ private struct SidebarHoverPeekTaskRow: View {
             Task { await store.handleRowClick(row) }
         } label: {
             VStack(alignment: .leading, spacing: 2.5) {
+                let showsGlyph = store.notificationPreferences.showsListBadge(for: row.displayTone.workTone)
                 HStack(alignment: .top, spacing: 7) {
-                    StatusGlyph(tone: row.displayTone)
+                    if showsGlyph {
+                        StatusGlyph(tone: row.displayTone, bounce: store.newlyNeedsYouBounceCounts[row.id] ?? 0)
+                    }
                     Text(row.title)
                         .font(.body.weight(isSelected ? .semibold : .regular))
                         .tracking(-0.1)
@@ -639,7 +644,7 @@ private struct SidebarHoverPeekTaskRow: View {
                     }
                     Spacer()
                 }
-                .padding(.leading, 23)
+                .padding(.leading, showsGlyph ? 23 : 0)
             }
             .padding(.horizontal, 9)
             .padding(.vertical, WorkspaceThemeEngine.shared.config.isCompact ? 5 : 6.5)
