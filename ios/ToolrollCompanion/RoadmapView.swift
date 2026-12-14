@@ -14,6 +14,43 @@ enum RoadmapRoute: Hashable {
     case diff(DiffRoute)
 }
 
+struct RoadmapRowActions<Actions: View>: ViewModifier {
+    let appState: CompanionAppState
+    let card: RoadmapCard
+    let canEdit: Bool
+    let archived: Bool
+    let request: CompanionRoadmapBoardRequest
+    var parent: String? = nil
+    @ViewBuilder var actions: () -> Actions
+
+    func body(content: Content) -> some View {
+        let key = "roadmap:" + card.id
+        content.modifier(ListActions(app: appState, id: key, title: card.title, link: appState.listURL("/roadmap/" + card.id),
+                              archived: archived, canFile: canEdit, canSwipe: card.schemaId != "security-finding@1",
+                              deleteDetail: "Moves this item to Archived for everyone. Turn on Show archived to restore it.",
+                              file: { operation, swipe in
+            let session = appState.canvasSession
+            if appState.usesDemoData {
+                try await appState.setListItem(key, to: operation == .restore ? .normal : operation == .delete ? .deleted : .archived)
+            } else if operation == .restore {
+                let change = CompanionRoadmapUpdateRequest(itemId: card.id, version: card.version, archived: false,
+                                                            idempotencyKey: UUID().uuidString)
+                let result = await appState.updateRoadmapItem(change, reload: request)
+                if !result.ok { throw ApprovalLocalRefusal(result.message ?? "Couldn't restore this item.") }
+            } else {
+                let result = await appState.archiveRoadmapItem(itemId: card.id, version: card.version, fromSwipe: swipe,
+                    reason: operation == .delete ? "Deleted from iPhone" : nil, reload: request)
+                if !result.ok { throw ApprovalLocalRefusal(result.message ?? "Couldn't archive this item.") }
+            }
+            if let parent, session == appState.canvasSession, !appState.usesDemoData {
+                await appState.loadRoadmapItem(id: parent, quiet: true)
+            }
+        }) {
+            actions()
+        } preview: { EmptyView() })
+    }
+}
+
 // MARK: - iPhone 3rd Tab: Roadmap (Grouped List + Swipe Actions + Board Pager + Quick-Add)
 
 struct RoadmapView: View {
@@ -22,6 +59,7 @@ struct RoadmapView: View {
     @State private var layout: RoadmapLayoutMode = .list
     @State private var groupBy: RoadmapGroupBy = .column
     @State private var sort: RoadmapOrdering = .manual
+    @State private var includeArchived = false
     @State private var showCompleted: Bool = true
     @State private var selectedRepo: String? = nil
     @State private var selectedPriority: Int? = nil
@@ -33,7 +71,6 @@ struct RoadmapView: View {
     @State private var showDisplaySheet = false
     @State private var showQuickAdd = false
     @State private var activeDraft: CompanionRoadmapDraft? = nil
-    @State private var moveTargetCard: RoadmapCard? = nil
     @State private var promoteTargetCard: RoadmapCard? = nil
     @State private var hapticCount = 0
 
@@ -45,10 +82,12 @@ struct RoadmapView: View {
             repo: selectedRepo,
             q: searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : searchText.trimmingCharacters(in: .whitespacesAndNewlines),
             priorities: selectedPriority.map { [$0] },
+            includeArchived: includeArchived,
             groupBy: groupBy,
             sort: sort,
             orderCompletedByRecency: true,
-            showCompleted: showCompleted
+            showCompleted: showCompleted,
+            showSubItems: includeArchived ? true : nil
         )
     }
 
@@ -108,7 +147,8 @@ struct RoadmapView: View {
                         appState: appState,
                         itemId: id,
                         reloadRequest: boardRequest,
-                        onOpenTask: { taskId in path.append(.task(taskId)) }
+                        onOpenTask: { taskId in path.append(.task(taskId)) },
+                        onOpenItem: { id in path.append(.item(id)) }
                     )
                 case .task(let taskId):
                     TaskDetailView(appState: appState, taskId: taskId)
@@ -148,6 +188,7 @@ struct RoadmapView: View {
                 groupBy: $groupBy,
                 sort: $sort,
                 showCompleted: $showCompleted,
+                includeArchived: $includeArchived,
                 selectedRepo: $selectedRepo,
                 selectedPriority: $selectedPriority,
                 projects: state.value?.projects ?? []
@@ -164,25 +205,6 @@ struct RoadmapView: View {
                 hapticCount += 1
                 path.append(.task(taskId))
             }
-        }
-        .confirmationDialog(
-            "Move “\(moveTargetCard?.title ?? "")”",
-            isPresented: Binding(get: { moveTargetCard != nil }, set: { if !$0 { moveTargetCard = nil } }),
-            titleVisibility: .visible
-        ) {
-            if let card = moveTargetCard, let cols = state.value?.columns {
-                ForEach(cols) { col in
-                    Button(col.name) {
-                        Task {
-                            let res = await appState.moveRoadmapItem(
-                                itemId: card.id, toColumn: col.id, version: card.version, reload: boardRequest
-                            )
-                            if res.ok { hapticCount += 1 }
-                        }
-                    }
-                }
-            }
-            Button("Cancel", role: .cancel) {}
         }
         .sensoryFeedback(.impact(weight: .light), trigger: hapticCount)
     }
@@ -274,7 +296,7 @@ struct RoadmapView: View {
     }
 
     private var hasActiveFilters: Bool {
-        selectedRepo != nil || selectedPriority != nil || groupBy != .column || sort != .manual || !showCompleted
+        selectedRepo != nil || selectedPriority != nil || groupBy != .column || sort != .manual || !showCompleted || includeArchived
     }
 
     private func noticeBanner(_ text: String) -> some View {
@@ -343,7 +365,7 @@ struct RoadmapView: View {
     private func groupedListView(_ board: RoadmapBoardResponse) -> some View {
         let roleMap = Dictionary(uniqueKeysWithValues: board.columns.map { ($0.id, $0.role) })
         return List {
-            if displayedGroups.allSatisfy({ $0.items.isEmpty }) {
+            if displayedGroups.allSatisfy({ ordered($0.items).isEmpty }) {
                 Section {
                     VStack(spacing: 8) {
                         Text("No roadmap items match")
@@ -365,63 +387,10 @@ struct RoadmapView: View {
                     let isCollapsed = collapsedGroups.contains(group.id)
                     Section {
                         if !isCollapsed {
-                            ForEach(group.items) { card in
-                                Button {
-                                    path.append(.item(card.id))
-                                } label: {
-                                    groupedRow(card, role: roleMap[card.columnId] ?? "inbox")
-                                }
-                                .buttonStyle(.plain)
-                                .listRowBackground(ToolrollTheme.surface)
-                                .listRowSeparatorTint(ToolrollTheme.hairline)
-                                .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                                    if board.canEdit {
-                                        Button {
-                                            moveTargetCard = card
-                                        } label: {
-                                            Label("Move", systemImage: "arrow.right.square")
-                                        }
-                                        .tint(ToolrollTheme.ink)
-
-                                        Button {
-                                            let nextP = RoadmapPriorityLabel.nextCycle(card.priority)
-                                            Task {
-                                                let req = CompanionRoadmapUpdateRequest(
-                                                    itemId: card.id, version: card.version, priority: nextP, idempotencyKey: UUID().uuidString
-                                                )
-                                                let res = await appState.updateRoadmapItem(req, reload: boardRequest)
-                                                if res.ok { hapticCount += 1 }
-                                            }
-                                        } label: {
-                                            Label("Priority", systemImage: "chart.bar")
-                                        }
-                                        .tint(ToolrollTheme.muted)
-                                    }
-                                }
-                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                    if board.canEdit {
-                                        Button(role: .destructive) {
-                                            Task {
-                                                let res = await appState.archiveRoadmapItem(
-                                                    itemId: card.id, version: card.version, fromSwipe: true, reload: boardRequest
-                                                )
-                                                if res.ok { hapticCount += 1 }
-                                            }
-                                        } label: {
-                                            Label("Archive", systemImage: "archivebox")
-                                        }
-
-                                        Button {
-                                            dismissKeyboard(); promoteTargetCard = card
-                                        } label: {
-                                            Label("Task", systemImage: "arrow.up.right.square")
-                                        }
-                                        .tint(appearance.signal)
-                                    }
-                                }
-                                .contextMenu {
-                                    roadmapCardMenu(card, columns: board.columns, canEdit: board.canEdit)
-                                }
+                            ForEach(ordered(group.items)) { card in
+                                cardButton(card, board: board, role: roleMap[card.columnId] ?? "inbox", boardLayout: false)
+                                    .listRowBackground(ToolrollTheme.surface)
+                                    .listRowSeparatorTint(ToolrollTheme.hairline)
                             }
 
                             if group.hasMore {
@@ -557,38 +526,25 @@ struct RoadmapView: View {
 
             TabView(selection: Binding(get: { activeId }, set: { selectedBoardColumn = $0 })) {
                 ForEach(columns) { col in
-                    ScrollView {
-                        LazyVStack(spacing: 10) {
-                            if col.items.isEmpty {
-                                Text("Nothing in \(col.name)")
-                                    .font(.subheadline)
-                                    .foregroundStyle(ToolrollTheme.muted)
-                                    .frame(maxWidth: .infinity, minHeight: 140)
-                            } else {
-                                ForEach(col.items) { card in
-                                    Button {
-                                        path.append(.item(card.id))
-                                    } label: {
-                                        RoadmapBoardCardView(card: card, columnRole: col.role)
-                                    }
-                                    .buttonStyle(.plain)
-                                    .contextMenu {
-                                        roadmapCardMenu(card, columns: columns, canEdit: board.canEdit)
-                                    }
-                                }
-                                if col.hasMore {
-                                    Button("Load more") {
-                                        Task {
-                                            await appState.loadMoreRoadmapGroup(groupId: col.id, isColumn: true, request: boardRequest)
-                                        }
-                                    }
-                                    .buttonStyle(OutlineButtonStyle())
-                                    .padding(.top, 4)
+                    List {
+                        if ordered(col.items).isEmpty {
+                            Text("Nothing in \(col.name)").foregroundStyle(.secondary)
+                        }
+                        ForEach(ordered(col.items)) { card in
+                            cardButton(card, board: board, role: col.role, boardLayout: true)
+                                .listRowSeparator(.hidden)
+                                .listRowBackground(Color.clear)
+                        }
+                        if col.hasMore {
+                            Button("Load more") {
+                                Task {
+                                    await appState.loadMoreRoadmapGroup(groupId: col.id, isColumn: true, request: boardRequest)
                                 }
                             }
                         }
-                        .padding(16)
                     }
+                    .listStyle(.plain)
+                    .scrollContentBackground(.hidden)
                     .refreshable {
                         await appState.loadRoadmap(boardRequest, quiet: true)
                     }
@@ -597,6 +553,33 @@ struct RoadmapView: View {
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
         }
+    }
+
+    private func ordered(_ cards: [RoadmapCard]) -> [RoadmapCard] {
+        let lists = appState.lists
+        let visible = cards.filter { !appState.usesDemoData || includeArchived || !lists["roadmap:" + $0.id].hidden }
+        return lists.ordered(visible) { "roadmap:" + $0.id }
+    }
+
+    private func cardButton(_ card: RoadmapCard, board: RoadmapBoardResponse, role: String, boardLayout: Bool) -> some View {
+        let key = "roadmap:" + card.id
+        let archived = card.archivedAt != nil || (appState.usesDemoData && appState.lists[key].hidden)
+        return Button { path.append(.item(card.id)) } label: {
+            HStack {
+                if archived {
+                    Image(systemName: "archivebox").accessibilityLabel("Archived")
+                } else {
+                    RowPin(appState.lists[key] == .pinned)
+                }
+                if boardLayout { RoadmapBoardCardView(card: card, columnRole: role) }
+                else { groupedRow(card, role: role) }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .modifier(RoadmapRowActions(appState: appState, card: card, canEdit: board.canEdit, archived: archived, request: boardRequest) {
+            roadmapCardMenu(card, columns: board.columns, canEdit: board.canEdit && !archived)
+        })
     }
 
     @ViewBuilder
@@ -637,16 +620,16 @@ struct RoadmapView: View {
             } label: {
                 Label("Turn into task", systemImage: "arrow.right.circle")
             }
-            Divider()
-            Button(role: .destructive) {
-                Task {
-                    let res = await appState.archiveRoadmapItem(
-                        itemId: card.id, version: card.version, fromSwipe: false, reload: boardRequest
-                    )
-                    if res.ok { hapticCount += 1 }
+            if let projects = state.value?.projects, projects.contains(where: { $0.path != card.repo }) {
+                Menu("Move to project") {
+                    ForEach(projects.filter { $0.path != card.repo }, id: \.path) { project in
+                        Button(project.name) {
+                            let change = CompanionRoadmapUpdateRequest(itemId: card.id, version: card.version,
+                                                                       repo: project.path, idempotencyKey: UUID().uuidString)
+                            Task { await appState.updateRoadmapItem(change, reload: boardRequest) }
+                        }
+                    }
                 }
-            } label: {
-                Label("Archive", systemImage: "archivebox")
             }
         }
     }
