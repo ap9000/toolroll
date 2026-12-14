@@ -21,7 +21,9 @@ private struct ProofConfig {
             return args[i + 1]
         }
         let defaultOut = ProcessInfo.processInfo.environment["TOOLROLL_PROOF_OUT"]
-            ?? "/private/tmp/claude-501/-Users-alekseypelletier-Documents/b4bb9d19-f998-4f13-a8ed-6f816090a863/scratchpad/ghostty/shots-neon"
+            ?? FileManager.default.temporaryDirectory
+                .appendingPathComponent("toolroll-terminal-proof-\(UUID().uuidString)", isDirectory: true)
+                .path
         return ProofConfig(
             outDir: URL(fileURLWithPath: value(for: "--out") ?? defaultOut, isDirectory: true),
             engine: value(for: "--engine") ?? "both",
@@ -221,7 +223,7 @@ private func buildLsOutput() -> String {
         lines = raw.split(separator: "\n").prefix(14).map(String.init)
     }
     var out = "\u{1b}[2J\u{1b}[H"
-    out += "\u{1b}[1;34m~/Developer/so-ghostty\u{1b}[0m \u{1b}[32m(ghostty-0180)\u{1b}[0m $ ls --color=always -la\r\n"
+    out += "\u{1b}[1;34m~/project\u{1b}[0m \u{1b}[32m(main)\u{1b}[0m $ ls --color=always -la\r\n"
     if lines.isEmpty {
         out += "\u{1b}[1;34mSources\u{1b}[0m  \u{1b}[1;34mTests\u{1b}[0m  \u{1b}[32mbuild-app.sh\u{1b}[0m  Package.swift  README.md\r\n"
     } else {

@@ -80,7 +80,7 @@ elif [[ "${TOOLROLL_GHOSTTY_FETCH:-}" == "1" ]]; then
   "$SCRIPT_DIR/scripts/seed-ghostty.sh" --fetch
 fi
 
-SWIFT_BUILD_ARGS=(-c release)
+SWIFT_BUILD_ARGS=(-c release --product ToolrollApp)
 if [[ "$PREPARE_VERIFICATION" -eq 1 ]]; then
   if [[ "$REQUIRE_SIGNING" -eq 1 || -n "$PAIRING_PROFILE" ]]; then
     echo "The verification build is signed separately in CI." >&2
@@ -89,23 +89,41 @@ if [[ "$PREPARE_VERIFICATION" -eq 1 ]]; then
   APP_OUT="$SCRIPT_DIR/build/verification/Toolroll.app"
   SWIFT_BUILD_ARGS+=(--force-resolved-versions --scratch-path "$SCRIPT_DIR/.build/verification" -Xswiftc -DCU_SIGNED_VERIFICATION)
 fi
+
+ARM64_BIN=""
+X86_64_BIN=""
+X86_64_BIN_DIR=""
 if [[ "$UNIVERSAL" -eq 1 ]]; then
-  echo "==> Building ToolrollApp (release, universal arm64 + x86_64)..."
-  SWIFT_BUILD_ARGS+=(--arch arm64 --arch x86_64)
-elif [[ -n "$TARGET_ARCH" ]]; then
-  echo "==> Building ToolrollApp (release, $TARGET_ARCH)..."
-  SWIFT_BUILD_ARGS+=(--arch "$TARGET_ARCH")
+  echo "==> Building ToolrollApp (release, arm64)..."
+  swift build "${SWIFT_BUILD_ARGS[@]}" --arch arm64
+  echo "==> Building ToolrollApp (release, x86_64)..."
+  swift build "${SWIFT_BUILD_ARGS[@]}" --arch x86_64
+  BIN_DIR="$(swift build "${SWIFT_BUILD_ARGS[@]}" --arch arm64 --show-bin-path)"
+  X86_64_BIN_DIR="$(swift build "${SWIFT_BUILD_ARGS[@]}" --arch x86_64 --show-bin-path)"
+  ARM64_BIN="$BIN_DIR/ToolrollApp"
+  X86_64_BIN="$X86_64_BIN_DIR/ToolrollApp"
+  if [[ ! -x "$ARM64_BIN" ]]; then
+    echo "error: built arm64 binary not found at $ARM64_BIN" >&2
+    exit 1
+  fi
+  if [[ ! -x "$X86_64_BIN" ]]; then
+    echo "error: built x86_64 binary not found at $X86_64_BIN" >&2
+    exit 1
+  fi
 else
-  echo "==> Building ToolrollApp (release)..."
-fi
-
-swift build "${SWIFT_BUILD_ARGS[@]}"
-
-BIN_DIR="$(swift build "${SWIFT_BUILD_ARGS[@]}" --show-bin-path)"
-BIN_PATH="$BIN_DIR/ToolrollApp"
-if [[ ! -x "$BIN_PATH" ]]; then
-  echo "error: built binary not found at $BIN_PATH" >&2
-  exit 1
+  if [[ -n "$TARGET_ARCH" ]]; then
+    echo "==> Building ToolrollApp (release, $TARGET_ARCH)..."
+    SWIFT_BUILD_ARGS+=(--arch "$TARGET_ARCH")
+  else
+    echo "==> Building ToolrollApp (release)..."
+  fi
+  swift build "${SWIFT_BUILD_ARGS[@]}"
+  BIN_DIR="$(swift build "${SWIFT_BUILD_ARGS[@]}" --show-bin-path)"
+  BIN_PATH="$BIN_DIR/ToolrollApp"
+  if [[ ! -x "$BIN_PATH" ]]; then
+    echo "error: built binary not found at $BIN_PATH" >&2
+    exit 1
+  fi
 fi
 
 APP_DIR="$APP_OUT"
@@ -117,15 +135,42 @@ rm -rf "$APP_DIR"
 mkdir -p "$MACOS_DIR" "$RESOURCES_DIR"
 cp "$REPO_ROOT/THIRD_PARTY_NOTICES.md" "$RESOURCES_DIR/"
 
-cp "$BIN_PATH" "$MACOS_DIR/ToolrollApp"
+if [[ "$UNIVERSAL" -eq 1 ]]; then
+  echo "==> Combining arm64 and x86_64 binaries with lipo..."
+  lipo -create "$ARM64_BIN" "$X86_64_BIN" -output "$MACOS_DIR/ToolrollApp"
+else
+  cp "$BIN_PATH" "$MACOS_DIR/ToolrollApp"
+fi
 chmod +x "$MACOS_DIR/ToolrollApp"
 
+if [[ "$UNIVERSAL" -eq 1 ]]; then
+  if ! lipo "$MACOS_DIR/ToolrollApp" -verify_arch arm64 x86_64; then
+    echo "error: universal executable verification failed for $MACOS_DIR/ToolrollApp" >&2
+    exit 1
+  fi
+fi
+
+shopt -s nullglob
 ghostty_bundles=("$BIN_DIR"/*_GhosttyTerminal.bundle)
+if [[ "$UNIVERSAL" -eq 1 ]]; then
+  x86_64_ghostty_bundles=("$X86_64_BIN_DIR"/*_GhosttyTerminal.bundle)
+  if [[ ${#x86_64_ghostty_bundles[@]} -ne 1 || ! -d "${x86_64_ghostty_bundles[0]}" ]]; then
+    echo "error: expected one GhosttyTerminal resource bundle in $X86_64_BIN_DIR" >&2
+    exit 1
+  fi
+fi
+shopt -u nullglob
 if [[ ${#ghostty_bundles[@]} -ne 1 || ! -d "${ghostty_bundles[0]}" ]]; then
   echo "error: expected one GhosttyTerminal resource bundle in $BIN_DIR" >&2
   exit 1
 fi
-ditto "${ghostty_bundles[0]}" "$RESOURCES_DIR/$(basename "${ghostty_bundles[0]}")"
+GHOSTTY_BUNDLE_NAME="$(basename "${ghostty_bundles[0]}")"
+ditto "${ghostty_bundles[0]}" "$RESOURCES_DIR/$GHOSTTY_BUNDLE_NAME"
+
+if [[ ! -f "$RESOURCES_DIR/THIRD_PARTY_NOTICES.md" || ! -f "$RESOURCES_DIR/$GHOSTTY_BUNDLE_NAME/Info.plist" || ! -f "$RESOURCES_DIR/$GHOSTTY_BUNDLE_NAME/terminfo/67/ghostty" ]]; then
+  echo "error: packaged resources verification failed in $RESOURCES_DIR" >&2
+  exit 1
+fi
 
 ICON_SRC="$SCRIPT_DIR/Assets/AppIcon.icns"
 if [[ -f "$ICON_SRC" ]]; then
