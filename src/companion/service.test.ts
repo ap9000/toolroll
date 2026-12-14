@@ -15,6 +15,7 @@ import { addApprover } from "../scope.js";
 import { openStore, type Store } from "../store.js";
 import type { CompanionReadHandlers, PairingQrPayload } from "./daemon.js";
 import { startReferenceRelay, type RunningReferenceRelay } from "./relay-server.js";
+import { phoneTerminal } from "../../test/phone-terminal.js";
 import { encodeFrame, FrameType } from "./framing.js";
 import { decodeRelayEnvelope, parseRelayToken, RelayOp } from "./relay-auth.js";
 import { CompanionService, describeRelayCode } from "./service.js";
@@ -381,13 +382,19 @@ describe("the reference relay survives malformed requests", () => {
 });
 
 /** A service with both paths: the direct listener on loopback (it reports a LAN address to phones) and a relay. */
-async function startBoth(store: Store, opts: { peerAddress?: string } = {}): Promise<{ service: CompanionService; direct: string }> {
+async function startBoth(store: Store, opts: { peerAddress?: string; terminal?: ReturnType<typeof phoneTerminal> } = {}): Promise<{ service: CompanionService; direct: string }> {
   accessNow = "projects:a,b";
   relay = await startReferenceRelay({ host: "127.0.0.1", port: 0 });
   const running = relay;
   cleanups.push(() => running.close());
+  const watch: NonNullable<CompanionReadHandlers["runWatchSubscribe"]> = (_p, _params, emit) => {
+    emit(Buffer.from('{"k":"say","n":1}'));
+    return { ok: true, unsubscribe() {} };
+  };
   const service = new CompanionService({
-    store, reads, direct: { port: 0, host: "127.0.0.1" }, hosted: relay.wsUrl, backoff: { first: 50, max: 200 },
+    ...(opts.terminal ? { terminals: opts.terminal.handlers, chat: { chatWatchSubscribe: watch } as never } : {}),
+    store, reads: opts.terminal ? { ...reads, runWatchSubscribe: watch, workspaceEvents: watch } : reads,
+    direct: { port: 0, host: "127.0.0.1" }, hosted: relay.wsUrl, backoff: { first: 50, max: 200 },
     lanAddresses: () => ["192.168.1.20"], tailnetIpv4: async () => "100.101.102.103",
     consoleUrl: () => "http://127.0.0.1:4180",
     ...(opts.peerAddress === undefined ? {} : { directPeerAddressOf: () => opts.peerAddress }),
@@ -862,4 +869,58 @@ describe("Bonjour advertisement", () => {
     expect(logs[0]).toContain("ENOENT");
     missing.stop();
   });
+});
+
+test("direct and hosted terminal watches share four slots, reject extra credit and detach on cancellation", async () => {
+  const store = testStore(), terminal = phoneTerminal(store);
+  cleanups.push(terminal.stop);
+  const { service, direct } = await startBoth(store, { terminal });
+  const phone = await pairPhone(service);
+  const identity = store.workspaceIdentity();
+  const p = { kind: "paired-device", deviceId: phone.deviceId, accountName: "owner", workspaceId: identity.id,
+    recoveryGeneration: identity.recoveryGeneration, requestFromThisComputer: false } as const;
+  const route = service.paths().find(path => path.kind === "hosted")!.url;
+  terminal.enable(route);
+  terminal.change(p, "watch");
+  const { id } = await terminal.host.start({ name: "owner", generation: generationOf(store) }, terminal.repo, "shell");
+  const old = await connectPhone(phone, direct);
+  await old.call("device.hello");
+  expect(await old.call("terminal.list.v1")).toMatchObject({ code: "route_not_allowed" });
+  old.wire.close();
+  for (const path of [direct, null]) {
+    const s = await connectPhone(phone, path);
+    expect(await s.call("device.hello", { features: ["terminals.v1"] })).toMatchObject({ result: { features: expect.arrayContaining(["terminals.v1"]) } });
+    if (!path) {
+      expect(await s.call("terminal.attach.v1", { terminal: id })).toMatchObject({ code: "not_found" });
+      terminal.change(p, "watch", route);
+    }
+    expect(await s.call("terminal.list.v1")).toMatchObject({ result: { terminals: [{ terminal: id }] } });
+    for (const method of ["run.watch.subscribe", "chat.watch.subscribe", "workspace.events"]) {
+      const streamId = await s.open(method, { run: "controlled" });
+      expect(await s.frame()).toMatchObject({ type: FrameType.CHUNK, streamId });
+    }
+    const streamId = await s.open("terminal.attach.v1", { terminal: id });
+    const first = await s.frame();
+    expect(first).toMatchObject({ type: FrameType.CHUNK, seq: 0, streamId });
+    expect(first!.payload[0]).toBe(1);
+    expect(terminal.host.controlState(id)?.controller).toBeNull();
+    expect(await s.call("run.watch.subscribe", { run: "controlled" })).toEqual({ ok: false, code: "too_many_streams" });
+    await s.credit(streamId, 8);
+    expect(await s.frame()).toMatchObject({ type: FrameType.ERROR, streamId });
+    await until(() => terminal.host.viewerCount(id) === 0);
+    const again = await s.open("terminal.attach.v1", { terminal: id });
+    expect(await s.frame()).toMatchObject({ type: FrameType.CHUNK, streamId: again });
+    await s.cancel(again);
+    await until(() => terminal.host.viewerCount(id) === 0);
+    expect(terminal.host.get(id)?.endedAt).toBeNull();
+    const forged = await s.open("terminal.attach.v1", { terminal: id });
+    await s.sendFrame({ type: FrameType.CHUNK, streamId: forged, seq: 0, payload: Buffer.from([5, 65]) });
+    let refusal;
+    do { refusal = await s.frame(); } while (refusal?.type === FrameType.CHUNK);
+    expect(refusal).toMatchObject({ type: FrameType.ERROR, streamId: forged });
+    expect(terminal.host.viewerCount(id)).toBe(0);
+    expect(terminal.input).toEqual([]);
+    expect(await s.call("terminal.list.v1")).toMatchObject({ ok: true });
+    s.wire.close();
+  }
 });

@@ -18,6 +18,11 @@
  * message must be `device.hello`; a live session that loses standing gets a stream-0 ERROR and closes 4403.
  */
 
+import { TerminalRelayBudget } from "./terminal-stream.js";
+import { strictJsonParse } from "../converse.js";
+import { PHONE_QUEUE_BYTES } from "../live-terminal.js";
+import { TerminalConnection, TERMINAL_FEATURE, TERMINAL_METHODS, type TerminalHandlers } from "./terminals.js";
+import { TerminalRefusal } from "./terminal-access.js";
 import { randomUUID, timingSafeEqual } from "node:crypto";
 import { recordPhoneConnection } from "../mac-permission-status.js";
 import type { Store } from "../store.js";
@@ -429,15 +434,17 @@ export interface PeerLink {
   /** Downstream pacing for the whole link (the hosted relay's aggregate budget). Present only on hosted links: each
    * phone connection on such a link also gets its own bucket. */
   readonly pacing?: TokenBucket;
+  readonly relay?: string;
   /** Phone connections this link may carry at once (relay links: MAX_PEERS_PER_RELAY_LINK). */
   readonly maxPeers?: number;
 }
 
 /** A relay socket as a link: frames ride PEER_DATA envelopes, a drop is a PEER_CLOSE. */
-export function relayEnvelopeLink(id: string, sendEnvelope: (envelope: Buffer) => void, opts: { backlog?: { bytes: () => number; limit: number }; pacing?: TokenBucket } = {}): PeerLink {
+export function relayEnvelopeLink(id: string, sendEnvelope: (envelope: Buffer) => void, opts: { relay?: string; backlog?: { bytes: () => number; limit: number }; pacing?: TokenBucket } = {}): PeerLink {
   return {
     id,
     maxPeers: MAX_PEERS_PER_RELAY_LINK,
+    ...(opts.relay ? { relay: opts.relay } : {}),
     ...(opts.backlog === undefined ? {} : { backlog: opts.backlog.bytes, backlogLimit: opts.backlog.limit }),
     ...(opts.pacing === undefined ? {} : { pacing: opts.pacing }),
     send: (connId, payload) => sendEnvelope(encodeRelayEnvelope({ op: RelayOp.PEER_DATA, connId, payload })),
@@ -472,6 +479,9 @@ interface ActivePeerConn {
   streamGuard: CompanionStreamGuard;
   unaryPacers: Map<number, UnaryResponsePacer>;
   watchStreams: Map<number, WatchEntry>;
+  terminals?: TerminalConnection;
+  terminalId?: number;
+  terminalValid: Map<number, () => boolean>;
   /** Each open stream's access fingerprint when its read began (accessSignature). */
   streamAccess: Map<number, string>;
   /** Downstream pacing for this connection (hosted links only). */
@@ -561,6 +571,7 @@ export interface CompanionDaemonOptions {
   push?: CompanionPushHandlers;
   /** Toolroll's own update RPCs (`update.*.v1`, standing instance operators only, passkey-gated). */
   update?: CompanionUpdateHandlers;
+  terminals?: TerminalHandlers;
   /** The single relay link of a one-relay setup (tests, the reference relay). Links are otherwise passed per call. */
   sendToRelay?: (envelope: Buffer) => void;
   /** A pairing was confirmed and its PENDING row saved: every connected hosted relay must admit the phone before it is
@@ -599,6 +610,8 @@ export class CompanionDaemonEngine {
   private readonly browser: CompanionBrowserHandlers | null;
   private readonly push: CompanionPushHandlers | null;
   private readonly update: CompanionUpdateHandlers | null;
+  private readonly terminals: TerminalHandlers | undefined;
+  private readonly upstream = new Map<string, TerminalRelayBudget>();
   private readonly defaultLink: PeerLink | null;
   private readonly onDeviceRegistered: ((deviceId: string, deviceRelayPubB64: string) => Promise<void> | void) | undefined;
   private readonly onDeviceRevoked: ((deviceId: string) => Promise<void> | void) | undefined;
@@ -630,6 +643,7 @@ export class CompanionDaemonEngine {
     this.browser = opts.browser ?? null;
     this.push = opts.push ?? null;
     this.update = opts.update ?? null;
+    this.terminals = opts.terminals;
     this.defaultLink = opts.sendToRelay === undefined ? null : relayEnvelopeLink("relay", opts.sendToRelay);
     this.onDeviceRegistered = opts.onDeviceRegistered;
     this.onDeviceRevoked = opts.onDeviceRevoked;
@@ -988,7 +1002,7 @@ export class CompanionDaemonEngine {
       pairProof: null,
       streamGuard: new CompanionStreamGuard(this.globalBudget),
       unaryPacers: new Map(),
-      watchStreams: new Map(),
+      watchStreams: new Map(), terminalValid: new Map(),
       streamAccess: new Map(),
       bucket: link.pacing === undefined ? null : new TokenBucket(this.pacingPerConnection.ratePerMin, this.pacingPerConnection.burst, now),
       waiting: [],
@@ -1351,6 +1365,10 @@ export class CompanionDaemonEngine {
 
   /** The stream's read-time access still holds (no fingerprint taken: nothing to compare). */
   private accessHolds(peer: ActivePeerConn, streamId: number): boolean {
+    const valid = peer.terminalValid.get(streamId);
+    if (valid) {
+      try { if (!valid()) return false; } catch { return false; }
+    }
     const taken = peer.streamAccess.get(streamId);
     if (taken === undefined || this.handlers.accessSignature === undefined || peer.principal === null) return true;
     return this.handlers.accessSignature(peer.principal) === taken;
@@ -1364,6 +1382,13 @@ export class CompanionDaemonEngine {
 
   /** Everything a stream holds is let go (watch buffer and subscription, unary response, pacing place). */
   private dropStreamState(peer: ActivePeerConn, streamId: number): void {
+    peer.terminalValid.delete(streamId);
+    if (peer.terminalId === streamId && peer.terminals) {
+      delete peer.terminalId;
+      const stream = peer.terminals.stream;
+      peer.terminals.stream = undefined;
+      stream?.close();
+    }
     const watch = peer.watchStreams.get(streamId);
     if (watch !== undefined) { watch.unsubscribe(); watch.buffer.clear(); peer.watchStreams.delete(streamId); }
     peer.unaryPacers.delete(streamId);
@@ -1373,12 +1398,23 @@ export class CompanionDaemonEngine {
   }
 
   private async handleSessionFrame(peer: ActivePeerConn, frame: CompanionFrame): Promise<void> {
-    const standing = this.standingOf(peer);
+    const standing = this.standingOf(peer, !!peer.terminals);
     if (standing !== null) { this.refuseLive(peer, standing); return; }
+    if (this.terminals && peer.link.relay && !this.chargeRelay(peer, frame)) return;
 
     // Before hello only a keepalive and the hello itself (L2).
     if (peer.state === "awaiting_hello" && frame.type !== FrameType.PING && frame.type !== FrameType.REQ && frame.type !== FrameType.REQ_CHUNK && frame.type !== FrameType.END) {
       this.dropPeer(peer, "protocol_error");
+      return;
+    }
+    if (frame.type === FrameType.TERM_IN) {
+      if (peer.terminalId !== frame.streamId || !peer.terminals?.stream) { this.dropPeer(peer, "protocol_error"); return; }
+      peer.terminals.stream.input(frame);
+      return;
+    }
+    if (peer.terminalId === frame.streamId && frame.type !== FrameType.CANCEL && frame.type !== FrameType.ERROR &&
+        frame.type !== FrameType.CREDIT) {
+      this.terminalError(peer, frame.streamId, "protocol_error");
       return;
     }
     if (frame.type === FrameType.PING) {
@@ -1399,7 +1435,13 @@ export class CompanionDaemonEngine {
       try {
         grant = decodeCreditPayload(frame.payload);
       } catch {
-        this.dropPeer(peer, "invalid_credit");
+        if (peer.terminalId === frame.streamId) this.terminalError(peer, frame.streamId, "invalid_credit");
+        else this.dropPeer(peer, "invalid_credit");
+        return;
+      }
+      if (peer.terminalId === frame.streamId) {
+        if (frame.seq !== 0) this.terminalError(peer, frame.streamId, "invalid_credit");
+        else peer.terminals?.stream?.creditBy(grant);
         return;
       }
       const pacer = peer.unaryPacers.get(frame.streamId);
@@ -1431,6 +1473,15 @@ export class CompanionDaemonEngine {
       return;
     }
     const { method, params } = req;
+    if (method.startsWith("terminal.") || (method === "device.hello" && this.terminals)) {
+      const parsed = strictJsonParse(ingested.completePayload, 32 * 1024, 6);
+      const body = parsed.ok ? parsed.value as Record<string, unknown> : null;
+      if (!body || (method.startsWith("terminal.") && (Object.keys(body).length !== 2 ||
+          !body.params || typeof body.params !== "object" || Array.isArray(body.params)))) {
+        this.sendRpcError(peer, frame.streamId, "invalid_params", "Invalid request.");
+        return;
+      }
+    }
 
     // Key confirmation rule (spec §1.3): first transport RPC MUST be `device.hello`
     if (peer.state === "awaiting_hello") {
@@ -1450,6 +1501,13 @@ export class CompanionDaemonEngine {
       }
       this.clearTimer(peer);
       peer.state = "authenticated";
+      // Negotiate once per Noise session. Only a direct listener or an explicitly identified relay qualifies.
+      if (this.terminals && Array.isArray(params.features) && params.features.includes(TERMINAL_FEATURE) &&
+          (peer.link.relay || (peer.link.localNetwork !== undefined && !peer.link.pacing && !peer.link.maxPeers))) {
+        peer.terminals = new TerminalConnection(this.terminals, principal, peer.link.relay ?? null, this.nowMs,
+          () => this.peers.get(peer.key) === peer && peer.state === "authenticated" && peer.session !== null &&
+            !this.needsRekey(peer.session) && this.standingOf(peer, true) === null);
+      }
       // Back within the grace: its approvals window stands (a network blip, the app switching paths).
       this.leaveLocks.get(principal.deviceId)?.();
       this.leaveLocks.delete(principal.deviceId);
@@ -1461,6 +1519,11 @@ export class CompanionDaemonEngine {
       recordPhoneConnection(this.store.databaseFile(), peer.link.localNetwork === true);
     }
 
+    if (method === "passkey.lock") peer.terminals?.lock();
+    if (peer.terminals && TERMINAL_METHODS.has(method)) {
+      await this.dispatchTerminal(peer, peer.terminals, frame.streamId, method, params);
+      return;
+    }
     const isAppearance = this.handlers.appearance !== undefined && (method === "appearance.read" || method === "appearance.save");
     const isGate1 = PAIRED_DEVICE_GATE1_ROUTES.has(method);
     const isGate2 = this.actions !== null && PAIRED_DEVICE_GATE2_ROUTES.has(method);
@@ -1478,6 +1541,69 @@ export class CompanionDaemonEngine {
     }
 
     await this.dispatchMethod(peer, frame.streamId, method, params);
+  }
+
+  // Mirror the hosted frame allowance across reconnects. Keep room for liveness,
+  // cancellation and release even when terminal input spends its burst.
+  private chargeRelay(peer: ActivePeerConn, frame: CompanionFrame): boolean {
+    const now = this.nowMs(), key = peer.principal!.deviceId;
+    let budget = this.upstream.get(key);
+    if (!budget) {
+      budget = new TerminalRelayBudget(now);
+      this.upstream.set(key, budget);
+    }
+    const result = budget.take(frame, now);
+    if (result === "exhausted") { this.dropPeer(peer, "relay_budget"); return false; }
+    if (result === "slow" && frame.streamId === peer.terminalId) {
+      this.terminalError(peer, frame.streamId, "connection_slow");
+      return false;
+    }
+    return true;
+  }
+
+  private terminalError(peer: ActivePeerConn, streamId: number, code: string) {
+    this.dropStreamState(peer, streamId);
+    this.sendRpcError(peer, streamId, code, "Terminal unavailable.");
+  }
+
+  private pumpTerminal(peer: ActivePeerConn, streamId: number): boolean {
+    if (peer.terminalId !== streamId) return false;
+    const gate = this.pacingGate(peer, streamId);
+    peer.terminals?.stream?.pump(streamId, gate.allow, frame => {
+      const ok = this.emit(peer, frame);
+      if (frame.type === FrameType.END) this.dropStreamState(peer, streamId);
+      return ok;
+    });
+    if (peer.terminalId !== streamId || !gate.held()) return false;
+    this.holdForPacing(peer, streamId);
+    return true;
+  }
+
+  private async dispatchTerminal(peer: ActivePeerConn, connection: TerminalConnection, streamId: number, method: string, params: Record<string, unknown>) {
+    const active = () => this.peers.get(peer.key) === peer && peer.streamGuard.isOpen(streamId);
+    try {
+      if (method === "terminal.attach.v1") {
+        const promoted = peer.streamGuard.promoteToWatchStream(streamId);
+        if (!promoted.ok) { this.terminalError(peer, streamId, promoted.code); return; }
+        // Charge the full allowance once, before the host holds or serializes a single byte.
+        if (!peer.streamGuard.reserveResponse(streamId, PHONE_QUEUE_BYTES)) throw new TerminalRefusal("memory_limit");
+        const stream = connection.attach(params, {
+          now: this.nowMs,
+          backlog: () => peer.link.backlog?.() ?? 0,
+          wake: () => this.pumpTerminal(peer, streamId),
+          abort: code => { if (active()) this.terminalError(peer, streamId, code); },
+        });
+        peer.terminalId = streamId;
+        stream.attach();
+        return;
+      }
+      const response = await connection.call(method, params, active);
+      if (!active()) return;
+      peer.terminalValid.set(streamId, response.valid);
+      this.sendRpcResult(peer, streamId, response.result);
+    } catch (error) {
+      if (active()) this.terminalError(peer, streamId, error instanceof TerminalRefusal ? error.code : "not_found");
+    }
   }
 
   private async dispatchMethod(peer: ActivePeerConn, streamId: number, method: string, params: Record<string, unknown>): Promise<void> {
@@ -1615,7 +1741,8 @@ export class CompanionDaemonEngine {
   /** device.hello's `features`: what this Mac answers beyond Gate 1 (an older Mac sends none). */
   private helloFeatures(hello: object, principal: PairedDevicePrincipal): { features: string[] } {
     const given = (hello as { features?: unknown }).features;
-    const features = Array.isArray(given) ? given.filter((one): one is string => typeof one === "string") : [];
+    const features = Array.isArray(given) ? given.filter((one): one is string => typeof one === "string" && one !== TERMINAL_FEATURE) : [];
+    if (this.terminals) features.push(TERMINAL_FEATURE);
     if (this.actions?.agents && !features.includes("models.v1")) features.push("models.v1");
     if (this.chat !== null && !features.includes(CHAT_FEATURE)) features.push(CHAT_FEATURE);
     if (this.chat !== null && !features.includes(CHAT_CARDS_FEATURE)) features.push(CHAT_CARDS_FEATURE);
@@ -1665,9 +1792,13 @@ export class CompanionDaemonEngine {
       this.sendControl(peer, { type: FrameType.ERROR, streamId, seq: 0, payload: encodeErrorPayload(pulled.code, "Unary response exceeded 30s deadline") });
       return false;
     }
-    for (const f of pulled.frames) this.emit(peer, f);
+    for (const f of pulled.frames) {
+      if (peer.terminalValid.has(streamId) && !this.accessHolds(peer, streamId)) { this.denyStream(peer, streamId); return false; }
+      this.emit(peer, f);
+    }
     if (pacer.done) {
       peer.unaryPacers.delete(streamId);
+      peer.terminalValid.delete(streamId);
       peer.streamAccess.delete(streamId);
       peer.waiting = peer.waiting.filter(id => id !== streamId);
       peer.streamGuard.closeStream(streamId);
@@ -1742,6 +1873,7 @@ export class CompanionDaemonEngine {
       peer.draining = true;
       try {
         if (pacer !== undefined) held = this.pumpUnaryPacer(peer, streamId, pacer);
+        else if (peer.terminalId === streamId) held = this.pumpTerminal(peer, streamId);
         else if (watch !== undefined) held = this.pumpWatchStream(peer, streamId, watch);
       } finally {
         peer.draining = false;
@@ -1754,6 +1886,7 @@ export class CompanionDaemonEngine {
 
   private sendRpcError(peer: ActivePeerConn, streamId: number, code: string, message: string): void {
     peer.streamAccess.delete(streamId);
+    peer.terminalValid.delete(streamId);
     peer.waiting = peer.waiting.filter(id => id !== streamId);
     peer.streamGuard.closeStream(streamId);
     this.sendControl(peer, { type: FrameType.ERROR, streamId, seq: 0, payload: encodeErrorPayload(code, message) });
@@ -1846,6 +1979,9 @@ export class CompanionDaemonEngine {
       for (const [streamId, pacer] of [...peer.unaryPacers]) {
         if (pacer.isTimedOut(now)) this.pumpUnaryPacer(peer, streamId, pacer);
       }
+      const terminal = peer.terminals?.stream;
+      if (terminal && terminal.check() && terminal.pending && now - terminal.lastCredit > WATCH_IDLE_DEADLINE_MS && peer.terminalId !== undefined)
+        this.terminalError(peer, peer.terminalId, "idle_timeout");
       for (const [streamId, watch] of [...peer.watchStreams]) {
         if (watch.buffer.length > 0 && now - watch.lastCreditAtMs > WATCH_IDLE_DEADLINE_MS) {
           this.dropStreamState(peer, streamId);
@@ -1886,6 +2022,8 @@ export class CompanionDaemonEngine {
     if (peer.pacingTimer !== null) clearTimeout(peer.pacingTimer);
     peer.pacingTimer = null;
     for (const w of peer.watchStreams.values()) { w.unsubscribe(); w.buffer.clear(); }
+    peer.terminals?.stream?.close();
+    peer.terminalValid.clear();
     peer.watchStreams.clear();
     peer.unaryPacers.clear();
     peer.waiting = [];

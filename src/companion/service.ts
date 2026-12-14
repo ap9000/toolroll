@@ -72,6 +72,7 @@ export interface CompanionServiceOptions {
   push?: CompanionPushHandlers;
   /** Toolroll's own update RPCs (companion/update.ts, operators only, passkey-gated). */
   update?: CompanionUpdateHandlers;
+  terminals?: import("./terminals.js").TerminalHandlers;
   /** The direct listener (null: no direct path): the configured port, then `fallbackPorts` in order if it is taken.
    * `preferredPort` (the last bound one) is tried first when it is one of those; `onBound` hears the port it got. */
   direct: { port: number; host?: string; fallbackPorts?: readonly number[]; preferredPort?: number | null; onBound?: (port: number) => void } | null;
@@ -251,6 +252,7 @@ export class CompanionService {
       ...(opts.roadmap === undefined ? {} : { roadmap: opts.roadmap }),
       ...(opts.browser === undefined ? {} : { browser: opts.browser }),
       ...(opts.push === undefined ? {} : { push: opts.push }),
+      ...(opts.terminals === undefined ? {} : { terminals: opts.terminals }),
       ...(opts.update === undefined ? {} : { update: opts.update }),
       // A confirmed pairing: the connected hosted relay must admit the phone before the phone is told (a refusal fails
       // the pairing). A relay that isn't connected right now learns of it from the full PUT on its next connect.
@@ -490,7 +492,9 @@ export class CompanionService {
         if (socket.bufferedAmount > RELAY_BACKLOG_CAP) { socket.close(1013, "relay_backlog"); return; }
         socket.send(envelope, { binary: true });
       };
-      const link = relayEnvelopeLink(`hosted#${generation}`, send, { pacing: new TokenBucket(PACING_PER_HOSTED_LINK.ratePerMin, PACING_PER_HOSTED_LINK.burst, this.nowMs()) });
+      const link = relayEnvelopeLink(`hosted#${generation}`, send, {
+        relay, backlog: { bytes: () => socket.bufferedAmount, limit: RELAY_BACKLOG_CAP },
+        pacing: new TokenBucket(PACING_PER_HOSTED_LINK.ratePerMin, PACING_PER_HOSTED_LINK.burst, this.nowMs()) });
       this.socket = socket;
       this.link = link;
       this.attempt = 0;

@@ -232,6 +232,7 @@ import { createCompanionWork } from './companion/work.js';
 import { createCompanionRoadmap } from './companion/roadmap.js';
 import { createCompanionBrowser } from './companion/browser.js';
 import { createCompanionPush } from './companion/push.js';
+import { terminalAccess } from './companion/terminal-access.js';
 import { createCompanionUpdate } from './companion/update.js';
 import { markLocalActivity } from './presence-hold.js';
 import { createPeopleHandlers } from './server/people-tokens.js';
@@ -2791,7 +2792,12 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     runtime: handlerRuntime,
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }),
   });
+  const phoneTerminals = options.internalPhoneTerminals === true && terminals.host !== null && !store.isDemo()
+    ? { store, host: terminals.host, access: terminalAccess(handlerRuntime, terminals.host), label: workspaceLabelOf,
+      subscribe: (check: () => void) => liveBus.subscribe(check) }
+    : undefined;
   const phoneAccess = createPhoneAccess({
+    ...(phoneTerminals ? { terminals: phoneTerminals } : {}),
     store,
     reads: companionReads,
     actions: companionActions,
@@ -2809,7 +2815,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   phoneAccessRef = phoneAccess;
   // A failure to resume phone access is reported, never a crash of the console.
   phoneAccess.resume().catch(error => console.error(`phone access: couldn't resume: ${error instanceof Error ? error.message : String(error)}`));
-  const phoneSettingsHandlers = createPhoneSettingsHandlers(handlerRuntime, { access: phoneAccess });
+  const phoneSettingsHandlers = createPhoneSettingsHandlers(handlerRuntime, { access: phoneAccess,
+    ...(phoneTerminals ? { terminalSettings: { access: phoneTerminals.access, runtime: handlerRuntime } } : {}) });
   const flowsHandlers = createFlowsHandlers(handlerRuntime);
   let directChatHandlersRef: ReturnType<typeof createDirectChatHandlers> | null = null;
   const chatHandlers = createChatHandlers(handlerRuntime, {
