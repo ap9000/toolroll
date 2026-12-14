@@ -796,8 +796,10 @@ struct IPadRoadmapView: View {
                 projects: state.value?.projects ?? []
             )
         }
-        .popover(isPresented: $showShortcuts) {
-            RoadmapShortcutsSheet().choicePopover()
+        .sheet(isPresented: $showShortcuts) {
+            RoadmapShortcutsSheet()
+                .presentationDetents([.medium, .large])
+                .presentationDragIndicator(.visible)
         }
         .sheet(item: $promoteTargetCard) { card in
             RoadmapPromoteSheet(

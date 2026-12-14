@@ -110,8 +110,21 @@ export function readConfiguredHostNames(readers: MachineIdentityReaders = {}): s
   return names;
 }
 
+/** This Mac's user-facing ComputerName (e.g. "Alex’s Mac Studio") from macOS SystemConfiguration, when it can be read
+ * without invoking scutil. Returns null on other platforms, when unset, or when unreadable (for example in a sandbox). */
+export function readComputerName(readers: MachineIdentityReaders = {}): string | null {
+  if ((readers.platform ?? process.platform) !== "darwin") return null;
+  const run = readers.run ?? defaultRun;
+  try {
+    const raw = run("/usr/bin/plutil", ["-extract", "System.System.ComputerName", "raw", "-o", "-", SYSTEM_CONFIGURATION_PREFERENCES]);
+    const clean = raw.replace(/[\r\n\t]+/g, " ").trim();
+    return clean.length > 0 && !/[\x00-\x1f\x7f]/.test(clean) ? clean.slice(0, 64) : null;
+  } catch { return null; }
+}
+
 let cachedIdentity: MachineIdentity | null = null;
 let cachedConfigured: string[] | null = null;
+let cachedComputerName: string | null | undefined = undefined;
 /** Hostnames recorded beside this machine's id (machine_host_alias), learned from this process's store. */
 const remembered = new Map<string, Set<string>>();
 
@@ -128,10 +141,22 @@ export function currentMachineId(): string | null {
 }
 
 /** Tests only: pin (or clear, with null) this process's machine id and configured names, and forget remembered names. */
-export function injectMachineIdentity(identity: MachineIdentity | null, configured: string[] | null = identity === null ? null : []): void {
+export function injectMachineIdentity(identity: MachineIdentity | null, configured: string[] | null = identity === null ? null : [], computerName: string | null | undefined = identity === null ? undefined : null): void {
   cachedIdentity = identity;
   cachedConfigured = configured;
+  cachedComputerName = computerName;
   remembered.clear();
+}
+
+/** This Mac's user-facing computer name when `currentHost` matches one of the hostnames macOS configured for this
+ * machine (so test/fixture hostnames like "Studio A" are never overwritten with the real Mac's name). Cached once per
+ * process. */
+export function thisComputerName(currentHost: string = hostname()): string | null {
+  if (cachedConfigured === null) cachedConfigured = readConfiguredHostNames();
+  const normalized = currentHost.replace(/\.local$/i, "").toLowerCase();
+  if (!cachedConfigured.some(one => one.replace(/\.local$/i, "").toLowerCase() === normalized)) return null;
+  if (cachedComputerName === undefined) cachedComputerName = readComputerName();
+  return cachedComputerName;
 }
 
 /** Note hostnames recorded beside `id` in this machine's own records. Names for another id are kept apart and never

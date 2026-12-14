@@ -9,7 +9,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
 import { injectBootIdentity, provenDeadByBootChange } from "./boot-identity.js";
-import { hashMachineId, injectMachineIdentity, isThisMachine, readConfiguredHostNames, readMachineIdentity, rememberHostAliases, sameMachineHost, thisMachine } from "./machine-identity.js";
+import { hashMachineId, injectMachineIdentity, isThisMachine, readComputerName, readConfiguredHostNames, readMachineIdentity, rememberHostAliases, sameMachineHost, thisComputerName, thisMachine } from "./machine-identity.js";
 import { MARKER, worktreeProcessOccupancy } from "./worktree.js";
 import { fakePid } from "../test/fake-pid.js";
 
@@ -66,6 +66,22 @@ describe("reading the machine id", () => {
     expect(readConfiguredHostNames({ platform: "darwin", run: scutil({ HostName: "studio.example.com", LocalHostName: "Studio-A" }) })).toEqual(["studio.example.com", "Studio-A.local"]);
     expect(readConfiguredHostNames({ platform: "darwin", run: scutil({ HostName: "bad name\nx", LocalHostName: "" }) })).toEqual([]);
     expect(readConfiguredHostNames({ platform: "linux" })).toEqual([]);
+  });
+
+  test("macOS's ComputerName keeps apostrophes and only applies when the live hostname matches this Mac", () => {
+    const read = (answer: string | Error) => (file: string, args: string[]) => {
+      expect([file, ...args]).toEqual(["/usr/bin/plutil", "-extract", "System.System.ComputerName", "raw", "-o", "-", "/Library/Preferences/SystemConfiguration/preferences.plist"]);
+      if (answer instanceof Error) throw answer;
+      return answer;
+    };
+    expect(readComputerName({ platform: "darwin", run: read("Alex’s Mac Studio\n") })).toBe("Alex’s Mac Studio");
+    expect(readComputerName({ platform: "darwin", run: read("\x00bad") })).toBeNull();
+    expect(readComputerName({ platform: "darwin", run: read(new Error("missing")) })).toBeNull();
+    expect(readComputerName({ platform: "linux" })).toBeNull();
+    injectMachineIdentity({ ok: true, id: ME, source: "injected" }, ["Alexs-Mac-Studio.local"], "Alex’s Mac Studio");
+    expect(thisComputerName("Alexs-Mac-Studio.local")).toBe("Alex’s Mac Studio");
+    expect(thisComputerName("Alexs-Mac-Studio")).toBe("Alex’s Mac Studio");
+    expect(thisComputerName("Studio A")).toBeNull();
   });
 });
 

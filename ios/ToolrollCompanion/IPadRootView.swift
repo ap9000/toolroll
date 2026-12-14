@@ -130,7 +130,7 @@ struct IPadRootView: View {
         }
         .fullScreenCover(isPresented: $showCanvas) { CanvasHomeView(appState: appState, openProject: nil, openScreen: nil) }
         .fullScreenCover(isPresented: $showBrowser) { BrowserHomeView(appState: appState) }
-        .popover(isPresented: $showJump) {
+        .sheet(isPresented: $showJump) {
             JumpView(appState: appState, chat: chat) { target in
                 showJump = false
                 switch target {
@@ -897,7 +897,8 @@ private struct JumpView: View {
             }
             .onAppear { focused = true }
         }
-        .choicePopover()
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
     }
 }
 
