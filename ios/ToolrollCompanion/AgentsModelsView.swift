@@ -98,13 +98,18 @@ struct AgentsModelsView: View {
                 ProgressView("Loading settings…")
             }
             if let chat, !chat.recents.isEmpty {
+                let lists = appState.lists
+                let recentTasks = chat.recents.filter { !lists["chat:" + $0.thread.key].hidden }
                 Section("Tasks") {
-                    ForEach(chat.recents) { recent in
-                        Button {
+                    ForEach(lists.ordered(recentTasks) { "chat:" + $0.thread.key }) { recent in
+                        let key = "chat:" + recent.thread.key
+                        let open = {
                             chat.open(recent.thread, title: recent.title)
                             dismiss()
-                        } label: {
+                        }
+                        Button(action: open) {
                             HStack {
+                                RowPin(lists[key] == .pinned)
                                 Label(recent.title, systemImage: Vocabulary.Symbols.thread)
                                 Spacer()
                                 if recent.thread == chat.thread { Image(systemName: Vocabulary.Symbols.selected) }
@@ -113,6 +118,12 @@ struct AgentsModelsView: View {
                         }
                         .foregroundStyle(.primary)
                         .accessibilityAddTraits(recent.thread == chat.thread ? .isSelected : [])
+                        .modifier(ListActions(app: appState, id: key, title: recent.title,
+                                              link: CompanionHandoff.chatURL(consoleUrl: appState.consoleUrl, thread: recent.thread),
+                                              canFile: appState.supportsLists,
+                                              deleteDetail: "Removes this conversation from your list. Messages and drafts stay available in Archived.") {
+                            Button("Open", systemImage: "arrow.up.right.square", action: open)
+                        } preview: { EmptyView() })
                     }
                 }
             }
