@@ -92,6 +92,7 @@ public struct QuestionAnswers: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(choice == nil)
+            .accessibilityIdentifier("question.submit")
         }
     }
 }
