@@ -66,12 +66,11 @@ public struct RoadmapColumnGlyph: View {
 
     public var body: some View {
         switch role {
-        case "inbox": Image(systemName: Vocabulary.Symbols.inbox).accessibilityHidden(true)
-        case "next_up": Image(systemName: Vocabulary.Symbols.nextUp).accessibilityHidden(true)
-        case "in_progress": WorkStatusSymbol(.live)
-        case "done": WorkStatusSymbol(.done)
-        case "needs": WorkStatusSymbol(.needs)
-        default: WorkStatusSymbol(.neutral)
+        case "in_progress": StatusGlyph(.live)
+        case "done": StatusGlyph(.done)
+        case "needs", "blocked": StatusGlyph(.needs)
+        case "failed", "error": StatusGlyph(.failed)
+        default: StatusGlyph(.neutral)
         }
     }
 }

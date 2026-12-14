@@ -25,7 +25,8 @@ the words people read; this file holds the words builders and reviewers use. Add
 | Inset grouped list | Rounded groups inset from the edges on a grouped background | iPhone Needs you, Settings |
 | Section header with count | Plain header, count as a quiet trailing number | "Needs you 3" (numericText, rolls down) |
 | Work row | Status glyph · title (body medium, ≤2 lines) · metadata (footnote secondary "project · age") · summary · chevron | Tasks and asks in Needs you on every platform |
-| Status glyph | SF Symbol for state, no colored dot | needs, live, done, failed tones |
+| Status glyph | SF Symbol inside a small filled circle (Working blue dots, Needs you amber hand, Error red triangle, Done green check; idle shows none) | One definition in `ToolrollSharedUI.StatusGlyph` and web `RowStatusGlyph` |
+| Thread pane | Rounded card with 1px separator hairline, 6pt gap between panes, SF Symbol + semibold name + secondary folder, tertiary when unfocused, trailing split/zoom/close on focus or hover | Mac thread, terminal, CLI session, and document panes |
 | Card (raised fill) | Grouped content on the raised fill, no outline | Mac task page cards, web approval card |
 | Field (contrast fill) | Text input defined by its fill, never an outline (DESIGN.md rule 2) | Mac `ToolrollPalette.field`, web `--so-field`, iPhone tertiarySystemFill |
 | Composer | Rounded field + attach + model/project + send arrow | Lead chat, Work, task steer |

@@ -8,6 +8,12 @@ import { qualityModeTitle } from "../../quality.js";
 import { HUB_ANCHORS } from "../../settings-anchors.js";
 import { flagsOf, groupTitle, needsByGroup, RESULT_SHOT_CHOICES, settingsNavFor, settingsNeeds } from "../../settings-shared.js";
 import type { EmailFacts, ProviderFacts, SettingsFacts, SettingsGroup } from "../../settings-data.js";
+import {
+  NOTIFICATION_CHANNELS,
+  NOTIFICATION_STATES,
+  setNotificationChannel,
+  useNotificationPreferences,
+} from "../notifications.js";
 import { KActs, KButton, KChip, KCount, KDisclose, KFormRow, KIcon, KLinkButton, KNeedsPanel, KNote, KSettingsShell, SettingsNavContext, RowStatusGlyph, useSettingsGroups } from "../ui/kit/index.js";
 import { HiddenPostForm, PostButton, KCode, KSettingsRecord, KSettingsSection, SettingsAnswer, SettingsSectionForm } from "./settings-form.js";
 import { StandingDirectionsSection } from "./standing-directions-section.js";
@@ -514,6 +520,53 @@ function EmailSection({ email }: { email: EmailFacts }): React.ReactElement {
   );
 }
 
+function NotificationsByStateSection(): React.ReactElement {
+  const prefs = useNotificationPreferences();
+  const toggle = (state: (typeof NOTIFICATION_STATES)[number]["key"], channel: (typeof NOTIFICATION_CHANNELS)[number]["key"], checked: boolean) => {
+    setNotificationChannel(state, channel, checked);
+    if (channel === "systemNotification" && checked && typeof Notification !== "undefined" && Notification.permission === "default") {
+      void Notification.requestPermission().catch(() => {});
+    }
+  };
+  return (
+    <KSettingsSection id="state-notifications" title="Notifications">
+      <div className="k-notif-grid" role="table" aria-label="Notifications by state">
+        <div className="k-notif-head" role="row">
+          <span role="columnheader">State</span>
+          {NOTIFICATION_CHANNELS.map(ch => (
+            <span key={ch.key} role="columnheader" className="k-notif-col">{ch.label}</span>
+          ))}
+        </div>
+        {NOTIFICATION_STATES.map(st => (
+          <div key={st.key} className="k-notif-row" role="row" data-notification-state={st.key}>
+            <span className="k-notif-state" role="rowheader">
+              <RowStatusGlyph tone="" state={st.key} />
+              <span>{st.label}</span>
+            </span>
+            {NOTIFICATION_CHANNELS.map(ch => {
+              const checked = prefs[st.key][ch.key];
+              const id = `notif-${st.key}-${ch.key}`;
+              return (
+                <label key={ch.key} htmlFor={id} className="k-notif-cell" role="cell">
+                  <span className="k-notif-mobile-label">{ch.label}</span>
+                  <input
+                    id={id}
+                    type="checkbox"
+                    className="k-notif-check"
+                    checked={checked}
+                    aria-label={`${st.label}: ${ch.label}`}
+                    onChange={event => toggle(st.key, ch.key, event.target.checked)}
+                  />
+                </label>
+              );
+            })}
+          </div>
+        ))}
+      </div>
+    </KSettingsSection>
+  );
+}
+
 function AlertsGroupView({ facts, flags }: { facts: SettingsFacts; flags: Record<string, boolean> }): React.ReactElement {
   const pushMessage = usePushSubscription(facts.push?.available === true);
   const configured = facts.messaging?.configured ?? [];
@@ -523,6 +576,7 @@ function AlertsGroupView({ facts, flags }: { facts: SettingsFacts; flags: Record
   return (
     <KSettingsShell group="alerts" title="Chat apps and alerts" lead="What reaches you, where, and how." flags={flags}>
       <SettingsAnswer said={facts.said} problem={facts.problem} />
+      <NotificationsByStateSection />
       {facts.messaging?.legacyWarning ? (
         <KNote>
           Legacy webhooks are deprecated. Connect{" "}

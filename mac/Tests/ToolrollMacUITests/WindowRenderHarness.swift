@@ -36,6 +36,22 @@ func renderWindowsForReview() async throws {
         ("sidebar", CGSize(width: 300, height: 820), { AnyView(InboxSidebarView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("settings-general", CGSize(width: 820, height: 600), { AnyView(WorkbenchSettings(store: $0)) }, { $0.settingsPane = .general }),
         ("settings-agents", CGSize(width: 820, height: 600), { AnyView(WorkbenchSettings(store: $0)) }, { $0.settingsPane = .agents }),
+        ("settings-notifications", CGSize(width: 820, height: 600), { AnyView(WorkbenchSettings(store: $0)) }, { $0.settingsPane = .notifications }),
+        ("thread-panes", CGSize(width: 1120, height: 760), { s in
+            AnyView(PaneSplitCanvasView(store: s) {
+                if let chat = DemoFixtures.directChatThreads.first {
+                    AgentChatView(store: s, thread: chat)
+                } else {
+                    WorkHomeView(store: s)
+                }
+            })
+        }, { s in
+            if let chat = DemoFixtures.directChatThreads.first {
+                s.selectChatThread(chat.id)
+            }
+            s.splitPaneRight()
+            s.splitPaneDown()
+        }),
     ]
     for (name, size, view, prepare) in shots where only == nil || only!.split(separator: ",").contains(Substring(name)) {
         for (mode, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {

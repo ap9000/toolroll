@@ -653,7 +653,7 @@ private struct IPadSidebar: View {
             selection = .task(row.id)
             chat.tab = .work
         } label: {
-            WorkRowCard(row: row, steps: steps, diff: diff, liveTile: tile, offline: appState.isOffline)
+            WorkRowCard(row: row, steps: steps, diff: diff, liveTile: tile, offline: appState.isOffline, notificationPreferences: appState.notificationPreferences)
                 .overlay {
                     if selected {
                         RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(ToolrollTheme.ink, lineWidth: 1.5)

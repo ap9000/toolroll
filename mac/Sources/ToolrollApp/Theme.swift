@@ -198,11 +198,17 @@ public struct HairlineDivider: View {
     }
 }
 
-struct StatusGlyph: View {
-    let tone: TaskStatusTone
+public typealias StatusGlyph = ToolrollSharedUI.StatusGlyph
 
-    var body: some View {
-        WorkStatusSymbol(tone.workTone, animate: !WorkspaceThemeEngine.shared.config.reducedMotion)
+extension ToolrollSharedUI.StatusGlyph {
+    @MainActor
+    init(tone: TaskStatusTone, bounce: Int = 0, size: CGFloat = 16) {
+        self.init(
+            tone.workTone,
+            animate: !WorkspaceThemeEngine.shared.config.reducedMotion,
+            bounce: bounce,
+            size: size
+        )
     }
 }
 

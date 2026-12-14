@@ -378,19 +378,45 @@ struct SettingsView: View {
 
     @ViewBuilder private var notifications: some View {
         if paired {
-            if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
-                Link(destination: url) {
-                    LabeledContent("Notification settings", value: alerts ?? "")
-                }.id("alerts")
-            }
-            Toggle("Only when something needs me", isOn: $appState.onlyWhenNeeded)
-            if appState.pushPreferencePending {
-                Button("Sync alerts with Mac") { Task { await appState.syncPushTokens() } }
+            Section {
+                if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                    Link(destination: url) {
+                        LabeledContent("Notification settings", value: alerts ?? "")
+                    }.id("alerts")
+                }
+                Toggle("Only when something needs me", isOn: $appState.onlyWhenNeeded)
+                if appState.pushPreferencePending {
+                    Button("Sync alerts with Mac") { Task { await appState.syncPushTokens() } }
+                }
             }
             SystemSurfacesSettingsSection()
         } else {
-            Text("Pair a Mac to receive notifications about your work.")
+            Section {
+                Text("Pair a Mac to receive notifications about your work.")
+                    .foregroundStyle(.secondary)
+            }
         }
+        ForEach(WorkStatusKind.allCases) { kind in
+            Section {
+                Toggle("List badge", isOn: notificationBinding(kind, \.listBadge))
+                Toggle("Notification", isOn: notificationBinding(kind, \.systemNotification))
+                Toggle("App badge", isOn: notificationBinding(kind, \.appBadge))
+                Toggle("Sound", isOn: notificationBinding(kind, \.sound))
+            } header: {
+                HStack(spacing: 6) {
+                    StatusGlyph(state: kind, animate: false)
+                    Text(kind.title)
+                }
+                .textCase(nil)
+            }
+        }
+    }
+
+    private func notificationBinding(_ kind: WorkStatusKind, _ keyPath: WritableKeyPath<NotificationChannelSettings, Bool>) -> Binding<Bool> {
+        Binding(
+            get: { appState.notificationPreferences[kind][keyPath: keyPath] },
+            set: { appState.notificationPreferences[kind][keyPath: keyPath] = $0 }
+        )
     }
 
     private var appearanceSettings: some View {
