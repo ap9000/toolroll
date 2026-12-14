@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /** On a quiet machine, compare two built checkouts in one Chromium session.
  * node scripts/speed-compare.mjs --base ../previous --candidate . [--output folder] [--playwright <index.mjs>]
+ *   [--only "Settings,Work"] [--profiles slow,recent] [--protocols h1,h2]  (a filtered run records its filter)
  */
 import { accessSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { loadavg } from "node:os";
@@ -33,17 +34,38 @@ async function sample(phone, page, protocol) {
 }
 
 /** Only the adapter below needs Playwright. Tests supply the same visit interface with fixed observations. */
-export async function compare({ calibrate, open, tolerance, load = loadavg, progress = () => {} }) {
+const PROFILES = ["slow", "recent"];
+const PROTOCOLS = ["h1", "h2"];
+
+/** `--only`, `--profiles`, `--protocols` as comma lists; unknown profiles or protocols are refused here, unknown pages
+ * once the pages are known. An empty filter is the whole comparison. */
+export function filterOf({ only, profiles, protocols } = {}) {
+  const list = value => value === undefined || value === null || value === "" ? undefined
+    : (Array.isArray(value) ? value : String(value).split(",")).map(one => one.trim()).filter(Boolean);
+  const filter = { only: list(only), profiles: list(profiles), protocols: list(protocols) };
+  for (const [key, allowed] of [["profiles", PROFILES], ["protocols", PROTOCOLS]]) {
+    const bad = filter[key]?.filter(one => !allowed.includes(one)) ?? [];
+    if (bad.length) throw new Error(`Unknown ${key}: ${bad.join(", ")} (choose from ${allowed.join(", ")})`);
+  }
+  return Object.fromEntries(Object.entries(filter).filter(([, value]) => value !== undefined));
+}
+
+export async function compare({ calibrate, open, tolerance, load = loadavg, progress = () => {}, filter = {} }) {
   const before = { ...await calibrate(), loadAverage: load() };
   const measurements = [];
-  for (const profile of ["slow", "recent"]) for (const protocol of ["h1", "h2"]) {
+  for (const profile of filter.profiles ?? PROFILES) for (const protocol of filter.protocols ?? PROTOCOLS) {
     const phones = {};
     for (const build of BUILDS) phones[build] = await open(build, profile, protocol, before);
     const pages = phones.base.pages;
     if (!pages.size || pages.size !== phones.candidate.pages.size || [...pages.keys()].some(page => !phones.candidate.pages.has(page))) {
       throw new Error("Both builds must cover the same nonempty set of pages");
     }
+    if (filter.only) {
+      const missing = filter.only.filter(name => !pages.has(name));
+      if (missing.length) throw new Error(`No such page: ${missing.join(", ")} (pages: ${[...pages.keys()].join(", ")})`);
+    }
     for (const page of pages.keys()) {
+      if (filter.only && !filter.only.includes(page)) continue;
       progress(profile, protocol, page);
       const samples = { base: [], candidate: [] };
       // Alternate the leader within each page: AB, BA, AB, BA... for equal exposure to drift.
@@ -59,7 +81,8 @@ export async function compare({ calibrate, open, tolerance, load = loadavg, prog
   const after = { ...await calibrate(), loadAverage: load() };
   const drift = calibrationDrift(before, after);
   const stable = drift <= tolerance;
-  return { samples: SAMPLES, calibration: { before, after, drift, tolerance, stable }, ...judgeTimings(measurements, stable) };
+  // A filtered run says so in its evidence, so a partial comparison is never read as the whole one.
+  return { samples: SAMPLES, ...(Object.keys(filter).length ? { filter } : {}), calibration: { before, after, drift, tolerance, stable }, ...judgeTimings(measurements, stable) };
 }
 
 function printReport({ calibration, rows, verdict }) {
@@ -86,7 +109,7 @@ function checkout(path) {
   return { dir, version: JSON.parse(readFileSync(join(dir, "package.json"), "utf8")).version };
 }
 
-async function measureBuilds(builds) {
+async function measureBuilds(builds, filter = {}) {
   const { checkedEnv, here, loadPlaywright, stopOwned } = await import("./e2e-kit.mjs");
   const { chromiumLaunchOptions } = await import("./chrome-launch.mjs");
   const { calibrate, openPhone, phoneShape, speedPages, startWorld } = await import("./speed-measure.mjs");
@@ -100,6 +123,7 @@ async function measureBuilds(builds) {
       args: [`--ignore-certificate-errors-spki-list=${keys}`] }, { ephemeral: true }));
     try {
       return await compare({
+        filter,
         tolerance: calibrationTolerance,
         calibrate: () => calibrate(browser),
         progress: (profile, protocol, page) => console.error(`Measuring ${profile} ${protocol} ${page}`),
@@ -122,7 +146,7 @@ async function measureBuilds(builds) {
 }
 
 /** Replace stale evidence even when a visit fails. Only a measured regression exits 1. */
-export async function runComparison({ base, candidate, output }, measure = measureBuilds) {
+export async function runComparison({ base, candidate, output, only, profiles, protocols }, measure = measureBuilds) {
   const at = new Date().toISOString();
   const out = output ?? join(import.meta.dirname, "..", "evidence", "speed-compare");
   mkdirSync(out, { recursive: true });
@@ -130,7 +154,7 @@ export async function runComparison({ base, candidate, output }, measure = measu
   let builds, result;
   try {
     builds = { base: checkout(base), candidate: checkout(candidate) };
-    result = await measure(builds);
+    result = await measure(builds, filterOf({ only, profiles, protocols }));
   } catch (error) {
     result = { verdict: "INCONCLUSIVE", rows: [], error: error instanceof Error ? error.message : String(error) };
   }
@@ -144,7 +168,10 @@ export async function runComparison({ base, candidate, output }, measure = measu
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const { values } = parseArgs({ options: {
     base: { type: "string" }, candidate: { type: "string" }, output: { type: "string" }, playwright: { type: "string" },
+    only: { type: "string" }, profiles: { type: "string" }, protocols: { type: "string" },
   } });
-  if (!values.base || !values.candidate) throw new Error("Usage: node scripts/speed-compare.mjs --base <dir> --candidate <dir>");
+  if (!values.base || !values.candidate) {
+    throw new Error("Usage: node scripts/speed-compare.mjs --base <dir> --candidate <dir> [--only \"Settings,Work\"] [--profiles slow,recent] [--protocols h1,h2]");
+  }
   process.exitCode = await runComparison(values);
 }
