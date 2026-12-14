@@ -1544,13 +1544,13 @@ struct TaskDetailView: View {
     private func taskTerminalRow(_ cards: StepCards) -> some View {
         if appState.supportsPhoneTerminals, let run = cards.liveRun ?? cards.latestRun {
             let store = appState.phoneTerminals
-            let matching = store.sessions(forTask: taskId).filter { $0.runNumber == run }
+            let matching = store.sessions(forTask: taskId).filter { store.demoMode || $0.runNumber == run }
             let projectTitle = (cards.task.project ?? row?.project).map(projectName) ?? ""
             Button {
                 Task {
                     await store.refresh()
                     guard appState.phoneTerminals === store else { return }
-                    let resolved = store.sessions(forTask: taskId).filter { $0.runNumber == run }
+                    let resolved = store.sessions(forTask: taskId).filter { store.demoMode || $0.runNumber == run }
                     if resolved.count == 1, let single = resolved.first {
                         openRoute(.terminalSession(id: single.id, direction: .fullWidth))
                     } else {

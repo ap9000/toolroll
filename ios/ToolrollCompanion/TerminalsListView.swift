@@ -91,17 +91,7 @@ struct TerminalsListView: View {
         .navigationBarTitleDisplayMode(.inline)
         .modifier(TerminalNavSubtitle(text: store.showsMacSubtitle ? store.macName : nil))
         .toolbar(.hidden, for: .tabBar)
-        .toolbarTitleMenu {
-            if store.projects.count >= 2 {
-                Picker("Project", selection: $filterProjectID) {
-                    Text("All projects").tag(String?.none)
-                    ForEach(store.projects) { project in
-                        Text(project.name).tag(String?.some(project.id))
-                    }
-                }
-                .pickerStyle(.inline)
-            }
-        }
+        .modifier(TerminalsProjectTitleMenu(projects: store.projects, selection: $filterProjectID))
         .toolbar {
             if showsPlusInBar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -211,13 +201,48 @@ struct TaskTerminalsView: View {
 
     var body: some View {
         Group {
-            if !store.loaded { ProgressView("Connecting…") }
-            else if let failure = store.failure { Text(failure).padding() }
-            else if store.listUnreachable {
-                VStack {
-                    Text("Can’t reach \(store.macName)")
-                    Button("Retry") { Task { await store.refresh() } }
+            if !store.loaded {
+                ProgressView("Connecting…")
+            } else if let failure = store.failure {
+                VStack(spacing: 12) {
+                    Text(failure)
+                        .font(.headline)
+                        .foregroundStyle(ToolrollTheme.ink)
+                        .multilineTextAlignment(.center)
+                    Button {
+                        dismiss()
+                    } label: {
+                        Text("Back to task")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(appearance.signalText)
+                            .frame(minHeight: DesignTokens.targetTouch)
+                            .padding(.horizontal, 16)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
                 }
+                .padding(.horizontal, 32)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if store.listUnreachable {
+                VStack(spacing: 12) {
+                    Text("Can’t reach \(store.macName)")
+                        .font(.headline)
+                        .foregroundStyle(ToolrollTheme.ink)
+                        .multilineTextAlignment(.center)
+                    Button {
+                        Task { await store.refresh() }
+                    } label: {
+                        Text("Retry")
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(appearance.signalText)
+                            .frame(minHeight: DesignTokens.targetTouch)
+                            .padding(.horizontal, 16)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 32)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if matchingSessions.isEmpty {
                 VStack(spacing: 12) {
                     Text(emptyMessage)
@@ -324,6 +349,28 @@ struct TerminalSessionRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityValue(session.accessibilityOwnerSummary ?? "")
+    }
+}
+
+/// Only attaches a project filter title menu when there are 2+ authorized projects, avoiding an empty chevron on iOS 26.
+private struct TerminalsProjectTitleMenu: ViewModifier {
+    let projects: [TerminalProjectOption]
+    @Binding var selection: String?
+
+    func body(content: Content) -> some View {
+        if projects.count >= 2 {
+            content.toolbarTitleMenu {
+                Picker("Project", selection: $selection) {
+                    Text("All projects").tag(String?.none)
+                    ForEach(projects) { project in
+                        Text(project.name).tag(String?.some(project.id))
+                    }
+                }
+                .pickerStyle(.inline)
+            }
+        } else {
+            content
+        }
     }
 }
 
