@@ -110,7 +110,7 @@ export function readConfiguredHostNames(readers: MachineIdentityReaders = {}): s
   return names;
 }
 
-/** This Mac's user-facing ComputerName (e.g. "Alex’s Mac Studio") from macOS SystemConfiguration, when it can be read
+/** This Mac's user-facing ComputerName (e.g. "Robin’s Workstation") from macOS SystemConfiguration, when it can be read
  * without invoking scutil. Returns null on other platforms, when unset, or when unreadable (for example in a sandbox). */
 export function readComputerName(readers: MachineIdentityReaders = {}): string | null {
   if ((readers.platform ?? process.platform) !== "darwin") return null;

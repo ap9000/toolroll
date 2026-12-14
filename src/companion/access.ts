@@ -231,7 +231,7 @@ export function hostedRelayRoomOf(store: Store): { relayUrl: string; keys: Compa
   }
 }
 
-/** This Mac's name for the phone's header: macOS's ComputerName ("Alex’s Mac Studio") when available for this host,
+/** This Mac's name for the phone's header: macOS's ComputerName ("Robin’s Workstation") when available for this host,
  * otherwise a "Studio-Mac.local" hostname read as "Studio Mac". */
 export function workspaceLabelOf(): string {
   const computer = thisComputerName();

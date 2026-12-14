@@ -74,13 +74,13 @@ describe("reading the machine id", () => {
       if (answer instanceof Error) throw answer;
       return answer;
     };
-    expect(readComputerName({ platform: "darwin", run: read("Alex’s Mac Studio\n") })).toBe("Alex’s Mac Studio");
+    expect(readComputerName({ platform: "darwin", run: read("Robin’s Workstation\n") })).toBe("Robin’s Workstation");
     expect(readComputerName({ platform: "darwin", run: read("\x00bad") })).toBeNull();
     expect(readComputerName({ platform: "darwin", run: read(new Error("missing")) })).toBeNull();
     expect(readComputerName({ platform: "linux" })).toBeNull();
-    injectMachineIdentity({ ok: true, id: ME, source: "injected" }, ["Alexs-Mac-Studio.local"], "Alex’s Mac Studio");
-    expect(thisComputerName("Alexs-Mac-Studio.local")).toBe("Alex’s Mac Studio");
-    expect(thisComputerName("Alexs-Mac-Studio")).toBe("Alex’s Mac Studio");
+    injectMachineIdentity({ ok: true, id: ME, source: "injected" }, ["Robins-Workstation.local"], "Robin’s Workstation");
+    expect(thisComputerName("Robins-Workstation.local")).toBe("Robin’s Workstation");
+    expect(thisComputerName("Robins-Workstation")).toBe("Robin’s Workstation");
     expect(thisComputerName("Studio A")).toBeNull();
   });
 });
