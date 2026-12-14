@@ -13,8 +13,8 @@ Start a fresh lead anywhere, see every status the same way, and add pstack in on
   old conversation stays under Earlier, read-only, instead of being wiped.
 - **pstack in one click.** Settings → Plug-ins → Recommended, or `toolroll plugin install pstack`. Skills can now be
   up to 8 MB with 1 MB files; a skill that's still too big is skipped with a note instead of failing the plug-in.
-- **Notifications by state.** Settings → Notifications chooses which of Working, Needs you, Error and Done reach you,
-  and how, on web, iPhone and Mac.
+- **Notifications by state.** Settings → Notifications chooses which states show in your lists, on web, iPhone and
+  Mac. On the web, alerts and sound are for Needs you; Done, Error and Working alerts are coming.
 - **Mac panes.** View → Pane splits right (⌘D) or down (⇧⌘D), zooms, moves and closes panes. A pane holds a chat,
   a document or a CLI session; the terminal stays on ⌘T. The focused pane is the bright one and takes your typing.
 

@@ -64,9 +64,12 @@ describe("notification preferences", () => {
   });
 });
 
-test("the web offers no Working alert or sound it couldn't deliver", () => {
-  expect(channelOffered("working", "systemNotification")).toBe(false);
-  expect(channelOffered("working", "sound")).toBe(false);
-  expect(channelOffered("working", "listBadge")).toBe(true);
-  for (const state of ["needs", "error", "done"] as const) expect(channelOffered(state, "systemNotification")).toBe(true);
+test("the web offers alerts and sound only for Needs you, the one state the chime can tell", () => {
+  for (const state of ["working", "error", "done"] as const) {
+    expect(channelOffered(state, "systemNotification")).toBe(false);
+    expect(channelOffered(state, "sound")).toBe(false);
+    expect(channelOffered(state, "listBadge")).toBe(true);
+  }
+  expect(channelOffered("needs", "systemNotification")).toBe(true);
+  expect(channelOffered("needs", "sound")).toBe(true);
 });
