@@ -552,15 +552,25 @@ describe("login shell selection", () => {
       const zsh = join(binDir, "zsh");
       const fish = join(binDir, "fish");
       const bash = join(binDir, "bash");
+      const nologin = join(binDir, "nologin");
+      const falseShell = join(binDir, "false");
+      const nologinLink = join(binDir, "custom-shell");
       writeFileSync(zsh, "");
       writeFileSync(fish, "");
       writeFileSync(bash, "");
+      writeFileSync(nologin, "");
+      writeFileSync(falseShell, "");
+      symlinkSync(nologin, nologinLink);
 
       expect(resolveLoginShell({ SHELL: fish, PATH: binDir }, () => zsh)).toBe(fish);
       expect(resolveLoginShell({ PATH: binDir }, () => zsh)).toBe(zsh);
       expect(resolveLoginShell({ SHELL: "zsh", PATH: binDir }, () => zsh)).toBe(zsh);
       expect(resolveLoginShell({ SHELL: join(dir, "missing"), PATH: binDir }, () => zsh)).toBe(zsh);
       expect(resolveLoginShell({ SHELL: binDir, PATH: binDir }, () => zsh)).toBe(zsh);
+      expect(resolveLoginShell({ SHELL: nologin, PATH: binDir }, () => zsh)).toBe(zsh);
+      expect(resolveLoginShell({ PATH: binDir }, () => nologin)).toBe(bash);
+      expect(resolveLoginShell({ PATH: binDir }, () => falseShell)).toBe(bash);
+      expect(resolveLoginShell({ PATH: binDir }, () => nologinLink)).toBe(bash);
       expect(resolveLoginShell({ PATH: binDir }, () => null)).toBe(bash);
       expect(resolveLoginShell({ PATH: binDir }, () => join(dir, "nope"))).toBe(bash);
       expect(resolveLoginShell({ PATH: "" }, () => null)).toBe("/bin/sh");
