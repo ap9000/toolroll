@@ -99,7 +99,7 @@ export function validateSkill(
         bytes.length > SKILL_LIMITS.fileBytes ||
         total > SKILL_LIMITS.packageBytes
       )
-        throw Error("Keep each file under 256 KB and the skill under 1 MB.");
+        throw Error(`Keep each file under ${SKILL_LIMITS.fileBytes / 1024 / 1024} MB and the skill under ${SKILL_LIMITS.packageBytes / 1024 / 1024} MB.`);
       if (scanForSecrets(bytes.toString("utf8")).length)
         throw Error("Remove credentials or secrets before importing.");
       return { path: file.path, base64: bytes.toString("base64") };

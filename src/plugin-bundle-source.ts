@@ -12,13 +12,20 @@ import type { Store } from "./store.js";
 
 const words = z.string().min(1).max(200).refine(value => !/[\x00-\x1f\x7f]/.test(value));
 const component = z.union([z.string().max(2000), z.array(z.string().max(2000)), z.record(z.string(), z.unknown())]);
-const claudeManifest = z.strictObject({
+/** The JSON Schema pointer some manifests carry (agent-plugins.org). Inert: never fetched, only bounded. */
+const schemaPointer = z.string().max(500).regex(/^https:\/\/[\x21-\x7e]+$/);
+const manifestShape = {
+  $schema: schemaPointer.optional(),
   name: words.regex(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/), version: words.optional(), description: z.string().max(2000).optional(),
   author: z.union([words, z.strictObject({ name: words, email: words.optional(), url: words.optional() })]).optional(),
   homepage: words.optional(), repository: words.optional(), license: words.optional(), keywords: z.array(words).max(100).optional(),
   skills: z.union([z.string().max(2000), z.array(z.string().max(2000)).max(100)]).optional(), hooks: component.optional(), agents: component.optional(), commands: component.optional(),
   mcpServers: component.optional(), outputStyles: component.optional(), lspServers: component.optional(),
-});
+};
+const claudeManifest = z.strictObject(manifestShape);
+/** Cursor's layout: the same strict shape plus its display-only fields, read as metadata and never acted on. */
+const cursorManifest = z.strictObject({ ...manifestShape, displayName: words.optional(), logo: z.string().max(2000).optional(),
+  category: words.optional(), tags: z.array(words).max(100).optional() });
 const toolrollManifest = z.strictObject({ manifestVersion: z.literal(1), execution: z.literal("data"), name: words, version: words.optional(), description: z.string().max(2000).optional() });
 const metadataSchema = z.strictObject({ name: words.optional(), version: words.optional(), description: z.string().max(2000).optional(),
   ignoredParts: z.array(z.enum(["hooks", "agents", "commands", "mcp"])), contentHash: z.string().regex(/^[a-f0-9]{64}$/) });
@@ -39,7 +46,24 @@ export function ignoredPluginPath(path: string): boolean {
 }
 /** Exact allowlist for the hidden metadata we read. Other dotfiles never enter a skill package. */
 export function pluginManifestPath(path: string): boolean {
-  return path === ".claude-plugin/plugin.json" || path === "toolroll-plugin.json";
+  return path === ".claude-plugin/plugin.json" || path === ".cursor-plugin/plugin.json" || path === "toolroll-plugin.json";
+}
+/** The hidden folders that may hold a manifest; nothing else inside them is read. */
+const MANIFEST_DIRS = new Set([".claude-plugin", ".cursor-plugin"]);
+export const SKILL_TOO_LARGE = "too large for a skill package";
+export type SkippedSkill = { folder: string; reason: string };
+/** A skill over the per-package limits is left out on its own, before any of its bytes are read. */
+export function skillOverLimits(sizes: readonly number[]): boolean {
+  return sizes.length > SKILL_LIMITS.files || sizes.some(size => size > SKILL_LIMITS.fileBytes)
+    || sizes.reduce((sum, size) => sum + size, 0) > SKILL_LIMITS.packageBytes;
+}
+function skippedSkillLine(skip: SkippedSkill): string {
+  return `Skipped ${skip.folder === "." || skip.folder === "" ? "the top-level skill" : skip.folder.split("/").at(-1)}: ${skip.reason.replace(/\.$/, "")}.`;
+}
+/** Plain lines saying what an install left out: skipped skills, then components Toolroll never runs. */
+export function pluginLeftOutLines(skipped: readonly SkippedSkill[], ignoredParts: readonly string[]): string[] {
+  const ignored = ignoredPluginLine(ignoredParts);
+  return [...skipped.map(skippedSkillLine), ...(ignored ? [ignored] : [])];
 }
 function readPluginManifests(manifests: ReadonlyMap<string, Buffer>) {
   const read = <T>(path: string, schema: z.ZodType<T>): T | null => {
@@ -56,16 +80,20 @@ function readPluginManifests(manifests: ReadonlyMap<string, Buffer>) {
     }
     catch { throw Error(`${path} is not a valid plug-in manifest.`); }
   };
-  return { claude: read(".claude-plugin/plugin.json", claudeManifest), own: read("toolroll-plugin.json", toolrollManifest) };
+  return { claude: read(".claude-plugin/plugin.json", claudeManifest), cursor: read(".cursor-plugin/plugin.json", cursorManifest),
+    own: read("toolroll-plugin.json", toolrollManifest) };
 }
 /** Explicit locations add to ordinary discovery; hidden segments are allowed only in the named prefix. */
 export function pluginSkillLocations(manifests: ReadonlyMap<string, Buffer>): string[] {
-  const { claude } = readPluginManifests(manifests);
-  return [...new Set((typeof claude?.skills === "string" ? [claude.skills] : claude?.skills ?? []).map(value => {
-    const path = value.startsWith("./") ? value.slice(2) : value;
+  const { claude, cursor } = readPluginManifests(manifests);
+  const listed = [claude?.skills, cursor?.skills].flatMap(skills => typeof skills === "string" ? [skills] : skills ?? []);
+  return [...new Set(listed.map(value => {
+    // "./skills/" names the same folder as "skills"; "./" alone is the root, which ordinary discovery already covers.
+    const path = (value.startsWith("./") ? value.slice(2) : value).replace(/^(.+[^/])\/$/, "$1");
+    if (path === "") return path;
     if (!safeBundlePath(path) || /^[a-zA-Z]:/.test(path)) throw Error("Unsafe plug-in skills path; use a relative path without traversal.");
     return path;
-  }))];
+  }))].filter(path => path !== "");
 }
 export function pluginSkillPathAllowed(path: string, locations: readonly string[]): boolean {
   if (path.split("/").some(part => part.startsWith(".")) && !locations.some(location => path === location || path.startsWith(`${location}/`) || location.startsWith(`${path}/`))) return false;
@@ -90,13 +118,14 @@ export function resolvePluginSkillRoots(paths: readonly string[], manifests: Rea
   return [...new Set(roots)].sort((a, b) => a.length - b.length || a.localeCompare(b));
 }
 export function bundleMetadata(paths: readonly string[], manifests: ReadonlyMap<string, Buffer>, skills: readonly SkillPackage[]): PluginMetadata {
-  const { claude, own } = readPluginManifests(manifests);
+  const { claude, cursor, own } = readPluginManifests(manifests);
   const ignoredParts: PluginMetadata["ignoredParts"] = [];
-  if (paths.some(path => /^hooks(?:\/|$)/.test(path)) || claude?.hooks !== undefined) ignoredParts.push("hooks");
-  if (paths.some(path => /^agents(?:\/|$)/.test(path)) || claude?.agents !== undefined) ignoredParts.push("agents");
-  if (paths.some(path => /^commands(?:\/|$)/.test(path)) || claude?.commands !== undefined) ignoredParts.push("commands");
-  if (paths.includes(".mcp.json") || claude?.mcpServers !== undefined) ignoredParts.push("mcp");
-  const info = own ?? claude;
+  const named = (key: "hooks" | "agents" | "commands" | "mcpServers") => claude?.[key] !== undefined || cursor?.[key] !== undefined;
+  if (paths.some(path => /^hooks(?:\/|$)/.test(path)) || named("hooks")) ignoredParts.push("hooks");
+  if (paths.some(path => /^agents(?:\/|$)/.test(path)) || named("agents")) ignoredParts.push("agents");
+  if (paths.some(path => /^commands(?:\/|$)/.test(path)) || named("commands")) ignoredParts.push("commands");
+  if (paths.includes(".mcp.json") || named("mcpServers")) ignoredParts.push("mcp");
+  const info = own ?? claude ?? cursor;
   const contentHash = createHash("sha256").update(JSON.stringify([
     [...manifests].sort(([a], [b]) => a.localeCompare(b)).map(([path, raw]) => [path, raw.toString("base64")]),
     ignoredParts, [...skills].sort((a, b) => a.name.localeCompare(b.name)).map(skill => [skill.name, skill.files]),
@@ -104,7 +133,7 @@ export function bundleMetadata(paths: readonly string[], manifests: ReadonlyMap<
   return { ...(info?.name === undefined ? {} : { name: info.name }), ...(info?.version === undefined ? {} : { version: info.version }),
     ...(info?.description === undefined ? {} : { description: info.description }), ignoredParts, contentHash };
 }
-export function ignoredPluginLine(parts: readonly string[]): string | null {
+function ignoredPluginLine(parts: readonly string[]): string | null {
   const labels = parts.map(part => ({ hooks: "Hooks", agents: "Subagents", commands: "Commands", mcp: "Tool servers" })[part]);
   return labels.length ? `${labels.join(", ")} in this plug-in don't run in Toolroll.` : null;
 }
@@ -165,7 +194,7 @@ export function fetchLocalSkillBundle(store: Store, folder: string): FetchedSkil
         paths.push(path);
         // Unsupported components are noted, never read or copied. Hidden files follow the GitHub exclusion rule.
         if (inert || ignoredPluginPath(path)) { if (stat.isDirectory()) walk(full, path, depth + 1, true); continue; }
-        if (!pluginSkillPathAllowed(path, locations) && path !== ".claude-plugin" && !pluginManifestPath(path)) continue;
+        if (!pluginSkillPathAllowed(path, locations) && !MANIFEST_DIRS.has(path) && !pluginManifestPath(path)) continue;
         if (stat.isDirectory()) { walk(full, path, depth + 1); continue; }
         if (!stat.isFile()) throw Error("Plug-in contains a non-regular file.");
         // Read later, and only when the file belongs to a skill (or is a manifest): the rest of a repo
@@ -209,16 +238,26 @@ export function fetchLocalSkillBundle(store: Store, folder: string): FetchedSkil
     walk(root, "", 0);
   }
   const roots = resolvePluginSkillRoots(pending.map(one => one.path), manifests);
-  for (const one of pending) {
-    if (!pluginManifestPath(one.path) && pluginSkillPathAllowed(one.path, locations) && roots.some(dir => dir === "" || one.path.startsWith(`${dir}/`))) readOne(one.full, one.path, one.stat);
-  }
   localPluginRoot(store, root);
   if (!roots.length) throw Error(paths.includes(".claude-plugin/marketplace.json") ? "This is a plug-in list; paste the link to one plug-in in it." : "No SKILL.md files were found in that folder.");
   if (roots.length > LIBRARY_LIMITS.maxSkills) throw Error("Plug-in exceeds the skill limit.");
+  // Each file belongs to its deepest skill root. A skill over the package limits is skipped by its listed sizes
+  // and none of its files are read; the rest of the plug-in still installs.
+  const ownerOf = (path: string): string | null => roots.reduce<string | null>((best, dir) =>
+    (dir === "" || path.startsWith(`${dir}/`)) && (best === null || dir.length > best.length) ? dir : best, null);
+  const readable = pending.filter(one => !pluginManifestPath(one.path) && pluginSkillPathAllowed(one.path, locations) && ownerOf(one.path) !== null);
+  const skipped: SkippedSkill[] = [];
+  const kept = roots.filter(dir => {
+    if (!skillOverLimits(readable.filter(one => ownerOf(one.path) === dir).map(one => one.stat.size))) return true;
+    skipped.push({ folder: dir || ".", reason: SKILL_TOO_LARGE });
+    return false;
+  });
+  for (const one of readable) if (kept.includes(ownerOf(one.path)!)) readOne(one.full, one.path, one.stat);
+  localPluginRoot(store, root);
+  if (!kept.length) throw Error(`No skill in this plug-in fits the skill size limits. ${skipped.slice(0, 3).map(skippedSkillLine).join(" ")}`);
   const skills: SkillPackage[] = [];
-  for (const skillRoot of roots) {
-    const owned = [...files].filter(([path]) => !pluginManifestPath(path) && (skillRoot === "" || path.startsWith(`${skillRoot}/`))
-      && !roots.some(other => other !== skillRoot && other.length > skillRoot.length && path.startsWith(`${other}/`)))
+  for (const skillRoot of kept) {
+    const owned = [...files].filter(([path]) => !pluginManifestPath(path) && ownerOf(path) === skillRoot)
       .map(([path, raw]) => ({ path: skillRoot ? path.slice(skillRoot.length + 1) : path, base64: raw.toString("base64") }));
     const pkg = validateSkill(owned, `local:${basename(root)}${skillRoot ? `/${skillRoot}` : ""}`);
     if (skills.some(skill => skill.name === pkg.name)) throw Error(`Duplicate skill name "${pkg.name}".`);
@@ -226,7 +265,7 @@ export function fetchLocalSkillBundle(store: Store, folder: string): FetchedSkil
   }
   const metadata = bundleMetadata(paths, manifests, skills);
   return { id: `local:${createHash("sha256").update(root).digest("hex")}`, repoUrl: root, owner: "local", repoName: basename(root), branch: "", subpath: "",
-    commit: metadata.contentHash, sourceKind: "local", metadata, skills, skipped: [] };
+    commit: metadata.contentHash, sourceKind: "local", metadata, skills, skipped };
 }
 
 function readFileChunk(fd: number, raw: Buffer, offset: number): number { return readSync(fd, raw, offset, raw.length - offset, null); }

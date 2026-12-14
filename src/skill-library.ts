@@ -6,7 +6,7 @@
  *   and provides one-step rollback to the previous pinned commit & library revision.
  * - Integrates with `skill-local-sync.ts` ("Also install on this computer" for Claude Code, Codex, Gemini CLI).
  */
-import { bundleMetadata, resolvePluginSkillRoots, pluginSkillLocations, pluginSkillPathAllowed, fetchLocalSkillBundle, ignoredPluginPath, localPluginRoot, pluginManifestPath, readPluginMetadata, safeBundlePath, type PluginMetadata } from "./plugin-bundle-source.js";
+import { bundleMetadata, SKILL_TOO_LARGE, skillOverLimits, type SkippedSkill, resolvePluginSkillRoots, pluginSkillLocations, pluginSkillPathAllowed, fetchLocalSkillBundle, ignoredPluginPath, localPluginRoot, pluginManifestPath, readPluginMetadata, safeBundlePath, type PluginMetadata } from "./plugin-bundle-source.js";
 import { createHash } from "node:crypto";
 import { unreachableWhy } from "./unreachable.js";
 import { scanForSecrets } from "./evidence.js";
@@ -14,6 +14,7 @@ import { learningSha } from "./project-learning.js";
 import {
   PROJECT_SKILLS_GUIDANCE,
   PROJECT_SKILLS_READ,
+  SKILL_LIMITS,
   validateSkill,
   type SavedSkill,
   type SkillFile,
@@ -243,6 +244,14 @@ function writeLibraryRevision(
   if (enabledCount > LIBRARY_LIMITS.maxSkills) {
     throw Error(`Enable up to ${LIBRARY_LIMITS.maxSkills} skills in the global library.`);
   }
+  // A run refuses an enabled set over maxBundleBytes (selectProjectSkills, every version), so never save one. Measured
+  // in SQL from the saved payloads, without loading them.
+  const enabledShas = [...new Set(Object.values(selection).filter(c => c.enabled).map(c => c.sha))];
+  if (enabledShas.length) {
+    const row = store.handle.prepare(`SELECT COALESCE(SUM(LENGTH(CAST(payload AS BLOB))), 0) AS n FROM skill_package WHERE sha IN (${enabledShas.map(() => "?").join(",")})`).get(...enabledShas);
+    if (Number(row?.["n"] ?? 0) + enabledShas.length * 128 > LIBRARY_LIMITS.maxBundleBytes)
+      throw Error(`The enabled skills would total more than ${LIBRARY_LIMITS.maxBundleBytes / 1024 / 1024} MB. Disable or remove some first.`);
+  }
   const payload = JSON.stringify(selection);
   const nextRevision = cur.revision + 1;
   store.handle
@@ -457,7 +466,7 @@ export type FetchedSkillBundle = {
   sourceKind: "github" | "local";
   metadata: PluginMetadata;
   skills: SkillPackage[];
-  skipped: { folder: string; reason: string }[];
+  skipped: SkippedSkill[];
 };
 
 async function githubJson<T>(
@@ -493,6 +502,39 @@ async function githubJson<T>(
     }
   } finally { await reader.cancel(); }
   return JSON.parse(Buffer.concat(chunks).toString("utf8")) as T;
+}
+
+/**
+ * One file at the pinned commit from raw.githubusercontent.com, which is not counted against GitHub's 60-an-hour
+ * anonymous API limit (a 100-file plug-in would otherwise stall). The caller verifies the bytes against the tree's
+ * SHA-1, so this host is a transport only. Null means "use the API instead"; it never widens what is accepted.
+ */
+async function githubRawFile(owner: string, repoName: string, commit: string, path: string, fetcher: typeof fetch,
+  budget: { remaining: number }): Promise<Buffer | null> {
+  const cap = Math.max(SKILL_LIMITS.fileBytes, 64 * 1024);
+  let response: Response;
+  try {
+    response = await fetcher(`https://raw.githubusercontent.com/${owner}/${repoName}/${commit}/${path.split("/").map(encodeURIComponent).join("/")}`, {
+      redirect: "error", signal: AbortSignal.timeout(20_000),
+    });
+  } catch { return null; }
+  if (!response.ok || !response.body) return null;
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      // Every byte received counts against the bundle budget, including bytes of a file then refused for size.
+      budget.remaining -= value.byteLength;
+      if (budget.remaining < 0) throw Error("GitHub bundle response exceeded the 24 MB size limit.");
+      size += value.byteLength;
+      if (size > cap) return null;
+      chunks.push(value);
+    }
+  } finally { await reader.cancel().catch(() => undefined); }
+  return Buffer.concat(chunks);
 }
 
 /**
@@ -560,10 +602,17 @@ export async function fetchGithubSkillBundle(
   const manifestBlobs = blobs.filter(blob => pluginManifestPath(blob.relPath));
   for (const blob of manifestBlobs) if (blob.size > 64 * 1024) throw Error(`${blob.relPath} exceeds the 64 KB manifest limit.`);
   const blobBytes = new Map<string, Buffer>();
+  const pathOfSha = new Map(blobs.map(blob => [blob.sha, blob.path]));
   const queue: string[] = manifestBlobs.map(blob => blob.sha);
   const worker = async (): Promise<void> => {
     while (queue.length > 0) {
       const sha = queue.shift()!;
+      const viaRaw = await githubRawFile(parsed.owner, parsed.repoName, commit, pathOfSha.get(sha)!, fetcher, budget);
+      if (viaRaw !== null) {
+        if (createHash("sha1").update(`blob ${viaRaw.length}\0`).update(viaRaw).digest("hex") !== sha) throw Error(`GitHub blob ${sha.slice(0, 12)} failed SHA-1 verification.`);
+        blobBytes.set(sha, viaRaw);
+        continue;
+      }
       const body = await githubJson<{ content?: string; encoding?: string; sha?: string }>(
         parsed.owner,
         parsed.repoName,
@@ -618,13 +667,20 @@ export async function fetchGithubSkillBundle(
     }
     bySkill.get(ownerRoot)!.push({ ...blob, relPath: inner });
   }
+  // A skill over the package limits (by the pinned tree's sizes) is skipped before any of its blobs are fetched;
+  // the fetched bytes are still checked by validateSkill below.
+  const skipped: SkippedSkill[] = [];
+  for (const [folder, list] of bySkill) {
+    if (!skillOverLimits(list.map(blob => blob.size))) continue;
+    skipped.push({ folder: folder || ".", reason: SKILL_TOO_LARGE });
+    bySkill.delete(folder);
+  }
 
   const uniqueBlobs = new Set<string>();
   for (const list of bySkill.values()) for (const blob of list) if (!blobBytes.has(blob.sha)) uniqueBlobs.add(blob.sha);
   queue.push(...uniqueBlobs);
   await Promise.all(Array.from({ length: Math.min(LIBRARY_LIMITS.maxFetchConcurrency, Math.max(1, queue.length)) }, () => worker()));
   const skills: SkillPackage[] = [];
-  const skipped: { folder: string; reason: string }[] = [];
   const seenNames = new Set<string>();
   for (const [folder, list] of bySkill) {
     const files: SkillFile[] = list.map((b) => ({

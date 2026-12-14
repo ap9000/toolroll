@@ -1,4 +1,5 @@
 import React, { useContext, useEffect, useState } from "react";
+import { RECOMMENDED_PLUGINS } from "../../recommended-plugins.js";
 import type { CheckAccess } from "../../check-access.js";
 import { signedIn } from "../../oauth-names.js";
 import type { ProjectHoldings } from "../../project-delete.js";
@@ -3671,6 +3672,19 @@ export function SkillsPageView({ state }: { state: Extract<SettingsBrowserView, 
               <KButton variant="primary" type="submit" label="Install plug-in" />
             </KActs>
           </HiddenPostForm>
+        </KSettingsSection> : null}
+
+      {state.canManageLibrary && RECOMMENDED_PLUGINS.some(one => !lib.bundles.some(b => b.id === one.bundleId)) ? <KSettingsSection id="plugin-recommended" title="Recommended">
+          <div className="k-srecs">
+            {RECOMMENDED_PLUGINS.filter(one => !lib.bundles.some(b => b.id === one.bundleId)).map(one => (
+              <KSettingsRecord
+                key={one.name}
+                title={one.name}
+                sub={<>{one.line} {one.license} · <a className="k-link" href={one.sourceUrl} rel="noreferrer">Source</a></>}
+                action={<PostButton action="/settings/skills/library" fields={{ action: "import-bundle", url: one.installUrl, ...(state.repo ? { repo: state.repo } : {}) }} variant="tinted" label="Install" />}
+              />
+            ))}
+          </div>
         </KSettingsSection> : null}
 
       {lib.bundles.length > 0 ? (

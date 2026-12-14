@@ -44,7 +44,7 @@ const fileShape = (text: Text) => ({
   base64: z.string(),
 });
 
-const packageShape = (text: Text) => ({
+const packageShape = (text: Text, files: z.ZodArray<z.ZodType<SkillFileShape>>) => ({
   name: text("skill name", "skillNameBytes").regex(SKILL_NAME),
   description: text("description", "skillDescriptionBytes"),
   /** Where it was imported from: an uploaded folder or a GitHub folder pinned to a commit. */
@@ -52,16 +52,19 @@ const packageShape = (text: Text) => ({
   /** SKILL.md's `compatibility`, or empty. */
   requirements: text("requirements", "skillRequirementsBytes"),
   warnings: z.array(z.string()),
-  files: z.array(z.strictObject(fileShape(text))).min(1).max(SKILL_COUNTS.files),
+  files,
 });
 
+type SkillFileShape = { path: string; base64: string };
 const skillFileSchema = z.strictObject(fileShape(written));
-/** A package as it is imported. */
-export const skillPackageSchema = z.strictObject(packageShape(written));
-/** A package as it is read back. */
-export const savedSkillPackageSchema = z.strictObject(packageShape(saved));
+/** A package as it is imported: at most SKILL_COUNTS.files files. */
+export const skillPackageSchema = z.strictObject(packageShape(written, z.array(skillFileSchema).min(1).max(SKILL_COUNTS.files)));
+/** A package as it is read back. The file count is not re-checked on read (like text lengths), so a later runtime may
+ * raise SKILL_COUNTS.files and this one still reads what it saved. Runtimes up to 0.9.178 still check it on read. */
+const savedFiles = z.array(z.strictObject(fileShape(saved))).min(1);
+export const savedSkillPackageSchema = z.strictObject(packageShape(saved, savedFiles));
 /** A package with its version (the digest of its bytes). */
-const savedSkillSchema = z.strictObject({ ...packageShape(saved), sha: z.string() });
+const savedSkillSchema = z.strictObject({ ...packageShape(saved, savedFiles), sha: z.string() });
 
 export type SkillFile = z.infer<typeof skillFileSchema>;
 export type SkillPackage = z.infer<typeof skillPackageSchema>;

@@ -45,6 +45,12 @@ describe("the skill package contract", () => {
     }
   });
 
+  it("reads a saved package with more files than a new one may hold, so a later runtime can raise the count", () => {
+    const many = { ...skill, files: Array.from({ length: SKILL_LIMITS.files + 1 }, (_, i) => ({ path: i === 0 ? "SKILL.md" : `ref-${i}.md`, base64: "" })) };
+    expect(savedSkillPackageSchema.safeParse(many).success).toBe(true);
+    expect(skillPackageSchema.safeParse(many).success).toBe(false);
+  });
+
   it("holds a new package to its budgets from TEXT_LIMITS", () => {
     expect(SKILL_LIMITS).toEqual({ files: 64, packageBytes: TEXT_LIMITS.skillPackageBytes, fileBytes: TEXT_LIMITS.skillFileBytes, bodyBytes: TEXT_LIMITS.skillBodyBytes, enabled: 8, selectionBytes: TEXT_LIMITS.skillSelectionBytes });
     const json = toModelSchema(skillPackageSchema) as { properties: Record<string, { maxLength?: number; maxItems?: number; items?: { properties: Record<string, { maxLength?: number }> } }> };
