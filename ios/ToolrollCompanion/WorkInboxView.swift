@@ -197,6 +197,12 @@ struct WorkInboxView: View {
                                 }
                             }
                             Section("Tools") {
+                                if appState.isDemoMode {
+                                    Button("Terminals", systemImage: "terminal") {
+                                        promptFocused = false
+                                        path.append(.terminals(project: appState.workProject?.name))
+                                    }
+                                }
                                 Button("Browser", systemImage: "globe") { promptFocused = false; showBrowser = true }
                                 Button("Canvas", systemImage: "square.grid.2x2") { promptFocused = false; showCanvas = true }
                             }
@@ -214,6 +220,25 @@ struct WorkInboxView: View {
                         .id(id)
                 case .diff(let diff):
                     DiffFileView(appState: appState, route: diff)
+                case .terminals(let project):
+                    TerminalsListView(store: DemoTerminalStore.shared, initialProjectName: project)
+                case .taskTerminal(let target):
+                    TaskTerminalsView(
+                        store: DemoTerminalStore.shared,
+                        taskID: target.taskID,
+                        taskTitle: target.taskTitle,
+                        projectName: target.projectName,
+                        runNumber: target.runNumber,
+                        commitShort: target.commitShort,
+                        commitFull: target.commitFull,
+                        commitIsResult: target.commitIsResult
+                    )
+                case .terminalSession(let id, let direction):
+                    InteractiveTerminalScreen(
+                        store: DemoTerminalStore.shared,
+                        sessionID: id,
+                        direction: direction
+                    )
                 }
             }
             .onChange(of: SystemRouter.shared.generation) { _, _ in
@@ -1140,6 +1165,36 @@ struct WorkInboxView: View {
             filter = .all
         case "newtask":
             startTask()
+        case "terminal":
+            guard appState.isDemoMode else { break }
+            promptFocused = false
+            let mode = parts.count >= 2 ? parts[1] : "list"
+            let store = DemoTerminalStore.shared
+            store.applyScenario(mode)
+            switch mode {
+            case "list", "empty", "unreachable":
+                path = [.terminals(project: nil)]
+            case "watch":
+                path = [.terminals(project: nil), .terminalSession(id: "7a31c4e8a201", direction: .fullWidth)]
+            case "watch-b":
+                path = [.terminals(project: nil), .terminalSession(id: "7a31c4e8a201", direction: .insetWorkspace)]
+            case "alt":
+                path = [.terminals(project: nil), .terminalSession(id: "9fb24c0106ed", direction: .fullWidth)]
+            case "writing", "reconnecting", "input-stopped", "ended", "locked":
+                path = [.terminals(project: nil), .terminalSession(id: "7a31c4e8a201", direction: .fullWidth)]
+            case "task-empty":
+                path = [.taskTerminal(TaskTerminalRoute(
+                    taskID: "t-restore-wipe",
+                    taskTitle: "Fix export retry",
+                    projectName: "Atlas",
+                    runNumber: 18,
+                    commitShort: "e2a07bd",
+                    commitFull: "e2a07bd41f089c41f084a284284ee25232b3b5e1",
+                    commitIsResult: true
+                ))]
+            default:
+                path = [.terminals(project: nil)]
+            }
         case "task" where parts.count >= 2:
             path = [.task(parts[1])]
         case "exception" where parts.count >= 2:

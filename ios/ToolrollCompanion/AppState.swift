@@ -56,6 +56,19 @@ struct CompanionCache {
 enum Route: Hashable {
     case task(String)
     case diff(DiffRoute)
+    case terminals(project: String?)
+    case taskTerminal(TaskTerminalRoute)
+    case terminalSession(id: String, direction: TerminalVisualDirection)
+}
+
+struct TaskTerminalRoute: Hashable {
+    let taskID: String
+    let taskTitle: String
+    let projectName: String
+    let runNumber: Int
+    let commitShort: String?
+    let commitFull: String?
+    let commitIsResult: Bool
 }
 
 struct DiffRoute: Hashable {

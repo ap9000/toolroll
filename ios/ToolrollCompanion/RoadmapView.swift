@@ -166,6 +166,7 @@ struct RoadmapView: View {
             switch route {
             case .task(let id): path.append(.task(id))
             case .diff(let diff): path.append(.diff(diff))
+            case .terminals, .taskTerminal, .terminalSession: break
             }
         })
         .task {
