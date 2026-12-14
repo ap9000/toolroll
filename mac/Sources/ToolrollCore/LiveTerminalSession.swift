@@ -30,10 +30,13 @@ public protocol TerminalSocketConnection: AnyObject, Sendable {
 public typealias TerminalSocketFactory = @Sendable (URLRequest) -> any TerminalSocketConnection
 
 public final class URLSessionTerminalSocket: TerminalSocketConnection, @unchecked Sendable {
+    static let maximumMessageBytes = 16 * 1024 * 1024
     private let task: URLSessionWebSocketTask
 
     public init(task: URLSessionWebSocketTask) {
         self.task = task
+        task.maximumMessageSize = Self.maximumMessageBytes
+        task.delegate = NoRedirectSessionDelegate.shared
         self.task.resume()
     }
 
@@ -42,7 +45,16 @@ public final class URLSessionTerminalSocket: TerminalSocketConnection, @unchecke
     }
 
     public func receive() async throws -> TerminalSocketMessage {
-        let message = try await task.receive()
+        let message: URLSessionWebSocketTask.Message
+        do {
+            message = try await task.receive()
+        } catch {
+            // A server close (including revocation or viewer limits) is final.
+            if task.closeCode != .invalid && task.closeCode != .abnormalClosure {
+                throw ToolrollClientError.refused("The server closed this terminal connection.")
+            }
+            throw error
+        }
         switch message {
         case .data(let bytes):
             return .data(bytes)
@@ -89,7 +101,33 @@ public final class LiveTerminalSession {
     private var isDemoMode: Bool = false
     private var demoSelfAccount: String = "alex"
     private var demoController: String? = "sam"
-    private var awaitingFirstFrame: Bool = false
+    private enum Phase {
+        case detached
+        case awaitingHello(Data?)
+        case streaming(ended: Bool)
+    }
+
+    private static let highWater = 1024 * 1024
+    private static let lowWater = 256 * 1024
+    private var phase = Phase.detached
+    private var generation: UInt64 = 0
+    private var callbackVersion: UInt64 = 0
+    private var backlogged = false
+    private var outputSignal: AsyncStream<Void>.Continuation?
+    private(set) var isSetup = false
+    private var account: String?
+    private var wakeObserver: Task<Void, Never>?
+    private var retryClient: ToolrollClient?
+    private var retryTask: Task<Void, Never>?
+    private var retryCount = 0
+    @ObservationIgnored var retryDelay: (Duration) async throws -> Void = { try await Task.sleep(for: $0) }
+    var isReconnecting: Bool { retryTask != nil }
+    private var inputTask: Task<Void, Never>?
+    private var inputQueue: [String] = []
+    private var queuedBytes = 0
+    private var nextInputTime = ContinuousClock.now
+    private var requestedGrid: (cols: Int, rows: Int)?
+    private var releasing = false
     private let socketFactory: TerminalSocketFactory
 
     public init(
@@ -109,6 +147,10 @@ public final class LiveTerminalSession {
         }
         bindSurfaceCallbacks()
         syncSurfaceControlState()
+    }
+
+    isolated deinit {
+        tearDownTransport()
     }
 
     public var currentSurface: any TerminalSurfaceProtocol {
@@ -176,6 +218,9 @@ public final class LiveTerminalSession {
     }
 
     public func replaceSurface(_ nextSurface: any TerminalSurfaceProtocol) {
+        guard !isSetup else { return }
+        invalidateInput()
+        surface.setOutputBacklogHandler(highWater: Self.highWater, lowWater: Self.lowWater, nil)
         surface.onUserInput = nil
         surface.onBlockedObserverInput = nil
         surface.onProtocolResponse = nil
@@ -188,6 +233,8 @@ public final class LiveTerminalSession {
         bindSurfaceCallbacks()
         if isAttached && isRendering {
             surface.resumeRendering()
+            observeBacklog()
+            outputSignal?.yield()
             syncSurfaceControlState()
             syncSurface()
         } else {
@@ -199,7 +246,7 @@ public final class LiveTerminalSession {
         }
     }
 
-    public func configureMetadata(
+    private func configureMetadata(
         terminalId: String,
         taskId: String?,
         project: String = "",
@@ -221,33 +268,26 @@ public final class LiveTerminalSession {
         program: String,
         branch: String
     ) async {
+        tearDownTransport()
+        let attempt = generation
+        isAttached = false
+        isRendering = false
+        surface.suspendRendering()
+        connectionState = .connecting
+        configureMetadata(terminalId: terminalId, taskId: taskId, project: project, program: program, branch: branch)
         do {
-            let request = try await client.webSocketRequest(terminalId: terminalId)
-            attach(
-                request: request,
-                terminalId: terminalId,
-                taskId: taskId,
-                project: project,
-                program: program,
-                branch: branch
-            )
+            let admission = try await client.terminalAdmission(terminalId)
+            guard generation == attempt else { return }
+            try Task.checkCancellation()
+            attach(request: admission.request, terminalId: terminalId, taskId: taskId,
+                   project: project, program: program, branch: branch, client: client, setup: admission.setup, account: admission.account)
         } catch {
-            tearDownTransport()
-            surface.suspendRendering()
-            self.isDemoMode = false
-            self.terminalId = terminalId
-            self.taskId = taskId
-            self.project = project
-            self.program = program
-            self.branch = branch
-            self.isAttached = false
-            self.isRendering = false
-            self.connectionState = .disconnected(error.localizedDescription)
-            self.syncSurfaceControlState()
+            guard generation == attempt else { return }
+            disconnected(error)
         }
     }
 
-    public func attach(
+    func attach(
         request: URLRequest,
         terminalId: String,
         taskId: String?,
@@ -255,36 +295,147 @@ public final class LiveTerminalSession {
         program: String,
         branch: String
     ) {
-        tearDownTransport()
-        surface.resumeRendering()
-        bindSurfaceCallbacks()
-        surface.clear()
-        cursorRow = 0
-        cursorCol = 0
-        self.isDemoMode = false
-        self.terminalId = terminalId
-        self.taskId = taskId
-        self.project = project
-        self.program = program
-        self.branch = branch
-        self.isAttached = true
-        self.isRendering = true
-        self.lastAttachedAt = Date()
-        self.awaitingFirstFrame = true
-        self.connectionState = .connected
-        self.role = .observer
-        self.controller = nil
-        self.viewers = []
-        self.takeoverArmed = false
-        self.inputFullWarning = false
-        self.statusNote = nil
-        self.renderRevision += 1
-        self.syncSurfaceControlState()
+        attach(request: request, terminalId: terminalId, taskId: taskId, project: project,
+               program: program, branch: branch, client: nil, setup: false, account: nil)
+    }
 
+    func attach(
+        request: URLRequest, terminalId: String, taskId: String?, project: String,
+        program: String, branch: String, client: ToolrollClient?, setup: Bool, account: String?
+    ) {
+        tearDownTransport()
+        if setup && !(surface is SwiftTermSurface) {
+            surface.suspendRendering()
+            surface = SwiftTermSurface(cols: 100, rows: 28)
+        }
+        configureMetadata(terminalId: terminalId, taskId: taskId, project: project, program: program, branch: branch)
+        isDemoMode = false
+        self.account = account
+        isSetup = setup
+        retryClient = setup ? nil : client
+        retryCount = 0
+        open(request)
+    }
+
+    private func open(_ request: URLRequest) {
+        connectionState = .connecting
+        guard let id = terminalId, request.url?.path == "/term/\(id)/socket" else {
+            disconnected(ToolrollClientError.refused("This connection belongs to another terminal."))
+            return
+        }
+        phase = .awaitingHello(nil)
+        isAttached = true
+        isRendering = true
+        lastAttachedAt = Date()
+        statusNote = nil
+        inputFullWarning = false
+        surface.resumeRendering()
+        surface.clear()
+        syncSurface()
+        bindSurfaceCallbacks()
+        syncSurfaceControlState()
+
+        let (signal, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        outputSignal = continuation
+        observeBacklog()
+        let attempt = generation
         let conn = socketFactory(request)
-        self.socketConnection = conn
+        socketConnection = conn
+        if retryClient != nil {
+            // A sleeping Mac can lose its route without a socket error. Discard
+            // the old lease and any partial paste before reattaching by ID.
+            let wakes = NSWorkspace.shared.notificationCenter.notifications(named: NSWorkspace.didWakeNotification)
+            wakeObserver = Task { [weak self] in
+                for await _ in wakes.map({ _ in () }) {
+                    guard !Task.isCancelled, self?.generation == attempt else { return }
+                    self?.reconnectAfterWake()
+                    return
+                }
+            }
+        }
         receiveLoop = Task { [weak self] in
-            await self?.runReceiveLoop(conn)
+            var notifications = signal.makeAsyncIterator()
+            var pending: TerminalSocketMessage?
+            do {
+                while !Task.isCancelled, self?.generation == attempt {
+                    // Check before requesting another frame AND after an in-flight
+                    // receive. A view can unmount while the socket is idle.
+                    if self?.canDrainOutput != true {
+                        guard await notifications.next() != nil else { break }
+                    } else if let message = pending {
+                        pending = nil
+                        try self?.consume(message)
+                    } else {
+                        pending = try await conn.receive()
+                    }
+                }
+            } catch {
+                guard !Task.isCancelled, self?.generation == attempt else { return }
+                self?.disconnected(error)
+            }
+        }
+    }
+
+    private func observeBacklog() {
+        backlogged = false
+        let signal = outputSignal
+        surface.setOutputBacklogHandler(highWater: Self.highWater, lowWater: Self.lowWater) { _ in
+            // Callbacks may race across parser threads. Read the actual count on
+            // the main actor rather than trusting an out-of-order transition.
+            signal?.yield()
+        }
+    }
+
+    private var canDrainOutput: Bool {
+        guard surface.isReadyForOutput else { return false }
+        let bytes = surface.pendingOutputByteCount
+        backlogged = backlogged ? bytes > Self.lowWater : bytes >= Self.highWater
+        return !backlogged
+    }
+
+    func reconnectAfterWake() {
+        guard retryClient != nil, isAttached, !isExited else { return }
+        disconnected(URLError(.networkConnectionLost))
+    }
+
+    private func disconnected(_ error: Error) {
+        if isExited {
+            finishOutput(code: nil, signal: nil)
+            return
+        }
+        if connectionState == .connected, let lastAttachedAt, Date().timeIntervalSince(lastAttachedAt) >= 30 {
+            retryCount = 0
+        }
+        let client = retryClient
+        tearDownTransport()
+        isAttached = false
+        isRendering = false
+        surface.suspendRendering()
+        connectionState = .disconnected(error.localizedDescription)
+        guard let client, let id = terminalId, retryCount < 5,
+              let network = error as? URLError,
+              [.networkConnectionLost, .notConnectedToInternet, .timedOut, .cannotConnectToHost,
+               .cannotFindHost, .dnsLookupFailed].contains(network.code) else { return }
+
+        let attempt = generation
+        let delay = Duration.seconds(1 << retryCount)
+        retryCount += 1
+        let sleep = retryDelay
+        retryTask = Task { [weak self] in
+            do {
+                try await sleep(delay)
+                try Task.checkCancellation()
+                let admission = try await client.terminalAdmission(id)
+                guard let self, !Task.isCancelled, generation == attempt, terminalId == id else { return }
+                guard !admission.setup, admission.account == account else { throw TerminalSessionStoreError.staleSession }
+                retryTask = nil
+                retryClient = client
+                open(admission.request)
+            } catch {
+                guard let self, !Task.isCancelled, generation == attempt else { return }
+                retryTask = nil
+                connectionState = .disconnected(error.localizedDescription)
+            }
         }
     }
 
@@ -312,7 +463,9 @@ public final class LiveTerminalSession {
         self.isAttached = true
         self.isRendering = true
         self.lastAttachedAt = Date()
-        self.awaitingFirstFrame = false
+        self.isSetup = false
+        account = nil
+        phase = .streaming(ended: false)
         self.connectionState = .connected
         self.role = (controller == me) ? .controller : .observer
         self.controller = controller
@@ -350,7 +503,6 @@ public final class LiveTerminalSession {
         tearDownTransport()
         isAttached = false
         isRendering = false
-        awaitingFirstFrame = false
         takeoverArmed = false
         inputFullWarning = false
         surface.clear()
@@ -364,7 +516,13 @@ public final class LiveTerminalSession {
     }
 
     public func markExited(code: Int?, signal: Int?) {
+        if isExited { return }
+        finishOutput(code: code, signal: signal)
+    }
+
+    private func finishOutput(code: Int?, signal: Int?) {
         tearDownTransport()
+        if isAttached && isRendering { surface.finish(code: code, signal: signal) }
         connectionState = .exited(code: code, signal: signal)
         role = .observer
         takeoverArmed = false
@@ -383,7 +541,6 @@ public final class LiveTerminalSession {
         tearDownTransport()
         isAttached = false
         isRendering = false
-        awaitingFirstFrame = false
         takeoverArmed = false
         inputFullWarning = false
         surface.clear()
@@ -403,7 +560,7 @@ public final class LiveTerminalSession {
 
     @discardableResult
     public func requestTakeControl() -> Bool {
-        guard isAttached, connectionState == .connected else { return false }
+        guard isAttached, connectionState == .connected, !releasing, isDemoMode || isSetup || epoch > 0 else { return false }
         guard role == .observer else { return true }
 
         if requiresTakeoverConfirm && !takeoverArmed {
@@ -444,23 +601,96 @@ public final class LiveTerminalSession {
             feedBytes(Data("\r\n\u{1B}[2m[lease] control released (idle)\u{1B}[0m\r\n".utf8))
             return
         }
+        guard !isSetup, !releasing else { return }
+        releasing = true
+        invalidateInput()
+        syncSurfaceControlState()
         sendJSON(["t": "release-control"])
     }
 
-    public func sendInput(_ text: String) {
-        guard isAttached, isRendering, connectionState == .connected, !text.isEmpty else { return }
-        guard role == .controller else {
-            noteBlockedObserverInput()
-            return
-        }
-        if isDemoMode {
-            handleDemoInput(text)
-            return
-        }
-        sendJSON(["t": "in", "d": text])
+    // Direct callers cannot attest to a user event. Only the bound surface
+    // callback is an input source for a real terminal.
+    func sendInput(_ text: String) {
+        if isDemoMode, isAttached, isControlling { handleDemoInput(text) }
     }
 
-    public func sendProtocolResponse(_ text: String) {
+    func sendProtocolResponse(_ text: String) {}
+
+    private var canType: Bool {
+        isAttached && isRendering && connectionState == .connected && isControlling
+            && !releasing && surface.isReadyForOutput && surface.hasInputFocus
+    }
+
+    private func userInput(_ text: String) {
+        guard !text.isEmpty, canType else { return }
+        if isDemoMode { handleDemoInput(text); return }
+        guard let conn = socketConnection, let id = terminalId else { return }
+        let count = text.utf8.count
+        guard count <= Self.highWater - queuedBytes else {
+            statusNote = "Too much input. Paste a smaller selection."
+            return
+        }
+        inputFullWarning = false
+        statusNote = nil
+        queuedBytes += count
+        inputQueue.append(text)
+        guard inputTask == nil else { return }
+        let version = callbackVersion
+        let lease = epoch
+        inputTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if version == callbackVersion {
+                    inputQueue.removeAll()
+                    queuedBytes = 0
+                    inputTask = nil
+                }
+            }
+            do {
+                // A canceled task may first run after the new owner typed.
+                // Never remove a value from another lease's queue.
+                while !Task.isCancelled, version == callbackVersion, !inputQueue.isEmpty {
+                    let value = inputQueue.removeFirst()
+                    for chunk in Self.inputChunks(value) {
+                        // Leave headroom under the server's 256 KiB token bucket.
+                        let earliest = nextInputTime.advanced(by: .milliseconds(-500))
+                        if earliest > .now { try await Task.sleep(until: earliest, clock: .continuous) }
+                        guard !Task.isCancelled, version == callbackVersion, epoch == lease,
+                              terminalId == id, socketConnection === conn, canType else { return }
+                        let data = try JSONSerialization.data(withJSONObject: ["t": "in", "d": chunk])
+                        guard data.count <= 64 * 1024 else { throw URLError(.dataLengthExceedsMaximum) }
+                        try await conn.sendText(String(decoding: data, as: UTF8.self))
+                        guard !Task.isCancelled, version == callbackVersion else { return }
+                        let bytes = chunk.utf8.count
+                        queuedBytes -= bytes
+                        nextInputTime = max(.now, nextInputTime).advanced(by: .seconds(Double(bytes) / 262_144))
+                    }
+                }
+            } catch {
+                guard !Task.isCancelled, version == callbackVersion else { return }
+                disconnected(error)
+            }
+        }
+    }
+
+    private static func inputChunks(_ text: String) -> [String] {
+        // Six bytes per byte is the worst JSON escape. Keep the opening and
+        // closing bracketed-paste markers intact even at the split boundary.
+        let limit = 10 * 1024
+        guard text.utf8.count > limit else { return [text] }
+        var rest = text[...]
+        var chunks: [String] = []
+        while rest.utf8.count > limit {
+            var end = rest.utf8.index(rest.startIndex, offsetBy: limit)
+            while rest.utf8[end] & 0xc0 == 0x80 { end = rest.utf8.index(before: end) }
+            if rest.utf8.distance(from: end, to: rest.endIndex) < 6 && rest.hasSuffix("\u{1b}[201~") {
+                end = rest.utf8.index(rest.endIndex, offsetBy: -6)
+            }
+            chunks.append(String(rest[..<end]))
+            rest = rest[end...]
+        }
+        chunks.append(String(rest))
+        return chunks
     }
 
     private func noteBlockedObserverInput() {
@@ -473,119 +703,166 @@ public final class LiveTerminalSession {
     }
 
     private func syncSurfaceControlState() {
-        surface.isControlling = isAttached && isRendering && connectionState == .connected && role == .controller
+        surface.isControlling = isAttached && isRendering && connectionState == .connected && isControlling && !releasing
     }
 
-    public func resize(cols newCols: Int, rows newRows: Int) {
-        let clampedCols = max(20, newCols)
-        let clampedRows = max(6, newRows)
-        guard clampedCols != cols || clampedRows != rows else { return }
-        cols = clampedCols
-        rows = clampedRows
-        if isAttached && isRendering {
-            surface.resize(cols: clampedCols, rows: clampedRows)
+    public func resize(cols: Int, rows: Int) {
+        updateGrid(cols: cols, rows: rows, fromSurface: false)
+    }
+
+    private func updateGrid(cols newCols: Int, rows newRows: Int, fromSurface: Bool) {
+        let c = min(500, max(2, newCols))
+        let r = min(200, max(1, newRows))
+        requestedGrid = (c, r)
+        guard c != cols || r != rows else { return }
+        cols = c
+        rows = r
+        guard isAttached && isRendering else { return }
+        if !fromSurface {
+            surface.resize(cols: c, rows: r)
             syncSurface()
         }
-        if isAttached && connectionState == .connected && !isDemoMode && role == .controller {
-            sendJSON(["t": "resize", "cols": clampedCols, "rows": clampedRows])
+        if isControlling && !isDemoMode && !releasing {
+            sendJSON(["t": "resize", "cols": c, "rows": r])
         }
     }
 
-    private func resizeFromSurface(cols newCols: Int, rows newRows: Int) {
-        let clampedCols = max(20, newCols)
-        let clampedRows = max(6, newRows)
-        guard clampedCols != cols || clampedRows != rows else { return }
-        cols = clampedCols
-        rows = clampedRows
-        if isAttached && connectionState == .connected && !isDemoMode && role == .controller {
-            sendJSON(["t": "resize", "cols": clampedCols, "rows": clampedRows])
-        }
+    private struct Frame: Decodable {
+        let t: String
+        let cols, rows: Int?
+        let program: String?
+        let ended: Bool?
+        let role, controller: String?
+        let viewers: [String]?
+        let epoch, code, signal: Int?
     }
 
-    public func applyControlFrame(text: String) {
-        guard let data = text.data(using: .utf8),
-              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let type = obj["t"] as? String
-        else { return }
-
-        switch type {
-        case "hello":
-            if let c = obj["cols"] as? Int, let r = obj["rows"] as? Int {
-                if role != .controller {
-                    if isAttached && isRendering {
-                        surface.resize(cols: c, rows: r)
-                        cols = surface.cols
-                        rows = surface.rows
-                        syncSurface()
-                    } else {
-                        cols = max(20, c)
-                        rows = max(6, r)
-                    }
-                } else if !isDemoMode {
-                    sendJSON(["t": "resize", "cols": cols, "rows": rows])
+    private func consume(_ message: TerminalSocketMessage) throws {
+        let invalid = ToolrollClientError.refused("Invalid terminal message.")
+        switch message {
+        case .data(let bytes):
+            guard bytes.count <= URLSessionTerminalSocket.maximumMessageBytes else { throw invalid }
+            switch phase {
+            case .awaitingHello(nil) where !isSetup:
+                phase = .awaitingHello(bytes)
+            case .streaming:
+                feedBytes(bytes)
+            default:
+                throw invalid
+            }
+        case .string(let text):
+            guard let frame = try? JSONDecoder().decode(Frame.self, from: Data(text.utf8)) else { throw invalid }
+            switch (phase, frame.t) {
+            case (.awaitingHello(let snapshot), "hello"):
+                guard let c = frame.cols, (2...500).contains(c),
+                      let r = frame.rows, (1...200).contains(r),
+                      let ended = frame.ended, let name = frame.program, !name.isEmpty else { throw invalid }
+                if !isSetup { program = name }
+                cols = c
+                rows = r
+                surface.resize(cols: c, rows: r)
+                if let snapshot, !snapshot.isEmpty { surface.receiveReplay(snapshot) }
+                syncSurface()
+                phase = .streaming(ended: ended)
+                // Even an ended hello may precede held output. The server sends
+                // the real exit code/signal after those bytes.
+                connectionState = ended ? .exited(code: nil, signal: nil) : .connected
+                if isSetup && !ended {
+                    // attachOnce grants the only viewer input, with no control broadcast.
+                    invalidateInput()
+                    bindSurfaceCallbacks()
+                    role = .controller
+                    syncSurfaceControlState()
+                    sendCurrentGrid()
                 }
-            }
-            if (obj["ended"] as? Bool) == true {
-                connectionState = .exited(code: nil, signal: nil)
-                syncSurfaceControlState()
-            }
-
-        case "control":
-            let nextRole = TerminalControlRole(rawValue: obj["role"] as? String ?? "observer") ?? .observer
-            let prevRole = role
-            role = nextRole
-            controller = obj["controller"] as? String
-            viewers = obj["viewers"] as? [String] ?? []
-            epoch = obj["epoch"] as? Int ?? epoch
-            takeoverArmed = false
-            syncSurfaceControlState()
-            if prevRole == .controller && nextRole == .observer, let nextCtrl = controller {
-                statusNote = "\(nextCtrl) took control — you are now observing."
-            } else if nextRole == .controller {
-                statusNote = nil
-                if isAttached && !isDemoMode && !isExited {
-                    sendJSON(["t": "resize", "cols": cols, "rows": rows])
+            case (.streaming(false), "control") where !isSetup:
+                // Only an explicit null means an idle terminal. A missing
+                // controller must never bypass takeover confirmation.
+                if frame.controller == nil {
+                    let object = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+                    guard object?["controller"] is NSNull else { throw invalid }
                 }
+                try applyLease(frame)
+            case (.streaming, "exit"):
+                finishOutput(code: frame.code, signal: frame.signal)
+            case (.streaming(false), "input-full"):
+                invalidateInput()
+                bindSurfaceCallbacks()
+                inputFullWarning = true
+                statusNote = "Terminal input is full. Check what arrived before typing again."
+            default:
+                throw invalid
             }
-
-        case "exit":
-            let code = obj["code"] as? Int
-            let sig = obj["signal"] as? Int
-            connectionState = .exited(code: code, signal: sig)
-            role = .observer
-            takeoverArmed = false
-            syncSurfaceControlState()
-
-        case "input-full":
-            inputFullWarning = true
-            statusNote = "Terminal input buffer is full — wait a moment."
-
-        default:
-            break
         }
     }
 
-    public func feedBytes(_ data: Data) {
-        guard isAttached && isRendering else { return }
-        guard !data.isEmpty else { return }
-        if awaitingFirstFrame {
-            surface.clear()
-            awaitingFirstFrame = false
+    private func applyLease(_ frame: Frame) throws {
+        guard let next = frame.role.flatMap(TerminalControlRole.init(rawValue:)),
+              let version = frame.epoch, version > 0, let viewers = frame.viewers,
+              (1...4).contains(viewers.count), !viewers.contains(""),
+              next != .controller || frame.controller != nil,
+              next != .controller || account == nil || account == frame.controller,
+              frame.controller.map({ viewers.contains($0) }) ?? true else {
+            throw ToolrollClientError.refused("Invalid terminal control message.")
         }
+        guard isDemoMode || version > epoch else {
+            guard version == epoch, next == role, controller == frame.controller else {
+                throw ToolrollClientError.refused("Terminal control changed unexpectedly.")
+            }
+            self.viewers = viewers
+            return
+        }
+        let previous = role
+        surface.isControlling = false
+        invalidateInput()
+        releasing = false
+        takeoverArmed = false
+        controller = frame.controller
+        self.viewers = viewers
+        epoch = version
+        role = next
+        bindSurfaceCallbacks()
+        syncSurfaceControlState()
+        statusNote = nil
+        if previous == .controller, next == .observer, let controller {
+            statusNote = "\(controller) took control."
+        }
+        if next == .controller && !isDemoMode { sendCurrentGrid() }
+    }
+
+    private func sendCurrentGrid() {
+        if let grid = requestedGrid, grid.cols != cols || grid.rows != rows {
+            resize(cols: grid.cols, rows: grid.rows)
+        } else {
+            sendJSON(["t": "resize", "cols": cols, "rows": rows])
+        }
+    }
+
+    func applyControlFrame(text: String) {
+        guard isAttached, !isExited else { return }
+        do { try consume(.string(text)) } catch { disconnected(error) }
+    }
+
+    func feedBytes(_ data: Data) {
+        guard case .streaming = phase, isAttached && isRendering, !data.isEmpty else { return }
         surface.feed(data)
         syncSurface()
     }
 
     private func bindSurfaceCallbacks() {
+        let version = callbackVersion
         surface.onUserInput = { [weak self] text in
-            self?.sendInput(text)
+            guard let self, callbackVersion == version else { return }
+            userInput(text)
         }
         surface.onBlockedObserverInput = { [weak self] in
-            self?.noteBlockedObserverInput()
+            guard let self, callbackVersion == version else { return }
+            noteBlockedObserverInput()
         }
         surface.onProtocolResponse = nil
         surface.onResizeRequest = { [weak self] newCols, newRows in
-            self?.resizeFromSurface(cols: newCols, rows: newRows)
+            guard let self, callbackVersion == version else { return }
+            updateGrid(cols: newCols, rows: newRows, fromSurface: true)
         }
     }
 
@@ -595,51 +872,66 @@ public final class LiveTerminalSession {
         renderRevision += 1
     }
 
+    func movedToPane() {
+        surface.isControlling = false
+        invalidateInput()
+        takeoverArmed = false
+        bindSurfaceCallbacks()
+        syncSurfaceControlState()
+    }
+
+    private func invalidateInput() {
+        callbackVersion &+= 1
+        inputTask?.cancel()
+        inputTask = nil
+        inputQueue.removeAll()
+        queuedBytes = 0
+    }
+
     private func tearDownTransport() {
+        generation &+= 1
+        invalidateInput()
+        outputSignal?.finish()
+        outputSignal = nil
+        surface.setOutputBacklogHandler(highWater: Self.highWater, lowWater: Self.lowWater, nil)
+        wakeObserver?.cancel()
+        wakeObserver = nil
         receiveLoop?.cancel()
         receiveLoop = nil
+        retryTask?.cancel()
+        retryTask = nil
+        retryClient = nil
         socketConnection?.close()
         socketConnection = nil
+        phase = .detached
+        role = .observer
+        controller = nil
+        viewers = []
+        epoch = 0
+        releasing = false
+        takeoverArmed = false
+        surface.isControlling = false
+        nextInputTime = .now
     }
 
     private func sendJSON(_ payload: [String: Any]) {
         guard let conn = socketConnection,
-              let data = try? JSONSerialization.data(withJSONObject: payload),
-              let text = String(data: data, encoding: .utf8)
+              let data = try? JSONSerialization.data(withJSONObject: payload)
         else { return }
+        let attempt = generation
+        let version = callbackVersion
+        let lease = epoch
+        let type = payload["t"] as? String
+        let text = String(decoding: data, as: UTF8.self)
         Task { [weak self] in
+            guard let self, generation == attempt, epoch == lease, socketConnection === conn,
+                  connectionState == .connected, !releasing || type == "release-control",
+                  version == callbackVersion || type == "release-control" else { return }
             do {
                 try await conn.sendText(text)
             } catch {
-                self?.statusNote = "Send failed: \(error.localizedDescription)"
-            }
-        }
-    }
-
-    private func runReceiveLoop(_ conn: any TerminalSocketConnection) async {
-        while !Task.isCancelled {
-            do {
-                let message = try await conn.receive()
-                guard !Task.isCancelled, socketConnection === conn else { break }
-                switch message {
-                case .data(let bytes):
-                    feedBytes(bytes)
-                case .string(let text):
-                    applyControlFrame(text: text)
-                }
-            } catch {
-                if !Task.isCancelled, socketConnection === conn {
-                    if case .exited = connectionState {
-                    } else if connectionState != .detached {
-                        isAttached = false
-                        isRendering = false
-                        surface.suspendRendering()
-                        connectionState = .disconnected(error.localizedDescription)
-                        syncSurfaceControlState()
-                        statusNote = "Terminal disconnected: \(error.localizedDescription)"
-                    }
-                }
-                break
+                guard generation == attempt, epoch == lease else { return }
+                disconnected(error)
             }
         }
     }

@@ -63,6 +63,10 @@ public enum ClientTransport: Sendable, Equatable {
 public actor ToolrollClient {
     public private(set) var transport: ClientTransport
     private var pinnedInstall: String?
+    // Only successful agent-setup starts grant a single-viewer attachment.
+    private enum SetupAttachment { case pending, consumed }
+    private var setupTerminals: [String: SetupAttachment] = [:]
+    private var terminalRepositories: [String: String] = [:]
     public var profile: ConnectionProfile {
         switch transport {
         case .remoteBearer(let p): return p
@@ -180,9 +184,11 @@ public actor ToolrollClient {
         return try await send(request, as: AppearancePreference.self)
     }
 
-    func send<T: Decodable>(_ request: URLRequest, as type: T.Type) async throws -> T {
+    func send<T: Decodable>(_ request: URLRequest, as type: T.Type, allowRedirects: Bool = true) async throws -> T {
         let base = try Self.normalizedOrigin(transport.origin)
-        let delegate = SameOriginRedirectSessionDelegate(expectedOrigin: base, requireLoopback: transport.isLocalSession)
+        let delegate: any URLSessionTaskDelegate = allowRedirects
+            ? SameOriginRedirectSessionDelegate(expectedOrigin: base, requireLoopback: transport.isLocalSession)
+            : NoRedirectSessionDelegate.shared
         let (data, response): (Data, URLResponse)
         do {
             (data, response) = try await session.data(for: request, delegate: delegate)
@@ -598,10 +604,17 @@ public actor ToolrollClient {
     }
 
     public func fetchTerminals() async throws -> TermStateResponse {
-        if transport.isLocalSession {
-            return try await send(try makeRequest(path: "/term/state"), as: TermStateResponse.self)
+        let path = transport.isLocalSession ? "/term/state" : "/api/handoff/terminals"
+        let state = try await send(try makeRequest(path: path), as: TermStateResponse.self, allowRedirects: false)
+        var repos: [String: String] = [:]
+        for item in state.sessions {
+            try Self.validateTerminalId(item.id)
+            guard repos.updateValue(item.repo, forKey: item.id) == nil else {
+                throw ToolrollClientError.refused("The server listed the same terminal twice.")
+            }
         }
-        return try await send(try makeRequest(path: "/api/handoff/terminals"), as: TermStateResponse.self)
+        terminalRepositories = repos
+        return state
     }
 
     public func fetchLeadChat(project: String? = nil, past: Int? = nil) async throws -> LeadChatResponse {
@@ -1017,18 +1030,14 @@ public actor ToolrollClient {
         guard case .localSession = transport else {
             throw ToolrollClientError.refused("Agent setup requires a local Toolroll session on this Mac.")
         }
-        let (verifiedSession, verifiedPassword) = try await requireFreshPasswordForLocalTerminalStart(password: password)
-        var items = [
-            URLQueryItem(name: "csrf", value: verifiedSession.csrf),
-            URLQueryItem(name: "agent", value: agentId),
-            URLQueryItem(name: "password", value: verifiedPassword),
-        ]
-        if let confirmCommand {
-            items.append(URLQueryItem(name: "confirm", value: confirmCommand))
+        guard kind == "sign-in" || kind == "install" else {
+            throw ToolrollClientError.refused("Choose installation or sign-in.")
         }
-        var comps = URLComponents()
-        comps.queryItems = items
-        let form = comps.percentEncodedQuery ?? ""
+        let (verifiedSession, verifiedPassword) = try await requireFreshPasswordForLocalTerminalStart(password: password)
+        try Task.checkCancellation()
+        var fields = [("csrf", verifiedSession.csrf), ("agent", agentId), ("password", verifiedPassword)]
+        if let confirmCommand { fields.append(("confirm", confirmCommand)) }
+        let form = Self.formEncoded(fields)
         let req = try makeRequest(
             path: "/term/agent/\(kind)",
             method: "POST",
@@ -1048,7 +1057,13 @@ public actor ToolrollClient {
             }
         }
         let reply = try? JSONDecoder().decode(TermStartReply.self, from: data)
-        if let id = reply?.id, !id.isEmpty {
+        if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+           reply?.ok == true, let id = reply?.id {
+            try Self.validateTerminalId(id)
+            guard setupTerminals[id] == nil, terminalRepositories[id] == nil else {
+                throw ToolrollClientError.refused("This setup terminal is already in use.")
+            }
+            setupTerminals[id] = .pending
             return id
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -2283,6 +2298,7 @@ public actor ToolrollClient {
         )
     }
 
+    /// Local reuse requires the selected ID. Without it, request a fresh terminal.
     /// `excluding` names terminals that must never be handed back for reuse, such as the ones split panes own.
     public func startOrReuseTerminal(
         taskId: String,
@@ -2290,6 +2306,7 @@ public actor ToolrollClient {
         runId: Int? = nil,
         program: String = "shell",
         password: String? = nil,
+        existingId: String? = nil,
         excluding: Set<String> = []
     ) async throws -> StartRemoteTerminalResponse {
         try await renewingStaleSession {
@@ -2300,6 +2317,7 @@ public actor ToolrollClient {
                 program: program,
                 password: password,
                 reuseExisting: true,
+                existingId: existingId,
                 excluding: excluding
             )
         }
@@ -2343,6 +2361,7 @@ public actor ToolrollClient {
         program: String,
         password: String?,
         reuseExisting: Bool,
+        existingId: String? = nil,
         excluding: Set<String> = []
     ) async throws -> StartRemoteTerminalResponse {
         switch transport {
@@ -2351,134 +2370,93 @@ public actor ToolrollClient {
             if !state.available {
                 throw ToolrollClientError.refused(state.problem ?? "Terminals aren't available on this install.")
             }
-            if reuseExisting, !taskId.isEmpty, let existingForTask = state.sessions.first(where: {
-                !excluding.contains($0.id) && $0.endedAt == nil && $0.program == program && $0.task == taskId
-                    && (runId == nil || $0.run == nil || $0.run == runId)
-            }) {
-                return StartRemoteTerminalResponse(
-                    ok: true,
-                    id: existingForTask.id,
-                    branch: existingForTask.branch,
-                    program: existingForTask.program,
-                    reused: true,
-                    scratch: existingForTask.run == nil
-                )
-            }
-
-            let resolvedRepo: String? = {
-                let projects = state.projects
-                if let p = project, !p.isEmpty {
-                    let pLower = p.lowercased()
-                    let pBase = URL(fileURLWithPath: p).lastPathComponent.lowercased()
-                    if let match = projects.first(where: {
-                        $0.path == p
-                            || $0.name.lowercased() == pLower
-                            || $0.name.lowercased() == pBase
-                            || $0.path.hasSuffix("/\(p)")
-                    }) {
-                        return match.path
-                    }
-                    if p.hasPrefix("/") { return p }
+            let scope: LocalTerminalScope
+            if !taskId.isEmpty {
+                guard let runId, runId > 0 else {
+                    throw ToolrollClientError.refused("Choose a build for this task or start a separate project terminal.")
                 }
-                return projects.first?.path
-            }()
-
-            var takeOverRefusal: String?
-            var verifiedStartAuth: (LocalSessionCredentials, String)?
-            if !taskId.isEmpty, let runId {
-                try TerminalSessionStore.validateTerminalCap(summaries: state.sessions)
-                let auth = try await requireFreshPasswordForLocalTerminalStart(password: password)
-                verifiedStartAuth = auth
-                do {
-                    let started = try await postLocalTermStart(
-                        csrf: auth.0.csrf,
-                        program: program,
-                        taskId: taskId,
-                        runId: runId,
-                        repo: nil,
-                        password: auth.1
-                    )
-                    let branch = (try? await fetchTerminals().sessions.first(where: { $0.id == started })?.branch) ?? "tr/\(taskId)"
-                    return StartRemoteTerminalResponse(ok: true, id: started, branch: branch, program: program, reused: false, scratch: false)
-                } catch let err as TerminalSessionStoreError {
-                    throw err
-                } catch let err as ToolrollClientError {
-                    switch err {
-                    case .passwordRequired, .passwordNotSet, .fullSignInNeeded, .unauthenticated:
-                        throw err
-                    default:
-                        takeOverRefusal = err.localizedDescription
-                    }
-                } catch {
-                    takeOverRefusal = error.localizedDescription
-                }
-            }
-
-            let projectBase = project.map { URL(fileURLWithPath: $0).lastPathComponent.lowercased() }
-            if reuseExisting, let existingForProject = state.sessions.first(where: {
-                !excluding.contains($0.id) && $0.endedAt == nil && $0.program == program && $0.task == nil && project != nil
-                    && ($0.project.lowercased() == project!.lowercased()
-                        || $0.project.lowercased() == projectBase)
-            }) {
-                return StartRemoteTerminalResponse(
-                    ok: true,
-                    id: existingForProject.id,
-                    branch: existingForProject.branch,
-                    program: existingForProject.program,
-                    reused: true,
-                    scratch: true,
-                    note: takeOverRefusal
-                )
-            }
-
-            guard let repo = resolvedRepo else {
-                throw ToolrollClientError.refused("No project repository is registered with the local Toolroll engine yet.")
-            }
-            try TerminalSessionStore.validateTerminalCap(summaries: state.sessions)
-            let auth: (LocalSessionCredentials, String)
-            if let alreadyVerified = verifiedStartAuth {
-                auth = alreadyVerified
+                scope = .task(taskId, runId)
             } else {
-                auth = try await requireFreshPasswordForLocalTerminalStart(password: password)
+                guard runId == nil, let project, !project.isEmpty else {
+                    throw ToolrollClientError.refused("Choose a project for this terminal.")
+                }
+                let matches = state.projects.filter { $0.path == project || (!project.contains("/") && $0.name == project) }
+                guard matches.count == 1, let repo = matches.first?.path else {
+                    throw ToolrollClientError.refused("Choose a registered project by its full path.")
+                }
+                scope = .project(repo)
             }
-            let startedId = try await postLocalTermStart(
-                csrf: auth.0.csrf,
-                program: program,
-                taskId: nil,
-                runId: nil,
-                repo: repo,
-                password: auth.1
-            )
-            let branch = (try? await fetchTerminals().sessions.first(where: { $0.id == startedId })?.branch) ?? "main"
-            return StartRemoteTerminalResponse(ok: true, id: startedId, branch: branch, program: program, reused: false, scratch: true, note: takeOverRefusal)
+
+            if let existingId {
+                guard let match = state.sessions.first(where: { $0.id == existingId }),
+                      !excluding.contains(existingId), match.endedAt == nil, match.program == program,
+                      scope.matches(match) else {
+                    throw ToolrollClientError.refused("This terminal is no longer available for that selection.")
+                }
+                return StartRemoteTerminalResponse(ok: true, id: match.id, branch: match.branch,
+                                                   program: match.program, reused: true, scratch: match.task == nil)
+            }
+
+            try TerminalSessionStore.validateTerminalCap(summaries: state.sessions)
+            let auth = try await requireFreshPasswordForLocalTerminalStart(password: password)
+            try Task.checkCancellation()
+            let id = try await postLocalTermStart(csrf: auth.0.csrf, program: program, scope: scope, password: auth.1)
+            guard !state.sessions.contains(where: { $0.id == id }), !excluding.contains(id) else {
+                throw ToolrollClientError.refused("The server returned an existing terminal for a new session.")
+            }
+            let summary = try? await fetchTerminals().sessions.first { $0.id == id }
+            if let summary, !scope.matches(summary) || summary.program != program {
+                throw ToolrollClientError.refused("The server started a different terminal than requested.")
+            }
+            if case .project(let repo) = scope { terminalRepositories[id] = repo }
+            return StartRemoteTerminalResponse(ok: true, id: id, branch: summary?.branch ?? "",
+                                               program: program, reused: false, scratch: taskId.isEmpty)
 
         case .remoteBearer:
             // The remote route only opens a task's terminal: there is no project or pane terminal on a remote server.
             guard !taskId.isEmpty else {
                 throw ToolrollClientError.refused("A remote workspace opens terminals from a task. Open the task, or use Toolroll on this Mac for a project terminal.")
             }
-            guard reuseExisting else {
+            guard reuseExisting, existingId == nil else {
                 throw ToolrollClientError.refused("A remote workspace reuses the task's own terminal. Use Toolroll on this Mac for a separate terminal.")
             }
             guard let typedPassword = password, !typedPassword.isEmpty else {
                 throw ToolrollClientError.passwordRequired("Enter your Toolroll password to start a terminal.")
             }
-            let enc = taskId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? taskId
+            guard taskId != ".", taskId != "..", !taskId.contains("/"),
+                  let enc = taskId.addingPercentEncoding(withAllowedCharacters: .alphanumerics) else {
+                throw ToolrollClientError.refused("Choose a valid task.")
+            }
             let bodyObj: [String: Any] = ["program": program, "password": typedPassword]
             let payload = try JSONSerialization.data(withJSONObject: bodyObj)
-            return try await send(
+            let result = try await send(
                 try makeRequest(path: "/api/handoff/task/\(enc)/terminal", method: "POST", body: payload),
-                as: StartRemoteTerminalResponse.self
+                as: StartRemoteTerminalResponse.self, allowRedirects: false
             )
+            try Self.validateTerminalId(result.id)
+            guard result.ok, !excluding.contains(result.id) else {
+                throw ToolrollClientError.refused("This task terminal is unavailable.")
+            }
+            return result
+        }
+    }
+
+    private enum LocalTerminalScope {
+        case project(String)
+        case task(String, Int)
+
+        func matches(_ terminal: TerminalSummary) -> Bool {
+            switch self {
+            case .project(let repo): terminal.task == nil && terminal.repo == repo
+            case .task(let task, let run): terminal.task == task && terminal.run == run
+            }
         }
     }
 
     private func postLocalTermStart(
         csrf: String,
         program: String,
-        taskId: String?,
-        runId: Int?,
-        repo: String?,
+        scope: LocalTerminalScope,
         password: String?
     ) async throws -> String {
         guard case .localSession(let current) = transport else {
@@ -2488,20 +2466,14 @@ public actor ToolrollClient {
         if !current.canProveTerminalStartWithoutPassword && submittedPassword.isEmpty {
             throw ToolrollClientError.passwordRequired("Enter your Toolroll password to start a terminal.")
         }
-        var items: [URLQueryItem] = [
-            URLQueryItem(name: "csrf", value: csrf),
-            URLQueryItem(name: "program", value: program),
-            URLQueryItem(name: "password", value: submittedPassword),
-        ]
-        if let taskId, let runId {
-            items.append(URLQueryItem(name: "task", value: taskId))
-            items.append(URLQueryItem(name: "run", value: String(runId)))
-        } else if let repo {
-            items.append(URLQueryItem(name: "repo", value: repo))
+        var fields = [("csrf", csrf), ("program", program), ("password", submittedPassword)]
+        switch scope {
+        case .task(let task, let run):
+            fields += [("task", task), ("run", String(run))]
+        case .project(let repo):
+            fields.append(("repo", repo))
         }
-        var comps = URLComponents()
-        comps.queryItems = items
-        let formBody = comps.percentEncodedQuery ?? ""
+        let formBody = Self.formEncoded(fields)
         let req = try makeRequest(
             path: "/term/start",
             method: "POST",
@@ -2526,7 +2498,9 @@ public actor ToolrollClient {
             let error: String?
         }
         let reply = try? JSONDecoder().decode(LocalTermReply.self, from: data)
-        if let id = reply?.id, !id.isEmpty {
+        if let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode),
+           reply?.ok == true, let id = reply?.id {
+            try Self.validateTerminalId(id)
             return id
         }
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -2540,6 +2514,7 @@ public actor ToolrollClient {
     }
 
     private func postLocalTermAction(terminalId: String, verb: String) async throws {
+        try Self.validateTerminalId(terminalId)
         guard case .localSession(let s) = transport else {
             throw ToolrollClientError.refused("Closing terminals is only available on a local Toolroll console.")
         }
@@ -2711,7 +2686,31 @@ public actor ToolrollClient {
         }
     }
 
+    nonisolated static func validateTerminalId(_ id: String) throws {
+        guard id.utf8.count == 32, id.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else {
+            throw ToolrollClientError.refused("Invalid terminal ID.")
+        }
+    }
+
+    struct TerminalAdmission: Sendable {
+        let request: URLRequest
+        let setup: Bool
+        let repo: String?
+        let account: String
+    }
+
+    func terminalAdmission(_ id: String) throws -> TerminalAdmission {
+        let request = try webSocketRequest(terminalId: id)
+        guard setupTerminals[id] != .consumed else {
+            throw ToolrollClientError.refused("Start setup again to open a new terminal.")
+        }
+        let setup = setupTerminals[id] == .pending
+        if setup { setupTerminals[id] = .consumed }
+        return TerminalAdmission(request: request, setup: setup, repo: terminalRepositories[id], account: transport.account)
+    }
+
     public func webSocketRequest(terminalId: String) throws -> URLRequest {
+        try Self.validateTerminalId(terminalId)
         let base = try Self.normalizedOrigin(transport.origin)
         var comps = URLComponents(url: base, resolvingAgainstBaseURL: false)!
         comps.scheme = (base.scheme == "https") ? "wss" : "ws"
@@ -2720,6 +2719,7 @@ public actor ToolrollClient {
             throw ToolrollClientError.invalidOrigin(terminalId)
         }
         var req = URLRequest(url: url, timeoutInterval: 30)
+        req.httpShouldHandleCookies = false
         switch transport {
         case .localSession(let s):
             if s.key.isEmpty {

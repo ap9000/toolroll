@@ -82,6 +82,30 @@ private final class FakeTerminalSocket: TerminalSocketConnection, @unchecked Sen
     private var incomingQueue: [Result<TerminalSocketMessage, Error>] = []
     private var waitingContinuation: CheckedContinuation<TerminalSocketMessage, Error>?
     private var closedFlag = false
+    private var receives = 0
+    private var sendBarrier: CheckedContinuation<Void, Never>?
+    private var blockInput = false
+
+    var receiveCount: Int { lock.withLock { receives } }
+    var isSending: Bool { lock.withLock { sendBarrier != nil } }
+
+    func holdInput() { lock.withLock { blockInput = true } }
+    func resumeInput() {
+        let barrier = lock.withLock {
+            defer { sendBarrier = nil; blockInput = false }
+            return sendBarrier
+        }
+        barrier?.resume()
+    }
+
+    func fail(_ error: URLError) {
+        let reader = lock.withLock {
+            defer { waitingContinuation = nil }
+            if waitingContinuation == nil { incomingQueue.append(.failure(error)) }
+            return waitingContinuation
+        }
+        reader?.resume(throwing: error)
+    }
 
     var sent: [String] {
         lock.lock(); defer { lock.unlock() }
@@ -115,11 +139,21 @@ private final class FakeTerminalSocket: TerminalSocketConnection, @unchecked Sen
             return closedFlag
         }
         if closed { throw CancellationError() }
+        if text.contains(#""t":"in""#) {
+            await withCheckedContinuation { continuation in
+                let wait = lock.withLock {
+                    if blockInput { sendBarrier = continuation }
+                    return blockInput
+                }
+                if !wait { continuation.resume() }
+            }
+        }
     }
 
     func receive() async throws -> TerminalSocketMessage {
         try await withCheckedThrowingContinuation { cont in
             let immediate: Result<TerminalSocketMessage, Error>? = lock.withLock {
+                receives += 1
                 if closedFlag {
                     return .failure(CancellationError())
                 }
@@ -171,6 +205,27 @@ private final class SpyTerminalSurface: TerminalSurfaceProtocol {
     private(set) var feedCount = 0
     private(set) var clearCount = 0
     private(set) var resizeCount = 0
+    var isReadyForOutput = true
+    var hasInputFocus = true
+    var pendingOutputByteCount = 0
+    var backlog: (@Sendable (Bool) -> Void)?
+    var onUserInput: ((String) -> Void)?
+    var onResizeRequest: ((Int, Int) -> Void)?
+    var events: [String] = []
+    var replay: Data?
+    var pauseAfterFeed = false
+
+    func setOutputBacklogHandler(highWater: Int, lowWater: Int, _ handler: (@Sendable (Bool) -> Void)?) {
+        #expect(highWater == 1_048_576 && lowWater == 262_144)
+        backlog = handler
+    }
+
+    func receiveReplay(_ data: Data) {
+        events.append("replay")
+        replay = data
+    }
+
+    func finish(code: Int?, signal: Int?) { events.append("exit") }
 
     init(cols: Int = 80, rows: Int = 24) {
         self.inner = VT100Emulator(cols: cols, rows: rows)
@@ -184,11 +239,17 @@ private final class SpyTerminalSurface: TerminalSurfaceProtocol {
 
     func feed(_ data: Data) {
         feedCount += 1
+        events.append(String(decoding: data, as: UTF8.self))
         inner.feed(data)
+        if pauseAfterFeed {
+            pendingOutputByteCount = 1_048_576
+            backlog?(true)
+        }
     }
 
     func resize(cols: Int, rows: Int) {
         resizeCount += 1
+        events.append("grid \(cols)x\(rows)")
         inner.resize(cols: cols, rows: rows)
     }
 
@@ -205,6 +266,9 @@ private final class SpyTerminalSurface: TerminalSurfaceProtocol {
         inner.plainText()
     }
 }
+
+private let hello = #"{"t":"hello","cols":80,"rows":24,"program":"claude","ended":false}"#
+private let granted = #"{"t":"control","role":"controller","controller":"alex","viewers":["alex"],"epoch":1}"#
 
 private func fakeRequest(_ id: String) -> URLRequest {
     URLRequest(url: URL(string: "ws://127.0.0.1:4180/term/\(id)/socket")!)
@@ -237,6 +301,297 @@ private func makeSummary(
 @Suite("TerminalSessionStore")
 @MainActor
 struct TerminalSessionStoreTests {
+    private func until(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        let deadline = ContinuousClock.now + .seconds(4)
+        while !condition(), ContinuousClock.now < deadline { await Task.yield() }
+        try #require(condition(), sourceLocation: sourceLocation)
+    }
+
+    @Test("Wait for mount, replay one large snapshot after the grid, then drain in order before exit")
+    func orderedReplay() async throws {
+        let surface = SpyTerminalSurface()
+        surface.isReadyForOutput = false
+        surface.pauseAfterFeed = true
+        let sockets = SocketRecorder()
+        let session = LiveTerminalSession(surface: surface, socketFactory: sockets.makeFactory())
+        session.attach(request: fakeRequest("a"), terminalId: "a", taskId: nil, program: "shell", branch: "")
+        let socket = try #require(sockets.all.first)
+        let snapshot = Data(String(repeating: "é", count: 8 * 1024 * 1024).utf8)
+        socket.push(.data(snapshot))
+        socket.push(.string(hello))
+        socket.push(.data(Data("one".utf8)))
+        socket.push(.data(Data("two".utf8)))
+        socket.push(.string(#"{"t":"exit","code":null,"signal":15}"#))
+        #expect(socket.receiveCount == 0)
+        surface.isReadyForOutput = true
+        surface.backlog?(false)
+        try await until { surface.feedCount == 1 }
+        #expect(surface.events == ["grid 80x24", "replay", "one"])
+        #expect(surface.replay == snapshot)
+        #expect(socket.receiveCount == 3)
+        surface.pauseAfterFeed = false
+        surface.pendingOutputByteCount = 262_144
+        surface.backlog?(false)
+        try await until { session.isExited }
+        #expect(session.connectionState == .exited(code: nil, signal: 15))
+        #expect(socket.isClosed && socket.sent.isEmpty)
+        #expect(surface.events == ["grid 80x24", "replay", "one", "two", "exit"])
+        #expect(surface.clearCount == 1)
+        #expect(session.isRendering)
+    }
+
+    @Test("An ended hello with no snapshot drains held output, and malformed attachments fail closed")
+    func endedAndInvalidAttachments() async throws {
+        let surface = SpyTerminalSurface()
+        let sockets = SocketRecorder()
+        let session = LiveTerminalSession(surface: surface, socketFactory: sockets.makeFactory())
+        func connect() throws -> FakeTerminalSocket {
+            session.attach(request: fakeRequest("a"), terminalId: "a", taskId: nil, program: "shell", branch: "")
+            return try #require(sockets.all.last)
+        }
+        let ended = try connect()
+        ended.push(.string(#"{"t":"hello","cols":40,"rows":8,"program":"shell","ended":true}"#))
+        ended.push(.data(Data("last".utf8)))
+        ended.push(.string(#"{"t":"exit","code":3,"signal":null}"#))
+        try await until { ended.isClosed }
+        #expect(surface.events == ["grid 40x8", "last", "exit"])
+        #expect(session.connectionState == .exited(code: 3, signal: nil))
+
+        for frames: [TerminalSocketMessage] in [
+            [.string(granted)], [.string(hello), .string(hello)],
+            [.data(Data([1])), .data(Data([2]))],
+            [.data(Data(count: 16 * 1024 * 1024 + 1))],
+            [.string(hello), .string(#"{"t":"control","role":"controller","controller":"alex"}"#)],
+            [.string(hello), .string(#"{"t":"control","role":"observer","epoch":2,"viewers":["alex"]}"#)],
+            [.string(hello), .string(granted), .string(#"{"t":"control","role":"observer","controller":null,"epoch":1,"viewers":["alex"]}"#)]
+        ] {
+            let socket = try connect()
+            for frame in frames { socket.push(frame) }
+            try await until { socket.isClosed }
+            #expect(!session.isControlling && !session.isAttached)
+            #expect(surface.replay == nil)
+        }
+    }
+
+    @Test("Stale leases, observers, direct calls and unfocused input never type")
+    func validateCallbacks() async throws {
+        let surface = SpyTerminalSurface()
+        let recorder = SocketRecorder()
+        let session = LiveTerminalSession(surface: surface, socketFactory: recorder.makeFactory())
+        defer { session.detach() }
+        session.attach(request: fakeRequest("a"), terminalId: "a", taskId: nil, program: "shell", branch: "")
+        let socket = try #require(recorder.all.first)
+        session.applyControlFrame(text: hello)
+        let observer = surface.onUserInput
+        session.applyControlFrame(text: granted)
+        let old = surface.onUserInput
+        old?("canceled before dispatch")
+        session.applyControlFrame(text: #"{"t":"control","epoch":2,"role":"observer","controller":"sam","viewers":["sam","alex"]}"#)
+        #expect(!session.requestTakeControl())
+        session.applyControlFrame(text: #"{"t":"control","epoch":3,"role":"controller","controller":"alex","viewers":["alex"]}"#)
+        #expect(!session.takeoverArmed)
+        observer?("observer")
+        old?("stale")
+        session.sendInput("direct")
+        session.sendProtocolResponse("reply")
+        surface.hasInputFocus = false
+        surface.onUserInput?("unfocused")
+        surface.hasInputFocus = true
+        surface.onUserInput?("allowed")
+        try await until { socket.sent.contains { $0.contains("allowed") } }
+        #expect(socket.sent.filter { $0.contains(#""t":"in""#) }.count == 1)
+        session.applyControlFrame(text: granted)
+        #expect(!session.isControlling)
+        #expect(socket.isClosed)
+    }
+
+    @Test("Unicode paste fits serialized frames, retains markers and stops on refusal or handoff")
+    func pasteBoundaries() async throws {
+        let surface = SpyTerminalSurface()
+        let recorder = SocketRecorder()
+        let session = LiveTerminalSession(surface: surface, socketFactory: recorder.makeFactory())
+        defer { session.detach() }
+        session.attach(request: fakeRequest("a"), terminalId: "a", taskId: nil, program: "shell", branch: "")
+        let socket = try #require(recorder.all.first)
+        session.applyControlFrame(text: hello)
+        session.applyControlFrame(text: granted)
+        let paste = "\u{1B}[200~" + String(repeating: "\u{1}😀", count: 12_300) + "\u{1B}[201~"
+        surface.onUserInput?(paste)
+        surface.onUserInput?("done")
+        try await until { socket.sent.contains { $0.contains("done") } }
+        let chunks = try socket.sent.compactMap { frame -> String? in
+            #expect(frame.utf8.count <= 65_536)
+            let obj = try JSONSerialization.jsonObject(with: Data(frame.utf8)) as? [String: String]
+            return obj?["d"]
+        }
+        #expect(chunks.joined() == paste + "done")
+        let before = socket.sent.count
+        for refusal in [#"{"t":"input-full"}"#, #"{"t":"control","role":"observer","controller":"sam","viewers":["sam"],"epoch":2}"#] {
+            socket.holdInput()
+            surface.onUserInput?(paste)
+            try await until { socket.isSending }
+            session.applyControlFrame(text: refusal)
+            socket.resumeInput()
+        }
+        session.applyControlFrame(text: #"{"t":"control","role":"controller","controller":"alex","viewers":["alex"],"epoch":3}"#)
+        surface.onUserInput?("fresh")
+        try await until { socket.sent.contains { $0.contains("fresh") } }
+        #expect(socket.sent.dropFirst(before).filter { $0.contains(#""t":"in""#) }.count == 3)
+    }
+
+    @Test("Reconnect uses the same ID, fresh permission and bounded backoff. Hidden terminals stop retrying")
+    func retryTransport() async throws {
+        let id = String(repeating: "a", count: 32)
+        let surface = SpyTerminalSurface()
+        let recorder = SocketRecorder()
+        let store = TerminalSessionStore(surfaceFactory: { surface }, socketFactory: recorder.makeFactory())
+        let client = ToolrollClient(localSession: .stub(port: 47123, account: "alex"), session: StubURLProtocol.session())
+        store.reset(for: client)
+        let session = try await store.attach(client: client, terminalId: id)
+        var delays: [Duration] = []
+        session.retryDelay = { delays.append($0) }
+        session.applyControlFrame(text: hello)
+        session.applyControlFrame(text: granted)
+        let stale = surface.onUserInput
+        for count in 1...5 {
+            if count == 1 {
+                session.reconnectAfterWake()
+            } else {
+                recorder.all[count - 1].fail(URLError(.networkConnectionLost))
+            }
+            try await until { recorder.all.count == count + 1 }
+            #expect(session.terminalId == id && !session.isControlling && session.epoch == 0)
+        }
+        #expect(delays == [1, 2, 4, 8, 16].map { Duration.seconds($0) })
+        let last = try #require(recorder.all.last)
+        session.applyControlFrame(text: hello)
+        session.applyControlFrame(text: granted)
+        stale?("old")
+        surface.onUserInput?("current")
+        try await until { last.sent.contains { $0.contains("current") } }
+        #expect(!last.sent.contains { $0.contains("old") })
+        last.fail(URLError(.timedOut))
+        try await until { last.isClosed }
+        #expect(!session.isReconnecting && !session.isAttached)
+
+        _ = try await store.reattach(terminalId: id, client: client)
+        var resume: CheckedContinuation<Void, Never>?
+        session.retryDelay = { _ in await withCheckedContinuation { resume = $0 } }
+        recorder.all.last?.fail(URLError(.notConnectedToInternet))
+        try await until { resume != nil }
+        store.detachAll()
+        resume?.resume()
+        #expect(!session.isReconnecting && session.connectionState == .detached)
+    }
+
+    @Test("Moving a terminal changes only its owner. An occupied destination or stale source leaves both panes intact")
+    func moveWithoutStarting() async throws {
+        let sockets = SocketRecorder()
+        let store = TerminalSessionStore(surfaceFactory: { SpyTerminalSurface() }, socketFactory: sockets.makeFactory())
+        let id = String(repeating: "a", count: 32)
+        let other = String(repeating: "b", count: 32)
+        let pane = UUID(), occupied = UUID(), destination = UUID()
+        let source = TerminalSessionStore.paneThreadKey(pane)
+        store.syncSummaries([makeSummary(id: id, task: "build"), makeSummary(id: other, task: "build")])
+        #expect(store.terminalId(forTaskId: "build") == nil)
+        let session = try store.reattach(terminalId: id, request: fakeRequest(id), makeActive: true)
+        defer { store.reset() }
+        let surface = try #require(session.currentSurface as? SpyTerminalSurface)
+        let socket = try #require(sockets.all.first)
+        session.applyControlFrame(text: hello)
+        session.applyControlFrame(text: granted)
+        #expect(store.transfer(terminalId: id, fromThreadKey: nil, toPane: pane, project: "/tmp/toolroll"))
+        #expect(store.terminalId(forTaskId: "build") == nil)
+        #expect(store.transfer(terminalId: other, fromThreadKey: nil, toPane: occupied))
+        #expect(store.terminalId(forTaskId: "build") == nil)
+        #expect(store.terminalId(forPane: pane, project: "/elsewhere/toolroll") == nil)
+        let original = store.threadTerminalBindings
+        #expect(!store.transfer(terminalId: id, fromThreadKey: source, toPane: occupied))
+        #expect(!store.transfer(terminalId: id, fromThreadKey: nil, toPane: destination))
+        #expect(!store.transfer(terminalId: id, fromThreadKey: source, toPane: destination, project: "/elsewhere/toolroll"))
+        #expect(store.threadTerminalBindings == original)
+        let stale = surface.onUserInput
+        #expect(store.transfer(terminalId: id, fromThreadKey: source, toPane: destination))
+        #expect(store.terminalId(forPane: pane, project: nil) == nil)
+        #expect(store.terminalId(forPane: destination, project: "/tmp/toolroll") == id)
+        #expect(store.session(for: id) === session)
+        #expect(sockets.all.count == 1 && !socket.isClosed)
+        stale?("old pane")
+        surface.onUserInput?("new pane")
+        try await until { socket.sent.contains { $0.contains("new pane") } }
+        #expect(!socket.sent.contains { $0.contains("old pane") })
+        store.releasePaneTerminals(keeping: [occupied])
+        #expect(socket.isClosed && store.liveTerminalIds.contains(id))
+    }
+
+    @Test("Setup gets one SwiftTerm viewer, no replay, no takeover and no retry")
+    func singleViewerSetup() async throws {
+        let server = StubServer { request, _ in
+            if request.path == "/term/agent/sign-in" {
+                return .json(200, #"{"ok":true,"id":"cccccccccccccccccccccccccccccccc"}"#)
+            }
+            return .json(404, "{}")
+        }
+        let client = ToolrollClient(localSession: .stub(port: StubRegistry.register(server), authMethod: .localOwnerProver),
+                                    session: StubURLProtocol.session())
+        await #expect(throws: ToolrollClientError.self) {
+            _ = try await client.startAgentTerminal(kind: "../start", agentId: "claude")
+        }
+        #expect(server.requests.isEmpty)
+        let id = try await client.startAgentTerminal(kind: "sign-in", agentId: "claude")
+        let sockets = SocketRecorder()
+        let store = TerminalSessionStore(surfaceFactory: { SpyTerminalSurface() }, socketFactory: sockets.makeFactory())
+        let session = try await store.attach(client: client, terminalId: id, program: "claude", branch: "setup")
+        #expect(session.currentSurface is SwiftTermSurface)
+        #expect(!session.requestTakeControl())
+        #expect(!store.bind(terminalId: id, toThreadKey: "chat:1"))
+        let socket = try #require(sockets.all.first)
+        socket.push(.string(#"{"t":"hello","cols":80,"rows":24,"program":"shell","ended":false}"#))
+        socket.push(.data(Data("sign in".utf8)))
+        try await until { session.plainText().contains("sign in") }
+        #expect(session.isControlling && session.epoch == 0)
+        session.reconnectAfterWake()
+        #expect(!socket.isClosed)
+        socket.fail(URLError(.networkConnectionLost))
+        try await until { socket.isClosed }
+        #expect(!session.isReconnecting && !session.isControlling)
+        #expect(!socket.sent.contains { $0.contains("take-control") || $0.contains(#""t":"in""#) })
+        await #expect(throws: ToolrollClientError.self) {
+            _ = try await store.reattach(terminalId: id, client: client)
+        }
+        #expect(sockets.all.count == 1)
+    }
+
+    @Test("Blocked reads cancel on detach, old notifications cannot feed a new socket and wrong-account grants fail")
+    func attachmentGeneration() async throws {
+        let sockets = SocketRecorder()
+        let surface = SpyTerminalSurface()
+        let id = String(repeating: "f", count: 32)
+        let client = ToolrollClient(localSession: .stub(port: 47123, account: "alice"), session: StubURLProtocol.session())
+        let store = TerminalSessionStore(surfaceFactory: { surface }, socketFactory: sockets.makeFactory())
+        let session = try await store.attach(client: client, terminalId: id)
+        let old = try #require(sockets.all.first)
+        let notify = surface.backlog
+        surface.pauseAfterFeed = true
+        old.push(.string(hello))
+        old.push(.data(Data("one".utf8)))
+        old.push(.data(Data("old".utf8)))
+        try await until { surface.feedCount == 1 }
+        store.detach(terminalId: id)
+        surface.pauseAfterFeed = false
+        surface.pendingOutputByteCount = 0
+        _ = try await store.reattach(terminalId: id, client: client)
+        notify?(false)
+        let fresh = try #require(sockets.all.last)
+        fresh.push(.string(hello))
+        fresh.push(.data(Data("fresh".utf8)))
+        fresh.push(.string(granted))
+        try await until { fresh.isClosed }
+        #expect(!session.isReconnecting && !session.isControlling && !surface.events.contains("old"))
+        #expect(surface.events.last == "fresh")
+        #expect(old.isClosed && fresh.sent.isEmpty)
+    }
+
     @Test("Sessions are keyed by terminal id and attach, detach, and reattach on demand")
     func attachDetachReattachLifecycle() throws {
         let sockets = SocketRecorder()
@@ -274,6 +629,7 @@ struct TerminalSessionStoreTests {
         #expect(store.renderingTerminalIds == Set(["term-1", "term-2"]))
         #expect(store.activeTerminalId == "term-2")
 
+        s1.applyControlFrame(text: hello)
         s1.feedBytes(Data("hello from claude\r\n".utf8))
         #expect(s1.renderLines.map(\.plainText).joined(separator: "\n").contains("hello from claude"))
         #expect(createdSurfaces[0].feedCount == 1)
@@ -295,6 +651,8 @@ struct TerminalSessionStoreTests {
         #expect(reattached === s1)
         #expect(reattached.isAttached == true)
         #expect(reattached.isRendering == true)
+        #expect(reattached.connectionState == .connecting)
+        reattached.applyControlFrame(text: hello)
         #expect(reattached.connectionState == .connected)
         #expect(store.activeTerminalId == "term-1")
         #expect(sockets.all.count == 3)
@@ -341,6 +699,8 @@ struct TerminalSessionStoreTests {
         #expect(surfaces[2].resizeCount == resizesBefore)
         #expect(s3.renderLines.isEmpty)
 
+        s1.applyControlFrame(text: hello)
+        s2.applyControlFrame(text: hello)
         s1.feedBytes(Data("visible split left\r\n".utf8))
         s2.feedBytes(Data("visible split right\r\n".utf8))
         #expect(surfaces[0].feedCount == 1)
@@ -434,6 +794,7 @@ struct TerminalSessionStoreTests {
         #expect(detachedState?.isRunning == true)
 
         let session = try store.reattach(terminalId: "term-codex", request: fakeRequest("term-codex"), makeActive: true)
+        session.applyControlFrame(text: hello)
         session.applyControlFrame(text: #"{"t":"control","role":"controller","controller":"alex","viewers":["alex"],"epoch":1}"#)
 
         let attachedState = store.terminalState(forTaskId: "t-42")
@@ -445,6 +806,64 @@ struct TerminalSessionStoreTests {
         let chatState = store.terminalState(forChatThreadId: "chat-7")
         #expect(chatState?.terminalId == "term-claude")
         #expect(chatState?.phase == .liveDetached)
+    }
+
+    @Test("Only the selected repository or build can start, and a refusal cannot start a different shell")
+    func explicitStartScope() async throws {
+        let server = StubServer { request, _ in
+            switch request.path {
+            case "/term/state":
+                return .json(200, #"{"available":true,"programs":["shell"],"projects":[{"path":"/a/demo","name":"demo"},{"path":"/b/demo","name":"demo"}],"sessions":[{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","repo":"/a/demo","project":"demo","program":"shell","branch":"main","startedAt":"now"}]}"#)
+            case "/term/start":
+                if request.form["task"] != nil {
+                    return .json(409, #"{"ok":false,"error":"Build changed."}"#)
+                }
+                return .json(200, #"{"ok":true,"id":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}"#)
+            default: return .json(404, "{}")
+            }
+        }
+        let client = ToolrollClient(localSession: .stub(port: StubRegistry.register(server), authMethod: .localOwnerProver),
+                                    session: StubURLProtocol.session())
+        for project in [nil, "demo", "/unknown/demo", "/a/Demo"] {
+            await #expect(throws: ToolrollClientError.self) { _ = try await client.startNewTerminal(project: project) }
+        }
+        await #expect(throws: ToolrollClientError.self) {
+            _ = try await client.startNewTerminal(project: "/a/demo", taskId: "build")
+        }
+        let first = String(repeating: "a", count: 32)
+        await #expect(throws: ToolrollClientError.self) {
+            _ = try await client.startOrReuseTerminal(taskId: "", project: "/b/demo", existingId: first)
+        }
+        await #expect(throws: ToolrollClientError.self) {
+            _ = try await client.startOrReuseTerminal(taskId: "", project: "/a/demo", existingId: first, excluding: [first])
+        }
+        #expect(server.requests.allSatisfy { $0.path == "/term/state" })
+        await #expect(throws: ToolrollClientError.refused("Build changed.")) {
+            _ = try await client.startOrReuseTerminal(taskId: "build", project: "/a/demo", runId: 2)
+        }
+        let fresh = try await client.startOrReuseTerminal(taskId: "", project: "/a/demo")
+        #expect(!fresh.reused && fresh.id == String(repeating: "b", count: 32))
+        let posts = server.requests.filter { $0.path == "/term/start" }
+        #expect(posts.count == 2)
+        #expect(posts.first?.form["task"] == "build" && posts.first?.form["run"] == "2")
+        #expect(posts.first?.form["repo"] == nil)
+        #expect(posts.last?.form["repo"] == "/a/demo" && posts.last?.form["task"] == nil)
+    }
+
+    @Test("Terminal IDs must be exact and remote starts stay task-only")
+    func terminalAdmission() async throws {
+        let server = StubServer { _, _ in .json(500, "{}") }
+        let port = StubRegistry.register(server)
+        let local = ToolrollClient(localSession: .stub(port: port), session: StubURLProtocol.session())
+        for id in ["../other", String(repeating: "A", count: 32), String(repeating: "a", count: 31)] {
+            await #expect(throws: ToolrollClientError.self) { _ = try await local.webSocketRequest(terminalId: id) }
+            await #expect(throws: ToolrollClientError.self) { try await local.closeTerminal(terminalId: id) }
+        }
+        let remote = ToolrollClient(profile: ConnectionProfile(name: "remote", origin: "http://127.0.0.1:\(port)",
+            account: "test", token: "stub", label: "Remote"), session: StubURLProtocol.session())
+        await #expect(throws: ToolrollClientError.self) { _ = try await remote.startNewTerminal(project: "/a/demo") }
+        await #expect(throws: ToolrollClientError.self) { _ = try await remote.startNewTerminal(taskId: "t1", runId: 1) }
+        #expect(server.requests.isEmpty)
     }
 
     @Test("ToolrollClient enforces the server password gate on /term/start and forwards typed passwords")
@@ -513,6 +932,7 @@ struct TerminalSessionStoreTests {
         #expect(store.terminalState(forChatThreadId: "chat-1")?.shortLabel == "Running")
 
         let sA = try store.reattach(terminalId: "term-a", request: fakeRequest("term-a"), makeActive: true)
+        sA.applyControlFrame(text: hello)
         sA.applyControlFrame(text: #"{"t":"control","role":"observer","controller":"sam","viewers":["sam","alex"],"epoch":1}"#)
         #expect(store.terminalState(forChatThreadId: "chat-1")?.shortLabel == "Observing")
         #expect(store.terminalState(forChatThreadId: "chat-1")?.isControlling == false)
@@ -652,10 +1072,10 @@ struct TerminalSessionStoreTests {
                 return .json(200, #"{"available":true,"problem":null,"programs":["claude","codex","shell"],"projects":[{"path":"/tmp/demo","name":"demo"}],"sessions":[]}"#)
             }
             if req.path == "/term/start" {
-                return .json(200, #"{"ok":true,"id":"fast-mode-term-1"}"#)
+                return .json(200, #"{"ok":true,"id":"11111111111111111111111111111111"}"#)
             }
             if req.path == "/term/agent/sign-in" {
-                return .json(200, #"{"ok":true,"id":"fast-mode-agent-1"}"#)
+                return .json(200, #"{"ok":true,"id":"22222222222222222222222222222222"}"#)
             }
             if req.path.hasPrefix("/api/handoff/task/") && req.path.hasSuffix("/terminal") {
                 return .json(200, #"{"ok":true,"id":"remote-term-1","branch":"tr/t-1","program":"shell","reused":false,"scratch":false}"#)
@@ -709,14 +1129,14 @@ struct TerminalSessionStoreTests {
         #expect(fastModeServer.requests.filter { $0.path == "/term/start" || $0.path == "/term/agent/sign-in" }.isEmpty)
 
         let started = try await client.startNewTerminal(project: "/tmp/demo", program: "shell", password: "fresh-secret-pw")
-        #expect(started.id == "fast-mode-term-1")
+        #expect(started.id == "11111111111111111111111111111111")
         let termStarts = fastModeServer.requests.filter { $0.path == "/term/start" }
         #expect(termStarts.count == 1)
         #expect(termStarts[0].form["password"] == "fresh-secret-pw")
         #expect(termStarts[0].form["csrf"] == "csrf-3")
 
         let agentTermId = try await client.startAgentTerminal(kind: "sign-in", agentId: "claude", password: "fresh-secret-pw")
-        #expect(agentTermId == "fast-mode-agent-1")
+        #expect(agentTermId == "22222222222222222222222222222222")
         let agentStarts = fastModeServer.requests.filter { $0.path == "/term/agent/sign-in" }
         #expect(agentStarts.count == 1)
         #expect(agentStarts[0].form["password"] == "fresh-secret-pw")
@@ -743,7 +1163,7 @@ struct TerminalSessionStoreTests {
 
         let localOwnerClient = ToolrollClient(localSession: .stub(port: port, authMethod: .localOwnerProver), session: urlSession)
         let localOwnerStarted = try await localOwnerClient.startNewTerminal(project: "/tmp/demo", program: "shell", password: nil)
-        #expect(localOwnerStarted.id == "fast-mode-term-1")
+        #expect(localOwnerStarted.id == "11111111111111111111111111111111")
 
         let macRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
@@ -894,15 +1314,15 @@ struct TerminalSessionStoreTests {
         ) { _ in
             StartRemoteTerminalResponse(
                 ok: true,
-                id: "term-current-a",
+                id: "33333333333333333333333333333333",
                 branch: "tr/current",
                 program: "shell",
                 reused: false,
                 scratch: false
             )
         }
-        #expect(liveOutcome?.started.id == "term-current-a")
-        #expect(store.activeTerminalId == "term-current-a")
+        #expect(liveOutcome?.started.id == "33333333333333333333333333333333")
+        #expect(store.activeTerminalId == "33333333333333333333333333333333")
         #expect(sockets.all.count == 1)
 
         let macRoot = URL(fileURLWithPath: #filePath)
@@ -1024,7 +1444,7 @@ struct TerminalSessionStoreTests {
         let priorGen = termStore.sessionGeneration
         let priorSession = try await termStore.attach(
             client: priorClient,
-            terminalId: "prior-term",
+            terminalId: "44444444444444444444444444444444",
             program: "shell",
             branch: "main",
             expectedGeneration: priorGen
@@ -1090,7 +1510,7 @@ struct TerminalSessionStoreTests {
     func clientSideCapPreflightBlocksTermStartBeforePost() async throws {
         let eightLiveSessions = (1...8).map { idx -> String in
             let taskField = idx == 1 ? #""task":"t-existing","run":1"# : #""task":null,"run":null"#
-            return #"{"id":"live-\#(idx)","repo":"/tmp/demo","project":"demo","program":"shell","branch":"b-\#(idx)","startedAt":"2026-12-10T20:00:00Z","endedAt":null,"exit":null,"cleanup":null,\#(taskField)}"#
+            return #"{"id":"\#(String(format: "%032x", idx))","repo":"/tmp/demo","project":"demo","program":"shell","branch":"b-\#(idx)","startedAt":"2026-12-10T20:00:00Z","endedAt":null,"exit":null,"cleanup":null,\#(taskField)}"#
         }.joined(separator: ",")
         let liveStateBody = #"{"available":true,"problem":null,"programs":["claude","codex","shell"],"projects":[{"path":"/tmp/demo","name":"demo"}],"sessions":[\#(eightLiveSessions)]}"#
 
@@ -1127,14 +1547,15 @@ struct TerminalSessionStoreTests {
             project: "/tmp/demo",
             runId: 1,
             program: "shell",
-            password: "pw"
+            password: "pw",
+            existingId: String(format: "%032x", 1)
         )
-        #expect(reused.id == "live-1")
+        #expect(reused.id == String(format: "%032x", 1))
         #expect(reused.reused == true)
         #expect(liveServer.requests.filter { $0.path == "/term/start" }.isEmpty)
 
         let sixteenEndedSessions = (1...16).map { idx -> String in
-            #"{"id":"ended-\#(idx)","repo":"/tmp/demo","project":"demo","program":"shell","branch":"b-\#(idx)","startedAt":"2026-12-10T20:00:00Z","endedAt":"2026-12-10T20:10:00Z","exit":{"code":0,"signal":null},"cleanup":"clean","task":null,"run":null}"#
+            return #"{"id":"\#(String(format: "%032x", idx))","repo":"/tmp/demo","project":"demo","program":"shell","branch":"b-\#(idx)","startedAt":"2026-12-10T20:00:00Z","endedAt":"2026-12-10T20:10:00Z","exit":{"code":0,"signal":null},"cleanup":"clean","task":null,"run":null}"#
         }.joined(separator: ",")
         let keptStateBody = #"{"available":true,"problem":null,"programs":["claude","codex","shell"],"projects":[{"path":"/tmp/demo","name":"demo"}],"sessions":[\#(sixteenEndedSessions)]}"#
 

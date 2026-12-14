@@ -101,6 +101,8 @@ public final class TerminalSessionStore {
     public private(set) var sessionGeneration: UInt64 = 0
     public private(set) weak var boundClient: ToolrollClient?
     private var hasClientBinding: Bool = false
+    private var pendingAttachments: [String: UUID] = [:]
+    private var repositories: [String: String] = [:]
 
     private let surfaceFactory: @MainActor () -> any TerminalSurfaceProtocol
     private let socketFactory: TerminalSocketFactory?
@@ -199,32 +201,14 @@ public final class TerminalSessionStore {
         program: String,
         reuseExisting: Bool
     ) -> Bool {
-        guard reuseExisting else { return false }
-        let paneOwned = paneOwnedTerminalIds
-        let normalizedTask = taskId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if !normalizedTask.isEmpty {
-            if summaries.contains(where: {
-                !paneOwned.contains($0.id) && $0.endedAt == nil && $0.program == program && $0.task == normalizedTask
-                    && (runId == nil || $0.run == nil || $0.run == runId)
-            }) {
-                return true
-            }
-            if sessions.contains(where: {
-                !paneOwned.contains($0.key) && $0.value.isLive && $0.value.program == program && $0.value.taskId == normalizedTask
-            }) {
-                return true
-            }
-            if runId != nil {
-                return false
-            }
+        guard reuseExisting, let taskId, !taskId.isEmpty,
+              let id = terminalId(forTaskId: taskId),
+              !paneOwnedTerminalIds.contains(id), sessions[id]?.isExited != true else { return false }
+        if let summary = summariesById[id] {
+            return summary.endedAt == nil && summary.program == program && summary.task == taskId
+                && (runId == nil || summary.run == runId)
         }
-        guard let project, !project.isEmpty else { return false }
-        let projectLower = project.lowercased()
-        let projectBase = URL(fileURLWithPath: project).lastPathComponent.lowercased()
-        return summaries.contains(where: {
-            !paneOwned.contains($0.id) && $0.endedAt == nil && $0.program == program && $0.task == nil
-                && ($0.project.lowercased() == projectLower || $0.project.lowercased() == projectBase)
-        })
+        return runId == nil && sessions[id]?.program == program && sessions[id]?.isLive == true
     }
 
     public func validateCanStartOrReuseTerminal(
@@ -261,10 +245,14 @@ public final class TerminalSessionStore {
         let incomingIds = Set(nextById.keys)
         for (id, session) in sessions {
             if let summary = nextById[id] {
-                if summary.endedAt != nil && !session.isExited {
+                // Attached sockets deliver output and exit in order. A concurrent
+                // state refresh must never truncate the end of the stream.
+                if summary.endedAt != nil && !session.isExited && !session.isAttached {
                     session.markExited(code: summary.exit?.code, signal: summary.exit?.signal)
                 }
             } else if !id.hasPrefix("demo-term-") && !session.isAttached {
+                session.disconnect(clearOutput: true)
+                repositories.removeValue(forKey: id)
                 sessions.removeValue(forKey: id)
             }
         }
@@ -290,9 +278,7 @@ public final class TerminalSessionStore {
     }
 
     public func bindClient(_ client: ToolrollClient?) {
-        sessionGeneration &+= 1
-        hasClientBinding = true
-        boundClient = client
+        reset(for: client)
     }
 
     public func isCurrent(generation: UInt64, client: ToolrollClient) -> Bool {
@@ -327,28 +313,19 @@ public final class TerminalSessionStore {
         guard isCurrent(generation: generation, client: client) else {
             return nil
         }
-        let request: URLRequest
+        guard started.ok, !paneOwnedTerminalIds.contains(started.id),
+              started.reused || sessions[started.id] == nil else {
+            throw TerminalSessionStoreError.staleSession
+        }
         do {
-            request = try await client.webSocketRequest(terminalId: started.id)
+            let session = try await attach(client: client, terminalId: started.id, taskId: taskId,
+                                           project: project, program: started.program, branch: started.branch,
+                                           makeActive: makeActive, expectedGeneration: generation)
+            return (started, session)
         } catch {
-            guard isCurrent(generation: generation, client: client) else {
-                return nil
-            }
+            guard isCurrent(generation: generation, client: client) else { return nil }
             throw error
         }
-        guard isCurrent(generation: generation, client: client) else {
-            return nil
-        }
-        let session = try attach(
-            request: request,
-            terminalId: started.id,
-            taskId: taskId,
-            project: project,
-            program: started.program,
-            branch: started.branch,
-            makeActive: makeActive
-        )
-        return (started, session)
     }
 
     @discardableResult
@@ -367,23 +344,27 @@ public final class TerminalSessionStore {
             throw TerminalSessionStoreError.staleSession
         }
         try enforceCapIfNew(terminalId: terminalId)
-        let request = try await client.webSocketRequest(terminalId: terminalId)
-        guard isCurrent(generation: generation, client: client) else {
+        let ticket = UUID()
+        pendingAttachments[terminalId] = ticket
+        defer {
+            if pendingAttachments[terminalId] == ticket { pendingAttachments.removeValue(forKey: terminalId) }
+        }
+        let admission = try await client.terminalAdmission(terminalId)
+        guard isCurrent(generation: generation, client: client), pendingAttachments[terminalId] == ticket,
+              !Task.isCancelled, sessions[terminalId]?.isSetup != true else {
             throw TerminalSessionStoreError.staleSession
         }
-        return try attach(
-            request: request,
-            terminalId: terminalId,
-            taskId: taskId,
-            project: project,
-            program: program,
-            branch: branch,
-            makeActive: makeActive
-        )
+        try enforceCapIfNew(terminalId: terminalId)
+        let session = getOrCreateSession(terminalId: terminalId, setup: admission.setup)
+        if let repo = admission.repo { repositories[terminalId] = repo }
+        session.attach(request: admission.request, terminalId: terminalId, taskId: taskId,
+                       project: project, program: program, branch: branch, client: client, setup: admission.setup, account: admission.account)
+        if makeActive { activeTerminalId = terminalId }
+        return session
     }
 
     @discardableResult
-    public func attach(
+    func attach(
         request: URLRequest,
         terminalId: String,
         taskId: String? = nil,
@@ -393,6 +374,7 @@ public final class TerminalSessionStore {
         makeActive: Bool = true
     ) throws -> LiveTerminalSession {
         try enforceCapIfNew(terminalId: terminalId)
+        pendingAttachments.removeValue(forKey: terminalId)
         let session = getOrCreateSession(terminalId: terminalId)
         session.attach(
             request: request,
@@ -420,6 +402,7 @@ public final class TerminalSessionStore {
         makeActive: Bool = true
     ) throws -> LiveTerminalSession {
         try enforceCapIfNew(terminalId: terminalId)
+        pendingAttachments.removeValue(forKey: terminalId)
         let session = getOrCreateSession(terminalId: terminalId)
         session.attachDemo(
             terminalId: terminalId,
@@ -437,11 +420,13 @@ public final class TerminalSessionStore {
     }
 
     public func detach(terminalId: String) {
+        pendingAttachments.removeValue(forKey: terminalId)
         sessions[terminalId]?.detach()
     }
 
     public func detachAll(except keepIds: Set<String> = []) {
-        for (id, session) in sessions where !keepIds.contains(id) && session.isAttached {
+        pendingAttachments = pendingAttachments.filter { keepIds.contains($0.key) }
+        for (id, session) in sessions where !keepIds.contains(id) && (session.isAttached || session.isReconnecting) {
             session.detach()
         }
     }
@@ -458,45 +443,20 @@ public final class TerminalSessionStore {
             throw TerminalSessionStoreError.staleSession
         }
         let meta = try metadataForReattach(terminalId: terminalId)
-        let request = try await client.webSocketRequest(terminalId: terminalId)
-        guard isCurrent(generation: generation, client: client) else {
-            throw TerminalSessionStoreError.staleSession
-        }
-        let session = getOrCreateSession(terminalId: terminalId)
-        session.attach(
-            request: request,
-            terminalId: terminalId,
-            taskId: meta.taskId,
-            project: meta.project,
-            program: meta.program,
-            branch: meta.branch
-        )
-        if makeActive {
-            activeTerminalId = terminalId
-        }
-        return session
+        return try await attach(client: client, terminalId: terminalId, taskId: meta.taskId,
+                                project: meta.project, program: meta.program, branch: meta.branch,
+                                makeActive: makeActive, expectedGeneration: generation)
     }
 
     @discardableResult
-    public func reattach(
+    func reattach(
         terminalId: String,
         request: URLRequest,
         makeActive: Bool = false
     ) throws -> LiveTerminalSession {
         let meta = try metadataForReattach(terminalId: terminalId)
-        let session = getOrCreateSession(terminalId: terminalId)
-        session.attach(
-            request: request,
-            terminalId: terminalId,
-            taskId: meta.taskId,
-            project: meta.project,
-            program: meta.program,
-            branch: meta.branch
-        )
-        if makeActive {
-            activeTerminalId = terminalId
-        }
-        return session
+        return try attach(request: request, terminalId: terminalId, taskId: meta.taskId,
+                          project: meta.project, program: meta.program, branch: meta.branch, makeActive: makeActive)
     }
 
     @discardableResult
@@ -512,6 +472,7 @@ public final class TerminalSessionStore {
     }
 
     public func markExited(terminalId: String, code: Int? = nil, signal: Int? = nil) {
+        pendingAttachments.removeValue(forKey: terminalId)
         sessions[terminalId]?.markExited(code: code, signal: signal)
         if let existing = summariesById[terminalId], existing.endedAt == nil {
             let ended = TerminalSummary(
@@ -533,6 +494,8 @@ public final class TerminalSessionStore {
     }
 
     public func remove(terminalId: String) {
+        pendingAttachments.removeValue(forKey: terminalId)
+        repositories.removeValue(forKey: terminalId)
         sessions[terminalId]?.disconnect(clearOutput: true)
         sessions.removeValue(forKey: terminalId)
         summariesById.removeValue(forKey: terminalId)
@@ -556,6 +519,8 @@ public final class TerminalSessionStore {
             session.disconnect(clearOutput: true)
         }
         sessions.removeAll()
+        pendingAttachments.removeAll()
+        repositories.removeAll()
         summaries.removeAll()
         summariesById.removeAll()
         threadTerminalBindings.removeAll()
@@ -564,24 +529,62 @@ public final class TerminalSessionStore {
         splitTerminalId = nil
     }
 
-    /// Binds a terminal to one thread or pane. A pane owns its terminal outright: a pane terminal is never bound to
-    /// another key, and a pane never takes a terminal another key holds. Returns false when the binding is refused.
+    /// A terminal has one presentation owner. Changing owners requires an
+    /// explicit move so a delayed start cannot steal a pane's terminal.
     @discardableResult
     public func bind(terminalId: String, toThreadKey key: String, project: String? = nil) -> Bool {
-        let owners = threadTerminalBindings.filter { $0.value == terminalId && $0.key != key }.map(\.key)
-        if Self.isPaneKey(key) ? !owners.isEmpty : owners.contains(where: Self.isPaneKey) {
-            return false
-        }
+        guard !threadTerminalBindings.contains(where: { $0.value == terminalId && $0.key != key }),
+              accepts(terminalId, project: project) else { return false }
         if Self.isPaneKey(key), let previous = threadTerminalBindings[key], previous != terminalId {
-            sessions[previous]?.detach()
+            guard sessions[previous]?.isExited == true || summariesById[previous]?.endedAt != nil else { return false }
+            detach(terminalId: previous)
         }
-        threadTerminalBindings[key] = terminalId
-        if let project, !project.isEmpty {
-            threadTerminalProjects[key] = project
-        } else {
-            threadTerminalProjects.removeValue(forKey: key)
-        }
+        setBinding(terminalId, key: key, project: project)
         return true
+    }
+
+    /// A nil source means the unbound sidebar row. Check the source, target
+    /// and repository before changing either binding or the active view.
+    @discardableResult
+    public func transfer(terminalId: String, fromThreadKey source: String?, toPane pane: UUID,
+                         project: String? = nil) -> Bool {
+        let target = Self.paneThreadKey(pane)
+        guard threadTerminalBindings[target] == nil,
+              threadTerminalBindings.first(where: { $0.value == terminalId })?.key == source,
+              accepts(terminalId, project: project) else { return false }
+        if let source {
+            guard boundTerminalId(forThreadKey: source) == terminalId else { return false }
+            unbind(threadKey: source)
+        }
+        setBinding(terminalId, key: target, project: project)
+        if activeTerminalId == terminalId { activeTerminalId = nil }
+        if splitTerminalId == terminalId { splitTerminalId = nil }
+        return true
+    }
+
+    private func setBinding(_ id: String, key: String, project: String?) {
+        if Self.isPaneKey(key), threadTerminalBindings[key] != id {
+            pendingAttachments.removeValue(forKey: id)
+            sessions[id]?.movedToPane()
+        }
+        threadTerminalBindings[key] = id
+        threadTerminalProjects[key] = repository(id) ?? project
+    }
+
+    private func repository(_ id: String) -> String? {
+        summariesById[id]?.repo ?? repositories[id]
+    }
+
+    private func accepts(_ id: String, project: String?) -> Bool {
+        guard sessions[id]?.isSetup != true, summariesById[id] != nil || sessions[id] != nil else { return false }
+        guard let project, !project.isEmpty else { return true }
+        let label = summariesById[id]?.project ?? sessions[id]?.project
+        if let repo = repository(id) {
+            if project == repo { return true }
+            guard !project.contains("/"), label == project else { return false }
+            return !summaries.contains { $0.project == project && $0.repo != repo }
+        }
+        return label == project || (id.hasPrefix("demo-term-") && label == URL(fileURLWithPath: project).lastPathComponent)
     }
 
     public func unbind(threadKey key: String) {
@@ -593,8 +596,7 @@ public final class TerminalSessionStore {
         guard let id = threadTerminalBindings[key] else { return nil }
         guard summariesById[id] != nil || sessions[id] != nil else { return nil }
         if let expected = threadTerminalProjects[key] {
-            let actual = summariesById[id]?.project ?? sessions[id]?.project ?? ""
-            guard actual.isEmpty || Self.projectsMatch(expected, actual) else { return nil }
+            guard accepts(id, project: expected) else { return nil }
         }
         return id
     }
@@ -616,10 +618,8 @@ public final class TerminalSessionStore {
 
     public func terminalId(forPane paneId: UUID, project: String?) -> String? {
         let key = Self.paneThreadKey(paneId)
-        if let project, let expected = threadTerminalProjects[key], !Self.projectsMatch(expected, project) {
-            return nil
-        }
-        return boundTerminalId(forThreadKey: key)
+        guard let id = boundTerminalId(forThreadKey: key), accepts(id, project: project) else { return nil }
+        return id
     }
 
     /// Lets go of terminals whose pane closed: detach the live view and drop the binding. The terminal itself keeps
@@ -627,7 +627,7 @@ public final class TerminalSessionStore {
     public func releasePaneTerminals(keeping paneIds: Set<UUID>) {
         let keepKeys = Set(paneIds.map(Self.paneThreadKey))
         for (key, id) in threadTerminalBindings where Self.isPaneKey(key) && !keepKeys.contains(key) {
-            sessions[id]?.detach()
+            detach(terminalId: id)
             if activeTerminalId == id { activeTerminalId = nil }
             if splitTerminalId == id { splitTerminalId = nil }
             unbind(threadKey: key)
@@ -635,34 +635,27 @@ public final class TerminalSessionStore {
     }
 
     public nonisolated static func projectsMatch(_ lhs: String, _ rhs: String) -> Bool {
-        let a = lhs.trimmingCharacters(in: .whitespacesAndNewlines)
-        let b = rhs.trimmingCharacters(in: .whitespacesAndNewlines)
-        if a.caseInsensitiveCompare(b) == .orderedSame { return true }
-        let baseA = URL(fileURLWithPath: a).lastPathComponent
-        let baseB = URL(fileURLWithPath: b).lastPathComponent
-        return !baseA.isEmpty && baseA.caseInsensitiveCompare(baseB) == .orderedSame
+        !lhs.isEmpty && lhs == rhs
     }
 
     public func terminalSummary(forTaskId taskId: String) -> TerminalSummary? {
-        if let boundId = boundTerminalId(forThreadKey: Self.taskThreadKey(taskId)),
-           let summary = summariesById[boundId] {
-            return summary
-        }
-        return summaries.first(where: { $0.task == taskId && $0.endedAt == nil })
-            ?? summaries.first(where: { $0.task == taskId })
+        terminalId(forTaskId: taskId).flatMap { summariesById[$0] }
     }
 
     public func terminalId(forTaskId taskId: String) -> String? {
-        if let boundId = boundTerminalId(forThreadKey: Self.taskThreadKey(taskId)) {
-            return boundId
+        let key = Self.taskThreadKey(taskId)
+        if threadTerminalBindings[key] != nil { return boundTerminalId(forThreadKey: key) }
+        // A task association comes from the server. Never pick the first
+        // matching run when several IDs exist or borrow another key's ID.
+        let owned = Set(threadTerminalBindings.values)
+        var candidates = Set(summaries.filter { $0.task == taskId }.map(\.id))
+        for (id, session) in sessions where summariesById[id] == nil && session.taskId == taskId {
+            candidates.insert(id)
         }
-        if let summary = terminalSummary(forTaskId: taskId) {
-            return summary.id
-        }
-        if let live = sessions.values.first(where: { $0.taskId == taskId && $0.isLive })?.terminalId {
-            return live
-        }
-        return sessions.values.first(where: { $0.taskId == taskId })?.terminalId
+        let live = candidates.filter { summariesById[$0]?.endedAt == nil && sessions[$0]?.isExited != true }
+        let choices = live.isEmpty ? candidates : live
+        guard choices.count == 1, let id = choices.first, !owned.contains(id) else { return nil }
+        return id
     }
 
     public func terminalId(forChatThreadId threadId: String) -> String? {
@@ -767,9 +760,8 @@ public final class TerminalSessionStore {
     }
 
     private func enforceCapIfNew(terminalId: String) throws {
-        let alreadyKnownLive = liveTerminalIds.contains(terminalId)
         let alreadyTracked = sessions[terminalId] != nil || summariesById[terminalId] != nil
-        if !alreadyKnownLive && liveTerminalCount >= maxLiveTerminals {
+        if !alreadyTracked && liveTerminalCount >= maxLiveTerminals {
             throw TerminalSessionStoreError.liveLimitReached(limit: maxLiveTerminals)
         }
         if !alreadyTracked && keptTerminalCount >= maxKeptTerminals {
@@ -777,12 +769,12 @@ public final class TerminalSessionStore {
         }
     }
 
-    private func getOrCreateSession(terminalId: String) -> LiveTerminalSession {
+    private func getOrCreateSession(terminalId: String, setup: Bool = false) -> LiveTerminalSession {
         if let existing = sessions[terminalId] {
             return existing
         }
         let created = LiveTerminalSession(
-            surface: surfaceFactory(),
+            surface: setup ? SwiftTermSurface(cols: 100, rows: 28) : surfaceFactory(),
             socketFactory: socketFactory
         )
         sessions[terminalId] = created
