@@ -24,6 +24,8 @@ const swiftLicences = new Map([
   [JSON.stringify(["swift:axorcist@192906f44700948e29c3568d32c685c19516d190", "https://github.com/openclaw/AXorcist.git"]), "MIT"],
   [JSON.stringify(["swift:commander@e8572b84fae01c250d2d54396825a1adf052cb51", "https://github.com/steipete/Commander.git"]), "MIT"],
   [JSON.stringify(["swift:swift-log@c7413d967b97aae67c46452bf7645bdb7b200e8e", "https://github.com/apple/swift-log.git"]), "Apache-2.0"],
+  [JSON.stringify(["swift:swiftterm@222bb3b8dfeeb64ebc37873f5564e5fd241fcbb5", "https://github.com/migueldeicaza/SwiftTerm.git"]), "MIT"],
+  [JSON.stringify(["swift:swift-argument-parser@6a52f3251125d74daf04fcbd5e6f08a75d074382", "https://github.com/apple/swift-argument-parser"]), "Apache-2.0"],
 ]);
 
 export function permits(expression) {

@@ -52,6 +52,21 @@ func renderWindowsForReview() async throws {
             s.splitPaneRight()
             s.splitPaneDown()
         }),
+        ("terminal-panes", CGSize(width: 1120, height: 760), { s in
+            AnyView(PaneSplitCanvasView(store: s) {
+                if let chat = DemoFixtures.directChatThreads.first {
+                    AgentChatView(store: s, thread: chat)
+                } else {
+                    WorkHomeView(store: s)
+                }
+            })
+        }, { s in
+            if let chat = DemoFixtures.directChatThreads.first {
+                s.selectChatThread(chat.id)
+            }
+            s.splitPane(axis: .horizontal, content: .terminal(program: "shell", project: nil))
+            s.splitPane(axis: .vertical, content: .terminal(program: "shell", project: nil))
+        }),
     ]
     for (name, size, view, prepare) in shots where only == nil || only!.split(separator: ",").contains(Substring(name)) {
         for (mode, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
