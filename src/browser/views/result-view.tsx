@@ -9,7 +9,6 @@
  * attributes and ids it always has. */
 import { Alert, Badge, BeforeAfterProof, Button, cn, PostForm } from "../ui/index.js";
 import { pairBeforeAfterShots } from "../../card-presentation.js";
-import { AlertTriangle, Check, ChevronDown, ChevronRight } from "lucide-react";
 import { useState, type ComponentProps, type MouseEvent, type ReactNode } from "react";
 import type { BrowserCheckItem, BrowserResultPanel, BrowserResultView } from "../../browser-workspace.js";
 import { ACCEPT_NEEDS_REASON, acceptWithChecksOf, requirementsWordsOf, resultActsOf, type ResultActKind, type ResultActs } from "../../result-acts.js";
@@ -54,7 +53,7 @@ function ResultsMenu({ view }: { view: BrowserResultView }) {
     <Button type="button" variant="secondary" size="sm" aria-expanded={open} aria-haspopup="menu" onClick={() => setOpen(v => !v)}>
       Results <span className="rounded-full bg-muted px-1.5 text-xs tabular-nums text-muted-foreground">{view.results.length}</span>
       {view.attention > 0 && <span className="rounded-full bg-attention px-1.5 text-xs tabular-nums text-on-attention" title={`${view.attention} need your attention`}>{view.attention}</span>}
-      <ChevronDown />
+      <LucideChevronDown />
     </Button>
     {open && <div role="menu" className="absolute right-0 z-30 mt-1 max-h-[70vh] w-80 overflow-y-auto rounded-md border border-border bg-card p-1 shadow-md">
       {view.attention > 0 && <p className="px-2 py-1.5 text-xs font-medium text-attention">{view.attention} need{view.attention === 1 ? "s" : ""} your attention</p>}
@@ -85,7 +84,7 @@ function ResultsMenu({ view }: { view: BrowserResultView }) {
 /** A report that doesn't match its changes is a caution, never a quiet success: an ink caution mark whatever the status tone. */
 export function MismatchHeadline({ headline }: { headline: string }) {
   return <h2 className="flex items-center gap-2.5 text-lg font-semibold leading-snug" data-mismatch-headline>
-    <AlertTriangle aria-hidden="true" className="size-4 shrink-0 text-foreground" />{headline}
+    <LucideTriangleAlert aria-hidden="true" className="size-4 shrink-0 text-foreground" />{headline}
   </h2>;
 }
 
@@ -126,7 +125,7 @@ function StatusCard({ selected, acts, answers, bare = false }: { selected: Selec
     if (mismatch === null && caveats.length === 0) return null;
     return <Card data-result-warnings aria-label="What to know about this result">
       {mismatch?.headline != null && <MismatchHeadline headline={mismatch.headline} />}
-      {mismatch !== null && mismatch.rows.length > 0 && <Alert tone={failed ? "error" : "info"}><AlertTriangle aria-hidden="true" /><ul aria-label="What doesn't match" className="flex flex-col gap-1.5" data-mismatches={mismatch.rows.length}>
+      {mismatch !== null && mismatch.rows.length > 0 && <Alert tone={failed ? "error" : "info"}><LucideTriangleAlert aria-hidden="true" /><ul aria-label="What doesn't match" className="flex flex-col gap-1.5" data-mismatches={mismatch.rows.length}>
         {mismatch.rows.map((one, index) => <li key={index} data-mismatch className="min-w-0 [overflow-wrap:anywhere]">
           <span>
             {one.text}{one.path !== null && one.absent && <> <code className="font-mono text-xs">{one.path}</code> <span className="text-muted-foreground" data-mismatch-absent>— not in the saved changes</span></>}
@@ -134,7 +133,7 @@ function StatusCard({ selected, acts, answers, bare = false }: { selected: Selec
           </span>
         </li>)}
       </ul></Alert>}
-      {caveats.length > 0 && <Alert tone={failed ? "error" : "info"}><AlertTriangle aria-hidden="true" /><ul className="flex flex-col gap-1" aria-label="Caveats" data-result-attention={caveats.length}>
+      {caveats.length > 0 && <Alert tone={failed ? "error" : "info"}><LucideTriangleAlert aria-hidden="true" /><ul className="flex flex-col gap-1" aria-label="Caveats" data-result-attention={caveats.length}>
         {caveats.map(one => <li key={one} data-caveat className="min-w-0 [overflow-wrap:anywhere]">{one}</li>)}
       </ul></Alert>}
     </Card>;
@@ -156,7 +155,7 @@ function StatusCard({ selected, acts, answers, bare = false }: { selected: Selec
         {selected.failure.link !== null && <>{selected.failure.evidence !== null && " "}<a href={selected.failure.link.href} data-failure-log className={META_LINK}>{selected.failure.link.label}</a></>}
       </p>}
     </div>
-    {mismatch !== null && mismatch.rows.length > 0 && <Alert tone={failed ? "error" : "info"}><AlertTriangle aria-hidden="true" /><ul aria-label="What doesn't match" className="flex flex-col gap-1.5" data-mismatches={mismatch.rows.length}>
+    {mismatch !== null && mismatch.rows.length > 0 && <Alert tone={failed ? "error" : "info"}><LucideTriangleAlert aria-hidden="true" /><ul aria-label="What doesn't match" className="flex flex-col gap-1.5" data-mismatches={mismatch.rows.length}>
       {mismatch.rows.map((one, index) => <li key={index} data-mismatch className="min-w-0 [overflow-wrap:anywhere]">
         <span>
           {one.text}{one.path !== null && one.absent && <> <code className="font-mono text-xs">{one.path}</code> <span className="text-muted-foreground" data-mismatch-absent>— not in the saved changes</span></>}
@@ -165,7 +164,7 @@ function StatusCard({ selected, acts, answers, bare = false }: { selected: Selec
       </li>)}
     </ul></Alert>}
     {status !== null && <StatusDetails status={status} />}
-    {caveats.length > 0 && <Alert tone={failed ? "error" : "info"}><AlertTriangle aria-hidden="true" /><ul className="flex flex-col gap-1" aria-label="Caveats" data-result-attention={caveats.length}>
+    {caveats.length > 0 && <Alert tone={failed ? "error" : "info"}><LucideTriangleAlert aria-hidden="true" /><ul className="flex flex-col gap-1" aria-label="Caveats" data-result-attention={caveats.length}>
       {caveats.map(one => <li key={one} data-caveat className="min-w-0 [overflow-wrap:anywhere]">{one}</li>)}
     </ul></Alert>}
   </Card>;
@@ -281,7 +280,7 @@ function CheckItems({ panel, chatHref, answers, answer }: { panel: BrowserResult
           })()}
           <div className="flex flex-wrap gap-2">
             <Button variant="secondary" aria-pressed={said === "right"} className="min-h-11 aria-pressed:bg-success-soft aria-pressed:text-success phone:flex-1" data-looks-right
-              onClick={() => answer(item.id, said === "right" ? null : "right")}><Check />Looks right</Button>
+              onClick={() => answer(item.id, said === "right" ? null : "right")}><LucideCheck />Looks right</Button>
             {panel.canRequest
               ? <Button variant="ghost" aria-pressed={said === "not-right"} className="min-h-11 aria-pressed:bg-attention-soft aria-pressed:text-foreground phone:flex-1" data-not-right
                   onClick={() => { const undo = said === "not-right"; answer(item.id, undo ? null : "not-right"); if (!undo) requestChange(wordsOf(item)); }}>Not right</Button>
@@ -387,7 +386,7 @@ function Decision({ selected, csrf, acts, decision, firstUnanswered, current }: 
   const effect = shown.includes("accept") ? decision?.effect ?? null : null;
   return <section id="result-decision" data-result-decision={acts.primary ?? "none"} aria-label="Decision" className="so-result-decision k-sec">
     {line !== null && <p className="flex max-w-[75ch] gap-2 text-body" data-decision-why {...(acts.line === null ? {} : { "data-cant-accept": "" })}>
-      <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />{line}</p>}
+      <LucideTriangleAlert className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />{line}</p>}
     {selected.failure != null && selected.failure.retry === null && <p className="max-w-[75ch] text-body" data-failure-suggestion>
       <span className="font-semibold">What to change.</span> <span className="text-muted-foreground">{selected.failure.suggestion}</span></p>}
     {/* What comes next (notes ready, CI failing, no build): one line, whatever the acts. */}
@@ -554,7 +553,7 @@ function Details({ selected }: { selected: Selected }) {
     {learning !== null && <div data-cockpit-section="learning"><LearningSection learning={learning} className="so-result-learning" /></div>}
     {rows.map(row => <details key={row.id} id={row.id} className="group scroll-mt-4" data-cockpit-section={row.id}>
       <summary className="flex cursor-pointer list-none items-center gap-2 px-5 py-3.5 hover:bg-accent/50 phone:min-h-12 phone:px-4 [&::-webkit-details-marker]:hidden">
-        <ChevronRight className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-90" aria-hidden="true" />
+        <LucideChevronRight className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-90" aria-hidden="true" />
         <h2 className="shrink-0 text-title leading-normal">{row.title}</h2>
         {row.count !== undefined && <Badge>{row.count}</Badge>}
         {row.hint != null && <span className="min-w-0 truncate text-body text-muted-foreground">{row.hint}</span>}
@@ -659,3 +658,16 @@ function TimingBody({ groups }: { groups: NonNullable<Selected["timing"]> }) {
     </section>)}
   </div>;
 }
+
+/** Lucide's icons this view draws (lucide-react, ISC), drawn here: importing lucide-react would put Lucide's runtime in a
+ * chunk of its own, one more critical request on Agents Live and the result (test/perf/speed-ceilings.json). */
+const LUCIDE = { xmlns: "http://www.w3.org/2000/svg", width: 24, height: 24, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor",
+  strokeWidth: 2, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true } as const;
+function lucide(name: string, paths: readonly string[]) {
+  return ({ className }: { className?: string; "aria-hidden"?: boolean | "true" }) =>
+    <svg {...LUCIDE} className={className ? `lucide lucide-${name} ${className}` : `lucide lucide-${name}`}>{paths.map(d => <path key={d} d={d} />)}</svg>;
+}
+const LucideCheck = lucide("check", ["M20 6 9 17l-5-5"]);
+const LucideChevronDown = lucide("chevron-down", ["m6 9 6 6 6-6"]);
+const LucideChevronRight = lucide("chevron-right", ["m9 18 6-6-6-6"]);
+const LucideTriangleAlert = lucide("triangle-alert", ["m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3", "M12 9v4", "M12 17h.01"]);
