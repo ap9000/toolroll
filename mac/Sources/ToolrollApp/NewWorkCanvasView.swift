@@ -506,44 +506,19 @@ public struct NewWorkCanvasView: View {
     }
 
     private func terminalEntryMenu(compact: Bool) -> some View {
-        Menu {
-            Section("Start terminal (\(store.terminalStore.liveTerminalCount)/\(store.terminalStore.maxLiveTerminals) live)") {
-                Button("Start Shell in \(activeProjectLabel)") {
-                    Task { await store.startProjectTerminal(project: resolvedProject, program: "shell", openDrawer: false, selectAsStandalone: true) }
-                }
-                .disabled(!store.terminalStore.canStartNewTerminal)
-                Button("Start Claude in \(activeProjectLabel)") {
-                    Task { await store.startProjectTerminal(project: resolvedProject, program: "claude", openDrawer: false, selectAsStandalone: true) }
-                }
-                .disabled(!store.terminalStore.canStartNewTerminal)
-                Button("Start Codex in \(activeProjectLabel)") {
-                    Task { await store.startProjectTerminal(project: resolvedProject, program: "codex", openDrawer: false, selectAsStandalone: true) }
-                }
-                .disabled(!store.terminalStore.canStartNewTerminal)
-            }
+        Button {
+            store.openNewTerminal(project: resolvedProject)
         } label: {
             HStack(spacing: 6) {
                 Image(systemName: "terminal")
                     .font(.system(size: 11.5))
                     .foregroundStyle(ToolrollPalette.muted)
-                Text(compact ? "Terminal" : "Live Terminal")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(ToolrollPalette.ink)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.muted)
+                Text(compact ? "Terminal" : "New terminal").lineLimit(1).fixedSize()
             }
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .padding(.horizontal, 12)
-        .frame(height: 32)
-        .contentShape(Capsule())
-        .toolrollGlassCapsule(interactive: true)
-        .help("Launch an interactive Shell, Claude, or Codex PTY on \(activeProjectLabel)")
+        .buttonStyle(.borderless)
+        .disabled(!store.supportsProjectTerminals)
+        .help("New terminal")
     }
 
     private func leadEntryPill(compact: Bool) -> some View {
