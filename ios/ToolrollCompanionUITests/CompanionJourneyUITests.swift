@@ -269,6 +269,28 @@ final class CompanionJourneyUITests: JourneyCase {
         shot("29-lead-reply-card-confirmed")
     }
 
+    /// New Conversation keeps the earlier one: it moves to Earlier in the title menu at once, opens read only with its
+    /// words (titled by its first message), and Back returns to the fresh conversation (runs after test11).
+    func test11bNewConversationKeepsTheEarlierOne() throws {
+        launchLocked()
+        openLeadTab()
+        openTitleMenu(expect: "New Conversation")
+        shot("29d-lead-title-menu")
+        tap("New Conversation")
+        waitGone("I've prepared a pause")
+        openTitleMenu(expect: "New Conversation")
+        shot("29e-lead-title-menu-earlier")
+        tap("What should I look at first?")
+        waitFor("Back to Current Conversation")
+        reveal("What should I look at first?", timeout: 20)
+        let composer = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
+        XCTAssertFalse(composer.exists, "an earlier conversation has no composer")
+        shot("29f-lead-earlier-conversation")
+        tap("Back to Current Conversation")
+        waitGone("Back to Current Conversation")
+        XCTAssertTrue(composer.waitForExistence(timeout: 20), "the current conversation takes messages again")
+    }
+
     func openSettings() {
         tap("Settings")
         waitFor("Approvals & Passkey")

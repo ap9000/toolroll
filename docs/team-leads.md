@@ -4,7 +4,7 @@ A lead has a name, a set of projects and working instructions. Each thread has i
 
 ## Start in the browser
 
-1. Open **Agents → Leads** to create your first lead and choose its projects. For another lead, open **Threads → Add a lead**.
+1. Open **Agents → Leads** to create your first lead and choose its projects. For another lead, choose **New lead** above the thread, or **New Lead…** in the Lead conversation’s menu on iPhone and Mac.
 2. Open **Chat → Shared threads**. If a thread is already open, expand **Threads** to start another. Choose a lead, enter a title and select the projects. Choose **Shared** to invite people or **Private** to keep the thread to yourself.
 3. In a shared thread, open **Shared** to see who has access. Choose a person and their access level. Choose **Can view** for reading, **Can send** for posting messages or **Can manage** for managing membership as well. Review the lead’s projects before choosing **Add person**. The person also gains access to the lead for those projects. An operator manages accounts and project access in **People**.
 

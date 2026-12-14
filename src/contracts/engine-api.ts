@@ -707,6 +707,10 @@ export const leadChatSchema = z.object({
   pendingProposals: z.number().int(),
   queued: z.array(leadQueuedSchema),
   messages: z.array(leadMessageSchema),
+  /** The person's earlier conversations (New conversation), newest first; `GET /engine/chat?past=<id>` opens one. */
+  earlier: z.array(z.object({ id: z.number().int(), title: z.string(), place: z.string().nullable(), at: z.string() })).optional(),
+  /** Set when this read is an earlier conversation: read only, `canSend` false. */
+  past: z.object({ id: z.number().int(), title: z.string(), endedAt: z.string() }).nullable().optional(),
 });
 
 // ---- Automations ---------------------------------------------------------------------------------------------------

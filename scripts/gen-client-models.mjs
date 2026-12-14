@@ -221,6 +221,8 @@ const PATH_TYPE_NAMES = {
   // Central Lead chat & ChatCard
   "responses.leadChat": { rust: "LeadChat", swift: "LeadChatResponse" },
   "responses.leadChat.queued[]": { rust: "LeadQueued", swift: "LeadQueuedMessage" },
+  "responses.leadChat.earlier[]": { rust: "LeadEarlier", swift: "LeadEarlierConversation" },
+  "responses.leadChat.past": { rust: "LeadPast", swift: "LeadPastConversation" },
   "responses.leadChat.messages[]": { rust: "LeadMessage", swift: "LeadMessage" },
   "responses.leadChat.messages[].cards[]": { rust: "LeadCard", swift: "LeadChatCard" },
   "responses.leadChat.messages[].cards[].card": { rust: "ChatCard", swift: "ChatCard" },
@@ -1015,6 +1017,7 @@ const SWIFT_IDENTIFIABLE_KEY = {
   LeadChatLink: '"\\(label)|\\(href)"',
   LeadMessage: "id",
   LeadQueuedMessage: "id",
+  LeadEarlierConversation: "id",
   DirectChatTool: "id",
   DirectChatArtifact: "id",
   DirectChatShipSummary: "id",

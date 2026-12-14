@@ -12,7 +12,7 @@ import { ActionCards, CHAT_COMMANDS } from "./chat-cards.js";
 import { returnSends } from "./return-sends.js";
 import { FirstRequest, FirstRun, withSuggestion } from "./first-run.js";
 import { ChatMark, LiveReplyBubble, useLiveReply } from "./live-reply.js";
-import { KButton, KComposer, KDisclose, KLinkButton, KOverlay, KPageHeader, type KComposerAttachment } from "./ui/kit/index.js";
+import { KButton, KComposer, KDisclose, KLinkButton, KOverlay, KPageHeader, useKMenu, type KComposerAttachment } from "./ui/kit/index.js";
 import { fullWhen, shortWhen } from "../when.js";
 import type { useWorkspace } from "./app.js";
 import { renderNow, renderZone } from "./render-env.js";
@@ -431,8 +431,11 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   const opened = useRef<ReadonlySet<number>>(new Set(chat.messages.map(message => message.id)));
   const empty = chat.messages.length === 0 && previous.length === 0;
   const projectName = chat.project ? workspace.projects.find(one => one.path === chat.project)?.name ?? chat.project.split("/").filter(Boolean).at(-1) ?? chat.project : null;
-  // New chat ends this conversation and forgets its thread (/chat/mate/end): the main conversation only.
-  const newChat = !dock && !chat.project && !chat.taskId && chat.sessionId !== 0 && chat.messages.length > 0;
+  // New conversation (/chat/mate/new): this place's conversation moves to Earlier with its words kept. An earlier
+  // conversation is read only: no composer, and a way back to the current one.
+  const past = chat.past ?? null;
+  const earlierConversations = chat.earlier ?? [];
+  const openMenu = useKMenu();
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     controller.history(event);
     if (commandMatches.length === 0) return;
@@ -446,9 +449,15 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   const starters = (words: readonly string[]) => <div className="lc-sugs">{words.map(one =>
     <KButton key={one} label={dock ? pillWords(one) : one.replace(/: $/, "")} onClick={() => suggest(one)} />)}</div>;
   return <div className={dock ? "so-lead-chat lc lc-docked" : "so-lead-chat lc"} data-workspace-chat>
-    {!dock && <KPageHeader title="Chat" right={<>
-      {newChat && <PostForm action="/chat/mate/end" className="lc-tb-form"><input type="hidden" name="return" value="/chat" />
-        <KButton type="submit" variant="ghost" sm lead="plus" label="New chat" title="End this conversation and start a new one" /></PostForm>}
+    {!dock && <KPageHeader title={past === null ? "Chat" : past.title} right={<>
+      {earlierConversations.length > 0 && <KButton variant="ghost" sm label="Earlier" title="Earlier conversations" onClick={event => openMenu(event.currentTarget, "Earlier conversations",
+        earlierConversations.map(one => ({ label: one.place === null ? one.title : `${one.title} · ${one.place}`, current: past !== null && one.href === `/chat?past=${past.id}`, act: () => window.location.assign(one.href) })))} />}
+      {past === null && (chat.messages.length === 0 && previous.length === 0
+        ? <KButton variant="ghost" sm lead="plus" label="New conversation" onClick={focusBox} />
+        : <PostForm action="/chat/mate/new" className="lc-tb-form"><input type="hidden" name="return" value={chat.taskId ? `/chat?task=${encodeURIComponent(chat.taskId)}` : chat.project ? `/chat?project=${encodeURIComponent(chat.project)}` : "/chat"} />
+          {chat.taskId && <input type="hidden" name="task" value={chat.taskId} />}
+          {!chat.taskId && chat.project && <input type="hidden" name="project" value={chat.project} />}
+          <KButton type="submit" variant="ghost" sm lead="plus" label="New conversation" disabled={busy} title={busy ? "Wait for the reply to finish, or stop it, first" : undefined} /></PostForm>)}
       <KLinkButton variant="ghost" sm href="/settings/lead" label="Chat settings" />
     </>} />}
     <Conversation className="so-conversation lc-scroll"><ConversationContent className="lc-thread">
@@ -486,17 +495,20 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
                 onTakeBack: () => { void performTakeBack(message.id); },
               }
             : null;
-          return <YourMessage message={message} arrived={!opened.current.has(message.id)} takeBack={takeBack} onEdit={() => { edit(message.text); focusBox(); }} />;
+          return <YourMessage message={message} arrived={!opened.current.has(message.id)} takeBack={past === null ? takeBack : null} onEdit={past === null ? () => { edit(message.text); focusBox(); } : null} />;
         }
         const asked = questionBefore(chat.messages, index);
         return <LeadMessage message={message} workspace={workspace} arrived={!opened.current.has(message.id)} took={replyTook(message, chat.messages[index - 1])} onChanged={() => { void controller.check(); }}
-          retry={asked === null ? null : () => controller.steer(asked)} />;
+          retry={asked === null || past !== null ? null : () => controller.steer(asked)} />;
       }}>
         {(busy || live !== null) && <LiveReplyBubble look="lead" live={live} leadName={leadName} />}
         {!busy && live === null && chat.failure && <p className="so-live-failed" role="alert" data-lead-failed>{chat.failure}</p>}
       </ThreadView>
     </ConversationContent><JumpToLatest /></Conversation>
-    <div className="so-composer-area lc-dock">
+    {past !== null ? <div className="so-composer-area lc-dock lc-past" data-past-conversation>
+      <p className="meta">Ended {shortWhen(past.endedAt, renderNow(), renderZone())}</p>
+      <KLinkButton sm href={past.current} label="Back to current conversation" />
+    </div> : <div className="so-composer-area lc-dock">
       {delivery && <div className="lc-connection" role={stale ? "alert" : "status"}><span>{delivery}</span>
         {stale ? <KButton sm onClick={controller.reconnect} label="Reconnect" /> : !sending && !offline && <KButton variant="ghost" sm onClick={() => { void controller.check(); }} label="Check again" />}
       </div>}
@@ -533,7 +545,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
           so the box stays one object; the page without script still draws them under its form. */}
       {!dock && workspace.controls != null && settingsFrom && <KOverlay kind="popover" title="Conversation settings" trigger={settingsFrom} onClose={() => setSettingsFrom(null)}>
         <ChatControls controls={workspace.controls} /></KOverlay>}
-    </div>
+    </div>}
   </div>;
 }
 

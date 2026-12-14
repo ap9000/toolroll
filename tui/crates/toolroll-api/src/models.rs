@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "d7632d1bf2fc13cf349983639c701eee915b72803fe11f7296ec26f75ec02be4";
+    "dfef4cb5ec113630b4d6e4d95ee0cfc0f7045a45bdd8db768b99ab2eac1dad49";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -1371,6 +1371,23 @@ pub struct LeadMessage {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeadEarlier {
+    pub id: i64,
+    pub title: String,
+    pub place: Option<String>,
+    pub at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct LeadPast {
+    pub id: i64,
+    pub title: String,
+    pub ended_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct LeadChat {
     pub version: u32,
@@ -1384,6 +1401,10 @@ pub struct LeadChat {
     pub pending_proposals: i64,
     pub queued: Vec<LeadQueued>,
     pub messages: Vec<LeadMessage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier: Option<Vec<LeadEarlier>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub past: Option<LeadPast>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

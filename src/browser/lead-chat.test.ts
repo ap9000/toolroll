@@ -78,24 +78,40 @@ test("moving a queued message sends the browser key and the exact order being ed
   } finally { localStorage.removeItem("toolroll.key"); }
 });
 
-test("Chat keeps New chat and settings in the bar and identifies the lead at the composer", async () => {
+test("Chat keeps New conversation and settings in the bar and identifies the lead at the composer", async () => {
   await mount(workspace({ conversation: conversation({ messages: [message(1, "operator", "Hi")] }) }));
   const bar = document.querySelector(".k-tb")!;
   expect(bar.querySelector("h1")!.textContent).toBe("Chat");
   expect(bar.textContent).not.toContain("Ada");
-  const end = bar.querySelector<HTMLFormElement>('form[action="/chat/mate/end"]')!;
-  expect(end.querySelector('button[type="submit"]')!.className).toContain("k-btn-ghost");
+  const start = bar.querySelector<HTMLFormElement>('form[action="/chat/mate/new"]')!;
+  expect(start.querySelector('button[type="submit"]')!.className).toContain("k-btn-ghost");
+  expect(start.querySelector('button[type="submit"]')!.textContent).toBe("New conversation");
+  expect(bar.querySelector('form[action="/chat/mate/end"]')).toBeNull();
   expect(bar.querySelector('a[href="/settings/lead"]')!.className).toContain("k-btn-ghost");
   expect(bar.querySelector(".k-btn-primary")).toBeNull();
 });
 
-test("a project's thread identifies its scope beside the lead; New chat stays on the main conversation", async () => {
+test("a project's thread identifies its scope beside the lead; New conversation starts this project's next one", async () => {
   await mount(workspace({ conversation: conversation({ project: "/repos/payments-api", messages: [message(1, "operator", "Hi")] }) }));
   expect(document.querySelector(".k-tb")!.textContent).not.toContain("Ada");
   const chip = document.querySelector(".k-composer-chip")!;
   expect(chip.firstElementChild!.textContent).toBe("payments-api");
   expect(chip.querySelector(".k-chip-sub")!.textContent).toBe("Ada");
   expect(document.querySelector('form[action="/chat/mate/end"]')).toBeNull();
+  const start = document.querySelector<HTMLFormElement>('form[action="/chat/mate/new"]')!;
+  expect(start.querySelector<HTMLInputElement>('input[name="project"]')!.value).toBe("/repos/payments-api");
+  expect(start.querySelector<HTMLInputElement>('input[name="return"]')!.value).toBe("/chat?project=%2Frepos%2Fpayments-api");
+});
+
+test("an earlier conversation is read only: no composer, no Edit or Retry, and a way back", async () => {
+  await mount(workspace({ conversation: conversation({ messages: [message(1, "operator", "Hi"), message(2, "assistant", "Hello")],
+    past: { id: 7, title: "Earlier conversation", endedAt: "2026-10-05T09:00:00.000Z", current: "/chat" },
+    earlier: [{ id: 7, title: "Hi", place: null, at: "2026-10-05T09:00:00.000Z", href: "/chat?past=7" }] }) }));
+  expect(document.querySelector(".k-tb h1")!.textContent).toBe("Earlier conversation");
+  expect(document.querySelector('[data-k-composer="lead-chat"]')).toBeNull();
+  expect(document.querySelector('form[action="/chat/mate/new"]')).toBeNull();
+  expect([...document.querySelectorAll("button")].map(one => one.textContent)).not.toEqual(expect.arrayContaining(["Edit", "Retry"]));
+  expect(document.querySelector<HTMLAnchorElement>("[data-past-conversation] a")!.getAttribute("href")).toBe("/chat");
 });
 
 test("the composer is one object: the chip says All projects and the lead, and Conversation settings open from the + menu", async () => {

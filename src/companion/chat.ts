@@ -25,6 +25,7 @@
  * the passkey verbs (daemon.ts Gate 2) and the Mac.
  */
 import { phoneProjects } from "./projects.js";
+import type { TeamExecute } from "../team-contract.js";
 import { leadConfigFor } from "../project-lead.js";
 import { createHash } from "node:crypto";
 import { sipsThumbnail, ThumbnailPool } from "../canvas-reads.js";
@@ -43,7 +44,7 @@ import { chatSnapshot } from "../server/live.js";
 import { decisionsFor, type LiveTurn } from "../server/chat-projection.js";
 import type { ServerRuntime } from "../server/runtime.js";
 import type { DemoLead } from "../demo.js";
-import { LEAD_THREAD, type LeadThreadScope, type Store, type TaskFamily } from "../store.js";
+import { LEAD_THREAD, type LeadThread, type LeadThreadScope, type LeadTurn, type Store, type TaskFamily } from "../store.js";
 import { chatKeysOf, chatReceiptOf } from "./chat-origin.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
 import { deviceAccountStands, getPairedDevice } from "./store.js";
@@ -58,6 +59,11 @@ export interface CompanionChatHandlers {
   chatRead: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   chatReorder: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => boolean;
   chatStop: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => boolean;
+  /** New conversation: this place's conversation moves to Earlier, words kept; the next message starts a fresh one. */
+  chatNew: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => { ok: true; past: number | null };
+  /** Leads on this server (team.leads.v1), present only when it runs them. */
+  teamLeads?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown>;
+  teamLeadCreate?: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown>;
   chatSend: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   chatCardConfirm: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   chatCardDismiss: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
@@ -102,6 +108,8 @@ export interface CompanionChatDeps {
   thumbnail?: (image: Buffer) => Promise<{ bytes: Buffer; mime: "image/png" | "image/jpeg" }>;
   /** Called after a card confirmation or dismissal commits so live console/watches refresh immediately. */
   onMutated?: () => void;
+  /** Leads (team-leads.ts), when this server runs them: the phone lists them and adds one through the same operations. */
+  team?: TeamExecute;
 }
 
 /** Each watch record, whole, must fit one frame with room to spare (framing.ts LiveWatchBuffer drops a bigger one). */
@@ -131,6 +139,15 @@ type Delivery = { state: "saved" | "waiting" | "replying" | "answered" | "not_se
 
 const bytesOf = (value: unknown): number => Buffer.byteLength(JSON.stringify(value), "utf8");
 const clip = (text: string, chars: number): string => (text.length <= chars ? text : text.slice(0, chars));
+
+/** `{ thread: { kind: "past", id } }`: an earlier conversation's id (chat.read only), or null for any other thread. */
+function pastParam(params: Record<string, unknown>): number | null {
+  const thread = params["thread"];
+  if (thread === null || typeof thread !== "object" || Array.isArray(thread) || (thread as Record<string, unknown>)["kind"] !== "past") return null;
+  const id = (thread as Record<string, unknown>)["id"];
+  if (Object.keys(thread).length !== 2 || typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) throw new CompanionChatError("invalid_params", "thread must name an earlier conversation");
+  return id;
+}
 
 function threadParam(params: Record<string, unknown>): ThreadAsked {
   const thread = params["thread"];
@@ -397,6 +414,45 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     };
   }
 
+  /** The person's earlier conversations (New conversation) this phone may see, newest first: the lead's always; a
+   * project's or task's only while this phone could open that place now. */
+  function earlierConversations(principal: PairedDevicePrincipal, who: VerifiedApprover): { id: number; title: string; place: string | null; at: string }[] {
+    if (store.isDemo()) return [];
+    const out: { id: number; title: string; place: string | null; at: string }[] = [];
+    for (const thread of store.pastLeadThreads(who.name, 30)) {
+      const place = pastPlace(principal, thread);
+      if (place === false) continue;
+      out.push({ id: thread.id, title: thread.title, place: place === null ? null : clip(place, 120), at: thread.lastMessageAt });
+      if (out.length >= 10) break;
+    }
+    return out;
+  }
+
+  /** Where an earlier conversation belongs, as this phone may see it now: null for the lead's, false when hidden. */
+  function pastPlace(principal: PairedDevicePrincipal, thread: LeadThread): string | null | false {
+    if (thread.scope.kind === "lead") return null;
+    try {
+      if (thread.scope.kind === "project") {
+        const repo = thread.scope.key;
+        const project = phoneProjects(runtime, principal).find(one => one.repo === repo);
+        return project === undefined ? false : project.name;
+      }
+      const resolved = resolveThread(principal, { kind: "task", task: thread.scope.key });
+      return resolved.family !== null && resolved.family.root.id === thread.scope.key ? resolved.family.root.title : false;
+    } catch { return false; }
+  }
+
+  /** One earlier conversation, read only: its words and cards as they were, nothing to send or act on. */
+  function readPast(principal: PairedDevicePrincipal, id: number): Record<string, unknown> {
+    const who = approverOf(principal);
+    const thread = store.isDemo() ? null : store.pastLeadThreadFor(who.name, id);
+    const place = thread === null ? false : pastPlace(principal, thread);
+    if (thread === null || place === false) throw new CompanionChatError("not_found", "That conversation isn't available.");
+    const head = { v: 1, key: `past:${thread.id}`, thread: { kind: "past", id: thread.id, title: place === null ? "Earlier conversation" : place, endedAt: thread.closedAt ?? "" },
+      leadName: leadNameOf(store, who.name), canSend: false, problem: null, busy: false, conversations: earlierConversations(principal, who) };
+    return threadRead(principal, who, head, thread, null, `past:${thread.id}`, true);
+  }
+
   function readThread(principal: PairedDevicePrincipal, asked: ThreadAsked): Record<string, unknown> {
     const who = approverOf(principal);
     const resolved = resolveThread(principal, asked);
@@ -404,16 +460,22 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     // A read only reads: it opens no thread. A thread kept under another ceiling reads as empty (the next send replaces it).
     const found = store.liveLeadThreadFor(who.name, resolved.scope);
     const thread = found !== null && found.ceilingDigest === who.ceilingDigest ? found : null;
-    if (thread === null) return boundedRead(threadHead(resolved, who, false), [], false);
+    const conversations = earlierConversations(principal, who);
+    if (thread === null) return boundedRead({ ...threadHead(resolved, who, false), conversations }, [], false);
+    const live = store.liveLeadTurnFor(who.name);
+    const pending = live !== null && live.thread === thread.id ? live : null;
+    return threadRead(principal, who, { ...threadHead(resolved, who, pending !== null), conversations }, thread, pending, resolved.key);
+  }
+
+  /** A thread's messages and cards as the phone shows them, under `head`; `pending` is its running reply, if any. */
+  function threadRead(principal: PairedDevicePrincipal, who: VerifiedApprover, head: Record<string, unknown>, thread: LeadThread, pending: LeadTurn | null, room: string, readOnly = false): Record<string, unknown> {
     const rows = store.listLeadMessages(thread.id, MESSAGES_READ + 1);
     const earlier = rows.length > MESSAGES_READ;
     const messages = earlier ? rows.slice(1) : rows;
     const proposals = store.listLeadProposals(thread.id);
-    const live = store.liveLeadTurnFor(who.name);
-    const pending = live !== null && live.thread === thread.id ? live : null;
     const asks = new Map(messages.flatMap(one => { const asked = one.role === "assistant" && one.turn !== null ? store.leadAsk(one.turn) : null; return asked === null ? [] : [[asked.turn, asked] as const]; }));
     // The console's own projection (engine-chat.ts): the same shaped replies and the same cards as /chat.
-    const projected = leadChatOf({ room: resolved.key, session: null, leadName: leadNameOf(store, who.name), canSend: false, problem: null, project: null,
+    const projected = leadChatOf({ room, session: null, leadName: leadNameOf(store, who.name), canSend: false, problem: null, project: null,
       messages, proposals, decisions: decisionsFor(store, proposals), pending, ask: null, asks });
     const queueRows = deps.queue.queue.forThread(thread.id);
     const queued = new Map(queueRows.map(row => [row.message, row] as const));
@@ -440,9 +502,9 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
             if (phoneCardSuperseded(store, act)) return { id: card.id, kind: card.kind, label: card.label, state: "expired", lines: card.lines, said: null, note: CARD_SUPERSEDED, task };
             const done = provedCardOf(store, act);
             if (done !== null) return { id: card.id, kind: card.kind, label: card.label, state: "confirmed", lines: card.lines, said: done, note: null, task };
-            return { id: card.id, kind: card.kind, label: card.label, state: card.state, lines: card.lines, said: card.said, note: card.note, task, ...(pending === null ? { act } : {}) };
+            return { id: card.id, kind: card.kind, label: card.label, state: card.state, lines: card.lines, said: card.said, note: card.note, task, ...(pending === null && !readOnly ? { act } : {}) };
           }
-          const canConfirm = card.state === "pending" && proposal !== undefined && phoneConfirmable(proposal.kind, proposal.payload);
+          const canConfirm = !readOnly && card.state === "pending" && proposal !== undefined && phoneConfirmable(proposal.kind, proposal.payload);
           const actionLabel = card.primary?.kind === "confirm" ? card.primary.label : undefined;
           return {
             id: card.id, kind: card.kind, label: card.label, state: card.state, lines: card.lines, said: card.said, note: card.note, task,
@@ -454,7 +516,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
       };
     });
     const waiting = queueRows.filter(row => row.status === "queued").map(row => row.message);
-    return boundedRead({ ...threadHead(resolved, who, pending !== null), ...(waiting.length ? { waiting } : {}) }, phoneMessages, earlier);
+    return boundedRead({ ...head, ...(waiting.length ? { waiting } : {}) }, phoneMessages, earlier);
   }
 
   /** Each message's files: the person's attachments (an operator message; PDF pages are the lead's copy, not listed) and
@@ -474,6 +536,56 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
         bytes: one.bytes, sha256: one.sha256, filename: sanitizeAttachmentName(`result-${one.taskId}-${one.ordinal}.${one.format === "png" ? "png" : "jpg"}`), caption: one.caption })));
     }
     return out;
+  }
+
+  // ---- leads (team-leads.ts) ---------------------------------------------------------------------------------------
+
+  /** The account as the leads' operations take it: this phone's approver, at the account's generation now. */
+  function teamActor(principal: PairedDevicePrincipal): { name: string; generation: number } {
+    admit(principal);
+    const who = approverOf(principal);
+    const account = store.accountOf(who.name);
+    if (account === null || account.revokedAt !== null) throw new CompanionChatError("forbidden", "Sign in again on your Mac.");
+    return { name: who.name, generation: account.generation };
+  }
+
+  /** The leads this phone may see (every project of each one is among the phone's), and the projects a new one may take. */
+  async function teamLeads(principal: PairedDevicePrincipal, params: Record<string, unknown>, team: TeamExecute): Promise<unknown> {
+    onlyKeys(params, []);
+    if (store.isDemo()) return { leads: [], canCreate: false, projects: [] };
+    const actor = teamActor(principal);
+    const reply = await team(actor, { operation: "list", args: {} });
+    const projects = phoneProjects(runtime, principal);
+    const byRepo = new Map(projects.map(one => [one.repo, one] as const));
+    const snapshot = reply.ok ? reply.snapshot : undefined;
+    if (snapshot === undefined) return { leads: [], canCreate: false, projects: [] };
+    const allowed = projects.filter(one => snapshot.projects.includes(one.repo));
+    return {
+      leads: snapshot.leads.filter(lead => lead.projects.every(repo => byRepo.has(repo)))
+        .map(lead => ({ id: lead.id, name: clip(lead.name, 120), projects: lead.projects.map(repo => byRepo.get(repo)!.name) })),
+      canCreate: snapshot.canCreateLead && allowed.length > 0,
+      projects: allowed.map(one => ({ id: one.id, name: one.name })),
+    };
+  }
+
+  /** Add a lead with a name and projects (team-leads.ts create-lead), as the browser's Add a lead does. */
+  async function teamLeadCreate(principal: PairedDevicePrincipal, params: Record<string, unknown>, team: TeamExecute): Promise<unknown> {
+    onlyKeys(params, ["name", "projects", "idempotencyKey"]);
+    idempotencyKeyOf(params);
+    const name = typeof params["name"] === "string" ? params["name"].trim() : "";
+    if (name === "" || name.length > 100) throw new CompanionChatError("invalid_params", "Give the lead a name of up to 100 characters.");
+    const asked = params["projects"];
+    if (!Array.isArray(asked) || asked.length === 0 || asked.length > 50 || asked.some(one => typeof one !== "string")) throw new CompanionChatError("invalid_params", "Choose at least one project.");
+    if (store.isDemo()) throw new CompanionChatError("unsupported", "The demo has one lead.");
+    const actor = teamActor(principal);
+    const projects = phoneProjects(runtime, principal);
+    const repos = (asked as string[]).map(id => projects.find(one => one.id === id)?.repo);
+    if (repos.some(repo => repo === undefined)) throw new CompanionChatError("not_found", "One of those projects isn't available.");
+    const reply = await team(actor, { operation: "create-lead", args: { name, instructions: "", projects: [...new Set(repos as string[])], requestId: `phone:${principal.deviceId}:${params["idempotencyKey"] as string}` } });
+    if (!reply.ok) throw new CompanionChatError(reply.code === "read-only" ? "forbidden" : "refused", reply.message);
+    deps.onMutated?.();
+    const result = reply.result !== null && typeof reply.result === "object" ? reply.result as Record<string, unknown> : {};
+    return { ok: true, leadId: typeof result["leadId"] === "string" ? result["leadId"] : null, said: reply.message };
   }
 
   // ---- send --------------------------------------------------------------------------------------------------------
@@ -933,7 +1045,28 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
   });
 
   return {
-    chatRead: (principal, params) => { admit(principal); const read = readThread(principal, threadParam(params)); admit(principal); return read; },
+    chatRead: (principal, params) => {
+      admit(principal);
+      const past = pastParam(params);
+      const read = past === null ? readThread(principal, threadParam(params)) : readPast(principal, past);
+      admit(principal);
+      return read;
+    },
+    chatNew: (principal, params) => {
+      onlyKeys(params, ["thread"]);
+      if (store.isDemo()) throw new CompanionChatError("unsupported", "The demo keeps one conversation.");
+      const started = store.transact(() => {
+        admit(principal);
+        const who = approverOf(principal);
+        const { scope } = resolveThread(principal, threadParam(params));
+        const problem = sendProblem(scope);
+        if (problem !== null) throw new CompanionChatError("chat_off", problem);
+        return store.startNewLeadThread(who.name, scope, runtime.clock());
+      });
+      if (!started.ok) throw new CompanionChatError("busy", "Wait for the reply to finish, or stop it, then start a new conversation.");
+      deps.onMutated?.();
+      return { ok: true, past: started.closed };
+    },
     chatReorder: (principal, params) => {
       const ok = store.transact(() => {
         admit(principal);
@@ -965,6 +1098,8 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     chatCardDismiss: (principal, params) => cardDismiss(principal, params),
     chatWatchSubscribe: watch,
     ...(attachmentHandlers === undefined ? {} : { attachments: attachmentHandlers }),
+    ...(deps.team === undefined ? {} : { teamLeads: (principal, params) => teamLeads(principal, params, deps.team!),
+      teamLeadCreate: (principal, params) => teamLeadCreate(principal, params, deps.team!) }),
     /** The phone's chat room on workspace.events (server/live.ts deviceStream): the lead conversation (null) or one task's,
      * if this approver may watch it now; it changes when the chat watch would say `changed` (threadFingerprint). */
     liveRoomOf: (principal, task) => {

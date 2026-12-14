@@ -14,6 +14,9 @@ actor DemoChatBook {
     private var uploads: [String: (promise: ChatUploadPromise, data: Data, attachment: PhoneChatAttachment?)] = [:]
     private var uploadKeys: [String: String] = [:]
     private var files: [String: (attachment: PhoneChatAttachment, data: Data)] = [:]
+    /// Earlier conversations (New Conversation), newest first: one seeded so the demo's title menu shows Earlier.
+    private var pasts: [(conversation: ChatEarlierConversation, endedAt: String, messages: [PhoneChatMessage])] = [DemoChatBook.pastSeed()]
+    private var nextPast = 501
 
     private static func now() -> String { ISO8601DateFormatter().string(from: Date()) }
 
@@ -24,15 +27,44 @@ actor DemoChatBook {
         return seeded
     }
 
-    func read(_ thread: ChatThread) -> PhoneChat {
+    func read(_ thread: ChatThread) throws -> PhoneChat {
         let key = thread.key
-        let info: PhoneChatThreadInfo = switch thread {
-        case .project(let id): PhoneChatThreadInfo(kind: "project", project: id)
-        case .lead: PhoneChatThreadInfo(kind: "lead")
-        case .task(let id): PhoneChatThreadInfo(kind: "task", task: id, title: Self.title(of: id))
+        let conversations = pasts.map(\.conversation)
+        let info: PhoneChatThreadInfo
+        switch thread {
+        case .project(let id): info = PhoneChatThreadInfo(kind: "project", project: id)
+        case .lead: info = PhoneChatThreadInfo(kind: "lead")
+        case .task(let id): info = PhoneChatThreadInfo(kind: "task", task: id, title: Self.title(of: id))
+        case .past(let id):
+            guard let past = pasts.first(where: { $0.conversation.id == id }) else {
+                throw CompanionRPCError(code: CompanionRPCError.notFound, message: "That conversation isn't available.")
+            }
+            return PhoneChat(key: key, thread: PhoneChatThreadInfo(kind: "past", title: past.conversation.place ?? "Earlier conversation", id: id, endedAt: past.endedAt),
+                             leadName: "Lead", canSend: false, messages: past.messages, conversations: conversations)
         }
         return PhoneChat(key: key, thread: info, leadName: "Lead", canSend: true, busy: replies[key] != nil,
-                         messages: messages(for: key))
+                         messages: messages(for: key), conversations: conversations)
+    }
+
+    /// New Conversation: this thread's words move to Earlier (when it has any) and it starts empty.
+    func newConversation(_ thread: ChatThread) throws -> ChatNewResult {
+        guard !thread.isPast else { throw CompanionRPCError(code: CompanionRPCError.notFound, message: "That conversation has already ended.") }
+        let key = thread.key
+        guard replies[key] == nil else { throw CompanionRPCError(code: "busy", message: "Wait for the reply to finish, or stop it, then start a new conversation.") }
+        let list = messages(for: key)
+        threads[key] = []
+        guard !list.isEmpty else { return ChatNewResult(past: nil) }
+        let id = nextPast
+        nextPast += 1
+        let first = list.first { $0.role == .operatorRole }?.text ?? "Conversation"
+        let place: String? = switch thread {
+        case .task(let task): Self.title(of: task)
+        case .project(let project): project
+        default: nil
+        }
+        let now = Self.now()
+        pasts.insert((ChatEarlierConversation(id: id, title: String(first.prefix(60)), place: place, at: list.last?.createdAt ?? now), now, list), at: 0)
+        return ChatNewResult(past: id)
     }
 
     func send(_ thread: ChatThread, text: String, key idempotencyKey: String, attachments ids: [String] = []) throws -> ChatSendResult {
@@ -142,7 +174,7 @@ actor DemoChatBook {
         switch thread {
         case .task(let id):
             return "This is the demo, so my answer is scripted. On your Mac I'd read **\(title(of: id))** first, then answer here and propose any change as a card for you to confirm."
-        case .lead, .project:
+        case .lead, .project, .past:
             return """
             This is the demo, so my answer is scripted. Here's what I'd check first:
 
@@ -156,6 +188,17 @@ actor DemoChatBook {
             Anything I change comes to you as a card first.
             """
         }
+    }
+
+    private static func pastSeed() -> (conversation: ChatEarlierConversation, endedAt: String, messages: [PhoneChatMessage]) {
+        let asked = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-90_000))
+        let ended = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-86_400))
+        let messages = [
+            PhoneChatMessage(id: 401, role: .operatorRole, text: "Plan the release notes for 0.9.177", createdAt: asked, delivery: ChatDelivery(state: .answered)),
+            PhoneChatMessage(id: 402, role: .assistant, text: "Here's the outline:\n\n1. Commands in Search.\n2. A Settings window on the Mac.\n3. A plainer Mac palette.\n\nI kept fixes to one line each.",
+                             createdAt: asked, activity: "Read 3 tasks"),
+        ]
+        return (ChatEarlierConversation(id: 401, title: "Plan the release notes for 0.9.177", at: asked), ended, messages)
     }
 
     private static func leadSeed() -> [PhoneChatMessage] {
@@ -202,7 +245,23 @@ actor DemoChatBook {
 extension DemoCompanionSource {
     public func chatRead(thread: ChatThread) async throws -> PhoneChat {
         try await Task.sleep(for: .milliseconds(150))
-        return await DemoChatBook.shared.read(thread)
+        return try await DemoChatBook.shared.read(thread)
+    }
+
+    public func chatNew(thread: ChatThread) async throws -> ChatNewResult {
+        try await Task.sleep(for: .milliseconds(120))
+        return try await DemoChatBook.shared.newConversation(thread)
+    }
+
+    /// The demo has one shared lead and offers to add another over its two sample projects.
+    public func teamLeads() async throws -> TeamLeadsRead {
+        TeamLeadsRead(leads: [.init(id: "demo-lead", name: "Release lead", projects: ["payments-api"])], canCreate: true,
+                      projects: [.init(id: "p0000000000000001", name: "payments-api"), .init(id: "p0000000000000002", name: "web-console")])
+    }
+
+    public func createTeamLead(name: String, projects: [String], idempotencyKey: String) async throws -> TeamLeadCreated {
+        try await Task.sleep(for: .milliseconds(200))
+        return TeamLeadCreated(leadId: "demo-\(idempotencyKey.prefix(8))", said: "Lead created.")
     }
 
     public func chatSend(thread: ChatThread, text: String, idempotencyKey: String) async throws -> ChatSendResult {

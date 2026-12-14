@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "d7632d1bf2fc13cf349983639c701eee915b72803fe11f7296ec26f75ec02be4"
+    public static let engineContractDigest = "dfef4cb5ec113630b4d6e4d95ee0cfc0f7045a45bdd8db768b99ab2eac1dad49"
     public static let engineAPIVersion = 1
 }
 
@@ -2447,6 +2447,32 @@ public struct LeadMessage: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+public struct LeadEarlierConversation: Codable, Equatable, Sendable, Identifiable {
+    public let id: Int
+    public let title: String
+    public let place: String?
+    public let at: String
+
+    public init(id: Int, title: String, place: String? = nil, at: String) {
+        self.id = id
+        self.title = title
+        self.place = place
+        self.at = at
+    }
+}
+
+public struct LeadPastConversation: Codable, Equatable, Sendable {
+    public let id: Int
+    public let title: String
+    public let endedAt: String
+
+    public init(id: Int, title: String, endedAt: String) {
+        self.id = id
+        self.title = title
+        self.endedAt = endedAt
+    }
+}
+
 public struct LeadChatResponse: Codable, Equatable, Sendable {
     public let version: Int
     public let room: String
@@ -2459,8 +2485,10 @@ public struct LeadChatResponse: Codable, Equatable, Sendable {
     public let pendingProposals: Int
     public let queued: [LeadQueuedMessage]
     public let messages: [LeadMessage]
+    public let earlier: [LeadEarlierConversation]?
+    public let past: LeadPastConversation?
 
-    public init(version: Int = 1, room: String, session: Int? = nil, leadName: String, canSend: Bool, problem: String? = nil, project: String? = nil, busy: Bool, pendingProposals: Int, queued: [LeadQueuedMessage] = [], messages: [LeadMessage] = []) {
+    public init(version: Int = 1, room: String, session: Int? = nil, leadName: String, canSend: Bool, problem: String? = nil, project: String? = nil, busy: Bool, pendingProposals: Int, queued: [LeadQueuedMessage] = [], messages: [LeadMessage] = [], earlier: [LeadEarlierConversation]? = nil, past: LeadPastConversation? = nil) {
         self.version = version
         self.room = room
         self.session = session
@@ -2472,6 +2500,8 @@ public struct LeadChatResponse: Codable, Equatable, Sendable {
         self.pendingProposals = pendingProposals
         self.queued = queued
         self.messages = messages
+        self.earlier = earlier
+        self.past = past
     }
 }
 

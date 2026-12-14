@@ -160,6 +160,12 @@ public protocol CompanionDataSource: Sendable {
     func chatReorder(thread: ChatThread, expected: [Int], order: [Int]) async throws -> Bool
     /// `chat.read`: one thread as the Mac shows it, bounded by size (older messages left out → `earlier`).
     func chatStop(thread: ChatThread, turn: Int) async throws -> Bool
+    /// `chat.new` (chat.new.v1): this place's conversation moves to Earlier, words kept; the next message starts fresh.
+    func chatNew(thread: ChatThread) async throws -> ChatNewResult
+    /// `team.leads.v1`: the leads on this server and the projects a new one may take.
+    func teamLeads() async throws -> TeamLeadsRead
+    /// `team.lead.create.v1`: a new lead with a name and projects (their phone ids).
+    func createTeamLead(name: String, projects: [String], idempotencyKey: String) async throws -> TeamLeadCreated
     func chatRead(thread: ChatThread) async throws -> PhoneChat
     /// `chat.send`: `idempotencyKey` is made on the tap and reused for every retry of that tap.
     func chatSend(thread: ChatThread, text: String, idempotencyKey: String) async throws -> ChatSendResult
@@ -344,6 +350,13 @@ public extension CompanionDataSource {
     }
     func chatStop(thread: ChatThread, turn: Int) async throws -> Bool {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Stop this turn on your Mac.")
+    }
+    func chatNew(thread: ChatThread) async throws -> ChatNewResult {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to start a new conversation here.")
+    }
+    func teamLeads() async throws -> TeamLeadsRead { TeamLeadsRead() }
+    func createTeamLead(name: String, projects: [String], idempotencyKey: String) async throws -> TeamLeadCreated {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Add a lead on your Mac.")
     }
     func chatSend(thread: ChatThread, text: String, attachments: [String], idempotencyKey: String) async throws -> ChatSendResult {
         guard attachments.isEmpty else { throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Attachments need a newer Toolroll on your Mac.") }
@@ -1017,6 +1030,20 @@ public struct LiveCompanionSource: CompanionDataSource {
 
     public func chatRead(thread: ChatThread) async throws -> PhoneChat {
         try await client.call("chat.read", params: ChatThreadParams(thread: thread))
+    }
+
+    public func chatNew(thread: ChatThread) async throws -> ChatNewResult {
+        try await client.call("chat.new", params: ChatThreadParams(thread: thread))
+    }
+
+    public func teamLeads() async throws -> TeamLeadsRead {
+        struct Empty: Encodable, Sendable {}
+        return try await client.call("team.leads.v1", params: Empty())
+    }
+
+    public func createTeamLead(name: String, projects: [String], idempotencyKey: String) async throws -> TeamLeadCreated {
+        struct Params: Encodable, Sendable { let name: String; let projects: [String]; let idempotencyKey: String }
+        return try await client.call("team.lead.create.v1", params: Params(name: name, projects: projects, idempotencyKey: idempotencyKey))
     }
 
     public func chatSend(thread: ChatThread, text: String, idempotencyKey: String) async throws -> ChatSendResult {

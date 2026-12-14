@@ -56,6 +56,16 @@ final class LeadChatModel {
     var notice: String?
     /// Cards currently being confirmed or dismissed on the Mac.
     private(set) var actingCards: Set<Int> = []
+    /// Where "Back to Current Conversation" goes from an earlier conversation: the place it was opened from.
+    private(set) var pastReturn: ChatThread = .lead
+    /// This person's earlier conversations, newest first, as the Mac last listed them (plus one just moved there).
+    private(set) var earlierConversations: [ChatEarlierConversation] = []
+    /// The leads on this server (team.leads.v1), once read.
+    private(set) var teamLeads: TeamLeadsRead?
+    /// A refusal to show as an alert (New Conversation while a reply runs).
+    var alert: String?
+    /// The conversation New Conversation just moved to Earlier, listed here until the Mac lists it too.
+    @ObservationIgnored private var justMoved: Int?
 
     // Haptic triggers.
     private(set) var sentCount = 0
@@ -124,6 +134,9 @@ final class LeadChatModel {
         let args = ProcessInfo.processInfo.arguments
         if args.contains("--lead-tab") { tab = .lead }
         if let i = args.firstIndex(of: "--lead-task"), i + 1 < args.count { open(.task(args[i + 1])) }
+        // `--lead-past <id>`: an earlier conversation, read only; `--lead-new-lead`: the New Lead sheet once.
+        if let i = args.firstIndex(of: "--lead-past"), i + 1 < args.count, let id = Int(args[i + 1]) { open(.past(id), title: "Earlier conversation") }
+        debugShowNewLead = args.contains("--lead-new-lead")
         // A draft is typed whether or not the Mac answers (an offline draft is the point of it).
         if let i = args.firstIndex(of: "--lead-draft"), i + 1 < args.count { draft = args[i + 1]; flushSave() }
         if let i = args.firstIndex(of: "--lead-send"), i + 1 < args.count { debugSend = args[i + 1] }
@@ -149,6 +162,8 @@ final class LeadChatModel {
     @ObservationIgnored private var debugAttach: [String] = []
     /// DEBUG only: open the thread switcher once (`--lead-threads`).
     @ObservationIgnored var debugShowThreads = false
+    /// DEBUG only: open the New Lead sheet once (`--lead-new-lead`).
+    @ObservationIgnored var debugShowNewLead = false
     /// DEBUG only: open the conversation's first image full screen (`--lead-open-image`) or first file (`--lead-open-file`).
     @ObservationIgnored var debugOpenImage = false
     @ObservationIgnored var debugOpenFile = false
@@ -236,6 +251,77 @@ final class LeadChatModel {
     }
 
     var recents: [ChatRecentThread] { book.recents.filter { $0.thread.taskId != nil } }
+
+    // MARK: New conversation and earlier ones
+
+    static let newConversationFeature = "chat.new.v1"
+    static let teamLeadsFeature = "team.leads.v1"
+
+    /// Whether New Conversation is offered here: the Mac starts one from the phone (the demo does too), and this isn't
+    /// an earlier conversation already.
+    var canStartNewConversation: Bool {
+        guard let app, !thread.isPast else { return false }
+        return app.isDemoMode || app.macFeatures?.contains(Self.newConversationFeature) == true
+    }
+
+    /// Whether "New Lead…" is offered: the server runs leads and this account may add one.
+    var canAddLead: Bool { teamLeads?.canCreate == true && teamLeads?.projects.isEmpty == false }
+
+    /// New Conversation: this place's conversation moves to Earlier (listed at once), and the screen starts empty.
+    func startNewConversation() async {
+        guard let app, canStartNewConversation else { return }
+        let scope = bookIdentity, target = thread
+        let firstWords = chat?.messages.first { $0.role == .operatorRole }?.text
+        let place: String? = target == .lead ? nil : threadTitle
+        do {
+            let result = try await app.chatFetch(scope: scope) { try await $0.chatNew(thread: target) }
+            guard bookIdentity == scope, target == thread else { return }
+            if let id = result.past, !earlierConversations.contains(where: { $0.id == id }) {
+                let line = (firstWords ?? "Conversation").split(whereSeparator: \.isNewline).first.map(String.init) ?? "Conversation"
+                earlierConversations.insert(ChatEarlierConversation(id: id, title: String(line.prefix(60)), place: place,
+                                                                    at: ISO8601DateFormatter().string(from: Date())), at: 0)
+                justMoved = id
+            }
+            readGate.invalidate()
+            chat = nil
+            live = nil
+            stream.clearLive()
+            tokenTurn = nil
+            if visible { restart() } else { await refresh() }
+        } catch {
+            guard bookIdentity == scope, target == thread else { return }
+            alert = (error as? CompanionRPCError)?.message ?? "Couldn’t start a new conversation. Check your Mac and try again."
+        }
+    }
+
+    /// Opens an earlier conversation, read only; Back returns to the place it was opened from.
+    func openEarlier(_ conversation: ChatEarlierConversation) {
+        if !thread.isPast { pastReturn = thread }
+        open(.past(conversation.id), title: conversation.place ?? "Earlier conversation")
+    }
+
+    /// From an earlier conversation back to the current one where it was opened.
+    func backToCurrent() {
+        let target = pastReturn
+        open(target, title: target == .lead ? "Lead" : book.recents.first { $0.thread == target }?.title)
+    }
+
+    /// Reads the leads on this server, when it runs them (team.leads.v1; the demo shows one).
+    func loadTeamLeads() async {
+        guard let app else { return }
+        guard app.isDemoMode || app.macFeatures?.contains(Self.teamLeadsFeature) == true else { teamLeads = nil; return }
+        let scope = bookIdentity
+        if let read = try? await app.chatFetch(scope: scope, { try await $0.teamLeads() }), bookIdentity == scope { teamLeads = read }
+    }
+
+    /// Adds a lead with a name and projects; returns the Mac's words, or throws its refusal.
+    func addLead(name: String, projects: [String]) async throws -> String? {
+        guard let app else { return nil }
+        let key = UUID().uuidString.lowercased()
+        let created = try await app.chatFetch(scope: bookIdentity) { try await $0.createTeamLead(name: name, projects: projects, idempotencyKey: key) }
+        await loadTeamLeads()
+        return created.said
+    }
 
     // MARK: Attachments
 
@@ -739,7 +825,7 @@ final class LeadChatModel {
         ensureBook()
         tab = .lead
         let resolvedTitle = title ?? (target == .lead ? "Lead" : book.recents.first { $0.thread == target }?.title ?? target.taskId ?? "Task")
-        if target != .lead { book.noteOpened(target, title: resolvedTitle, at: Date()); scheduleSave() }
+        if target != .lead, !target.isPast { book.noteOpened(target, title: resolvedTitle, at: Date()); scheduleSave() }
         guard target != thread || chat == nil else { return }
         readGate.invalidate()
         thread = target
@@ -796,6 +882,10 @@ final class LeadChatModel {
     /// uploads and sends stop: each was addressed to its own Mac).
     func macChanged() {
         flushSave()
+        earlierConversations = []
+        justMoved = nil
+        teamLeads = nil
+        if thread.isPast { open(.lead) }
         ensureBook()
         if visible { restart() }
         scheduleRetries()
@@ -834,6 +924,10 @@ final class LeadChatModel {
         notice = nil
         thread = .lead
         threadTitle = "Lead"
+        pastReturn = .lead
+        earlierConversations = []
+        justMoved = nil
+        teamLeads = nil
         stream = ChatStreamState(threadKey: "lead")
         tab = .work
         inFlight = []
@@ -896,8 +990,13 @@ final class LeadChatModel {
         if read.key != stream.threadKey { stream.adoptKey(read.key) }
         if thread != .lead, let title = read.thread.title, !title.isEmpty {
             threadTitle = title
-            book.noteOpened(thread, title: title, at: Date())
+            if !thread.isPast { book.noteOpened(thread, title: title, at: Date()) }
         }
+        // The Mac's list wins, keeping one just moved to Earlier that it doesn't list yet at the top.
+        let listed = Set(read.conversations.map(\.id))
+        let moved = earlierConversations.filter { $0.id == justMoved && !listed.contains($0.id) }
+        if moved.isEmpty { justMoved = nil }
+        earlierConversations = moved + read.conversations
         // Sends the conversation now shows are done; the Mac's copy carries their state from here.
         let settled = ChatTimeline.settled(chat: read, outbox: book.outbox)
         if !settled.isEmpty { book.outbox.removeAll { settled.contains($0.key) } }
@@ -973,6 +1072,8 @@ final class LeadChatModel {
         // Reads left before the watch is tried again after the Mac said every watch was taken (a build watch on an
         // older Mac that allows two): read now and then meanwhile, then watch again once one is free.
         var pollsLeft = 0
+        // An earlier conversation never changes: nothing to watch.
+        if thread.isPast { return }
         while !Task.isCancelled, readGate.admits(gen), visible {
             guard let app else { return }
             guard app.canRunActions, phase == .loaded else {

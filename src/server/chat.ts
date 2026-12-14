@@ -77,6 +77,8 @@ import {
 parseResultTab
 } from "../result-review.js";
 import type { ChatConfig, ChatTurn, CoordinatorProposal, Decision, DirectChatProviderId, LeadSession, LeadThread } from "../store.js";
+import type { BrowserEarlierConversation } from "../browser-workspace.js";
+import { pastConversation, pastConversations, pastIdOf } from "./past-conversations.js";
 import {
 resolveChatDailyTurns,
 type Store
@@ -213,10 +215,16 @@ export function createChatHandlers(
     // Settling a turn past its deadline (its spend) and expiring old proposals are the background passes' work, never a
     // page visit's (docs/plans/get-side-effects.md); the lead's follow pass sweeps every few seconds.
     sweepChatDrafts(Date.now());
-    const requestedTask = url.searchParams.get("task");
+    // An earlier conversation (New conversation): /chat?past=<thread>, read only, in its own place; never someone else's.
+    const pastAsked = url.searchParams.has("past");
+    const pastId = pastIdOf(url.searchParams.get("past"));
+    const past = !pastAsked ? null : pastId === null ? null : pastConversation(store, { visible, managedRepos }, who.name, pastId);
+    if (pastAsked && (past === null || who.role !== "approver")) return refuse(response, who, 404, "That conversation isn't available.", "/chat");
+    const requestedTask = past !== null ? null : url.searchParams.get("task");
     const focusTask = taskChatFocus(requestedTask, now, who, { mintNonce: !requestContext.getStore()?.workspaceRead });
     // A project's own thread (v77): /chat?project=<path>. A task lens wins.
-    const chatProject = focusTask !== null ? null : chatProjectOf(url.searchParams.getAll("project"));
+    const chatProject = past !== null ? (past.thread.scope.kind === "project" ? past.thread.scope.key : null)
+      : focusTask !== null ? null : chatProjectOf(url.searchParams.getAll("project"));
     if (chatProject === undefined) return refuse(response, who, 404, "That project is not available in this workspace.", "/chat");
     if (focusTask !== null && requestedTask !== focusTask.id) {
       url.searchParams.set("task", focusTask.id);
@@ -356,16 +364,16 @@ export function createChatHandlers(
     const withFirstRun = (shown: Screen): Screen => firstRun === undefined && phone === undefined && home === null ? shown
       : { ...shown, ...(home === null ? {} : { refreshSeconds: liveRefreshSeconds() }),
         workspace: { ...shown.workspace, ...(firstRun === undefined ? {} : { firstRun }), ...(phone === undefined ? {} : { phone }), ...(home === null ? {} : { home }) } };
-    if (enabled.ok && principal !== null && (notStarted || (leadSession !== null && !ceilingStale))) {
+    if (enabled.ok && principal !== null && (past !== null || notStarted || (leadSession !== null && !ceilingStale))) {
       {
-        const said = takeLeadNote(who.session.csrf, notStarted ? null : leadSession?.id ?? null);
-        return sendScreen(
-          response,
-          200,
-          withFirstRun(leadScreenData(chromeFor(null, "chat", undefined, "all"), {
-            session: notStarted ? null : leadSession,
+        const said = past !== null ? null : takeLeadNote(who.session.csrf, notStarted ? null : leadSession?.id ?? null);
+        const shown = leadScreenData(chromeFor(null, "chat", undefined, "all"), {
+            session: notStarted || ceilingStale ? null : leadSession,
             approver: who.name,
-            ...leadConversationRows(who, principal, focusTask, now, chatProject),
+            ...leadConversationRows(who, principal, focusTask, now, chatProject, past?.thread ?? null),
+            past: past === null ? null : { id: past.thread.id, title: past.place === null ? "Earlier conversation" : `Earlier conversation · ${past.place}`, endedAt: past.thread.closedAt ?? "",
+              current: past.thread.scope.kind === "task" ? taskChatHref(past.thread.scope.key) : past.thread.scope.kind === "project" ? projectChatHref(past.thread.scope.key) : "/chat" },
+            earlier: earlierLinks(who.name),
             chatProject,
             latched,
             config: enabled.config,
@@ -379,8 +387,9 @@ export function createChatHandlers(
             catchUpData,
             resultPanelData: resultPanelDataValue,
             resultRunId: resultRun?.id ?? null,
-          })),
-        );
+          });
+        // An earlier conversation shows alone: no first run, phone card or landing beside it.
+        return sendScreen(response, 200, past !== null ? shown : withFirstRun(shown));
       }
     }
     const problemText = url.searchParams.get("said") ??
@@ -837,6 +846,33 @@ export function createChatHandlers(
     store.closeLeadThreadsFor(who.name, now);
     leadSaid.delete(who.session.csrf);
     return redirect(response, back);
+  }
+  /** This person's earlier conversations as the chat page lists them. */
+  function earlierLinks(name: string): BrowserEarlierConversation[] {
+    try {
+      return pastConversations(store, { visible, managedRepos }, name).map(one => ({ id: one.id, title: one.title, place: one.place, at: one.at, href: `/chat?past=${one.id}` }));
+    } catch { return []; }
+  }
+  /** New conversation: the conversation in this place (the lead's, a project's or a task's) moves to Earlier with its
+   * words kept, and the next message starts a fresh one. Refused while a reply runs or a message waits. */
+  async function leadNew(ctx: HandlerContext): Promise<void> {
+    const { who, request, response, now, posted } = ctx;
+    const body = readForm(posted, CONSOLE_FORMS.leadNew);
+    if (who.via !== "cookie") return refuse(response, who, 403, "the lead is a browser surface");
+    const wantsJson = String(request.headers["accept"] ?? "").includes("application/json");
+    const back = safeChatReturn(body.get("return"));
+    const answer = (status: number, ok: boolean, said: string, closed: number | null = null): void => wantsJson
+      ? respond(response, status, "application/json", JSON.stringify({ ok, said, past: closed }))
+      : ok ? redirect(response, chatReturnWithSaid(back, said)) : refuse(response, who, status, said, back);
+    if (who.role !== "approver" || leadPrincipal(who) === null) return answer(403, false, "Only approvers chat with the lead.");
+    const task = body.get("task")?.trim();
+    const focus = task ? taskChatFocus(task, now, who, { mintNonce: false }) : null;
+    if (task && !focus) return answer(404, false, "That task is not available in this workspace.");
+    const project = focus ? null : chatProjectOf(body.getAll("project").filter(Boolean));
+    if (project === undefined) return answer(404, false, "That project is not available in this workspace.");
+    const started = store.startNewLeadThread(who.name, chatScopeOf(focus, project), now);
+    if (!started.ok) return answer(409, false, "Wait for the reply to finish, or stop it, then start a new conversation.");
+    return answer(200, true, started.closed === null ? "New conversation." : "New conversation. The earlier one is under Earlier.", started.closed);
   }
   /** Remove a message still waiting in the person's lead queue: theirs only, only while it waits; its words are forgotten. */
   async function leadQueuedRemove(ctx: HandlerContext): Promise<void> {
@@ -2005,6 +2041,7 @@ export function createChatHandlers(
     "chat.mate-mint": leadMint,
     "chat.mate-follow": leadFollow,
     "chat.mate-end": leadEnd,
+    "chat.mate-new": leadNew,
     "chat.mate-stop": leadStop,
     "chat.mate-take-back": leadTakeBack,
     "chat.queued-remove": leadQueuedRemove,
@@ -2090,6 +2127,8 @@ function leadScreenData(chrome: Chrome, data: LeadThreadRows & {
   problem: string | null;
   now: Date;
   resultPanelData: import("../browser-workspace.js").BrowserWorkspace["result"];
+  past?: { id: number; title: string; endedAt: string; current: string } | null;
+  earlier?: BrowserEarlierConversation[];
 }): Screen {
   const subscription = isSubscriptionChatProvider(data.config.provider);
   const chatProject = data.focusTask === null ? data.chatProject ?? null : null;
@@ -2143,6 +2182,8 @@ function leadScreenData(chrome: Chrome, data: LeadThreadRows & {
         // Chat v2: the thread's key for the timeline window, and where this person has read to (the unread hairline).
         threadKey: data.thread == null ? null : `lead:${data.thread}`,
         readMark: data.readMark ?? null,
+        ...(data.past == null ? {} : { past: data.past }),
+        ...(data.earlier === undefined ? {} : { earlier: data.earlier }),
       },
       focus: data.focusTask === null ? null : taskChatFocusData(data.focusTask, data.csrf, requestContext.getStore()?.workspaceRead === true, data.pending !== null),
       result: data.resultPanelData ?? null,

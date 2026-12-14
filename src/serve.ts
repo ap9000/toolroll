@@ -264,7 +264,7 @@ import { createBrowserKeys, KEY_FILL_SCRIPT, pagePathOf } from './server/mutatio
 import { DEFAULT_GUARD_POLICY,passwordGuardOf,provenPasswordAccount,SourceBudget,withPasswordSource } from "./sign-in-guard.js";
 import { sourceKey } from "./source-key.js";
 import { readSsoSettings } from "./sso-settings.js";
-import type { ChatConfig,CoordinatorProposal,DirectChatProviderId,LeadMessage,LeadProposal,LeadTurn,SubscriptionChatProviderId } from "./store.js";
+import type { ChatConfig,CoordinatorProposal,DirectChatProviderId,LeadMessage,LeadProposal,LeadThread,LeadTurn,SubscriptionChatProviderId } from "./store.js";
 import {
 LEAD_THREAD,
 latestLeadTurnOfThread,
@@ -1678,10 +1678,19 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
    * thread regardless of lens. */
   /** The messages a chat page carries at first paint (chat-v2.md V2-A2: the last 15–20); earlier ones arrive through GET /engine/chat/thread/<key>. */
   const CHAT_PAGE_MESSAGES = 20;
-  function leadConversationRows(who: Who, principal: VerifiedApprover, focusTask: TaskChatFocus | null, now: Date, chatProject: string | null = null): {
+  /** An earlier conversation shows whole up to this many messages (it never grows). */
+  const PAST_PAGE_MESSAGES = 200;
+  function leadConversationRows(who: Who, principal: VerifiedApprover, focusTask: TaskChatFocus | null, now: Date, chatProject: string | null = null, past: LeadThread | null = null): {
     messages: LeadMessage[]; proposals: LeadProposal[]; decisions: Map<number, Decision>; coordinatorProposals: CoordinatorProposal[]; pending: LeadTurn | null; recent: LeadTurn[]; ask: LeadAsk | null; staleAsk: number | null; asks: Map<number, LeadAsk>; queue: Map<number, LeadQueueRow>;
     previous: ReplacedThread | null; failure: string | null; thread: number | null; readMark: { key: string; at: string } | null;
   } {
+    // An earlier conversation (New conversation), read only: its own words and cards, nothing running, nothing to answer.
+    if (past !== null) {
+      const messages = store.listLeadMessages(past.id, PAST_PAGE_MESSAGES), proposals = store.listLeadProposals(past.id);
+      const asks = new Map(messages.flatMap(one => { const asked = one.role === "assistant" && one.turn !== null ? store.leadAsk(one.turn) : null; return asked === null ? [] : [[asked.turn, asked] as const]; }));
+      return { messages, proposals, decisions: decisionsFor(store, proposals), coordinatorProposals: [], pending: null, recent: [], ask: null, staleAsk: null, asks,
+        queue: new Map(), previous: null, failure: null, thread: null, readMark: null };
+    }
     const allCoordinatorRows = store.listCoordinatorProposals({ repos: managedRepos(), states: ["pending", "confirmed", "refused"], limit: 30 });
     const coordinatorProposals = focusTask !== null ? allCoordinatorRows.filter(one => focusTask.family.versions.some(version => version.id === one.payload["task"]))
       : chatProject !== null ? allCoordinatorRows.filter(one => one.repo === chatProject) : allCoordinatorRows;
@@ -2753,6 +2762,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     subscribeBus: listener => liveBus.subscribe(() => listener()), demoLead: demoLeadHere,
     // Attachments (Slice 2) are kept beside the database; result images are re-verified from the evidence folder.
     attachmentsRoot: chatAttachmentsRoot, ...(evidenceRoot === undefined ? {} : { evidenceRoot }),
+    team: team.execute,
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
   companionChatRef = companionChat;
   // New task, send-back, and Wave 2 task controls from the iPhone (companion/work.ts).

@@ -8,14 +8,23 @@ public enum ChatThread: Hashable, Codable, Sendable {
     case lead
     case project(String)
     case task(String)
+    /// An earlier conversation (New Conversation moved it aside with its words kept): read only, by its Mac thread id.
+    case past(Int)
 
-    /// The phone's key for drafts and caches: `lead` `project:<id>`, or `task:<id>`.
+    /// The phone's key for drafts and caches: `lead` `project:<id>`, `task:<id>` or `past:<id>`.
     public var key: String {
         switch self {
         case .lead: return "lead"
         case .project(let id): return "project:\(id)"
         case .task(let id): return "task:\(id)"
+        case .past(let id): return "past:\(id)"
         }
+    }
+
+    /// An earlier conversation: shown read only, never sent to or watched.
+    public var isPast: Bool {
+        if case .past = self { return true }
+        return false
     }
 
     public var taskId: String? {
@@ -27,11 +36,12 @@ public enum ChatThread: Hashable, Codable, Sendable {
     public init?(key: String) {
         if key == "lead" { self = .lead; return }
         if key.hasPrefix("project:"), key.count > 8 { self = .project(String(key.dropFirst(8))); return }
+        if key.hasPrefix("past:"), let id = Int(key.dropFirst(5)), id > 0 { self = .past(id); return }
         guard key.hasPrefix("task:"), key.count > 5 else { return nil }
         self = .task(String(key.dropFirst(5)))
     }
 
-    private enum CodingKeys: String, CodingKey { case kind, task, project }
+    private enum CodingKeys: String, CodingKey { case kind, task, project, id }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -39,6 +49,7 @@ public enum ChatThread: Hashable, Codable, Sendable {
         case "lead": self = .lead
         case "project": self = .project(try c.decode(String.self, forKey: .project))
         case "task": self = .task(try c.decode(String.self, forKey: .task))
+        case "past": self = .past(try c.decode(Int.self, forKey: .id))
         default: throw DecodingError.dataCorruptedError(forKey: .kind, in: c, debugDescription: "unknown thread kind")
         }
     }
@@ -54,6 +65,9 @@ public enum ChatThread: Hashable, Codable, Sendable {
         case .task(let id):
             try c.encode("task", forKey: .kind)
             try c.encode(id, forKey: .task)
+        case .past(let id):
+            try c.encode("past", forKey: .kind)
+            try c.encode(id, forKey: .id)
         }
     }
 }
@@ -64,12 +78,17 @@ public struct PhoneChatThreadInfo: Codable, Equatable, Sendable {
     public let project: String?
     public let task: String?
     public let title: String?
+    /// An earlier conversation's Mac thread id, and when it ended (ISO); nil for any other thread.
+    public let id: Int?
+    public let endedAt: String?
 
-    public init(kind: String, project: String? = nil, task: String? = nil, title: String? = nil) {
+    public init(kind: String, project: String? = nil, task: String? = nil, title: String? = nil, id: Int? = nil, endedAt: String? = nil) {
         self.kind = kind
         self.project = project
         self.task = task
         self.title = title
+        self.id = id
+        self.endedAt = endedAt
     }
 
     public var thread: ChatThread? {
@@ -77,6 +96,7 @@ public struct PhoneChatThreadInfo: Codable, Equatable, Sendable {
         case "lead": return .lead
         case "project": return project.map(ChatThread.project)
         case "task": return task.map(ChatThread.task)
+        case "past": return id.map(ChatThread.past)
         default: return nil
         }
     }
@@ -418,9 +438,13 @@ public struct PhoneChat: Codable, Equatable, Sendable {
     public let busy: Bool
     public let earlier: Bool
     public let messages: [PhoneChatMessage]
+    /// This person's earlier conversations, newest first (Macs listing chat.new.v1); empty from older Macs.
+    public let conversations: [ChatEarlierConversation]
 
     public init(v: Int = 1, key: String, thread: PhoneChatThreadInfo, leadName: String = "Lead", canSend: Bool = true,
-                problem: String? = nil, busy: Bool = false, earlier: Bool = false, messages: [PhoneChatMessage] = [], waiting: [Int]? = nil) {
+                problem: String? = nil, busy: Bool = false, earlier: Bool = false, messages: [PhoneChatMessage] = [], waiting: [Int]? = nil,
+                conversations: [ChatEarlierConversation] = []) {
+        self.conversations = conversations
         self.v = v
         self.key = key
         self.thread = thread
@@ -433,7 +457,7 @@ public struct PhoneChat: Codable, Equatable, Sendable {
         self.messages = messages
     }
 
-    private enum CodingKeys: String, CodingKey { case v, key, thread, leadName, canSend, problem, busy, earlier, messages, waiting }
+    private enum CodingKeys: String, CodingKey { case v, key, thread, leadName, canSend, problem, busy, earlier, messages, waiting, conversations }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -447,7 +471,60 @@ public struct PhoneChat: Codable, Equatable, Sendable {
         waiting = try? c.decodeIfPresent([Int].self, forKey: .waiting)
         earlier = (try? c.decodeIfPresent(Bool.self, forKey: .earlier)) ?? false
         messages = ((try? c.decodeIfPresent([Lenient<PhoneChatMessage>].self, forKey: .messages)) ?? nil)?.compactMap(\.value) ?? []
+        conversations = ((try? c.decodeIfPresent([Lenient<ChatEarlierConversation>].self, forKey: .conversations)) ?? nil)?.compactMap(\.value) ?? []
     }
+}
+
+/// One earlier conversation as chat.read lists it: its first words as a title, where it was (a project or task), and
+/// when it last moved (ISO).
+public struct ChatEarlierConversation: Codable, Equatable, Hashable, Sendable, Identifiable {
+    public let id: Int
+    public let title: String
+    public let place: String?
+    public let at: String
+
+    public init(id: Int, title: String, place: String? = nil, at: String) {
+        self.id = id
+        self.title = title
+        self.place = place
+        self.at = at
+    }
+}
+
+// MARK: - chat.new, team leads
+
+/// What chat.new answers: the conversation it moved to Earlier (nil when there was nothing to keep).
+public struct ChatNewResult: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let past: Int?
+    public init(ok: Bool = true, past: Int? = nil) { self.ok = ok; self.past = past }
+}
+
+/// The leads on this server the phone may see (team.leads.v1), and the projects a new one may take.
+public struct TeamLeadsRead: Codable, Equatable, Sendable {
+    public struct Lead: Codable, Equatable, Sendable, Identifiable {
+        public let id: String
+        public let name: String
+        public let projects: [String]
+        public init(id: String, name: String, projects: [String] = []) { self.id = id; self.name = name; self.projects = projects }
+    }
+    public struct Project: Codable, Equatable, Hashable, Sendable, Identifiable {
+        public let id: String
+        public let name: String
+        public init(id: String, name: String) { self.id = id; self.name = name }
+    }
+    public let leads: [Lead]
+    public let canCreate: Bool
+    public let projects: [Project]
+    public init(leads: [Lead] = [], canCreate: Bool = false, projects: [Project] = []) { self.leads = leads; self.canCreate = canCreate; self.projects = projects }
+}
+
+/// What team.lead.create.v1 answers.
+public struct TeamLeadCreated: Codable, Equatable, Sendable {
+    public let ok: Bool
+    public let leadId: String?
+    public let said: String?
+    public init(ok: Bool = true, leadId: String? = nil, said: String? = nil) { self.ok = ok; self.leadId = leadId; self.said = said }
 }
 
 /// Decodes one element of an array without failing the array.
@@ -861,6 +938,8 @@ public extension CompanionHandoff {
             guard id.range(of: #"^[A-Za-z0-9_-]{1,128}$"#, options: .regularExpression) != nil else { return nil }
             c.queryItems = [URLQueryItem(name: "task", value: id)]
         }
+        // An earlier conversation opens read only on the Mac too.
+        if case .past(let id) = thread { c.queryItems = [URLQueryItem(name: "past", value: String(id))] }
         return c.url
     }
 }

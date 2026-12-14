@@ -44,6 +44,9 @@ public struct MainWorkbenchView: View {
             NewTaskSheet(store: store)
                 .dismissSheetOnOutsideClick()
         }
+        .sheet(isPresented: $store.isNewLeadSheetOpen) {
+            NewLeadSheet(store: store)
+        }
         .sheet(isPresented: $store.isAddProjectSheetOpen) {
             if store.activeProfile.isDemo {
                 VStack(spacing: 16) {
@@ -237,6 +240,9 @@ public struct MainWorkbenchView: View {
                     .disabled(!store.canGoForward)
             }
             ToolbarItemGroup {
+                if store.workspaceMode == .workbench, store.isShowingWorkHome, store.showLeadConversation {
+                    LeadConversationMenu(store: store)
+                }
                 if store.workspaceMode == .workbench, let chat = store.selectedChatThread {
                     chatTopBarLeading(chat)
                     chatTopBarTrailing(chat)
@@ -289,7 +295,10 @@ public struct MainWorkbenchView: View {
         case .archive: return "Archive"
         case .workbench: break
         }
-        if store.isShowingWorkHome { return store.showLeadConversation ? store.leadChat.leadName : "Toolroll" }
+        if store.isShowingWorkHome {
+            if store.showLeadConversation, let past = store.pastLeadChat { return past.past?.title ?? "Earlier conversation" }
+            return store.showLeadConversation ? store.leadChat.leadName : "Toolroll"
+        }
         if store.isComposingNewWork { return "New task" }
         return store.selectedRow?.title ?? "Work"
     }

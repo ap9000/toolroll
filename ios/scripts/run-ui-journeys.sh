@@ -49,7 +49,7 @@ else
   # Each shard keeps the suite's own order (a journey may rely on what an earlier one in its shard did).
   all=(
     "test01bOpenAndReadWithoutAPrompt test02ReversibleAnswer test03IrreversibleRefusedThenAllowed test04ReleaseHold test05RetryWithDigestPin test06PlanAgain"
-    "test07SteerAndStop test08LeadCardsConfirmDismissStop test09ApproveCardWithPasskey test09bWorkflowDecisionWithPasskey test10ResumeCardWithPasskey test11MessageFromThePhoneGetsACard"
+    "test07SteerAndStop test08LeadCardsConfirmDismissStop test09ApproveCardWithPasskey test09bWorkflowDecisionWithPasskey test10ResumeCardWithPasskey test11MessageFromThePhoneGetsACard test11bNewConversationKeepsTheEarlierOne"
     "test12ApprovalsPolicyTightenFreelyLoosenWithPasskey test12bProjectLeadAndReset test17ResultEvidenceAndDraftSurvivesRestart test18SwipeToDecideJourney test19RoadmapTabBoardQuickAddPromoteAndDraft"
     "test13PairASecondMac test14SwitchMidActionNothingCrosses test15SiriDraftGoesToTheChosenMac test15bSiriOverflowKeepsItsMac test16RemoveOneMac"
   )

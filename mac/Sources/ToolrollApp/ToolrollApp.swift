@@ -159,6 +159,20 @@ struct ToolrollMacApp: App {
         .windowToolbarStyle(.unified)
         .defaultSize(width: 1380, height: 860)
         .commands {
+            CommandGroup(after: .newItem) {
+                Button("New Conversation") {
+                    ToolrollWindowCoordinator.shared.showMainWindow()
+                    store.isSetupOpen = false
+                    Task { await store.newLeadConversation() }
+                }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+                if store.teamLeads.canCreateLead {
+                    Button("New Lead…") {
+                        ToolrollWindowCoordinator.shared.showMainWindow()
+                        store.isNewLeadSheetOpen = true
+                    }
+                }
+            }
             CommandMenu("Work") {
                 Button("Show Toolroll Window") {
                     ToolrollWindowCoordinator.shared.showMainWindow()

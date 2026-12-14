@@ -29,6 +29,7 @@ const KEY = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0"
 const LEAD = { kind: "lead" } as const;
 
 let store: Store;
+let alexToken = "";
 let clockAt = T0.getTime();
 const clock = () => new Date(clockAt);
 const liveTurns = new Map<number, LiveTurn>();
@@ -72,7 +73,9 @@ beforeEach(() => {
   store = openStore(":memory:");
   clockAt = T0.getTime();
   liveTurns.clear();
-  if (!addApprover(store, "alex", T0).ok) throw new Error("approver");
+  const alex = addApprover(store, "alex", T0);
+  if (!alex.ok) throw new Error("approver");
+  alexToken = alex.token;
   store.setChatConfig({ provider: "claude-subscription", model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
   loadOrCreateCompanionHostKeys(store.handle, T0);
   for (const id of ["t-1", "t-2"]) if (!fileTaskProposal(store, { id, title: `Task ${id}`, repo: REPO, filedVia: "cli" }, T0).ok) throw new Error("task");
@@ -224,6 +227,58 @@ describe("threads and who reads them (F8)", () => {
     const read = chat.chatRead(phone, { thread: { kind: "task", task: "t-1" } }) as { key: string; messages: { text: string; key?: string; delivery?: { state: string } }[] };
     expect(read.key).toBe("task:t-1");
     expect(read.messages).toEqual([expect.objectContaining({ text: "how is it going?", key: KEY(1), delivery: { state: "saved", detail: null } })]);
+  });
+
+  test("New conversation keeps the earlier one: listed, read only, never sendable, and never another account's", () => {
+    const { chat } = harness();
+    const phone = pairPhone("dev-a");
+    expect(chat.chatNew(phone, { thread: LEAD })).toEqual({ ok: true, past: null });
+    send(chat, phone, "Plan the launch", KEY(1));
+    // A message still waiting keeps the conversation where it is.
+    expect(codeOf(() => chat.chatNew(phone, { thread: LEAD }))).toBe("busy");
+    store.handle.prepare("UPDATE lead_queue SET status = 'answered'").run();
+    store.handle.prepare("UPDATE lead_message SET pending = 0").run();
+    const first = store.liveLeadThreadFor("alex")!.id;
+    expect(chat.chatNew(phone, { thread: LEAD })).toEqual({ ok: true, past: first });
+    expect(store.liveLeadThreadFor("alex")).toBeNull();
+    expect(chat.chatRead(phone, { thread: LEAD })).toMatchObject({ messages: [], conversations: [{ id: first, title: "Plan the launch", place: null }] });
+    const past = chat.chatRead(phone, { thread: { kind: "past", id: first } }) as Record<string, unknown>;
+    expect(past).toMatchObject({ key: `past:${first}`, thread: { kind: "past", id: first }, canSend: false, busy: false });
+    expect((past["messages"] as { text: string }[]).map(one => one.text)).toEqual(["Plan the launch"]);
+    // An earlier conversation is only read: no send, stop, reorder, new or watch names it.
+    for (const work of [() => send(chat, phone, "more", KEY(2), { kind: "past", id: first }), () => chat.chatNew(phone, { thread: { kind: "past", id: first } }),
+      () => chat.chatStop(phone, { thread: { kind: "past", id: first }, turn: 1 })]) expect(codeOf(work)).toBe("invalid_params");
+    expect(chat.chatWatchSubscribe(phone, { thread: { kind: "past", id: first } }, () => undefined).ok).toBe(false);
+    expect(codeOf(() => chat.chatRead(phone, { thread: { kind: "past", id: "1" } }))).toBe("invalid_params");
+    expect(codeOf(() => chat.chatRead(phone, { thread: { kind: "past", id: 9999 } }))).toBe("not_found");
+    // Another account's phone never reads it, and its list doesn't name it.
+    if (!addApprover(store, "sam", T0, { name: "alex", token: alexToken }).ok) throw new Error("sam");
+    const other = pairPhone("dev-s", "sam");
+    expect(codeOf(() => chat.chatRead(other, { thread: { kind: "past", id: first } }))).toBe("not_found");
+    expect(chat.chatRead(other, { thread: LEAD })).toMatchObject({ conversations: [] });
+  });
+
+  test("New Lead from the phone: only the phone's projects, as the account, through the leads' own create", async () => {
+    const asked: { actor: { name: string; generation: number }; request: { operation: string; args: Record<string, unknown> } }[] = [];
+    const queue = new PersonalQueue(store);
+    const chat = createCompanionChat({
+      runtime: { store, clock, managedRepos: () => [REPO, "/repo/hidden"], visible: repo => repo === REPO, chatEnablement: enablement, familyOf: task => store.taskFamilyOf(task, [REPO], false) },
+      queue: { queue, kick: () => undefined }, liveTurns, nowMs: () => clockAt, watchPollMs: 60_000,
+      team: async (actor, request) => {
+        asked.push({ actor, request });
+        if (request.operation === "create-lead") return { version: 1, ok: true, code: "ok", message: "Lead created.", result: { leadId: "lead-2" } };
+        return { version: 1, ok: true, code: "ok", message: "Thread loaded.", snapshot: { leads: [{ id: "lead-1", name: "Launch", projects: [REPO] }, { id: "lead-x", name: "Hidden", projects: ["/repo/hidden"] }],
+          canCreateLead: true, projects: [REPO, "/repo/hidden"] } as never };
+      },
+    });
+    const phone = pairPhone("dev-a");
+    const id = phoneProjects({ store, clock, managedRepos: () => [REPO], visible: (repo: string) => repo === REPO } as never, phone)[0]!.id;
+    expect(await chat.teamLeads!(phone, {})).toEqual({ leads: [{ id: "lead-1", name: "Launch", projects: ["chat"] }], canCreate: true, projects: [{ id, name: "chat" }] });
+    await expect(chat.teamLeadCreate!(phone, { name: "Ops", projects: ["p0000000000000000"], idempotencyKey: KEY(1) })).rejects.toMatchObject({ code: "not_found" });
+    await expect(chat.teamLeadCreate!(phone, { name: " ", projects: [id], idempotencyKey: KEY(1) })).rejects.toMatchObject({ code: "invalid_params" });
+    expect(await chat.teamLeadCreate!(phone, { name: "Ops", projects: [id], idempotencyKey: KEY(2) })).toEqual({ ok: true, leadId: "lead-2", said: "Lead created." });
+    expect(asked.at(-1)).toMatchObject({ actor: { name: "alex", generation: store.accountOf("alex")!.generation },
+      request: { operation: "create-lead", args: { name: "Ops", instructions: "", projects: [REPO] } } });
   });
 
   test("a read never opens a thread or starts a session", () => {

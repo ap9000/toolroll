@@ -1698,6 +1698,7 @@ public final class WorkbenchStore {
 
     public func openWorkHome() {
         showLeadConversation = false
+        pastLeadChat = nil
         if let current = selectedTaskId { backStack.append(current); forwardStack.removeAll() }
         workspaceMode = .workbench
         isComposingNewWork = false
@@ -4997,7 +4998,81 @@ public final class WorkbenchStore {
         openWorkHome()
         showLeadConversation = true
         preferredOrchestrationMode = "lead"
+        pastLeadChat = nil
+        Task { await refreshLeadChat(); await refreshTeamLeads() }
+    }
+
+    public internal(set) var pastLeadChat: LeadChatResponse?
+    public internal(set) var teamLeads = TeamLeadsRead()
+    public var isNewLeadSheetOpen = false
+    public private(set) var isStartingLeadConversation = false
+    @ObservationIgnored private var pastReadGeneration = 0
+
+    public var earlierLeadConversations: [LeadEarlierConversation] { leadChat.earlier }
+
+    public func newLeadConversation() async {
+        if !showLeadConversation { openLeadCanvas() }
+        pastReadGeneration &+= 1
+        pastLeadChat = nil
+        guard let client, !activeProfile.isDemo else { composerFocusTick &+= 1; return }
+        guard !isStartingLeadConversation else { return }
+        isStartingLeadConversation = true
+        defer { isStartingLeadConversation = false }
+        do {
+            _ = try await client.startNewLeadConversation(project: resolvedProjectPath(for: selectedProject))
+            await refreshLeadChat()
+            composerFocusTick &+= 1
+        } catch {
+            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+        }
+    }
+
+    public func openPastConversation(_ id: Int) async {
+        if !showLeadConversation { openLeadCanvas() }
+        pastReadGeneration &+= 1
+        if activeProfile.isDemo { pastLeadChat = DemoFixtures.pastLeadChat; return }
+        guard let client else { return }
+        let generation = pastReadGeneration
+        do {
+            let read = try await client.fetchLeadChat(past: id)
+            guard generation == pastReadGeneration, self.client === client else { return }
+            pastLeadChat = read
+        } catch {
+            guard generation == pastReadGeneration, self.client === client else { return }
+            notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+        }
+    }
+
+    public func backToCurrentConversation() {
+        pastReadGeneration &+= 1
+        pastLeadChat = nil
         Task { await refreshLeadChat() }
+    }
+
+    public func refreshTeamLeads() async {
+        if activeProfile.isDemo {
+            teamLeads = TeamLeadsRead(leads: [], canCreateLead: true, projects: ["/Users/demo/Developer/toolroll", "/Users/demo/Developer/payments-api"])
+            return
+        }
+        guard let client else { teamLeads = TeamLeadsRead(); return }
+        teamLeads = (try? await client.fetchTeam()) ?? TeamLeadsRead()
+    }
+
+    public var newLeadProjectChoices: [(path: String, name: String)] {
+        teamLeads.projects.map { path in (path, (path as NSString).lastPathComponent) }
+    }
+
+    public func createTeamLead(name: String, projects: [String]) async -> String? {
+        if activeProfile.isDemo { return "Connect a workspace to add leads." }
+        guard let client else { return "Connect to Toolroll first." }
+        do {
+            let said = try await client.createTeamLead(name: name, projects: projects)
+            await refreshTeamLeads()
+            notice = WorkbenchNotice(kind: .info, message: said)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
     }
 
     public func resolvedProjectPath(for nameOrPath: String?) -> String? {
@@ -5445,7 +5520,7 @@ public final class WorkbenchStore {
             leadChat = LeadChatResponse(leadName: leadChat.leadName, canSend: true, busy: false, messages: msgs)
             leadDraft = restored
             leadDraftSeed = restored
-            composerFocusTick += 1
+            composerFocusTick &+= 1
             return true
         }
 
@@ -5457,7 +5532,7 @@ public final class WorkbenchStore {
             let restored = reply.restoredText ?? ""
             leadDraft = restored
             leadDraftSeed = restored
-            composerFocusTick += 1
+            composerFocusTick &+= 1
             if let refreshed = try? await client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject)) {
                 leadChat = refreshed
             }

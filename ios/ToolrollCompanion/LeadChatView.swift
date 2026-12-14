@@ -105,6 +105,7 @@ struct LeadChatView: View {
     }
 
     @State private var showOpenOnMac = false
+    @State private var showNewLead = false
     @State private var handoffTask: String?
     @State private var atBottom = true
     @State private var newReply = false
@@ -153,6 +154,9 @@ struct LeadChatView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
+                if chat.thread.isPast {
+                    pastFooter
+                } else {
                 VStack {
                     if let waiting = chat.chat?.waiting, waiting.count > 1 {
                         Button("Edit queue (\(waiting.count))") {
@@ -173,6 +177,7 @@ struct LeadChatView: View {
                             .frame(minHeight: 44)
                     }
                     composerArea
+                }
                 }
             }
             .navigationDestination(isPresented: $showThreads) {
@@ -196,6 +201,7 @@ struct LeadChatView: View {
             chat.appear()
             #if DEBUG
             if chat.debugShowThreads { chat.debugShowThreads = false; showThreads = true }
+            if chat.debugShowNewLead { chat.debugShowNewLead = false; Task { await chat.loadTeamLeads(); showNewLead = true } }
             #endif
         }
         .onDisappear { chat.disappear() }
@@ -260,6 +266,13 @@ struct LeadChatView: View {
             }
         }
         .alert("No matching file in the current changes.", isPresented: $missingDiff) { Button("OK") {} }
+        .alert(chat.alert ?? "", isPresented: Binding(get: { chat.alert != nil }, set: { if !$0 { chat.alert = nil } })) { Button("OK") {} }
+        .sheet(isPresented: $showNewLead) {
+            NewLeadSheet(projects: chat.teamLeads?.projects ?? []) { name, projects in
+                try await chat.addLead(name: name, projects: projects)
+            }
+        }
+        .task(id: appState.macFeatures) { await chat.loadTeamLeads() }
         .onChange(of: SystemRouter.shared.generation) { _, _ in
             if case .lead = SystemRouter.shared.latest {
                 path = []
@@ -302,6 +315,20 @@ struct LeadChatView: View {
     /// project's conversation and recent task conversations, and opens the lead's model and project settings.
     @ViewBuilder
     private var conversationMenu: some View {
+        if chat.canStartNewConversation || chat.canAddLead {
+            Section {
+                if chat.canStartNewConversation {
+                    Button { dismissKeyboard(); Task { await chat.startNewConversation() } } label: {
+                        Label("New Conversation", systemImage: "square.and.pencil")
+                    }
+                }
+                if chat.canAddLead {
+                    Button { dismissKeyboard(); showNewLead = true } label: {
+                        Label("New Lead…", systemImage: "person.badge.plus")
+                    }
+                }
+            }
+        }
         Picker("Conversation", selection: Binding(get: { chat.thread }, set: { openThread($0) })) {
             Label("All projects", systemImage: "bubble.left.and.bubble.right").tag(ChatThread.lead)
             ForEach(projectThreads, id: \.thread) { item in
@@ -317,6 +344,21 @@ struct LeadChatView: View {
                     }
                 }
                 .pickerStyle(.inline)
+            }
+        }
+        if !chat.earlierConversations.isEmpty {
+            Section("Earlier") {
+                ForEach(chat.earlierConversations) { earlier in
+                    Button { dismissKeyboard(); chat.openEarlier(earlier) } label: {
+                        if let place = earlier.place {
+                            Text(earlier.title)
+                            Text(place)
+                        } else {
+                            Text(earlier.title)
+                        }
+                        if chat.thread == .past(earlier.id) { Image(systemName: "checkmark") }
+                    }
+                }
             }
         }
         Section {
@@ -367,7 +409,34 @@ struct LeadChatView: View {
         if chat.stale || appState.isOffline { return "Can't reach \(mac ?? "your Mac")" }
         if case .project = chat.thread { return mac.map { "\($0) · Project conversation" } ?? "Project conversation" }
         if case .task = chat.thread { return mac.map { "\($0) · This task's conversation" } ?? "This task's conversation" }
+        if case .past = chat.thread, chat.threadTitle != "Earlier conversation" { return mac.map { "\($0) · Earlier conversation" } ?? "Earlier conversation" }
         return mac
+    }
+
+    /// An earlier conversation in place of the composer: when it ended, and the way back to the current one.
+    private var pastFooter: some View {
+        VStack(spacing: 8) {
+            if let ended = endedText {
+                Text(ended)
+                    .font(.footnote)
+                    .foregroundStyle(ToolrollTheme.muted)
+            }
+            Button("Back to Current Conversation") { chat.backToCurrent() }
+                .buttonStyle(.borderedProminent)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("lead.backToCurrent")
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 12)
+        .background(.bar)
+    }
+
+    private var endedText: String? {
+        guard let raw = chat.chat?.thread.endedAt else { return nil }
+        let parser = ISO8601DateFormatter()
+        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        guard let date = parser.date(from: raw) ?? ISO8601DateFormatter().date(from: raw) else { return nil }
+        return "Ended \(date.formatted(date: .abbreviated, time: .shortened))"
     }
 
     // MARK: Content
@@ -439,7 +508,7 @@ struct LeadChatView: View {
                             loader: chat.attachmentLoader,
                             onOpenDiff: replyDiff,
                             onOpenAttachment: { open($0) },
-                            canActOnCards: chat.canActOnCards,
+                            canActOnCards: chat.canActOnCards && !chat.thread.isPast,
                             actingCards: chat.actingCards,
                             onConfirmCard: { chat.confirmCard($0) },
                             onDismissCard: { chat.dismissCard($0) },
@@ -823,5 +892,77 @@ private struct KeepsEndInView: ViewModifier {
     private struct EndState: Equatable {
         let inset: CGFloat
         let gap: CGFloat
+    }
+}
+
+/// New Lead…: a lead on this server with a name and its projects (the browser's Add a lead). A lead answers with each
+/// project's own lead model, so there is no model to pick here.
+struct NewLeadSheet: View {
+    let projects: [TeamLeadsRead.Project]
+    let create: (String, [String]) async throws -> String?
+    @Environment(\.dismiss) private var dismiss
+    @State private var name = ""
+    @State private var chosen: Set<String> = []
+    @State private var working = false
+    @State private var problem: String?
+    @FocusState private var nameFocused: Bool
+
+    private var trimmed: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("Name", text: $name)
+                        .focused($nameFocused)
+                        .textInputAutocapitalization(.words)
+                        .submitLabel(.done)
+                        .accessibilityIdentifier("newLead.name")
+                }
+                Section {
+                    ForEach(projects) { project in
+                        Toggle(project.name, isOn: Binding(get: { chosen.contains(project.id) },
+                                                           set: { if $0 { chosen.insert(project.id) } else { chosen.remove(project.id) } }))
+                    }
+                } header: {
+                    Text("Projects")
+                } footer: {
+                    Text("The lead answers with each project's lead model.")
+                }
+                if let problem {
+                    Section { Text(problem).foregroundStyle(.red) }
+                }
+            }
+            .navigationTitle("New Lead")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    if working {
+                        ProgressView()
+                    } else {
+                        Button("Create") { submit() }
+                            .disabled(trimmed.isEmpty || trimmed.count > 100 || chosen.isEmpty)
+                    }
+                }
+            }
+            .onAppear { nameFocused = true }
+        }
+        .presentationDetents([.large])
+    }
+
+    private func submit() {
+        working = true
+        problem = nil
+        let picked = projects.map(\.id).filter { chosen.contains($0) }
+        Task {
+            do {
+                _ = try await create(trimmed, picked)
+                dismiss()
+            } catch {
+                problem = (error as? CompanionRPCError)?.message ?? "Couldn’t add the lead. Check your Mac and try again."
+            }
+            working = false
+        }
     }
 }

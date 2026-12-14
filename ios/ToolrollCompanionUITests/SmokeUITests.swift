@@ -19,6 +19,48 @@ final class SmokeUITests: XCTestCase {
         if UIDevice.current.userInterfaceIdiom == .phone { checkPhoneWork(app) }
     }
 
+    /// Demo Lead: the title menu offers New Conversation and New Lead…; New Conversation moves the conversation to
+    /// Earlier at once, it opens read only, and Back returns to the empty current one.
+    func testDemoNewConversationAndEarlier() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone title menu") }
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "--lead-tab"]
+        app.launch()
+        let composer = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 20))
+        let title = app.navigationBars.firstMatch.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Lead'")).firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        title.tap()
+        let new = app.buttons["New Conversation"]
+        if !new.waitForExistence(timeout: 3) { title.press(forDuration: 0.8) }
+        XCTAssertTrue(new.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["New Lead…"].exists)
+        keep(app, "iphone-title-menu")
+        new.tap()
+        title.tap()
+        let earlier = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'What needs me'")).firstMatch
+        if !earlier.waitForExistence(timeout: 3) { title.press(forDuration: 0.8) }
+        XCTAssertTrue(earlier.waitForExistence(timeout: 5), "the conversation just moved is listed under Earlier")
+        keep(app, "iphone-title-menu-earlier")
+        earlier.tap()
+        let back = app.buttons["Back to Current Conversation"]
+        XCTAssertTrue(back.waitForExistence(timeout: 10))
+        XCTAssertFalse(composer.exists, "an earlier conversation has no composer")
+        keep(app, "iphone-earlier-after-new")
+        back.tap()
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+    }
+
+    private func keep(_ app: XCUIApplication, _ name: String) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+        if let out = ProcessInfo.processInfo.environment["SHOTS_OUT"] {
+            try? app.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: out).appendingPathComponent("\(name).png"))
+        }
+    }
+
     private func checkPhoneWork(_ app: XCUIApplication) {
         let scope = app.segmentedControls.firstMatch
         let elements = app.descendants(matching: .any)
