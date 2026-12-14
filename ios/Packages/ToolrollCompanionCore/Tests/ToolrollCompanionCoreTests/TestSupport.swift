@@ -250,6 +250,7 @@ actor FakeMac {
     let macStatic = X25519KeyPair.generate()
     let devicePsk = Data((0..<32).map { _ in UInt8.random(in: 0...255) })
     let prologue: Data
+    var terminalFrames: [CompanionFrame] = []
     var helloDeviceId = "dev-1"
     /// Raw JSON for the hello's `paths`, or nil for none.
     var helloPaths: String?
@@ -317,6 +318,7 @@ actor FakeMac {
         }
         let frame = try CompanionFrame.decode(try session.decrypt(data))
         switch frame.type {
+        case .termIn: terminalFrames.append(frame)
         case .ping:
             pings += 1
             if answerPings { await push(CompanionFrame(type: .pong, streamId: 0, seq: frame.seq, payload: frame.payload), socket) }
@@ -348,7 +350,8 @@ actor FakeMac {
                 }
                 let paths = helloPaths.map { #","paths":\#($0)"# } ?? ""
                 let console = helloConsoleUrl.map { #","consoleUrl":"\#($0)""# } ?? ""
-                let hello = #"{"ok":true,"result":{"version":1,"workspaceId":"ws-1","workspaceLabel":"Studio Mac","account":"owner","deviceId":"\#(helloDeviceId)","toolroll":"0.9.130"\#(paths)\#(console)}}"#
+                let features = (req["params"] as? [String: [String]])?["features"] == ["terminals.v1"] ? #","features":["terminals.v1"]"# : ""
+                let hello = #"{"ok":true,"result":{"version":1,"workspaceId":"ws-1","workspaceLabel":"Studio Mac","account":"owner","deviceId":"\#(helloDeviceId)","toolroll":"0.9.130"\#(paths)\#(console)\#(features)}}"#
                 await push(CompanionFrame(type: .res, streamId: frame.streamId, seq: 0, payload: Data(hello.utf8)), socket)
                 return
             }
@@ -572,6 +575,7 @@ struct Harness {
 
     init(
         timing: CompanionRelayClient.Timing = .init(),
+        terminals: Bool = false,
         clock: ManualClock? = nil,
         now: CompanionNow? = nil,
         discover: CompanionDirectDiscovery? = nil
@@ -590,7 +594,7 @@ struct Harness {
             nowFn = now ?? { Date() }
         }
         client = CompanionRelayClient(
-            timing: timing,
+            timing: timing, acceptTerminals: terminals,
             healthProbe: { url, _ in box.probe(url) },
             discover: discover,
             sleep: sleep,

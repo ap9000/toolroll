@@ -210,7 +210,21 @@ public actor CompanionRelayClient {
     private var confirmedGeneration: UInt64?
     private var socket: (any CompanionSocket)?
     private var session: NoiseTransportSession?
-    private var outbox: AsyncStream<Data>.Continuation?
+    private struct TerminalWatchState {
+        let id: UInt32
+        let token: UUID
+        var wire: TerminalWire
+        var credit = 16, owed = 0
+        var group = Data()
+        var permit: TerminalPermit?
+        var flush: Task<Void, Never>?
+    }
+    private var terminalWatchState: TerminalWatchState?
+    private let acceptTerminals: Bool
+    private var hostedTerminal = false
+    private var budget = TerminalBudget()
+    private struct Outgoing: Sendable { let ciphertext: Data; let permit: TerminalPermit? }
+    private var outbox: AsyncStream<Outgoing>.Continuation?
     private var readerTask: Task<Void, Never>?
     private var writerTask: Task<Void, Never>?
     private var pingTask: Task<Void, Never>?
@@ -253,12 +267,14 @@ public actor CompanionRelayClient {
     public init(
         pinnedTo pin: CompanionMacPin? = nil,
         timing: Timing = Timing(),
+        acceptTerminals: Bool = CompanionRelayClient.terminalJourneys,
         healthProbe: @escaping CompanionHealthProbe,
         discover: CompanionDirectDiscovery? = nil,
         sleep: @escaping CompanionSleep,
         now: @escaping CompanionNow = { Date() },
         socketFactory: @escaping CompanionSocketFactory = { URLSessionCompanionSocket(request: $0) }
     ) {
+        self.acceptTerminals = acceptTerminals
         self.pin = pin
         self.timing = timing
         self.healthProbe = healthProbe
@@ -766,6 +782,7 @@ public actor CompanionRelayClient {
             throw CompanionConnectionError.refused(reason)
         }
 
+        hostedTerminal = acceptTerminals && path.kind == .hosted
         install(socket: ws, session: transport, generation: gen)
 
         // Everything from here tears down only this attempt's own session: a newer connect that started while hello
@@ -789,7 +806,7 @@ public actor CompanionRelayClient {
         }
         let hello: DeviceHello
         do {
-            hello = try await call("device.hello", params: EmptyParams(), as: DeviceHello.self, timeout: timing.hello, requireConfirmed: false)
+            hello = try await call("device.hello", params: acceptTerminals ? ["features": ["terminals.v1"]] : [:], as: DeviceHello.self, timeout: timing.hello, requireConfirmed: false)
             if directHelloPending == gen { directHelloPending = nil }
         } catch {
             teardown(CompanionConnectionError.closed, ifGeneration: gen)
@@ -1042,12 +1059,14 @@ public actor CompanionRelayClient {
         nextStreamId = 1
         awaitingPong = nil
 
-        let (stream, continuation) = AsyncStream<Data>.makeStream(bufferingPolicy: .unbounded)
+        let (stream, continuation) = AsyncStream<Outgoing>.makeStream(bufferingPolicy: .unbounded)
         outbox = continuation
         writerTask = Task { [weak self] in
             for await ciphertext in stream {
                 do {
-                    try await ws.send(ciphertext)
+                    // A cancelled ciphertext cannot be skipped without desynchronizing Noise nonces.
+                    guard !Task.isCancelled, ciphertext.permit?.valid != false else { throw TerminalFailure.closed }
+                    try await ws.send(ciphertext.ciphertext)
                 } catch {
                     await self?.connectionLost(generation: gen, end: .lost)
                     return
@@ -1080,7 +1099,8 @@ public actor CompanionRelayClient {
 
     /// Encrypts and queues one frame. Runs on the actor without suspending, so queue order is nonce order.
     /// A Noise session that can't encrypt any more (expired, closed, at its message limit) is a lost connection.
-    private func enqueue(_ frame: CompanionFrame) throws {
+    private func enqueue(_ frame: CompanionFrame, permit: TerminalPermit? = nil) throws {
+        if hostedTerminal { try budget.charge(frame) }
         guard let session, let outbox else { throw CompanionConnectionError.closed }
         let plaintext = try frame.encode()
         let ciphertext: Data
@@ -1090,7 +1110,7 @@ public actor CompanionRelayClient {
             connectionLost(generation: generation, end: .lost)
             throw CompanionConnectionError.closed
         }
-        outbox.yield(ciphertext)
+        outbox.yield(Outgoing(ciphertext: ciphertext, permit: permit))
     }
 
     /// One PING with a PONG deadline (A6). A ping already awaiting its PONG isn't doubled.
@@ -1145,6 +1165,21 @@ public actor CompanionRelayClient {
 
     private func dispatch(_ frame: CompanionFrame, generation gen: UInt64) {
         let sid = frame.streamId
+        if let t = terminalWatchState, t.id == sid {
+            guard let watch = watches[sid] else { return }
+            switch frame.type {
+            case .chunk:
+                guard t.credit > 0, frame.payload.count <= 16385, frame.seq == watch.nextSeq, frame.seq < .max - 1 else {
+                    abortTerminal(sid, TerminalFailure.invalid)
+                    return
+                }
+                terminalWatchState?.credit -= 1
+            case .end:
+                guard frame.seq == watch.nextSeq, frame.payload.isEmpty else { abortTerminal(sid, TerminalFailure.invalid); return }
+            case .error: abortTerminal(sid, Self.decodeError(frame.payload)); return
+            default: abortTerminal(sid, TerminalFailure.invalid); return
+            }
+        }
         switch frame.type {
         case .pong:
             awaitingPong = nil
@@ -1286,6 +1321,8 @@ public actor CompanionRelayClient {
     }
 
     private func teardown(_ error: Error) {
+        terminalWatchState?.flush?.cancel()
+        terminalWatchState = nil
         generation &+= 1
         lastConnect = nil
         lastConnectGeneration = nil
@@ -1459,5 +1496,187 @@ private final class WatchPull: @unchecked Sendable {
         guard let chunk = try await iterator.next() else { return nil }
         await taken()
         return chunk
+    }
+}
+
+// Terminal operations share this actor's Noise generation, stream slots, encryption order and cancellation.
+extension CompanionRelayClient {
+    public static var terminalJourneys: Bool {
+        #if DEBUG && targetEnvironment(simulator)
+        ProcessInfo.processInfo.arguments.contains("--internal-phone-terminals")
+        #else
+        false
+        #endif
+    }
+
+    public func terminalGeneration() throws -> UInt64 {
+        guard acceptTerminals, liveSession?.hello.features?.contains("terminals.v1") == true else {
+            throw TerminalFailure.unavailable
+        }
+        return generation
+    }
+
+    private func checkTerminal(_ gen: UInt64) throws {
+        try Task.checkCancellation()
+        guard gen == generation, try terminalGeneration() == gen else { throw TerminalFailure.closed }
+    }
+
+    public func terminalList(_ gen: UInt64) async throws -> PhoneTerminalList {
+        try checkTerminal(gen)
+        let result = try await call("terminal.list.v1", params: EmptyParams(), as: PhoneTerminalList.self)
+        try checkTerminal(gen)
+        guard Set(result.terminals.map(\.terminal)).count == result.terminals.count,
+              Set(result.projects.map(\.project)).count == result.projects.count,
+              result.terminals.allSatisfy({ $0.terminal.isTerminalID }) else { throw TerminalFailure.invalid }
+        return result
+    }
+
+    public func terminalChallenge(_ gen: UInt64, project: String, task: String?, run: Int?,
+                                  terminal: String? = nil, attachment: String? = nil, epoch: UInt64? = nil) async throws -> PhoneTerminalReview {
+        struct Params: Encodable {
+            let action: String
+            let project, task: String?
+            let run: Int?
+            let terminal, attachment: String?
+            let epoch: UInt64?
+        }
+        try checkTerminal(gen)
+        let start = terminal == nil
+        let p = Params(action: start ? "start-and-control" : "control", project: start ? project : nil,
+                       task: start ? task : nil, run: start ? run : nil, terminal: terminal, attachment: attachment, epoch: epoch)
+        let r = try await call("terminal.challenge.v1", params: p, as: PhoneTerminalReview.self)
+        try checkTerminal(gen)
+        let b = r.binding, s = r.scope
+        guard b.verb == "terminal", b.action == p.action, s.action == b.action, b.terminal == s.terminal,
+              s.terminal.isTerminalID, b.operation.isTerminalID, b.scopeDigest.utf8.count == 64,
+              s.project == project, s.task == task, s.run == run, s.attachment == attachment, s.epoch == epoch,
+              s.hardSeconds == 300, s.idleSeconds == 60, r.rpId == "toolroll.dev",
+              !r.allowCredentials.isEmpty, r.userVerification == "required",
+              start ? (s.program == "shell" && s.revision?.isEmpty == false) : (terminal == s.terminal && s.occupied != nil)
+        else { throw TerminalFailure.controlChanged }
+        return r
+    }
+
+    public func terminalCommit(_ gen: UInt64, review: PhoneTerminalReview, assertion: WebAuthnAssertion) async throws -> PhoneTerminalReceipt {
+        struct Params: Encodable {
+            let operation, scopeDigest, challenge: String
+            let assertion: WebAuthnAssertion
+        }
+        try checkTerminal(gen)
+        let b = review.binding
+        let params = Params(operation: b.operation, scopeDigest: b.scopeDigest, challenge: review.challenge, assertion: assertion)
+        let receipt = try await call("terminal.commit.v1", params: params, as: PhoneTerminalReceipt.self)
+        try checkTerminal(gen)
+        return try checkedReceipt(receipt, b)
+    }
+
+    public func terminalOperation(_ gen: UInt64, binding: PhoneTerminalReview.Binding) async throws -> PhoneTerminalReceipt {
+        try checkTerminal(gen)
+        let receipt = try await call("terminal.operation.v1", params: ["operation": binding.operation], as: PhoneTerminalReceipt.self)
+        try checkTerminal(gen)
+        return try checkedReceipt(receipt, binding)
+    }
+
+    private func checkedReceipt(_ receipt: PhoneTerminalReceipt, _ b: PhoneTerminalReview.Binding) throws -> PhoneTerminalReceipt {
+        guard receipt.operation == b.operation, receipt.action == b.action, receipt.terminal == b.terminal else { throw TerminalFailure.unknown }
+        return receipt
+    }
+
+    /// At most 16 unconsumed 16 KiB records, including the one at the renderer. No second byte queue.
+    public func terminalWatch(_ gen: UInt64, id: String, operation: String?, token: UUID,
+                              consume: @escaping @MainActor @Sendable (TerminalEvent) async throws -> Void) async throws {
+        try checkTerminal(gen)
+        guard terminalWatchState == nil, watches.count < CompanionWire.maxWatches, openStreams < CompanionWire.maxStreams else {
+            throw CompanionRPCError(code: CompanionRPCError.tooManyStreams, message: "Too many live views")
+        }
+        var params = ["terminal": id]
+        if let operation { params["operation"] = operation }
+        let sid = allocateStreamId()
+        let request = try JSONEncoder().encode(RPCRequest(method: "terminal.attach.v1", params: params))
+        let (records, continuation) = AsyncThrowingStream<Data, Error>.makeStream(bufferingPolicy: .bufferingOldest(16))
+        terminalWatchState = TerminalWatchState(id: sid, token: token, wire: .init(terminal: id))
+        watches[sid] = WatchState(continuation: continuation)
+        defer { cancelTerminal(token) }
+        try enqueue(.init(type: .req, streamId: sid, seq: 0, payload: request))
+        for try await data in records {
+            try checkTerminal(gen)
+            guard terminalWatchState?.token == token, let event = try terminalWatchState?.wire.read(data) else {
+                throw TerminalFailure.closed
+            }
+            try await consume(event)
+            guard terminalWatchState?.token == token else { throw TerminalFailure.closed }
+            terminalWatchState?.owed += 1
+            if terminalWatchState?.owed == 8 && watches[sid] != nil {
+                try enqueue(CompanionFrame.creditFrame(streamId: sid, grant: 8))
+                terminalWatchState?.owed = 0
+                terminalWatchState?.credit += 8
+            }
+        }
+        guard terminalWatchState?.token == token, terminalWatchState?.wire.finished == true else { throw TerminalFailure.closed }
+    }
+
+    public func cancelTerminal(_ token: UUID) {
+        guard let t = terminalWatchState, t.token == token else { return }
+        t.flush?.cancel()
+        terminalWatchState = nil
+        guard let watch = removeWatch(t.id) else { return }
+        var wire = t.wire
+        if wire.writing,
+           let frame = try? wire.send(.release, stream: t.id, epoch: wire.epoch, now: now()) {
+            try? enqueue(frame)
+        }
+        sendCancel(t.id)
+        watch.continuation.finish(throwing: CancellationError())
+    }
+
+    public func terminalSend(_ gen: UInt64, token: UUID, epoch: UInt64, command: TerminalCommand,
+                             permit: TerminalPermit, paste: Bool = false) throws {
+        try checkTerminal(gen)
+        guard permit.valid, let t = terminalWatchState, t.token == token,
+              watches[t.id] != nil, t.wire.epoch == epoch else { throw TerminalFailure.closed }
+        if case .input(let text) = command, !paste, hostedTerminal && (budget.groupTyping || t.flush != nil) {
+            guard t.group.count + text.utf8.count <= 16384, t.permit == nil || t.permit === permit else { throw TerminalFailure.slow }
+            terminalWatchState?.group.append(contentsOf: text.utf8)
+            terminalWatchState?.permit = permit
+            if t.flush == nil {
+                terminalWatchState?.flush = Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(167))
+                    if !Task.isCancelled { await self?.flushTerminal(token, epoch: epoch) }
+                }
+            }
+            return
+        }
+        if case .release = command {
+            t.flush?.cancel()
+            terminalWatchState?.group = Data()
+            terminalWatchState?.flush = nil
+            terminalWatchState?.permit = nil
+        } else if t.flush != nil { throw TerminalFailure.slow }
+        try transmitTerminal(command, epoch: epoch, permit: permit)
+    }
+
+    private func flushTerminal(_ token: UUID, epoch: UInt64) {
+        guard let t = terminalWatchState, t.token == token, let permit = t.permit else { return }
+        terminalWatchState?.group = Data()
+        terminalWatchState?.flush = nil
+        terminalWatchState?.permit = nil
+        do { try transmitTerminal(.input(String(decoding: t.group, as: UTF8.self)), epoch: epoch, permit: permit) }
+        catch { abortTerminal(t.id, error) }
+    }
+
+    private func transmitTerminal(_ command: TerminalCommand, epoch: UInt64, permit: TerminalPermit) throws {
+        guard permit.valid, let sid = terminalWatchState?.id, watches[sid] != nil,
+              let frame = try terminalWatchState?.wire.send(command, stream: sid, epoch: epoch, now: now()) else {
+            throw TerminalFailure.stopped
+        }
+        try enqueue(frame, permit: frame.payload.first == 3 ? nil : permit)
+    }
+
+    private func abortTerminal(_ sid: UInt32, _ error: Error) {
+        guard terminalWatchState?.id == sid else { return }
+        terminalWatchState?.flush?.cancel()
+        terminalWatchState = nil
+        removeWatch(sid)?.continuation.finish(throwing: error)
+        sendCancel(sid)
     }
 }
