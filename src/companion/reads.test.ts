@@ -13,9 +13,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Server } from "node:http";
 import { addApprover, propose } from "../scope.js";
+import { flowFromSteps } from "../flows.js";
 import type { StepCards } from "../contracts/engine-api.js";
 import { createDecisionServer, phoneReadsOf } from "../serve.js";
-import { openStore, type Store } from "../store.js";
+import { archiveTaskFamily, openStore, type Store } from "../store.js";
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
 import { activatePendingDevice, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
 import { budgetedStatJson, parseNumstat, storeEvidence } from "../evidence.js";
@@ -381,4 +382,28 @@ test("appearance follows the paired account and stops at revocation", () => {
   expect(reads.appearance!(principal, {}, false)).toMatchObject(value);
   revokePairedDeviceRecord(store.handle, principal.deviceId, new Date(), "removed");
   expect(() => save({ ...value, theme: "fern-print" })).toThrow();
+});
+
+test("Archived returns only put-away tasks in scope and a restore stamp", async () => {
+  for (const [task, where] of [["later", repo], ["secret", hidden]] as const) {
+    place(task, where);
+    expect(archiveTaskFamily(store, task, { by: "alex", byKind: "person", reason: "Later", rule: null }, T0).ok).toBe(true);
+  }
+  const archived = await reads.workRows(principal, { view: "archived" });
+  expect(archived).toMatchObject({ rows: [{ id: "later", archived: { reason: "Later" }, familyStamp: expect.stringMatching(/^[a-f0-9]{64}$/) }] });
+});
+
+test("a held flow offers Restore for its visible primary task only", async () => {
+  const flow = store.createFlow({ repo, name: "Review", by: "bea",
+    definitionJson: JSON.stringify(flowFromSteps([{ title: "Review", kind: "approval" }], null)) }, T0);
+  const stage = JSON.parse(store.getFlow(flow)!.definitionJson).stages[0].id as string;
+  for (const [task, where] of [["my-build", repo], ["hidden-build", hidden]] as const) {
+    place(task, where);
+    const card = store.addFlowCard({ flow, title: "Review changes", description: null, stage, by: "bea", byKind: "person" }, T0);
+    store.handle.prepare("UPDATE flow_card SET primary_task = ? WHERE id = ?").run(task, card);
+    expect(archiveTaskFamily(store, task, { by: "alex", byKind: "person", reason: "Later", rule: null }, T0).ok).toBe(true);
+  }
+  const result = JSON.stringify(await reads.workRows(principal, { view: "needs-you" }));
+  expect(result).toContain('"restoreTask":"my-build"');
+  expect(result).not.toContain("hidden-build");
 });

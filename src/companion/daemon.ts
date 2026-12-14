@@ -284,6 +284,7 @@ export const PAIRED_DEVICE_WORK_ROUTES = new Set<string>([
   "task.create",
   "task.revise",
   "decision.answer",
+  "list.preferences", "list.set", "task.archive", "task.delete", "task.restore",
   "task.unhold",
   "task.requeue",
   "task.plan",
@@ -1626,6 +1627,7 @@ export class CompanionDaemonEngine {
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_CAPTURE_FEATURE)) features.push(CANVAS_CAPTURE_FEATURE);
     if (this.work !== null && !features.includes(WORK_FEATURE)) features.push(WORK_FEATURE);
     if (this.work !== null && !features.includes(WORK_V2_FEATURE)) features.push(WORK_V2_FEATURE);
+    if (this.work !== null && !features.includes("lists.v1")) features.push("lists.v1");
     if (this.handlers.decideDeck !== undefined && !features.includes(DECIDE_FEATURE)) features.push(DECIDE_FEATURE);
     if ((this.roadmap !== null || this.work !== null) && !features.includes(ROADMAP_FEATURE)) features.push(ROADMAP_FEATURE);
     if (this.browser !== null && !features.includes(BROWSER_FEATURE)) features.push(BROWSER_FEATURE);

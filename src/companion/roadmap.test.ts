@@ -452,10 +452,18 @@ describe("companion roadmap.v1 RPCs and live events", () => {
       await roadmap.call(alex, "roadmap.archive", {
         itemId: created3.itemId!,
         version: created3.itemVersion!,
+        reason: "Deleted from iPhone",
+        fromSwipe: true,
         idempotencyKey: KEY(11),
       }),
     ) as RoadmapMutatedRead;
     expect(archived.ok).toBe(true);
+    const included = await roadmap.call(alex, "roadmap.board", { includeArchived: true }) as RoadmapBoardRead;
+    expect(included.columns.flatMap(c => c.items).find(c => c.id === created3.itemId)?.archivedAt).toBeTruthy();
+    const restored = await roadmap.call(alex, "roadmap.item.update", {
+      itemId: created3.itemId!, version: archived.itemVersion!, archived: false, idempotencyKey: KEY(12),
+    }) as RoadmapMutatedRead;
+    expect(restored.ok).toBe(true);
     expect(inboxCol.id).toBeTruthy();
   });
 

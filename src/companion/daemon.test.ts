@@ -354,13 +354,14 @@ describe("work routes (New task, send back: companion/work.ts)", () => {
     } } });
     const phone = await on.pair();
     const s = await PhoneSession.connect(phone, EngineWire.open(on.engine, "device", phone.deviceId));
-    expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: [WORK_FEATURE, "work.v2", "roadmap.v1"] } });
+    expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: [WORK_FEATURE, "work.v2", "lists.v1", "roadmap.v1"] } });
     expect(await s.call("task.projects", {})).toMatchObject({ ok: true, result: { ok: "task.projects" } });
     expect(await s.call("task.create", {})).toMatchObject({ ok: false, code: "not_approver" });
-    for (const method of ["task.replan", "task.decline"]) {
+    const methods = ["task.replan", "task.decline", "list.preferences", "list.set", "task.archive", "task.delete", "task.restore"];
+    for (const method of methods) {
       expect(await s.call(method, { task: "t-plan", note: "Please reconsider.", idempotencyKey: "00000000-0000-4000-8000-000000000001" }))
         .toMatchObject({ ok: true, result: { ok: method } });
     }
-    expect(seen).toEqual(["owner:task.projects", "owner:task.create", "owner:task.replan", "owner:task.decline"]);
+    expect(seen).toEqual(["owner:task.projects", "owner:task.create", ...methods.map(method => "owner:" + method)]);
   });
 });

@@ -362,3 +362,24 @@ describe("task.revise", () => {
     expect(store.allDiffComments(run)).toEqual([]);
   });
 });
+
+test("personal list changes never select another account or authorize a task operation", async () => {
+  const work = harness(), alex = pairPhone("dev-alex", "alex"), bea = pairPhone("dev-bea", "bea");
+  const item = "a".repeat(64), change = { item, state: "pinned", idempotencyKey: KEY(1) };
+  expect(await codeOf(() => work.call(bea, "list.set", { ...change, account: "alex" }))).toBe("invalid_params");
+  expect(await codeOf(() => work.call(bea, "list.set", { ...change, state: "approve" }))).toBe("invalid_params");
+  expect(await work.call(bea, "list.set", change)).toMatchObject({ ok: true });
+  expect(await work.call(alex, "list.preferences", {})).toEqual({ items: {} });
+  expect(await work.call(bea, "list.preferences", {})).toEqual({ items: { [item]: "pinned" } });
+  for (const [i, state] of ["archived", "deleted", "normal"].entries()) {
+    await work.call(bea, "list.set", { ...change, state, idempotencyKey: KEY(i + 2) });
+    expect(await work.call(bea, "list.preferences", {})).toEqual({ items: state === "normal" ? {} : { [item]: state } });
+  }
+  store.createTask({ id: "private", title: "Private" }, clock());
+  store.placeTask(store.lookupRef("private")!.id, other, {}, clock());
+  for (const method of ["task.archive", "task.restore", "task.delete"]) {
+    expect(await codeOf(() => work.call(bea, method, { task: "private", stamp: item, idempotencyKey: KEY(5) }))).toBe("not_found");
+  }
+  revokePairedDeviceRecord(store.handle, bea.deviceId, clock(), "removed");
+  expect(await codeOf(() => work.call(bea, "list.set", change))).toBe("standing_revoked");
+});
