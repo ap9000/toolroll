@@ -9,10 +9,9 @@ func canStopFromKeyboard() -> Bool {
     guard let event = NSApp.currentEvent, event.type == .keyDown else { return true }
     guard !event.isARepeat, NSApp.keyWindow?.attachedSheet == nil else { return false }
     let responder = NSApp.keyWindow?.firstResponder
-    return !(responder is TerminalInputResponder) && (responder as? NSTextInputClient)?.hasMarkedText() != true
+    return TerminalContainerNSView.enclosing(responder) == nil && (responder as? NSTextInputClient)?.hasMarkedText() != true
 }
 
-protocol TerminalInputResponder {}
 
 struct WorkHomeView: View {
     @Bindable var store: WorkbenchStore
@@ -672,6 +671,8 @@ struct WorkHomeView: View {
             Button("Ask the lead") { store.preferredOrchestrationMode = "lead" }
             Button("Direct chat") { store.preferredOrchestrationMode = "chat" }
             Button("New task") { store.preferredOrchestrationMode = "task" }
+            Button("New terminal", systemImage: "terminal") { store.openNewTerminal(project: activeProject) }
+                .disabled(!store.supportsProjectTerminals)
             Divider()
             Menu("Lead prompts") {
                 ForEach(["Catch me up on my tasks and chats", "What needs my attention?",

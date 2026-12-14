@@ -2,6 +2,54 @@ import AppKit
 import SwiftUI
 import ToolrollCore
 
+#if !canImport(GhosttyTerminal)
+// SwiftTerm-only builds use the same entry point as ToolrollCore's dual-engine build.
+enum TerminalEngine: String {
+    case swiftTerm, ghostty
+    static let preferenceKey = "terminalEngine"
+    static let preferred = TerminalEngine.swiftTerm
+}
+
+@MainActor
+func makeTerminalSurface(engine: TerminalEngine = .preferred) -> any TerminalSurfaceProtocol {
+    SwiftTermSurface(theme: terminalTheme(scheme: NSApp?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .dark : .light))
+}
+#endif
+
+@MainActor
+func terminalTheme(scheme: ColorScheme) -> TerminalSurfaceTheme {
+    let palette = ToolrollPalette.terminal
+    var values = EnvironmentValues()
+    values.colorScheme = scheme
+    func rgb(_ color: Color) -> TerminalSurfaceRGB {
+        let value = color.resolve(in: values)
+        return TerminalSurfaceRGB(r: Double(value.red), g: Double(value.green), b: Double(value.blue))
+    }
+    return TerminalSurfaceTheme(
+        foreground: rgb(palette.terminalForeground), background: rgb(palette.terminalBackground),
+        cursor: rgb(palette.terminalCursor), selection: rgb(palette.terminalSelection),
+        ansiPalette: palette.terminalAnsi.map(rgb), fontSize: 12
+    )
+}
+
+// Renderer choice is fixed at attachment, even if Appearance changes while
+// the session is open. Ghostty already asks before sending a multiline paste.
+@MainActor
+enum WorkbenchSurfaces {
+    private static let confirmsPaste = NSHashTable<AnyObject>.weakObjects()
+
+    static func make() -> any TerminalSurfaceProtocol {
+        let engine = TerminalEngine.preferred
+        let surface = makeTerminalSurface(engine: engine)
+        if engine == .ghostty { confirmsPaste.add(surface as AnyObject) }
+        return surface
+    }
+
+    static func needsPasteConfirmation(_ session: LiveTerminalSession) -> Bool {
+        !confirmsPaste.contains(session.currentSurface as AnyObject)
+    }
+}
+
 struct TerminalSurfaceHostView: View {
     @Bindable var session: LiveTerminalSession
     var autoFocus: Bool = true
@@ -30,20 +78,7 @@ struct TerminalSurfaceHostView: View {
     }
 
     private var resolvedSurfaceTheme: TerminalSurfaceTheme {
-        let isDark = colorScheme == .dark
-        let base = isDark ? TerminalSurfaceTheme.defaultDark : TerminalSurfaceTheme.defaultLight
-        let custom = WorkspaceThemeEngine.shared.config.effectiveCustomPalette
-        let bg = custom?.ground.flatMap(WorkspaceThemeStore.parseHex).map { TerminalSurfaceRGB(r: $0.r, g: $0.g, b: $0.b) } ?? base.background
-        let fg = custom?.ink.flatMap(WorkspaceThemeStore.parseHex).map { TerminalSurfaceRGB(r: $0.r, g: $0.g, b: $0.b) } ?? base.foreground
-        let sel = custom?.selection.flatMap(WorkspaceThemeStore.parseHex).map { TerminalSurfaceRGB(r: $0.r, g: $0.g, b: $0.b) } ?? base.selection
-        return TerminalSurfaceTheme(
-            foreground: fg,
-            background: bg,
-            cursor: fg,
-            selection: sel,
-            ansiPalette: base.ansiPalette,
-            fontSize: base.fontSize
-        )
+        terminalTheme(scheme: colorScheme)
     }
 
     private var fallbackTextSurface: some View {
@@ -90,21 +125,42 @@ private struct NativeTerminalContainerRepresentable: NSViewRepresentable {
 
     func makeNSView(context: Context) -> TerminalContainerNSView {
         let container = TerminalContainerNSView()
-        container.mount(hostedView, autoFocus: autoFocus)
+        container.mount(hostedView, session: session, autoFocus: autoFocus)
         container.setPaneFocused(isFocused, onActivate: onActivate)
-        session.applyTheme(theme)
+        container.apply(theme)
         return container
     }
 
     func updateNSView(_ nsView: TerminalContainerNSView, context: Context) {
-        nsView.mount(hostedView, autoFocus: autoFocus)
+        nsView.mount(hostedView, session: session, autoFocus: autoFocus)
         nsView.setPaneFocused(isFocused, onActivate: onActivate)
-        session.applyTheme(theme)
+        nsView.apply(theme)
     }
 }
 
 @MainActor
-private final class TerminalContainerNSView: NSView {
+final class TerminalContainerNSView: NSView {
+    private weak var session: LiveTerminalSession?
+    private var lastTheme: TerminalSurfaceTheme?
+    private var wantsAutoFocus = false
+    private var monitor: Any?
+    private var focusRequest = 0
+
+    static func enclosing(_ responder: NSResponder?) -> TerminalContainerNSView? {
+        var view = responder as? NSView
+        while let current = view {
+            if let host = current as? TerminalContainerNSView { return host }
+            view = current.superview
+        }
+        return nil
+    }
+
+    func apply(_ theme: TerminalSurfaceTheme) {
+        guard theme != lastTheme else { return }
+        lastTheme = theme
+        session?.applyTheme(theme)
+    }
+
     private weak var mountedView: NSView?
 
     override init(frame frameRect: NSRect) {
@@ -117,11 +173,14 @@ private final class TerminalContainerNSView: NSView {
         fatalError("init(coder:) is not supported")
     }
 
-    func mount(_ view: NSView, autoFocus: Bool) {
+    func mount(_ view: NSView, session: LiveTerminalSession, autoFocus: Bool) {
+        self.session = session
+        wantsAutoFocus = autoFocus
         if mountedView === view && view.superview === self {
             return
         }
-        mountedView?.removeFromSuperview()
+        lastTheme = nil
+        if mountedView?.superview === self { mountedView?.removeFromSuperview() }
         view.removeFromSuperview()
         view.translatesAutoresizingMaskIntoConstraints = false
         addSubview(view)
@@ -140,48 +199,86 @@ private final class TerminalContainerNSView: NSView {
     private var isPaneFocused = true
 
     private var onActivate: (() -> Void)?
-    private lazy var activateRecognizer: NSClickGestureRecognizer = {
-        let recognizer = NSClickGestureRecognizer(target: self, action: #selector(activatePane))
-        recognizer.delaysPrimaryMouseButtonEvents = false
-        return recognizer
-    }()
-
-    @objc private func activatePane() {
-        if !isPaneFocused { onActivate?() }
-    }
 
     func setPaneFocused(_ focused: Bool, onActivate: (() -> Void)?) {
         self.onActivate = onActivate
-        if onActivate != nil, !gestureRecognizers.contains(activateRecognizer) {
-            addGestureRecognizer(activateRecognizer)
-        }
         guard focused != isPaneFocused else { return }
         isPaneFocused = focused
+        focusRequest &+= 1
         if focused {
             focusMountedViewIfIdle()
-        } else if let win = window, let target = mountedView, win.firstResponder === target {
+        } else if let win = window, Self.enclosing(win.firstResponder) === self {
             win.makeFirstResponder(nil)
         }
     }
 
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if let monitor { NSEvent.removeMonitor(monitor); self.monitor = nil }
+        focusRequest &+= 1
+        super.viewWillMove(toWindow: newWindow)
+    }
+
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if isPaneFocused { focusMountedViewIfIdle() }
+        guard window != nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown]) { [weak self] event in
+            let blocked = MainActor.assumeIsolated { self?.accept(event) == false }
+            return blocked ? nil : event
+        }
+        if isPaneFocused && wantsAutoFocus { focusMountedViewIfIdle() }
+    }
+
+    private func accept(_ event: NSEvent) -> Bool {
+        guard let win = window, event.window === win else { return true }
+        if event.type == .leftMouseDown {
+            if !isHiddenOrHasHiddenAncestor, win.attachedSheet == nil,
+               let content = win.contentView, let hit = content.hitTest(event.locationInWindow),
+               hit === self || hit.isDescendant(of: self) {
+                onActivate?()
+            }
+            return true
+        }
+        guard let target = mountedView, win.firstResponder === target else { return true }
+        guard isPaneFocused, !isHiddenOrHasHiddenAncestor, win.isVisible, win.isKeyWindow,
+              win.attachedSheet == nil, target.superview === self else { return false }
+        guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+              event.charactersIgnoringModifiers?.lowercased() == "v",
+              let session, session.isControlling, WorkbenchSurfaces.needsPasteConfirmation(session) else { return true }
+        let board = NSPasteboard.general
+        let revision = board.changeCount
+        guard let text = board.string(forType: .string),
+              text.rangeOfCharacter(from: .newlines) != nil else { return true }
+        let epoch = session.epoch
+        let attached = session.lastAttachedAt
+        let alert = NSAlert()
+        alert.messageText = "Paste multiple lines?"
+        alert.informativeText = "Line breaks can run commands immediately."
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Paste")
+        guard alert.runModal() == .alertSecondButtonReturn else { return false }
+        // Let the original key event continue to the renderer only while its
+        // destination, lease and clipboard still match the user's confirmation.
+        return board.changeCount == revision && session.epoch == epoch && session.lastAttachedAt == attached
+            && session.isControlling && session.isRendering && session.hostView === target
+            && isPaneFocused && window === win && win.isKeyWindow && win.attachedSheet == nil
+            && win.firstResponder === target && target.superview === self && !isHiddenOrHasHiddenAncestor
     }
 
     override func mouseDown(with event: NSEvent) {
-        super.mouseDown(with: event)
-        if let mountedView {
-            window?.makeFirstResponder(mountedView)
-        }
+        onActivate?()
+        if isPaneFocused { focusMountedViewIfIdle() }
     }
 
     private func focusMountedViewIfIdle() {
+        focusRequest &+= 1
+        let request = focusRequest
         DispatchQueue.main.async { [weak self] in
-            guard let self, let win = self.window, let target = self.mountedView else { return }
-            if win.attachedSheet == nil && !(win.firstResponder is NSTextView) {
-                win.makeFirstResponder(target)
-            }
+            guard let self, request == self.focusRequest, self.isPaneFocused,
+                  !self.isHiddenOrHasHiddenAncestor, let win = self.window, win.isVisible, win.isKeyWindow,
+                  let target = self.mountedView, target.superview === self, target.window === win,
+                  win.attachedSheet == nil, !(win.firstResponder is NSTextView),
+                  (win.firstResponder as? NSTextInputClient)?.hasMarkedText() != true else { return }
+            win.makeFirstResponder(target)
         }
     }
 }
