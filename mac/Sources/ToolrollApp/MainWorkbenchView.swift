@@ -44,6 +44,9 @@ public struct MainWorkbenchView: View {
             NewTaskSheet(store: store)
                 .dismissSheetOnOutsideClick()
         }
+        .sheet(isPresented: $store.isNewLeadSheetOpen) {
+            NewLeadSheet(store: store)
+        }
         .sheet(isPresented: $store.isAddProjectSheetOpen) {
             if store.activeProfile.isDemo {
                 VStack(spacing: 16) {
@@ -207,9 +210,19 @@ public struct MainWorkbenchView: View {
                     AutomationsView(store: store)
                 } else if store.workspaceMode == .archive {
                     ArchiveView(store: store)
-                } else if store.workspaceMode == .workbench, let chatThread = store.selectedChatThread {
-                    AgentChatView(store: store, thread: chatThread)
-                        .id(chatThread.id)
+                } else if store.workspaceMode == .workbench && (store.paneWorkspace.isSplit || store.selectedChatThread != nil) {
+                    PaneSplitCanvasView(store: store) {
+                        if let chatThread = store.selectedChatThread {
+                            AgentChatView(store: store, thread: chatThread, paneFocused: store.paneWorkspace.isSplit ? store.paneWorkspace.isPrimaryWorkFocused : nil)
+                                .id(chatThread.id)
+                        } else if store.isComposingNewWork {
+                            NewWorkCanvasView(store: store)
+                        } else if store.selectedRow == nil {
+                            WorkHomeView(store: store)
+                        } else {
+                            TaskCockpitView(store: store)
+                        }
+                    }
                 } else if store.isComposingNewWork {
                     NewWorkCanvasView(store: store)
                 } else if store.selectedRow == nil {
@@ -237,6 +250,9 @@ public struct MainWorkbenchView: View {
                     .disabled(!store.canGoForward)
             }
             ToolbarItemGroup {
+                if store.workspaceMode == .workbench, store.isShowingWorkHome, store.showLeadConversation {
+                    LeadConversationMenu(store: store)
+                }
                 if store.workspaceMode == .workbench, let chat = store.selectedChatThread {
                     chatTopBarLeading(chat)
                     chatTopBarTrailing(chat)
@@ -289,7 +305,10 @@ public struct MainWorkbenchView: View {
         case .archive: return "Archive"
         case .workbench: break
         }
-        if store.isShowingWorkHome { return store.showLeadConversation ? store.leadChat.leadName : "Toolroll" }
+        if store.isShowingWorkHome {
+            if store.showLeadConversation, let past = store.pastLeadChat { return past.past?.title ?? "Earlier conversation" }
+            return store.showLeadConversation ? store.leadChat.leadName : "Toolroll"
+        }
         if store.isComposingNewWork { return "New task" }
         return store.selectedRow?.title ?? "Work"
     }

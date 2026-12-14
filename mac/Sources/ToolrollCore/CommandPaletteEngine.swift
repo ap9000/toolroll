@@ -22,12 +22,21 @@ public enum PaletteAction: Sendable, Equatable {
     case toggleRoadmapLayout
     case selectRoadmapItem(itemId: String)
     case openDecideDeck
+    case splitPaneRight
+    case splitPaneDown
+    case zoomPane
+    case closePane
+    case focusNextPane
+    case focusPreviousPane
+    case movePaneNext
+    case movePanePrevious
 }
 
 public enum PaletteGroup: String, CaseIterable, Sendable {
     case task = "Current task"
     case results = "Results"
     case terminal = "Terminal"
+    case pane = "Pane"
     case people = "People"
     case view = "Inspector"
     case decisions = "Decisions"
@@ -255,6 +264,79 @@ public enum CommandPaletteEngine {
                 priority: decideDeckCount > 0 ? 92 : 62
             ))
         }
+
+        items.append(PaletteItem(
+            id: "pane-split-right",
+            title: "Split pane right",
+            subtitle: "Open another pane beside the focused pane",
+            group: .pane,
+            shortcutHint: "⌘D",
+            action: .splitPaneRight,
+            priority: 66
+        ))
+        items.append(PaletteItem(
+            id: "pane-split-down",
+            title: "Split pane down",
+            subtitle: "Open another pane below the focused pane",
+            group: .pane,
+            shortcutHint: "⌘⇧D",
+            action: .splitPaneDown,
+            priority: 65
+        ))
+        items.append(PaletteItem(
+            id: "pane-zoom",
+            title: "Zoom pane",
+            subtitle: "Expand or restore the focused pane",
+            group: .pane,
+            shortcutHint: "⌥⌘Z",
+            action: .zoomPane,
+            priority: 64
+        ))
+        items.append(PaletteItem(
+            id: "pane-close",
+            title: "Close pane",
+            subtitle: "Close the focused split pane",
+            group: .pane,
+            shortcutHint: "⌘⇧W",
+            action: .closePane,
+            priority: 63
+        ))
+        items.append(PaletteItem(
+            id: "pane-focus-next",
+            title: "Focus next pane",
+            subtitle: "Move focus to the next pane",
+            group: .pane,
+            shortcutHint: "⌥⌘]",
+            action: .focusNextPane,
+            priority: 62
+        ))
+        items.append(PaletteItem(
+            id: "pane-focus-prev",
+            title: "Focus previous pane",
+            subtitle: "Move focus to the previous pane",
+            group: .pane,
+            shortcutHint: "⌥⌘[",
+            action: .focusPreviousPane,
+            priority: 61
+        ))
+        items.append(PaletteItem(
+            id: "pane-move-next",
+            title: "Move pane forward",
+            subtitle: "Swap the focused pane with the next pane",
+            group: .pane,
+            shortcutHint: "⌃⌥⌘]",
+            action: .movePaneNext,
+            priority: 60
+        ))
+        items.append(PaletteItem(
+            id: "pane-move-prev",
+            title: "Move pane backward",
+            subtitle: "Swap the focused pane with the previous pane",
+            group: .pane,
+            shortcutHint: "⌃⌥⌘[",
+            action: .movePanePrevious,
+            priority: 59
+        ))
 
         items.append(PaletteItem(
             id: "refresh-all",

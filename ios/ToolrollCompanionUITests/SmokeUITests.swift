@@ -19,6 +19,48 @@ final class SmokeUITests: XCTestCase {
         if UIDevice.current.userInterfaceIdiom == .phone { checkPhoneWork(app) }
     }
 
+    /// Demo Lead: the title menu offers New Conversation and New Lead…; New Conversation moves the conversation to
+    /// Earlier at once, it opens read only, and Back returns to the empty current one.
+    func testDemoNewConversationAndEarlier() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone title menu") }
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "--lead-tab"]
+        app.launch()
+        let composer = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 20))
+        let title = app.navigationBars.firstMatch.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Lead'")).firstMatch
+        XCTAssertTrue(title.waitForExistence(timeout: 10))
+        title.tap()
+        let new = app.buttons["New Conversation"]
+        if !new.waitForExistence(timeout: 3) { title.press(forDuration: 0.8) }
+        XCTAssertTrue(new.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["New Lead…"].exists)
+        keep(app, "iphone-title-menu")
+        new.tap()
+        title.tap()
+        let earlier = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'What needs me'")).firstMatch
+        if !earlier.waitForExistence(timeout: 3) { title.press(forDuration: 0.8) }
+        XCTAssertTrue(earlier.waitForExistence(timeout: 5), "the conversation just moved is listed under Earlier")
+        keep(app, "iphone-title-menu-earlier")
+        earlier.tap()
+        let back = app.buttons["Back to Current Conversation"]
+        XCTAssertTrue(back.waitForExistence(timeout: 10))
+        XCTAssertFalse(composer.exists, "an earlier conversation has no composer")
+        keep(app, "iphone-earlier-after-new")
+        back.tap()
+        XCTAssertTrue(composer.waitForExistence(timeout: 10))
+    }
+
+    private func keep(_ app: XCUIApplication, _ name: String) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+        if let out = ProcessInfo.processInfo.environment["SHOTS_OUT"] {
+            try? app.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: out).appendingPathComponent("\(name).png"))
+        }
+    }
+
     private func checkPhoneWork(_ app: XCUIApplication) {
         let scope = app.segmentedControls.firstMatch
         let elements = app.descendants(matching: .any)
@@ -88,6 +130,70 @@ final class SmokeUITests: XCTestCase {
             }
             app.navigationBars.buttons.element(boundBy: 0).tap()
             XCTAssertTrue(tabs.waitForExistence(timeout: 5))
+        }
+    }
+
+    /// Lead with the software keyboard up (the Simulator shows it when no hardware keyboard is connected): the composer
+    /// sits right above the keyboard, the conversation (or its start hint) stays visible above it, and a tap on the
+    /// conversation puts the keyboard away. With a hardware keyboard connected there is no keyboard to check.
+    func testLeadComposerSitsAboveTheKeyboard() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone layout") }
+        var sawKeyboard = false
+        for (name, extra) in [("messages", [String]()), ("empty", ["--lead-task", "t-auth-refresh"])] {
+            let app = XCUIApplication()
+            app.launchArguments = ["--demo", "--lead-tab"] + extra
+            app.launch()
+            let composer = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
+            let field = composer.waitForExistence(timeout: 20) ? composer : app.descendants(matching: .any)["Message"].firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 10), "\(name): composer")
+            if name == "empty" { XCTAssertTrue(app.staticTexts["Ask the lead about this task."].waitForExistence(timeout: 10)) }
+            save(app, "\(name)-keyboard-down")
+            field.tap()
+            let keyboard = app.keyboards.firstMatch
+            guard keyboard.waitForExistence(timeout: 5) else { continue }
+            sawKeyboard = true
+            RunLoop.current.run(until: Date().addingTimeInterval(1))
+            save(app, "\(name)-keyboard-up")
+            XCTAssertTrue(field.isHittable, "\(name): composer under the keyboard")
+            XCTAssertLessThanOrEqual(field.frame.maxY, keyboard.frame.minY + 1, "\(name): composer under the keyboard")
+            XCTAssertGreaterThan(field.frame.minY, app.frame.height * 0.25, "\(name): composer jumped to the top")
+            if name == "empty" {
+                let hint = app.staticTexts["Ask the lead about this task."]
+                let top = app.navigationBars.firstMatch.frame.maxY
+                XCTAssertTrue(hint.frame.maxY > top && hint.frame.minY < field.frame.minY, "empty: start hint hidden with the keyboard up")
+            } else {
+                // The newest message stays in view above the composer (the conversation is never a blank pane).
+                let last = app.buttons.matching(NSPredicate(format: "label == %@", "More: Plan change")).firstMatch
+                XCTAssertTrue(last.frame.minY > app.navigationBars.firstMatch.frame.maxY && last.frame.maxY <= field.frame.minY,
+                              "messages: the newest message isn't in view above the composer")
+            }
+            field.typeText("Hello")
+            // A tap on the conversation, clear of the header, the cards' buttons and the composer, puts the keyboard away.
+            app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0)).withOffset(CGVector(dx: 0, dy: field.frame.minY - 40)).tap()
+            XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5), "\(name): tapping the conversation keeps the keyboard up")
+            save(app, "\(name)-after-tap")
+            if name == "messages" {
+                // The title is the conversation menu: the lead, projects, tasks, and the lead's settings.
+                let title = app.navigationBars.firstMatch.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Lead")).firstMatch
+                XCTAssertTrue(title.waitForExistence(timeout: 5), "no conversation title menu")
+                title.tap()
+                if !app.buttons["All projects"].waitForExistence(timeout: 2) { title.press(forDuration: 0.8) }
+                XCTAssertTrue(app.buttons["All projects"].waitForExistence(timeout: 5))
+                XCTAssertTrue(app.buttons["Lead Model and Projects…"].exists)
+                save(app, "title-menu")
+            }
+            app.terminate()
+        }
+        if !sawKeyboard { throw XCTSkip("a hardware keyboard is connected: no software keyboard to check") }
+    }
+
+    private func save(_ app: XCUIApplication, _ name: String) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+        if let dir = ProcessInfo.processInfo.environment["LEAD_SHOTS"] {
+            try? app.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("\(name).png"))
         }
     }
 }

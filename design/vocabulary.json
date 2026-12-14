@@ -1,22 +1,22 @@
 {
   "status": {
     "queued": {"word": "Queued", "sf": "clock", "web": "clock", "tui": "…", "role": "status.neutral", "filled": false},
-    "planning": {"word": "Planning", "sf": "circle.dotted", "web": "loader-circle", "tui": "◐◓◑◒", "role": "status.working", "filled": false},
-    "needsYou": {"word": "Needs you", "sf": "exclamationmark.circle.fill", "web": "alert-circle", "tui": "!", "role": "status.needs", "filled": true},
+    "planning": {"word": "Planning", "sf": "ellipsis", "web": "status-working", "tui": "◐◓◑◒", "role": "status.working", "filled": true},
+    "needsYou": {"word": "Needs you", "sf": "hand.raised.fill", "web": "status-needs", "tui": "!", "role": "status.needs", "filled": true},
     "waiting": {"word": "Waiting", "sf": "clock", "web": "clock", "tui": "…", "role": "status.neutral", "filled": false},
-    "building": {"word": "Building", "sf": "circle.dotted", "web": "loader-circle", "tui": "◐◓◑◒", "role": "status.working", "filled": false},
-    "ready": {"word": "Ready", "sf": "checkmark.circle", "web": "check-circle", "tui": "✓", "role": "status.done", "filled": false},
-    "complete": {"word": "Complete", "sf": "checkmark.circle.fill", "web": "check-circle", "tui": "✔", "role": "status.done", "filled": true},
-    "failed": {"word": "Failed", "sf": "xmark.circle.fill", "web": "x-circle", "tui": "✗", "role": "status.failed", "filled": true},
+    "building": {"word": "Building", "sf": "ellipsis", "web": "status-working", "tui": "◐◓◑◒", "role": "status.working", "filled": true},
+    "ready": {"word": "Ready", "sf": "checkmark", "web": "status-done", "tui": "✓", "role": "status.done", "filled": true},
+    "complete": {"word": "Complete", "sf": "checkmark", "web": "status-done", "tui": "✔", "role": "status.done", "filled": true},
+    "failed": {"word": "Failed", "sf": "exclamationmark.triangle", "web": "status-error", "tui": "✗", "role": "status.failed", "filled": true},
     "notInstalled": {"word": "Not installed", "sf": "minus.circle", "web": "minus-circle", "tui": "–", "role": "status.neutral", "filled": false},
     "stopped": {"word": "Stopped", "sf": "pause.circle", "web": "pause-circle", "tui": "■", "role": "status.neutral", "filled": false}
   },
   "marks": {
     "unread": {"word": "Unread", "sf": "circle.fill", "web": "circle", "tui": "•", "role": "tint", "filled": true},
-    "permission": {"word": "Permission needed", "sf": "hand.raised.fill", "web": "hand", "tui": "✋", "role": "status.needs", "filled": true},
-    "passed": {"word": "Passed", "sf": "checkmark", "web": "check", "tui": "✓", "role": "status.done", "filled": false},
-    "failed": {"word": "Failed", "sf": "xmark", "web": "x", "tui": "✗", "role": "status.failed", "filled": false},
-    "running": {"word": "Running", "sf": "circle.dotted", "web": "loader-circle", "tui": "◐◓◑◒", "role": "status.working", "filled": false}
+    "permission": {"word": "Permission needed", "sf": "hand.raised.fill", "web": "status-needs", "tui": "✋", "role": "status.needs", "filled": true},
+    "passed": {"word": "Passed", "sf": "checkmark", "web": "status-done", "tui": "✓", "role": "status.done", "filled": true},
+    "failed": {"word": "Failed", "sf": "exclamationmark.triangle", "web": "status-error", "tui": "✗", "role": "status.failed", "filled": true},
+    "running": {"word": "Running", "sf": "ellipsis", "web": "status-working", "tui": "◐◓◑◒", "role": "status.working", "filled": true}
   },
   "groups": {
     "blocked": "Blocked",

@@ -53,6 +53,21 @@ struct KeyboardSettings: View {
         }
     }
 
+    private static let paneShortcuts: [(title: String, shortcut: String)] = [
+        ("Split Right", "⌘D"),
+        ("Split Down", "⇧⌘D"),
+        ("Zoom Pane", "⌥⌘Z"),
+        ("Close Pane", "⇧⌘W"),
+        ("Focus Next Pane", "⌥⌘]"),
+        ("Focus Previous Pane", "⌥⌘["),
+        ("Move Pane Forward", "⌃⌥⌘]"),
+        ("Move Pane Backward", "⌃⌥⌘["),
+    ]
+
+    private var matchingPaneShortcuts: [(title: String, shortcut: String)] {
+        Self.paneShortcuts.filter { matches("\($0.title) \($0.shortcut)") }
+    }
+
     var body: some View {
         let overlay = matches("Floating card and Lead overlay \(CardOverlayController.shared.settings.shortcut.displayLabel)")
         let voice = matches("Voice dictation Right ⌥ Option")
@@ -61,7 +76,7 @@ struct KeyboardSettings: View {
             if let problem {
                 Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.secondary)
             }
-            if commands.isEmpty && !overlay && !voice {
+            if commands.isEmpty && matchingPaneShortcuts.isEmpty && !overlay && !voice {
                 ContentUnavailableView.search(text: query)
             }
             if !commands.isEmpty {
@@ -76,6 +91,13 @@ struct KeyboardSettings: View {
                                 Text("⌃⌘\(String(digit))").tag(String(digit))
                             }
                         }
+                    }
+                }
+            }
+            if !matchingPaneShortcuts.isEmpty {
+                Section("Pane") {
+                    ForEach(matchingPaneShortcuts, id: \.title) { item in
+                        LabeledContent(item.title, value: item.shortcut)
                     }
                 }
             }

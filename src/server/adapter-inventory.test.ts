@@ -51,7 +51,7 @@ test("every route row is marked for the local owner; an allow names one of its a
     // Standing Directions: global and project rules managed via HTTP / Engine API.
     "api.directions.add=manage-directions", "api.directions.remove=manage-directions", "api.directions.update=manage-directions",
     "api.tasks.handoff=change-task-agents",
-    "chat.attachments=lead-send", "chat.file=file-task", "chat.mate-end=lead-send", "chat.mate-follow=lead-send", "chat.mate-mint=lead-send",
+    "chat.attachments=lead-send", "chat.file=file-task", "chat.mate-end=lead-send", "chat.mate-follow=lead-send", "chat.mate-mint=lead-send", "chat.mate-new=lead-send",
     "chat.mate-stop=lead-send", "chat.mate-take-back=lead-send", "chat.proposal.confirm=lead-send", "chat.proposal.dismiss=lead-send", "chat.queued-remove=lead-send", "chat.send=lead-send",
     "decision.answer=answer-question",
     // Direct Chat (server-backed local-clone agent chats, loopback + solo only; src/server/direct-chat.ts re-checks each act).

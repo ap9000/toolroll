@@ -176,7 +176,7 @@ const PAIRED_DEVICE_GATE2_ROUTES = new Set<string>([
 const PAIRED_DEVICE_CHAT_ROUTES = new Set<string>([
   "chat.read",
   "chat.send",
-  "chat.stop", "chat.reorder",
+  "chat.stop", "chat.reorder", "chat.new",
   "chat.card.confirm",
   "chat.card.dismiss",
   "chat.watch.subscribe",
@@ -195,6 +195,10 @@ const PAIRED_DEVICE_CHAT_ATTACHMENT_ROUTES = new Set<string>([
 
 /** What device.hello says this Mac serves beyond protocol 1 (the phone hides what isn't listed). */
 const CHAT_FEATURE = "chat.v1";
+/** Leads on this server, listed and added from the phone (team.leads.v1, team.lead.create.v1). */
+const TEAM_LEADS_FEATURE = "team.leads.v1";
+/** New conversation from the phone (chat.new) and earlier conversations in chat.read. */
+const CHAT_NEW_FEATURE = "chat.new.v1";
 const CHAT_ATTACH_FEATURE = "chat.attach.v1";
 const CHAT_CARDS_FEATURE = "chat.cards.v1";
 /** A release card read (`release.card`) and its approval (`release.approve`, a live passkey bound to the release). */
@@ -1459,7 +1463,8 @@ export class CompanionDaemonEngine {
     const isAppearance = this.handlers.appearance !== undefined && (method === "appearance.read" || method === "appearance.save");
     const isGate1 = PAIRED_DEVICE_GATE1_ROUTES.has(method);
     const isGate2 = this.actions !== null && PAIRED_DEVICE_GATE2_ROUTES.has(method);
-    const isChat = this.chat !== null && (PAIRED_DEVICE_CHAT_ROUTES.has(method) || (this.chat.attachments !== undefined && PAIRED_DEVICE_CHAT_ATTACHMENT_ROUTES.has(method)));
+    const isChat = this.chat !== null && (PAIRED_DEVICE_CHAT_ROUTES.has(method) || (this.chat.attachments !== undefined && PAIRED_DEVICE_CHAT_ATTACHMENT_ROUTES.has(method))
+      || (this.chat.teamLeads !== undefined && (method === "team.leads.v1" || method === "team.lead.create.v1")));
     const isCanvas = this.handlers.canvas !== undefined && PAIRED_DEVICE_CANVAS_ROUTES.has(method);
     const isRoadmap = this.roadmap !== null && (PAIRED_DEVICE_ROADMAP_READ_ROUTES.has(method) || PAIRED_DEVICE_ROADMAP_WRITE_ROUTES.has(method));
     const isWork = this.work !== null && PAIRED_DEVICE_WORK_ROUTES.has(method);
@@ -1572,7 +1577,7 @@ export class CompanionDaemonEngine {
               "agents.check.v1": () => a.agents!.check(p, params),
             } : {}),
             "passkey.policy": () => a.passkeyPolicy(p, params),
-            "chat.read": () => c.chatRead(p, params), "chat.send": () => c.chatSend(p, params), "chat.stop": () => c.chatStop(p, params), "chat.reorder": () => c.chatReorder(p, params), "chat.card.confirm": () => c.chatCardConfirm(p, params),
+            "chat.read": () => c.chatRead(p, params), "chat.send": () => c.chatSend(p, params), "chat.stop": () => c.chatStop(p, params), "chat.new": () => c.chatNew(p, params), "team.leads.v1": () => c.teamLeads!(p, params), "team.lead.create.v1": () => c.teamLeadCreate!(p, params), "chat.reorder": () => c.chatReorder(p, params), "chat.card.confirm": () => c.chatCardConfirm(p, params),
             "chat.card.dismiss": () => c.chatCardDismiss(p, params), "chat.upload.begin": () => c.attachments!.uploadBegin(p, params),
             "chat.upload.part": () => c.attachments!.uploadPart(p, params), "chat.upload.finish": () => c.attachments!.uploadFinish(p, params),
             "chat.upload.cancel": () => c.attachments!.uploadCancel(p, params), "chat.attachment.read": () => c.attachments!.attachmentRead(p, params),
@@ -1613,6 +1618,8 @@ export class CompanionDaemonEngine {
     if (this.actions?.agents && !features.includes("models.v1")) features.push("models.v1");
     if (this.chat !== null && !features.includes(CHAT_FEATURE)) features.push(CHAT_FEATURE);
     if (this.chat !== null && !features.includes(CHAT_CARDS_FEATURE)) features.push(CHAT_CARDS_FEATURE);
+    if (this.chat !== null && !features.includes(CHAT_NEW_FEATURE)) features.push(CHAT_NEW_FEATURE);
+    if (this.chat?.teamLeads !== undefined && !features.includes(TEAM_LEADS_FEATURE)) features.push(TEAM_LEADS_FEATURE);
     if (this.chat?.attachments !== undefined && !features.includes(CHAT_ATTACH_FEATURE)) features.push(CHAT_ATTACH_FEATURE);
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_FEATURE)) features.push(CANVAS_FEATURE);
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_WRITE_FEATURE)) features.push(CANVAS_WRITE_FEATURE);

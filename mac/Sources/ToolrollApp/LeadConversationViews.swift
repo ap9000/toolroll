@@ -1,0 +1,152 @@
+import SwiftUI
+import ToolrollCore
+
+struct LeadConversationMenu: View {
+    @Bindable var store: WorkbenchStore
+
+    var body: some View {
+        Menu {
+            Button("New Conversation", systemImage: "square.and.pencil") { Task { await store.newLeadConversation() } }
+            if !store.earlierLeadConversations.isEmpty {
+                Section("Earlier") {
+                    ForEach(store.earlierLeadConversations) { conversation in
+                        Button {
+                            Task { await store.openPastConversation(conversation.id) }
+                        } label: {
+                            Text(LeadConversationText.menuTitle(conversation))
+                        }
+                    }
+                }
+            }
+            if store.teamLeads.canCreateLead {
+                Section {
+                    Button("New Lead…", systemImage: "person.badge.plus") { store.isNewLeadSheetOpen = true }
+                }
+            }
+        } label: {
+            Label("New Conversation", systemImage: "square.and.pencil")
+        } primaryAction: {
+            Task { await store.newLeadConversation() }
+        }
+        .disabled(store.isStartingLeadConversation)
+        .help("New Conversation (⇧⌘N)")
+    }
+}
+
+enum LeadConversationText {
+    static func menuTitle(_ conversation: LeadEarlierConversation) -> String {
+        guard let place = conversation.place, !place.isEmpty else { return conversation.title }
+        return "\(conversation.title) — \(place)"
+    }
+
+    static func ended(_ iso: String) -> String {
+        let withFraction = ISO8601DateFormatter()
+        withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        guard let date = withFraction.date(from: iso) ?? ISO8601DateFormatter().date(from: iso) else {
+            return iso.isEmpty ? "Ended" : "Ended \(iso)"
+        }
+        return "Ended \(date.formatted(date: .abbreviated, time: .shortened))"
+    }
+}
+
+struct PastLeadConversationView: View {
+    @Bindable var store: WorkbenchStore
+    let chat: LeadChatResponse
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Button { store.openWorkHome() } label: { Label("Work", systemImage: "chevron.left") }
+                    .buttonStyle(.plain)
+                Spacer()
+            }
+            .overlay { Text(chat.past?.title ?? "Earlier conversation").font(.headline).accessibilityAddTraits(.isHeader) }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 10)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 16) {
+                        ForEach(chat.messages) { message in
+                            LeadMessageRow(
+                                message: message,
+                                account: store.activeProfile.account,
+                                leadName: chat.leadName,
+                                wide: true,
+                                onOpenLink: { link in Task { await store.openLeadLink(link) } }
+                            )
+                        }
+                        Color.clear.frame(height: 1).id("past-bottom")
+                    }
+                    .padding(.horizontal, 28)
+                    .padding(.top, 20)
+                    .padding(.bottom, 18)
+                    .frame(maxWidth: 800, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                }
+                .onAppear { proxy.scrollTo("past-bottom", anchor: .bottom) }
+            }
+            HStack(spacing: 12) {
+                Text(LeadConversationText.ended(chat.past?.endedAt ?? ""))
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Back to Current Conversation") { store.backToCurrentConversation() }
+                    .keyboardShortcut(.cancelAction)
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 12)
+            .frame(maxWidth: 848)
+            .frame(maxWidth: .infinity)
+        }
+    }
+}
+
+struct NewLeadSheet: View {
+    @Bindable var store: WorkbenchStore
+    @State private var name = ""
+    @State private var picked: Set<String> = []
+    @State private var problem: String?
+    @State private var saving = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text("New Lead")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, 20)
+            Form {
+                TextField("Name", text: $name, prompt: Text("Lead"))
+                Section("Projects") {
+                    ForEach(store.newLeadProjectChoices, id: \.path) { choice in
+                        Toggle(choice.name, isOn: Binding(
+                            get: { picked.contains(choice.path) },
+                            set: { on in if on { picked.insert(choice.path) } else { picked.remove(choice.path) } }
+                        ))
+                    }
+                }
+                if let problem {
+                    Text(problem).foregroundStyle(.red)
+                }
+            }
+            .formStyle(.grouped)
+            HStack {
+                Spacer()
+                Button("Cancel") { store.isNewLeadSheetOpen = false }
+                    .keyboardShortcut(.cancelAction)
+                Button("Create") {
+                    saving = true
+                    Task {
+                        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+                        problem = await store.createTeamLead(name: trimmed, projects: Array(picked).sorted())
+                        saving = false
+                        if problem == nil { store.isNewLeadSheetOpen = false }
+                    }
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(saving || name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || picked.isEmpty)
+            }
+            .padding(20)
+        }
+        .frame(width: 420)
+    }
+}

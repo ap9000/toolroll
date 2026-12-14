@@ -11,6 +11,23 @@ import { HEADLINE_TONE, type Headline } from "../task-status.js";
 
 // ---- status: five words, one tone each -------------------------------------------------------------------------
 
+/** The four active status states plus idle (no glyph). */
+export type StatusState = "working" | "needs" | "error" | "done" | "idle";
+
+/** Map any task, flow, or agent tone/word onto the four active status states, or idle (no glyph). A result whose
+ * project check passed (`verified`) shows Done even while it waits in Needs you for acceptance: the machine check stays
+ * distinct from an ordinary ask, as it did before the four states. Only an error, or a row that says Needs you or Blocked
+ * in words (a blocked task), outranks it. */
+export function statusStateOf({ tone, verified, word }: { tone?: string | null; verified?: boolean; word?: string | null }): StatusState {
+  if (tone === "failed" || tone === "danger" || tone === "problem" || word === "Failed" || word === "Error" || word === "Offline") return "error";
+  if (word === "Needs you" || word === "Blocked") return "needs";
+  if (verified) return "done";
+  if (tone === "needs" || tone === "ask" || tone === "attention" || word === "Needs you" || word === "Blocked") return "needs";
+  if (tone === "live" || tone === "working" || word === "Building" || word === "Planning" || word === "Running" || word === "Working") return "working";
+  if (tone === "done" || tone === "success" || tone === "ready" || word === "Complete" || word === "Ready" || word === "Done" || word === "Finished") return "done";
+  return "idle";
+}
+
 /** The five status words. */
 export type StatusKey = "needs" | "running" | "queued" | "finished" | "failed";
 /** A chip's tone: "" is neutral; "ask" names a specific ask inside a Needs-you group (ink words, ink dot). */
@@ -167,8 +184,15 @@ export function stepsFill(steps: readonly StepItem[]): number {
 export type IconShape = readonly ["path", { readonly d: string }] | readonly ["circle", { readonly cx: number; readonly cy: number; readonly r: number }] | readonly ["rect", { readonly x: number; readonly y: number; readonly width: number; readonly height: number; readonly rx: number }];
 const path = (d: string): IconShape => ["path", { d }];
 const circle = (cx: number, cy: number, r: number): IconShape => ["circle", { cx, cy, r }];
-/** The icons the kit draws (lucide shapes). */
+/** The icons the kit draws (lucide shapes + filled-circle status glyphs). */
 export const KIT_ICONS = {
+  "status-working": [circle(12, 12, 10), circle(7.5, 12, 1.5), circle(12, 12, 1.5), circle(16.5, 12, 1.5)],
+  "status-needs": [
+    circle(12, 12, 10),
+    path("M15.4 11V7.6a.9.9 0 0 0-1.8 0v2.4 M13.6 10V6.8a.9.9 0 0 0-1.8 0V10 M11.8 10V7.4a.9.9 0 0 0-1.8 0v4.2 M10 12.2 8.7 10.9a.9.9 0 0 0-1.3 1.3l2 3.2a3.5 3.5 0 0 0 2.9 1.6h.8a3.2 3.2 0 0 0 3.2-3.2V9.2a.9.9 0 0 0-1.8 0"),
+  ],
+  "status-error": [circle(12, 12, 10), path("M12 6.8 6.8 16h10.4L12 6.8z"), path("M12 10.2v2.4 M12 14.3h.01")],
+  "status-done": [circle(12, 12, 10), path("m8 12.3 2.7 2.7 5.3-5.6")],
   "alert-circle": [circle(12, 12, 10), path("M12 7v6 M12 17h.01")],
   "check-circle": [circle(12, 12, 10), path("m7 12 3 3 7-7")],
   "x-circle": [circle(12, 12, 10), path("m8 8 8 8 M16 8l-8 8")],
@@ -223,10 +247,14 @@ export type KitIcon = keyof typeof KIT_ICONS;
 
 /** Presentation attributes inside the symbol inherit the instance's ink through the use shadow tree. */
 export function symbolShapes(name: KitIcon) {
-  const fillable = name === "alert-circle" || name === "check-circle" || name === "x-circle";
-  return KIT_ICONS[name].map(([tag, attrs]) => {
-    if (fillable && tag === "path") return [tag, { ...attrs, fill: "none",
-      stroke: "var(--k-i-cutout, currentColor)", "stroke-width": "var(--k-i-weight, 1.75)" }] as const;
+  const fillable = name === "alert-circle" || name === "check-circle" || name === "x-circle"
+    || name === "status-working" || name === "status-needs" || name === "status-error" || name === "status-done";
+  return KIT_ICONS[name].map(([tag, attrs], index) => {
+    if (fillable && index > 0) {
+      if (tag === "circle") return [tag, { ...attrs, fill: "var(--k-i-cutout, currentColor)", stroke: "none" }] as const;
+      return [tag, { ...attrs, fill: "none",
+        stroke: "var(--k-i-cutout, currentColor)", "stroke-width": "var(--k-i-weight, 2.2)" }] as const;
+    }
     return [tag, attrs] as const;
   });
 }

@@ -754,6 +754,8 @@ impl Loop {
                         pending_proposals: 0,
                         queued: vec![],
                         messages: vec![],
+                        earlier: None,
+                        past: None,
                     })));
                 } else {
                     drop(tokio::spawn(async move {

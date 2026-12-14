@@ -6,8 +6,9 @@ import { join } from "node:path";
 import { register } from "./runner.js";
 import { learningSha } from "./project-learning.js";
 import { openStore, type Store } from "./store.js";
-import { fetchLocalSkillBundle, localPluginRoot, PLUGIN_MANIFEST_BYTES, safeBundlePath } from "./plugin-bundle-source.js";
-import { currentLibrary, enabledLibrarySkills, fetchGithubSkillBundle, parseGithubBundleUrl, installSkillBundle, saveFetchedSkillBundle, dismissHeldBundleUpdate, LIBRARY_LIMITS, listSkillBundles, removeSkillBundle, rollbackSkillBundle, setBundleAutoUpdate, setProjectSkillOptOut, sweepSkillBundleUpdates } from "./skill-library.js";
+import { fetchLocalSkillBundle, localPluginRoot, PLUGIN_MANIFEST_BYTES, pluginLeftOutLines, safeBundlePath } from "./plugin-bundle-source.js";
+import { RECOMMENDED_PLUGINS, recommendedPlugin } from "./recommended-plugins.js";
+import { currentLibrary, enabledLibrarySkills, importLibrarySkill, fetchGithubSkillBundle, parseGithubBundleUrl, installSkillBundle, saveFetchedSkillBundle, dismissHeldBundleUpdate, LIBRARY_LIMITS, listSkillBundles, removeSkillBundle, rollbackSkillBundle, setBundleAutoUpdate, setProjectSkillOptOut, sweepSkillBundleUpdates } from "./skill-library.js";
 import { SKILL_LIMITS } from "./project-skills.js";
 import { pluginGithub, pluginSkill, writePlugin } from "../test/plugin-fixtures.js";
 
@@ -205,4 +206,88 @@ describe("skills-only plug-ins", () => {
     expect(applied[0]).toMatchObject({ status: "updated", commit: held.heldCommit });
   });
 
+});
+
+describe("pstack-shaped plug-ins", () => {
+  const schema = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json";
+  const cursor = (extra: Record<string, unknown> = {}) => JSON.stringify({ name: "pstack", displayName: "pstack", version: "0.15.51", description: "Workflows",
+    author: { name: "Lauren Tan" }, license: "MIT", logo: "assets/logo.png", category: "developer-tools", tags: ["workflow"], skills: "./skills/", agents: "./agents/", ...extra });
+  /** Too many files for one skill package: skipped on its own, never read. */
+  const oversized = () => Object.fromEntries(Array.from({ length: SKILL_LIMITS.files }, (_, i) => [`skills/statechart/scripts/test/corpus/case-${i}.json`, "{}"]));
+  const pstack = (manifest: Record<string, string>) => ({ ...manifest, "skills/plan/SKILL.md": pluginSkill("plan"), "skills/review/SKILL.md": pluginSkill("review"),
+    "skills/review/references/checklist.md": "Check the diff.", "skills/statechart/SKILL.md": pluginSkill("statechart"), ...oversized(),
+    "agents/poteto-agent.md": "subagent", "docs/guide.md": "docs", "assets/logo.png": "png", "plugin.json": JSON.stringify({ name: "pstack" }) });
+
+  test.each([
+    ["Claude layout with $schema", { ".claude-plugin/plugin.json": JSON.stringify({ $schema: schema, name: "pstack", version: "0.15.51" }) }],
+    ["Cursor layout", { ".cursor-plugin/plugin.json": cursor() }],
+  ])("%s installs every skill that fits and says what it left out, on both sources", async (_, manifest) => {
+    const fixture = pstack(manifest), root = folder(); writePlugin(root, fixture);
+    const requests: string[] = [];
+    const local = fetchLocalSkillBundle(db(), root), github = await fetchGithubSkillBundle("https://github.com/acme/notes", pluginGithub(fixture, { raw: true, requests }));
+    for (const bundle of [local, github]) {
+      expect(bundle.metadata).toMatchObject({ name: "pstack", version: "0.15.51" });
+      expect(bundle.skills.map(skill => skill.name).sort()).toEqual(["plan", "review"]);
+      expect(bundle.skipped).toEqual([{ folder: "skills/statechart", reason: "too large for a skill package" }]);
+      expect(pluginLeftOutLines(bundle.skipped, bundle.metadata.ignoredParts)).toEqual(["Skipped statechart: too large for a skill package.", "Subagents in this plug-in don't run in Toolroll."]);
+    }
+    // The skipped skill's bytes are never fetched; files are fetched from the pinned commit and SHA-1 checked.
+    expect(requests.some(url => url.includes("statechart"))).toBe(false);
+    expect(requests.filter(url => url.startsWith("https://api.github.com/")).length).toBe(3);
+    const store = db(), installed = await installSkillBundle(store, { url: root, actor: "owner" });
+    expect(installed.importedCount).toBe(2);
+    expect(installed.skipped).toHaveLength(1);
+    expect(enabledLibrarySkills(store).packages.map(skill => skill.name).sort()).toEqual(["plan", "review"]);
+  });
+  test.each([
+    ["$schema that is not https", { $schema: "http://agent-plugins.org/s.json" }],
+    ["$schema over the length bound", { $schema: `https://agent-plugins.org/${"s".repeat(500)}` }],
+    ["$schema with a control character", { $schema: "https://agent-plugins.org/\n" }],
+    ["unknown key", { unknown: true }],
+  ])("manifests stay strict apart from a bounded $schema: %s", async (_, extra) => {
+    for (const manifest of [{ ".claude-plugin/plugin.json": JSON.stringify({ name: "pstack", ...extra }) }, { ".cursor-plugin/plugin.json": cursor(extra) }]) {
+      const fixture = pstack(manifest), root = folder(); writePlugin(root, fixture);
+      expect(() => fetchLocalSkillBundle(db(), root)).toThrow(/manifest/);
+      await expect(fetchGithubSkillBundle("https://github.com/acme/notes", pluginGithub(fixture))).rejects.toThrow(/manifest/);
+    }
+  });
+  test("a plug-in whose only skill is over the limits installs nothing; the bundle total still fails the whole plug-in", async () => {
+    const fixture = { "skills/statechart/SKILL.md": pluginSkill("statechart"), ...oversized() }, root = folder(); writePlugin(root, fixture);
+    expect(() => fetchLocalSkillBundle(db(), root)).toThrow(/No skill in this plug-in fits the skill size limits\. Skipped statechart/);
+    await expect(fetchGithubSkillBundle("https://github.com/acme/notes", pluginGithub(fixture))).rejects.toThrow(/No valid skills.*too large/);
+    // Every skill fits on its own, but together they pass the bundle total.
+    const big = folder(), each = "x".repeat(SKILL_LIMITS.fileBytes);
+    for (let i = 0; i * SKILL_LIMITS.fileBytes <= LIBRARY_LIMITS.maxBundleBytes; i++) writePlugin(big, { [`skills/s${i}/SKILL.md`]: pluginSkill(`s${i}`), [`skills/s${i}/big.md`]: each });
+    expect(() => fetchLocalSkillBundle(db(), big)).toThrow(/size limit/);
+  });
+  test("the global library never saves an enabled set a run would refuse for size", () => {
+    const store = db(), home = folder(), chunk = Buffer.alloc(SKILL_LIMITS.fileBytes, "x").toString("base64");
+    const big = (name: string) => [{ path: "SKILL.md", base64: Buffer.from(pluginSkill(name)).toString("base64") },
+      ...Array.from({ length: Math.floor(SKILL_LIMITS.packageBytes / SKILL_LIMITS.fileBytes) - 1 }, (_, i) => ({ path: `part-${i}.md`, base64: chunk }))];
+    let saved = 0;
+    expect(() => { for (let i = 0; i < Math.ceil(LIBRARY_LIMITS.maxBundleBytes / SKILL_LIMITS.packageBytes) + 2; i++) { importLibrarySkill(store, { actor: "owner", files: big(`big-${i}`), source: "fixture", home, env: {} }); saved++; } }).toThrow(/would total more than/);
+    expect(saved).toBeGreaterThan(0);
+    expect(enabledLibrarySkills(store).packages).toHaveLength(saved);
+  });
+  test("raw files are SHA-1 checked against the pinned tree, and the API is the fallback", async () => {
+    await expect(fetchGithubSkillBundle("https://github.com/acme/notes", pluginGithub(files(), { raw: "tamper" }))).rejects.toThrow(/SHA-1/);
+    const requests: string[] = [];
+    expect((await fetchGithubSkillBundle("https://github.com/acme/notes", pluginGithub(files(), { requests }))).skills).toHaveLength(1);
+    expect(requests.filter(url => url.includes("/git/blobs/"))).toHaveLength(2);
+  });
+  test("oversized raw answers count against the bundle budget before the API fallback", async () => {
+    const fixture = { "skills/a/SKILL.md": pluginSkill("a"), ...Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`skills/a/r${i}.md`, `ref ${i}`])) };
+    const api = pluginGithub(fixture);
+    const fetcher = (async (input, init) => String(input).startsWith("https://raw.githubusercontent.com/")
+      ? new Response(new Uint8Array(SKILL_LIMITS.fileBytes + 1)) : api(input, init)) as typeof fetch;
+    await expect(fetchGithubSkillBundle("https://github.com/acme/notes", fetcher)).rejects.toThrow(/24 MB size limit/);
+  });
+  test("the recommended pstack installs from its upstream folder pinned to an exact commit", () => {
+    const pstackEntry = recommendedPlugin("pstack")!;
+    const parsed = parseGithubBundleUrl(pstackEntry.installUrl);
+    expect(parsed).toMatchObject({ id: pstackEntry.bundleId, owner: "cursor", repoName: "plugins", subpath: "pstack" });
+    expect(parsed.ref).toMatch(/^[0-9a-f]{40}$/);
+    expect(pstackEntry.license).toBe("MIT");
+    for (const one of RECOMMENDED_PLUGINS) expect(parseGithubBundleUrl(one.installUrl).id).toBe(one.bundleId);
+  });
 });

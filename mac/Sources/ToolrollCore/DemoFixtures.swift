@@ -332,7 +332,27 @@ public enum DemoFixtures {
                 text: "1 task needs your approval (`t-auth-refresh` plan r3). `t-handoff-rebase` Run #14 passed all checks and is ready to Open PR.",
                 at: "18:05"
             ),
+        ],
+        earlier: [
+            LeadEarlierConversation(id: 901, title: "Fix the homepage corner on narrow screens", at: "2026-12-12T17:40:00.000Z"),
+            LeadEarlierConversation(id: 900, title: "Draft the 0.9.178 release notes", place: "toolroll", at: "2026-12-11T09:15:00.000Z"),
         ]
+    )
+
+    public static let pastLeadChat = LeadChatResponse(
+        leadName: "Lead",
+        canSend: false,
+        busy: false,
+        messages: [
+            LeadMessage(id: 801, role: "user", text: "The homepage corner clips on narrow screens. Can you file a fix?", at: "17:32"),
+            LeadMessage(
+                id: 802,
+                role: "assistant",
+                text: "Filed `t-home-corner`: round the hero card's corner at widths under 400 points and add a phone screenshot check. It's waiting for your approval.",
+                at: "17:33"
+            ),
+        ],
+        past: LeadPastConversation(id: 901, title: "Earlier conversation", endedAt: "2026-12-12T17:40:00.000Z")
     )
 
     public static let demoArtifactPngData: Data = Data(

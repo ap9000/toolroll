@@ -217,6 +217,7 @@ final class ToolrollAppDelegate: NSObject, UIApplicationDelegate, UNUserNotifica
             await CompanionPushCoordinator.withdrawDeliveredNotification(withdrawId: withdrawId, badge: badge)
             return []
         }
+        // The same in the foreground as in the background, where iOS shows the push as the Mac sent it.
         return [.banner, .sound, .badge]
     }
 

@@ -3,6 +3,9 @@
 
 .lc { display: flex; flex-direction: column; flex: 1; min-height: 0; background: var(--so-paper); }
 .lc .lc-tb-form { display: contents; }
+/* An earlier conversation: no composer, when it ended and the way back to the current one. */
+.lc .lc-past { display: flex; align-items: center; justify-content: space-between; gap: var(--so-space-md); padding-block: var(--so-space-md); }
+.lc .lc-past p { margin: 0; }
 
 /* ---- the thread: one 760px column, the words 66ch ---- */
 .lc .lc-thread { box-sizing: border-box; display: flex; flex-direction: column; gap: var(--so-space-2xl); width: 100%; max-width: 760px; min-height: 100%; margin: 0 auto; padding: var(--so-space-3xl) var(--so-space-3xl) 40px; }

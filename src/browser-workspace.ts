@@ -237,7 +237,12 @@ export type BrowserConversation = {
   threadKey?: string | null;
   /** Where this person has read to in that thread (the unread hairline sits after it); null when never marked. */
   readMark?: { key: string; at: string } | null;
+  /** An earlier conversation shown read only (`/chat?past=<id>`): when it ended and where the current one is. */
+  past?: { id: number; title: string; endedAt: string; current: string } | null;
+  /** This person's earlier conversations, newest first, each opening read only. */
+  earlier?: BrowserEarlierConversation[];
 };
+export type BrowserEarlierConversation = { id: number; title: string; place: string | null; at: string; href: string };
 /** A page rebuilt as React components (shadcn/ui). The server still renders
  * its HTML as the no-JavaScript fallback; forms post to the same routes. */
 type BrowserLink = { label: string; href: string };

@@ -37,7 +37,7 @@ Mac and iPad use a split view. Desktop web follows the Mac. On iPhone and narrow
 | Send back or decline | ⌘⇧↵ | ⌘⇧↵ | `b` | Swipe left |
 | Chat ⇄ Terminal | ⌘T | ⌘T | `t` | Thread segments |
 | Move a queued message | Drag or Earlier and Later | Drag or Earlier and Later | Alt+↑ or Alt+↓ | Edit queue |
-| Quote selected lines in a message | ⌘⇧Q | ⌘⇧Q or Ctrl+Shift+Q | Q on a diff line | Hold a line |
+| Quote selected lines in a message | ⌘' | ⌘' or Ctrl+' | Q on a diff line | Hold a line |
 | Find in terminal | ⌘F | ⌘F or Ctrl+Shift+F | Ctrl+Shift+F | — |
 | Terminal drawer | ⌘J | ⌘J | Terminal pane | — |
 | Sidebar and inspector | ⌘B and ⌘I | ⌘B and ⌘I | ListCycle and `i` | — |
@@ -73,7 +73,7 @@ Keep content free of blur. Glass belongs to floating controls, menus and chrome.
 | `text.primary`, `text.secondary`, `text.tertiary`, `separator` | Body, supporting words, decoration and list separators. Reserve tertiary for marks that carry no information alone. |
 | `tint`, `tint.action`, `tint.onAction` | Use the person’s Mac accent through `Color.accentColor` and `.tint`, blue on iPhone and web. Use contrast-adjusted action blue for links and filled buttons, with its paired label. |
 | `selection`, `focus` | System selection and keyboard focus. On web use a tint wash for selection and a visible ring with a three-pixel halo. In the TUI use reversal and weight. |
-| `status.needs`, `working`, `done`, `failed`, `neutral` | Ink for the Needs you glyph with a bold title, blue for work, green for success, red for failure, quiet for pending or stopped. Status keeps its meaning under every accent. |
+| `status.needs`, `working`, `done`, `failed`, `neutral` | Yellow/amber for Needs you (blocked), blue for Working, green for Done, orange/red for Error; idle shows no glyph. Status keeps its meaning under every accent. |
 | `diff.added`, `diff.removed` and their fills | Pair green and red with explicit + and − signs and readable text. |
 | `presence.1`…`presence.8` | Stable person colors from the system palette. Always include initials or a name. |
 
@@ -145,18 +145,16 @@ Use the system sheet radius. Groups use 10 on Mac and older iOS, system groups o
 
 | Word or fact | SF Symbol | Web icon | TUI | Treatment |
 |---|---|---|---|---|
-| Needs you | exclamationmark.circle.fill | alert-circle, filled | ! | Bold ink |
-| Planning or Building | mini progress or circle.dotted | loader-circle | ◐◓◑◒ | Working |
-| Ready | checkmark.circle | check-circle, outline | ✓ | Machine finished, review available |
-| Complete | checkmark.circle.fill | check-circle, filled | ✔ | A person marked it complete |
-| Failed | xmark.circle.fill | x-circle, filled | ✗ | Failure |
-| Queued or Waiting | clock | clock | … | Neutral |
-| Stopped | pause.circle | pause-circle | ■ | Neutral |
+| Needs you (Blocked) | hand.raised.fill (in filled yellow/amber circle) | status-needs | ! | Yellow/amber filled circle; bounces once on Mac when newly needed |
+| Working (Planning or Building) | ellipsis (in filled blue circle) | status-working | ◐◓◑◒ | Blue filled circle |
+| Error (Failed) | exclamationmark.triangle (in filled orange/red circle) | status-error | ✗ | Orange/red filled circle |
+| Done (Ready or Complete) | checkmark (in filled green circle) | status-done | ✓ / ✔ | Green filled circle |
+| Idle (Queued, Waiting, Stopped) | — | — | … / ■ | No glyph |
 | Finished since last open | circle.fill | circle | • | Six-point tint mark on a thread or tab, cleared on open |
-| Check passed, failed or running | checkmark, xmark, mini progress | check, x, loader-circle | ✓ ✗ ◐ | Show failing, warning, running, then passing facts |
-| Permission needed | hand.raised.fill | hand | ✋ | Open Manage Permissions |
+| Check passed, failed or running | checkmark, exclamationmark.triangle, ellipsis | status-done, status-error, status-working | ✓ ✗ ◐ | Show failing, warning, running, then passing facts |
+| Permission needed | hand.raised.fill | status-needs | ✋ | Open Manage Permissions |
 
-Working uses a 14px dashed ring on web at one turn per 1.2s or eight frames per second in the TUI. Show static marks with reduced motion. Agent presence uses a 16pt provider mark with a six-point activity ring or the first letter in the TUI. People use 20pt initials. Preserve the actual check outcome when marking a task complete.
+Each of the four active status glyphs is drawn as a symbol inside a small filled circle using tokens from `design/tokens.json`; idle shows no glyph. Show static marks with reduced motion. Agent presence uses a 16pt provider mark with a six-point activity ring or the first letter in the TUI. People use 20pt initials. Preserve the actual check outcome when marking a task complete.
 
 ## Motion, sound and haptics
 

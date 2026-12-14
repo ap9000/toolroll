@@ -72,6 +72,7 @@ import { agentInventoryOf } from "./welcome.js";
 import { acpModelsHere } from "../welcome-facts.js";
 import { acpChatModels } from "../agent-thread/acp-chat.js";
 import type { ServerRuntime } from "./runtime.js";
+import { pastConversation, pastConversations, pastIdOf } from "./past-conversations.js";
 import { SESSION_COOKIE, sessionWithinLifetime, type Who } from "./session.js";
 
 type JsonResponse = Parameters<typeof respond>[0];
@@ -838,13 +839,19 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     if (who.via !== "cookie" && !remote) return refusal(response, 403, "session");
     const keys = [...url.searchParams.keys()];
     const projectValues = url.searchParams.getAll("project");
-    if (keys.some(k => k !== "project") || projectValues.length > 1) return refusal(response, 400, "request");
+    if (keys.some(k => k !== "project" && k !== "past") || projectValues.length > 1 || url.searchParams.getAll("past").length > 1) return refusal(response, 400, "request");
+    // An earlier conversation (New conversation), read only, for this person signed in here; never someone else's.
+    const pastAsked = url.searchParams.has("past");
+    if (pastAsked && (who.via !== "cookie" || projectValues.length > 0)) return refusal(response, 400, "request");
     const proveCaller = (): boolean => {
       if (who.via === "cookie") return rereadBrowser(runtime, request, who) !== null;
       return who.principal !== undefined && admitRemoteTerminalRequest(request, store, who.principal, clock).ok;
     };
     if (!proveCaller()) return refusal(response, 403, "session");
-    let chatProject: string | null = null;
+    const pastId = pastIdOf(url.searchParams.get("past"));
+    const past = !pastAsked || pastId === null ? null : pastConversation(store, runtime, who.name, pastId);
+    if (pastAsked && past === null) return refusal(response, 404, "conversation");
+    let chatProject: string | null = past !== null && past.thread.scope.kind === "project" ? past.thread.scope.key : null;
     if (projectValues.length === 1 && projectValues[0] !== "") {
       const wanted = projectValues[0]!;
       if (!runtime.visible(wanted) || !runtime.managedRepos().includes(wanted)) return refusal(response, 404, "project");
@@ -887,8 +894,8 @@ export function createEngineHandlers(runtime: ServerRuntime) {
       : found !== null && !ceilingStale && found.approverGeneration === principal.generation
         ? found.id
         : null;
-    const canSend = !remote && session !== null;
-    const rows = runtime.leadConversationRows(who, principal, null, now, chatProject);
+    const canSend = !remote && session !== null && past === null;
+    const rows = runtime.leadConversationRows(who, principal, null, now, chatProject, past?.thread ?? null);
     // Re-proved after reading: a revoked session/token or changed standing receives nothing read.
     if (!proveCaller() || resolvePrincipal() === null) return remoteStands(ctx) ? refusal(response, 403, "session") : undefined;
     const problem = remote
@@ -898,12 +905,13 @@ export function createEngineHandlers(runtime: ServerRuntime) {
         : !canSend
           ? "Start a Lead conversation in the browser first."
           : notStarted ? null : rows.failure ?? null;
-    return sendChecked(response, 200, "leadChat", leadChatOf({
+    const earlier = remote ? [] : pastConversations(store, runtime, who.name).map(one => ({ id: one.id, title: one.title, place: one.place, at: one.at }));
+    return sendChecked(response, 200, "leadChat", { ...leadChatOf({
       room,
       session,
       leadName,
       canSend,
-      problem,
+      problem: past !== null ? null : problem,
       project: chatProject,
       messages: rows.messages,
       proposals: rows.proposals,
@@ -913,7 +921,7 @@ export function createEngineHandlers(runtime: ServerRuntime) {
       staleAsk: rows.staleAsk,
       asks: rows.asks,
       queue: rows.queue,
-    }));
+    }), earlier, past: past === null ? null : { id: past.thread.id, title: past.thread.scope.kind === "lead" ? "Earlier conversation" : `Earlier conversation · ${past.place ?? ""}`, endedAt: past.thread.closedAt ?? "" } });
   }
 
   /**

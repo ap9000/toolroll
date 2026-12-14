@@ -1297,6 +1297,30 @@ struct ToolrollCoreTests {
         #expect(read.messages[0].ask?.options == ["Keep subtle shadow", "Remove shadow"])
     }
 
+    @Test("A Lead read lists earlier conversations, an earlier one reads as past, and an older Mac's read has neither")
+    func leadEarlierConversations() throws {
+        let current = """
+        {"version":1,"room":"chat","session":7,"leadName":"Lead","canSend":true,"busy":false,"pendingProposals":0,"queued":[],"messages":[],
+         "earlier":[{"id":41,"title":"Fix the homepage corner","place":null,"at":"2026-12-13T18:00:00.000Z"},
+                    {"id":40,"title":"Release notes","place":"payments-api","at":"2026-12-12T09:00:00.000Z"}]}
+        """
+        let read = try JSONDecoder().decode(LeadChatResponse.self, from: Data(current.utf8))
+        #expect(read.earlier.map(\.id) == [41, 40])
+        #expect(read.earlier[1].place == "payments-api")
+        #expect(read.past == nil)
+        let past = """
+        {"version":1,"room":"chat","session":7,"leadName":"Lead","canSend":false,"busy":false,"pendingProposals":0,"queued":[],"messages":[],
+         "earlier":[],"past":{"id":41,"title":"Earlier conversation","endedAt":"2026-12-13T18:05:00.000Z"}}
+        """
+        let earlier = try JSONDecoder().decode(LeadChatResponse.self, from: Data(past.utf8))
+        #expect(earlier.past?.id == 41)
+        #expect(earlier.canSend == false)
+        let older = try JSONDecoder().decode(LeadChatResponse.self, from: Data(#"{"version":1,"room":"chat","messages":[]}"#.utf8))
+        #expect(older.earlier.isEmpty && older.past == nil)
+        #expect(ToolrollClient.leadChatPath(project: "/r/a b", past: nil) == "/engine/chat?project=/r/a%20b")
+        #expect(ToolrollClient.leadChatPath(project: "/r/a", past: 41) == "/engine/chat?past=41")
+    }
+
     @Test("Direct Chat demo fixtures include isolated branch, diff, and valid PNG artifact")
     func directChatDemoFixturesReady() throws {
         #expect(DemoFixtures.directChatThreads.count == 1)

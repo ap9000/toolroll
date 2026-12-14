@@ -186,6 +186,7 @@ import { changeLearning } from "../project-learning.js";
 import { listDecisions,recordDecision,retireDecision } from "../project-memory.js";
 import type { SavedSkill } from "../contracts/project-skills.js";
 import { changeSkills,effectiveSkillsForRepo,githubSkill,importSkill,reviseSkillTest,skillsView,testSkill,type SkillFile,type SkillsView } from "../project-skills.js";
+import { pluginLeftOutLines } from "../plugin-bundle-source.js";
 import { listSkillBundles, changeLibrarySkill, currentLibrary, dismissHeldBundleUpdate, enabledLibrarySkills, installSkillBundle, removeSkillBundle, importLibrarySkill, rollbackSkillBundle, setBundleAutoUpdate, setProjectSkillOptOut, skillLibraryView, sweepSkillBundleUpdates, type SkillLibraryView } from "../skill-library.js";
 import { LOCAL_SKILL_TOOLS, LOCAL_TOOL_LABELS, setLocalSkillSync, syncEnabledLocalTools, type LocalSkillTool } from "../skill-local-sync.js";
 import { signedIn } from "../oauth-run-token.js";
@@ -4083,7 +4084,8 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
           authorize,
           autoUpdate: body.get("autoUpdate") === "1",
         }, now);
-        said = res.bundle.heldCommit ? "Update held for review." : `Installed ${res.importedCount} skills from ${res.bundle.metadata?.name ?? res.bundle.repoName}.`;
+        said = res.bundle.heldCommit ? "Update held for review." : [`Installed ${res.importedCount} skills from ${res.bundle.metadata?.name ?? res.bundle.repoName}.`,
+          ...pluginLeftOutLines(res.skipped, res.bundle.metadata?.ignoredParts ?? [])].join(" ");
       } else if (action === "import-skill") {
         const method = body.get("method") ?? "paste";
         let files: SkillFile[], source: string;

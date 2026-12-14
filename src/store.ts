@@ -12645,6 +12645,38 @@ export class Store {
 
   getLeadThread(id: number): LeadThread | null { return this.mapOne("SELECT * FROM lead_thread WHERE id = ?", readLeadThread, id); }
 
+  /** New conversation: the approver's live thread in this scope closes with its words and cards kept (unlike `--end`,
+   * which deletes them), and the next message opens a fresh one. Its open proposals expire, as a ceiling change's do.
+   * Refused while a reply runs or a message waits in that thread; a thread with no messages stays as it is. */
+  startNewLeadThread(approver: string, scope: LeadThreadScope, now: Date): { ok: true; closed: number | null } | { ok: false; reason: "busy" } {
+    return this.transact(() => {
+      const live = this.liveLeadThreadFor(approver, scope);
+      if (live === null || !this.exists("SELECT 1 FROM lead_message WHERE thread = ? LIMIT 1", live.id)) return { ok: true as const, closed: null };
+      if (this.liveLeadTurnFor(approver)?.thread === live.id || this.exists("SELECT 1 FROM lead_queue WHERE thread = ? AND status IN ('queued','running') LIMIT 1", live.id)
+        || this.exists("SELECT 1 FROM lead_message WHERE thread = ? AND pending = 1 LIMIT 1", live.id)) return { ok: false as const, reason: "busy" as const };
+      this.runSql("UPDATE lead_thread SET closed_at = ? WHERE id = ? AND closed_at IS NULL", now.toISOString(), live.id);
+      this.runSql("UPDATE lead_proposal SET state = 'expired', resolved_at = ? WHERE thread = ? AND state IN ('drafting','pending')", now.toISOString(), live.id);
+      return { ok: true as const, closed: live.id };
+    });
+  }
+
+  /** The approver's earlier personal conversations (closed, words kept), newest first: each with its first words as a
+   * title. Ended ones (`--end`) have no words left and never list. Team threads list themselves. */
+  pastLeadThreads(approver: string, limit = 10): (LeadThread & { title: string; lastMessageAt: string })[] {
+    const rows = this.getAll(`SELECT t.*, (SELECT m.text FROM lead_message m WHERE m.thread = t.id AND m.role = 'operator' ORDER BY m.id LIMIT 1) AS first_words,
+        (SELECT MAX(m.created_at) FROM lead_message m WHERE m.thread = t.id) AS last_message_at
+      FROM lead_thread t WHERE t.approver = ? AND t.closed_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread = t.id)
+        AND EXISTS (SELECT 1 FROM lead_message m WHERE m.thread = t.id) ORDER BY t.closed_at DESC, t.id DESC LIMIT ?`, approver, Math.max(1, Math.min(50, limit)));
+    return rows.map(row => ({ ...readLeadThread(row), title: pastConversationTitle(optStr(row["first_words"])), lastMessageAt: String(row["last_message_at"] ?? row["closed_at"]) }));
+  }
+
+  /** One of the approver's earlier personal conversations, or null: someone else's, a team thread, still open, or ended. */
+  pastLeadThreadFor(approver: string, id: number): LeadThread | null {
+    if (!Number.isSafeInteger(id) || id <= 0) return null;
+    return this.mapOne(`SELECT * FROM lead_thread t WHERE t.id = ? AND t.approver = ? AND t.closed_at IS NOT NULL
+      AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread = t.id) AND EXISTS (SELECT 1 FROM lead_message m WHERE m.thread = t.id)`, readLeadThread, id, approver);
+  }
+
   /** `--end` and revocation: the thread's text and every proposal in it are
    * deleted; the thread row stays as closed metadata (when, whose). */
   closeLeadThreadsFor(approver: string, now: Date): number {
@@ -15496,6 +15528,13 @@ function readLeadThread(row: Record<string, unknown>): LeadThread {
            id: Number(row["id"]), approver: String(row["approver"]), ceilingDigest: String(row["ceiling_digest"]), openedAt: String(row["opened_at"]),
            lastTurnAt: optStr(row["last_turn_at"]), closedAt: optStr(row["closed_at"]), scope: scopeOfThread(optStr(row["scope_kind"]), optStr(row["scope_key"])),
          };
+}
+
+/** An earlier conversation's title: its first words on one line, clipped; "Conversation" when it has none of yours. */
+export function pastConversationTitle(words: string | null): string {
+  const line = (words ?? "").replace(/\s+/g, " ").trim();
+  if (line === "") return "Conversation";
+  return line.length <= 60 ? line : `${line.slice(0, 59).trimEnd()}…`;
 }
 
 function scopeOfThread(kind: string | null, key: string | null): LeadThreadScope { return (kind === "project" || kind === "task") && key !== null ? { kind, key } : LEAD_THREAD; }

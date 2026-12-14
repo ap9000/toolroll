@@ -175,6 +175,10 @@ test("unpatched Node SQLite banner shows once, dismisses into localStorage, and 
   await mount(initial);
   const banner = document.querySelector('[data-node-sqlite="3.50.4"]');
   expect(banner?.textContent).toContain(warning);
+  // One short line up front; the full fix sits in a closed "How to fix".
+  expect(banner?.querySelector(":scope > div > p")?.textContent).toBe("Your Node's SQLite 3.50.4 has a bug that can rarely damage Toolroll's database.");
+  expect(banner?.querySelector("details")?.open).toBe(false);
+  expect(banner?.querySelector("details")?.textContent).toContain(warning);
   const dismiss = banner?.querySelector<HTMLButtonElement>('button[aria-label="Dismiss the Node SQLite warning"]');
   expect(dismiss).not.toBeNull();
   await act(async () => { dismiss!.click(); });

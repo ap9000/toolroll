@@ -95,7 +95,9 @@ struct WorkHomeView: View {
                 .background(ToolrollPalette.paper)
             }
 
-            if store.showLeadConversation {
+            if store.showLeadConversation, let past = store.pastLeadChat {
+                PastLeadConversationView(store: store, chat: past)
+            } else if store.showLeadConversation {
                 activeLeadCanvas
             } else {
                 homeCanvas

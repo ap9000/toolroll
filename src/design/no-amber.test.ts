@@ -39,11 +39,15 @@ test("nothing outside the flow canvas zones names amber", () => {
   expect(hits(/amber/i, AMBER_WORD_HOMES, false)).toEqual([]);
 });
 
-test("the Needs you glyph follows ink independently of the action tint", () => {
+test("the Needs you status colour is token-driven and distinct from the other status roles", () => {
   const tokens = JSON.parse(readFileSync(join(SRC, "../design/tokens.json"), "utf8"));
-  expect(tokens.colors["status.needs"].web).toEqual(tokens.colors["text.primary"].web);
-  expect(tokens.colors["status.needs"].apple).toBe("primary");
-  expect(tokens.webCompatibility.needs).toBe("var(--tr-status-needs)");
+  expect(tokens.colors["status.needs"].apple).toBe("yellow");
+  expect(tokens.colors["status.needs"].web.light).toMatch(/^#[0-9a-f]{6}$/i);
+  expect(tokens.colors["status.needs"].web.dark).toMatch(/^#[0-9a-f]{6}$/i);
+  expect(tokens.webCompatibility.needs).toBe("var(--tr-text-primary)");
   expect(tokens.webCompatibility["needs-soft"]).toBe("var(--so-neutral-soft)");
   expect(tokens.colors.tint.web).not.toEqual(tokens.colors["status.needs"].web);
+  expect(tokens.colors["status.working"].web).not.toEqual(tokens.colors["status.needs"].web);
+  expect(tokens.colors["status.failed"].web).not.toEqual(tokens.colors["status.needs"].web);
+  expect(tokens.colors["status.done"].web).not.toEqual(tokens.colors["status.needs"].web);
 });

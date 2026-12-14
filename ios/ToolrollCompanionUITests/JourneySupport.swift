@@ -153,15 +153,18 @@ class JourneyCase: XCTestCase {
         XCTAssertEqual(toggle.value as? String, "1", "the switch didn't turn on", file: file, line: line)
     }
 
-    /// Opens the Work title's menu (projects, and the Macs when there are several). The title names the project scope
-    /// now, so it is the bar's one button that isn't a toolbar control.
-    func openTitleMenu(file: StaticString = #filePath, line: UInt = #line) {
-        let toolbar = ["Activity", "More", "Settings", "Back", "Done", "Cancel"]
+    /// Opens the title's menu: Work's (projects, and the Macs when there are several) or Lead's (conversations and the
+    /// lead's settings). The title is the bar's one button that isn't a toolbar control.
+    /// `expect`: an item the open menu shows (iOS 26 lists some menu items as buttons, not menu items).
+    func openTitleMenu(expect: String? = nil, file: StaticString = #filePath, line: UInt = #line) {
+        let toolbar = ["Activity", "More", "Settings", "Back", "Done", "Cancel", "Open on your Mac"]
         let title = app.navigationBars.firstMatch.buttons.matching(NSPredicate(format: "NOT (label IN %@) AND label != ''", toolbar)).firstMatch
         if !title.waitForExistence(timeout: 10) { dump("no-title-menu"); XCTFail("no title menu", file: file, line: line); return }
         // A title menu opened through accessibility sometimes needs a press rather than a tap.
         title.tap()
-        if !app.menuItems.firstMatch.waitForExistence(timeout: 2) { title.press(forDuration: 0.8) }
+        let opened = expect.map { app.buttons[$0].waitForExistence(timeout: 2) || app.menuItems[$0].exists }
+            ?? app.menuItems.firstMatch.waitForExistence(timeout: 2)
+        if !opened { title.press(forDuration: 0.8) }
     }
 
     func tap(_ label: String, timeout: TimeInterval = 20, file: StaticString = #filePath, line: UInt = #line) {

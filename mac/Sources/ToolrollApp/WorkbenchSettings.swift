@@ -2,6 +2,8 @@ import SwiftUI
 import ToolrollCore
 import ToolrollSharedUI
 import struct ToolrollShared.FastApprovals
+import struct ToolrollShared.NotificationChannelSettings
+import enum ToolrollShared.WorkStatusKind
 
 enum SettingsPane: String, CaseIterable {
     case general, appearance, agents, keyboard, notifications, connection
@@ -111,15 +113,78 @@ struct WorkbenchSettings: View {
         case .keyboard:
             KeyboardSettings(store: store)
         case .notifications:
-            Form {
+            notificationsForm
+        case .connection:
+            connection
+        }
+    }
+
+    private var notificationsForm: some View {
+        Form {
+            Section("Notifications") {
+                Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
+                    GridRow {
+                        Text("State")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Text("List badge")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .gridColumnAlignment(.center)
+                        Text("Notification")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .gridColumnAlignment(.center)
+                        Text("Dock badge")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .gridColumnAlignment(.center)
+                        Text("Sound")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .gridColumnAlignment(.center)
+                    }
+                    ForEach(WorkStatusKind.allCases) { kind in
+                        Divider().gridCellUnsizedAxes(.horizontal)
+                        GridRow {
+                            HStack(spacing: 8) {
+                                StatusGlyph(state: kind, animate: false)
+                                Text(kind.title)
+                                    .font(.body)
+                            }
+                            .frame(minWidth: 110, maxWidth: .infinity, alignment: .leading)
+                            notificationToggle(kind, keyPath: \.listBadge, label: "\(kind.title) list badge")
+                            notificationToggle(kind, keyPath: \.systemNotification, label: "\(kind.title) notification")
+                            notificationToggle(kind, keyPath: \.appBadge, label: "\(kind.title) dock badge")
+                            notificationToggle(kind, keyPath: \.sound, label: "\(kind.title) sound")
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 4)
+            }
+            Section {
                 Toggle("Only when something needs me", isOn: $store.onlyWhenNeeded)
                 Button("Pair phone…") { store.isPhonePairSheetOpen = true }
                 Button("Manage permissions…") { PermissionPanel.shared.show(store: store) }
             }
-            .formStyle(.grouped)
-        case .connection:
-            connection
         }
+        .formStyle(.grouped)
+    }
+
+    private func notificationToggle(
+        _ kind: WorkStatusKind,
+        keyPath: WritableKeyPath<NotificationChannelSettings, Bool>,
+        label: String
+    ) -> some View {
+        Toggle(label, isOn: Binding(
+            get: { store.notificationPreferences[kind][keyPath: keyPath] },
+            set: { store.notificationPreferences[kind][keyPath: keyPath] = $0 }
+        ))
+        .labelsHidden()
+        .toggleStyle(.checkbox)
+        .accessibilityLabel(label)
     }
 
     private var general: some View {

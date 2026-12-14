@@ -12,6 +12,10 @@ at the top: the lead's own, or a task's (**Ask Lead** on a task opens that task'
 being written. Messages you send from the phone wait in the same queue as the ones you send from your Mac, so
 nothing gets ahead of anything else.
 
+**New Conversation** in the title menu starts fresh in the same place. The previous conversation moves to **Earlier**
+with its words kept, and opens read only. The same action is **New conversation** in Chat on the web and
+**New Conversation** (⇧⌘N) on the Mac.
+
 - **Approvers only.** A viewer sees that the lead talks with approvers.
 - **Photos and files.** Tap **+** in the message box to attach photos (from your library or the camera), screenshots,
   pasted images, PDFs, or text, Markdown, JSON and log files: up to 4 photos and 3 files a message. Photos are resized

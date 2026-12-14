@@ -378,19 +378,48 @@ struct SettingsView: View {
 
     @ViewBuilder private var notifications: some View {
         if paired {
-            if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
-                Link(destination: url) {
-                    LabeledContent("Notification settings", value: alerts ?? "")
-                }.id("alerts")
-            }
-            Toggle("Only when something needs me", isOn: $appState.onlyWhenNeeded)
-            if appState.pushPreferencePending {
-                Button("Sync alerts with Mac") { Task { await appState.syncPushTokens() } }
+            Section {
+                if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
+                    Link(destination: url) {
+                        LabeledContent("Notification settings", value: alerts ?? "")
+                    }.id("alerts")
+                }
+                Toggle("Only when something needs me", isOn: $appState.onlyWhenNeeded)
+                if appState.pushPreferencePending {
+                    Button("Sync alerts with Mac") { Task { await appState.syncPushTokens() } }
+                }
             }
             SystemSurfacesSettingsSection()
         } else {
-            Text("Pair a Mac to receive notifications about your work.")
+            Section {
+                Text("Pair a Mac to receive notifications about your work.")
+                    .foregroundStyle(.secondary)
+            }
         }
+        // Only what this iPhone can honour. The Mac decides which pushes it sends, and iOS shows them as they arrive:
+        // per-state alert, sound and badge choices would only hold while the app is open, so they aren't offered here.
+        Section {
+            ForEach(WorkStatusKind.allCases) { kind in
+                Toggle(isOn: notificationBinding(kind, \.listBadge)) {
+                    Label {
+                        Text(kind.title)
+                    } icon: {
+                        StatusGlyph(state: kind, animate: false)
+                    }
+                }
+            }
+        } header: {
+            Text("Status in lists")
+        } footer: {
+            Text("These choose which states show a symbol in your lists. Needs you and Error alerts always reach this iPhone. Done and Working updates arrive as normal pushes unless Only when something needs me is on. Banners and sounds are set in Notification settings.")
+        }
+    }
+
+    private func notificationBinding(_ kind: WorkStatusKind, _ keyPath: WritableKeyPath<NotificationChannelSettings, Bool>) -> Binding<Bool> {
+        Binding(
+            get: { appState.notificationPreferences[kind][keyPath: keyPath] },
+            set: { appState.notificationPreferences[kind][keyPath: keyPath] = $0 }
+        )
     }
 
     private var appearanceSettings: some View {

@@ -769,7 +769,7 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/browser/chime.ts#createChime@1>see@1>window.setTimeout(_,CHIME_SETTLE_MS)@1>exclusively(_)@1": 2,
     "src/browser/live-task.tsx#ActivityLine@1": 1,
     "src/browser/team-chat.tsx#<module>": 1,
-    "src/browser/team-chat.tsx#TeamChat@1><anonymous>@12>execute(send,_).then(_)@1": 1,
+    "src/browser/team-chat.tsx#TeamChat@1><anonymous>@14>execute(send,_).then(_)@1": 1,
     "src/browser/team-chat.tsx#TeamChat@1>accept:useCallback(_,_)@1": 1,
     "src/browser/team-chat.tsx#TeamChat@1>send@1": 1,
     "src/browser/team-chat.tsx#restore@1": 1,

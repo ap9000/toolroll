@@ -205,7 +205,9 @@ describe("the CLI's --json contract", () => {
     // The welcome's agent check answers here, never this machine's real agent CLIs; nothing is a person at a terminal.
     const check = async () => ({ state: "signed-out" as const, mode: "subscription" as const, checkedAt: T0.toISOString() });
     const options = { databaseFile: db, now: T0, gitRunner: quickGit, releaseIo: offline, integrationIo: { env: {}, repos: [repo] }, laptopSeams: { home: dir },
-      easySeams: { check, terminal: false } } as Parameters<typeof runOperate>[3];
+      easySeams: { check, terminal: false },
+      // A patched SQLite, so the recorded keys never depend on which Node runs the test.
+      nodeSqlite: "3.53.4" } as Parameters<typeof runOperate>[3];
     const record = async (argv: readonly string[], run: (write: (line: string) => void) => Promise<number>) => {
       const lines: string[] = [];
       const code = await run(line => lines.push(line));

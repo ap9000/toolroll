@@ -1944,6 +1944,10 @@ final class CompanionAppState {
             Task { await syncPushTokens() }
         }
     }
+    /// Which states show their glyph in lists (iPhone-local). Push alerts, sounds and the app badge come from the Mac.
+    var notificationPreferences = NotificationStatePreferences.load() {
+        didSet { notificationPreferences.save() }
+    }
     var pushPreferencePending = false
 
     /// Sends a single alert or Live Activity token registration/unregistration over the active paired E2EE session.

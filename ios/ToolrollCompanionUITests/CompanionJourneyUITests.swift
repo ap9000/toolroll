@@ -158,7 +158,7 @@ final class CompanionJourneyUITests: JourneyCase {
     func openLeadTab() {
         let tab = app.tabBars.buttons["Lead"]
         if tab.waitForExistence(timeout: 20) { tab.tap() } else { tap("Lead") }
-        waitFor("Conversation:")
+        XCTAssertTrue(app.descendants(matching: .any)["Message"].firstMatch.waitForExistence(timeout: 20), "the Lead composer never appeared")
     }
 
     /// Lead cards still waiting on the person (ChatCardView's state, by identifier: its words follow the web's).
@@ -257,8 +257,8 @@ final class CompanionJourneyUITests: JourneyCase {
         // The message waits in the queue, the scripted lead answers with a pause card, and the phone can confirm it.
         reveal("I've prepared a pause", timeout: 60)
         dump("28-lead-reply-card")
-        // The newest card's own button (its label is "<action>: <card>"; Dismiss and the conversation title aside).
-        let pause = NSPredicate(format: "label CONTAINS %@ AND NOT (label BEGINSWITH %@) AND NOT (label BEGINSWITH %@) AND NOT (label BEGINSWITH %@)", ": ", "Dismiss", "Conversation", "More")
+        // The newest card's own button (its label is "<action>: <card>"; Dismiss and More aside).
+        let pause = NSPredicate(format: "label CONTAINS %@ AND NOT (label BEGINSWITH %@) AND NOT (label BEGINSWITH %@)", ": ", "Dismiss", "More")
         let confirm = app.buttons.matching(pause).allElementsBoundByIndex.last ?? app.buttons.matching(pause).firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 10))
         confirm.scrollIntoViewIfNeeded(in: app)
@@ -267,6 +267,28 @@ final class CompanionJourneyUITests: JourneyCase {
         confirm.tap()
         waitForWaitingCards(before - 1)
         shot("29-lead-reply-card-confirmed")
+    }
+
+    /// New Conversation keeps the earlier one: it moves to Earlier in the title menu at once, opens read only with its
+    /// words (titled by its first message), and Back returns to the fresh conversation (runs after test11).
+    func test11bNewConversationKeepsTheEarlierOne() throws {
+        launchLocked()
+        openLeadTab()
+        openTitleMenu(expect: "New Conversation")
+        shot("29d-lead-title-menu")
+        tap("New Conversation")
+        waitGone("I've prepared a pause")
+        openTitleMenu(expect: "New Conversation")
+        shot("29e-lead-title-menu-earlier")
+        tap("What should I look at first?")
+        waitFor("Back to Current Conversation")
+        reveal("What should I look at first?", timeout: 20)
+        let composer = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
+        XCTAssertFalse(composer.exists, "an earlier conversation has no composer")
+        shot("29f-lead-earlier-conversation")
+        tap("Back to Current Conversation")
+        waitGone("Back to Current Conversation")
+        XCTAssertTrue(composer.waitForExistence(timeout: 20), "the current conversation takes messages again")
     }
 
     func openSettings() {
@@ -278,7 +300,8 @@ final class CompanionJourneyUITests: JourneyCase {
     func test12bProjectLeadAndReset() throws {
         launchLocked()
         openLeadTab()
-        tap("Conversation:")
+        openTitleMenu(expect: "Lead Model and Projects…")
+        tap("Lead Model and Projects…")
         waitFor("All projects")
         shot("29b-threads")
         tap("models.scope")
@@ -290,7 +313,8 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("model.codex-subscription.default")
         waitGone("Using defaults")
         app.navigationBars.buttons.firstMatch.tap()
-        waitFor("Conversation: app")
+        XCTAssertTrue(app.navigationBars.firstMatch.staticTexts["app"].waitForExistence(timeout: 20)
+                      || app.navigationBars.firstMatch.buttons["app"].waitForExistence(timeout: 5), "the Lead title names the project")
 
         launchLocked()
         openSettings()

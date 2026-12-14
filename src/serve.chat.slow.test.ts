@@ -1946,6 +1946,59 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(store.activeLeadSession("alex")).toBeNull();
   });
 
+  test("New conversation keeps the earlier one: its words stay, it lists under Earlier and opens read only, only for its owner", async () => {
+    store.setChatConfig({ provider: "codex-subscription", model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
+    const cookie = await login();
+    const csrf = csrfFrom(await page(cookie));
+    // Nothing to keep yet: a new conversation changes nothing.
+    const empty = await w.postTo("/chat/mate/new", { cookie, origin: base, accept: "application/json" }, { csrf, return: "/chat" });
+    expect(empty.status).toBe(200);
+    expect(await empty.json()).toEqual({ ok: true, said: "New conversation.", past: null });
+    subscriptionAnswers.push({ text: "Hello.", calls: [], tokensIn: 10, tokensOut: 5, reportedCostMicrousd: null });
+    expect((await post(cookie, "/chat", { csrf, message: "Plan the launch", "request-session": "0" })).status).toBe(303);
+    await settle();
+    const first = store.liveLeadThreadFor("alex")!;
+    // A bearer caller is refused, as its neighbours /chat/mate/end and /chat/mate/stop are.
+    expect((await w.postTo("/chat/mate/new", { authorization: `Bearer ${approverToken}`, origin: base }, { return: "/chat" })).status).toBeGreaterThanOrEqual(400);
+    expect(store.liveLeadThreadFor("alex")?.id).toBe(first.id);
+    const started = await post(cookie, "/chat/mate/new", { csrf, return: "/chat" });
+    expect(started.status).toBe(303);
+    expect(started.headers.get("location")).toContain("/chat?said=");
+    // The words are kept; the thread is closed and no longer the live one.
+    expect(store.liveLeadThreadFor("alex")).toBeNull();
+    expect(store.listLeadMessages(first.id, 10).map(one => one.text)).toEqual(["Plan the launch", "Hello."]);
+    const listed = await (await fetch(url("/chat?format=workspace"), { headers: { cookie } })).json() as import("./browser-workspace.js").BrowserWorkspace;
+    expect(listed.conversation?.messages).toEqual([]);
+    expect(listed.conversation?.earlier).toEqual([{ id: first.id, title: "Plan the launch", place: null, at: expect.any(String), href: `/chat?past=${first.id}` }]);
+    // It opens read only in its own place.
+    const shown = await (await fetch(url(`/chat?past=${first.id}&format=workspace`), { headers: { cookie } })).json() as import("./browser-workspace.js").BrowserWorkspace;
+    expect(shown.conversation?.past).toMatchObject({ id: first.id, title: "Earlier conversation", current: "/chat" });
+    expect(shown.conversation?.messages.map(one => one.text)).toEqual(["Plan the launch", "Hello."]);
+    // The next message opens a fresh thread; the earlier one stays closed and listed.
+    subscriptionAnswers.push({ text: "Fresh.", calls: [], tokensIn: 10, tokensOut: 5, reportedCostMicrousd: null });
+    expect((await post(cookie, "/chat", { csrf, message: "Something else", "request-session": String(store.activeLeadSession("alex")?.id ?? 0) })).status).toBe(303);
+    await settle();
+    expect(store.liveLeadThreadFor("alex")?.id).not.toBe(first.id);
+    expect(store.pastLeadThreads("alex").map(one => one.id)).toEqual([first.id]);
+    // Someone else's, a made-up one, and a malformed id read as unavailable; the Mac's read refuses the same way.
+    const sam = addApprover(store, "sam", T0, { name: "alex", token: approverToken });
+    if (!sam.ok) throw new Error("sam");
+    const samCookie = (await fetch(url("/login"), { method: "POST", body: new URLSearchParams({ name: "sam", token: sam.token }), redirect: "manual" })).headers.get("set-cookie")!.split(";")[0]!;
+    for (const asked of [`/chat?past=${first.id}`, "/chat?past=99999", "/chat?past=abc"]) {
+      expect((await fetch(url(asked), { headers: { cookie: samCookie }, redirect: "manual" })).status, asked).toBe(404);
+    }
+    expect((await fetch(url(`/engine/chat?past=${first.id}`), { headers: { cookie: samCookie } })).status).toBe(404);
+    const mac = await (await fetch(url(`/engine/chat?past=${first.id}`), { headers: { cookie } })).json() as Record<string, unknown>;
+    expect(mac).toMatchObject({ canSend: false, past: { id: first.id }, earlier: [{ id: first.id, title: "Plan the launch" }] });
+    // A busy thread refuses: a reply running keeps the conversation where it is.
+    subscriptionAnswers.push(() => new Promise(() => undefined));
+    expect((await post(cookie, "/chat", { csrf, message: "Long one", "request-session": String(store.activeLeadSession("alex")!.id) })).status).toBe(303);
+    const live = store.liveLeadThreadFor("alex")!;
+    const busy = await w.postTo("/chat/mate/new", { cookie, origin: base, accept: "application/json" }, { csrf, return: "/chat" });
+    expect(busy.status).toBe(409);
+    expect(store.liveLeadThreadFor("alex")?.id).toBe(live.id);
+  });
+
   test("quiet page visits: no chat, task or project page view starts a session, thread or turn, or reaches the provider", async () => {
     store.setChatConfig({ provider: "codex-subscription", model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
     const cookie = await login();

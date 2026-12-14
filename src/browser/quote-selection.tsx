@@ -87,7 +87,8 @@ export function QuoteSelection({ reveal }: { reveal: () => void }) {
   useEffect(() => {
     const refresh = () => { setError(""); setQuote(selectedQuote()); };
     const key = (e: KeyboardEvent) => {
-      if (e.isComposing || !(e.metaKey || e.ctrlKey) || !e.shiftKey || e.key.toLowerCase() !== "q") return;
+      // ⌘' (Ctrl+' elsewhere), as Mail quotes. ⇧⌘Q is the Mac's Log Out and Ctrl+Shift+Q quits Chrome on Linux.
+      if (e.isComposing || !(e.metaKey || e.ctrlKey) || e.altKey || e.key !== "'") return;
       const value = selectedQuote();
       if (value) { e.preventDefault(); insert(value); }
     };

@@ -290,6 +290,26 @@ func chatHandoff() {
     #expect(CompanionHandoff.chatURL(consoleUrl: "javascript:alert(1)", thread: .lead) == nil)
 }
 
+@Test("An earlier conversation: its thread key round-trips, chat.read lists earlier ones, and a past read decodes read only")
+func earlierConversations() throws {
+    #expect(ChatThread(key: "past:42") == .past(42))
+    #expect(ChatThread(key: "past:x") == nil)
+    let encoded = try JSONEncoder().encode(ChatThread.past(42))
+    #expect(try JSONDecoder().decode(ChatThread.self, from: encoded) == .past(42))
+    #expect(String(data: encoded, encoding: .utf8)?.contains("\"kind\":\"past\"") == true)
+    let json = """
+    {"v":1,"key":"past:42","thread":{"kind":"past","id":42,"title":"Earlier conversation","endedAt":"2026-12-13T10:00:00.000Z"},
+     "leadName":"Lead","canSend":false,"problem":null,"busy":false,"earlier":false,"messages":[],
+     "conversations":[{"id":42,"title":"Plan the release","place":null,"at":"2026-12-13T09:00:00.000Z"},{"id":7,"bad":true}]}
+    """
+    let chat = try JSONDecoder().decode(PhoneChat.self, from: Data(json.utf8))
+    #expect(chat.thread.thread == .past(42))
+    #expect(chat.thread.endedAt == "2026-12-13T10:00:00.000Z")
+    #expect(chat.canSend == false)
+    #expect(chat.conversations.map(\.id) == [42])
+    #expect(CompanionHandoff.chatURL(consoleUrl: "http://127.0.0.1:4180", thread: .past(42))?.absoluteString == "http://127.0.0.1:4180/chat?past=42")
+}
+
 @Test("The demo lead saves a send once per key and streams its reply before it joins the conversation")
 func demoChatStreams() async throws {
     let source = DemoCompanionSource()

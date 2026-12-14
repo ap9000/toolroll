@@ -574,15 +574,57 @@ public actor ToolrollClient {
         return try await send(try makeRequest(path: "/api/handoff/terminals"), as: TermStateResponse.self)
     }
 
-    public func fetchLeadChat(project: String? = nil) async throws -> LeadChatResponse {
-        let path: String
+    public func fetchLeadChat(project: String? = nil, past: Int? = nil) async throws -> LeadChatResponse {
+        try await send(try makeRequest(path: Self.leadChatPath(project: project, past: past)), as: LeadChatResponse.self)
+    }
+
+    public static func leadChatPath(project: String?, past: Int?) -> String {
+        if let past { return "/engine/chat?past=\(past)" }
         if let project, !project.isEmpty,
            let enc = project.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-            path = "/engine/chat?project=\(enc)"
-        } else {
-            path = "/engine/chat"
+            return "/engine/chat?project=\(enc)"
         }
-        return try await send(try makeRequest(path: path), as: LeadChatResponse.self)
+        return "/engine/chat"
+    }
+
+    public func startNewLeadConversation(project: String?) async throws -> String {
+        var fields: [(String, String)] = [("return", "/chat")]
+        if let project, !project.isEmpty { fields.append(("project", project)) }
+        return try await sendFormAct(path: "/chat/mate/new", fields: fields, defaultDone: "New conversation.")
+    }
+
+    private struct TeamReply: Decodable {
+        struct Snapshot: Decodable {
+            let leads: [TeamLeadSummary]?
+            let canCreateLead: Bool?
+            let projects: [String]?
+        }
+        let ok: Bool
+        let message: String?
+        let snapshot: Snapshot?
+    }
+
+    public func fetchTeam() async throws -> TeamLeadsRead {
+        let reply = try await send(try makeRequest(path: "/api/team"), as: TeamReply.self)
+        guard reply.ok, let snapshot = reply.snapshot else { return TeamLeadsRead() }
+        return TeamLeadsRead(leads: snapshot.leads ?? [], canCreateLead: snapshot.canCreateLead ?? false, projects: snapshot.projects ?? [])
+    }
+
+    public func createTeamLead(name: String, projects: [String]) async throws -> String {
+        struct Body: Encodable {
+            struct Args: Encodable { let name: String; let instructions: String; let projects: [String]; let requestId: String }
+            let operation: String
+            let args: Args
+        }
+        let body = try JSONEncoder().encode(Body(operation: "create-lead",
+            args: .init(name: name, instructions: "", projects: projects, requestId: UUID().uuidString.lowercased())))
+        let request = try makeRequest(path: "/api/team", method: "POST", body: body, contentType: "application/json", includeMutationKey: true)
+        let (data, response) = try await session.data(for: request)
+        let reply = try? JSONDecoder().decode(TeamReply.self, from: data)
+        guard let http = response as? HTTPURLResponse, (200...299).contains(http.statusCode), reply?.ok == true else {
+            throw ToolrollClientError.refused(reply?.message ?? "The lead wasn't added.")
+        }
+        return reply?.message ?? "Lead created."
     }
 
     private func sendDirectChatForm<T: Decodable>(

@@ -24,17 +24,22 @@ struct ChatCardView: View {
     var onApprove: (() -> Void)? = nil
     @State private var confirmingStop = false
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     private var pending: Bool { card.state == "pending" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
+            // At accessibility text sizes the state goes under the title instead of beside it.
+            let heading = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+            heading {
                 Text(card.label)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(ToolrollTheme.ink)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 8)
+                if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
                 if let word = stateWord {
                     StatusLabel(word: word.text, tone: word.tone)
                         .accessibilityIdentifier(word.tone == .needs ? "chat.card.waiting" : "chat.card.state")
@@ -106,15 +111,19 @@ struct ChatCardView: View {
         if card.truncated {
             Button { onOpenOnMac(card.task) } label: { Label("Open on Mac", systemImage: "arrow.up.right") }
                 .buttonStyle(.bordered).buttonBorderShape(.capsule)
-                .font(.subheadline.weight(.semibold)).lineLimit(1).fixedSize()
+                .font(.subheadline.weight(.semibold)).modifier(ActionLabelFit(wraps: typeSize.isAccessibilitySize))
         } else if pending && !outcomeIsDone {
             VStack(alignment: .leading, spacing: 6) {
+                // At accessibility text sizes the two actions stack, so the row never runs past the screen's edge.
+                let actions = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(spacing: 14))
                 HStack(spacing: 14) {
-                    primary
-                    if let task = card.task {
-                        Button("Open task") { onOpenTask(task) }
-                            .buttonStyle(.borderless)
-                            .font(.subheadline)
+                    actions {
+                        primary
+                        if let task = card.task {
+                            Button("Open task") { onOpenTask(task) }
+                                .buttonStyle(.borderless)
+                                .font(.subheadline)
+                        }
                     }
                     Spacer(minLength: 0)
                     if let onDismiss {
@@ -167,8 +176,7 @@ struct ChatCardView: View {
             .buttonStyle(.borderedProminent)
             .buttonBorderShape(.capsule)
             .font(.subheadline.weight(.semibold))
-            .lineLimit(1)
-            .fixedSize()
+            .modifier(ActionLabelFit(wraps: typeSize.isAccessibilitySize))
             .disabled(!canAct)
             .accessibilityLabel("\(approvalAsksPasskey ? "\(approval.label) with passkey" : approval.label): \(card.label)")
             .accessibilityHint("Shows what your Mac would \(approval.label.lowercased()) first.")
@@ -185,15 +193,14 @@ struct ChatCardView: View {
             .buttonStyle(.borderedProminent)
             .buttonBorderShape(.capsule)
             .font(.subheadline.weight(.semibold))
-            .lineLimit(1)
-            .fixedSize()
+            .modifier(ActionLabelFit(wraps: typeSize.isAccessibilitySize))
             .disabled(!canAct)
             .accessibilityLabel("\(card.actionLabel ?? "Confirm"): \(card.label)")
             .accessibilityHint(card.isStop ? "Asks before stopping." : "Your Mac confirms it as your tap from this \(CompanionDeviceName.current).")
         } else {
             Button { onOpenOnMac(card.task) } label: { Label("Open on Mac", systemImage: "arrow.up.right") }
                 .buttonStyle(.bordered).buttonBorderShape(.capsule)
-                .font(.subheadline.weight(.semibold)).lineLimit(1).fixedSize()
+                .font(.subheadline.weight(.semibold)).modifier(ActionLabelFit(wraps: typeSize.isAccessibilitySize))
                 .accessibilityHint("This card can't be confirmed from this \(CompanionDeviceName.current).")
         }
     }
@@ -306,5 +313,18 @@ struct CardApprovalSheet: View {
             }
         }
         .presentationDetents([.large])
+    }
+}
+
+/// A card action's label stays on one line at its own width, except at accessibility text sizes, where it may wrap
+/// within the card instead of pushing past the screen's edge.
+private struct ActionLabelFit: ViewModifier {
+    let wraps: Bool
+    func body(content: Content) -> some View {
+        if wraps {
+            content.fixedSize(horizontal: false, vertical: true)
+        } else {
+            content.lineLimit(1).fixedSize()
+        }
     }
 }

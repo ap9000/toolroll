@@ -1593,9 +1593,11 @@ public struct LeadChatResponse: Codable, Sendable, Equatable {
     public let queued: [LeadQueuedMessage]
     public let messages: [LeadMessage]
     public let session: Int?
+    public let earlier: [LeadEarlierConversation]
+    public let past: LeadPastConversation?
 
     enum CodingKeys: String, CodingKey {
-        case version, room, busy, messages, problem, session, queued
+        case version, room, busy, messages, problem, session, queued, earlier, past
         case leadName = "lead_name"
         case canSend = "can_send"
         case pendingProposals = "pending_proposals"
@@ -1613,9 +1615,13 @@ public struct LeadChatResponse: Codable, Sendable, Equatable {
         pendingProposals: Int = 0,
         queued: [LeadQueuedMessage] = [],
         messages: [LeadMessage] = [],
-        session: Int? = nil
+        session: Int? = nil,
+        earlier: [LeadEarlierConversation] = [],
+        past: LeadPastConversation? = nil
     ) {
         self.session = session
+        self.earlier = earlier
+        self.past = past
         self.version = version
         self.room = room
         self.leadName = leadName
@@ -1646,6 +1652,63 @@ public struct LeadChatResponse: Codable, Sendable, Equatable {
         queued = (try? c.decodeIfPresent([LeadQueuedMessage].self, forKey: .queued)) ?? []
         messages = try c.decodeIfPresent([LeadMessage].self, forKey: .messages) ?? []
         session = try? c.decodeIfPresent(Int.self, forKey: .session)
+        earlier = (try? c.decodeIfPresent([LeadEarlierConversation].self, forKey: .earlier)) ?? []
+        past = try? c.decodeIfPresent(LeadPastConversation.self, forKey: .past)
+    }
+}
+
+public struct LeadEarlierConversation: Codable, Sendable, Equatable, Identifiable {
+    public let id: Int
+    public let title: String
+    public let place: String?
+    public let at: String
+
+    public init(id: Int, title: String, place: String? = nil, at: String) {
+        self.id = id
+        self.title = title
+        self.place = place
+        self.at = at
+    }
+}
+
+public struct LeadPastConversation: Codable, Sendable, Equatable {
+    public let id: Int
+    public let title: String
+    public let endedAt: String
+
+    enum CodingKeys: String, CodingKey { case id, title, endedAt }
+    private enum SnakeKeys: String, CodingKey { case endedAt = "ended_at" }
+
+    public init(id: Int, title: String, endedAt: String) {
+        self.id = id
+        self.title = title
+        self.endedAt = endedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let alt = try decoder.container(keyedBy: SnakeKeys.self)
+        id = try c.decode(Int.self, forKey: .id)
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? "Earlier conversation"
+        endedAt = (try? c.decodeIfPresent(String.self, forKey: .endedAt)) ?? (try? alt.decodeIfPresent(String.self, forKey: .endedAt)) ?? ""
+    }
+}
+
+public struct TeamLeadSummary: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let name: String
+    public let projects: [String]
+}
+
+public struct TeamLeadsRead: Sendable, Equatable {
+    public let leads: [TeamLeadSummary]
+    public let canCreateLead: Bool
+    public let projects: [String]
+
+    public init(leads: [TeamLeadSummary] = [], canCreateLead: Bool = false, projects: [String] = []) {
+        self.leads = leads
+        self.canCreateLead = canCreateLead
+        self.projects = projects
     }
 }
 

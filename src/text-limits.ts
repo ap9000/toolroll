@@ -235,8 +235,10 @@ export const TEXT_LIMITS = {
   skillSourceBytes: 500,
   skillPath: 240,
   skillBodyBytes: 64 * 1024,
-  skillFileBytes: 256 * 1024,
-  skillPackageBytes: 1024 * 1024,
+  /** Raised in 0.9.179 (from 256 KB and 1 MB) so larger skill packs install. Older runtimes read these sizes: reading
+   * never re-checks bytes. The selection and file-count limits stay, because older runtimes do check those on read. */
+  skillFileBytes: 1024 * 1024,
+  skillPackageBytes: 8 * 1024 * 1024,
   skillSelectionBytes: 2 * 1024 * 1024,
   skillSample: 800,
   skillSampleBytes: 4_000,

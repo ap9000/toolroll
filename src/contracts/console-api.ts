@@ -288,6 +288,7 @@ export const CONSOLE_FORMS = {
   leadMint: formContract("POST /chat/mate/mint", ["return", "ceiling-usd", "token", "follow"]),
   leadFollow: formContract("POST /chat/mate/follow", ["enabled", "return"]),
   leadEnd: formContract("POST /chat/mate/end", ["return"]),
+  leadNew: formContract("POST /chat/mate/new", ["return", "project", "task"]),
   leadStop: formContract("POST /chat/mate/stop", ["return", "turn"]),
   // The engine API's take-back is the same act, read the same way (a JSON body becomes these fields).
   leadReorder: formContract("POST /engine/chat/reorder", ["expected", "order", "task", "project"]),

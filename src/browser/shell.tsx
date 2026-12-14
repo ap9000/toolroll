@@ -15,7 +15,9 @@ import { STATE_WORDS } from "../agent-state-words.js";
 import { isPhone, openMenu, openOverlay } from "./ui/kit/behavior.js";
 import type { KitIcon } from "../design/kit.js";
 import { PostForm } from "./ui/index.js";
+import { statusStateOf } from "../design/kit.js";
 import { chimeOn, setChime } from "./chime.js";
+import { showListBadgeFor, useNotificationPreferences } from "./notifications.js";
 import { useLiveConnection } from "./live.js";
 import { ON_SERVER, useBrowserState } from "./render-env.js";
 
@@ -148,6 +150,7 @@ export function RailProjects({ workspace, states, current }: { workspace: Browse
   // Each project's figure is only ever the one Needs-you count for that project (never the summary's own sum): the
   // live snapshot's when it carries one, else the page's.
   const pageNeeds = (path: string) => workspace.needsYouByProject?.find(one => one.path === path)?.count ?? 0;
+  const notifPrefs = useNotificationPreferences();
   const rows = states !== null && states.length > 0
     ? states.filter(one => one.path !== null && !one.others).map(one => ({ state: one.state, key: one.path!, name: one.name, href: workHrefOf(one.path!), needs: one.needsYou ?? pageNeeds(one.path!) }))
     : workspace.projects.map(one => ({ state: null, key: one.path, name: one.name, href: workHrefOf(one.path), needs: pageNeeds(one.path) }));
@@ -157,12 +160,15 @@ export function RailProjects({ workspace, states, current }: { workspace: Browse
   const managing = new URL(workspace.path, "http://local").pathname.startsWith("/projects");
   return <nav aria-label="Projects" className="so-rail-projects" data-live data-sidebar-slot="projects">
     <p className="so-rail-h">Projects</p>
-    {rows.map(row => <a key={row.key} className="so-nav so-nav-sub" href={row.href} aria-current={row.key === current ? "true" : undefined} title={row.name}>
-      {row.state && row.state !== "idle"
-        ? <span className="so-project-state" title={STATE_WORDS[row.state]}><RowStatusGlyph tone={stateTone[row.state]} /><span className="k-sr">{STATE_WORDS[row.state]}</span></span>
-        : <KIcon name="folder" />}<span className="so-nav-l">{row.name}</span>
-      {row.needs > 0 && !workspace.sensitive && row.key !== repeated && <span className="so-nav-n k-num" aria-label={`${row.needs} ${row.needs === 1 ? "needs" : "need"} you`}>{row.needs}</span>}
-    </a>)}
+    {rows.map(row => {
+      const glyphState = row.state ? statusStateOf({ tone: stateTone[row.state] }) : "idle";
+      return <a key={row.key} className="so-nav so-nav-sub" href={row.href} aria-current={row.key === current ? "true" : undefined} title={row.name}>
+        {row.state && row.state !== "idle" && showListBadgeFor(glyphState, notifPrefs)
+          ? <span className="so-project-state" title={STATE_WORDS[row.state]}><RowStatusGlyph tone={stateTone[row.state]} state={glyphState} /><span className="k-sr">{STATE_WORDS[row.state]}</span></span>
+          : <KIcon name="folder" />}<span className="so-nav-l">{row.name}</span>
+        {row.needs > 0 && !workspace.sensitive && row.key !== repeated && <span className="so-nav-n k-num" aria-label={`${row.needs} ${row.needs === 1 ? "needs" : "need"} you`}>{row.needs}</span>}
+      </a>;
+    })}
     <a className="so-nav so-nav-sub so-nav-manage" href="/projects" aria-current={managing ? "page" : undefined} data-manage-projects><KIcon name="projects" small /><span className="so-nav-l">Manage projects</span></a>
   </nav>;
 }

@@ -1015,7 +1015,10 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
           </PostForm>
         </Alert>}
         {nodeSqlite !== null && <Alert className="so-update so-node-sqlite-notice" data-node-sqlite={nodeSqlite.sqlite}>
-          <p>{nodeSqlite.message}</p>
+          <div className="min-w-0">
+            <p>Your Node's SQLite {nodeSqlite.sqlite} has a bug that can rarely damage Toolroll's database.</p>
+            <details className="text-muted-foreground"><summary className="cursor-default">How to fix</summary><p className="mt-1 break-words">{nodeSqlite.message}</p></details>
+          </div>
           <KButton variant="ghost" iconOnly="x" label="Dismiss the Node SQLite warning" className="max-[761px]:size-11 max-[761px]:min-h-11" onClick={() => {
             setDismissedNodeSqlite(nodeSqlite.key);
             try { window.localStorage.setItem(NODE_SQLITE_DISMISSED_KEY, nodeSqlite.key); } catch { /* kept in memory for this tab */ }
