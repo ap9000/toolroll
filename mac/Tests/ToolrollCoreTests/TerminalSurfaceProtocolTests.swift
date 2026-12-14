@@ -4,7 +4,14 @@ import Testing
 @testable import ToolrollCore
 
 @MainActor
+private final class FocusedSurfaceTestWindow: NSWindow {
+    override var isKeyWindow: Bool { true }
+    override var isVisible: Bool { true }
+}
+
+@MainActor
 private final class MockSwapSurface: TerminalSurfaceProtocol {
+    var hasInputFocus: Bool { true }
     var cols: Int
     var rows: Int
     var cursorRow: Int = 0
@@ -174,6 +181,7 @@ struct TerminalSurfaceProtocolTests {
             socketFactory: { _ in socket }
         )
         swiftSession.attach(request: req, terminalId: "swap", taskId: nil, program: "shell", branch: "main")
+        swiftSession.applyControlFrame(text: #"{"t":"hello","cols":80,"rows":24,"program":"shell","ended":false}"#)
         swiftSession.feedBytes(Data("swift-term-hello\r\n".utf8))
         #expect(swiftSession.plainText().contains("swift-term-hello"))
         #expect(swiftSession.hostView != nil)
@@ -182,7 +190,8 @@ struct TerminalSurfaceProtocolTests {
             surface: VT100Emulator(cols: 80, rows: 24),
             socketFactory: { _ in SurfaceTestSocket() }
         )
-        vtSession.attach(request: req, terminalId: "swap-vt", taskId: nil, program: "shell", branch: "main")
+        vtSession.attach(request: req, terminalId: "swap", taskId: nil, program: "shell", branch: "main")
+        vtSession.applyControlFrame(text: #"{"t":"hello","cols":80,"rows":24,"program":"shell","ended":false}"#)
         vtSession.feedBytes(Data("vt100-hello\r\n".utf8))
         #expect(vtSession.plainText().contains("vt100-hello"))
         #expect(vtSession.hostView == nil)
@@ -380,6 +389,7 @@ struct TerminalSurfaceProtocolTests {
             socketFactory: { _ in socket }
         )
         session.attach(request: req, terminalId: "query-iso", taskId: nil, program: "claude", branch: "main")
+        session.applyControlFrame(text: #"{"t":"hello","cols":80,"rows":24,"program":"claude","ended":false}"#)
         session.feedBytes(Data("prompt".utf8))
         session.feedBytes(Data("\u{1B}[6n\u{1B}[c".utf8))
         for _ in 0..<20 { await Task.yield() }
@@ -422,6 +432,7 @@ struct TerminalSurfaceProtocolTests {
         let session = LiveTerminalSession(surface: surface, socketFactory: { _ in socket })
         let req = URLRequest(url: URL(string: "ws://127.0.0.1:4180/term/b2-strict/socket")!)
         session.attach(request: req, terminalId: "b2-strict", taskId: nil, program: "claude", branch: "main")
+        session.applyControlFrame(text: #"{"t":"hello","cols":80,"rows":24,"program":"claude","ended":false}"#)
 
         guard let tv = surface.swiftTermView else {
             Issue.record("Expected ToolrollTerminalNSView")
@@ -429,7 +440,7 @@ struct TerminalSurfaceProtocolTests {
         }
         tv.pasteHandler = { "echo poisoned\r" }
 
-        let window = NSWindow(
+        let window = FocusedSurfaceTestWindow(
             contentRect: NSRect(x: 0, y: 0, width: 640, height: 400),
             styleMask: [.titled],
             backing: .buffered,
@@ -531,6 +542,7 @@ struct TerminalSurfaceProtocolTests {
         let session = LiveTerminalSession(surface: surface, socketFactory: { _ in socket })
         let req = URLRequest(url: URL(string: "ws://127.0.0.1:4180/term/osc52/socket")!)
         session.attach(request: req, terminalId: "osc52", taskId: nil, program: "shell", branch: "main")
+        session.applyControlFrame(text: #"{"t":"hello","cols":80,"rows":24,"program":"shell","ended":false}"#)
 
         guard let tv = surface.swiftTermView else {
             Issue.record("Expected ToolrollTerminalNSView")
