@@ -36,6 +36,7 @@ public typealias TaskResultReport = ToolrollShared.TaskResultReport
 public typealias TaskResultHandoff = ToolrollShared.TaskResultHandoff
 public typealias TaskResultScreenshot = ToolrollShared.TaskResultScreenshot
 public typealias TaskResultResponse = ToolrollShared.TaskResultResponse
+public typealias TermExit = ToolrollShared.TermExit
 public typealias TerminalSummary = ToolrollShared.TerminalSummary
 public typealias TermProjectSummary = ToolrollShared.TermProjectSummary
 public typealias TermStateResponse = ToolrollShared.TermStateResponse

@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import ToolrollCore
 import ToolrollSharedUI
 
@@ -8,6 +9,17 @@ struct PaneSplitCanvasView<PrimaryContent: View>: View {
     @Bindable var store: WorkbenchStore
     @ViewBuilder let primaryContent: () -> PrimaryContent
 
+    private var usesTerminalFlushLayout: Bool {
+        guard store.paneWorkspace.zoomedPane == nil else {
+            if case .terminal = store.paneWorkspace.zoomedPane?.content { return true }
+            return store.paneWorkspace.zoomedPane?.content == .activeWork && store.showingStandaloneTerminal
+        }
+        return store.paneWorkspace.allLeaves.allSatisfy { pane in
+            if case .terminal = pane.content { return true }
+            return pane.content == .activeWork && store.showingStandaloneTerminal
+        }
+    }
+
     var body: some View {
         Group {
             if let zoomed = store.paneWorkspace.zoomedPane {
@@ -16,7 +28,7 @@ struct PaneSplitCanvasView<PrimaryContent: View>: View {
                 nodeView(store.paneWorkspace.root)
             }
         }
-        .padding(Self.paneGap)
+        .padding(usesTerminalFlushLayout ? 0 : Self.paneGap)
         .background(ToolrollPalette.ground)
     }
 
@@ -25,17 +37,20 @@ struct PaneSplitCanvasView<PrimaryContent: View>: View {
         case .leaf(let pane):
             return AnyView(paneCard(for: pane))
         case .split(_, let axis, let first, let second):
+            let flush = usesTerminalFlushLayout
             if axis == .horizontal {
                 return AnyView(
-                    HStack(spacing: Self.paneGap) {
+                    HStack(spacing: flush ? 0 : Self.paneGap) {
                         nodeView(first)
+                        if flush { HairlineDivider(vertical: true) }
                         nodeView(second)
                     }
                 )
             } else {
                 return AnyView(
-                    VStack(spacing: Self.paneGap) {
+                    VStack(spacing: flush ? 0 : Self.paneGap) {
                         nodeView(first)
+                        if flush { HairlineDivider() }
                         nodeView(second)
                     }
                 )
@@ -44,6 +59,18 @@ struct PaneSplitCanvasView<PrimaryContent: View>: View {
     }
 
     private func paneCard(for pane: WorkbenchPane) -> some View {
+        TerminalDropTarget(store: store, target: pane.id) {
+            if case .terminal = pane.content {
+                paneBody(for: pane, isFocused: pane.id == store.paneWorkspace.focusedPaneId)
+            } else if pane.content == .activeWork && store.showingStandaloneTerminal {
+                primaryContent()
+            } else {
+                framedPane(pane)
+            }
+        }
+    }
+
+    private func framedPane(_ pane: WorkbenchPane) -> some View {
         let isFocused = store.paneWorkspace.focusedPaneId == pane.id
         let isZoomed = store.paneWorkspace.zoomedPaneId == pane.id
         let header = paneHeaderInfo(for: pane)
@@ -71,7 +98,18 @@ struct PaneSplitCanvasView<PrimaryContent: View>: View {
         case .activeWork:
             primaryContent()
         case .terminal:
-            ContentUnavailableView("Terminal", systemImage: "terminal", description: Text("Open the terminal with ⌘T."))
+            LiveTerminalPaneView(
+                store: store,
+                session: store.paneTerminalSession(for: pane),
+                summary: store.paneTerminalSummary(for: pane),
+                inMainPane: true,
+                projectOverride: store.paneTerminalProject(pane),
+                threadKey: TerminalSessionStore.paneThreadKey(pane.id),
+                paneId: pane.id,
+                isFocused: isFocused,
+                onActivate: { store.focusPane(id: pane.id) }
+            )
+
         case .artifact:
             ArtifactPaneView(store: store, embeddedInCard: true)
         case .cliThread(let threadId):
@@ -81,11 +119,13 @@ struct PaneSplitCanvasView<PrimaryContent: View>: View {
                 ContentUnavailableView("Session unavailable", systemImage: "terminal")
             }
         case .agentChat(let threadId):
-            if let thread = store.chatThreads.first(where: { $0.id == threadId }) {
+            if threadId == store.selectedChatThreadId {
+                ContentUnavailableView("Open in the main pane", systemImage: "bubble.left")
+            } else if let thread = store.chatThreads.first(where: { $0.id == threadId }) {
                 AgentChatView(store: store, thread: thread, paneFocused: isFocused)
                     .id(thread.id)
             } else {
-                primaryContent()
+                ContentUnavailableView("Chat unavailable", systemImage: "bubble.left")
             }
         }
     }
@@ -129,6 +169,74 @@ struct PaneSplitCanvasView<PrimaryContent: View>: View {
         case let p where p.contains("codex"), let p where p.contains("openai"): "cpu"
         case let p where p.contains("gemini"): "wand.and.stars"
         default: "terminal"
+        }
+    }
+}
+
+struct TerminalDrag: Codable, Transferable {
+    let scope: UUID
+    let id: String
+    let pane: UUID?
+
+    static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(contentType: UTType(exportedAs: "app.toolroll.terminal-session"))
+            .visibility(.ownProcess)
+    }
+}
+
+struct TerminalDropTarget<Content: View>: View {
+    let store: WorkbenchStore
+    let target: UUID
+    @ViewBuilder var content: () -> Content
+    @State private var targeted = false
+    @State private var size = CGSize.zero
+
+    var body: some View {
+        content()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+            .overlay {
+                if targeted {
+                    VStack(spacing: 4) {
+                        hint("Right", symbol: "rectangle.split.2x1")
+                        hint("Below", symbol: "rectangle.split.1x2").frame(height: size.height / 3)
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+            .dropDestination(for: TerminalDrag.self) { items, point in
+                guard items.count == 1, let item = items.first, item.scope == store.terminalDragScope,
+                      size.height > 0 else { return false }
+                return store.moveTerminal(item.id, from: item.pane, beside: target,
+                                          axis: point.y >= size.height * 2 / 3 ? .vertical : .horizontal)
+            } isTargeted: { targeted = $0 }
+    }
+
+    private func hint(_ title: String, symbol: String) -> some View {
+        Label(title, systemImage: symbol).font(.headline)
+            .padding(8).background(ToolrollPalette.paper, in: Capsule())
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(ToolrollPalette.signalSoft)
+    }
+}
+
+struct TerminalPaneMenu: View {
+    let store: WorkbenchStore
+    let id: String
+    var pane: UUID? = nil
+
+    var body: some View {
+        let target = pane == nil ? store.paneWorkspace.focusedPaneId :
+            store.paneWorkspace.allLeaves.first(where: { $0.content == .activeWork })?.id
+        if let target {
+            Menu("Open in pane") {
+                Button("Right", systemImage: "rectangle.split.2x1") {
+                    store.moveTerminal(id, from: pane, beside: target, axis: .horizontal)
+                }
+                Button("Below", systemImage: "rectangle.split.1x2") {
+                    store.moveTerminal(id, from: pane, beside: target, axis: .vertical)
+                }
+            }
         }
     }
 }

@@ -32,6 +32,15 @@ jobs:
         with:
           node-version: "24.22"
           check-latest: true
+      - name: Cache verified GhosttyKit xcframework
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm/artifacts
+            ~/Library/Caches/org.swift.swiftpm/repositories/libghostty-spm-97da710c
+          key: ghosttykit-v1-${{ hashFiles('mac/scripts/seed-ghostty.sh', 'mac/Package.resolved') }}
+      - name: Seed verified GhosttyKit xcframework
+        run: bash mac/scripts/seed-ghostty.sh --fetch
       - name: Assemble the verification app before importing credentials
         run: bash mac/build-app.sh --universal --prepare-computer-use-verification
       - name: Sign with the release identity and hardened runtime

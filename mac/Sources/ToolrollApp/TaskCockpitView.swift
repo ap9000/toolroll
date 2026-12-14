@@ -48,6 +48,7 @@ public struct TaskCockpitView: View {
     @State private var highlightedSection: String? = nil
     @State private var selectedAgentStepKey: String? = nil
     @State private var setupCommandDraft: String = ""
+    @State private var showingOutput = false
     @State private var showAgentWorkLog: Bool = false
     @State private var followUpDrafts: [[String]: ComposerDraft] = [:]
     @State private var selectedEvidenceShot: TaskEvidenceShotPreview? = nil
@@ -70,118 +71,21 @@ public struct TaskCockpitView: View {
                 }
 
                 if store.taskViewMode == .terminal {
-                    LiveTerminalPaneView(
-                        store: store,
-                        session: store.terminalSession,
-                        inMainPane: true,
-                        isFocused: !store.paneWorkspace.isSplit || store.paneWorkspace.isPrimaryWorkFocused
-                    )
+                    taskTerminalPane(row)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ScrollViewReader { proxy in
-                        if (row.check != nil || store.stepCards?.check != nil) &&
-                            store.stepCards?.review == nil && store.taskResult?.handoff == nil {
-                            let checks = row.checkSummary(steps: store.stepCards)
-                            StatusChip(tone: checks.tone, label: checks.label).padding(8)
-                        }
-                        if row.status != .running, let cards = store.stepCards?.cards, !cards.isEmpty {
-                            pipelineStepperBar(cards: cards, proxy: proxy)
-                            HairlineDivider()
-                        }
-
-                        if let overview = store.taskOverview,
-                           overview.taskId == row.id,
-                           let nowDoing = overview.nowDoing {
-                            livingNowDoingStrip(nowDoing)
-                            HairlineDivider()
-                        }
-
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 18) {
-                                if let moved = movedInfo(for: row) {
-                                    movedToRoadmapBanner(moved)
-                                        .id("moved-to-roadmap-card")
-                                }
-
-                                if let overview = store.taskOverview,
-                                   overview.taskId == row.id,
-                                   hasLivingOverviewBody(overview) {
-                                    livingOverviewCard(row: row, overview: overview)
-                                        .id("living-overview-card")
-                                }
-
-                                if let question = store.stepCards?.question ?? row.need?.question {
-                                    questionCard(row: row, question: question)
-                                        .id("question-card")
-                                }
-
-                                if let result = store.taskResult, let report = result.report {
-                                    scoutReportSection(row: row, result: result, report: report)
-                                        .id("review-card")
-                                } else if let result = store.taskResult,
-                                          result.handoff != nil || !result.screenshots.isEmpty {
-                                    codeResultSection(row: row, result: result)
-                                        .id("review-card")
-                                } else if let review = store.stepCards?.review {
-                                    resultReviewCard(row: row, review: review)
-                                        .id("review-card")
-                                }
-
-                                if let card = store.approvalCard {
-                                    inAppApprovalCard(row: row, card: card)
-                                        .id("approval-card")
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                                .strokeBorder(
-                                                    highlightedSection == "approval-card" ? ToolrollPalette.signal.opacity(0.55) : Color.clear,
-                                                    lineWidth: 1.5
-                                                )
-                                                .animation(.easeInOut(duration: 0.25), value: highlightedSection)
-                                        )
-                                } else if movedInfo(for: row) == nil,
-                                          row.status == .needs,
-                                          (store.stepCards?.question ?? row.need?.question) == nil,
-                                          store.stepCards?.review == nil,
-                                          store.taskResult?.report == nil,
-                                          store.stepCards?.planStopped == nil {
-                                    fallbackApprovalCard(taskId: row.id, summary: row.ask ?? row.need?.ask ?? "Approval waiting on this task.")
-                                        .id("approval-card")
-                                }
-
-                                if let stopped = store.stepCards?.planStopped {
-                                    planStoppedCard(stopped)
-                                        .id("recovery-card")
-                                } else if let failure = store.stepCards?.failure {
-                                    failureCard(failure)
-                                        .id("recovery-card")
-                                }
-
-                                if let held = store.stepCards?.held {
-                                    heldBanner(held)
-                                }
-
-                                if row.status == .running, let steps = store.stepCards, steps.task.id == row.id {
-                                    runningTimeline(steps, proxy: proxy)
-                                }
-
-                                multiAgentActivitySection(row: row)
-                                    .id("agent-activity")
-
-                                if let cands = store.candidatesResponse?.candidates, !cands.isEmpty {
-                                    candidatesSection(taskId: row.id, candidates: cands)
-                                        .id("candidates-card")
-                                }
+                } else if store.taskViewMode == .split {
+                    HSplitView {
+                        taskActivityPane(row)
+                            .frame(minWidth: 340, maxWidth: .infinity, maxHeight: .infinity)
+                        taskTerminalPane(row, onCloseSplit: {
+                            withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
+                                store.setTaskViewMode(.activity)
                             }
-                            .padding(.horizontal, 22)
-                            .padding(.top, 18)
-                            .padding(.bottom, 22)
-                            .frame(maxWidth: 860, alignment: .leading)
-                            .frame(maxWidth: .infinity, alignment: .center)
-                        }
-                        if store.stepCards?.movedToRoadmap == nil && row.movedToRoadmap == nil {
-                            composerBar(taskId: row.id)
-                        }
+                        })
+                        .frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity)
                     }
+                } else {
+                    taskActivityPane(row)
                 }
             } else {
                 emptyState
@@ -201,6 +105,7 @@ public struct TaskCockpitView: View {
             expandedCheckIds.removeAll()
             selectedAgentStepKey = nil
             showAgentWorkLog = false
+            showingOutput = false
             followUpDrafts.removeAll()
             selectedEvidenceShot = nil
             confirmIrreversible = nil
@@ -279,6 +184,128 @@ public struct TaskCockpitView: View {
         }
     }
 
+    private func taskTerminalPane(_ row: WorkRow, onCloseSplit: (() -> Void)? = nil) -> some View {
+        LiveTerminalPaneView(
+            store: store,
+            session: store.terminalSession(forTaskId: row.id),
+            summary: store.terminalSummary(forId: store.taskTerminalId(row.id)),
+            inMainPane: true,
+            projectOverride: row.project,
+            threadKey: TerminalSessionStore.taskThreadKey(row.id),
+            onCloseSplit: onCloseSplit,
+            isFocused: !store.paneWorkspace.isSplit || store.paneWorkspace.isPrimaryWorkFocused
+        )
+    }
+
+    private func taskActivityPane(_ row: WorkRow) -> some View {
+        VStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                if (row.check != nil || store.stepCards?.check != nil) &&
+                    store.stepCards?.review == nil && store.taskResult?.handoff == nil {
+                    let checks = row.checkSummary(steps: store.stepCards)
+                    StatusChip(tone: checks.tone, label: checks.label).padding(8)
+                }
+                if row.status != .running, let cards = store.stepCards?.cards, !cards.isEmpty {
+                    pipelineStepperBar(cards: cards, proxy: proxy)
+                    HairlineDivider()
+                }
+
+                if let overview = store.taskOverview,
+                   overview.taskId == row.id,
+                   let nowDoing = overview.nowDoing {
+                    livingNowDoingStrip(nowDoing)
+                    HairlineDivider()
+                }
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        if let moved = movedInfo(for: row) {
+                            movedToRoadmapBanner(moved)
+                                .id("moved-to-roadmap-card")
+                        }
+
+                        if let overview = store.taskOverview,
+                           overview.taskId == row.id,
+                           hasLivingOverviewBody(overview) {
+                            livingOverviewCard(row: row, overview: overview)
+                                .id("living-overview-card")
+                        }
+
+                        if let question = store.stepCards?.question ?? row.need?.question {
+                            questionCard(row: row, question: question)
+                                .id("question-card")
+                        }
+
+                        if let result = store.taskResult, let report = result.report {
+                            scoutReportSection(row: row, result: result, report: report)
+                                .id("review-card")
+                        } else if let result = store.taskResult,
+                                  result.handoff != nil || !result.screenshots.isEmpty {
+                            codeResultSection(row: row, result: result)
+                                .id("review-card")
+                        } else if let review = store.stepCards?.review {
+                            resultReviewCard(row: row, review: review)
+                                .id("review-card")
+                        }
+
+                        if let card = store.approvalCard {
+                            inAppApprovalCard(row: row, card: card)
+                                .id("approval-card")
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                        .strokeBorder(
+                                            highlightedSection == "approval-card" ? ToolrollPalette.signal.opacity(0.55) : Color.clear,
+                                            lineWidth: 1.5
+                                        )
+                                        .animation(.easeInOut(duration: 0.25), value: highlightedSection)
+                                )
+                        } else if movedInfo(for: row) == nil,
+                                  row.status == .needs,
+                                  (store.stepCards?.question ?? row.need?.question) == nil,
+                                  store.stepCards?.review == nil,
+                                  store.taskResult?.report == nil,
+                                  store.stepCards?.planStopped == nil {
+                            fallbackApprovalCard(taskId: row.id, summary: row.ask ?? row.need?.ask ?? "Approval waiting on this task.")
+                                .id("approval-card")
+                        }
+
+                        if let stopped = store.stepCards?.planStopped {
+                            planStoppedCard(stopped)
+                                .id("recovery-card")
+                        } else if let failure = store.stepCards?.failure {
+                            failureCard(failure)
+                                .id("recovery-card")
+                        }
+
+                        if let held = store.stepCards?.held {
+                            heldBanner(held)
+                        }
+
+                        if row.status == .running, let steps = store.stepCards, steps.task.id == row.id {
+                            runningTimeline(steps, proxy: proxy)
+                        }
+
+                        multiAgentActivitySection(row: row)
+                            .id("agent-activity")
+
+                        if let cands = store.candidatesResponse?.candidates, !cands.isEmpty {
+                            candidatesSection(taskId: row.id, candidates: cands)
+                                .id("candidates-card")
+                        }
+                    }
+                    .padding(.horizontal, 22)
+                    .padding(.top, 18)
+                    .padding(.bottom, 22)
+                    .frame(maxWidth: 860, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                }
+                if store.stepCards?.movedToRoadmap == nil && row.movedToRoadmap == nil {
+                    composerBar(taskId: row.id)
+                }
+            }
+        }
+    }
+
     private func performCockpitStepUp(_ kind: CockpitStepUpPrompt.Kind, password: String) async -> String? {
         switch kind {
         case .approvePlan:
@@ -349,7 +376,7 @@ public struct TaskCockpitView: View {
         .labelsHidden()
         .pickerStyle(.segmented)
         .fixedSize()
-        .help("Activity: multi-agent runs, plan & approvals · Shell: interactive worktree shell (⌘T)")
+        .help("Activity, Terminal (⌘T), or side-by-side Split (⌥⌘T)")
     }
 
     private func branchCopyPill(branch: String, maxWidth: CGFloat) -> some View {
@@ -562,11 +589,11 @@ public struct TaskCockpitView: View {
                 store.openTaskArtifact()
             }
             if !isMoved {
-                Button("Open Raw Terminal (⌘T)") {
+                Button("Open Terminal (⌘T)") {
                     store.setTaskViewMode(.terminal)
                 }
-                Button("Attach Terminal in Side Drawer") {
-                    Task { await store.attachOrStartTerminal(taskId: row.id, program: "shell", openDrawer: true) }
+                Button("Open in terminal drawer") {
+                    store.showTaskDrawer(row.id)
                 }
                 Divider()
                 if store.stepCards?.planStopped?.again != nil || store.stepCards?.plan != nil {
@@ -1985,7 +2012,7 @@ public struct TaskCockpitView: View {
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
                 }
                 Button("Open Live") {
-                    store.taskViewMode = .terminal
+                    store.setTaskViewMode(.terminal)
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
                 Button("Discard") {
@@ -2076,7 +2103,7 @@ public struct TaskCockpitView: View {
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
                 }
                 Button("Open Live") {
-                    store.taskViewMode = .terminal
+                    store.setTaskViewMode(.terminal)
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
                 Button("Discard") {
@@ -2116,7 +2143,7 @@ public struct TaskCockpitView: View {
                 }
                 .buttonStyle(KitButtonStyle(.primary, compact: true))
                 Button("Open Live") {
-                    store.taskViewMode = .terminal
+                    store.setTaskViewMode(.terminal)
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
                 Button("Discard") {
@@ -2937,79 +2964,90 @@ public struct TaskCockpitView: View {
                         .padding(.bottom, 2)
                 }
 
-                ForEach(Array(timeline.items.suffix(40))) { item in
-                    switch item {
-                    case .message(_, let text):
-                        NativeMarkdownView(markdown: text, compact: true, bodyFontSize: 13)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                Picker("Run view", selection: $showingOutput) {
+                    Text("Activity").tag(false)
+                    Text("Output").tag(true)
+                }
+                .pickerStyle(.segmented).labelsHidden().fixedSize()
 
-                    case .step(_, let kind, let summary, let status, let outputPreview):
-                        VStack(alignment: .leading, spacing: 4) {
-                            HStack(spacing: 7) {
-                                liveStepStatusIcon(status)
-                                Text(kind)
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(ToolrollPalette.muted)
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 3))
-                                Text(summary)
-                                    .font(.system(size: 11.5, design: .monospaced))
-                                    .foregroundStyle(ToolrollPalette.ink)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                Spacer(minLength: 0)
+                if showingOutput {
+                    AgentOutputView(records: records, isRunning: isRunning)
+                        .id(runId)
+                } else {
+                    ForEach(Array(timeline.items.suffix(40))) { item in
+                        switch item {
+                        case .message(_, let text):
+                            NativeMarkdownView(markdown: text, compact: true, bodyFontSize: 13)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                        case .step(_, let kind, let summary, let status, let outputPreview):
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 7) {
+                                    liveStepStatusIcon(status)
+                                    Text(kind)
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(ToolrollPalette.muted)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 2)
+                                        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 3))
+                                    Text(summary)
+                                        .font(.system(size: 11.5, design: .monospaced))
+                                        .foregroundStyle(ToolrollPalette.ink)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                    Spacer(minLength: 0)
+                                }
+                                if !outputPreview.isEmpty {
+                                    Text(outputPreview.joined(separator: " · "))
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(ToolrollPalette.muted)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                        .padding(.leading, 20)
+                                }
                             }
-                            if !outputPreview.isEmpty {
-                                Text(outputPreview.joined(separator: " · "))
+
+                        case .hiddenSteps(_, let kind, let count, let failedCount, let runningCount):
+                            let label = LiveActivityItem.hiddenStepLabel(
+                                kind: kind,
+                                count: count,
+                                failedCount: failedCount,
+                                runningCount: runningCount
+                            )
+                            let status: LiveStepStatus = failedCount > 0 ? .failed : (runningCount > 0 ? .running : .succeeded)
+                            HStack(spacing: 6) {
+                                Image(systemName: kind == "command" ? "terminal" : "wrench")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(ToolrollPalette.muted)
+                                Text(label)
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(ToolrollPalette.muted)
+                                liveStepStatusIcon(status)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3.5)
+                            .background(ToolrollPalette.raised.opacity(0.75), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                    .strokeBorder(ToolrollPalette.line, lineWidth: 1)
+                            )
+                            .help("Shell command text is hidden by Toolroll's default project privacy setting so secrets aren't logged. Enable 'Show commands in the live view' in Settings → Project to view full commands on future runs.")
+
+                        case .output(_, let ok, let lines):
+                            HStack(spacing: 6) {
+                                Text(ok ? "✓" : "✗")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(ok ? ToolrollPalette.muted : ToolrollPalette.danger)
+                                Text(lines.joined(separator: " · "))
                                     .font(.system(size: 11))
                                     .foregroundStyle(ToolrollPalette.muted)
                                     .lineLimit(1)
-                                    .truncationMode(.tail)
-                                    .padding(.leading, 20)
                             }
+                            .padding(.leading, 8)
                         }
-
-                    case .hiddenSteps(_, let kind, let count, let failedCount, let runningCount):
-                        let label = LiveActivityItem.hiddenStepLabel(
-                            kind: kind,
-                            count: count,
-                            failedCount: failedCount,
-                            runningCount: runningCount
-                        )
-                        let status: LiveStepStatus = failedCount > 0 ? .failed : (runningCount > 0 ? .running : .succeeded)
-                        HStack(spacing: 6) {
-                            Image(systemName: kind == "command" ? "terminal" : "wrench")
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(ToolrollPalette.muted)
-                            Text(label)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(ToolrollPalette.muted)
-                            liveStepStatusIcon(status)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3.5)
-                        .background(ToolrollPalette.raised.opacity(0.75), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .strokeBorder(ToolrollPalette.line, lineWidth: 1)
-                        )
-                        .help("Shell command text is hidden by Toolroll's default project privacy setting so secrets aren't logged. Enable 'Show commands in the live view' in Settings → Project to view full commands on future runs.")
-
-                    case .output(_, let ok, let lines):
-                        HStack(spacing: 6) {
-                            Text(ok ? "✓" : "✗")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(ok ? ToolrollPalette.muted : ToolrollPalette.danger)
-                            Text(lines.joined(separator: " · "))
-                                .font(.system(size: 11))
-                                .foregroundStyle(ToolrollPalette.muted)
-                                .lineLimit(1)
-                        }
-                        .padding(.leading, 8)
                     }
-                }
 
+                }
                 if !subagents.isEmpty {
                     HairlineDivider()
                         .padding(.top, 4)
@@ -3553,6 +3591,67 @@ private struct OverviewActionFlowLayout: Layout {
             subview.place(at: CGPoint(x: currentX, y: currentY), proposal: ProposedViewSize(size))
             currentX += size.width + spacing
             lineHeight = max(lineHeight, size.height)
+        }
+    }
+}
+
+struct AgentOutputView: View {
+    let records: [LiveAgentRecord]
+    let isRunning: Bool
+
+    static func transcript(_ records: [LiveAgentRecord]) -> String {
+        let limit = 128 * 1024
+        var remaining = limit
+        var chunks: [String] = []
+        for record in records.reversed() {
+            let lines: [String]
+            switch record.k {
+            case "step":
+                let action = [record.target, record.detail, record.desc].compactMap { $0 }.first { !$0.isEmpty }
+                lines = [action.map { record.kind == "command" ? "$ " + $0 : $0 } ?? "Command hidden"]
+            case "done":
+                lines = record.out + (record.ok == false ? ["Command failed"] : [])
+            case "say": lines = record.textLines
+            case "end", "over": lines = [record.ok == false ? "Run failed" : "Run ended"]
+            case "skip", "skipped": lines = [record.detail ?? "Earlier output skipped"]
+            default: continue
+            }
+            for line in lines.reversed() {
+                let text = line.unicodeScalars.suffix(remaining).filter {
+                    $0 == "\n" || $0 == "\t" || !CharacterSet.controlCharacters.contains($0)
+                }
+                chunks.append(String(text))
+                remaining -= text.count + 1
+                if remaining <= 0 { break }
+            }
+            if remaining <= 0 { break }
+        }
+        if remaining <= 0 || records.count >= 2000 { chunks.append("Earlier output omitted") }
+        return chunks.reversed().joined(separator: "\n")
+    }
+
+    var body: some View {
+        let text = Self.transcript(records)
+        VStack(alignment: .leading, spacing: 6) {
+            Label("Read only", systemImage: "eye").font(.callout).foregroundStyle(.secondary)
+            ScrollViewReader { proxy in
+                GeometryReader { area in
+                    ScrollView([.horizontal, .vertical]) {
+                        Text(verbatim: text.isEmpty ? (isRunning ? "Waiting for output…" : "No output recorded") : text)
+                            .font(.system(size: 12, design: .monospaced))
+                            .foregroundStyle(ToolrollPalette.terminal.terminalForeground)
+                            .textSelection(.enabled)
+                            .padding(12)
+                            .frame(minWidth: area.size.width, minHeight: area.size.height, alignment: .topLeading)
+                            .id("agent-output")
+                    }
+                    .onChange(of: records.last?.id, initial: true) { _, _ in
+                        if isRunning { proxy.scrollTo("agent-output", anchor: .bottomLeading) }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: 180, maxHeight: 360, alignment: .topLeading)
+            .background(ToolrollPalette.terminal.terminalBackground)
         }
     }
 }

@@ -228,15 +228,10 @@ struct AgentsSection: View {
 
         if let title = store.activeAgentSetupTitle {
             Section(title) {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        ForEach(store.terminalSession.renderLines) { line in
-                            Text(line.plainText).font(.callout.monospaced())
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
+                if let setupSession = store.activeAgentSetupSession {
+                    TerminalSurfaceHostView(session: setupSession)
+                        .frame(height: 200)
                 }
-                .frame(height: 150)
                 Button("Check status") { Task { await store.finishAgentSetupAndRecheck() } }
             }
         }

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -16,14 +16,37 @@ const exceptions = new Map([
   // Permissive, no attribution in binaries required beyond the notice; common across the Rust ecosystem.
   ["cargo:foldhash@0.2.0", "Zlib"],
   ["cargo:unicode-ident@1.0.27", "(MIT OR Apache-2.0) AND Unicode-3.0"],
+  // Fonts embedded inside the pinned GhosttyKit static archive (fallback only; SF Mono is primary).
+  // Full OFL-1.1 text and Nerd Fonts glyph attribution ship in THIRD_PARTY_NOTICES.md.
+  ["ghosttykit-font:jetbrains-mono@2.304", "OFL-1.1"],
+  ["ghosttykit-font:inconsolata@3.001", "OFL-1.1"],
+  ["ghosttykit-font:kawkab-mono@0.501", "OFL-1.1"],
+  ["ghosttykit-font:symbols-nerd-font@3.4.0", "MIT AND OFL-1.1 AND CC-BY-4.0 AND Apache-2.0"],
 ]);
+
+const ghosttyKitBinaryPin = {
+  identity: "libghostty-spm",
+  location: "https://github.com/Lakr233/libghostty-spm.git",
+  revision: "54ceb7386c124b215b90793d21d7157bfac7e797",
+  sha256: "a80aeef0fe520f19d394a0cb692ec02070e7a63987d6fc3305d7bb1ca6dc97aa",
+  fonts: [
+    ["ghosttykit-font:jetbrains-mono@2.304", "OFL-1.1", "JetBrains Mono 2.304"],
+    ["ghosttykit-font:inconsolata@3.001", "OFL-1.1", "Inconsolata 3.001"],
+    ["ghosttykit-font:kawkab-mono@0.501", "OFL-1.1", "Kawkab Mono Light 0.501"],
+    ["ghosttykit-font:symbols-nerd-font@3.4.0", "MIT AND OFL-1.1 AND CC-BY-4.0 AND Apache-2.0", "Symbols Nerd Font 3.4.0"],
+  ],
+};
 
 // SwiftPM records no licence. Match the reviewed source AND commit, including transitive pins.
 // A new row also needs its notice in THIRD_PARTY_NOTICES.md.
 const swiftLicences = new Map([
+  [JSON.stringify(["swift:displaylink@41bea2661e04bebcb1c4f15fc0b6197850100fdd", "https://github.com/Lakr233/DisplayLink.git"]), "MIT"],
+  [JSON.stringify(["swift:libghostty-spm@54ceb7386c124b215b90793d21d7157bfac7e797", "https://github.com/Lakr233/libghostty-spm.git"]), "MIT"],
   [JSON.stringify(["swift:axorcist@192906f44700948e29c3568d32c685c19516d190", "https://github.com/openclaw/AXorcist.git"]), "MIT"],
   [JSON.stringify(["swift:commander@e8572b84fae01c250d2d54396825a1adf052cb51", "https://github.com/steipete/Commander.git"]), "MIT"],
   [JSON.stringify(["swift:swift-log@c7413d967b97aae67c46452bf7645bdb7b200e8e", "https://github.com/apple/swift-log.git"]), "Apache-2.0"],
+  [JSON.stringify(["swift:swiftterm@222bb3b8dfeeb64ebc37873f5564e5fd241fcbb5", "https://github.com/migueldeicaza/SwiftTerm.git"]), "MIT"],
+  [JSON.stringify(["swift:swift-argument-parser@6a52f3251125d74daf04fcbd5e6f08a75d074382", "https://github.com/apple/swift-argument-parser"]), "Apache-2.0"],
 ]);
 
 export function permits(expression) {
@@ -91,6 +114,21 @@ export function swiftPackages(lock) {
   });
 }
 
+export function ghosttyBundledFonts(lock, notices) {
+  if (![2, 3].includes(lock.version) || !Array.isArray(lock.pins)) throw Error("Invalid SwiftPM lock");
+  const pin = lock.pins.find(p => p.identity === ghosttyKitBinaryPin.identity);
+  if (!pin) return [];
+  const matchesPin = pin.location === ghosttyKitBinaryPin.location
+    && pin.state?.revision === ghosttyKitBinaryPin.revision;
+  const hasOflText = typeof notices === "string"
+    && notices.includes("SIL OPEN FONT LICENSE Version 1.1")
+    && notices.includes(ghosttyKitBinaryPin.sha256);
+  return ghosttyKitBinaryPin.fonts.map(([key, licence, noticeMarker]) => {
+    const documented = hasOflText && typeof notices === "string" && notices.includes(noticeMarker);
+    return [key, matchesPin && documented ? licence : undefined];
+  });
+}
+
 export function check(rows) {
   const refused = rows.filter(([key, licence]) => !permits(licence) &&
     !(exceptions.has(key) && exceptions.get(key) === licence));
@@ -100,9 +138,14 @@ export function check(rows) {
 
 function main() {
   const npm = npmPackages(read("package-lock.json"));
-  const swift = swiftPackages(read("mac/Package.resolved"));
-  check([...npm, ...swift]);
-  console.log(`Checked ${npm.length} production npm packages and ${swift.length} SwiftPM pins.`);
+  const macLock = read("mac/Package.resolved");
+  const swift = swiftPackages(macLock);
+  const companion = "ios/ToolrollCompanion.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved";
+  if (existsSync(resolve(root, companion))) swift.push(...swiftPackages(read(companion)));
+  const notices = readFileSync(resolve(root, "THIRD_PARTY_NOTICES.md"), "utf8");
+  const bundledFonts = ghosttyBundledFonts(macLock, notices);
+  check([...npm, ...swift, ...bundledFonts]);
+  console.log(`Checked ${npm.length} production npm packages, ${swift.length} SwiftPM pins, and ${bundledFonts.length} GhosttyKit bundled fonts.`);
   const cargo = crates(JSON.parse(execFileSync("cargo", ["metadata", "--locked", "--format-version", "1"], {
     cwd: resolve(root, "tui"), encoding: "utf8", maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "inherit"],
   })));

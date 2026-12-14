@@ -12,7 +12,7 @@ public struct InspectorView: View {
 
     public var body: some View {
         Group {
-            if store.workspaceMode == .roadmap {
+            if store.workspaceMode == .roadmap && store.inspectorTab != .terminal {
                 RoadmapInspectorView(
                     controller: store.roadmapController,
                     onOpenTask: { taskId in
@@ -36,7 +36,14 @@ public struct InspectorView: View {
                     case .artifact:
                         ArtifactPaneView(store: store)
                     case .terminal:
-                        LiveTerminalPaneView(store: store, session: store.terminalSession)
+                        LiveTerminalPaneView(
+                            store: store,
+                            session: store.drawerSessionId.flatMap { store.terminalStore.session(for: $0) },
+                            summary: store.terminalSummary(forId: store.drawerSessionId),
+                            projectOverride: store.drawerTaskId == nil ? store.terminalProject : store.selectedRow?.project,
+                            threadKey: store.drawerTaskId.map(TerminalSessionStore.taskThreadKey) ?? "drawer"
+                        )
+                        .id(store.drawerTaskId)
                     case .diff:
                         DiffInspectorView(store: store)
                     case .lead:
@@ -53,7 +60,7 @@ public struct InspectorView: View {
             ForEach(InspectorTab.allCases) { tab in
                 let active = store.inspectorTab == tab
                 Button {
-                    store.inspectorTab = tab
+                    if tab == .terminal { store.toggleInspector(tab: tab) } else { store.inspectorTab = tab }
                 } label: {
                     HStack(spacing: 4) {
                         Image(systemName: icon(for: tab))
@@ -75,10 +82,6 @@ public struct InspectorView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
                     .toolrollHoverSurface(cornerRadius: 4, isSelected: active)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 4, style: .continuous)
-                            .strokeBorder(active ? ToolrollPalette.line : Color.clear, lineWidth: 1)
-                    )
                 }
                 .buttonStyle(.plain)
                 .help(tab.rawValue)
@@ -100,519 +103,392 @@ public struct InspectorView: View {
 
 struct LiveTerminalPaneView: View {
     @Bindable var store: WorkbenchStore
-    @Bindable var session: LiveTerminalSession
+    var session: LiveTerminalSession?
+    var summary: TerminalSummary? = nil
     var inMainPane: Bool = false
-    var embeddedInCard: Bool = false
-    var isFocused: Bool = true
+    var isSplitSecondary: Bool = false
+    var projectOverride: String? = nil
+    var threadKey: String? = nil
+    var onCloseSplit: (() -> Void)? = nil
+    var paneId: UUID? = nil
+    var isFocused = true
     var onActivate: (() -> Void)? = nil
-    @State private var selectedProgram: String = "shell"
-    @State private var finding = false
-    @State private var query = ""
-    @State private var hits: [TerminalHit] = []
-    @State private var current = 0
-    @FocusState private var findFocused: Bool
-    private struct TerminalHit: Equatable {
-        let line: Int
-        let range: NSRange
-    }
-    private var hit: TerminalHit? { hits.indices.contains(current) ? hits[current] : nil }
+    @State private var program = "shell"
+    @State private var chosenProject: String?
+    @State private var starting = false
 
-    private func find() {
-        hits = query.isEmpty ? [] : session.renderLines.flatMap { line -> [TerminalHit] in
-            let text = line.plainText as NSString
-            var matches: [TerminalHit] = []
-            var start = 0
-            while start < text.length {
-                let range = text.range(of: query, options: .caseInsensitive, range: NSRange(location: start, length: text.length - start))
-                guard range.location != NSNotFound, range.length > 0 else { break }
-                matches.append(TerminalHit(line: line.id, range: range))
-                start = NSMaxRange(range)
+    private var id: String? { session?.terminalId ?? summary?.id }
+    private var standalone: Bool { inMainPane && threadKey == nil }
+    private var task: String? {
+        guard let key = threadKey, key.hasPrefix("task:") else { return nil }
+        return String(key.dropFirst(5))
+    }
+    private var focused: Bool {
+        if !inMainPane { return store.drawerFocused }
+        guard !store.drawerFocused, isFocused else { return false }
+        if standalone {
+            return store.paneWorkspace.isPrimaryWorkFocused && store.secondaryTerminalFocused == isSplitSecondary
+        }
+        return true
+    }
+    private var ended: Bool { session?.isExited == true || summary?.endedAt != nil }
+    private var disconnected: Bool {
+        if case .disconnected = session?.connectionState { return true }
+        return false
+    }
+    private var name: String {
+        Self.programDisplayName(session?.program ?? summary?.program ?? program)
+    }
+    private var exitStatusText: String {
+        var code = summary?.exit?.code
+        var signal = summary?.exit?.signal
+        if case .exited(let c, let s) = session?.connectionState {
+            code = c ?? code
+            signal = s ?? signal
+        }
+        if let signal, signal != 0 { return "Ended by signal \(signal)" }
+        return code.map { "Exited (\($0))" } ?? "Ended"
+    }
+
+    private var exitHadFailure: Bool {
+        var code = summary?.exit?.code
+        var signal = summary?.exit?.signal
+        if case .exited(let c, let s) = session?.connectionState {
+            code = c ?? code
+            signal = s ?? signal
+        }
+        if let signal, signal != 0 { return true }
+        return (code ?? 0) != 0
+    }
+
+    private var status: String {
+        if ended {
+            return session?.isRendering == true ? name : exitStatusText
+        }
+        if disconnected { return "Disconnected" }
+        if id == nil { return "New terminal" }
+        switch session?.connectionState {
+        case .connecting: return "Connecting…"
+        case .connected:
+            if session?.isControlling != true { return "Observing" }
+            return name
+        default: return "Detached"
+        }
+    }
+    private var project: String? { summary?.repo ?? projectOverride ?? session?.project }
+
+    private func activate() {
+        if !inMainPane { store.drawerFocused = true; return }
+        store.drawerFocused = false
+        if standalone { store.secondaryTerminalFocused = isSplitSecondary }
+        if let onActivate { onActivate() }
+        else if let pane = store.paneWorkspace.allLeaves.first(where: {
+            if case .agentChat(let chat) = $0.content {
+                return chat != store.selectedChatThreadId && threadKey == TerminalSessionStore.chatThreadKey(chat)
             }
-            return matches
-        }
-        current = 0
-    }
-
-    private func moveHit(_ step: Int) {
-        guard !hits.isEmpty else { return }
-        current = (current + step + hits.count) % hits.count
-        findFocused = true
-    }
-
-    private var findBar: some View {
-        HStack {
-            TextField("Find in terminal", text: $query)
-                .focused($findFocused)
-                .onSubmit { moveHit(NSEvent.modifierFlags.contains(.shift) ? -1 : 1) }
-                .onChange(of: query) { find() }
-                .onAppear { findFocused = true }
-            Text("\(hits.isEmpty ? 0 : current + 1) / \(hits.count)").monospacedDigit()
-            Button("Previous") { moveHit(-1) }.disabled(hits.isEmpty)
-            Button("Next") { moveHit(1) }.disabled(hits.isEmpty)
-            Button("Done") { finding = false; query = ""; hits = [] }
-                .keyboardShortcut(.cancelAction)
-        }
-        .padding(8)
-        .onChange(of: session.renderLines) { find() }
-    }
-
-    private var availablePrograms: [String] {
-        var list = ["shell", "claude", "codex"]
-        if !store.activeProfile.isDemo && Self.isExecutableInstalled("agy") {
-            list.append("antigravity")
-        }
-        return list
-    }
-
-    private static func isExecutableInstalled(_ name: String) -> Bool {
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
-        let dirs = ["/opt/homebrew/bin", "/usr/local/bin", "\(home)/.local/bin", "/usr/bin"]
-        return dirs.contains { FileManager.default.isExecutableFile(atPath: "\($0)/\(name)") }
-    }
-
-    private var terminalProgramName: String {
-        switch selectedProgram.lowercased() {
-        case "claude": "Claude Code"
-        case "codex": "Codex"
-        case "antigravity": "Antigravity"
-        default: "Terminal"
-        }
-    }
-
-    private var terminalProgramSymbol: String {
-        switch selectedProgram.lowercased() {
-        case "claude": "sparkles"
-        case "codex": "cpu"
-        default: "terminal"
-        }
-    }
-
-    private var terminalFolder: String? {
-        store.selectedRow?.project ?? store.activeProject ?? store.selectedProject
+            return false
+        }) { store.focusPane(id: pane.id) }
+        else { store.paneWorkspace.focusPrimaryWork() }
     }
 
     var body: some View {
-        if embeddedInCard {
-            terminalBody
-        } else {
-            ThreadPaneCard(
-                symbol: terminalProgramSymbol,
-                name: terminalProgramName,
-                folder: terminalFolder,
-                isFocused: true,
-                isZoomed: inMainPane && store.paneWorkspace.zoomedPaneId != nil,
-                canClose: inMainPane ? store.paneWorkspace.canClose() : true,
-                onSplitRight: inMainPane ? { store.splitPaneRight() } : nil,
-                onSplitDown: inMainPane ? { store.splitPaneDown() } : nil,
-                onToggleZoom: inMainPane && store.paneWorkspace.isSplit ? { store.toggleZoomPane() } : nil,
-                onClose: inMainPane ? { store.closeFocusedPane() } : { store.isInspectorVisible = false }
-            ) {
-                terminalBody
-            }
-            .padding(PaneSplitCanvasView<EmptyView>.paneGap)
-            .background(ToolrollPalette.ground)
-        }
-    }
-
-    private var terminalBody: some View {
         VStack(spacing: 0) {
-            leaseControlBar
-            if finding { findBar }
+            header
             HairlineDivider()
-
-            if let note = session.statusNote {
-                HStack(spacing: 6) {
-                    StatusGlyph(tone: session.takeoverArmed ? .needs : leaseTone)
-                    Text(note)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(ToolrollPalette.ink)
-                    Spacer()
+            if let session, let note = session.statusNote, !ended && !disconnected {
+                HStack {
+                    Text(note).font(.callout).textSelection(.enabled)
                     if session.takeoverArmed {
-                        Button("Confirm Takeover") {
-                            _ = session.requestTakeControl()
-                        }
-                        .buttonStyle(KitButtonStyle(.primary, compact: true))
-
-                        Button("Cancel") {
-                            session.cancelTakeoverArm()
-                        }
-                        .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                        Button("Cancel") { session.cancelTakeoverArm() }
+                        Button("Confirm takeover") { _ = session.requestTakeControl() }
                     }
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 7)
-                .background(ToolrollPalette.raised)
-                HairlineDivider()
+                .padding(8)
             }
-
-            if session.connectionState == .idle {
-                detachedPlaceholder
-            } else {
-                terminalCanvas
+            if let session, session.isRendering {
+                TerminalSurfaceHostView(session: session, isFocused: focused, onActivate: activate)
+                    .id(session.terminalId)
             }
+            if ended && session?.isRendering == true {
+                exitedFooter
+            } else if ended || id == nil {
+                launchControls
+                    .padding(12)
+                    .frame(maxWidth: .infinity, maxHeight: session?.isRendering == true ? nil : .infinity)
+            } else if let id, disconnected || session?.isAttached != true {
+                VStack(spacing: 8) {
+                    if case .disconnected(let reason) = session?.connectionState, !reason.isEmpty {
+                        Text(reason).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
+                    Button("Reattach") {
+                        activate()
+                        Task { await store.reattachTerminal(id: id, makeActive: !isSplitSecondary && paneId == nil) }
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .padding()
+                .frame(maxWidth: .infinity, maxHeight: session?.isRendering == true ? nil : .infinity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(ToolrollPalette.terminal.terminalBackground)
+        .onAppear {
+            if !inMainPane, task != nil { program = store.drawerProgram }
+        }
+        .task(id: id) {
+            guard let id, !disconnected, session?.isAttached != true else { return }
+            await store.reattachTerminal(id: id, makeActive: !isSplitSecondary && paneId == nil)
         }
     }
 
-    private var leaseControlBar: some View {
-        HStack(spacing: 8) {
-            HStack(spacing: 5) {
-                StatusGlyph(tone: leaseTone)
-                Text(leaseSummary)
-                    .font(.callout.weight(.medium))
-                    .foregroundStyle(ToolrollPalette.ink)
-                    .lineLimit(1)
+    @ViewBuilder private var exitedFooter: some View {
+        let paths = store.terminalProjects(matching: project)
+        let selected = paths.count == 1 ? paths.first : paths.first { $0 == chosenProject }
+        let canRestart = store.terminalStore.canStartNewTerminal
+            && (task != nil ? (!store.isLocalSession || store.taskBuildRun(task!) != nil) : (store.supportsProjectTerminals && selected != nil))
+        HairlineDivider()
+        HStack(spacing: 10) {
+            Label(exitStatusText, systemImage: exitHadFailure ? "exclamationmark.circle" : "checkmark.circle")
+                .font(.callout)
+                .foregroundStyle(exitHadFailure ? ToolrollPalette.danger : .secondary)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            if let id {
+                Button("Remove") {
+                    Task { await store.removeTerminal(id: id) }
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
             }
-
-            Spacer()
-
-            Button("Find") { finding = true; findFocused = true }
-                .keyboardShortcut(isFocused ? KeyboardShortcut("f", modifiers: .command) : nil)
-
-            if inMainPane {
-                Button {
-                    withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
-                        store.setTaskViewMode(.activity)
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text("Agent Activity")
-                        Image(systemName: "arrow.right")
-                            .font(.system(size: 9, weight: .semibold))
+            if canRestart {
+                Button("Start new") {
+                    activate()
+                    starting = true
+                    let key = threadKey
+                    let secondary = isSplitSecondary
+                    let choice = session?.program ?? summary?.program ?? program
+                    Task {
+                        defer { starting = false }
+                        await store.startTerminalForCurrentContext(program: choice, projectOverride: selected,
+                                                                   threadKey: key, inSplitPane: secondary)
                     }
                 }
-                .buttonStyle(KitButtonStyle(.ghost, compact: true))
-                .help("This is your interactive worktree shell — switch to Activity to view autonomous Planner, Builder, and Reviewer agent runs")
-            }
-
-            if session.connectionState == .connected {
-                if session.isControlling {
-                    Button("Release") {
-                        session.releaseControl()
-                    }
-                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
-                } else if session.takeoverArmed {
-                    Button("Confirm Takeover") {
-                        _ = session.requestTakeControl()
-                    }
-                    .buttonStyle(KitButtonStyle(.primary, compact: true))
-                } else {
-                    Button(session.requiresTakeoverConfirm ? "Take Over" : "Take Control") {
-                        _ = session.requestTakeControl()
-                    }
-                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
-                }
-            }
-
-            if let taskId = store.selectedTaskId {
-                Menu {
-                    ForEach(availablePrograms, id: \.self) { prog in
-                        Button("Attach / Start \(prog)") {
-                            selectedProgram = prog
-                            Task { await store.attachOrStartTerminal(taskId: taskId, program: prog, openDrawer: !inMainPane) }
-                        }
-                    }
-                    if Self.isExecutableInstalled("gemini") {
-                        Button("Launch Gemini CLI in shell") {
-                            selectedProgram = "shell"
-                            Task {
-                                await store.attachOrStartTerminal(taskId: taskId, program: "shell", openDrawer: !inMainPane)
-                                try? await Task.sleep(for: .milliseconds(350))
-                                session.sendInput("gemini\r")
-                            }
-                        }
-                    }
-                    if session.connectionState != .idle {
-                        Divider()
-                        Button("Detach Terminal") {
-                            session.disconnect(clearOutput: true)
-                        }
-                    }
-                } label: {
-                    programMenuLabel
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
                 .fixedSize()
-                .padding(.horizontal, 7)
-                .frame(height: 24)
-                .toolrollHoverSurface(cornerRadius: 4)
-                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                .disabled(starting)
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(ToolrollPalette.raised)
+        .frame(minHeight: 36)
+        .background(ToolrollPalette.paper)
     }
 
-    private var programMenuLabel: some View {
-        HStack(spacing: 4) {
-            Text(session.terminalId == nil ? selectedProgram : session.program)
-                .font(.system(size: 11, design: .monospaced))
-            Image(systemName: "chevron.down")
-                .font(.system(size: 8.5, weight: .semibold))
-        }
-        .foregroundStyle(ToolrollPalette.ink)
-    }
-
-    private var leaseTone: TaskStatusTone {
-        switch session.connectionState {
-        case .idle, .exited: .unknown
-        case .connecting: .running
-        case .connected: .finished
-        case .disconnected: .failed
-        }
-    }
-
-    private var leaseSummary: String {
-        switch session.connectionState {
-        case .idle:
-            return "Detached"
-        case .connecting:
-            return "Connecting…"
-        case .exited(let code, _):
-            return "Exited (\(code.map(String.init) ?? "0"))"
-        case .disconnected:
-            return "Disconnected"
-        case .connected:
-            let progLabel = session.program == "shell" ? "Worktree Shell" : "Worktree \(session.program.capitalized)"
-            if session.isControlling {
-                let obs = session.otherViewersCount
-                return obs > 0 ? "\(progLabel) · Controlling · \(obs) observing" : "\(progLabel) · Controlling"
+    private var header: some View {
+        HStack(spacing: 8) {
+            if standalone && !isSplitSecondary {
+                Button("Back", systemImage: "chevron.left") { store.leaveStandaloneTerminal() }
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(.secondary)
+                    .help("Back (⌘T)")
             }
-            if let ctrl = session.controller, !ctrl.isEmpty {
-                return "\(progLabel) · Observing · @\(ctrl)"
+            let title = Label(status, systemImage: disconnected ? "exclamationmark.triangle" : "terminal")
+                .font(.callout.weight(.medium))
+                .foregroundStyle(focused ? .primary : .secondary)
+                .lineLimit(1)
+                .onTapGesture { activate() }
+            if let id {
+                title.draggable(TerminalDrag(scope: store.terminalDragScope, id: id, pane: paneId))
+            } else {
+                title
             }
-            return "\(progLabel) · Observing"
+            if id != nil, (!ended || session?.isRendering == true), let project, !project.isEmpty {
+                Text(URL(fileURLWithPath: project).lastPathComponent)
+                    .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                    .help(project)
+            }
+            Spacer(minLength: 0)
+            if let session, session.connectionState == .connected, !session.isControlling, !session.takeoverArmed, !ended {
+                Button(session.requiresTakeoverConfirm ? "Take over" : "Take control") {
+                    activate()
+                    _ = session.requestTakeControl()
+                }
+                .controlSize(.small)
+                .fixedSize()
+            }
+            if let session, session.isRendering {
+                Button("Find", systemImage: "magnifyingglass") {
+                    activate()
+                    session.showFindBar()
+                }
+                .labelStyle(.iconOnly)
+                .foregroundStyle(.secondary)
+                .help("Find (⌘F)")
+            }
+            if standalone && !isSplitSecondary && id != nil {
+                Button("Split", systemImage: "rectangle.split.2x1") { store.toggleThreadSplitMode() }
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(.secondary)
+                    .help("Split terminal (⌥⌘T)")
+            }
+            actions
+            if let paneId {
+                Button("Close pane", systemImage: "xmark") { store.closePane(id: paneId) }
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(.secondary)
+            } else if let onCloseSplit {
+                Button("Close split", systemImage: "xmark", action: onCloseSplit)
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(.secondary)
+            } else if !inMainPane {
+                Button("Close drawer", systemImage: "xmark") { store.isInspectorVisible = false }
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(.secondary)
+            }
         }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 12).frame(minHeight: 34)
+        .background(ToolrollPalette.paper)
     }
 
-    private var terminalCanvas: some View {
-        ZStack(alignment: .topLeading) {
-            ToolrollPalette.terminal.terminalBackground
-
-            ScrollViewReader { proxy in
-                ScrollView([.vertical, .horizontal]) {
-                    LazyVStack(alignment: .leading, spacing: 2) {
-                        if session.renderLines.isEmpty {
-                            HStack(spacing: 6) {
-                                Text("Waiting for shell output…")
-                                    .font(.system(size: 12, design: .monospaced))
-                                    .foregroundStyle(ToolrollPalette.muted)
-                                Text("▋")
-                                    .font(.system(size: 12, design: .monospaced))
-                                    .foregroundStyle(ToolrollPalette.terminal.terminalCursor)
-                            }
-                        } else {
-                            let lastId = session.renderLines.last?.id
-                            ForEach(session.renderLines) { line in
-                                HStack(spacing: 0) {
-                                    attributedText(for: line)
-                                        .font(.system(size: 12.5, design: .monospaced))
-                                        .textSelection(.enabled)
-                                    if session.connectionState == .connected && line.id == lastId {
-                                        Text("▋")
-                                            .font(.system(size: 12.5, design: .monospaced))
-                                            .foregroundStyle(session.isControlling ? ToolrollPalette.terminal.terminalCursor : ToolrollPalette.muted.opacity(0.5))
-                                    }
+    private var actions: some View {
+        Menu {
+            if isSplitSecondary || !inMainPane {
+                let candidates = store.drawerCandidates.filter { $0.id != id }
+                if !candidates.isEmpty {
+                    Section("Show terminal") {
+                        ForEach(candidates) { item in
+                            Button("\(Self.programDisplayName(item.program)) · \(item.project) · \(item.id.prefix(8))") {
+                                if isSplitSecondary {
+                                    Task { await store.openTerminalInSplit(item.id) }
+                                } else {
+                                    store.showTerminalDrawer(id: item.id)
                                 }
-                                .id(line.id)
                             }
                         }
-                        Color.clear.frame(height: 12).id("terminal-bottom")
-                    }
-                    .padding(14)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .onChange(of: session.renderLines.count) { _, _ in
-                    if !finding { proxy.scrollTo("terminal-bottom", anchor: .bottom) }
-                }
-                .onChange(of: hit) {
-                    if let hit { proxy.scrollTo(hit.line, anchor: .center) }
-                }
-            }
-
-            TerminalKeyCaptureView(
-                finding: finding,
-                isFocused: isFocused,
-                onActivate: onActivate,
-                onInput: { input in
-                    session.sendInput(input)
-                },
-                onResize: { cols, rows in
-                    session.resize(cols: cols, rows: rows)
-                }
-            )
-        }
-    }
-
-    private func attributedText(for line: TerminalRenderLine) -> Text {
-        var result = AttributedString()
-        for run in line.runs {
-            var part = AttributedString(run.text)
-            let fg = Color.fromTerminal(run.style.inverse ? run.style.background : run.style.foreground, isForeground: true)
-            let bg = Color.fromTerminal(run.style.inverse ? run.style.foreground : run.style.background, isForeground: false)
-            part.foregroundColor = run.style.dim ? fg.opacity(0.6) : fg
-            if bg != .clear {
-                part.backgroundColor = bg
-            }
-            if run.style.bold {
-                part.inlinePresentationIntent = .stronglyEmphasized
-            }
-            result.append(part)
-        }
-        if let hit, hit.line == line.id, let range = Range(hit.range, in: line.plainText),
-           let lower = AttributedString.Index(range.lowerBound, within: result),
-           let upper = AttributedString.Index(range.upperBound, within: result) {
-            result[lower..<upper].backgroundColor = Color(nsColor: .selectedTextBackgroundColor)
-            result[lower..<upper].foregroundColor = Color(nsColor: .selectedTextColor)
-        }
-        return Text(result)
-    }
-
-    private var detachedPlaceholder: some View {
-        ContentUnavailableView {
-            Label("No terminal attached", systemImage: "terminal")
-        } description: {
-            Text(store.selectedTaskId == nil ? "Select a task to open its terminal." : "Teammates can watch this terminal live.")
-        } actions: {
-            if let taskId = store.selectedTaskId {
-                ViewThatFits {
-                    HStack(spacing: 8) { terminalActions(taskId) }
-                    VStack(spacing: 8) { terminalActions(taskId) }
-                }
-            }
-        }
-        .background(ToolrollPalette.codeBg)
-    }
-
-    @ViewBuilder private func terminalActions(_ taskId: String) -> some View {
-        Button("Attach shell") {
-            Task { await store.attachOrStartTerminal(taskId: taskId, program: "shell", openDrawer: !inMainPane) }
-        }
-        .buttonStyle(KitButtonStyle(.primary))
-
-        Button("Attach Claude") {
-            Task { await store.attachOrStartTerminal(taskId: taskId, program: "claude", openDrawer: !inMainPane) }
-        }
-        .buttonStyle(KitButtonStyle(.ghost))
-    }
-}
-
-private struct TerminalKeyCaptureView: NSViewRepresentable {
-    let finding: Bool
-    var isFocused: Bool = true
-    var onActivate: (() -> Void)? = nil
-    let onInput: (String) -> Void
-    let onResize: (Int, Int) -> Void
-
-    func makeNSView(context: Context) -> KeyCaptureNSView {
-        let view = KeyCaptureNSView()
-        view.isPaneFocused = isFocused
-        view.onActivate = onActivate
-        view.onInput = onInput
-        view.onResize = onResize
-        return view
-    }
-
-    func updateNSView(_ nsView: KeyCaptureNSView, context: Context) {
-        if nsView.finding && !finding && isFocused { nsView.window?.makeFirstResponder(nsView) }
-        if isFocused != nsView.isPaneFocused {
-            nsView.isPaneFocused = isFocused
-            if isFocused {
-                if !finding { nsView.window?.makeFirstResponder(nsView) }
-            } else if nsView.window?.firstResponder === nsView {
-                nsView.window?.makeFirstResponder(nil)
-            }
-        }
-        nsView.finding = finding
-        nsView.onActivate = onActivate
-        nsView.onInput = onInput
-        nsView.onResize = onResize
-    }
-
-    final class KeyCaptureNSView: NSView, TerminalInputResponder {
-        var finding = false
-        var isPaneFocused = true
-        var onActivate: (() -> Void)?
-        var onInput: ((String) -> Void)?
-        var onResize: ((Int, Int) -> Void)?
-        private var lastCols: Int = 0
-        private var lastRows: Int = 0
-
-        override var acceptsFirstResponder: Bool { true }
-        override var isOpaque: Bool { false }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            if window != nil {
-                DispatchQueue.main.async { [weak self] in
-                    guard let self, let win = self.window, self.isPaneFocused else { return }
-                    if !(win.firstResponder is NSTextView) {
-                        win.makeFirstResponder(self)
                     }
                 }
             }
-        }
-
-        override func mouseDown(with event: NSEvent) {
-            window?.makeFirstResponder(self)
-            if !isPaneFocused { onActivate?() }
-        }
-
-        override func layout() {
-            super.layout()
-            guard bounds.width > 40, bounds.height > 40 else { return }
-            let charWidth: CGFloat = 7.5
-            let lineHeight: CGFloat = 17.0
-            let cols = max(40, Int((bounds.width - 28) / charWidth))
-            let rows = max(12, Int((bounds.height - 28) / lineHeight))
-            if cols != lastCols || rows != lastRows {
-                lastCols = cols
-                lastRows = rows
-                DispatchQueue.main.async { [weak self] in
-                    self?.onResize?(cols, rows)
+            if let id {
+                TerminalPaneMenu(store: store, id: id, pane: paneId)
+            }
+            if store.supportsProjectTerminals {
+                Menu("New terminal pane") {
+                    Button("Right") { split(.horizontal) }
+                    Button("Below") { split(.vertical) }
+                }
+                if id != nil {
+                    Button("New terminal") { store.openNewTerminal(project: project) }
                 }
             }
+            if let paneId {
+                Button(store.paneWorkspace.zoomedPaneId == nil ? "Zoom pane" : "Restore pane") {
+                    store.toggleZoomPane(id: paneId)
+                }
+            }
+            if let id {
+                Divider()
+                if let session, session.isControlling { Button("Release control") { session.releaseControl() } }
+                if session?.isAttached == true && !ended {
+                    Button("Detach") { store.detachTerminal(id: id) }
+                }
+                if ended {
+                    Button("Remove ended terminal", role: .destructive) { Task { await store.removeTerminal(id: id) } }
+                } else {
+                    Button("End terminal…", role: .destructive) { store.pendingEndTerminalId = id }
+                }
+                Divider()
+                Text("\(name) · \(id.prefix(8))")
+                if let branch = summary?.branch ?? session?.branch { Text(branch) }
+                if let controller = session?.controller { Text("Controlled by \(controller)") }
+                if let count = session?.otherViewersCount, count > 0 { Text("Other viewers: \(count)") }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .foregroundStyle(.secondary)
+                .frame(width: 24, height: 24)
         }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).tint(.secondary).fixedSize()
+        .accessibilityLabel("Terminal actions")
+    }
 
-        override func keyDown(with event: NSEvent) {
-            let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-            if flags.contains(.command) {
-                if event.charactersIgnoringModifiers?.lowercased() == "v",
-                   let str = NSPasteboard.general.string(forType: .string) {
-                    onInput?(str)
-                    return
+    private func split(_ axis: PaneSplitAxis) {
+        activate()
+        store.splitPane(id: paneId, axis: axis, content: .terminal(program: "shell", project: project))
+        if let created = store.paneWorkspace.focusedPane {
+            store.autoStartPaneShellIfReady(paneId: created.id)
+        }
+    }
+
+    @ViewBuilder private var launchControls: some View {
+        let paths = store.terminalProjects(matching: project)
+        let selected = paths.count == 1 ? paths.first : paths.first { $0 == chosenProject }
+        if task == nil && !store.supportsProjectTerminals {
+            Text("Open a task to use a remote terminal.")
+        } else if task == nil && paths.isEmpty {
+            Text(store.terminalsResponse?.problem ?? "No registered project found.")
+            Button("Add project…") { store.isAddProjectSheetOpen = true }
+        } else if let task, store.isLocalSession, store.taskBuildRun(task) == nil {
+            Text("No saved build for this task.").foregroundStyle(.secondary)
+            Button("Open project terminal") { store.openNewTerminal(project: project) }
+        } else if !store.terminalStore.canStartNewTerminal {
+            Text(store.terminalStore.liveTerminalCount >= store.terminalStore.maxLiveTerminals
+                 ? "End a running terminal to start another." : "Remove an ended terminal to start another.")
+        } else {
+            VStack(spacing: 10) {
+                if task == nil && paths.count > 1 {
+                    Picker("Project", selection: $chosenProject) {
+                        Text("Choose a folder").tag(String?.none)
+                        ForEach(paths, id: \.self) { Text($0).tag(Optional($0)) }
+                    }
+                    .frame(maxWidth: 360)
                 }
-                super.keyDown(with: event)
-                return
-            }
-
-            if flags.contains(.control), let ch = event.charactersIgnoringModifiers?.lowercased().unicodeScalars.first {
-                let code = ch.value
-                if code >= 97 && code <= 122 {
-                    let ctrl = UnicodeScalar(code - 96)!
-                    onInput?(String(ctrl))
-                    return
+                if let task, let run = store.taskBuildRun(task) {
+                    Text(program == "shell" ? "Open build #\(run)" : "Send the build #\(run) brief to \(Self.programDisplayName(program))")
+                        .font(.headline)
+                } else if let selected {
+                    Text(ComposerAttachmentStore.abbreviateHomePath(selected))
+                        .lineLimit(2).truncationMode(.middle).textSelection(.enabled)
                 }
-            }
-
-            switch event.keyCode {
-            case 36, 76: onInput?("\r")
-            case 51:     onInput?("\u{7F}")
-            case 48:     onInput?("\t")
-            case 53:     onInput?("\u{1B}")
-            case 126:    onInput?("\u{1B}[A")
-            case 125:    onInput?("\u{1B}[B")
-            case 124:    onInput?("\u{1B}[C")
-            case 123:    onInput?("\u{1B}[D")
-            default:
-                if let chars = event.characters, !chars.isEmpty {
-                    onInput?(chars)
+                Text("Runs with your account’s permissions, outside the agent sandbox.")
+                    .font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                HStack {
+                    Picker("Program", selection: $program) {
+                        ForEach(["shell", "claude", "codex", "antigravity"].filter {
+                            store.terminalsResponse?.programs.contains($0) ?? ($0 != "antigravity")
+                        }, id: \.self) { Text(Self.programDisplayName($0)).tag($0) }
+                    }
+                    .labelsHidden().fixedSize()
+                    Button(ended ? "Start new" : "Start terminal") {
+                        activate()
+                        starting = true
+                        let key = threadKey
+                        let secondary = isSplitSecondary
+                        let choice = program
+                        Task {
+                            defer { starting = false }
+                            await store.startTerminalForCurrentContext(program: choice, projectOverride: selected,
+                                                                       threadKey: key, inSplitPane: secondary)
+                        }
+                    }
+                    .buttonStyle(.borderedProminent).fixedSize()
+                    .disabled(starting || (task == nil && selected == nil))
                 }
             }
         }
     }
+
+    static func programDisplayName(_ program: String) -> String {
+        switch program.lowercased() {
+        case "claude": return "Claude Code"
+        case "codex": return "Codex"
+        case "antigravity": return "Gemini"
+        case "shell": return "Shell"
+        default: return program.capitalized
+        }
+    }
 }
+
 
 private struct DiffInspectorView: View {
     @Bindable var store: WorkbenchStore

@@ -2,7 +2,7 @@ import SwiftUI
 import ToolrollCompanionCore
 import ToolrollSharedUI
 
-/// Watches a running build in a 2-segment sheet (`Activity` | `Changes`):
+/// One watch supplies Activity and read-only Output. Changes loads the same run’s diff.
 /// - `Activity`: paired command/output blocks (including expandable `done.out` lines), expandable inline Helpers (`file=sub`),
 ///   deduplicated timestamps, and sticky footer controls (`Pause`/`Resume`, `Stop`, `Steer`).
 /// - `Changes`: live in-progress worktree file diffs (`run.diff`) opening into the existing `DiffFileView`.
@@ -21,6 +21,7 @@ struct LiveWatchView: View {
 
     @State private var segment: Segment = .activity
     @State private var records: [Entry] = []
+    @State private var output = WatchOutput()
     @State private var subRecords: [Entry] = []
     @State private var expandedHelpers: Set<Int> = []
     @State private var phase: Phase = .connecting
@@ -41,12 +42,14 @@ struct LiveWatchView: View {
 
     enum Segment: String, CaseIterable, Identifiable {
         case activity
+        case output
         case changes
 
         var id: String { rawValue }
         var title: String {
             switch self {
             case .activity: return "Activity"
+            case .output: return "Output"
             case .changes: return "Changes"
             }
         }
@@ -89,20 +92,24 @@ struct LiveWatchView: View {
             VStack(spacing: 0) {
                 streamSubheader
                 segmentPicker
-                Divider().overlay(ToolrollTheme.terminalBorder)
                 switch segment {
                 case .activity:
                     activityContent
+                case .output:
+                    TerminalOutputView(output: output, phase: phase) {
+                        segment = .activity
+                    }
+                    .id(output.id)
                 case .changes:
                     changesContent
                 }
             }
             .scrollDismissesKeyboard(.interactively)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if shouldShowControlBar { liveControlBar }
+                if segment != .output, shouldShowControlBar { liveControlBar }
             }
             .background(ToolrollTheme.terminalBg.ignoresSafeArea())
-            .navigationTitle("Live output")
+            .navigationTitle(segment == .output ? "Read-only output" : "Live output")
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: DiffRoute.self) { route in
                 DiffFileView(appState: appState, route: route)
@@ -154,58 +161,27 @@ struct LiveWatchView: View {
             .discardingLinks()
         }
         .interactiveDismissDisabled(steerInFlight)
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(appearance.model.value.colorScheme)
     }
 
     private var shouldShowControlBar: Bool {
         phase == .watching || isPaused || stopRequested || controlFeedback != nil || steerFeedback != nil || !steerDraft.isEmpty
     }
 
-    // MARK: - 2-Segment Picker (`Activity` | `Changes`)
-
     private var segmentPicker: some View {
-        HStack(spacing: 4) {
+        Picker("Run view", selection: $segment) {
             ForEach(Segment.allCases) { item in
-                let isSelected = segment == item
-                Button {
-                    withAnimation(reduceMotion ? nil : .spring()) {
-                        segment = item
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Text(item.title)
-                        if item == .changes, let count = liveDiff.value?.files.count, count > 0 {
-                            Text("\(count)")
-                                .font(.caption2.monospacedDigit().weight(.semibold))
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1)
-                                .background(
-                                    Capsule().fill(isSelected ? appearance.onSignal.opacity(0.18) : ToolrollTheme.terminalBg)
-                                )
-                        }
-                    }
-                    .font(.subheadline.weight(isSelected ? .semibold : .medium))
-                    .foregroundStyle(isSelected ? appearance.onSignal : ToolrollTheme.terminalMuted)
-                    .frame(maxWidth: .infinity, minHeight: 34)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(isSelected ? appearance.signal : Color.clear)
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                if item == .changes, let count = liveDiff.value?.files.count, count > 0 {
+                    Text("Changes (\(count))").tag(item)
+                } else {
+                    Text(item.title).tag(item)
                 }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
         }
-        .padding(3)
-        .background(ToolrollTheme.terminalBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(ToolrollTheme.terminalBorder, lineWidth: 1)
-        )
+        .pickerStyle(.segmented)
+        .frame(minHeight: DesignTokens.targetTouch)
         .padding(.horizontal, 16)
-        .padding(.bottom, 10)
-        .background(ToolrollTheme.terminalSurface)
+        .padding(.bottom, 4)
     }
 
     // MARK: - Activity Segment
@@ -230,11 +206,7 @@ struct LiveWatchView: View {
                             TerminalNoteRow(note: note)
                         }
                     }
-                    Text("Closing stops watching only. The agent keeps running on your Mac.")
-                        .font(.caption)
-                        .foregroundStyle(ToolrollTheme.terminalMuted)
-                        .frame(maxWidth: .infinity, alignment: .center)
-                        .padding(.top, 10)
+                    Color.clear.frame(height: 1)
                         .id("end")
                         .onAppear {
                             atBottom = true
@@ -659,28 +631,25 @@ struct LiveWatchView: View {
                         Text("Run #\(run) paused")
                             .foregroundStyle(ToolrollTheme.terminalMuted)
                     } else {
-                        LivePulseBars(color: ToolrollTheme.terminalBlue, height: 10, animate: true)
+                        LivePulseBars(color: ToolrollTheme.terminalBlue, height: 10, animate: !reduceMotion)
                         Text("Streaming run #\(run)")
                             .foregroundStyle(ToolrollTheme.terminalBlue)
                     }
                 case .finished:
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.caption)
-                        .foregroundStyle(ToolrollTheme.terminalGreen)
-                    Text("Run #\(run) finished")
-                        .foregroundStyle(ToolrollTheme.terminalGreen)
+                    Label("Run #\(run) finished", systemImage: "stop.circle")
                 case .failed(let message):
                     Text(message)
                         .foregroundStyle(ToolrollTheme.terminalRed)
                     Spacer()
                     Button("Retry") { watchGeneration += 1 }
+                        .fixedSize()
+                        .frame(minWidth: DesignTokens.targetTouch, minHeight: DesignTokens.targetTouch)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(ToolrollTheme.terminalInk)
                 }
             }
             .font(.caption)
             .foregroundStyle(ToolrollTheme.terminalMuted)
-            .accessibilityElement(children: .combine)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
@@ -690,16 +659,28 @@ struct LiveWatchView: View {
 
     // MARK: - Stream Loops
 
+    private func replaceMain(_ window: [LiveRecord]) {
+        records = window.suffix(Self.keep).map(makeEntry)
+        output = WatchOutput(window)
+    }
+
+    private func appendMain(_ record: LiveRecord) {
+        records.append(makeEntry(record))
+        if records.count > Self.keep { records.removeFirst(records.count - Self.keep) }
+        output.append(record)
+        announce(record)
+    }
+
     private func watch() async {
         phase = .connecting
         do {
             let opened = try await appState.openWatch(run: run, file: .main)
-            records = opened.records.map(makeEntry)
+            try Task.checkCancellation()
+            replaceMain(opened.records)
             phase = .watching
             for try await record in opened.stream {
-                records.append(makeEntry(record))
-                if records.count > Self.keep { records.removeFirst(records.count - Self.keep) }
-                announce(record)
+                try Task.checkCancellation()
+                appendMain(record)
             }
             if !Task.isCancelled {
                 phase = .finished
@@ -722,17 +703,17 @@ struct LiveWatchView: View {
         phase = .connecting
         do {
             let opened = try await appState.openWatchAll(run: run)
-            records = opened.main.map(makeEntry)
-            subRecords = opened.sub.map(makeEntry)
+            try Task.checkCancellation()
+            replaceMain(opened.main)
+            subRecords = opened.sub.suffix(Self.keep).map(makeEntry)
             phase = .watching
             for try await tagged in opened.stream {
+                try Task.checkCancellation()
                 if tagged.file == .sub {
                     subRecords.append(makeEntry(tagged.record))
                     if subRecords.count > Self.keep { subRecords.removeFirst(subRecords.count - Self.keep) }
                 } else {
-                    records.append(makeEntry(tagged.record))
-                    if records.count > Self.keep { records.removeFirst(records.count - Self.keep) }
-                    announce(tagged.record)
+                    appendMain(tagged.record)
                 }
             }
             if !Task.isCancelled {
@@ -754,8 +735,10 @@ struct LiveWatchView: View {
     private func watchSubagents() async {
         do {
             let opened = try await appState.openWatch(run: run, file: .sub)
-            subRecords = opened.records.map(makeEntry)
+            try Task.checkCancellation()
+            subRecords = opened.records.suffix(Self.keep).map(makeEntry)
             for try await record in opened.stream {
+                try Task.checkCancellation()
                 subRecords.append(makeEntry(record))
                 if subRecords.count > Self.keep { subRecords.removeFirst(subRecords.count - Self.keep) }
             }

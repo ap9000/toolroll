@@ -117,6 +117,25 @@ public struct InboxSidebarView: View {
 
             List {
                 Section { navigationRows }
+                if store.isLocalSession && !store.activeProfile.isDemo {
+                    Section("On this Mac") {
+                        DisclosureGroup("CLI history", isExpanded: $store.isCliThreadsExpanded) {
+                            ForEach(store.filteredCliThreads) { thread in
+                                Button { store.selectCliThread(thread) } label: {
+                                    Label(thread.title, systemImage: "terminal").lineLimit(1)
+                                }
+                                .buttonStyle(.plain)
+                                .help(thread.projectName)
+                            }
+                            if store.filteredCliThreads.isEmpty {
+                                Text("No matching sessions").foregroundStyle(.secondary)
+                            }
+                        }
+                        .onChange(of: store.isCliThreadsExpanded) { _, open in
+                            if open { store.loadCliHistory() }
+                        }
+                    }
+                }
                 if !store.needsRows.isEmpty {
                     Section {
                         ForEach(store.needsRows) { row in activeRow(row) }
@@ -131,24 +150,49 @@ public struct InboxSidebarView: View {
                 Group {
                     let activeTasks = store.runningRows + store.queuedRows
                     let activeChats = store.filteredChatThreads
+                    let activeTerminals = store.standaloneTerminalRows
                     if store.sidebarGrouping == .project {
                         let taskGroups = Dictionary(grouping: activeTasks) { ($0.project?.isEmpty == false ? $0.project! : "Workspace") }
                         let chatGroups = Dictionary(grouping: activeChats) { ($0.projectName.isEmpty ? "Workspace" : $0.projectName) }
-                        let keys = Set(taskGroups.keys).union(chatGroups.keys).sorted()
-                        ForEach(keys, id: \.self) { projKey in
-                            let projTasks = taskGroups[projKey] ?? []
-                            let projChats = chatGroups[projKey] ?? []
-                            if !projTasks.isEmpty || !projChats.isEmpty {
-                                unifiedThreadsSection(title: projKey, tasks: projTasks, chats: projChats)
+                        let terminalGroups = Dictionary(grouping: activeTerminals) { ($0.project.isEmpty ? "Workspace" : $0.project) }
+                        let keys = Set(taskGroups.keys).union(chatGroups.keys).union(terminalGroups.keys).sorted()
+                        if keys.isEmpty && (!store.allProjects.isEmpty || store.activeProfile.isDemo) {
+                            unifiedThreadsSection(
+                                title: "Threads",
+                                projectScope: store.selectedProject ?? store.activeProject ?? store.allProjects.first,
+                                tasks: [],
+                                chats: [],
+                                terminals: []
+                            )
+                        } else {
+                            ForEach(keys, id: \.self) { projKey in
+                                let projTasks = taskGroups[projKey] ?? []
+                                let projChats = chatGroups[projKey] ?? []
+                                let projTerminals = terminalGroups[projKey] ?? []
+                                if !projTasks.isEmpty || !projChats.isEmpty || !projTerminals.isEmpty {
+                                    unifiedThreadsSection(
+                                        title: projKey,
+                                        projectScope: projKey == "Workspace" ? nil : projKey,
+                                        tasks: projTasks,
+                                        chats: projChats,
+                                        terminals: projTerminals
+                                    )
+                                }
                             }
                         }
-                    } else if !activeTasks.isEmpty || !activeChats.isEmpty {
-                        unifiedThreadsSection(title: "Threads", tasks: activeTasks, chats: activeChats)
+                    } else if !activeTasks.isEmpty || !activeChats.isEmpty || !activeTerminals.isEmpty || !store.allProjects.isEmpty || store.activeProfile.isDemo {
+                        unifiedThreadsSection(
+                            title: "Threads",
+                            projectScope: store.selectedProject ?? store.activeProject ?? store.allProjects.first,
+                            tasks: activeTasks,
+                            chats: activeChats,
+                            terminals: activeTerminals
+                        )
                     }
 
                     if !store.settledRows.isEmpty {
                         historySection
-                    } else if activeTasks.isEmpty && activeChats.isEmpty && store.needsRows.isEmpty && !store.isLoading {
+                    } else if activeTasks.isEmpty && activeChats.isEmpty && activeTerminals.isEmpty && store.needsRows.isEmpty && !store.isLoading {
                         let filtered = hasActiveFilter || !store.sidebarSearch.isEmpty
                         ContentUnavailableView {
                             Label(filtered ? "No matching threads" : "No threads yet",
@@ -331,12 +375,110 @@ public struct InboxSidebarView: View {
         }
     }
 
-    private func unifiedThreadsSection(title: String, tasks: [WorkRow], chats: [AgentChatThread]) -> some View {
-        Section {
+    private func unifiedThreadsSection(
+        title: String,
+        projectScope: String?,
+        tasks: [WorkRow],
+        chats: [AgentChatThread],
+        terminals: [TerminalSummary]
+    ) -> some View {
+        let targetProject = projectScope ?? store.selectedProject ?? store.activeProject ?? store.allProjects.first
+        return Section {
             ForEach(tasks) { row in activeRow(row) }
             ForEach(chats) { thread in chatThreadRow(thread) }
+            ForEach(terminals) { summary in terminalThreadRow(summary) }
         } header: {
-            SidebarCountHeader(title: title, count: tasks.count + chats.count)
+            HStack {
+                SidebarCountHeader(title: title, count: tasks.count + chats.count + terminals.count)
+                Spacer()
+                if targetProject != nil || store.activeProfile.isDemo {
+                    newTerminalButton(project: targetProject)
+                }
+            }
+        }
+    }
+
+    private func newTerminalButton(project: String?) -> some View {
+        Button {
+            store.openNewTerminal(project: project)
+        } label: {
+            Label("New terminal", systemImage: "terminal").labelStyle(.iconOnly)
+        }
+        .buttonStyle(.borderless)
+        .disabled(!store.supportsProjectTerminals)
+        .help("New terminal")
+    }
+
+    private func terminalThreadRow(_ summary: TerminalSummary) -> some View {
+        let state = store.terminalStore.terminalState(forTerminalId: summary.id)
+        let isSelected = store.selectedTerminalId == summary.id
+        let isSplit = store.isTerminalSplitOpen && store.terminalStore.splitTerminalId == summary.id
+        let isRunning = summary.endedAt == nil && store.terminalStore.session(for: summary.id)?.isExited != true
+        let isAttached = state?.phase == .liveAttached
+        let statusColor = ThreadTerminalStateBadge.dotColor(for: state, endedAt: summary.endedAt)
+        let statusLabel = isSplit ? "Split" : (state?.shortLabel ?? (summary.endedAt == nil ? "Running" : "Ended"))
+        let peers = store.standaloneTerminalRows.filter { $0.project == summary.project && $0.program == summary.program }
+        let detail = peers.count > 1 ? String(summary.id.prefix(8)) : summary.branch
+        let subtitle = detail.isEmpty ? summary.project : "\(summary.project) · \(detail)"
+
+        return Button {
+            Task { await store.selectTerminalThread(summary.id) }
+        } label: {
+            HStack(alignment: .center, spacing: 7) {
+                Image(systemName: ThreadTerminalStateBadge.symbol(for: state, endedAt: summary.endedAt))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(statusColor)
+                    .frame(width: 20, height: 20)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(LiveTerminalPaneView.programDisplayName(summary.program))
+                        .font(.system(size: 12.5, weight: isSelected ? .semibold : .regular))
+                        .tracking(-0.1)
+                        .foregroundStyle(isSelected ? ToolrollPalette.ink : ToolrollPalette.ink.opacity(0.9))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if !subtitle.isEmpty {
+                        Text(subtitle)
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(ToolrollPalette.muted)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                }
+                Spacer(minLength: 4)
+                Text(statusLabel)
+                    .font(.system(size: 10, weight: isSplit || isAttached ? .semibold : .medium))
+                    .foregroundStyle(isSplit ? ToolrollPalette.live : statusColor)
+                    .lineLimit(1)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowBackground((isSelected || isSplit) ? Color.accentColor.opacity(isSelected ? 0.14 : 0.08) : Color.clear)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .accessibilityLabel("\(LiveTerminalPaneView.programDisplayName(summary.program)) terminal in \(summary.project), \(statusLabel)")
+        .draggable(TerminalDrag(scope: store.terminalDragScope, id: summary.id, pane: nil))
+        .contextMenu {
+            TerminalPaneMenu(store: store, id: summary.id)
+            if isAttached {
+                Button("Detach") {
+                    store.detachTerminal(id: summary.id)
+                }
+            } else if isRunning {
+                Button("Reattach") {
+                    Task { await store.selectTerminalThread(summary.id) }
+                }
+            }
+            Divider()
+            if isRunning {
+                Button("End terminal…", role: .destructive) {
+                    store.pendingEndTerminalId = summary.id
+                }
+            } else {
+                Button("Remove Terminal", role: .destructive) {
+                    Task { await store.removeTerminal(id: summary.id) }
+                }
+            }
         }
     }
 
@@ -445,6 +587,7 @@ public struct InboxSidebarView: View {
         let isSelected = store.selectedChatThreadId == thread.id
         let isRunning = store.runningChatThreadIds.contains(thread.id) || thread.running
         let changedCount = max(thread.changedFilesCount, store.chatThreadDiffs[thread.id]?.changedFiles.count ?? 0)
+        let termState = store.terminalStore.terminalState(forChatThreadId: thread.id)
 
         return Button {
             store.selectChatThread(thread.id)
@@ -476,6 +619,9 @@ public struct InboxSidebarView: View {
                                 .monospacedDigit()
                                 .foregroundStyle(ToolrollPalette.ink)
                         }
+                        if let termState {
+                            ThreadTerminalStateBadge(state: termState)
+                        }
                     }
                 }
                 Spacer(minLength: 4)
@@ -495,6 +641,15 @@ public struct InboxSidebarView: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
+            Button("Open Terminal") {
+                store.selectChatThread(thread.id)
+                store.setChatThreadViewMode(.terminal)
+            }
+            Button("Split with Terminal") {
+                store.selectChatThread(thread.id)
+                store.setChatThreadViewMode(.split)
+            }
+            Divider()
             Button("Ship…") {
                 Task { await store.openChatShipSheet(threadId: thread.id) }
             }
@@ -614,6 +769,7 @@ private struct SidebarHoverPeekTaskRow: View {
 
     var body: some View {
         let pres = store.presence.tasks[row.id]
+        let termState = store.terminalStore.terminalState(forTaskId: row.id)
         Button {
             cancelHoverPeek()
             Task { await store.handleRowClick(row) }
@@ -641,6 +797,9 @@ private struct SidebarHoverPeekTaskRow: View {
                             .font(.system(size: 10.5))
                             .foregroundStyle(ToolrollPalette.ink)
                             .lineLimit(1)
+                    }
+                    if let termState {
+                        ThreadTerminalStateBadge(state: termState)
                     }
                     Spacer()
                 }
@@ -710,5 +869,49 @@ struct SidebarCountHeader: View {
                 .animation(.snappy, value: count)
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+private struct ThreadTerminalStateBadge: View {
+    let state: ThreadTerminalLiveState
+
+    static func dotColor(for state: ThreadTerminalLiveState?, endedAt: String?) -> Color {
+        if let state {
+            switch state.phase {
+            case .liveAttached:
+                return state.isControlling ? ToolrollPalette.success : ToolrollPalette.live
+            case .liveDetached, .connecting:
+                return ToolrollPalette.live
+            case .exited(let code):
+                if let code, code != 0 {
+                    return ToolrollPalette.danger
+                }
+                return ToolrollPalette.muted.opacity(0.65)
+            case .disconnected:
+                return ToolrollPalette.muted
+            }
+        }
+        return endedAt == nil ? ToolrollPalette.live : ToolrollPalette.muted.opacity(0.65)
+    }
+
+    static func symbol(for state: ThreadTerminalLiveState?, endedAt: String?) -> String {
+        guard let state else { return endedAt == nil ? "terminal" : "terminal.fill" }
+        switch state.phase {
+        case .liveAttached, .liveDetached, .connecting: return "terminal"
+        case .exited(let code): return (code ?? 0) != 0 ? "exclamationmark.triangle" : "checkmark"
+        case .disconnected: return "bolt.horizontal"
+        }
+    }
+
+    var body: some View {
+        let color = Self.dotColor(for: state, endedAt: nil)
+        HStack(spacing: 3) {
+            Image(systemName: Self.symbol(for: state, endedAt: nil))
+                .font(.system(size: 9, weight: .medium))
+            Text("\(LiveTerminalPaneView.programDisplayName(state.program)) · \(state.shortLabel)")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(color)
+                .lineLimit(1)
+        }
     }
 }

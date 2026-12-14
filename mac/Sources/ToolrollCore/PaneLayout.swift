@@ -136,16 +136,23 @@ public struct PaneWorkspaceState: Sendable, Equatable {
     }
 
     public static func splittable(_ content: PaneContentKind) -> Bool {
-        if case .terminal = content { return false }
-        return content != .activeWork
+        content != .activeWork
     }
 
-    public static func defaultSplitContent(existing: [PaneContentKind], chatThreadIds: [String], cliThreadIds: [String]) -> PaneContentKind {
+    public static func defaultSplitContent(
+        existing: [PaneContentKind],
+        chatThreadIds: [String],
+        cliThreadIds: [String],
+        terminalProject: String?? = .none
+    ) -> PaneContentKind {
         if let chat = chatThreadIds.first(where: { !existing.contains(.agentChat(threadId: $0)) }) {
             return .agentChat(threadId: chat)
         }
         if let cli = cliThreadIds.first(where: { !existing.contains(.cliThread(threadId: $0)) }) {
             return .cliThread(threadId: cli)
+        }
+        if case .some(let project) = terminalProject, !existing.contains(where: { if case .terminal = $0 { return true } else { return false } }) {
+            return .terminal(program: "shell", project: project)
         }
         return .artifact
     }
@@ -166,6 +173,18 @@ public struct PaneWorkspaceState: Sendable, Equatable {
         zoomedPaneId = nil
         focusedPaneId = created.id
         return created
+    }
+
+    @discardableResult
+    public mutating func moveTerminal(_ source: UUID, beside target: UUID, axis: PaneSplitAxis) -> Bool {
+        guard source != target, let leaf = root.pane(id: source), case .terminal = leaf.content,
+              let remaining = root.removing(targetId: source), remaining.pane(id: target) != nil else {
+            return false
+        }
+        root = remaining.splitting(targetId: target, axis: axis, with: leaf)
+        zoomedPaneId = nil
+        focusedPaneId = source
+        return true
     }
 
     public mutating func toggleZoom(paneId: UUID? = nil) {

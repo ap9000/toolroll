@@ -12,6 +12,7 @@ struct AppearanceSettings: View {
         Form {
             AppearancePicker(themeEngine.appearance)
             Section("Layout") {
+                TerminalEngineSettings(store: store)
                 Picker("Density", selection: Binding(
                     get: { cfg.density },
                     set: { themeEngine.apply(density: $0) }
@@ -49,5 +50,21 @@ struct AppearanceSettings: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+struct TerminalEngineSettings: View {
+    let store: WorkbenchStore
+    @AppStorage(TerminalEngine.preferenceKey) private var engine = TerminalEngine.preferred
+
+    var body: some View {
+        Picker("Terminal engine", selection: $engine) {
+            Text("Ghostty").tag(TerminalEngine.ghostty)
+            Text("SwiftTerm").tag(TerminalEngine.swiftTerm)
+        }
+        .onChange(of: engine) { _, _ in store.terminalEngineChanged() }
+        if !store.terminalsAwaitingReconnect.isDisjoint(with: store.visibleTerminalIds) {
+            Button("Reconnect open terminals") { Task { await store.reconnectTerminals() } }
+        }
     }
 }

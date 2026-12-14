@@ -83,6 +83,34 @@ public struct MainWorkbenchView: View {
             DirectChatShipSheet(store: store)
                 .dismissSheetOnOutsideClick()
         }
+        .alert("End terminal?", isPresented: Binding(
+            get: { store.pendingEndTerminalId != nil },
+            set: { if !$0 { store.pendingEndTerminalId = nil } }
+        ), presenting: store.pendingEndTerminalId) { id in
+            Button("End terminal", role: .destructive) {
+                store.confirmEndTerminal(id)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { id in
+            Text("This stops the process for everyone using this terminal (\(id.prefix(8))).")
+        }
+        .sheet(item: $store.pendingTerminalStart) { pending in
+            StepUpConfirmationSheet(
+                store: store,
+                title: pending.agentSetupKind == nil
+                    ? "Start \(pending.program) terminal"
+                    : (pending.agentSetupKind == "install"
+                        ? "Install \(pending.agentName ?? pending.program)"
+                        : "Sign in to \(pending.agentName ?? pending.program)"),
+                message: pending.message,
+                confirmLabel: "Start terminal",
+                onTouchID: nil,
+                onSubmitPassword: { pw in
+                    await store.submitPendingTerminalStart(password: pw, request: pending.id)
+                }
+            )
+            .dismissSheetOnOutsideClick()
+        }
         .sheet(isPresented: $store.isSharedBrowserSheetOpen) {
             SharedBrowserSheet(store: store)
                 .dismissSheetOnOutsideClick()
@@ -147,6 +175,7 @@ public struct MainWorkbenchView: View {
         .task {
             await store.start()
             #if DEBUG
+            DebugTerminalJourney.runIfRequested(store: store)
             if store.activeProfile.isDemo, let requested = store.demoScreen, !store.isSetupOpen {
                 DispatchQueue.main.async {
                     guard let window = NSApp.windows.first(where: { $0.canBecomeMain && !($0 is NSPanel) }) else { return }
@@ -210,11 +239,17 @@ public struct MainWorkbenchView: View {
                     AutomationsView(store: store)
                 } else if store.workspaceMode == .archive {
                     ArchiveView(store: store)
-                } else if store.workspaceMode == .workbench && (store.paneWorkspace.isSplit || store.selectedChatThread != nil) {
+                } else if store.workspaceMode == .workbench && (store.paneWorkspace.isSplit || store.selectedChatThread != nil || store.showingStandaloneTerminal || store.selectedCliThread != nil) {
                     PaneSplitCanvasView(store: store) {
                         if let chatThread = store.selectedChatThread {
                             AgentChatView(store: store, thread: chatThread, paneFocused: store.paneWorkspace.isSplit ? store.paneWorkspace.isPrimaryWorkFocused : nil)
                                 .id(chatThread.id)
+                        } else if store.showingStandaloneTerminal {
+                            StandaloneTerminalThreadView(store: store, terminalId: store.selectedTerminalId)
+                                .id(store.selectedTerminalId)
+                        } else if let history = store.selectedCliThread {
+                            LocalCliThreadView(store: store, thread: history, isFocused: store.paneWorkspace.isPrimaryWorkFocused, embeddedInCard: true)
+                                .id(history.id)
                         } else if store.isComposingNewWork {
                             NewWorkCanvasView(store: store)
                         } else if store.selectedRow == nil {
@@ -224,11 +259,17 @@ public struct MainWorkbenchView: View {
                         }
                     }
                 } else if store.isComposingNewWork {
-                    NewWorkCanvasView(store: store)
+                    TerminalDropTarget(store: store, target: store.paneWorkspace.focusedPaneId) {
+                        NewWorkCanvasView(store: store)
+                    }
                 } else if store.selectedRow == nil {
-                    WorkHomeView(store: store)
+                    TerminalDropTarget(store: store, target: store.paneWorkspace.focusedPaneId) {
+                        WorkHomeView(store: store)
+                    }
                 } else {
-                    TaskCockpitView(store: store)
+                    TerminalDropTarget(store: store, target: store.paneWorkspace.focusedPaneId) {
+                        TaskCockpitView(store: store)
+                    }
                 }
             }
             .frame(minWidth: MainWorkbenchView.mainPanelMinWidth, maxWidth: .infinity)
@@ -278,9 +319,9 @@ public struct MainWorkbenchView: View {
                     NotificationBellPopover(store: store)
                 }
                 Button("Command Palette (⌘K)", systemImage: "magnifyingglass") { store.isCommandPaletteOpen.toggle() }
-                Button("Show or Hide Drawer (⌘J)", systemImage: "sidebar.right") { store.isInspectorVisible.toggle() }
+                Button("Show or Hide Inspector", systemImage: "sidebar.right") { store.isInspectorVisible.toggle() }
                     .accessibilityValue(store.isInspectorVisible ? "Showing" : "Hidden")
-                    .help(diffBadge.map { "Changes: \($0)" } ?? "Show or Hide Drawer (⌘J)")
+                    .help(diffBadge.map { "Changes: \($0)" } ?? "Show or Hide Inspector")
             }
         }
     }
@@ -289,13 +330,34 @@ public struct MainWorkbenchView: View {
         if store.workspaceMode == .workbench, let chatThread = store.selectedChatThread {
             return "\(chatThread.agentName) · \(chatThread.projectName)"
         }
+        if store.workspaceMode == .workbench, let terminalId = store.selectedTerminalId {
+            let summary = store.terminalSummary(forId: terminalId)
+            let session = store.terminalStore.session(for: terminalId)
+            let project = (summary?.project.isEmpty == false ? summary?.project : session?.project)
+            if let project, !project.isEmpty {
+                return project
+            }
+            return nil
+        }
         guard store.workspaceMode == .workbench else { return nil }
         if store.isComposingNewWork { return store.activeProject ?? store.selectedProject }
         return store.selectedRow?.project
     }
 
     private var breadcrumbTitle: String {
-        if store.workspaceMode == .workbench, let chatThread = store.selectedChatThread { return chatThread.title }
+        if store.workspaceMode == .workbench {
+            if store.terminalDraftProject != nil { return "New terminal" }
+            if let history = store.selectedCliThread { return history.title }
+            if let chat = store.selectedChatThread { return chat.title }
+        }
+        if store.workspaceMode == .workbench, let terminalId = store.selectedTerminalId {
+            let summary = store.terminalSummary(forId: terminalId)
+            let session = store.terminalStore.session(for: terminalId)
+            let program = summary?.program ?? session?.program ?? "shell"
+            let branch = (session?.branch.isEmpty == false ? session?.branch : summary?.branch) ?? ""
+            let name = LiveTerminalPaneView.programDisplayName(program)
+            return branch.isEmpty ? name : "\(name) · \(branch)"
+        }
         switch store.workspaceMode {
         case .roadmap: return store.roadmapController.board?.board.name ?? "Roadmap"
         case .decide: return "Swipe to decide"
@@ -373,9 +435,7 @@ public struct MainWorkbenchView: View {
             .help("Ship changes from this chat (⌘⏎)")
 
             Menu {
-                Button("Open Shell in \(thread.projectName)") {
-                    Task { await store.startProjectTerminal(project: thread.projectName, program: "shell") }
-                }
+                Button("Open Terminal") { store.setChatThreadViewMode(.terminal) }
                 Button("Open Canvas for \(thread.projectName)") {
                     store.activeProject = thread.projectName
                     store.workspaceMode = .canvas

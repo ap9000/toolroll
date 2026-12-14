@@ -89,45 +89,66 @@ func paletteExposesPaneCommands() {
 }
 
 @MainActor
-@Test("Each terminal pane keeps its own session and project, whatever is opened later")
-func paneTerminalSessionsStayBoundToTheirPane() {
+@Test("Each terminal pane keeps its own terminal and project in the one keyed store")
+func paneTerminalSessionsStayBoundToTheirPane() throws {
     var workspace = PaneWorkspaceState(initialContent: .activeWork)
     let paneA = workspace.split(axis: .horizontal, newContent: .terminal(program: "shell", project: "project-a"))
     let paneB = workspace.split(axis: .vertical, newContent: .terminal(program: "shell", project: "project-b"))
-    let sessions = PaneTerminalSessions()
+    let store = TerminalSessionStore()
+    let keyA = TerminalSessionStore.paneThreadKey(paneA.id)
+    let keyB = TerminalSessionStore.paneThreadKey(paneB.id)
+    #expect(keyA != keyB)
+    #expect(TerminalSessionStore.isPaneKey(keyA))
 
-    #expect(PaneTerminalBinding(pane: workspace.allLeaves[0]) == nil)
-    let bindingA = try! #require(PaneTerminalBinding(pane: paneA))
-    let bindingB = try! #require(PaneTerminalBinding(pane: paneB))
-    #expect(bindingA.project == "project-a")
-    #expect(bindingB.project == "project-b")
-
-    let sessionA = sessions.session(for: bindingA)
-    let sessionB = sessions.session(for: bindingB)
+    let sessionA = try store.attachDemo(terminalId: "demo-term-a", project: "project-a", program: "shell", branch: "project-a", makeActive: false)
+    let sessionB = try store.attachDemo(terminalId: "demo-term-b", project: "project-b", program: "shell", branch: "project-b", makeActive: false)
+    #expect(store.bind(terminalId: "demo-term-a", toThreadKey: keyA, project: "project-a"))
+    #expect(store.bind(terminalId: "demo-term-b", toThreadKey: keyB, project: "project-b"))
     #expect(sessionA !== sessionB)
-    #expect(sessions.session(for: bindingA) === sessionA)
-    #expect(sessions.binding(for: paneA.id)?.project == "project-a")
+    #expect(store.activeTerminalId == nil)
+    #expect(store.terminalId(forPane: paneA.id, project: "project-a") == "demo-term-a")
+    #expect(store.terminalId(forPane: paneB.id, project: "project-b") == "demo-term-b")
+    #expect(store.paneOwnedTerminalIds == ["demo-term-a", "demo-term-b"])
 
-    sessionA.attachDemo(taskId: "pane", program: "shell", branch: "project-a")
-    sessionB.attachDemo(taskId: "pane", program: "shell", branch: "project-b")
-    #expect(sessionA.branch == "project-a")
-    #expect(sessions.session(for: bindingA).branch == "project-a")
+    #expect(!store.bind(terminalId: "demo-term-a", toThreadKey: keyB, project: "project-b"))
+    #expect(!store.bind(terminalId: "demo-term-a", toThreadKey: TerminalSessionStore.taskThreadKey("t1")))
+    #expect(!store.bind(terminalId: "demo-term-b", toThreadKey: TerminalSessionStore.chatThreadKey("c1")))
+    #expect(store.terminalId(forPane: paneB.id, project: "project-b") == "demo-term-b")
+    #expect(!store.hasReusableLiveTerminal(taskId: nil, runId: nil, project: "project-a", program: "shell", reuseExisting: true))
+
+    #expect(store.terminalId(forPane: paneA.id, project: "project-b") == nil)
+
+    let beforeDrop = workspace
+    let stale = workspace.moveTerminal(paneA.id, beside: UUID(), axis: .vertical)
+    #expect(!stale)
+    let same = workspace.moveTerminal(paneA.id, beside: paneA.id, axis: .horizontal)
+    #expect(!same)
+    let primary = workspace.moveTerminal(workspace.allLeaves[0].id, beside: paneB.id, axis: .horizontal)
+    #expect(!primary)
+    #expect(workspace == beforeDrop)
+    workspace.toggleZoom(paneId: paneB.id)
+    let moved = workspace.moveTerminal(paneA.id, beside: paneB.id, axis: .horizontal)
+    #expect(moved)
+    #expect(workspace.zoomedPane == nil)
+    #expect(workspace.focusedPane == paneA)
+    #expect(workspace.allLeaves.map(\.id) == [beforeDrop.allLeaves[0].id, paneB.id, paneA.id])
+    store.releasePaneTerminals(keeping: Set(workspace.allLeaves.map(\.id)))
+    #expect(store.session(for: "demo-term-a") === sessionA)
+    #expect(sessionA.isAttached && sessionB.isAttached)
 
     let closedB = workspace.close(paneId: paneB.id)
     #expect(closedB)
-    sessions.retain(paneIds: Set(workspace.allLeaves.map(\.id)))
-    #expect(sessions.paneIds == [paneA.id])
-    #expect(sessionB.connectionState == .idle)
-    #expect(sessionA.connectionState == .connected)
-
-    let rebound = PaneTerminalBinding(paneId: paneA.id, program: "shell", project: "project-c")
-    #expect(sessions.session(for: rebound) !== sessionA)
-    #expect(sessionA.connectionState == .idle)
+    store.releasePaneTerminals(keeping: [paneA.id])
+    #expect(store.paneOwnedTerminalIds == ["demo-term-a"])
+    #expect(store.terminalId(forPane: paneB.id, project: "project-b") == nil)
+    #expect(!sessionB.isAttached)
+    #expect(sessionA.isAttached)
+    #expect(store.session(for: "demo-term-b") === sessionB)
 }
 
-@Test("Split panes hold chats, documents and CLI sessions, never a terminal")
-func splitPanesNeverOpenTerminals() {
-    #expect(!PaneWorkspaceState.splittable(.terminal(program: "shell", project: "toolroll")))
+@Test("Split panes hold chats, CLI sessions, a terminal and documents, in that order")
+func splitPaneDefaultContent() {
+    #expect(PaneWorkspaceState.splittable(.terminal(program: "shell", project: "toolroll")))
     #expect(!PaneWorkspaceState.splittable(.activeWork))
     #expect(PaneWorkspaceState.splittable(.artifact))
     #expect(PaneWorkspaceState.splittable(.agentChat(threadId: "c")))
@@ -141,6 +162,10 @@ func splitPanesNeverOpenTerminals() {
     #expect(next == .cliThread(threadId: "s-1"))
     let last = PaneWorkspaceState.defaultSplitContent(existing: [.activeWork, .cliThread(threadId: "s-1")], chatThreadIds: [], cliThreadIds: ["s-1"])
     #expect(last == .artifact)
+    let terminal = PaneWorkspaceState.defaultSplitContent(existing: [.activeWork], chatThreadIds: [], cliThreadIds: [], terminalProject: .some("toolroll"))
+    #expect(terminal == .terminal(program: "shell", project: "toolroll"))
+    let secondTerminal = PaneWorkspaceState.defaultSplitContent(existing: [.activeWork, .terminal(program: "shell", project: "toolroll")], chatThreadIds: [], cliThreadIds: [], terminalProject: .some("toolroll"))
+    #expect(secondTerminal == .artifact)
 }
 
 @Test("Cycling focus back to the primary pane marks it focused, so its composer takes the cursor")

@@ -295,10 +295,15 @@ struct ToolrollMacApp: App {
                     store.workspaceMode = (store.workspaceMode == .canvas) ? .workbench : .canvas
                 }
 
-                Button("Toggle Task Terminal") {
-                    store.toggleTaskTerminalMode()
+                Button("Toggle Thread Terminal") {
+                    store.toggleThreadTerminalMode()
                 }
                 .keyboardShortcut(store.shortcut(.terminal))
+
+                Button("Toggle Split Terminal") {
+                    store.toggleThreadSplitMode()
+                }
+                .keyboardShortcut("t", modifiers: [.command, .option])
 
                 Button("Fork Approach…") {
                     if store.selectedRow != nil {
@@ -374,10 +379,6 @@ struct ToolrollMacApp: App {
 
                 Divider()
 
-                Button("Toggle Live Terminal") {
-                    store.toggleInspector(tab: .terminal)
-                }
-
                 Button("Toggle Diff Inspector") {
                     store.toggleInspector(tab: .diff)
                 }
@@ -423,11 +424,11 @@ struct ToolrollMacApp: App {
                     .disabled(store.selectedChatThread == nil)
 
                     Button("Open Shell in Project") {
-                        if let project = store.selectedChatThread?.projectName ?? store.selectedRow?.project ?? store.activeProject {
-                            Task { await store.startProjectTerminal(project: project, program: "shell") }
+                        if let project = store.terminalProject {
+                            store.openNewTerminal(project: project)
                         }
                     }
-                    .disabled((store.selectedChatThread?.projectName ?? store.selectedRow?.project ?? store.activeProject) == nil)
+                    .disabled(!store.supportsProjectTerminals || store.terminalProject == nil)
 
                     Divider()
 
@@ -441,14 +442,15 @@ struct ToolrollMacApp: App {
                     }
                     .disabled(store.openArtifacts.first(where: { $0.id == store.activeArtifactId })?.filePath == nil && store.openArtifacts.first?.filePath == nil)
 
-                    Button(store.terminalSession.isControlling ? "Release Terminal Control" : "Take Terminal Control") {
-                        if store.terminalSession.isControlling {
-                            store.terminalSession.releaseControl()
+                    Button(store.commandTerminalSession?.isControlling == true ? "Release Terminal Control" : "Take Terminal Control") {
+                        guard let session = store.commandTerminalSession else { return }
+                        if session.isControlling {
+                            session.releaseControl()
                         } else {
-                            _ = store.terminalSession.requestTakeControl()
+                            _ = session.requestTakeControl()
                         }
                     }
-                    .disabled(store.terminalSession.connectionState != .connected)
+                    .disabled(store.commandTerminalSession?.connectionState != .connected)
                 }
 
                 Divider()

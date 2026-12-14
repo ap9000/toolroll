@@ -4,13 +4,13 @@
  */
 import { describe, test, expect, beforeAll, beforeEach, afterEach, vi } from "vitest";
 import { execFileSync, spawn as spawnChild } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readFileSync } from "node:fs";
 import { fakePid } from "../test/fake-pid.js";
 import { createRequire } from "node:module";
-import { CLOSE_GRACE_MS, dropPendingInput, MIRROR_PAUSE_CHARS, VIEWER_PAUSE_BYTES, takeOverAgentEnvironment, trustedPath, loadPtySpawn, MAX_PENDING_INPUT, membersOf, parseTerminalFrame, pendingInputOf, readProcessTable, ScreenMirror, TerminalHost, type ProcessTable, type PtySpawn, type TerminalControl, type TerminalLedger } from "./live-terminal.js";
+import { CLOSE_GRACE_MS, dropPendingInput, MIRROR_PAUSE_CHARS, VIEWER_PAUSE_BYTES, resolveLoginShell, takeOverAgentEnvironment, trustedPath, loadPtySpawn, MAX_PENDING_INPUT, membersOf, parseTerminalFrame, pendingInputOf, readProcessTable, ScreenMirror, TerminalHost, type ProcessTable, type PtySpawn, type TerminalControl, type TerminalLedger } from "./live-terminal.js";
 import { INSIDE_FENCE } from "../test/inside-fence.js";
 
 const ALEX = { name: "alex", generation: 1 };
@@ -539,6 +539,41 @@ describe("a take-over's PATH", () => {
       expect(env["ANTHROPIC_API_KEY"]).toBe("sk-test");
       expect(env["OPENAI_API_KEY"]).toBe("oa-test");
       expect(env["PATH"]).toBe("/usr/bin:/bin");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
+});
+
+describe("login shell selection", () => {
+  test("prefers valid $SHELL, then account login shell, then bash on PATH, then /bin/sh", () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), "so-shell-")));
+    try {
+      const binDir = join(dir, "bin");
+      mkdirSync(binDir, { recursive: true });
+      const zsh = join(binDir, "zsh");
+      const fish = join(binDir, "fish");
+      const bash = join(binDir, "bash");
+      const nologin = join(binDir, "nologin");
+      const falseShell = join(binDir, "false");
+      const nologinLink = join(binDir, "custom-shell");
+      writeFileSync(zsh, "");
+      writeFileSync(fish, "");
+      writeFileSync(bash, "");
+      writeFileSync(nologin, "");
+      writeFileSync(falseShell, "");
+      symlinkSync(nologin, nologinLink);
+
+      expect(resolveLoginShell({ SHELL: fish, PATH: binDir }, () => zsh)).toBe(fish);
+      expect(resolveLoginShell({ PATH: binDir }, () => zsh)).toBe(zsh);
+      expect(resolveLoginShell({ SHELL: "zsh", PATH: binDir }, () => zsh)).toBe(zsh);
+      expect(resolveLoginShell({ SHELL: join(dir, "missing"), PATH: binDir }, () => zsh)).toBe(zsh);
+      expect(resolveLoginShell({ SHELL: binDir, PATH: binDir }, () => zsh)).toBe(zsh);
+      expect(resolveLoginShell({ SHELL: nologin, PATH: binDir }, () => zsh)).toBe(zsh);
+      expect(resolveLoginShell({ PATH: binDir }, () => nologin)).toBe(bash);
+      expect(resolveLoginShell({ PATH: binDir }, () => falseShell)).toBe(bash);
+      expect(resolveLoginShell({ PATH: binDir }, () => nologinLink)).toBe(bash);
+      expect(resolveLoginShell({ PATH: binDir }, () => null)).toBe(bash);
+      expect(resolveLoginShell({ PATH: binDir }, () => join(dir, "nope"))).toBe(bash);
+      expect(resolveLoginShell({ PATH: "" }, () => null)).toBe("/bin/sh");
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });

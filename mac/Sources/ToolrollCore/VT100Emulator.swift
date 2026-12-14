@@ -1,4 +1,51 @@
+import AppKit
 import Foundation
+
+public struct TerminalSurfaceRGB: Sendable, Equatable, Hashable {
+    public let r: Double
+    public let g: Double
+    public let b: Double
+
+    public init(r: Double, g: Double, b: Double) {
+        self.r = r
+        self.g = g
+        self.b = b
+    }
+
+    public init(hex: UInt32) {
+        self.r = Double((hex >> 16) & 0xFF) / 255.0
+        self.g = Double((hex >> 8) & 0xFF) / 255.0
+        self.b = Double(hex & 0xFF) / 255.0
+    }
+}
+
+public struct TerminalSurfaceTheme: Sendable, Equatable {
+    public let foreground: TerminalSurfaceRGB
+    public let background: TerminalSurfaceRGB
+    public let cursor: TerminalSurfaceRGB
+    public let selection: TerminalSurfaceRGB
+    public let ansiPalette: [TerminalSurfaceRGB]
+    public let fontSize: Double
+
+    public init(
+        foreground: TerminalSurfaceRGB,
+        background: TerminalSurfaceRGB,
+        cursor: TerminalSurfaceRGB,
+        selection: TerminalSurfaceRGB,
+        ansiPalette: [TerminalSurfaceRGB] = [],
+        fontSize: Double = 12
+    ) {
+        self.foreground = foreground
+        self.background = background
+        self.cursor = cursor
+        self.selection = selection
+        self.ansiPalette = ansiPalette
+        self.fontSize = fontSize
+    }
+
+    public static let defaultDark = resolvedSystemTheme(dark: true)
+    public static let defaultLight = resolvedSystemTheme(dark: false)
+}
 
 public enum TerminalColor: Sendable, Equatable, Hashable {
     case `default`
@@ -65,20 +112,81 @@ public struct TerminalRenderLine: Sendable, Equatable, Identifiable {
     }
 }
 
-public protocol TerminalSurfaceProtocol: Sendable {
+@MainActor
+public protocol TerminalSurfaceProtocol {
     var cols: Int { get }
     var rows: Int { get }
+    var reportsCursorPosition: Bool { get }
     var cursorRow: Int { get }
     var cursorCol: Int { get }
     var scrollbackCount: Int { get }
+    var isAlternateScreen: Bool { get }
+    var rendersDirectly: Bool { get }
+    var hostView: NSView? { get }
+    var isControlling: Bool { get set }
+    var onUserInput: ((String) -> Void)? { get set }
+    var onBlockedObserverInput: (() -> Void)? { get set }
+    var onProtocolResponse: ((String) -> Void)? { get set }
+    var onResizeRequest: ((Int, Int) -> Void)? { get set }
     mutating func feed(_ data: Data)
+    mutating func receiveReplay(_ data: Data)
+    mutating func finish(code: Int?, signal: Int?)
+    var isReadyForOutput: Bool { get }
+    var pendingOutputByteCount: Int { get }
+    mutating func setOutputBacklogHandler(highWater: Int, lowWater: Int, _ handler: (@Sendable (Bool) -> Void)?)
+    var hasInputFocus: Bool { get }
     mutating func resize(cols: Int, rows: Int)
     mutating func clear()
+    mutating func suspendRendering()
+    mutating func resumeRendering()
+    func applyTheme(_ theme: TerminalSurfaceTheme)
+    func showFindBar()
     func snapshotLines(includeScrollback: Bool) -> [TerminalRenderLine]
     func plainText() -> String
 }
 
-public struct VT100Emulator: TerminalSurfaceProtocol, Sendable {
+public extension TerminalSurfaceProtocol {
+    var reportsCursorPosition: Bool { true }
+    var isAlternateScreen: Bool { false }
+    var rendersDirectly: Bool { false }
+    var hostView: NSView? { nil }
+    var isControlling: Bool {
+        get { false }
+        set {}
+    }
+    var onUserInput: ((String) -> Void)? {
+        get { nil }
+        set {}
+    }
+    var onBlockedObserverInput: (() -> Void)? {
+        get { nil }
+        set {}
+    }
+    var onProtocolResponse: ((String) -> Void)? {
+        get { nil }
+        set {}
+    }
+    var onResizeRequest: ((Int, Int) -> Void)? {
+        get { nil }
+        set {}
+    }
+    mutating func receiveReplay(_ data: Data) { feed(data) }
+    mutating func finish(code: Int?, signal: Int?) {}
+    var isReadyForOutput: Bool { true }
+    var pendingOutputByteCount: Int { 0 }
+    mutating func setOutputBacklogHandler(highWater: Int, lowWater: Int, _ handler: (@Sendable (Bool) -> Void)?) {}
+    var hasInputFocus: Bool {
+        guard let view = hostView, let window = view.window else { return false }
+        return window.isKeyWindow && window.isVisible && window.attachedSheet == nil
+            && !view.isHiddenOrHasHiddenAncestor && window.firstResponder === view
+    }
+    mutating func suspendRendering() {}
+    mutating func resumeRendering() {}
+    func applyTheme(_ theme: TerminalSurfaceTheme) {}
+    func showFindBar() {}
+}
+
+public struct VT100Emulator: Sendable {
     private struct Cell: Sendable, Equatable {
         var char: Character
         var style: TerminalCellStyle
@@ -450,3 +558,5 @@ public struct VT100Emulator: TerminalSurfaceProtocol, Sendable {
         return runs
     }
 }
+
+extension VT100Emulator: TerminalSurfaceProtocol {}

@@ -11,7 +11,8 @@ import { randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { delimiter, isAbsolute, join } from "node:path";
+import { userInfo } from "node:os";
+import { basename, delimiter, isAbsolute, join } from "node:path";
 import { codingEnvironment } from "./agent-thread/providers.js";
 import { materializeProjectSkills, type SkillsSnapshot } from "./project-skills.js";
 import { teardownGit, refusal, recordedCommonDir, TEARDOWN_FLAGS, type Git } from "./teardown-git.js";
@@ -406,12 +407,37 @@ function sanitizePrompt(prompt: string | undefined): string | null {
   return cleaned.startsWith("-") ? `Task: ${cleaned}` : cleaned;
 }
 
+const NON_INTERACTIVE_SHELLS = new Set(["nologin", "false", "true"]);
+
+function isUsableShell(candidate: string | null | undefined): candidate is string {
+  if (typeof candidate !== "string" || !isAbsolute(candidate)) return false;
+  if (NON_INTERACTIVE_SHELLS.has(basename(candidate))) return false;
+  try {
+    if (!statSync(candidate).isFile()) return false;
+    const resolved = realpathSync(candidate);
+    return !NON_INTERACTIVE_SHELLS.has(basename(resolved));
+  } catch { return false; }
+}
+
+function accountLoginShell(): string | null {
+  try { return userInfo().shell; } catch { return null; }
+}
+
+export function resolveLoginShell(
+  env: NodeJS.ProcessEnv,
+  accountShell: () => string | null = accountLoginShell,
+): string {
+  const fromEnv = env["SHELL"];
+  if (isUsableShell(fromEnv)) return fromEnv;
+  const fromAccount = accountShell();
+  if (isUsableShell(fromAccount)) return fromAccount;
+  return onPath("bash", env) ?? "/bin/sh";
+}
+
 function defaultProgram(program: TerminalProgram, env: NodeJS.ProcessEnv, prompt?: string): { file: string; args: string[] } | null {
   if (program === "shell") {
     if (process.platform === "win32") return { file: onPath("pwsh", env) ?? onPath("powershell", env) ?? "cmd.exe", args: [] };
-    const shell = env["SHELL"];
-    const file = shell !== undefined && isAbsolute(shell) && existsSync(shell) ? shell : onPath("bash", env) ?? "/bin/sh";
-    return { file, args: ["-l"] };
+    return { file: resolveLoginShell(env), args: ["-l"] };
   }
   const binary = program === "antigravity" ? "agy" : program;
   const file = onPath(binary, env);

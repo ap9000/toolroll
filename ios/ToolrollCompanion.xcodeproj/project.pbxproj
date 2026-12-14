@@ -23,6 +23,7 @@
 		AA00000B0000000000000001 /* Presentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000B0000000000000001 /* Presentation.swift */; };
 		AA00000C0000000000000001 /* DiffFileView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000C0000000000000001 /* DiffFileView.swift */; };
 		AA00000D0000000000000001 /* LiveWatchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000D0000000000000001 /* LiveWatchView.swift */; };
+		AA0D00010000000000000001 /* TerminalOutputView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0D00010000000000000001 /* TerminalOutputView.swift */; };
 		AA0000F10000000000000001 /* FinishViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000F10000000000000001 /* FinishViews.swift */; };
 		AA00000F0000000000000001 /* PasskeyManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000F0000000000000001 /* PasskeyManager.swift */; };
 		AA0000350000000000000001 /* ChatCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000350000000000000001 /* ChatCardView.swift */; };
@@ -45,7 +46,9 @@
 		AACA00040000000000000001 /* CanvasViewer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBCA00040000000000000001 /* CanvasViewer.swift */; };
 		AA0000080000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0000080000000000000001 /* Assets.xcassets */; };
 		AA00000E0000000000000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = BB00000E0000000000000001 /* PrivacyInfo.xcprivacy */; };
+		AA0D00030000000000000001 /* THIRD_PARTY_NOTICES.md in Resources */ = {isa = PBXBuildFile; fileRef = BB0D00030000000000000001 /* THIRD_PARTY_NOTICES.md */; };
 		AA0000090000000000000001 /* ToolrollCompanionCore in Frameworks */ = {isa = PBXBuildFile; productRef = PP0000010000000000000001 /* ToolrollCompanionCore */; };
+		AA0D00020000000000000001 /* GhosttyTerminal in Frameworks */ = {isa = PBXBuildFile; productRef = PP0D00020000000000000001 /* GhosttyTerminal */; };
 		AA00000A0000000000000001 /* ToolrollShared in Frameworks */ = {isa = PBXBuildFile; productRef = PP0000020000000000000001 /* ToolrollShared */; };
 		AA00000B0000000000000002 /* ToolrollSharedUI in Frameworks */ = {isa = PBXBuildFile; productRef = PP0000030000000000000001 /* ToolrollSharedUI */; };
 		AA5Y00010000000000000001 /* ToolrollSystemShared.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB5Y00010000000000000001 /* ToolrollSystemShared.swift */; };
@@ -128,6 +131,7 @@
 		BB00000B0000000000000001 /* Presentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Presentation.swift; sourceTree = "<group>"; };
 		BB00000C0000000000000001 /* DiffFileView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffFileView.swift; sourceTree = "<group>"; };
 		BB00000D0000000000000001 /* LiveWatchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveWatchView.swift; sourceTree = "<group>"; };
+		BB0D00010000000000000001 /* TerminalOutputView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalOutputView.swift; sourceTree = "<group>"; };
 		BB0000F10000000000000001 /* FinishViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FinishViews.swift; sourceTree = "<group>"; };
 		BB00000F0000000000000001 /* PasskeyManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasskeyManager.swift; sourceTree = "<group>"; };
 		BB0000350000000000000001 /* ChatCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatCardView.swift; sourceTree = "<group>"; };
@@ -150,6 +154,7 @@
 		BBCA00040000000000000001 /* CanvasViewer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasViewer.swift; sourceTree = "<group>"; };
 		BB0000080000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		BB00000E0000000000000001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		BB0D00030000000000000001 /* THIRD_PARTY_NOTICES.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; name = THIRD_PARTY_NOTICES.md; path = ../THIRD_PARTY_NOTICES.md; sourceTree = SOURCE_ROOT; };
 		BB0000090000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		BB00000A0000000000000001 /* ToolrollCompanion.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ToolrollCompanion.entitlements; sourceTree = "<group>"; };
 		BB0000200000000000000001 /* ToolrollCompanion.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ToolrollCompanion.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -183,6 +188,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				AA0000090000000000000001 /* ToolrollCompanionCore in Frameworks */,
+				AA0D00020000000000000001 /* GhosttyTerminal in Frameworks */,
 				AA00000A0000000000000001 /* ToolrollShared in Frameworks */,
 				AA00000B0000000000000002 /* ToolrollSharedUI in Frameworks */,
 			);
@@ -224,6 +230,7 @@
 				GG5Y00020000000000000001 /* ToolrollWidgets */,
 				GGSH00010000000000000001 /* ToolrollShareExtension */,
 				GGUI00010000000000000001 /* ToolrollCompanionUITests */,
+				BB0D00030000000000000001 /* THIRD_PARTY_NOTICES.md */,
 				GG0000040000000000000001 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -247,6 +254,7 @@
 				BB00000B0000000000000001 /* Presentation.swift */,
 				BB00000C0000000000000001 /* DiffFileView.swift */,
 				BB00000D0000000000000001 /* LiveWatchView.swift */,
+				BB0D00010000000000000001 /* TerminalOutputView.swift */,
 				BB0000F10000000000000001 /* FinishViews.swift */,
 				BB00000F0000000000000001 /* PasskeyManager.swift */,
 				BB0000E10000000000000001 /* DebugSoftPasskey.swift */,
@@ -354,6 +362,7 @@
 			name = ToolrollCompanion;
 			packageProductDependencies = (
 				PP0000010000000000000001 /* ToolrollCompanionCore */,
+				PP0D00020000000000000001 /* GhosttyTerminal */,
 				PP0000020000000000000001 /* ToolrollShared */,
 				PP0000030000000000000001 /* ToolrollSharedUI */,
 			);
@@ -455,6 +464,7 @@
 			);
 			mainGroup = GG0000010000000000000001;
 			packageReferences = (
+				AC0D00020000000000000001 /* XCRemoteSwiftPackageReference "libghostty-spm" */,
 				PK0000010000000000000001 /* XCLocalSwiftPackageReference "Packages/ToolrollCompanionCore" */,
 				PK0000020000000000000001 /* XCLocalSwiftPackageReference "../swift/ToolrollShared" */,
 			);
@@ -477,6 +487,7 @@
 			files = (
 				AA0000080000000000000001 /* Assets.xcassets in Resources */,
 				AA00000E0000000000000001 /* PrivacyInfo.xcprivacy in Resources */,
+				AA0D00030000000000000001 /* THIRD_PARTY_NOTICES.md in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -517,6 +528,7 @@
 				AA00000B0000000000000001 /* Presentation.swift in Sources */,
 				AA00000C0000000000000001 /* DiffFileView.swift in Sources */,
 				AA00000D0000000000000001 /* LiveWatchView.swift in Sources */,
+				AA0D00010000000000000001 /* TerminalOutputView.swift in Sources */,
 				AA0000F10000000000000001 /* FinishViews.swift in Sources */,
 				AA00000F0000000000000001 /* PasskeyManager.swift in Sources */,
 				AA0000E10000000000000001 /* DebugSoftPasskey.swift in Sources */,
@@ -853,7 +865,23 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 
+/* Begin XCRemoteSwiftPackageReference section */
+		AC0D00020000000000000001 /* XCRemoteSwiftPackageReference "libghostty-spm" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/Lakr233/libghostty-spm.git";
+			requirement = {
+				kind = exactVersion;
+				version = 2.2.2026120701;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
+		PP0D00020000000000000001 /* GhosttyTerminal */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AC0D00020000000000000001 /* XCRemoteSwiftPackageReference "libghostty-spm" */;
+			productName = GhosttyTerminal;
+		};
 		PP0000010000000000000001 /* ToolrollCompanionCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			package = PK0000010000000000000001 /* XCLocalSwiftPackageReference "Packages/ToolrollCompanionCore" */;
