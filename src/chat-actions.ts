@@ -4,7 +4,7 @@ import { moveTasksToRoadmap, previewMoveToRoadmap } from "./move-to-roadmap.js";
 import { mutateRoadmapLabels, previewRoadmapPromote, previewRoadmapUpdate, promoteRoadmapItem, updateRoadmapItem, type RoadmapWriteContext } from "./roadmap.js";
 import type { RoadmapPriority } from "./roadmap-types.js";
 import { currentLibrary, fetchGithubSkillBundle, parseGithubBundleUrl, saveFetchedSkillBundle, assessBundleUpdateSuspicion, enabledLibrarySkills, listSkillBundles, type FetchedSkillBundle } from "./skill-library.js";
-import { ignoredPluginLine } from "./plugin-bundle-source.js";
+import { pluginLeftOutLines } from "./plugin-bundle-source.js";
 /** Shared, exact-state actions. Models may prepare; only the existing human
  * confirmation door executes. Protected actions use a one-use review receipt. */
 import { setCodeMapSwitch, type MapDoor } from "./code-map-acts.js";
@@ -2748,13 +2748,13 @@ function pluginInstallSpec(): ActionSpec {
       if (Buffer.byteLength(JSON.stringify(pluginBundle), "utf8") > 128 * 1024) throw Error("This plug-in is too large for a chat proposal. Install it in Settings → Plug-ins (/settings/skills).");
       const existing = listSkillBundles(store).find(bundle => bundle.id === pluginBundle.id);
       const suspicion = existing ? assessBundleUpdateSuspicion(enabledLibrarySkills(store).packages.filter(skill => existing.skillNames.includes(skill.name)), pluginBundle.skills) : null;
-      const warning = ignoredPluginLine(pluginBundle.metadata.ignoredParts);
+      const leftOut = pluginLeftOutLines(pluginBundle.skipped ?? [], pluginBundle.metadata.ignoredParts);
       return { title: `${existing ? "Update" : "Install"} ${pluginBundle.metadata.name ?? pluginBundle.repoName}`,
         state: { bundle: pluginBundle, libraryRevision: currentLibrary(store).revision, existingPin: existing?.pinnedCommit ?? null, autoUpdate: existing?.autoUpdate ?? true },
         terms: [`${pluginBundle.repoUrl} · ${pluginBundle.commit.slice(0, 12)}${pluginBundle.metadata.version ? ` · ${pluginBundle.metadata.version}` : ""}`,
           `${existing ? "Updates" : "Enables"} ${pluginBundle.skills.length} skill${pluginBundle.skills.length === 1 ? "" : "s"} across projects, respecting project opt-outs. ${existing?.autoUpdate === false ? "Automatic updates stay paused." : "Clean updates are checked daily."}`,
           ...(suspicion?.suspicious ? [`Update will be held for review: ${suspicion.reasons.join("; ")}.`] : []),
-          ...(warning ? [warning] : []), ...pluginBundle.skills.map(skill => `${skill.name}: ${skill.description}`)],
+          ...leftOut, ...pluginBundle.skills.map(skill => `${skill.name}: ${skill.description}`)],
       };
     },
     run: ({ store, payload, actor, now, options }) => {

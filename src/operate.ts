@@ -1,4 +1,5 @@
-import { fetchLocalSkillBundle } from "./plugin-bundle-source.js";
+import { fetchLocalSkillBundle, pluginLeftOutLines } from "./plugin-bundle-source.js";
+import { RECOMMENDED_PLUGINS, recommendedPlugin } from "./recommended-plugins.js";
 import { installSkillBundle, listSkillBundles, removeSkillBundle, rollbackSkillBundle, sweepSkillBundleUpdates } from "./skill-library.js";
 import { FLEXIBLE_CANDIDATE_FIXED, FLEXIBLE_FILED_PREFIX, flexibleMergeRefusal } from "./agent-thread/guards.js";
 import { readPiConfiguredModels } from "./agent-thread/providers.js";
@@ -1343,7 +1344,7 @@ async function runOperateLocal(
         ? positional[0] === "add" ? TASK_ADD_HELP : TASK_HELP
         : command === "canvas" ? CANVAS_HELP
         : command === "plugin"
-          ? "toolroll plugin list | install <github-url|folder> | update [id] | rollback <id> | remove <id> | validate <folder>\nAdd --json for a machine-readable envelope."
+          ? `toolroll plugin list | install <github-url|folder|name> | update [id] | rollback <id> | remove <id> | validate <folder>\nRecommended: ${RECOMMENDED_PLUGINS.map(plugin => plugin.name).join(", ")} (toolroll plugin install <name>).\nAdd --json for a machine-readable envelope.`
         : command === "flows"
           ? FLOWS_HELP
           : command === "lead"
@@ -19531,10 +19532,13 @@ async function pluginCommand(positional: readonly string[], flags: Map<string, s
   const [verb, target] = positional, command = `plugin ${verb ?? ""}`.trim();
   if (!verb || !["list", "install", "update", "rollback", "remove", "validate"].includes(verb)
       || positional.length > (["list"].includes(verb) ? 1 : 2) || ["install", "rollback", "remove", "validate"].includes(verb) && !target)
-    return fail(write, json, command, "usage", "toolroll plugin list | install <github-url|folder> | update [id] | rollback <id> | remove <id> | validate <folder>", EXIT.usage);
+    return fail(write, json, command, "usage", "toolroll plugin list | install <github-url|folder|name> | update [id] | rollback <id> | remove <id> | validate <folder>", EXIT.usage);
   if (verb === "list") {
     const plugins = listSkillBundles(store);
-    return succeed(write, json, command, { plugins }, () => plugins.map(plugin => `${plugin.id} · ${plugin.metadata?.name ?? plugin.repoName}${plugin.metadata?.version ? ` ${plugin.metadata.version}` : ""} · ${plugin.skillNames.length} skills · ${plugin.repoUrl} · ${plugin.pinnedCommit.slice(0, 12)}`));
+    const recommended = RECOMMENDED_PLUGINS.filter(one => !plugins.some(plugin => plugin.id === one.bundleId));
+    return succeed(write, json, command, { plugins, recommended }, () => [
+      ...plugins.map(plugin => `${plugin.id} · ${plugin.metadata?.name ?? plugin.repoName}${plugin.metadata?.version ? ` ${plugin.metadata.version}` : ""} · ${plugin.skillNames.length} skills · ${plugin.repoUrl} · ${plugin.pinnedCommit.slice(0, 12)}`),
+      ...recommended.map(one => `Recommended: ${one.name} · ${one.line} ${one.license} · ${one.sourceUrl} · toolroll plugin install ${one.name}`)]);
   }
   if (verb === "validate") return validatePluginCommand(context.databaseFile, target!, write, json);
   if (context.principal !== undefined || currentActor()?.lead === true || machineActing() || shellRunsUnderAgent(context)) return fail(write, json, command, "person-only", "Propose the install in chat or open Settings → Plug-ins.", EXIT.refused);
@@ -19552,7 +19556,9 @@ async function pluginCommand(positional: readonly string[], flags: Map<string, s
   try {
     authorize();
     let result: Record<string, unknown>;
-    if (verb === "install") result = await installSkillBundle(store, { url: target!, actor: credentials.name, authorize }, now);
+    // A recommended name installs its pinned upstream commit; a folder of the same name still wins.
+    const named = verb === "install" && !existsSync(target!) ? recommendedPlugin(target!) : undefined;
+    if (verb === "install") result = await installSkillBundle(store, { url: named?.installUrl ?? target!, actor: credentials.name, authorize }, now);
     else if (verb === "update") {
       if (target && !listSkillBundles(store).some(plugin => plugin.id === target)) return fail(write, json, command, "unknown-plugin", "That plug-in was not found.", EXIT.refused);
       const results = await sweepSkillBundleUpdates(store, { actor: credentials.name, force: true, ...(target ? { onlyBundleId: target } : {}), now, authorize });
@@ -19565,7 +19571,11 @@ async function pluginCommand(positional: readonly string[], flags: Map<string, s
     }
     const bundle = result["bundle"] as { heldCommit?: string | null } | undefined;
     if (bundle?.heldCommit) return fail(write, json, command, "held", "Update held for review in Settings → Plug-ins.", EXIT.refused);
-    return succeed(write, json, command, result, () => ["Plug-ins saved."]);
+    const installed = verb === "install" ? result as { importedCount: number; skipped: { folder: string; reason: string }[]; bundle: { repoName: string; metadata: { name?: string; ignoredParts: string[] } | null } } : null;
+    return succeed(write, json, command, result, () => installed
+      ? [`Installed ${installed.importedCount} skill${installed.importedCount === 1 ? "" : "s"} from ${installed.bundle.metadata?.name ?? installed.bundle.repoName}.`,
+        ...pluginLeftOutLines(installed.skipped, installed.bundle.metadata?.ignoredParts ?? [])]
+      : ["Plug-ins saved."]);
   } catch (error) { return fail(write, json, command, "refused", describe(error), EXIT.refused); }
 }
 
@@ -19576,7 +19586,10 @@ function validatePluginCommand(file: string, folder: string, write: Write, json:
     store = existsSync(file) ? openStoreReadOnly(file) : openStore(":memory:");
     if (store === null || !store.schemaCurrent()) throw Error("Validate with the current Toolroll database version.");
     const plugin = fetchLocalSkillBundle(store, folder);
-    return succeed(write, json, "plugin validate", { valid: true, id: plugin.id, pin: plugin.commit, metadata: plugin.metadata, skillCount: plugin.skills.length }, () => [`Valid · ${plugin.skills.length} skills · ${plugin.commit.slice(0, 12)}`]);
+    return succeed(write, json, "plugin validate", { valid: true, id: plugin.id, pin: plugin.commit, metadata: plugin.metadata, skillCount: plugin.skills.length,
+      skills: plugin.skills.map(skill => skill.name), skipped: plugin.skipped },
+    () => [`Valid · ${plugin.skills.length} skills · ${plugin.commit.slice(0, 12)}`, `Skills: ${plugin.skills.map(skill => skill.name).join(", ")}`,
+      ...pluginLeftOutLines(plugin.skipped, plugin.metadata.ignoredParts)]);
   } catch (error) { return fail(write, json, "plugin validate", "invalid-plugin", describe(error), EXIT.refused); }
   finally { store?.close(); }
 }
