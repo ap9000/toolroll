@@ -15,7 +15,7 @@ import { userInfo } from "node:os";
 import { basename, delimiter, isAbsolute, join } from "node:path";
 import { codingEnvironment } from "./agent-thread/providers.js";
 import { materializeProjectSkills, type SkillsSnapshot } from "./project-skills.js";
-import { teardownGit, refusal, recordedCommonDir, TEARDOWN_FLAGS, type Git } from "./teardown-git.js";
+import { checkoutGitSync, teardownGit, refusal, recordedCommonDir, TEARDOWN_FLAGS, type Git } from "./teardown-git.js";
 import { run, type ExecResult } from "./exec.js";
 import { ENV, ENV_ALLOWLIST } from "./remote-main.js";
 import { withoutLeadTokenEnv } from "./names.js";
@@ -125,6 +125,9 @@ export function loadPtySpawn(): PtySpawn | null {
 const SCREEN_SCROLLBACK_LINES = 5000;
 
 type HeadlessTerminal = {
+  readonly buffer: import("@xterm/headless").IBufferNamespace;
+  readonly rows: number;
+  readonly cols: number;
   write(data: string, callback?: () => void): void;
   resize(cols: number, rows: number): void;
   loadAddon(addon: unknown): void;
@@ -158,7 +161,46 @@ export class ScreenMirror {
     try { this.terminal.write(data, () => { this.pending -= size; }); return true; }
     catch { this.pending -= size; return false; }
   }
-  resize(cols: number, rows: number): void { try { this.terminal.resize(cols, rows); } catch { /* sizes are clamped before this */ } }
+  // Resize in the parser queue. A synchronous resize could overtake a queued snapshot.
+  resize(cols: number, rows: number): void {
+    this.terminal.write("", () => this.terminal.resize(cols, rows));
+  }
+
+  phoneSnapshot(done: (screen: string | null, shortened: boolean) => void): void {
+    this.terminal.write("", () => {
+      const { buffer, cols, rows } = this.terminal;
+      let result: string | null = null;
+      let lines = Math.min(256, buffer.normal.baseY);
+      try {
+        for (;;) {
+          // Bound serializer scratch before calling the addon, including combined characters
+          // (one cell may contain an arbitrarily long string) and both buffers.
+          let chars = 0;
+          for (const b of buffer.active.type === "alternate" ? [buffer.normal, buffer.active] : [buffer.normal]) {
+            for (let y = Math.max(0, b.length - rows - lines); y < b.length; y++) {
+              const row = b.getLine(y)!;
+              if (row.length > COLS.max) throw new Error("Invalid buffer width");
+              for (let x = 0; x < Math.min(row.length, cols); x++) {
+                chars += row.getCell(x)!.getChars().length;
+                if (chars > PHONE_SCREEN_BYTES) break;
+              }
+              if (chars > PHONE_SCREEN_BYTES) break;
+            }
+          }
+          if (chars <= PHONE_SCREEN_BYTES) {
+            const screen = this.serializer.serialize({ scrollback: lines });
+            if (screen.length <= PHONE_SCREEN_BYTES && Buffer.byteLength(screen) <= PHONE_SCREEN_BYTES) {
+              result = screen;
+              break;
+            }
+          }
+          if (lines === 0) break;
+          lines = Math.floor(lines / 2);
+        }
+      } catch { result = null; }
+      done(result, lines < buffer.normal.baseY);
+    });
+  }
   /** The screen as of this call (after everything written before it), handed to `done` once parsed. */
   snapshot(done: (screen: string) => void): void {
     // At most SNAPSHOT_MAX_CHARS: a screen with a deep, colourful scrollback is sent with less of it rather than without
@@ -175,10 +217,23 @@ export class ScreenMirror {
   dispose(): void { try { this.terminal.dispose(); } catch { /* already */ } }
 }
 
+const PHONE_SCREEN_BYTES = 192 * 1024;
+export const PHONE_QUEUE_BYTES = 256 * 1024;
+export type TerminalGrid = { cols: number; rows: number; revision: number };
+export type WriterState = { epoch: number; identity: string | null };
+export type StartReservation = Readonly<{ id: string; revision: string; viewer: string }>;
+export type PassiveReplay = {
+  replay(grid: TerminalGrid, screen: string, shortened: boolean, ended: boolean, writer: WriterState): void;
+  grid(grid: TerminalGrid): void;
+  failed(): void;
+  reservation?: StartReservation;
+};
+
 /** One attached page. The host never waits on it. */
 export type TerminalViewer = {
   /** Account name of this viewer, for single-controller presence labels. */
   actor?: string;
+  passive?: PassiveReplay;
   output(data: Buffer): void;
   control(message: TerminalControl): void;
   /** Bytes sent to it and not yet taken by its connection (a socket's buffered amount): the program pauses past
@@ -265,6 +320,11 @@ type Session = TerminalSummary & {
   /** Single-controller lease: the viewer gate holding typing & resize authority, plus actor labels for presence. */
   controller: TerminalViewer | null;
   leaseEpoch: number;
+  gridRevision: number;
+  writerIdentity: string | null;
+  initial?: { ticket: StartReservation; until: number };
+  fenced?: boolean;
+  withheld?: boolean;
   viewerActors: Map<TerminalViewer, string>;
   viewerGates: Map<TerminalViewer, TerminalViewer>;
   closing: Promise<void> | null;
@@ -451,6 +511,20 @@ function defaultProgram(program: TerminalProgram, env: NodeJS.ProcessEnv, prompt
 export class TerminalHost {
   private readonly sessions = new Map<string, Session>();
   private starting = 0;
+  private readonly reservations = new WeakSet<StartReservation>();
+
+  reserveStart(revision: string): StartReservation {
+    if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(revision)) throw new TerminalError("Invalid revision.");
+    const ticket = Object.freeze({ id: randomBytes(16).toString("hex"), revision, viewer: randomBytes(16).toString("hex") });
+    this.reservations.add(ticket);
+    return ticket;
+  }
+
+  reviewedCommit(repo: string, revision = "HEAD"): string {
+    if (revision !== "HEAD" && !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(revision)) throw new TerminalError("Invalid revision.");
+    return checkoutGitSync(repo, ["--no-replace-objects", "rev-parse", "--verify", "--end-of-options", revision + "^{commit}"],
+      { binding: { repo } }).trim();
+  }
   private stopped = false;
   private readonly clock: () => Date;
   private readonly env: () => NodeJS.ProcessEnv;
@@ -472,17 +546,17 @@ export class TerminalHost {
 
   /** This person's sessions, newest first. */
   list(owner: string): TerminalSummary[] {
-    return [...this.sessions.values()].filter(one => one.owner === owner).map(one => this.summary(one)).reverse();
+    return [...this.sessions.values()].filter(one => !one.withheld && one.owner === owner).map(one => this.summary(one)).reverse();
   }
 
   /** All non-sensitive sessions across accounts, newest first (callers filter by project access). */
   listAll(): TerminalSummary[] {
-    return [...this.sessions.values()].filter(one => one.agent === null).map(one => this.summary(one)).reverse();
+    return [...this.sessions.values()].filter(one => !one.withheld && one.agent === null).map(one => this.summary(one)).reverse();
   }
 
   get(id: string): TerminalSummary | null {
     const session = this.sessions.get(id);
-    return session === undefined ? null : this.summary(session);
+    return session === undefined || session.withheld ? null : this.summary(session);
   }
 
   /** A person's terminals running now (agent sign-ins and installs aside: they have their own limit). */
@@ -506,7 +580,9 @@ export class TerminalHost {
    */
   async start({ name: owner, generation, localGeneration = null }: { name: string; generation: number; localGeneration?: number | null }, repoPath: string, program: TerminalProgram,
     size: { cols: number; rows: number } = { cols: 100, rows: 30 }, admit: () => string | null = () => null,
-    from: { revision: string; task: string; run: number; prompt?: string } | null = null): Promise<TerminalSummary> {
+    from: { revision: string; task: string; run: number; prompt?: string } | null = null, ticket?: StartReservation): Promise<TerminalSummary> {
+    if (ticket && (!this.reservations.delete(ticket) || program !== "shell" || localGeneration !== null || this.sessions.has(ticket.id)))
+      throw new TerminalError("Invalid reservation.");
     if (this.stopped) throw new TerminalError("The console is stopping.");
     if (!TERMINAL_PROGRAMS.includes(program)) throw new TerminalError("Choose Claude, Codex, Gemini or a shell.");
     if (this.running() + this.starting >= (this.options.maxSessions ?? MAX_LIVE_TERMINALS)) throw new TerminalError(`At most ${this.options.maxSessions ?? MAX_LIVE_TERMINALS} terminals can run at once. Close one first.`);
@@ -514,7 +590,7 @@ export class TerminalHost {
     // A take-over's shell starts from a short list of the person's own settings, not the console's whole environment;
     // an interactive agent take-over keeps coding auth variables while scrubbing PATH to trusted folders.
     const roots = [this.options.worktreeRoot, ...(this.options.buildWritable?.() ?? []), ...this.moreBuildWritable.flatMap(more => more())];
-    const baseEnv = from === null ? this.env() : program === "shell" ? takeOverEnvironment(this.env(), roots) : takeOverAgentEnvironment(this.env(), roots);
+    const baseEnv = from === null && !ticket ? this.env() : program === "shell" ? takeOverEnvironment(this.env(), roots) : takeOverAgentEnvironment(this.env(), roots);
     const env = { ...baseEnv, TERM: "xterm-256color", COLORTERM: "truecolor" };
     const command = this.options.programs?.[program] ?? defaultProgram(program, env, from?.prompt);
     if (command === null) {
@@ -523,7 +599,7 @@ export class TerminalHost {
       const binary = program === "antigravity" ? "agy" : program;
       throw new TerminalError(`${label} isn't installed on this computer (\`${binary}\` is not on PATH).`);
     }
-    const id = randomBytes(16).toString("hex");
+    const id = ticket?.id ?? randomBytes(16).toString("hex");
     // The slot is held, here and for the updater, before any slow work.
     this.starting += 1;
     let reserved = false;
@@ -543,6 +619,7 @@ export class TerminalHost {
       const base = from === null ? await git(["rev-parse", "--verify", "HEAD^{commit}"])
         : await git(["--no-replace-objects", "rev-parse", "--verify", "--end-of-options", `${from.revision}^{commit}`]).catch(() => "");
       if (from !== null && base !== from.revision) throw new TerminalError("This build's saved commit isn't in the project any more, so there is nothing to open a terminal on.");
+      if (ticket && (ticket.revision !== base || admit() !== null)) throw new TerminalError("Start changed.");
       const branch = `toolroll/live-${id.slice(0, 12)}`;
       const worktree = join(this.options.worktreeRoot, id);
       mkdirSync(this.options.worktreeRoot, { recursive: true, mode: 0o700 });
@@ -566,6 +643,8 @@ export class TerminalHost {
       let pty: Pty;
       try {
         if (this.stopped) throw new TerminalError("The console is stopping.");
+        if (ticket && (this.reviewedCommit(repo, from?.revision) !== base || realpathSync(worktree) !== worktree))
+          throw new TerminalError("Start changed.");
         const refused = admit();
         if (refused !== null) throw new TerminalError(refused);
         pty = this.options.spawn(command.file, command.args, { cwd: worktree, env: launchEnv, cols, rows });
@@ -583,7 +662,7 @@ export class TerminalHost {
       }
       let resolveExited!: () => void;
       const session: Session = { id, owner, generation, localGeneration, task: from?.task ?? null, run: from?.run ?? null, agent: null, base: from === null ? null : base, repo, program, branch, worktree, startedAt: this.clock().toISOString(), endedAt: null, exit: null, endedBy: null, cleanup: null,
-        pty, leader: pty.pid, tty: pty.tty, known: new Map(), exitedAt: null, worktreeReal: realpathSync(worktree), startedMs: Date.now(), residentsOnly: false, residentsSeen: new Map(), cols, rows, screen: new ScreenMirror(cols, rows, this.options.scrollbackLines), paused: false, flowTimer: null, attaching: 0, viewers: new Set(), controller: null, leaseEpoch: 0, viewerActors: new Map(), viewerGates: new Map(), closing: null,
+        pty, leader: pty.pid, tty: pty.tty, known: new Map(), exitedAt: null, worktreeReal: realpathSync(worktree), startedMs: Date.now(), residentsOnly: false, residentsSeen: new Map(), cols, rows, screen: new ScreenMirror(cols, rows, this.options.scrollbackLines), paused: false, flowTimer: null, attaching: 0, viewers: new Set(), controller: null, leaseEpoch: 1, gridRevision: 1, writerIdentity: null, viewerActors: new Map(), viewerGates: new Map(), closing: null,
         exited: new Promise(resolve => { resolveExited = resolve; }), sensitive: false, attachedOnce: false, early: [], earlyBytes: 0, dropped: false, attachTimer: null, skillsDir };
       this.sessions.set(id, session);
       this.ledger.running(id);
@@ -612,6 +691,18 @@ export class TerminalHost {
         // A program that ended on its own takes its jobs with it, as closing a terminal window does.
         if (session.closing === null) session.closing = this.sweep(session);
       });
+      if (ticket) {
+        session.withheld = true;
+        let valid = false;
+        try { valid = admit() === null; } catch { /* revoke below */ }
+        if (!valid) {
+          await this.close(id, "console");
+          await this.remove(id).catch(() => {});
+          throw new TerminalError("Start changed.");
+        }
+        session.withheld = false;
+        session.initial = { ticket, until: Date.now() + 15_000 };
+      }
       this.options.record?.("start", this.summary(session));
       return this.summary(session);
     } finally {
@@ -649,7 +740,7 @@ export class TerminalHost {
       }
       let resolveExited!: () => void;
       const session: Session = { id, owner, generation, localGeneration, task: null, run: null, agent: { ...agent }, base: null, repo: "", program: "shell", branch: "", worktree: folder, startedAt: this.clock().toISOString(), endedAt: null, exit: null, endedBy: null, cleanup: null,
-        pty, leader: pty.pid, tty: pty.tty, known: new Map(), exitedAt: null, worktreeReal: realpathSync(folder), startedMs: Date.now(), residentsOnly: false, residentsSeen: new Map(), cols, rows, screen: new ScreenMirror(cols, rows, 0), paused: false, flowTimer: null, attaching: 0, viewers: new Set(), controller: null, leaseEpoch: 0, viewerActors: new Map(), viewerGates: new Map(), closing: null,
+        pty, leader: pty.pid, tty: pty.tty, known: new Map(), exitedAt: null, worktreeReal: realpathSync(folder), startedMs: Date.now(), residentsOnly: false, residentsSeen: new Map(), cols, rows, screen: new ScreenMirror(cols, rows, 0), paused: false, flowTimer: null, attaching: 0, viewers: new Set(), controller: null, leaseEpoch: 1, gridRevision: 1, writerIdentity: null, viewerActors: new Map(), viewerGates: new Map(), closing: null,
         exited: new Promise(resolve => { resolveExited = resolve; }), sensitive: true, attachedOnce: false, early: [], earlyBytes: 0, dropped: false, attachTimer: null, skillsDir: null };
       this.wire(session, () => { resolveExited(); try { exited(); } catch { /* the caller's own */ } });
       this.sessions.set(id, session);
@@ -771,59 +862,120 @@ export class TerminalHost {
    */
   attach(id: string, viewer: TerminalViewer): () => void {
     const session = this.sessions.get(id);
-    if (session === undefined) throw new TerminalError("No such terminal.");
+    const passive = viewer.passive;
+    if (!session || session.withheld || session.viewerGates.has(viewer) || (passive && (session.sensitive || session.localGeneration !== null)))
+      throw new TerminalError("No such terminal.");
     if (session.sensitive) return this.attachOnce(session, viewer);
-    if (session.viewers.size >= MAX_VIEWERS) throw new TerminalError(`This terminal is open in ${MAX_VIEWERS} places already. Close one of them.`);
-    const held: ({ output: Buffer } | { control: TerminalControl })[] = [];
+    const reserved = session.initial && session.initial.until > Date.now() && session.initial.ticket !== passive?.reservation;
+    if (session.viewers.size >= MAX_VIEWERS - (reserved ? 1 : 0)) throw new TerminalError(`This terminal is open in ${MAX_VIEWERS} places already. Close one of them.`);
+    type Event = { output: Buffer } | { control: TerminalControl } | { grid: TerminalGrid };
+    const held: Event[] = [];
     let live = false, heldBytes = 0, attaching = true;
-    // The program is paused while the screen is prepared (flow), so little is held; past ATTACH_HOLD_BYTES the page is
-    // closed plainly instead of the queue growing.
     const done = () => { if (attaching) { attaching = false; session.attaching -= 1; this.flow(session); } };
-    const gate: TerminalViewer = {
-      output: data => {
-        if (live) return viewer.output(data);
-        heldBytes += data.byteLength;
-        if (heldBytes > ATTACH_HOLD_BYTES) { held.length = 0; session.viewers.delete(gate); done(); viewer.overflow?.(); return; }
-        held.push({ output: data });
-      },
-      control: message => { if (live) viewer.control(message); else held.push({ control: message }); },
-      backlog: () => viewer.backlog?.() ?? 0,
-      overflow: () => viewer.overflow?.(),
-    };
-    session.viewers.add(gate);
-    session.viewerActors.set(gate, viewer.actor ?? session.owner);
-    session.viewerGates.set(viewer, gate);
-    if (session.controller === null) {
-      session.controller = gate;
-      session.leaseEpoch += 1;
-    }
-    session.attaching += 1;
-    this.flow(session);
-    session.screen.snapshot(screen => {
-      done();
-      if (!session.viewers.has(gate)) return;
-      try {
-        if (screen !== "") viewer.output(Buffer.from(screen, "utf8"));
-        viewer.control({ t: "hello", cols: session.cols, rows: session.rows, program: session.program, ended: session.endedAt !== null });
-        if (session.exit !== null && !held.some(one => "control" in one && one.control.t === "exit")) viewer.control({ t: "exit", code: session.exit.code, signal: session.exit.signal });
-        for (const one of held) { if ("output" in one) viewer.output(one.output); else viewer.control(one.control); }
-      } catch { /* the viewer's own close handles it */ }
+    const detach = () => {
+      if (!session.viewers.delete(gate)) return;
       held.length = 0;
-      live = true;
-      this.broadcastControl(session);
-    });
-    return () => {
-      session.viewers.delete(gate);
       session.viewerActors.delete(gate);
       session.viewerGates.delete(viewer);
-      if (session.controller === gate) {
-        session.controller = null;
-        session.leaseEpoch += 1;
-      }
+      if (session.controller === gate) this.changeWriter(session, null);
       done();
       this.flow(session);
       this.broadcastControl(session);
     };
+    const overflow = () => { detach(); viewer.overflow?.(); };
+    const deliver = (one: Event) => {
+      if (!session.viewers.has(gate)) return;
+      if ("output" in one) viewer.output(one.output);
+      else if ("grid" in one) passive?.grid(one.grid);
+      else viewer.control(one.control);
+    };
+    const enqueue = (one: Event) => {
+      if (live) return deliver(one);
+      heldBytes += "output" in one ? one.output.length + 32 : 512;
+      if (heldBytes > (passive ? PHONE_QUEUE_BYTES : ATTACH_HOLD_BYTES)) return overflow();
+      held.push(one);
+    };
+    const gate: TerminalViewer = {
+      output: output => enqueue({ output }),
+      control: control => enqueue({ control }),
+      ...(passive ? { passive: { ...passive, grid: (grid: TerminalGrid) => enqueue({ grid }) } } : {}),
+      backlog: () => viewer.backlog?.() ?? 0, overflow,
+    };
+    session.viewers.add(gate);
+    session.viewerActors.set(gate, viewer.actor ?? session.owner);
+    session.viewerGates.set(viewer, gate);
+    if (!passive && session.controller === null) this.changeWriter(session, gate);
+    const grid = { cols: session.cols, rows: session.rows, revision: session.gridRevision };
+    const writer = this.writerState(id)!;
+    session.attaching += 1;
+    this.flow(session);
+    const finish = (screen: string | null, shortened = false) => {
+      if (!session.viewers.has(gate)) return;
+      try {
+        if (passive) {
+          if (screen === null) { detach(); passive.failed(); return; }
+          if (Buffer.byteLength(screen) + heldBytes + 2048 > PHONE_QUEUE_BYTES) return overflow();
+          passive.replay(grid, screen, shortened, session.exit !== null, writer);
+        } else {
+          if (screen) viewer.output(Buffer.from(screen, "utf8"));
+          viewer.control({ t: "hello", cols: session.cols, rows: session.rows, program: session.program, ended: session.endedAt !== null });
+        }
+        if (session.exit !== null && !held.some(one => "control" in one && one.control.t === "exit"))
+          viewer.control({ t: "exit", ...session.exit });
+        for (const one of held) deliver(one);
+        held.length = 0;
+        live = true;
+        this.broadcastControl(session);
+      } catch { overflow(); }
+      finally { done(); }
+    };
+    try {
+      if (passive) session.screen.phoneSnapshot(finish);
+      else session.screen.snapshot(finish);
+    } catch (error) { detach(); throw error; }
+    return detach;
+  }
+
+  writerState(id: string): WriterState | null {
+    const s = this.sessions.get(id);
+    return s ? { epoch: s.leaseEpoch, identity: s.writerIdentity } : null;
+  }
+
+  private drained(s: Session): boolean {
+    if (!s.fenced) return true;
+    try { if (s.pty?.pendingInput() === 0) s.fenced = false; } catch { /* fail closed */ }
+    return !s.fenced;
+  }
+
+  private changeWriter(s: Session, next: TerminalViewer | null): boolean {
+    if (s.controller === next) return true;
+    if (s.controller && s.pty) {
+      s.fenced = true;
+      try { s.pty.dropInput?.(); } catch { /* verify below */ }
+    }
+    if (next && !this.drained(s)) return false;
+    delete s.initial;
+    s.controller = next;
+    s.writerIdentity = next ? randomBytes(16).toString("hex") : null;
+    s.leaseEpoch++;
+    return true;
+  }
+
+  claim(id: string, viewer: TerminalViewer, expected: WriterState, ticket?: StartReservation): boolean {
+    const s = this.sessions.get(id);
+    const gate = s?.viewerGates.get(viewer);
+    if (!s?.pty || s.closing || !gate?.passive || !s.viewers.has(gate) || s.controller === gate ||
+        s.leaseEpoch !== expected.epoch || s.writerIdentity !== expected.identity) return false;
+    if (ticket && (s.initial?.ticket !== ticket || gate.passive.reservation !== ticket ||
+        s.initial.until <= Date.now() || s.controller !== null || s.leaseEpoch !== 1)) return false;
+    if (!this.changeWriter(s, gate)) return false;
+    this.broadcastControl(s);
+    return s.controller === gate;
+  }
+
+  writerLive(id: string, viewer: TerminalViewer, epoch: number): boolean {
+    const s = this.sessions.get(id);
+    return !!s?.pty && !s.closing && s.leaseEpoch === epoch && this.isController(id, viewer) && this.drained(s);
   }
 
   private broadcastControl(session: Session): void {
@@ -856,10 +1008,9 @@ export class TerminalHost {
     const session = this.sessions.get(id);
     if (session === undefined || session.sensitive) return false;
     const gate = session.viewerGates.get(viewer);
-    if (gate === undefined || !session.viewers.has(gate)) return false;
+    if (gate === undefined || gate.passive || !session.viewers.has(gate)) return false;
     if (session.controller !== gate) {
-      session.controller = gate;
-      session.leaseEpoch += 1;
+      if (!this.changeWriter(session, gate)) return false;
       this.broadcastControl(session);
     }
     return true;
@@ -871,8 +1022,7 @@ export class TerminalHost {
     if (session === undefined || session.sensitive) return;
     const gate = session.viewerGates.get(viewer);
     if (gate !== undefined && session.controller === gate) {
-      session.controller = null;
-      session.leaseEpoch += 1;
+      this.changeWriter(session, null);
       this.broadcastControl(session);
     }
   }
@@ -890,7 +1040,7 @@ export class TerminalHost {
   activePresence(): Array<{ id: string; taskId: string | null; repo: string; program: TerminalProgram; controller: string | null; viewers: string[] }> {
     const out: Array<{ id: string; taskId: string | null; repo: string; program: TerminalProgram; controller: string | null; viewers: string[] }> = [];
     for (const session of this.sessions.values()) {
-      if (session.sensitive || session.endedAt !== null) continue;
+      if (session.withheld || session.sensitive || session.endedAt !== null) continue;
       const controller = session.controller === null ? null : session.viewerActors.get(session.controller) ?? session.owner;
       const viewers = [...new Set([...session.viewers].map(one => session.viewerActors.get(one) ?? session.owner))].sort((a, b) => a.localeCompare(b));
       out.push({ id: session.id, taskId: session.task, repo: session.repo, program: session.program, controller, viewers });
@@ -976,19 +1126,26 @@ export class TerminalHost {
   input(id: string, data: string): boolean {
     const pty = this.sessions.get(id)?.pty;
     if (pty == null) return true;
-    if (pty.pendingInput() + Buffer.byteLength(data) > MAX_PENDING_INPUT) return false;
+    if (!this.drained(this.sessions.get(id)!) || pty.pendingInput() + Buffer.byteLength(data) > MAX_PENDING_INPUT) return false;
     pty.write(data);
     this.noteSoon();
     return true;
   }
 
-  resize(id: string, cols: number, rows: number): void {
-    const session = this.sessions.get(id);
-    if (session?.pty == null) return;
-    session.cols = clamp(cols, COLS);
-    session.rows = clamp(rows, ROWS);
-    try { session.pty.resize(session.cols, session.rows); } catch { /* it exited between */ }
-    session.screen.resize(session.cols, session.rows);
+  resize(id: string, cols: number, rows: number): boolean {
+    const s = this.sessions.get(id);
+    if (!s?.pty || !this.drained(s)) return false;
+    cols = clamp(cols, COLS);
+    rows = clamp(rows, ROWS);
+    if (s.cols === cols && s.rows === rows) return true;
+    try { s.pty.resize(cols, rows); s.screen.resize(cols, rows); } catch { return false; }
+    s.cols = cols;
+    s.rows = rows;
+    const grid = { cols, rows, revision: ++s.gridRevision };
+    for (const viewer of s.viewers) {
+      try { viewer.passive?.grid(grid); } catch { viewer.overflow?.(); }
+    }
+    return true;
   }
 
   private noteTimer: NodeJS.Timeout | null = null;

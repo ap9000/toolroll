@@ -92,6 +92,43 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
     while (!check()) { if (Date.now() > end) throw new Error("timed out"); await new Promise(resolve => setTimeout(resolve, 20)); }
   };
 
+  test("passive replay precedes a concurrent grid change and only one same-account claim wins", async () => {
+    const { id } = await host.start(ALEX, repo, "claude");
+    const events: number[] = [];
+    const phone = () => ({ ...watcher().viewer, passive: {
+      replay: (g: { revision: number }) => events.push(g.revision),
+      grid: (g: { revision: number }) => events.push(g.revision),
+      failed: () => events.push(-1),
+    } });
+    const a = phone(), b = phone(), mac = watcher();
+    const detach = host.attach(id, a);
+    host.resize(id, 121, 25);
+    await until(() => events.length >= 2);
+    expect(events).toEqual([1, 2]);
+    expect(host.writerState(id)).toEqual({ epoch: 1, identity: null });
+    expect(host.takeControl(id, a)).toBe(false);
+    host.attach(id, mac.viewer);
+    expect(host.isController(id, mac.viewer)).toBe(true);
+    host.attach(id, b);
+    const expected = host.writerState(id)!;
+    expect(host.claim(id, a, { ...expected, identity: null })).toBe(false);
+    expect([a, b].map(v => host.claim(id, v, expected))).toEqual([true, false]);
+    expect(host.writerLive(id, a, expected.epoch)).toBe(false);
+    detach();
+    expect(host.controlState(id)?.controller).toBeNull();
+    expect(host.claim(id, b, expected)).toBe(false);
+  });
+
+  test("one-use reservations pin the commit and a revoked start never spawns", async () => {
+    const ticket = host.reserveStart(host.reviewedCommit(repo));
+    let checks = 0;
+    const attempt = () => host.start(ALEX, repo, "shell", undefined, () => ++checks === 2 ? "revoked" : null, null, ticket);
+    await expect(attempt()).rejects.toThrow("revoked");
+    await expect(attempt()).rejects.toThrow(/reservation/);
+    expect(events).toEqual([]);
+    expect(host.get(ticket.id)).toBeNull();
+  });
+
   test("runs in its own worktree on its own branch, and echoes what is typed", async () => {
     const started = await host.start(ALEX, repo, "claude");
     expect(started.branch).toMatch(/^toolroll\/live-[0-9a-f]{12}$/);

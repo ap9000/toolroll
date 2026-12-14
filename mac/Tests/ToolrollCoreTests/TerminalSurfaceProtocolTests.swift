@@ -391,6 +391,9 @@ struct TerminalSurfaceProtocolTests {
         )
         session.attach(request: req, terminalId: "query-iso", taskId: nil, program: "claude", branch: "main")
         session.applyControlFrame(text: #"{"t":"hello","cols":80,"rows":24,"program":"claude","ended":false}"#)
+        session.applyControlFrame(text: #"{"t":"control","role":"observer","controller":null,"viewers":["operator"],"epoch":1}"#)
+        #expect(session.role == .observer)
+        #expect(socket.sent.isEmpty)
         session.feedBytes(Data("prompt".utf8))
         session.feedBytes(Data("\u{1B}[6n\u{1B}[c".utf8))
         for _ in 0..<20 { await Task.yield() }
