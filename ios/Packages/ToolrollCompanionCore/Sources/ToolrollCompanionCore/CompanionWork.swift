@@ -444,6 +444,7 @@ public struct TaskStopResult: Codable, Equatable, Sendable {
 /// keeps its key); anything that changes what is sent (another hold, choice, note, run or card) is another action.
 public enum WorkAction: Hashable, Sendable {
     case answer(decision: Int, choice: String, note: String?, confirm: Bool)
+    case filing(task: String, stamp: String, operation: TaskFiling)
     case unhold(task: String, hold: Int?)
     case requeue(task: String, run: Int?, digest: String?, note: String?)
     case plan(task: String, incident: Int)
@@ -527,7 +528,7 @@ public extension WorkAction {
     /// can't be undone. They wait for any lock owed to the Mac to be confirmed first (AppState.windowSafe).
     var ridesApprovalsWindow: Bool {
         switch self {
-        case .unhold: return true
+        case .unhold, .filing: return true
         case .answer(_, _, _, let confirm): return confirm
         default: return false
         }
