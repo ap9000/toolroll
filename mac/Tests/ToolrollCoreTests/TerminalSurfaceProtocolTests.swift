@@ -728,6 +728,168 @@ struct GhosttyTerminalSurfaceProtocolTests {
         }
     }
 
+    @Test func mouseCommittedImeAndUnsolicitedInsertRejection() throws {
+        _ = NSApplication.shared
+        let view = GhosttyInputView(frame: NSRect(x: 0, y: 0, width: 620, height: 240))
+        let target = InputTarget()
+        view.owner = target
+        let window = InputWindow(contentRect: view.bounds, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView?.addSubview(view)
+        try #require(window.makeFirstResponder(view))
+
+        let noRange = NSRange(location: NSNotFound, length: 0)
+        view.interpretEvents = { [weak view] _ in
+            view?.setMarkedText("nihon", selectedRange: NSRange(location: 5, length: 0), replacementRange: noRange)
+        }
+
+        view.keyDown(with: key(window, "n", 45))
+        #expect(view.hasMarkedText())
+        #expect(target.sent.isEmpty)
+
+        view.insertText("日本", replacementRange: noRange)
+        #expect(!view.hasMarkedText())
+        #expect(target.sent == ["日本"])
+
+        view.insertText("uninvited", replacementRange: noRange)
+        #expect(target.sent == ["日本"])
+
+        view.setMarkedText("spoof", selectedRange: NSRange(location: 5, length: 0), replacementRange: noRange)
+        #expect(!view.hasMarkedText())
+        view.insertText("spoofed", replacementRange: noRange)
+        #expect(target.sent == ["日本"])
+
+        view.keyDown(with: key(window, "n", 45))
+        #expect(view.hasMarkedText())
+        view.setMarkedText("日本", selectedRange: NSRange(location: 2, length: 0), replacementRange: noRange)
+        #expect(view.hasMarkedText())
+        view.insertText("日本語", replacementRange: noRange)
+        #expect(!view.hasMarkedText())
+        #expect(target.sent == ["日本", "日本語"])
+
+        view.keyDown(with: key(window, "n", 45))
+        #expect(view.hasMarkedText())
+        target.inputEpoch += 1
+        view.insertText("stale-epoch", replacementRange: noRange)
+        #expect(!view.hasMarkedText())
+        #expect(target.sent == ["日本", "日本語"])
+
+        view.keyDown(with: key(window, "n", 45))
+        #expect(view.hasMarkedText())
+        target.isControlling = false
+        view.insertText("lost-control", replacementRange: noRange)
+        #expect(!view.hasMarkedText())
+        #expect(target.sent == ["日本", "日本語"])
+
+        target.isControlling = true
+        view.keyDown(with: key(window, "n", 45))
+        #expect(view.hasMarkedText())
+        window.makeFirstResponder(nil)
+        view.insertText("lost-focus", replacementRange: noRange)
+        #expect(!view.hasMarkedText())
+        #expect(target.sent == ["日本", "日本語"])
+
+        try #require(window.makeFirstResponder(view))
+        view.keyDown(with: key(window, "n", 45))
+        #expect(view.hasMarkedText())
+        target.finished = true
+        view.insertText("after-exit", replacementRange: noRange)
+        #expect(!view.hasMarkedText())
+        #expect(target.sent == ["日本", "日本語"])
+    }
+
+    @Test func optionAsMetaPolicyInternationalLayoutsAndDeadKeys() throws {
+        let saved = UserDefaults.standard.string(forKey: TerminalOptionAsMeta.preferenceKey)
+        defer {
+            if let saved {
+                UserDefaults.standard.set(saved, forKey: TerminalOptionAsMeta.preferenceKey)
+            } else {
+                UserDefaults.standard.removeObject(forKey: TerminalOptionAsMeta.preferenceKey)
+            }
+        }
+        UserDefaults.standard.removeObject(forKey: TerminalOptionAsMeta.preferenceKey)
+        #expect(TerminalOptionAsMeta.preferred == .left)
+        UserDefaults.standard.set(TerminalOptionAsMeta.right.rawValue, forKey: TerminalOptionAsMeta.preferenceKey)
+        #expect(TerminalOptionAsMeta.preferred == .right)
+
+        _ = NSApplication.shared
+        let view = GhosttyInputView(frame: NSRect(x: 0, y: 0, width: 620, height: 240))
+        let target = InputTarget()
+        view.owner = target
+        var policy: TerminalOptionAsMeta = .left
+        view.optionAsMeta = { policy }
+        let window = InputWindow(contentRect: view.bounds, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView?.addSubview(view)
+        try #require(window.makeFirstResponder(view))
+
+        let leftOption = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.option.rawValue | UInt(NX_DEVICELALTKEYMASK))
+        let rightOption = NSEvent.ModifierFlags(rawValue: NSEvent.ModifierFlags.option.rawValue | UInt(NX_DEVICERALTKEYMASK))
+        let rightOptionShift = NSEvent.ModifierFlags(rawValue: rightOption.rawValue | NSEvent.ModifierFlags.shift.rawValue)
+        let noRange = NSRange(location: NSNotFound, length: 0)
+
+        func layoutKey(_ characters: String, ignoring: String, code: UInt16, flags: NSEvent.ModifierFlags) -> NSEvent {
+            NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                             context: nil, characters: characters, charactersIgnoringModifiers: ignoring,
+                             isARepeat: false, keyCode: code)!
+        }
+
+        var deadAccent: String?
+        view.interpretEvents = { [weak view] events in
+            guard let view, let event = events.first else { return }
+            let chars = event.characters ?? ""
+            if chars.isEmpty {
+                let mark = event.charactersIgnoringModifiers == "^" ? "^" : "´"
+                deadAccent = mark
+                view.setMarkedText(mark, selectedRange: NSRange(location: 1, length: 0), replacementRange: noRange)
+                return
+            }
+            if let accent = deadAccent {
+                deadAccent = nil
+                let composed = (accent == "´" && chars == "e") ? "é" : (accent == "^" && chars == "e") ? "ê" : accent + chars
+                view.insertText(composed, replacementRange: noRange)
+                return
+            }
+            view.insertText(chars, replacementRange: noRange)
+        }
+
+        view.keyDown(with: layoutKey("∫", ignoring: "b", code: 11, flags: leftOption))
+        view.keyDown(with: layoutKey("@", ignoring: "l", code: 37, flags: rightOption))
+        view.keyDown(with: layoutKey("|", ignoring: "7", code: 26, flags: rightOption))
+        view.keyDown(with: layoutKey("\\", ignoring: "7", code: 26, flags: rightOptionShift))
+        view.keyDown(with: layoutKey("", ignoring: "e", code: 14, flags: rightOption))
+        #expect(view.hasMarkedText())
+        view.keyDown(with: layoutKey("e", ignoring: "e", code: 14, flags: []))
+        view.keyDown(with: layoutKey("", ignoring: "^", code: 10, flags: []))
+        #expect(view.hasMarkedText())
+        view.keyDown(with: layoutKey("e", ignoring: "e", code: 14, flags: []))
+        #expect(target.sent == ["\u{1b}b", "@", "|", "\\", "é", "ê"])
+
+        target.sent.removeAll()
+        policy = .right
+        view.keyDown(with: layoutKey("∫", ignoring: "b", code: 11, flags: rightOption))
+        view.keyDown(with: layoutKey("@", ignoring: "l", code: 37, flags: leftOption))
+        #expect(target.sent == ["\u{1b}b", "@"])
+
+        target.sent.removeAll()
+        policy = .both
+        view.keyDown(with: layoutKey("∫", ignoring: "b", code: 11, flags: leftOption))
+        view.keyDown(with: layoutKey("∫", ignoring: "b", code: 11, flags: rightOption))
+        #expect(target.sent == ["\u{1b}b", "\u{1b}b"])
+
+        target.sent.removeAll()
+        policy = .off
+        view.keyDown(with: layoutKey("@", ignoring: "l", code: 37, flags: leftOption))
+        view.keyDown(with: layoutKey("|", ignoring: "7", code: 26, flags: rightOption))
+        view.keyDown(with: layoutKey("", ignoring: "e", code: 14, flags: leftOption))
+        #expect(view.hasMarkedText())
+        view.keyDown(with: layoutKey("e", ignoring: "e", code: 14, flags: []))
+        #expect(target.sent == ["@", "|", "é"])
+    }
+
     @Test func ghosttyConfigurationDefaultsAndCursorContrast() {
         let saved = UserDefaults.standard.string(forKey: TerminalEngine.preferenceKey)
         defer {

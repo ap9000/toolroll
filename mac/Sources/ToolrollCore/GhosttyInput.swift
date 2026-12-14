@@ -32,8 +32,34 @@ protocol GhosttyInputTarget: AnyObject {
     func showFindBar()
 }
 
+public enum TerminalOptionAsMeta: String, CaseIterable, Sendable {
+    case left, right, both, off
+
+    public static let preferenceKey = "terminalOptionAsMeta"
+    public static var preferred: Self {
+        Self(rawValue: UserDefaults.standard.string(forKey: preferenceKey) ?? "") ?? .left
+    }
+
+    public func usesOptionAsMeta(_ flags: NSEvent.ModifierFlags) -> Bool {
+        guard flags.contains(.option) else { return false }
+        let left = flags.rawValue & UInt(NX_DEVICELALTKEYMASK) != 0
+        let right = flags.rawValue & UInt(NX_DEVICERALTKEYMASK) != 0
+        switch self {
+        case .off: return false
+        case .both: return true
+        case .left: return left || !right
+        case .right: return right
+        }
+    }
+}
+
 @MainActor
 final class GhosttyInputView: AppTerminalView, NSUserInterfaceValidations {
+    private struct InputBinding {
+        let owner: ObjectIdentifier
+        let epoch: Int
+    }
+
     weak var owner: (any GhosttyInputTarget)?
     var attachmentChanged: (() -> Void)?
     private var focused: Bool {
@@ -42,7 +68,11 @@ final class GhosttyInputView: AppTerminalView, NSUserInterfaceValidations {
             && !isHiddenOrHasHiddenAncestor && window.attachedSheet == nil
     }
     private var interpreting = false
+    private var activeBinding: InputBinding?
+    private var compositionBinding: InputBinding?
     private var monitor: Any?
+    var optionAsMeta: () -> TerminalOptionAsMeta = { TerminalOptionAsMeta.preferred }
+    var interpretEvents: (([NSEvent]) -> Void)?
     var readPaste: () -> String? = { NSPasteboard.general.string(forType: .string) }
 
     override func viewDidMoveToWindow() {
@@ -50,7 +80,10 @@ final class GhosttyInputView: AppTerminalView, NSUserInterfaceValidations {
         attachmentChanged?()
         if let monitor { NSEvent.removeMonitor(monitor) }
         monitor = nil
-        guard window != nil else { return }
+        guard window != nil else {
+            unmarkText()
+            return
+        }
         unregisterDraggedTypes()
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self, self.focused, event.window === self.window,
@@ -62,6 +95,11 @@ final class GhosttyInputView: AppTerminalView, NSUserInterfaceValidations {
 
     isolated deinit {
         if let monitor { NSEvent.removeMonitor(monitor) }
+    }
+
+    override func resignFirstResponder() -> Bool {
+        unmarkText()
+        return super.resignFirstResponder()
     }
 
     private func activeOwner() -> (any GhosttyInputTarget)? {
@@ -88,24 +126,77 @@ final class GhosttyInputView: AppTerminalView, NSUserInterfaceValidations {
             return
         }
         interpreting = true
-        defer { interpreting = false }
-        interpretKeyEvents([event])
+        activeBinding = InputBinding(owner: ObjectIdentifier(owner), epoch: owner.inputEpoch)
+        defer {
+            interpreting = false
+            activeBinding = nil
+        }
+        if let interpretEvents {
+            interpretEvents([event])
+        } else {
+            interpretKeyEvents([event])
+        }
+    }
+
+    override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        if interpreting {
+            guard let binding = activeBinding,
+                  let owner = activeOwner(),
+                  ObjectIdentifier(owner) == binding.owner,
+                  owner.inputEpoch == binding.epoch else {
+                unmarkText()
+                return
+            }
+            super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+            compositionBinding = hasMarkedText() ? binding : nil
+            return
+        }
+        guard hasMarkedText(), let binding = compositionBinding else { return }
+        guard let owner = activeOwner(),
+              ObjectIdentifier(owner) == binding.owner,
+              owner.inputEpoch == binding.epoch else {
+            unmarkText()
+            return
+        }
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        if !hasMarkedText() { compositionBinding = nil }
+    }
+
+    override func unmarkText() {
+        compositionBinding = nil
+        super.unmarkText()
     }
 
     override func insertText(_ string: Any, replacementRange: NSRange) {
-        guard interpreting, let owner = activeOwner(),
-              let text = (string as? NSAttributedString)?.string ?? string as? String else { return }
+        guard let text = (string as? NSAttributedString)?.string ?? string as? String else { return }
+        if interpreting {
+            guard let binding = activeBinding,
+                  let owner = activeOwner(),
+                  ObjectIdentifier(owner) == binding.owner,
+                  owner.inputEpoch == binding.epoch else {
+                unmarkText()
+                return
+            }
+            unmarkText()
+            if !text.isEmpty { owner.send(text) }
+            return
+        }
+        guard hasMarkedText(), let binding = compositionBinding else { return }
         unmarkText()
-        owner.send(text)
+        guard let owner = activeOwner(),
+              ObjectIdentifier(owner) == binding.owner,
+              owner.inputEpoch == binding.epoch else { return }
+        if !text.isEmpty { owner.send(text) }
     }
 
     override func doCommand(by selector: Selector) {}
 
     private func encodedKey(_ event: NSEvent, applicationCursor: Bool) -> String? {
         let flags = event.modifierFlags
-        let modifier = 1 + (flags.contains(.shift) ? 1 : 0) + (flags.contains(.option) ? 2 : 0)
+        let optionAsMeta = optionAsMeta().usesOptionAsMeta(flags)
+        let modifier = 1 + (flags.contains(.shift) ? 1 : 0) + (optionAsMeta ? 2 : 0)
             + (flags.contains(.control) ? 4 : 0)
-        let meta = flags.contains(.option) ? "\u{1b}" : ""
+        let meta = optionAsMeta ? "\u{1b}" : ""
         switch event.keyCode {
         case 36, 76: return meta + "\r"
         case 48: return flags.contains(.shift) ? "\u{1b}[Z" : meta + "\t"
@@ -138,7 +229,7 @@ final class GhosttyInputView: AppTerminalView, NSUserInterfaceValidations {
             default: break
             }
         }
-        if flags.contains(.option), !flags.contains(.control),
+        if optionAsMeta, !flags.contains(.control),
            let chars = event.charactersIgnoringModifiers,
            chars.unicodeScalars.count == 1,
            let scalar = chars.unicodeScalars.first,

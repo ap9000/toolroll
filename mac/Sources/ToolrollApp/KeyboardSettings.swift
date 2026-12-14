@@ -37,6 +37,7 @@ extension WorkbenchStore {
 
 struct KeyboardSettings: View {
     let store: WorkbenchStore
+    @AppStorage(TerminalOptionAsMeta.preferenceKey) private var optionAsMeta = TerminalOptionAsMeta.preferred
     @State private var query = ""
     @State private var problem: String?
 
@@ -69,6 +70,7 @@ struct KeyboardSettings: View {
     }
 
     var body: some View {
+        let terminal = matches("Terminal Option as Meta Alt Left Right")
         let overlay = matches("Floating card and Lead overlay \(CardOverlayController.shared.settings.shortcut.displayLabel)")
         let voice = matches("Voice dictation Right ⌥ Option")
         Form {
@@ -76,7 +78,7 @@ struct KeyboardSettings: View {
             if let problem {
                 Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.secondary)
             }
-            if commands.isEmpty && matchingPaneShortcuts.isEmpty && !overlay && !voice {
+            if commands.isEmpty && matchingPaneShortcuts.isEmpty && !terminal && !overlay && !voice {
                 ContentUnavailableView.search(text: query)
             }
             if !commands.isEmpty {
@@ -98,6 +100,16 @@ struct KeyboardSettings: View {
                 Section("Pane") {
                     ForEach(matchingPaneShortcuts, id: \.title) { item in
                         LabeledContent(item.title, value: item.shortcut)
+                    }
+                }
+            }
+            if terminal {
+                Section("Terminal") {
+                    Picker("Option as Meta", selection: $optionAsMeta) {
+                        Text("Left Option").tag(TerminalOptionAsMeta.left)
+                        Text("Right Option").tag(TerminalOptionAsMeta.right)
+                        Text("Both Option keys").tag(TerminalOptionAsMeta.both)
+                        Text("Off").tag(TerminalOptionAsMeta.off)
                     }
                 }
             }

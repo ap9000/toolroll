@@ -1,6 +1,8 @@
 import AppKit
 import Foundation
 import SwiftTerm
+import ToolrollShared
+import ToolrollSharedUI
 
 @MainActor
 public final class ToolrollTerminalNSView: TerminalView {
@@ -41,7 +43,7 @@ public final class ToolrollTerminalNSView: TerminalView {
         self.currentFontSize = clamped
         let initialFont = Self.preferredMonospaceFont(size: clamped)
         super.init(frame: frame, font: initialFont, options: options)
-        self.optionAsMetaKey = true
+        self.optionAsMetaKey = TerminalOptionAsMeta.preferred != .off
         self.allowMouseReporting = false
         self.caretViewTracksFocus = true
     }
@@ -115,8 +117,13 @@ public final class ToolrollTerminalNSView: TerminalView {
             onBlockedObserverInput?()
             return
         }
+        let previousOptionAsMeta = optionAsMetaKey
+        optionAsMetaKey = TerminalOptionAsMeta.preferred.usesOptionAsMeta(event.modifierFlags)
         isHandlingUserKeyEvent = true
-        defer { isHandlingUserKeyEvent = false }
+        defer {
+            isHandlingUserKeyEvent = false
+            optionAsMetaKey = previousOptionAsMeta
+        }
         keyDown(with: event)
     }
 
@@ -146,9 +153,9 @@ public final class ToolrollTerminalNSView: TerminalView {
         if theme.ansiPalette.count == 16 {
             let swiftColors = theme.ansiPalette.map { rgb in
                 SwiftTerm.Color(
-                    red: UInt16(clamping: Int((rgb.r * 65535.0).rounded())),
-                    green: UInt16(clamping: Int((rgb.g * 65535.0).rounded())),
-                    blue: UInt16(clamping: Int((rgb.b * 65535.0).rounded()))
+                    red8: UInt16(clamping: Int((rgb.r * 255.0).rounded())),
+                    green8: UInt16(clamping: Int((rgb.g * 255.0).rounded())),
+                    blue8: UInt16(clamping: Int((rgb.b * 255.0).rounded()))
                 )
             }
             installColors(swiftColors)
@@ -291,7 +298,9 @@ public final class ToolrollTerminalNSView: TerminalView {
     }
 
     private static func nsColor(_ rgb: TerminalSurfaceRGB) -> NSColor {
-        NSColor(srgbRed: rgb.r, green: rgb.g, blue: rgb.b, alpha: 1.0)
+        let token = SignalAccentRGB(r: rgb.r, g: rgb.g, b: rgb.b)
+        let color = NSColor(ToolrollColor.dynamicRGB(token, token))
+        return color.usingColorSpace(.sRGB) ?? color
     }
 }
 

@@ -439,6 +439,62 @@ struct TerminalSessionStoreTests {
         #expect(socket.sent.dropFirst(before).filter { $0.contains(#""t":"in""#) }.count == 3)
     }
 
+    @Test("Throttled bracketed paste finishes across focus switch on same lease and stops on lease change")
+    func throttledPasteFocusSwitchAndLeaseChange() async throws {
+        let surface = SpyTerminalSurface()
+        let recorder = SocketRecorder()
+        let session = LiveTerminalSession(surface: surface, socketFactory: recorder.makeFactory())
+        defer { session.detach() }
+        session.attach(request: fakeRequest("p"), terminalId: "p", taskId: nil, program: "shell", branch: "")
+        let socket = try #require(recorder.all.first)
+        session.applyControlFrame(text: hello)
+        session.applyControlFrame(text: granted)
+
+        let paste = "\u{1B}[200~" + String(repeating: "a", count: 160_000) + "\u{1B}[201~"
+        socket.holdInput()
+        surface.onUserInput?(paste)
+        surface.onUserInput?("queued-after-paste")
+        try await until { socket.isSending }
+        #expect(session.hasInProgressPaste)
+
+        surface.hasInputFocus = false
+        surface.onUserInput?("unfocused-new-input")
+        socket.resumeInput()
+
+        try await until { !session.hasInProgressPaste }
+        let firstPassInputs = try socket.sent.compactMap { frame -> String? in
+            let obj = try JSONSerialization.jsonObject(with: Data(frame.utf8)) as? [String: String]
+            return obj?["t"] == "in" ? obj?["d"] : nil
+        }
+        #expect(firstPassInputs.count > 1)
+        #expect(firstPassInputs.joined() == paste)
+        #expect(firstPassInputs.last?.hasSuffix("\u{1B}[201~") == true)
+
+        surface.hasInputFocus = true
+        let beforeLeaseChange = socket.sent.count
+        socket.holdInput()
+        surface.onUserInput?(paste)
+        try await until { socket.isSending }
+        #expect(session.hasInProgressPaste)
+
+        surface.hasInputFocus = false
+        session.applyControlFrame(text: #"{"t":"control","role":"controller","controller":"alex","viewers":["alex"],"epoch":2}"#)
+        #expect(!session.hasInProgressPaste)
+        socket.resumeInput()
+
+        surface.hasInputFocus = true
+        surface.onUserInput?("post-lease")
+        try await until { socket.sent.contains { $0.contains("post-lease") } }
+        let afterLeaseInputs = try socket.sent.dropFirst(beforeLeaseChange).compactMap { frame -> String? in
+            let obj = try JSONSerialization.jsonObject(with: Data(frame.utf8)) as? [String: String]
+            return obj?["t"] == "in" ? obj?["d"] : nil
+        }
+        #expect(afterLeaseInputs.count == 2)
+        #expect(afterLeaseInputs.first?.hasPrefix("\u{1B}[200~") == true)
+        #expect(afterLeaseInputs.first?.contains("\u{1B}[201~") == false)
+        #expect(afterLeaseInputs.last == "post-lease")
+    }
+
     @Test("Reconnect uses the same ID, fresh permission and bounded backoff. Hidden terminals stop retrying")
     func retryTransport() async throws {
         let id = String(repeating: "a", count: 32)

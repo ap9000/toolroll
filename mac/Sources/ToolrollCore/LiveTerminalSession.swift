@@ -106,8 +106,17 @@ public final class LiveTerminalSession {
         case streaming(ended: Bool)
     }
 
+    private struct ActivePaste {
+        let terminalId: String
+        let lease: Int
+        let version: UInt64
+        let isBracketed: Bool
+    }
+
     private static let highWater = 1024 * 1024
     private static let lowWater = 256 * 1024
+    private static let bracketedPasteStart = "\u{1B}[200~"
+    private static let bracketedPasteEnd = "\u{1B}[201~"
     private var phase = Phase.detached
     private var generation: UInt64 = 0
     private var callbackVersion: UInt64 = 0
@@ -124,6 +133,7 @@ public final class LiveTerminalSession {
     private var inputTask: Task<Void, Never>?
     private var inputQueue: [String] = []
     private var queuedBytes = 0
+    private var activePaste: ActivePaste?
     private var nextInputTime = ContinuousClock.now
     private var requestedGrid: (cols: Int, rows: Int)?
     private var releasing = false
@@ -607,9 +617,15 @@ public final class LiveTerminalSession {
 
     func sendProtocolResponse(_ text: String) {}
 
-    private var canType: Bool {
+    var hasInProgressPaste: Bool { activePaste != nil }
+
+    private var canHoldLease: Bool {
         isAttached && isRendering && connectionState == .connected && isControlling
-            && !releasing && surface.isReadyForOutput && surface.hasInputFocus
+            && !releasing && surface.isReadyForOutput
+    }
+
+    private var canType: Bool {
+        canHoldLease && surface.hasInputFocus
     }
 
     private func userInput(_ text: String) {
@@ -632,6 +648,7 @@ public final class LiveTerminalSession {
             guard let self else { return }
             defer {
                 if version == callbackVersion {
+                    activePaste = nil
                     inputQueue.removeAll()
                     queuedBytes = 0
                     inputTask = nil
@@ -640,11 +657,24 @@ public final class LiveTerminalSession {
             do {
                 while !Task.isCancelled, version == callbackVersion, !inputQueue.isEmpty {
                     let value = inputQueue.removeFirst()
-                    for chunk in Self.inputChunks(value) {
+                    let chunks = Self.inputChunks(value)
+                    let isBracketed = value.hasPrefix(Self.bracketedPasteStart) && value.hasSuffix(Self.bracketedPasteEnd)
+                    let trackedPaste = chunks.count > 1 || isBracketed
+                    var started = false
+                    for chunk in chunks {
                         let earliest = nextInputTime.advanced(by: .milliseconds(-500))
                         if earliest > .now { try await Task.sleep(until: earliest, clock: .continuous) }
                         guard !Task.isCancelled, version == callbackVersion, epoch == lease,
-                              terminalId == id, socketConnection === conn, canType else { return }
+                              terminalId == id, socketConnection === conn else { return }
+                        if started {
+                            guard canHoldLease, activePaste?.version == version, activePaste?.lease == lease else { return }
+                        } else {
+                            guard canType else { return }
+                        }
+                        if !started && trackedPaste {
+                            activePaste = ActivePaste(terminalId: id, lease: lease, version: version, isBracketed: isBracketed)
+                        }
+                        started = true
                         let data = try JSONSerialization.data(withJSONObject: ["t": "in", "d": chunk])
                         guard data.count <= 64 * 1024 else { throw URLError(.dataLengthExceedsMaximum) }
                         try await conn.sendText(String(decoding: data, as: UTF8.self))
@@ -653,6 +683,7 @@ public final class LiveTerminalSession {
                         queuedBytes -= bytes
                         nextInputTime = max(.now, nextInputTime).advanced(by: .seconds(Double(bytes) / 262_144))
                     }
+                    activePaste = nil
                 }
             } catch {
                 guard !Task.isCancelled, version == callbackVersion else { return }
@@ -863,6 +894,7 @@ public final class LiveTerminalSession {
 
     private func invalidateInput() {
         callbackVersion &+= 1
+        activePaste = nil
         inputTask?.cancel()
         inputTask = nil
         inputQueue.removeAll()
