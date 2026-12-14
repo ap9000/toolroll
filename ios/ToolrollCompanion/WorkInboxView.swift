@@ -170,7 +170,6 @@ struct WorkInboxView: View {
                             showActivity.toggle()
                         }
                         .keyboardShortcut(".", modifiers: .command)
-                        .popover(isPresented: $showActivity) { activityPopover }
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
@@ -277,6 +276,9 @@ struct WorkInboxView: View {
             // DEBUG only, for screenshots: `--screen settings` opens Settings once.
             .task { if appState.debugScreen == "settings" { appState.debugScreen = nil; promptFocused = false; showSettings = true } }
             #endif
+            .sheet(isPresented: $showActivity) {
+                activitySheet
+            }
             .sheet(isPresented: $showSettings) {
                 SettingsView(appState: appState)
             }
@@ -398,7 +400,7 @@ struct WorkInboxView: View {
 
     // MARK: Header
 
-    private var activityPopover: some View {
+    private var activitySheet: some View {
         NavigationStack {
             Group {
                 if let activityFailure {
@@ -420,7 +422,8 @@ struct WorkInboxView: View {
                 }
             }
         }
-        .choicePopover()
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
         .task(id: "\(activityRetry)-\(appState.liveWorkTick)") {
             let scope = appState.chatScope
             activityFailure = nil

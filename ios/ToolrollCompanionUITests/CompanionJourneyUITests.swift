@@ -299,11 +299,15 @@ final class CompanionJourneyUITests: JourneyCase {
 
     func openSettings() {
         tap("Settings")
-        waitFor("Approvals & Passkey")
+        waitFor("Approvals and safety")
     }
 
     /// A change made from the Lead tab is the same project override seen in Settings, including after relaunch.
     func test12bProjectLeadAndReset() throws {
+        let device = XCUIDevice.shared
+        let savedAppearance = device.appearance
+        defer { device.appearance = savedAppearance }
+
         launchLocked()
         openLeadTab()
         openTitleMenu(expect: "Lead Model and Projects…")
@@ -332,12 +336,57 @@ final class CompanionJourneyUITests: JourneyCase {
         let lead = app.buttons["models.role.lead"]
         XCTAssertTrue(lead.waitForExistence(timeout: 20))
         XCTAssertTrue(lead.label.contains("Using defaults"))
+
+        // Prove the Agents & Models picker opens as a sheet (medium + large detents, searchable) in dark and light.
+        device.appearance = .dark
+        tap("models.scope")
+        tap("All projects")
+        waitFor("Agents on ")
+        let backBefore = app.navigationBars.firstMatch.buttons.firstMatch
+        shot("agents-list")
+
+        tap("models.role.plan")
+        let sheetBar = app.navigationBars["Plans with"]
+        XCTAssertTrue(sheetBar.waitForExistence(timeout: 10), "model picker sheet title did not appear")
+        XCTAssertGreaterThan(sheetBar.frame.minY, app.frame.height * 0.25, "model picker should open at medium detent, not squashed at the top")
+        if backBefore.exists {
+            XCTAssertGreaterThan(sheetBar.frame.minY, backBefore.frame.maxY, "model picker must not overlap the back button")
+        }
+        XCTAssertTrue(sheetBar.buttons["Cancel"].isHittable)
+        shot("picker-medium-dark")
+
+        let search = app.searchFields.firstMatch
+        XCTAssertTrue(search.waitForExistence(timeout: 10), "Agent or model search field missing")
+        search.tap()
+        search.typeText("sonnet")
+        waitFor("Sonnet")
+        shot("picker-search-typing")
+        let closeSearch = app.toolbars.buttons["close"].firstMatch
+        if closeSearch.exists { closeSearch.tap() }
+        XCTAssertTrue(sheetBar.waitForExistence(timeout: 10), "picker navigation bar did not return after closing search")
+        sheetBar.buttons["Cancel"].tap()
+        XCTAssertTrue(sheetBar.waitForNonExistence(timeout: 10))
+
+        device.appearance = .light
+        let planRow = app.buttons["models.role.plan"]
+        XCTAssertTrue(planRow.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        planRow.tap()
+        XCTAssertTrue(sheetBar.waitForExistence(timeout: 10))
+        // Drag the sheet up from medium to large detent.
+        let top = sheetBar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.2))
+        let high = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1))
+        top.press(forDuration: 0.05, thenDragTo: high)
+        XCTAssertTrue(sheetBar.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        XCTAssertLessThan(sheetBar.frame.minY, app.frame.height * 0.25, "model picker should expand to large detent")
+        shot("picker-large-light")
+        sheetBar.buttons["Cancel"].tap()
+        XCTAssertTrue(sheetBar.waitForNonExistence(timeout: 10))
     }
 
     func test12ApprovalsPolicyTightenFreelyLoosenWithPasskey() throws {
         launchLocked(["--soft-passkey-decline-first"])
         openSettings()
-        tap("Approvals & Passkey")
+        tap("Approvals and safety")
         let picker = button("Approvals:")
         picker.scrollIntoViewIfNeeded(in: app)
         XCTAssertTrue(picker.label.contains("Ask once every 15 minutes"), picker.label)
