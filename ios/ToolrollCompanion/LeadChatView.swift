@@ -117,7 +117,6 @@ struct LeadChatView: View {
     /// The book and thread the photo picker, camera or Files was opened for: what they return is added only there.
     @State private var attachOwner: LeadChatModel.AttachOwner?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     static let handoffActivity = "dev.toolroll.ios.chat"
     private static let bottomID = "bottom"
@@ -132,13 +131,27 @@ struct LeadChatView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            VStack(spacing: 0) {
-                header
-                content.background(ToolrollTheme.content)
-            }
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(ToolrollTheme.content)
+                // A tap anywhere on the conversation (or its empty, loading or offline state) puts the keyboard away,
+                // as in Messages. Simultaneous, so links, cards and buttons still get the same tap.
+                .contentShape(Rectangle())
+                .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
             .background(ToolrollTheme.paper.ignoresSafeArea())
             .environment(\.showsStaleData, chat.stale)
-            .toolbar(.hidden, for: .navigationBar)
+            .navigationTitle(navigationTitleText)
+            .navigationBarTitleDisplayMode(.inline)
+            .modifier(LeadNavigationSubtitle(text: subtitle))
+            .toolbarTitleMenu { conversationMenu }
+            .toolbar {
+                if chat.handoffURL != nil {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { handoffTask = nil; showOpenOnMac = true } label: { Image(systemName: "laptopcomputer") }
+                            .accessibilityLabel("Open on your Mac")
+                    }
+                }
+            }
             .safeAreaInset(edge: .bottom) {
                 VStack {
                     if let waiting = chat.chat?.waiting, waiting.count > 1 {
@@ -283,55 +296,78 @@ struct LeadChatView: View {
         return chat.handoffURL
     }
 
-    // MARK: Header
+    // MARK: Title
 
-    private var header: some View {
-        HStack(spacing: 10) {
-            Button { showThreads = true } label: {
-                HStack(spacing: 6) {
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(chat.threadTitle)
-                            .font(.title3.weight(.semibold))
-                            .tracking(-0.3)
-                            .foregroundStyle(ToolrollTheme.ink)
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
-                        Text(subtitle)
-                            .font(.footnote)
-                            .foregroundStyle(ToolrollTheme.muted)
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
-                    }
-                    Image(systemName: "chevron.right")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(ToolrollTheme.muted)
-                        .accessibilityHidden(true)
-                }
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Conversation: \(chat.threadTitle)")
-            .accessibilityValue(subtitle)
-            .accessibilityHint("Choose a project, model or task conversation")
-            Spacer(minLength: 8)
-            if chat.handoffURL != nil {
-                Button { handoffTask = nil; showOpenOnMac = true } label: { Image(systemName: "laptopcomputer") }
-                    .buttonStyle(RoundIconButtonStyle())
-                    .accessibilityLabel("Open on your Mac")
+    /// The navigation title names the conversation; its menu (the system title menu) switches between the lead, a
+    /// project's conversation and recent task conversations, and opens the lead's model and project settings.
+    @ViewBuilder
+    private var conversationMenu: some View {
+        Picker("Conversation", selection: Binding(get: { chat.thread }, set: { openThread($0) })) {
+            Label("All projects", systemImage: "bubble.left.and.bubble.right").tag(ChatThread.lead)
+            ForEach(projectThreads, id: \.thread) { item in
+                Label(item.title, systemImage: "folder").tag(item.thread)
             }
         }
-        .padding(.horizontal, 20)
-        .padding(.top, 12)
-        .padding(.bottom, 8)
+        .pickerStyle(.inline)
+        if !chat.recents.isEmpty || chat.thread.taskId != nil {
+            Section("Tasks") {
+                Picker("Task conversation", selection: Binding(get: { chat.thread }, set: { openThread($0) })) {
+                    ForEach(taskThreads, id: \.thread) { item in
+                        Text(item.title).tag(item.thread)
+                    }
+                }
+                .pickerStyle(.inline)
+            }
+        }
+        Section {
+            Button { dismissKeyboard(); showThreads = true } label: {
+                Label("Lead Model and Projects…", systemImage: "slider.horizontal.3")
+            }
+        }
     }
 
-    private var subtitle: String {
+    private struct ThreadChoice { let thread: ChatThread; let title: String }
+
+    /// Every project on the Mac, plus the project conversation open now if the list hasn't arrived yet.
+    private var projectThreads: [ThreadChoice] {
+        var out = appState.workProjectChoices.map { ThreadChoice(thread: .project($0.id), title: $0.name) }
+        if case .project = chat.thread, !out.contains(where: { $0.thread == chat.thread }) {
+            out.insert(ThreadChoice(thread: chat.thread, title: chat.threadTitle), at: 0)
+        }
+        return out
+    }
+
+    /// Recent task conversations, newest first, with the one open now always listed.
+    private var taskThreads: [ThreadChoice] {
+        var out = chat.recents.map { ThreadChoice(thread: $0.thread, title: $0.title) }
+        if chat.thread.taskId != nil, !out.contains(where: { $0.thread == chat.thread }) {
+            out.insert(ThreadChoice(thread: chat.thread, title: chat.threadTitle), at: 0)
+        }
+        return out
+    }
+
+    private func openThread(_ thread: ChatThread) {
+        guard thread != chat.thread else { return }
+        let title = (projectThreads + taskThreads).first { $0.thread == thread }?.title
+        chat.open(thread, title: title)
+    }
+
+    /// iOS 26 shows the subtitle under the title; earlier systems fold it into the title.
+    private var navigationTitleText: String {
+        if #available(iOS 26.0, *) { return chat.threadTitle }
+        return subtitle.map { "\(chat.threadTitle) · \($0)" } ?? chat.threadTitle
+    }
+
+    /// Only what the title alone doesn't say: demo, an unreachable Mac, which Mac, or the kind of conversation.
+    private var subtitle: String? {
         if appState.isDemoMode { return "Demo · scripted replies" }
-        // With several Macs, the header names the one this conversation (and anything typed or sent here) belongs to.
+        // With several Macs, the title names the one this conversation (and anything typed or sent here) belongs to.
         let mac = appState.hasSeveralMacs ? appState.workspaceLabel : nil
-        // The banner under the header says how old the saved copy is; the header says why once.
+        // The banner under the title says how old the saved copy is; the title says why once.
         if chat.stale || appState.isOffline { return "Can't reach \(mac ?? "your Mac")" }
         if case .project = chat.thread { return mac.map { "\($0) · Project conversation" } ?? "Project conversation" }
         if case .task = chat.thread { return mac.map { "\($0) · This task's conversation" } ?? "This task's conversation" }
-        return mac.map { "\($0) · Your conversation with the lead" } ?? "Your conversation with the lead"
+        return mac
     }
 
     // MARK: Content
@@ -375,7 +411,10 @@ struct LeadChatView: View {
         }
         return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
+                // Not lazy: a lazy stack places a bottom-anchored conversation from estimated row heights, and when the
+                // real rows (cards, Markdown, larger text) come out shorter, it showed a blank pane above the composer
+                // until scrolled. The Mac sends a size-bounded window of the thread, so laying it all out is cheap.
+                VStack(alignment: .leading, spacing: 18) {
                     if chat.stale {
                         StaleDataBanner(lastUpdated: chat.savedAt)
                     }
@@ -424,9 +463,16 @@ struct LeadChatView: View {
                 .padding(.horizontal, 20)
                 .padding(.top, 4)
                 .padding(.bottom, 12)
+                // Rows are laid out at the screen's width: one that is too wide can't widen the whole conversation.
+                .containerRelativeFrame(.horizontal)
             }
             .defaultScrollAnchor(.bottom)
             .modifier(BottomTracker(atBottom: $atBottom, newReply: $newReply))
+            .modifier(EndOvershootFix { proxy.scrollTo(Self.bottomID, anchor: .bottom) })
+            // The keyboard (or a taller composer) covers more of the conversation: if the newest message was in view, it
+            // stays in view above the composer.
+            .modifier(KeepsEndInView { proxy.scrollTo(Self.bottomID, anchor: .bottom) })
+            .onAppear { DispatchQueue.main.async { proxy.scrollTo(Self.bottomID, anchor: .bottom) } }
             #if DEBUG
             .onChange(of: chat.debugScrollTarget) { _, target in
                 if let target { proxy.scrollTo(target, anchor: .top) }
@@ -604,6 +650,7 @@ private struct EmptyChatState<Action: View>: View {
             .padding(.top, 80)
             .frame(maxWidth: .infinity)
         }
+        .scrollDismissesKeyboard(.interactively)
     }
 }
 
@@ -682,8 +729,10 @@ private struct BottomTracker: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
             content.onScrollGeometryChange(for: Bool.self) { geometry in
-                // Near the end, with room for a few points of rubber-banding so it does not flicker at the edge.
-                geometry.contentOffset.y + geometry.containerSize.height >= geometry.contentSize.height - 80
+                // Near the end, with room for a few points of rubber-banding so it does not flicker at the edge. The
+                // container excludes the insets (the title bar above, the composer and tab bar below), so the top inset
+                // is added back: without it a conversation under a title bar never counted as at its end.
+                geometry.contentOffset.y + geometry.contentInsets.top + geometry.containerSize.height >= geometry.contentSize.height - 80
             } action: { _, near in
                 guard near != atBottom else { return }
                 atBottom = near
@@ -692,5 +741,87 @@ private struct BottomTracker: ViewModifier {
         } else {
             content
         }
+    }
+}
+
+/// The native iOS 26 navigation subtitle, left out when there is nothing to add.
+private struct LeadNavigationSubtitle: ViewModifier {
+    let text: String?
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *), let text, !text.isEmpty {
+            content.navigationSubtitle(Text(verbatim: text))
+        } else {
+            content
+        }
+    }
+}
+
+/// When the conversation gets shorter under a scroll view at its end (a row collapses, the keyboard resizes it), the scroll
+/// view can be left past the end of its content, showing nothing but background. Once it is at rest past its end, this
+/// brings it back to the newest message.
+private struct EndOvershootFix: ViewModifier {
+    let fix: () -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.modifier(EndOvershootFix18(fix: fix))
+        } else {
+            content
+        }
+    }
+}
+
+@available(iOS 18.0, *)
+private struct EndOvershootFix18: ViewModifier {
+    let fix: () -> Void
+    @State private var idle = true
+    @State private var past = false
+
+    func body(content: Content) -> some View {
+        content
+            .onScrollPhaseChange { _, phase in
+                idle = phase == .idle
+                if idle && past { fix() }
+            }
+            .onScrollGeometryChange(for: Bool.self) { geometry in
+                // The furthest the content can rest (the container excludes the insets).
+                let end = max(-geometry.contentInsets.top,
+                              geometry.contentSize.height - geometry.containerSize.height - geometry.contentInsets.top)
+                return geometry.contentOffset.y > end + 8
+            } action: { _, now in
+                past = now
+                if now && idle { fix() }
+            }
+    }
+}
+
+/// The keyboard and the composer don't resize the conversation: they deepen its bottom inset. When that inset grows while
+/// the end of the conversation was in view, this scrolls the end back into view above it, as Messages does.
+private struct KeepsEndInView: ViewModifier {
+    let scrollToEnd: () -> Void
+    @State private var keyboardPinned = false
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollGeometryChange(for: EndState.self) { geometry in
+                EndState(inset: geometry.contentInsets.bottom,
+                         gap: geometry.contentSize.height - (geometry.contentOffset.y + geometry.contentInsets.top + geometry.containerSize.height))
+            } action: { old, new in
+                if new.inset > old.inset + 1 && old.gap < 80 { withAnimation(interactionSpring) { scrollToEnd() } }
+            }
+        } else {
+            content
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardPinned = true }
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                    if keyboardPinned { withAnimation(interactionSpring) { scrollToEnd() } }
+                    keyboardPinned = false
+                }
+        }
+    }
+
+    private struct EndState: Equatable {
+        let inset: CGFloat
+        let gap: CGFloat
     }
 }
