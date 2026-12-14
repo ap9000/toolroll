@@ -439,6 +439,159 @@ struct TerminalSessionStoreTests {
         #expect(socket.sent.dropFirst(before).filter { $0.contains(#""t":"in""#) }.count == 3)
     }
 
+    @Test("Reconnect uses the same ID, fresh permission and bounded backoff. Hidden terminals stop retrying")
+    func retryTransport() async throws {
+        let id = String(repeating: "a", count: 32)
+        let surface = SpyTerminalSurface()
+        let recorder = SocketRecorder()
+        let store = TerminalSessionStore(surfaceFactory: { surface }, socketFactory: recorder.makeFactory())
+        let client = ToolrollClient(localSession: .stub(port: 47123, account: "alex"), session: StubURLProtocol.session())
+        store.reset(for: client)
+        let session = try await store.attach(client: client, terminalId: id)
+        var delays: [Duration] = []
+        session.retryDelay = { delays.append($0) }
+        session.applyControlFrame(text: hello)
+        session.applyControlFrame(text: granted)
+        let stale = surface.onUserInput
+        for count in 1...5 {
+            if count == 1 {
+                session.reconnectAfterWake()
+            } else {
+                recorder.all[count - 1].fail(URLError(.networkConnectionLost))
+            }
+            try await until { recorder.all.count == count + 1 }
+            #expect(session.terminalId == id && !session.isControlling && session.epoch == 0)
+        }
+        #expect(delays == [1, 2, 4, 8, 16].map { Duration.seconds($0) })
+        let last = try #require(recorder.all.last)
+        session.applyControlFrame(text: hello)
+        session.applyControlFrame(text: granted)
+        stale?("old")
+        surface.onUserInput?("current")
+        try await until { last.sent.contains { $0.contains("current") } }
+        #expect(!last.sent.contains { $0.contains("old") })
+        last.fail(URLError(.timedOut))
+        try await until { last.isClosed }
+        #expect(!session.isReconnecting && !session.isAttached)
+
+        _ = try await store.reattach(terminalId: id, client: client)
+        var resume: CheckedContinuation<Void, Never>?
+        session.retryDelay = { _ in await withCheckedContinuation { resume = $0 } }
+        recorder.all.last?.fail(URLError(.notConnectedToInternet))
+        try await until { resume != nil }
+        store.detachAll()
+        resume?.resume()
+        #expect(!session.isReconnecting && session.connectionState == .detached)
+    }
+
+    @Test("Moving a terminal changes only its owner. An occupied destination or stale source leaves both panes intact")
+    func moveWithoutStarting() async throws {
+        let sockets = SocketRecorder()
+        let store = TerminalSessionStore(surfaceFactory: { SpyTerminalSurface() }, socketFactory: sockets.makeFactory())
+        let id = String(repeating: "a", count: 32)
+        let other = String(repeating: "b", count: 32)
+        let pane = UUID(), occupied = UUID(), destination = UUID()
+        let source = TerminalSessionStore.paneThreadKey(pane)
+        store.syncSummaries([makeSummary(id: id, task: "build"), makeSummary(id: other, task: "build")])
+        #expect(store.terminalId(forTaskId: "build") == nil)
+        let session = try store.reattach(terminalId: id, request: fakeRequest(id), makeActive: true)
+        defer { store.reset() }
+        let surface = try #require(session.currentSurface as? SpyTerminalSurface)
+        let socket = try #require(sockets.all.first)
+        session.applyControlFrame(text: hello)
+        session.applyControlFrame(text: granted)
+        #expect(store.transfer(terminalId: id, fromThreadKey: nil, toPane: pane, project: "/tmp/toolroll"))
+        #expect(store.terminalId(forTaskId: "build") == nil)
+        #expect(store.transfer(terminalId: other, fromThreadKey: nil, toPane: occupied))
+        #expect(store.terminalId(forTaskId: "build") == nil)
+        #expect(store.terminalId(forPane: pane, project: "/elsewhere/toolroll") == nil)
+        let original = store.threadTerminalBindings
+        #expect(!store.transfer(terminalId: id, fromThreadKey: source, toPane: occupied))
+        #expect(!store.transfer(terminalId: id, fromThreadKey: nil, toPane: destination))
+        #expect(!store.transfer(terminalId: id, fromThreadKey: source, toPane: destination, project: "/elsewhere/toolroll"))
+        #expect(store.threadTerminalBindings == original)
+        let stale = surface.onUserInput
+        #expect(store.transfer(terminalId: id, fromThreadKey: source, toPane: destination))
+        #expect(store.terminalId(forPane: pane, project: nil) == nil)
+        #expect(store.terminalId(forPane: destination, project: "/tmp/toolroll") == id)
+        #expect(store.session(for: id) === session)
+        #expect(sockets.all.count == 1 && !socket.isClosed)
+        stale?("old pane")
+        surface.onUserInput?("new pane")
+        try await until { socket.sent.contains { $0.contains("new pane") } }
+        #expect(!socket.sent.contains { $0.contains("old pane") })
+        store.releasePaneTerminals(keeping: [occupied])
+        #expect(socket.isClosed && store.liveTerminalIds.contains(id))
+    }
+
+    @Test("Setup gets one SwiftTerm viewer, no replay, no takeover and no retry")
+    func singleViewerSetup() async throws {
+        let server = StubServer { request, _ in
+            if request.path == "/term/agent/sign-in" {
+                return .json(200, #"{"ok":true,"id":"cccccccccccccccccccccccccccccccc"}"#)
+            }
+            return .json(404, "{}")
+        }
+        let client = ToolrollClient(localSession: .stub(port: StubRegistry.register(server), authMethod: .localOwnerProver),
+                                    session: StubURLProtocol.session())
+        await #expect(throws: ToolrollClientError.self) {
+            _ = try await client.startAgentTerminal(kind: "../start", agentId: "claude")
+        }
+        #expect(server.requests.isEmpty)
+        let id = try await client.startAgentTerminal(kind: "sign-in", agentId: "claude")
+        let sockets = SocketRecorder()
+        let store = TerminalSessionStore(surfaceFactory: { SpyTerminalSurface() }, socketFactory: sockets.makeFactory())
+        let session = try await store.attach(client: client, terminalId: id, program: "claude", branch: "setup")
+        #expect(session.currentSurface is SwiftTermSurface)
+        #expect(!session.requestTakeControl())
+        #expect(!store.bind(terminalId: id, toThreadKey: "chat:1"))
+        let socket = try #require(sockets.all.first)
+        socket.push(.string(#"{"t":"hello","cols":80,"rows":24,"program":"shell","ended":false}"#))
+        socket.push(.data(Data("sign in".utf8)))
+        try await until { session.plainText().contains("sign in") }
+        #expect(session.isControlling && session.epoch == 0)
+        session.reconnectAfterWake()
+        #expect(!socket.isClosed)
+        socket.fail(URLError(.networkConnectionLost))
+        try await until { socket.isClosed }
+        #expect(!session.isReconnecting && !session.isControlling)
+        #expect(!socket.sent.contains { $0.contains("take-control") || $0.contains(#""t":"in""#) })
+        await #expect(throws: ToolrollClientError.self) {
+            _ = try await store.reattach(terminalId: id, client: client)
+        }
+        #expect(sockets.all.count == 1)
+    }
+
+    @Test("Blocked reads cancel on detach, old notifications cannot feed a new socket and wrong-account grants fail")
+    func attachmentGeneration() async throws {
+        let sockets = SocketRecorder()
+        let surface = SpyTerminalSurface()
+        let id = String(repeating: "f", count: 32)
+        let client = ToolrollClient(localSession: .stub(port: 47123, account: "alice"), session: StubURLProtocol.session())
+        let store = TerminalSessionStore(surfaceFactory: { surface }, socketFactory: sockets.makeFactory())
+        let session = try await store.attach(client: client, terminalId: id)
+        let old = try #require(sockets.all.first)
+        let notify = surface.backlog
+        surface.pauseAfterFeed = true
+        old.push(.string(hello))
+        old.push(.data(Data("one".utf8)))
+        old.push(.data(Data("old".utf8)))
+        try await until { surface.feedCount == 1 }
+        store.detach(terminalId: id)
+        surface.pauseAfterFeed = false
+        surface.pendingOutputByteCount = 0
+        _ = try await store.reattach(terminalId: id, client: client)
+        notify?(false)
+        let fresh = try #require(sockets.all.last)
+        fresh.push(.string(hello))
+        fresh.push(.data(Data("fresh".utf8)))
+        fresh.push(.string(granted))
+        try await until { fresh.isClosed }
+        #expect(!session.isReconnecting && !session.isControlling && !surface.events.contains("old"))
+        #expect(surface.events.last == "fresh")
+        #expect(old.isClosed && fresh.sent.isEmpty)
+    }
+
     @Test("Sessions are keyed by terminal id and attach, detach, and reattach on demand")
     func attachDetachReattachLifecycle() throws {
         let sockets = SocketRecorder()
