@@ -14,6 +14,7 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/openclaw/AXorcist.git", revision: "192906f44700948e29c3568d32c685c19516d190"),
         .package(path: "../swift/ToolrollShared"),
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.21.0"),
     ],
     targets: [
         .target(
@@ -21,6 +22,7 @@ let package = Package(
             dependencies: [
                 .product(name: "AXorcist", package: "AXorcist"),
                 .product(name: "ToolrollShared", package: "ToolrollShared"),
+                .product(name: "SwiftTerm", package: "SwiftTerm"),
             ],
             path: "Sources/ToolrollCore"
         ),
@@ -40,6 +42,7 @@ let package = Package(
                 "ToolrollRoadmapUI",
                 .product(name: "ToolrollShared", package: "ToolrollShared"),
                 .product(name: "ToolrollSharedUI", package: "ToolrollShared"),
+                .product(name: "SwiftTerm", package: "SwiftTerm"),
             ],
             path: "Sources/ToolrollApp"
         ),

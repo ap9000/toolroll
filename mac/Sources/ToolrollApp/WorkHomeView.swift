@@ -67,6 +67,11 @@ struct WorkHomeView: View {
                         Text(store.busyLabel ?? "Starting Local Toolroll…")
                             .font(.system(size: 12))
                             .foregroundStyle(ToolrollPalette.muted)
+                    } else if store.pendingLocalConsole != nil {
+                        StatusGlyph(tone: .needs)
+                        Text("Local Toolroll is running. Sign in with your password.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(ToolrollPalette.muted)
                     } else {
                         StatusGlyph(tone: .unknown)
                         Text("Local Toolroll isn't running.")
@@ -75,19 +80,35 @@ struct WorkHomeView: View {
                     }
                     Spacer()
                     if !store.isAutoConnectingLocal && store.busyLabel == nil {
-                        Button {
-                            Task { await store.startLocalEngine(silent: false) }
-                        } label: {
-                            Text("Start Toolroll")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .foregroundStyle(ToolrollPalette.onSignal)
-                                .padding(.horizontal, 11)
-                                .padding(.vertical, 5)
-                                .background(
-                                    RoundedRectangle(cornerRadius: DesignTokens.radiusMd).fill(ToolrollPalette.signal)
-                                )
+                        if store.pendingLocalConsole != nil {
+                            Button {
+                                store.isSignInSheetOpen = true
+                            } label: {
+                                Text("Sign in")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(ToolrollPalette.onSignal)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 5)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: DesignTokens.radiusMd).fill(ToolrollPalette.signal)
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        } else {
+                            Button {
+                                Task { await store.startLocalEngine(silent: false) }
+                            } label: {
+                                Text("Start Toolroll")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .foregroundStyle(ToolrollPalette.onSignal)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 5)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: DesignTokens.radiusMd).fill(ToolrollPalette.signal)
+                                    )
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
                 .padding(.horizontal, 16)

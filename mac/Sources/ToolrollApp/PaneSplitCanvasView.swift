@@ -71,18 +71,18 @@ struct PaneSplitCanvasView<PrimaryContent: View>: View {
         case .activeWork:
             primaryContent()
         case .terminal:
-            if let binding = PaneTerminalBinding(pane: pane) {
-                LiveTerminalPaneView(
-                    store: store,
-                    session: store.paneTerminalSession(for: binding),
-                    inMainPane: true,
-                    embeddedInCard: true,
-                    isFocused: isFocused,
-                    paneTerminal: binding,
-                    onActivate: { store.focusPane(id: pane.id) }
-                )
-                .task(id: pane.id) { await store.startPaneTerminal(binding) }
-            }
+            LiveTerminalPaneView(
+                store: store,
+                session: store.paneTerminalSession(for: pane),
+                summary: store.paneTerminalSummary(for: pane),
+                inMainPane: true,
+                projectOverride: store.paneTerminalProject(pane),
+                threadKey: TerminalSessionStore.paneThreadKey(pane.id),
+                embeddedInCard: true,
+                isFocused: isFocused,
+                onActivate: { store.focusPane(id: pane.id) }
+            )
+            .task(id: pane.id) { await store.startPaneTerminal(paneId: pane.id) }
         case .artifact:
             ArtifactPaneView(store: store, embeddedInCard: true)
         case .cliThread(let threadId):

@@ -295,10 +295,15 @@ struct ToolrollMacApp: App {
                     store.workspaceMode = (store.workspaceMode == .canvas) ? .workbench : .canvas
                 }
 
-                Button("Toggle Task Terminal") {
-                    store.toggleTaskTerminalMode()
+                Button("Toggle Thread Terminal") {
+                    store.toggleThreadTerminalMode()
                 }
                 .keyboardShortcut(store.shortcut(.terminal))
+
+                Button("Toggle Split Terminal") {
+                    store.toggleThreadSplitMode()
+                }
+                .keyboardShortcut("t", modifiers: [.command, .option])
 
                 Button("Fork Approach…") {
                     if store.selectedRow != nil {
@@ -441,14 +446,15 @@ struct ToolrollMacApp: App {
                     }
                     .disabled(store.openArtifacts.first(where: { $0.id == store.activeArtifactId })?.filePath == nil && store.openArtifacts.first?.filePath == nil)
 
-                    Button(store.terminalSession.isControlling ? "Release Terminal Control" : "Take Terminal Control") {
-                        if store.terminalSession.isControlling {
-                            store.terminalSession.releaseControl()
+                    Button(store.commandTerminalSession?.isControlling == true ? "Release Terminal Control" : "Take Terminal Control") {
+                        guard let session = store.commandTerminalSession else { return }
+                        if session.isControlling {
+                            session.releaseControl()
                         } else {
-                            _ = store.terminalSession.requestTakeControl()
+                            _ = session.requestTakeControl()
                         }
                     }
-                    .disabled(store.terminalSession.connectionState != .connected)
+                    .disabled(store.commandTerminalSession?.connectionState != .connected)
                 }
 
                 Divider()
