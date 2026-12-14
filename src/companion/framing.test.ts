@@ -92,6 +92,13 @@ test("shared terminal wire vectors pin byte order, strict UTF-8, direction, iden
   const { terminalInput, TerminalTag } = await import("./framing.js");
   const vectors = JSON.parse(readFileSync(join(import.meta.dirname, "../../test/fixtures/companion-terminal.json"), "utf8"));
   expect(Object.values(TerminalTag)).toEqual(vectors.tags);
+  for (const [seq, encoded] of (vectors.records as string[]).entries()) {
+    const bytes = Buffer.from(encoded, "base64");
+    const frame = decodeFrame(bytes);
+    expect(frame).toMatchObject({ type: FrameType.CHUNK, streamId: 7, seq });
+    expect(frame.payload[0]).toBe(vectors.tags[seq]);
+    expect(encodeFrame(frame)).toEqual(bytes);
+  }
   const nonce = Buffer.from(Array.from({ length: 16 }, (_, i) => i));
   const frames = (vectors.input as string[]).map(raw => decodeFrame(Buffer.from(raw, "base64")));
   expect(frames.map((f, i) => terminalInput(f, nonce, 42, i + 1))).toEqual([
@@ -104,4 +111,18 @@ test("shared terminal wire vectors pin byte order, strict UTF-8, direction, iden
   expect(terminalInput(f, Buffer.alloc(16), 42, 1)).toBeNull();
   expect(terminalInput(f, nonce, 41, 1)).toBeNull();
   expect(terminalInput(f, nonce, 42, 2)).toBeNull();
+});
+
+test("hosted typing spends the shared bucket, retaining room for release and cancellation", async () => {
+  const { TerminalRelayBudget } = await import("./terminal-stream.js");
+  const budget = new TerminalRelayBudget(0);
+  const key = { type: FrameType.TERM_IN, streamId: 1, seq: 1, payload: Buffer.alloc(26, 1) };
+  for (let i = 0; i < 12; i++) expect(budget.take(key, 0)).toBe("ok");
+  expect(budget.take(key, 166)).toBe("slow");
+  expect(budget.take(key, 167)).toBe("ok");
+  const credit = { ...key, type: FrameType.CREDIT, payload: Buffer.alloc(4) };
+  for (let i = 0; i < 105; i++) expect(budget.take(credit, 1000)).toBe("ok");
+  expect(budget.take(key, 1000)).toBe("slow");
+  expect(budget.take({ ...key, payload: Buffer.alloc(25, 3) }, 1000)).toBe("ok");
+  expect(budget.take({ ...key, type: FrameType.CANCEL, payload: Buffer.alloc(0) }, 1000)).toBe("ok");
 });

@@ -30,6 +30,23 @@ describe("frames", () => {
 });
 
 describe("the screen a later page gets", () => {
+  test("phone replay shortens history without changing the mirror and separates blank from serialization failure", async () => {
+    const mirror = new ScreenMirror(500, 200, 300);
+    const snapshot = () => new Promise<[string | null, boolean]>(resolve =>
+      mirror.phoneSnapshot((screen, shortened) => resolve([screen, shortened])));
+    try {
+      expect(await snapshot()).toEqual(["", false]);
+      for (let i = 0; i < 460; i++) mirror.write("x".repeat(499) + "\r\n");
+      const [screen, shortened] = await snapshot();
+      expect(shortened).toBe(true);
+      expect(Buffer.byteLength(screen!)).toBeLessThanOrEqual(192 * 1024);
+      expect((await new Promise<string>(done => mirror.snapshot(done))).length).toBeGreaterThan(192 * 1024);
+      const serializer = (mirror as unknown as { serializer: { serialize(): string } }).serializer;
+      vi.spyOn(serializer, "serialize").mockImplementation(() => { throw new Error("bad screen"); });
+      expect((await snapshot())[0]).toBeNull();
+    } finally { mirror.dispose(); }
+  });
+
   test("is the screen and its kept lines, with an escape sequence written in pieces whole", async () => {
     const mirror = new ScreenMirror(20, 3, 10);
     for (let n = 0; n < 30; n += 1) mirror.write(`row-${n}\r\n`);

@@ -81,3 +81,17 @@ func watchOutputRevocation() async throws {
     #expect(await h.mac.methods == ["device.hello", "run.window.read", "run.watch.subscribe"])
     #expect(await h.client.isConnected == false)
 }
+
+@Test("Terminal chunks use their own record tags, separate from the read-only log")
+func terminalRecordVectors() throws {
+    struct Vectors: Decodable { let records: [Data] }
+    let vectors = try JSONDecoder().decode(Vectors.self, from: repoFixture("companion-terminal.json"))
+    #expect(vectors.records.count == CompanionTerminalRecord.allCases.count)
+    for (index, bytes) in vectors.records.enumerated() {
+        let frame = try CompanionFrame.decode(bytes)
+        #expect(frame.type == .chunk)
+        #expect(frame.seq == UInt32(index))
+        #expect(frame.payload.first == CompanionTerminalRecord.allCases[index].rawValue)
+        #expect(try frame.encode() == bytes)
+    }
+}
