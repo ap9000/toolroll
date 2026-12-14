@@ -33,7 +33,7 @@ struct CanvasScreenViewer: View {
         let y: Double
     }
 
-    /// DEBUG launch route only: the first pin's sheet opens with the screen.
+    // DEBUG launch route only: the first pin opens with the screen.
     private let openFirstPin: Bool
 
     init(store: CanvasStore, project: CanvasProject, screen: CanvasScreen, startVariant: CanvasScreenVariant, openFirstPin: Bool = false,
@@ -64,7 +64,13 @@ struct CanvasScreenViewer: View {
         return image ?? store.cachedImage(key: variant.key, kind: .full) ?? store.cachedImage(key: variant.key, kind: .thumb)
     }
 
+    @State private var openedInitialPin = false
+
     var body: some View {
+        NavigationStack { viewer }
+    }
+
+    private var viewer: some View {
         ZStack {
             ToolrollTheme.content
                 .opacity(1 - min(0.6, Double(dismissDrag / 400)))
@@ -130,7 +136,8 @@ struct CanvasScreenViewer: View {
                 .onTapGesture(count: 2) { if !droppingPin { toggleZoom() } }
             }
             .padding(.top, 64)
-            .padding(.bottom, 76)
+            .padding(.bottom, draftPinPoint == nil ? 76 : 0)
+            .allowsHitTesting(draftPinPoint == nil)
             if loading && image == nil {
                 ProgressView()
                     .padding(14)
@@ -140,7 +147,7 @@ struct CanvasScreenViewer: View {
         }
         .overlay(alignment: .top) {
             VStack(spacing: 8) {
-                topBar
+                topBar.disabled(draftPinPoint != nil)
                 if droppingPin {
                     HStack(spacing: 10) {
                         Image(systemName: "mappin.and.ellipse")
@@ -156,22 +163,24 @@ struct CanvasScreenViewer: View {
                     }
                     .padding(.horizontal, 14)
                     .padding(.vertical, 9)
-                    .background(appearance.signal, in: Capsule())
+                    .background(appearance.signal, in: RoundedRectangle(cornerRadius: 12))
                     .padding(.horizontal, 16)
                     .transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
         }
-        .overlay(alignment: .bottom) { bottomBar }
-        .sensoryFeedback(.selection, trigger: droppingPin)
-        .sensoryFeedback(.impact(flexibility: .soft), trigger: draftPinPoint)
+        .overlay(alignment: .bottom) { if draftPinPoint == nil { bottomBar } }
+        .toolbar(.hidden, for: .navigationBar)
         .task(id: variant.key) {
             await load()
-            if openFirstPin, selectedPinId == nil { selectedPinId = pins.first?.id }
+            if openFirstPin, !openedInitialPin, let pin = pins.first {
+                openedInitialPin = true
+                selectedPinId = pin.id
+            }
         }
-        .sheet(isPresented: Binding(get: { selectedPin != nil }, set: { if !$0 { selectedPinId = nil } })) {
+        .navigationDestination(isPresented: Binding(get: { selectedPin != nil }, set: { if !$0 { selectedPinId = nil } })) {
             if let pin = selectedPin {
-                CanvasPinSheet(
+                CanvasPinView(
                     store: store,
                     project: project,
                     pin: pin,
@@ -181,33 +190,29 @@ struct CanvasScreenViewer: View {
                         openTask(task)
                     }
                 )
-                .presentationDetents([.medium, .large])
-                .presentationDragIndicator(.visible)
             }
         }
-        .sheet(item: $draftPinPoint) { point in
-            NewCanvasPinSheet(
-                store: store,
-                project: project,
-                screen: screen,
-                capture: point.capture,
-                idempotencyKey: point.id.uuidString,
-                x: point.x,
-                y: point.y,
-                onCreated: { created in
-                    draftPinPoint = nil
-                    if let pin = created.pin { selectedPinId = pin.id }
-                },
-                onOpenTask: { taskId in
-                    draftPinPoint = nil
-                    openTask(taskId)
-                }
-            )
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let point = draftPinPoint {
+                CanvasPinComposer(
+                    store: store,
+                    project: project,
+                    screen: screen,
+                    capture: point.capture,
+                    idempotencyKey: point.id.uuidString,
+                    x: point.x,
+                    y: point.y,
+                    cancel: { draftPinPoint = nil },
+                    onCreated: { created in
+                        draftPinPoint = nil
+                        if let pin = created.pin { selectedPinId = pin.id }
+                    }
+                )
+                .id(point.id)
+            }
         }
         .statusBarHidden(scale > 1)
-        // The store was retired (the session is over): nothing of it stays here, the pin sheet included.
+        // The store was retired (the session is over): nothing of it stays here, including the pin.
         .onChange(of: store.isRetired) { _, retired in
             guard retired else { return }
             image = nil
@@ -290,11 +295,12 @@ struct CanvasScreenViewer: View {
                 Spacer(minLength: 0)
                 if canPin, shown != nil {
                     Button {
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { droppingPin.toggle() }
+                        withAnimation(reduceMotion ? nil : .spring()) { droppingPin.toggle() }
                     } label: {
                         Label(droppingPin ? "Tap screen" : "Pin", systemImage: "mappin.and.ellipse")
                     }
-                    .buttonStyle(PillButtonStyle(filled: droppingPin))
+                    .buttonStyle(.borderless)
+                    .frame(minHeight: 44)
                     .accessibilityLabel(droppingPin ? "Cancel dropping pin" : "Drop a pin on this screen")
                 }
                 if !pins.isEmpty {
@@ -304,7 +310,8 @@ struct CanvasScreenViewer: View {
                         Label(showPins ? "Hide pins" : "Show pins", systemImage: showPins ? "mappin.slash" : "mappin")
                             .labelStyle(.iconOnly)
                     }
-                    .buttonStyle(PillButtonStyle())
+                    .buttonStyle(.borderless)
+                    .frame(width: 44, height: 44)
                 }
             }
         }
@@ -373,13 +380,13 @@ struct CanvasScreenViewer: View {
                 } else if value.translation.height > 120 || value.predictedEndTranslation.height > 260 {
                     dismiss()
                 } else {
-                    withAnimation(reduceMotion ? nil : .spring(duration: 0.3)) { dismissDrag = 0 }
+                    withAnimation(reduceMotion ? nil : .spring()) { dismissDrag = 0 }
                 }
             }
     }
 
     private func toggleZoom() {
-        withAnimation(reduceMotion ? nil : .spring(duration: 0.3)) {
+        withAnimation(reduceMotion ? nil : .spring()) {
             if scale > 1 { resetZoom() } else { scale = 2.5; lastScale = 2.5 }
         }
     }
@@ -424,7 +431,7 @@ struct CanvasPinMarker: View {
 }
 
 /// A pin's text (repo content, shown as plain text), its task, and live actions (create task, mark done / reopen).
-struct CanvasPinSheet: View {
+struct CanvasPinView: View {
     let store: CanvasStore
     let project: CanvasProject
     let pin: CanvasPin
@@ -444,16 +451,10 @@ struct CanvasPinSheet: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 8) {
-                    Text("Pin \(number)")
-                        .font(.headline)
-                        .foregroundStyle(ToolrollTheme.ink)
                     let tone = CanvasPinStyle.tone(pin.status, appearance: appearance)
                     Text(isDraft ? "Draft" : pin.status.label)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(tone)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .overlay(Capsule().strokeBorder(tone, lineWidth: 1))
                     Spacer(minLength: 0)
                     Text(pin.kind.label)
                         .font(.caption)
@@ -544,6 +545,8 @@ struct CanvasPinSheet: View {
             .padding(20)
         }
         .background(ToolrollTheme.paper.ignoresSafeArea())
+        .navigationTitle("Pin \(number)")
+        .navigationBarTitleDisplayMode(.inline)
         .discardingLinks()
     }
 
@@ -578,7 +581,7 @@ struct CanvasPinSheet: View {
 }
 
 /// Drops a new pin on a Canvas screen (Change or Comment), optionally filing a planned task immediately.
-struct NewCanvasPinSheet: View {
+struct CanvasPinComposer: View {
     let store: CanvasStore
     let project: CanvasProject
     let screen: CanvasScreen
@@ -586,108 +589,47 @@ struct NewCanvasPinSheet: View {
     let idempotencyKey: String
     let x: Double
     let y: Double
+    let cancel: () -> Void
     let onCreated: (CanvasPinActionResult) -> Void
-    let onOpenTask: (String) -> Void
 
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.toolrollAppearance) private var appearance
     @State private var kind: CanvasPinKind = .change
     @State private var note = ""
     @State private var createTask = true
     @State private var saving = false
     @State private var problem: String?
-    @FocusState private var noteFocused: Bool
 
     private var trimmedNote: String { note.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(screen.title)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(ToolrollTheme.ink)
-                        Text("\(project.name) · \(capture.variant.label)")
-                            .font(.footnote)
-                            .foregroundStyle(ToolrollTheme.muted)
-                    }
-
-                    Picker("Pin type", selection: $kind) {
-                        Text("Change").tag(CanvasPinKind.change)
-                        Text("Comment").tag(CanvasPinKind.comment)
-                    }
-                    .pickerStyle(.segmented)
-                    .onChange(of: kind) { _, next in
-                        createTask = (next == .change)
-                    }
-
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(kind == .change ? "What should change here?" : "Note")
-                            .font(.footnote.weight(.medium))
-                            .foregroundStyle(ToolrollTheme.muted)
-                        TextField(
-                            kind == .change ? "e.g. Give the Approve chip more breathing room" : "Leave a note on this screen…",
-                            text: $note,
-                            axis: .vertical
-                        )
-                        .lineLimit(3...8)
-                        .focused($noteFocused)
-                        .padding(12)
-                        .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
-                    }
-
-                    if let message = CanvasNote.notice(note) {
-                        Text(message)
-                            .font(.footnote)
-                            .foregroundStyle(CanvasNote.tooLong(note) ? ToolrollTheme.danger : ToolrollTheme.muted)
-                    }
-
-                    Toggle(isOn: $createTask) {
-                        Text("Create a task now")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(ToolrollTheme.ink)
-                    }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Picker("Pin type", selection: $kind) {
+                    Text("Change").tag(CanvasPinKind.change)
+                    Text("Comment").tag(CanvasPinKind.comment)
+                }
+                .pickerStyle(.menu)
+                .onChange(of: kind) { _, next in createTask = next == .change }
+                Toggle("Create task", isOn: $createTask)
                     .tint(appearance.toggleTint)
-                    .padding(14)
-                    .card(radius: 12)
-
-                    if let problem {
-                        Text(problem)
-                            .font(.footnote)
-                            .foregroundStyle(ToolrollTheme.danger)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    Button {
-                        Task { await submit() }
-                    } label: {
-                        HStack(spacing: 8) {
-                            if saving { ProgressView().tint(appearance.onSignal) }
-                            Text(saving ? "Saving…" : (createTask ? "Create task" : "Save draft"))
-                        }
-                    }
-                    .buttonStyle(InkButtonStyle())
-                    .disabled(saving || trimmedNote.isEmpty || CanvasNote.tooLong(note))
-
-                    Text(createTask ? "Nothing builds until you approve the plan." : "Drafts stay on your Mac until you file them.")
-                        .font(.footnote)
-                        .foregroundStyle(ToolrollTheme.muted)
-                }
-                .padding(20)
             }
-            .background(ToolrollTheme.paper.ignoresSafeArea())
-            .navigationTitle("New pin")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .foregroundStyle(ToolrollTheme.ink)
-                }
+            .disabled(saving)
+            if let problem {
+                Text(problem).font(.footnote).foregroundStyle(ToolrollTheme.danger)
             }
-            .onAppear { noteFocused = true }
+            if let message = CanvasNote.notice(note) {
+                Text(message).font(.footnote)
+                    .foregroundStyle(CanvasNote.tooLong(note) ? ToolrollTheme.danger : ToolrollTheme.muted)
+            }
+            Text(createTask ? "Nothing builds until you approve the plan." : "Drafts stay on your Mac.")
+                .font(.footnote).foregroundStyle(.secondary)
+            InlineComposer(text: $note, prompt: kind == .change ? "What should change?" : "Add a comment",
+                           action: createTask ? "Create task" : "Save draft", busy: saving,
+                           enabled: !trimmedNote.isEmpty && !CanvasNote.tooLong(note), cancel: cancel) {
+                Task { await submit() }
+            }
         }
+        .composerDock()
     }
 
     private func submit() async {

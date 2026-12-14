@@ -60,7 +60,7 @@ struct DiffFileView: View {
     @Environment(\.openRoute) private var openRoute
     @State private var commenting: CommentTarget?
     @State private var showFiles = false
-    @State private var showSendBack = false
+    @State private var sendBackSource: String?
     @State private var sent = 0
     @State private var showOpenOnMac = false
 
@@ -128,7 +128,7 @@ struct DiffFileView: View {
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                if siblings.count > 1 {
+                if siblings.count > 1 && commenting == nil && sendBackSource == nil {
                     Button { showFiles = true } label: {
                         Image(systemName: "list.bullet").font(.subheadline).foregroundStyle(ToolrollTheme.ink)
                     }
@@ -149,7 +149,22 @@ struct DiffFileView: View {
                 .accessibilityValue(wrapLines ? "Wrapped" : "Scroll sideways")
             }
         }
-        .safeAreaInset(edge: .bottom) { bottomBar }
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let target = commenting {
+                LineCommentComposer(target: target, initial: review.draft(for: target.key)?.note ?? "",
+                                    cancel: { commenting = nil }) { note in
+                    review.setComment(note, for: target.key, quote: target.quote)
+                    commenting = nil
+                }
+                .id(target.key)
+            } else if let source = sendBackSource {
+                SendBackComposer(review: review, current: list?.current == true && list?.source == source,
+                                 cancel: { sendBackSource = nil }) { await send(source: source) }
+            } else {
+                bottomBar
+            }
+        }
         .task(id: "\(appState.refreshTick)#\(route.task)#\(route.run)#\(route.file)#\(route.isLiveRun)") {
             if route.isLiveRun {
                 if appState.liveRunDiff(route.run).value == nil {
@@ -161,19 +176,11 @@ struct DiffFileView: View {
                 await review.load(file: route.file, app: appState)
             }
         }
-        .sheet(item: $commenting) { target in
-            LineCommentSheet(target: target, initial: review.draft(for: target.key)?.note ?? "") { note in
-                review.setComment(note, for: target.key, quote: target.quote)
-            }
-        }
-        .sheet(isPresented: $showFiles) {
-            DiffFilesSheet(files: (list?.files ?? []).filter { !$0.binary }, current: route.file,
+        .navigationDestination(isPresented: $showFiles) {
+            DiffFilesView(files: (list?.files ?? []).filter { !$0.binary }, current: route.file,
                            comments: Dictionary(grouping: review.drafts, by: \.key.path).mapValues(\.count)) { entry in
                 if let next = siblings.first(where: { $0.file == entry.file }) { route = next }
             }
-        }
-        .sheet(isPresented: $showSendBack) {
-            SendBackSheet(review: review, onSend: send)
         }
         .sensoryFeedback(.success, trigger: sent)
         .userActivity(TaskDetailView.handoffActivity, isActive: handoffURL != nil) { activity in
@@ -194,18 +201,18 @@ struct DiffFileView: View {
         .onAppear(perform: applyDebugComment)
     }
 
-    private func send() async {
-        guard let source = list?.source else { return }
+    private func send(source: String) async {
+        guard list?.current == true, list?.source == source else { return }
         if let result = await review.sendBack(source: source, app: appState) {
-            showSendBack = false
+            sendBackSource = nil
             sent += 1
             await appState.loadTask(route.task, quiet: true)
             openRoute(.task(result.task))
         }
     }
 
-    /// DEBUG `--debug-comment`: opens with a comment drafted on the first added line (`--debug-send-back` then shows
-    /// the send-back sheet; `--debug-send-back-now` sends it). The Simulator has no UI automation here.
+    // DEBUG `--debug-comment`: opens with a comment drafted on the first added line (`--debug-send-back` then shows
+    // the send-back composer; `--debug-send-back-now` sends it). The Simulator has no UI automation here.
     private func applyDebugComment() {
         #if DEBUG
         guard ProcessInfo.processInfo.arguments.contains("--debug-comment"), review.drafts.isEmpty else { return }
@@ -222,10 +229,10 @@ struct DiffFileView: View {
             if args.contains("--debug-expand"), let gap = review.rows(route.file).compactMap({ row -> DiffGap? in if case .gap(let gap) = row { return gap } else { return nil } }).first {
                 await review.expand(gap, file: route.file, app: appState)
             }
-            if args.contains("--debug-send-back") { showSendBack = true }
+            if args.contains("--debug-send-back") { sendBackSource = list?.source }
             if args.contains("--debug-send-back-now") {
                 review.overallNote = "Also add a test for the rounding."
-                await send()
+                if let source = list?.source { await send(source: source) }
             }
         }
         #endif
@@ -495,12 +502,13 @@ struct DiffFileView: View {
     }
 
     private func comment(on line: DiffRowLine) {
-        guard canComment, let key = line.key else { return }
+        guard commenting == nil, sendBackSource == nil, canComment, let key = line.key else { return }
         commenting = CommentTarget(key: key, quote: line.text, kind: line.kind)
     }
 
     private func commentCard(_ draft: DiffReview.Draft, line: DiffRowLine) -> some View {
         Button {
+            guard commenting == nil, sendBackSource == nil else { return }
             commenting = CommentTarget(key: draft.key, quote: draft.quote, kind: line.kind)
         } label: {
             HStack(alignment: .top, spacing: 10) {
@@ -522,7 +530,6 @@ struct DiffFileView: View {
             }
             .padding(12)
             .background(ToolrollTheme.paper, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
             .padding(.horizontal, 12)
             .padding(.vertical, 6)
         }
@@ -547,9 +554,10 @@ struct DiffFileView: View {
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(ToolrollTheme.ink)
                         Spacer(minLength: 8)
-                        Button("Send back") { showSendBack = true }
+                        Button("Send back") { sendBackSource = list?.source }
                             .buttonStyle(SignalButtonStyle(compact: true))
                             .frame(maxWidth: 170)
+                            .disabled(list?.source == nil)
                     }
                     .padding(.horizontal, 16)
                     .padding(.top, 10)

@@ -1,6 +1,7 @@
 import PhotosUI
 import QuickLook
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 import ToolrollCompanionCore
 import ToolrollSharedUI
@@ -36,7 +37,37 @@ struct RootTabs: View {
                 .tabItem { Label("Roadmap", systemImage: "rectangle.split.3x1") }
                 .tag(RootTab.roadmap)
         }
-        .sensoryFeedback(.selection, trigger: chat.tab)
+        .background(QuietTabBadges())
+    }
+}
+
+/// Counts are information, not alarms: the tab bar's badges are a quiet gray instead of the system red. The bar's own
+/// appearance is copied first so its material is untouched.
+private struct QuietTabBadges: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+    func updateUIViewController(_ controller: Controller, context: Context) {}
+
+    final class Controller: UIViewController {
+        override func viewDidAppear(_ animated: Bool) {
+            super.viewDidAppear(animated)
+            apply()
+            DispatchQueue.main.async { [weak self] in self?.apply() }
+        }
+
+        func apply() {
+            guard let bar = tabBarController?.tabBar ?? findTabBar() else { return }
+            bar.items?.forEach { $0.badgeColor = .systemGray2 }
+        }
+
+        private func findTabBar() -> UITabBar? {
+            func search(_ controller: UIViewController?) -> UITabBar? {
+                guard let controller else { return nil }
+                if let tabs = controller as? UITabBarController { return tabs.tabBar }
+                for child in controller.children { if let bar = search(child) { return bar } }
+                return search(controller.presentedViewController)
+            }
+            return search(view.window?.rootViewController)
+        }
     }
 }
 
@@ -50,7 +81,7 @@ struct LeadChatView: View {
     @State private var queueBefore: [Int] = []
     @State private var queueOrder: [Int] = []
     @State private var queueText: [Int: String] = [:]
-    @State private var openTask: OpenTask?
+    @State private var path: [Route] = []
     @State private var diffOptions: [DiffRoute] = []
     @State private var showingFiles = false
     @State private var missingDiff = false
@@ -66,7 +97,7 @@ struct LeadChatView: View {
                     DiffRoute(task: task, run: run, file: $0.file, path: $0.path, additions: $0.additions, deletions: $0.deletions)
                 }
                 if let only = diffOptions.first, diffOptions.count == 1 {
-                    openTask = OpenTask(id: task, diff: only)
+                    path = [.diff(only)]
                 } else if diffOptions.isEmpty { missingDiff = true }
                 else { showingFiles = true }
             }
@@ -91,11 +122,6 @@ struct LeadChatView: View {
     static let handoffActivity = "dev.toolroll.ios.chat"
     private static let bottomID = "bottom"
 
-    struct OpenTask: Identifiable {
-        let id: String
-        var diff: DiffRoute? = nil
-    }
-
     struct ViewerTarget: Identifiable {
         let id: String
         let images: [PhoneChatAttachment]
@@ -105,7 +131,7 @@ struct LeadChatView: View {
     private static let fileTypes: [UTType] = [.pdf, .plainText, .json, .text] + [UTType(filenameExtension: "md"), UTType(filenameExtension: "log")].compactMap { $0 }
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             VStack(spacing: 0) {
                 header
                 content.background(ToolrollTheme.content)
@@ -120,6 +146,7 @@ struct LeadChatView: View {
                             queueBefore = waiting
                             queueOrder = waiting
                             queueText = Dictionary(uniqueKeysWithValues: (chat.chat?.messages ?? []).map { ($0.id, $0.text) })
+                            dismissKeyboard()
                             editingQueue = true
                         }
                     }
@@ -135,7 +162,22 @@ struct LeadChatView: View {
                     composerArea
                 }
             }
+            .navigationDestination(isPresented: $showThreads) {
+                AgentsModelsView(appState: appState, chat: chat)
+                    .id(appState.chatScope)
+            }
+            .navigationDestination(for: Route.self) { route in
+                switch route {
+                case .task(let id): TaskDetailView(appState: appState, taskId: id)
+                case .diff(let diff): DiffFileView(appState: appState, route: diff)
+                }
+            }
         }
+        .environment(\.openRoute, { route in
+            if case .diff = path.last { path.removeLast() }
+            path.append(route)
+        })
+        .environment(\.replaceTaskRoute, { id in path = [.task(id)] })
         .discardingLinks()
         .onAppear {
             chat.appear()
@@ -197,41 +239,26 @@ struct LeadChatView: View {
                     }
                 }
             }
-        }
-        .sheet(isPresented: $showThreads) {
-            NavigationStack {
-                AgentsModelsView(appState: appState, chat: chat)
-                    .id(appState.chatScope)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) { Button("Done") { showThreads = false } }
-                    }
-            }
-            .presentationDetents([.medium, .large])
-        }
-        .sheet(item: $openTask) { target in
-            NavigationStack {
-                Group {
-                    if let diff = target.diff { DiffFileView(appState: appState, route: diff) }
-                    else { TaskDetailView(appState: appState, taskId: target.id) }
-                }
-                    .navigationDestination(for: Route.self) { route in
-                        switch route {
-                        case .task(let id): TaskDetailView(appState: appState, taskId: id)
-                        case .diff(let diff): DiffFileView(appState: appState, route: diff)
-                        }
-                    }
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) { Button("Done") { openTask = nil } }
-                    }
-            }
+            .presentationDetents([.large])
         }
         .confirmationDialog("Open diff", isPresented: $showingFiles) {
             ForEach(diffOptions, id: \.file) { file in
-                Button(file.path) { openTask = OpenTask(id: file.task, diff: file) }
+                Button(file.path) { path = [.diff(file)] }
             }
         }
         .alert("No matching file in the current changes.", isPresented: $missingDiff) { Button("OK") {} }
-        .onChange(of: chat.thread) { _, _ in openTask = nil; editingQueue = false; showingFiles = false; diffOptions = [] }
+        .onChange(of: SystemRouter.shared.generation) { _, _ in
+            if case .lead = SystemRouter.shared.latest {
+                path = []
+                showThreads = false
+            }
+        }
+        .onChange(of: chat.thread) { _, _ in
+            if !path.isEmpty { path = [] }
+            editingQueue = false
+            showingFiles = false
+            diffOptions = []
+        }
         .userActivity(Self.handoffActivity, isActive: chat.handoffURL != nil && chat.tab == .lead) { activity in
             activity.title = chat.threadTitle
             activity.webpageURL = chat.handoffURL
@@ -273,7 +300,7 @@ struct LeadChatView: View {
                             .foregroundStyle(ToolrollTheme.muted)
                             .lineLimit(dynamicTypeSize.isAccessibilitySize ? 3 : 1)
                     }
-                    Image(systemName: "chevron.down")
+                    Image(systemName: "chevron.right")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(ToolrollTheme.muted)
                         .accessibilityHidden(true)
@@ -338,6 +365,14 @@ struct LeadChatView: View {
 
     private var conversation: some View {
         let items = chat.timeline
+        // Each reply's question: the person's nearest message before it, so the row can say how long the lead worked.
+        var askedAt: [Int: String] = [:]
+        var lastAsked: String? = nil
+        for item in items {
+            if case .message(let message) = item {
+                if message.role == .operatorRole { lastAsked = message.createdAt } else if let lastAsked { askedAt[message.id] = lastAsked }
+            }
+        }
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 18) {
@@ -357,7 +392,7 @@ struct LeadChatView: View {
                         ChatMessageRow(
                             item: item,
                             leadName: chat.chat?.leadName ?? "Lead",
-                            onOpenTask: { openTask = OpenTask(id: $0) },
+                            onOpenTask: { path = [.task($0)] },
                             onOpenOnMac: { task in handoffTask = task; showOpenOnMac = true },
                             onRetry: { chat.retry($0) },
                             onEdit: { chat.edit($0) },
@@ -369,9 +404,10 @@ struct LeadChatView: View {
                             actingCards: chat.actingCards,
                             onConfirmCard: { chat.confirmCard($0) },
                             onDismissCard: { chat.dismissCard($0) },
-                            onApproveCard: { chat.approve($0) },
+                            onApproveCard: { dismissKeyboard(); chat.approve($0) },
                             cardOutcomes: chat.cardOutcomes,
-                            approvalAsksPasskey: chat.approvalAsksPasskey
+                            approvalAsksPasskey: chat.approvalAsksPasskey,
+                            askedAt: { if case .message(let message) = item { return askedAt[message.id] } else { return nil } }()
                         )
                         .id(item.id)
                     }
@@ -382,20 +418,20 @@ struct LeadChatView: View {
                     Color.clear
                         .frame(height: 1)
                         .id(Self.bottomID)
-                        .onAppear { atBottom = true; newReply = false }
-                        .onDisappear { atBottom = false }
+                        .onAppear { if !tracksScrollGeometry { atBottom = true; newReply = false } }
+                        .onDisappear { if !tracksScrollGeometry { atBottom = false } }
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 4)
                 .padding(.bottom, 12)
             }
             .defaultScrollAnchor(.bottom)
+            .modifier(BottomTracker(atBottom: $atBottom, newReply: $newReply))
             #if DEBUG
             .onChange(of: chat.debugScrollTarget) { _, target in
                 if let target { proxy.scrollTo(target, anchor: .top) }
             }
             #endif
-            .sensoryFeedback(.impact(weight: .light), trigger: chat.cardTapTick)
             .sensoryFeedback(.success, trigger: chat.cardDoneTick)
             .sensoryFeedback(.error, trigger: chat.cardRefusedTick)
             .sheet(item: Binding(get: { chat.pendingApproval }, set: { if $0 == nil { chat.cancelPendingApproval() } })) { pending in
@@ -404,20 +440,17 @@ struct LeadChatView: View {
             .scrollDismissesKeyboard(.interactively)
             .refreshable { await chat.refresh() }
             .overlay(alignment: .bottom) {
-                if newReply && !atBottom {
-                    Button {
-                        scroll(proxy)
-                    } label: {
-                        Label("New reply", systemImage: "arrow.down")
-                            .font(.subheadline.weight(.semibold))
+                let showJump = !atBottom && !items.isEmpty
+                ZStack {
+                    if showJump {
+                        JumpToLatestButton(newReply: newReply) { scroll(proxy) }
+                            .transition(reduceMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity))
                     }
-                    .buttonStyle(PillButtonStyle(filled: true))
-                    .padding(.bottom, 10)
-                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-                    .accessibilityHint("Scrolls to the newest message")
                 }
+                .padding(.bottom, 10)
+                .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82), value: showJump)
+                .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82), value: newReply)
             }
-            .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: newReply && !atBottom)
             .onChange(of: chat.replyTick) { _, _ in
                 if atBottom { scroll(proxy) } else { newReply = true }
             }
@@ -455,6 +488,7 @@ struct LeadChatView: View {
     }
 
     private func attach(_ source: ChatAttachSource) {
+        if source != .paste { dismissKeyboard() }
         attachOwner = chat.attachOwner()
         switch source {
         case .library: showPhotos = true
@@ -480,7 +514,7 @@ struct LeadChatView: View {
     private func scroll(_ proxy: ScrollViewProxy, animated: Bool = true) {
         newReply = false
         if animated && !reduceMotion {
-            withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
+            withAnimation(interactionSpring) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
         } else {
             proxy.scrollTo(Self.bottomID, anchor: .bottom)
         }
@@ -587,5 +621,76 @@ struct AskLeadButton: View {
         }
         .accessibilityLabel("Ask Lead")
         .accessibilityHint("Opens this task's conversation with the lead")
+    }
+}
+
+/// The round arrow that brings a scrolled-up conversation back to the newest message. It says "New reply" when one
+/// arrived while you were reading back.
+private struct JumpToLatestButton: View {
+    let newReply: Bool
+    let action: () -> Void
+    @State private var taps = 0
+
+    var body: some View {
+        Button {
+            taps += 1
+            action()
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "arrow.down")
+                    .font(.system(size: 15, weight: .semibold))
+                if newReply {
+                    Text("New reply").font(.subheadline.weight(.semibold))
+                }
+            }
+            .foregroundStyle(ToolrollTheme.ink)
+            .padding(.horizontal, newReply ? 16 : 0)
+            .frame(minWidth: 40, minHeight: 40)
+            .modifier(FloatingGlass())
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .sensoryFeedback(.impact(weight: .light), trigger: taps)
+        .accessibilityLabel(newReply ? "New reply" : "Jump to latest")
+        .accessibilityHint("Scrolls to the newest message")
+    }
+}
+
+private struct FloatingGlass: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular.interactive(), in: Capsule())
+        } else {
+            content
+                .background(.regularMaterial, in: Capsule())
+                .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
+        }
+    }
+}
+
+/// iOS 18 reads "at the bottom" from the scroll geometry itself; the 1 pt end marker is only a fallback, because
+/// showing the jump button could bring that marker in and out of view and flip the state on every frame.
+private var tracksScrollGeometry: Bool {
+    if #available(iOS 18.0, *) { return true }
+    return false
+}
+
+private struct BottomTracker: ViewModifier {
+    @Binding var atBottom: Bool
+    @Binding var newReply: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollGeometryChange(for: Bool.self) { geometry in
+                // Near the end, with room for a few points of rubber-banding so it does not flicker at the edge.
+                geometry.contentOffset.y + geometry.containerSize.height >= geometry.contentSize.height - 80
+            } action: { _, near in
+                guard near != atBottom else { return }
+                atBottom = near
+                if near { newReply = false }
+            }
+        } else {
+            content
+        }
     }
 }

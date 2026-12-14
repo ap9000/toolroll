@@ -31,7 +31,7 @@ export default function KeyboardSettings({ user }: { user: string }) {
   const rows = GLOBAL_SHORTCUTS.filter(row => matches(row.says, keys[row.keys] ?? row.keys, row.command ? "⌘" + row.command : ""));
   const terminal = GLOBAL_SHORTCUTS.filter(row => typeof row.tui === "string" && matches("Terminal", row.says, row.keys));
   const questions = matches("Needs you", "Choose an answer", "123456789", "Save & next", "Arrows", "Enter", "Escape");
-  return <section className="key-settings" aria-label="Keyboard Shortcuts">
+  return <section className="key-settings" aria-label="Keyboard shortcuts">
     <input type="search" className="k-input" aria-label="Search shortcuts" placeholder="Action or shortcut" value={query}
       onChange={e => { filter(e.target.value); start(null); }} />
     <KNote>Choose a key to change it for your account in this browser. The ⌘ keys are defaults for Mac and installed web apps.</KNote>

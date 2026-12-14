@@ -433,11 +433,7 @@ private struct LiveFleetCard: View {
                             .frame(height: 26)
                             .background(
                                 isPaused ? ToolrollPalette.signal : ToolrollPalette.raised,
-                                in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            )
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                    .strokeBorder(isPaused ? Color.clear : ToolrollPalette.line, lineWidth: 1)
+                                in: Capsule()
                             )
                         }
                         .buttonStyle(.plain)
@@ -471,8 +467,7 @@ private struct LiveFleetCard: View {
                     .padding(.leading, 9)
                     .padding(.trailing, 4)
                     .frame(height: 26)
-                    .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                    .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
                 }
             }
         }

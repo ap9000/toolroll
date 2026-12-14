@@ -13,6 +13,7 @@ import { keyed } from './mutation-key.js';
 import { searchOf, useBrowserState, usePagePath } from "./render-env.js";
 
 import { recordEdit, restoreHistory, undoKey, type TextDraft } from "./draft-history.js";
+import { mergeThreadItems, ThreadView, type ReadMark, type ThreadItem, type ThreadMessage } from "./thread-view.js";
 const roleLabel: Record<TeamRole, string> = { viewer: 'Can view', contributor: 'Can send', manager: 'Can manage' };
 
 type Draft = TextDraft & { requestId: string; uncertain: boolean };
@@ -113,6 +114,36 @@ export function TeamChat({ initial, user, csrf, onSnapshot }: { initial: TeamSna
       return null;
     } finally { busyRef.current = false; setBusy(false); }
   }
+  // Chat v2: the thread window's other items (asides, the lead's pin, decisions) and where this person has read to; the
+  // snapshot's messages are the rows this page draws itself.
+  const [extras, setExtras] = useState<ThreadItem[]>([]);
+  const [readMark, setReadMark] = useState<ReadMark>(null);
+  const threadKey = conversation ? `team:${conversation.id}` : null;
+  useEffect(() => {
+    if (threadKey === null || revoked) return;
+    let gone = false;
+    void fetch(`/engine/chat/thread/${encodeURIComponent(threadKey)}?limit=20`, { credentials: 'same-origin', headers: { accept: 'application/json' } })
+      .then(async response => response.ok ? await response.json() as { items: ThreadItem[]; readMark: ReadMark } : null)
+      .then(window => { if (gone || window === null) return; setExtras(window.items.filter(one => one.kind !== 'message')); setReadMark(window.readMark); })
+      .catch(() => undefined);
+    return () => { gone = true; };
+  }, [threadKey, snapshot.messages.length, revoked]);
+  const leadName = snapshot.leads.find(one => one.id === conversation?.leadId)?.name ?? 'Lead';
+  const threadItems = mergeThreadItems(snapshot.messages.map((message): ThreadMessage => ({
+    kind: 'message', key: `lm:${message.id}`, text: message.text, at: message.createdAt, origin: 'toolroll', ...(message.status === 'queued' ? { pending: true as const } : {}),
+    sender: message.role === 'assistant' ? { kind: 'lead', leadId: conversation?.leadId ?? null, name: leadName } : { kind: 'person', name: message.author },
+    blocks: [{ kind: 'paragraph', lines: [[{ kind: 'text', text: message.text }]] }], cards: [], attachments: [],
+  })), extras);
+  const newest = threadItems.at(-1);
+  useEffect(() => {
+    if (threadKey === null || revoked || newest === undefined || readMark?.key === newest.key || document.hidden) return;
+    const timer = window.setTimeout(() => {
+      void fetch(`/engine/chat/thread/${encodeURIComponent(threadKey)}/read`, { method: 'POST', credentials: 'same-origin', headers: keyed({ 'content-type': 'application/json', 'x-csrf-token': csrf, accept: 'application/json' }), body: JSON.stringify({ key: newest.key, at: newest.at }) })
+        .then(() => setReadMark({ key: newest.key, at: newest.at })).catch(() => undefined);
+    }, 1_500);
+    return () => window.clearTimeout(timer);
+  }, [threadKey, revoked, newest?.key, newest?.at, readMark?.key, csrf]);
+  const byId = new Map(snapshot.messages.map(message => [message.id, message] as const));
   const running = snapshot.messages.find(message => message.status === 'running');
   const stopTurn = () => { if (conversation && running) void execute('stop', { conversationId: conversation.id, messageId: running.id }); };
   useTurnEscape(Boolean(conversation && running && !busy && !revoked && snapshot.canSend), stopTurn);
@@ -163,13 +194,19 @@ export function TeamChat({ initial, user, csrf, onSnapshot }: { initial: TeamSna
       {disconnected && !revoked && <Alert>Live updates disconnected. <Button className="h-11 min-h-11" variant="ghost" onClick={() => { void refresh().catch(() => setProblem('Updates are still unavailable. Your draft is saved.')); }}>Check messages</Button></Alert>}
       {!conversation && snapshot.leads.length > 0 && <>{snapshot.conversations.length > 0 && <nav className="so-team-room-list" aria-label="Threads">{snapshot.conversations.map(room => <a key={room.id} href={'/chat?conversation=' + encodeURIComponent(room.id)}><strong>{room.title}</strong><span>{room.visibility === 'team' ? 'Shared' : 'Private'}</span></a>)}</nav>}{createConversation}</>}
       {!conversation && snapshot.leads.length === 0 && <>{!canCreateLead && <p>Ask someone who manages a thread to invite you.</p>}{canCreateLead && <form className="so-team-form" onSubmit={event => { void create(event, 'create-lead'); }}><label>Lead name<Input name="name" defaultValue="Lead" required maxLength={100} /></label><Projects projects={snapshot.projects} /><Disclosure summary="Working instructions"><Textarea name="instructions" rows={4} placeholder="What should this lead focus on?" /></Disclosure><Button className="h-11 min-h-11" type="submit" disabled={busy || !snapshot.projects.length}>Create lead</Button></form>}</>}
-      {conversation && <><div className="so-team-messages" aria-live="polite" aria-relevant="additions text">{snapshot.messages.length === 0 && <div className="so-team-empty"><h3>What would you like to work on?</h3><p>{conversation.visibility === 'team' ? 'People you invite can join this thread.' : 'Only you can read this thread.'}</p></div>}{snapshot.messages.map(message => <article key={message.id} className={'so-team-message so-team-message--' + message.role} data-team-message={message.id}>
+      {conversation && <>{snapshot.messages.length === 0 && <div className="so-team-empty"><h3>What would you like to work on?</h3><p>{conversation.visibility === 'team' ? 'People you invite can join this thread.' : 'Only you can read this thread.'}</p></div>}
+      <ThreadView className="so-team-messages" items={threadItems} readMark={readMark} renderMessage={item => {
+        const message = item.key.startsWith('lm:') ? byId.get(Number(item.key.slice(3))) : undefined;
+        if (message === undefined) return undefined;
+        return <article className={'so-team-message so-team-message--' + message.role} data-team-message={message.id}>
         <div className="so-team-message-meta"><strong>{message.author}</strong>{teamMessageStatus(message) && <Badge tone={['failed', 'uncertain'].includes(message.status) ? 'danger' : 'neutral'}>{teamMessageStatus(message)}</Badge>}</div>
         {editing === message.id ? <form className="so-team-form" onSubmit={event => { event.preventDefault(); const form = new FormData(event.currentTarget); void execute('edit', { conversationId: conversation.id, messageId: message.id, expectedRevision: message.revision, text: form.get('text') }).then(value => { if (value) setEditing(null); }); }}><Label className="mb-1.5 grid gap-1.5 text-[13px] font-[550] leading-[inherit]" htmlFor={'team-edit-' + message.id}>Edit queued message</Label><Textarea id={'team-edit-' + message.id} name="text" defaultValue={message.text} required maxLength={2_000} rows={3} /><div><Button className="h-11 min-h-11" type="submit" disabled={busy}>Save edit</Button><Button className="h-11 min-h-11" variant="ghost" onClick={() => setEditing(null)}>Cancel</Button></div></form> : <p className="so-team-message-text">{messageText(message.text, conversation.id)}</p>}
         {message.error && <Alert tone="error">{message.error}</Alert>}
         {message.status === 'queued' && message.author === user && !revoked && <div className="so-team-message-actions"><Button className="h-11 min-h-11" variant="ghost" onClick={() => setEditing(message.id)} disabled={busy}>Edit</Button><Button className="h-11 min-h-11" variant="ghost" onClick={() => { void execute('withdraw', { conversationId: conversation.id, messageId: message.id, expectedRevision: message.revision }); }} disabled={busy}>Withdraw</Button></div>}
         {proposalsAt(message.id)}
-      </article>)}</div>{snapshot.truncated && <p className="so-team-small">Showing the most recent messages.</p>}</>}
+
+      </article>;
+      }} />{snapshot.truncated && <p className="so-team-small">Showing the most recent messages.</p>}</>}
       {proposalsAt(null)}
       <div ref={end} />
       <Disclosure summary="Threads" className="so-team-settings">{conversation && <><nav className="so-team-room-list" aria-label="Other threads">{snapshot.conversations.filter(room => room.id !== conversation.id).map(room => <a key={room.id} href={'/chat?conversation=' + encodeURIComponent(room.id)}>{room.title}</a>)}</nav><h3>New thread</h3>{createConversation}</>}<a href="/chat?private=1">Private chat</a>{snapshot.canManage && lead && <Disclosure summary="Lead settings"><form className="so-team-form" onSubmit={event => { event.preventDefault(); const form = new FormData(event.currentTarget); void execute('update-lead', { leadId: lead.id, expectedRevision: lead.revision, name: form.get('name'), instructions: form.get('instructions'), status: form.get('status') }); }}><label>Lead name<Input name="name" defaultValue={lead.name} required maxLength={100} /></label><label>Working instructions<Textarea name="instructions" defaultValue={lead.instructions} rows={4} /></label><label>Status<select name="status" defaultValue={lead.status}><option value="active">Active</option><option value="paused">Paused</option></select></label><p className="so-team-small">Projects: {lead.projects.map(project => project.split('/').pop()).join(', ')}</p><Button className="h-11 min-h-11" type="submit" disabled={busy}>Save lead</Button></form></Disclosure>}{canCreateLead && snapshot.leads.length > 0 && <Disclosure summary="Add a lead"><form className="so-team-form" onSubmit={event => { void create(event, 'create-lead'); }}><label>Lead name<Input name="name" required maxLength={100} /></label><Projects projects={snapshot.projects} /><label>Working instructions<Textarea name="instructions" rows={3} /></label><Button className="h-11 min-h-11" type="submit" disabled={busy}>Create lead</Button></form></Disclosure>}</Disclosure>

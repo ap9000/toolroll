@@ -64,6 +64,7 @@ import { createSharedGuards } from "./server/guards.js";
 import { createDirectionHandlers } from "./server/directions.js";
 import { createRoadmapHandlers } from "./server/roadmap.js";
 import { createDecideHandlers } from "./server/decide.js";
+import { createChatThreadHandlers, readMarkOf } from "./server/chat-thread.js";
 import { createPanelHandlers } from "./server/panels.js";
 import { createHandoffHandlers } from "./server/handoff.js";
 import { createTaskOverviewHandlers } from "./server/task-overview.js";
@@ -201,7 +202,8 @@ type FreshFacts
 } from "./scope.js";
 import { instrumentRequest } from "./server-telemetry.js";
 import { createChatHandlers } from './server/chat.js';
-import { snapshotStands } from "./server/work-visit.js";
+import { askInputs, snapshotStands } from "./server/work-visit.js";
+import { otherAsks } from "./server/work-read.js";
 import { createLiveHandlers, rereadBrowser } from './server/live.js';
 import { createTerminalHandlers, terminalHostFor } from './server/terminals.js';
 import { createDirectChatHandlers } from './server/direct-chat.js';
@@ -1424,7 +1426,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       !(route.id === "board" && url.searchParams.get("scope") === "all") && !(route.id === "tasks" && url.searchParams.get("scope") === "all");
     if (needsProject) return redirect(response, `/projects?return=${encodeURIComponent(safeReturn(url.pathname + url.search))}`);
     const context = { url, who, request, response, route, now, project, chosenProject, posted: new URLSearchParams() };
-    if (route.id !== "home" && route.id !== "work.rows" && route.id !== "engine.decide.deck" && route.id !== "engine.commands") return dispatchConsole(route, context);
+    if (route.id !== "home" && route.id !== "work.rows" && route.id !== "engine.decide.deck" && route.id !== "engine.chat.tray" && route.id !== "engine.commands") return dispatchConsole(route, context);
     const session = who.via === "cookie" ? { project: who.session.project, revision: who.session.projectRevision } : null;
     const address = url.href, generation = identities.generation();
     const proveWork = (): boolean => {
@@ -1674,9 +1676,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
    * live update can never show a card the page would not. A task lens
    * keeps only that task's coordinator cards; the lead's own thread is one
    * thread regardless of lens. */
+  /** The messages a chat page carries at first paint (chat-v2.md V2-A2: the last 15–20); earlier ones arrive through GET /engine/chat/thread/<key>. */
+  const CHAT_PAGE_MESSAGES = 20;
   function leadConversationRows(who: Who, principal: VerifiedApprover, focusTask: TaskChatFocus | null, now: Date, chatProject: string | null = null): {
     messages: LeadMessage[]; proposals: LeadProposal[]; decisions: Map<number, Decision>; coordinatorProposals: CoordinatorProposal[]; pending: LeadTurn | null; recent: LeadTurn[]; ask: LeadAsk | null; staleAsk: number | null; asks: Map<number, LeadAsk>; queue: Map<number, LeadQueueRow>;
-    previous: ReplacedThread | null; failure: string | null;
+    previous: ReplacedThread | null; failure: string | null; thread: number | null; readMark: { key: string; at: string } | null;
   } {
     const allCoordinatorRows = store.listCoordinatorProposals({ repos: managedRepos(), states: ["pending", "confirmed", "refused"], limit: 30 });
     const coordinatorProposals = focusTask !== null ? allCoordinatorRows.filter(one => focusTask.family.versions.some(version => version.id === one.payload["task"]))
@@ -1689,7 +1693,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // One reply runs at a time per person; this thread shows it only when
     // the reply is its own.
     const live = store.liveLeadTurnFor(who.name);
-    const messages = thread === null ? [] : store.listLeadMessages(thread.id, 40);
+    const messages = thread === null ? [] : store.listLeadMessages(thread.id, CHAT_PAGE_MESSAGES);
     // The lead's question with buttons, while its reply is the last word in the thread.
     const last = messages.at(-1);
     const asking = last?.role === "assistant" && last.turn !== null && store.getLeadTurn(last.turn)?.approver === who.name ? store.leadAskOpen(last.turn, now) : null;
@@ -1712,7 +1716,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       ? leadFailureText(lastTurn.failureReason, store.leadTurnCostUnconfirmed(lastTurn.id), lastTurn.failureDetail ?? null) : null;
     return {
       failure,
-      previous: replaced === null ? null : { messages: store.listLeadMessages(replaced.id, 40), proposals: previousProposals, decisions: decisionsFor(store, previousProposals) },
+      thread: thread?.id ?? null,
+      readMark: thread === null ? null : readMarkOf(store, `lead:${thread.id}`, who.name),
+      previous: replaced === null ? null : { messages: store.listLeadMessages(replaced.id, CHAT_PAGE_MESSAGES), proposals: previousProposals, decisions: decisionsFor(store, previousProposals) },
       messages,
       ask,
       staleAsk,
@@ -2160,7 +2166,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
    * over every project (the badge's own figure, needsYouCount): the summary room's fingerprint, which live.ts
    * summaryFrame splits. Null when the account is gone or its scope moved. */
   const projectSummaryFor = (account: string, scope: string, signal: AbortSignal): Promise<string | null> =>
-    requestContext.run({ csrf: "", returnTo: "/", actor: account }, async () => {
+    // The summary room feeds the console's sidebar, so its count is a browser's (askCount).
+    requestContext.run({ csrf: "", returnTo: "/", actor: account, browser: true }, async () => {
       if (projectScopeFor(account) !== scope) return null;
       if (reads === null) return withWorkReads(() => {
         const states = JSON.stringify(projectSummary());
@@ -2273,7 +2280,20 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   function needsYouCount(project: string | null): { count: number; saturated: boolean } {
     const count = projectCounts(clock()).filter(one => project === null || one.repo === project)
       .reduce((sum, one) => sum + one.totals['needs-you'], 0);
-    return { count, saturated: false };
+    return { count: count + askCount(project), saturated: false };
+  }
+  /** What Work lists under Needs you besides tasks (workflow decisions, held releases, blocked projects, setup), for
+   * a browser approver as work reads list them: read once per workspace revision, which every flow write moves. */
+  function askCount(project: string | null): number {
+    const facts = requestContext.getStore();
+    const name = facts?.actor;
+    if (name === undefined || facts?.browser !== true || store.accountOf(name)?.role !== 'approver') return 0;
+    const access = workAccess();
+    return chromeRead(`asks\u0000${name}\u0000${project ?? ''}\u0000${accessKey(access)}`, () => {
+      const now = clock();
+      const asks = otherAsks(store, now, { access, project, asks: askInputs(handlerRuntime, name, project, now) });
+      return asks.held.length + asks.flows.length + (asks.projects?.length ?? 0) + (asks.harnessProblems?.length ?? 0) + asks.setup.length;
+    });
   }
   /** One work index page for an already-admitted reader, through the chrome cache: a whole view the chat landing reads
    * on every refresh. */
@@ -2828,6 +2848,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     ...createDirectionHandlers(handlerRuntime).registrations,
     ...createRoadmapHandlers(handlerRuntime, { bus: liveBus }).registrations,
     ...createDecideHandlers(handlerRuntime).registrations,
+    ...createChatThreadHandlers(handlerRuntime).registrations,
     ...createPanelHandlers(handlerRuntime).registrations,
     ...createHandoffHandlers(handlerRuntime, { bus: liveBus }).registrations,
     ...createTaskOverviewHandlers(handlerRuntime).registrations,

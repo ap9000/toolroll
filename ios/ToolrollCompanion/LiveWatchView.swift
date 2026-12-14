@@ -96,15 +96,14 @@ struct LiveWatchView: View {
                 case .changes:
                     changesContent
                 }
-                if shouldShowControlBar {
-                    liveControlBar
-                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if shouldShowControlBar { liveControlBar }
             }
             .background(ToolrollTheme.terminalBg.ignoresSafeArea())
             .navigationTitle("Live output")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(ToolrollTheme.terminalBg, for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
             .navigationDestination(for: DiffRoute.self) { route in
                 DiffFileView(appState: appState, route: route)
             }
@@ -169,7 +168,7 @@ struct LiveWatchView: View {
             ForEach(Segment.allCases) { item in
                 let isSelected = segment == item
                 Button {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) {
+                    withAnimation(reduceMotion ? nil : .spring()) {
                         segment = item
                     }
                 } label: {
@@ -248,7 +247,7 @@ struct LiveWatchView: View {
             .background(ToolrollTheme.terminalBg)
             .onChange(of: records.last?.id) { _, _ in
                 if atBottom {
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo("end", anchor: .bottom) }
+                    withAnimation(reduceMotion ? nil : .spring()) { proxy.scrollTo("end", anchor: .bottom) }
                 } else {
                     hasUnseen = true
                 }
@@ -257,7 +256,7 @@ struct LiveWatchView: View {
                 if hasUnseen && !atBottom {
                     Button {
                         hasUnseen = false
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.25)) { proxy.scrollTo("end", anchor: .bottom) }
+                        withAnimation(reduceMotion ? nil : .spring()) { proxy.scrollTo("end", anchor: .bottom) }
                     } label: {
                         Label("Jump to latest", systemImage: "arrow.down")
                             .font(.footnote.weight(.semibold))
@@ -566,44 +565,13 @@ struct LiveWatchView: View {
                 if steer?.canSteer != false || !steerDraft.isEmpty {
                     let steerFailed = steerFeedback?.isError == true
                     let sendDisabled = !watching || steer?.canSteer == false || steerDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || steerInFlight || !appState.canRunActions
-                    HStack(alignment: .bottom, spacing: 8) {
-                        TextField("Guide this agent…", text: $steerDraft, axis: .vertical)
-                            .lineLimit(1...4)
-                            .font(.subheadline)
-                            .foregroundStyle(ToolrollTheme.terminalInk)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
-                            .background(ToolrollTheme.terminalBg, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollTheme.terminalBorder, lineWidth: 1))
-                            .disabled(steerInFlight)
-                            .onChange(of: steerDraft) { _, words in
-                                if !words.isEmpty || steerFeedback?.isError == true { steerFeedback = nil }
-                            }
-                        Button {
-                            Task { await sendSteer() }
-                        } label: {
-                            if steerInFlight {
-                                ProgressView().controlSize(.small).tint(appearance.onSignal)
-                                    .frame(width: 44, height: 44)
-                            } else if steerFailed {
-                                Text("Retry")
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(appearance.onSignal)
-                                    .padding(.horizontal, 14)
-                                    .frame(minHeight: 44)
-                            } else {
-                                Image(systemName: "arrow.up")
-                                    .font(.subheadline.weight(.bold))
-                                    .foregroundStyle(sendDisabled ? ToolrollTheme.terminalBg : appearance.onSignal)
-                                    .frame(width: 44, height: 44)
-                            }
-                        }
-                        .background(
-                            sendDisabled ? ToolrollTheme.terminalMuted.opacity(0.4) : appearance.signal,
-                            in: Capsule()
-                        )
-                        .disabled(sendDisabled)
-                        .accessibilityLabel(steerFailed ? "Retry steering note" : "Send steering note")
+                    InlineComposer(text: $steerDraft, prompt: "Guide this agent…",
+                                   action: steerFailed ? "Retry steering note" : "Send steering note",
+                                   busy: steerInFlight, enabled: !sendDisabled) {
+                        Task { await sendSteer() }
+                    }
+                    .onChange(of: steerDraft) { _, words in
+                        if !words.isEmpty || steerFeedback?.isError == true { steerFeedback = nil }
                     }
                     .padding(.horizontal, 14)
                     .padding(.bottom, 10)
@@ -1021,7 +989,7 @@ private struct HelperDisclosureRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
-                withAnimation(.easeOut(duration: 0.16)) { isExpanded.toggle() }
+                withAnimation(interactionSpring) { isExpanded.toggle() }
             } label: {
                 HStack(spacing: 8) {
                     statusIcon
@@ -1133,7 +1101,7 @@ private struct TerminalCommandCard: View {
                     }
                     if block.lines.count > Self.previewLimit {
                         Button {
-                            withAnimation(.easeOut(duration: 0.14)) { expanded.toggle() }
+                            withAnimation(interactionSpring) { expanded.toggle() }
                         } label: {
                             Text(expanded ? "Hide output" : "Show \(hiddenCount) more \(hiddenCount == 1 ? "line" : "lines")")
                                 .font(.caption2.weight(.semibold))

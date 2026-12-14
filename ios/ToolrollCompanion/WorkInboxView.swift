@@ -68,6 +68,7 @@ struct WorkInboxView: View {
     @State private var showAllMacs = false
     @State private var watchTarget: LiveWatchTarget?
     @Environment(\.toolrollAppearance) private var appearance
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     struct LiveWatchTarget: Identifiable {
         let taskId: String
@@ -84,10 +85,6 @@ struct WorkInboxView: View {
                 List {
                     Section {
                         VStack(alignment: .leading, spacing: 10) {
-                            if !appState.isTerminal, !appState.isOffline, let count = appState.needsCount, count > 0 {
-                                Text(count == 1 ? "1 needs you" : "\(count) need you")
-                                    .font(.subheadline).foregroundStyle(ToolrollTheme.muted)
-                            }
                             if let notice = appState.notice, appState.isPaired {
                                 MacNoticeCard(text: notice) { appState.notice = nil }
                             }
@@ -97,7 +94,7 @@ struct WorkInboxView: View {
                                 } else if appState.localNetworkDenied {
                                     LocalNetworkCard()
                                 } else {
-                                    OfflineCard(appState: appState, hint: hint) { showScanner = true }
+                                    OfflineCard(appState: appState, hint: hint) { promptFocused = false; showScanner = true }
                                 }
                             }
                             if appState.isTerminal {
@@ -119,6 +116,7 @@ struct WorkInboxView: View {
                 .listStyle(.insetGrouped)
                 .scrollContentBackground(.hidden)
                 .listSectionSpacing(.compact)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.4), value: appState.needsCount)
                 .contentMargins(.top, 12, for: .scrollContent)
                 .environment(\.showsStaleData, appState.isOffline)
                 .refreshable {
@@ -130,12 +128,12 @@ struct WorkInboxView: View {
                     if page.phase == .loaded { refreshed += 1 }
                 }
                 .scrollDismissesKeyboard(.interactively)
-                .clipped()
-
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
                 if !appState.isTerminal { homeComposer }
             }
             .background(ToolrollTheme.paper.ignoresSafeArea())
-            .toolbar(promptFocused ? .hidden : .visible, for: .tabBar)
+            .toolbar(promptFocused ? .hidden : .automatic, for: .tabBar)
             .onDisappear { promptFocused = false }
             .onChange(of: appState.chatScope, initial: true) { _, _ in
                 showActivity = false
@@ -149,28 +147,54 @@ struct WorkInboxView: View {
                 }
             }
             .sensoryFeedback(.success, trigger: refreshed)
-            .sensoryFeedback(.selection, trigger: filter)
-            .navigationTitle("Work")
-            .navigationBarTitleDisplayMode(.large)
+            .modifier(CountDownFeedback(count: appState.needsCount ?? 0))
+            .navigationTitle(navigationTitleText)
+            .navigationBarTitleDisplayMode(.inline)
+            .modifier(NavigationBarSubtitle(text: headerSubtitle))
+            .modifier(WorkTitleMenu(enabled: hasTitleMenu) { titleMenuItems })
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { workspace }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if !appState.isTerminal && !appState.isOffline {
+                if !appState.isTerminal && !appState.isOffline {
+                    ToolbarItem(placement: .topBarLeading) {
                         Button("Activity", systemImage: "waveform.path.ecg") {
                             activity = nil
                             activityFailure = nil
+                            promptFocused = false
                             showActivity.toggle()
                         }
-                            .keyboardShortcut(".", modifiers: .command)
-                            .popover(isPresented: $showActivity) { activityPopover }
+                        .keyboardShortcut(".", modifiers: .command)
+                        .popover(isPresented: $showActivity) { activityPopover }
                     }
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
                     if !appState.isTerminal {
-                        Menu("Tools", systemImage: "ellipsis") {
-                            Button("Browser", systemImage: "globe") { showBrowser = true }
-                            Button("Canvas", systemImage: "square.grid.2x2") { showCanvas = true }
+                        Menu("More", systemImage: "ellipsis") {
+                            if !appState.isOffline {
+                                Section("Status") {
+                                    // Needs you and All live on the segmented control; this narrows All.
+                                    Picker("Status", selection: $filter) {
+                                        Text("Any status").tag(scope.wrappedValue)
+                                        Text("Running").tag(WorkFilter.running)
+                                        Text("Finished").tag(WorkFilter.done)
+                                    }
+                                    .pickerStyle(.inline)
+                                }
+                                if InboxTicket.ordered(filter.view) {
+                                    Section("Sort waiting tasks") {
+                                        Picker("Sort", selection: $appState.needsOrder) {
+                                            ForEach(NeedsOrder.allCases) { one in Text(one.title).tag(one) }
+                                        }
+                                        .pickerStyle(.inline)
+                                    }
+                                }
+                            }
+                            Section("Tools") {
+                                Button("Browser", systemImage: "globe") { promptFocused = false; showBrowser = true }
+                                Button("Canvas", systemImage: "square.grid.2x2") { promptFocused = false; showCanvas = true }
+                            }
                         }
+                        .accessibilityValue(moreMenuValue)
                     }
-                    Button("Settings", systemImage: "slider.horizontal.3") { showSettings = true }
+                    Button("Settings", systemImage: "slider.horizontal.3") { promptFocused = false; showSettings = true }
                 }
             }
             .onChange(of: appState.isOffline) { _, offline in if offline { showActivity = false } }
@@ -182,6 +206,10 @@ struct WorkInboxView: View {
                 case .diff(let diff):
                     DiffFileView(appState: appState, route: diff)
                 }
+            }
+            .onChange(of: SystemRouter.shared.generation) { _, _ in
+                showAllMacs = false
+                showActivity = false
             }
             .systemInboxRoutes(filter: $filter, path: $path)
             .onChange(of: appState.needsOrder) { _, _ in
@@ -212,7 +240,7 @@ struct WorkInboxView: View {
             }
             #if DEBUG
             // DEBUG only, for screenshots: `--screen settings` opens Settings once.
-            .task { if appState.debugScreen == "settings" { appState.debugScreen = nil; showSettings = true } }
+            .task { if appState.debugScreen == "settings" { appState.debugScreen = nil; promptFocused = false; showSettings = true } }
             #endif
             .sheet(isPresented: $showSettings) {
                 SettingsView(appState: appState)
@@ -224,6 +252,10 @@ struct WorkInboxView: View {
                         onOpenTask: { taskId in
                             showDeck = false
                             path.append(.task(taskId))
+                        },
+                        onOpenFlow: { href in
+                            showDeck = false
+                            Task { _ = await appState.openFlowDecision(href: href) }
                         },
                         onDismiss: { showDeck = false }
                     )
@@ -240,10 +272,10 @@ struct WorkInboxView: View {
                     Task { await appState.loadInbox(filter.view, quiet: true) }
                 }
             }
-            .sheet(isPresented: $showCanvas) {
+            .fullScreenCover(isPresented: $showCanvas) {
                 CanvasHomeView(appState: appState, openProject: canvasDebugProject, openScreen: canvasDebugScreen)
             }
-            .sheet(isPresented: $showBrowser) {
+            .fullScreenCover(isPresented: $showBrowser) {
                 BrowserHomeView(appState: appState)
             }
             .sheet(isPresented: $showScanner) {
@@ -252,15 +284,10 @@ struct WorkInboxView: View {
                     appState.startPairing(payload: payload)
                 }
             }
-            .sheet(isPresented: $showAllMacs) {
-                NavigationStack {
-                    AllMacsView(appState: appState) { showAllMacs = false }
-                        .toolbar {
-                            ToolbarItem(placement: .confirmationAction) { Button("Done") { showAllMacs = false } }
-                        }
-                }
+            .navigationDestination(isPresented: $showAllMacs) {
+                AllMacsView(appState: appState) { showAllMacs = false }
             }
-            .sheet(item: $watchTarget) { target in
+            .fullScreenCover(item: $watchTarget) { target in
                 LiveWatchView(
                     appState: appState,
                     taskId: target.taskId,
@@ -334,21 +361,6 @@ struct WorkInboxView: View {
 
     // MARK: Header
 
-    private var workspace: some View {
-        MacSwitcherMenu(appState: appState, showAllMacs: { showAllMacs = true }, pairAnother: { showScanner = true }) {
-            HStack(spacing: 4) {
-                if appState.isReconnecting { ProgressView().controlSize(.mini) }
-                Text(statusText).font(.subheadline).foregroundStyle(statusTextColor)
-                    .lineLimit(1).truncationMode(.tail)
-                    .accessibilityLabel(appState.isDemoMode ? "Demo workspace · Sample data" : statusText)
-                if appState.hasSeveralMacs {
-                    Image(systemName: "chevron.up.chevron.down").font(.caption2).accessibilityHidden(true)
-                }
-            }
-            .frame(minHeight: 44)
-        }
-    }
-
     private var activityPopover: some View {
         NavigationStack {
             Group {
@@ -374,7 +386,7 @@ struct WorkInboxView: View {
                 }
             }
         }
-        .presentationDetents([.medium, .large])
+        .choicePopover()
         .task(id: "\(activityRetry)-\(appState.liveWorkTick)") {
             let scope = appState.chatScope
             activityFailure = nil
@@ -406,12 +418,10 @@ struct WorkInboxView: View {
         return HStack(alignment: .bottom, spacing: 4) {
             if canStartWork {
                 Button(action: startTask) {
-                    VStack(spacing: 2) {
-                        Image(systemName: "square.and.pencil")
-                        Text("Task").font(.caption2.weight(.medium))
-                    }
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
+                    Image(systemName: "square.and.pencil")
+                        .font(.body.weight(.medium))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .accessibilityLabel("New task")
                 .accessibilityHint("Opens this draft in New task")
@@ -424,12 +434,6 @@ struct WorkInboxView: View {
                 .lineLimit(1...4)
                 .frame(minHeight: 44)
                 .padding(.horizontal, 8)
-                .background(DesignTokens.surfaceRaised, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd))
-                .overlay {
-                    if promptFocused {
-                        RoundedRectangle(cornerRadius: DesignTokens.radiusMd).strokeBorder(ToolrollTheme.ink, lineWidth: 2)
-                    }
-                }
             if promptFocused {
                 Button { promptFocused = false } label: {
                     Image(systemName: "keyboard.chevron.compact.down").frame(width: 44, height: 44)
@@ -441,12 +445,14 @@ struct WorkInboxView: View {
                 promptFocused = false
                 chat.askFromHome()
             } label: {
-                VStack(spacing: 2) {
-                    Image(systemName: "arrow.up.right.circle.fill").font(.title3)
-                    Text("Lead").font(.caption2.weight(.medium))
-                }
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
+                let empty = chat.homeDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                Image(systemName: "arrow.up.circle.fill")
+                    .font(.system(size: 30))
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(empty ? ToolrollTheme.paper : Color.white, empty ? ToolrollTheme.muted.opacity(0.35) : ToolrollTheme.ink)
+                    .animation(.snappy(duration: 0.18), value: empty)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .accessibilityLabel("Ask the lead")
             .accessibilityHint("Review your message in Lead before sending")
@@ -454,7 +460,7 @@ struct WorkInboxView: View {
         .buttonStyle(.plain)
         .foregroundStyle(ToolrollTheme.ink)
         .padding(5)
-        .homeGlass()
+        .composerFill()
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
     }
@@ -465,27 +471,124 @@ struct WorkInboxView: View {
         return appState.isDemoMode || appState.macFeatures?.contains(WorkFeature.flag) == true
     }
 
-    private var macName: String { appState.isDemoMode ? "Demo workspace" : appState.workspaceLabel }
+    private var canFilterProjects: Bool {
+        !appState.isOffline && !appState.isTerminal && (appState.workProjectChoices.count >= 2 || appState.workProject != nil)
+    }
 
-    private var statusText: String {
-        if appState.isReconnecting, !appState.isDemoMode { return "\(macName) · Reconnecting…" }
-        switch appState.connection {
-        case .demo: return "Demo workspace"
-        case .connecting: return "\(macName) · Connecting…"
-        case .connected:
-            if let path = appState.connectedPath, path.kind == .hosted { return "\(macName) · Connected through the relay" }
-            return "\(macName) · Connected"
-        case .unreachable: return "\(macName) · Can't reach"
-        case .refused, .damaged: return "\(macName) · Not connected"
-        case .unpaired: return "Not paired"
+    private var hasTitleMenu: Bool {
+        canFilterProjects || appState.hasSeveralMacs
+    }
+
+    private var showsMacAsTitle: Bool {
+        if !appState.isPaired && !appState.isDemoMode { return false }
+        if appState.isTerminal || appState.connection == .connecting { return true }
+        if !appState.isDemoMode, appState.workProject == nil, appState.workProjectChoices.isEmpty,
+           let features = appState.macFeatures, !features.contains(WorkFeature.flag) {
+            return true
+        }
+        return false
+    }
+
+    private var headerTitle: String {
+        if !appState.isPaired && !appState.isDemoMode { return "Not paired" }
+        if showsMacAsTitle { return appState.workspaceLabel }
+        if let project = appState.workProject { return project.name }
+        if appState.workProjectChoices.count == 1, let only = appState.workProjectChoices.first {
+            return only.name
+        }
+        return "All projects"
+    }
+
+    private var headerSubtitle: String? {
+        guard appState.isPaired || appState.isDemoMode else { return nil }
+        if appState.isTerminal { return "Not connected" }
+        if appState.isOffline {
+            // The project in view stays the title (it can't change until the Mac is back); the Mac and why sit here.
+            let state = appState.isRestartingUpdate ? "Restarting…" : appState.isReconnecting ? "Reconnecting…" : "Can't reach"
+            return appState.isDemoMode ? state : "\(appState.workspaceLabel) · \(state)"
+        }
+        if appState.connection == .connecting { return "Connecting…" }
+        if appState.isReconnecting && !appState.isDemoMode {
+            return "\(appState.workspaceLabel) · Reconnecting…"
+        }
+        if appState.isDemoMode { return "Demo" }
+        if appState.hasSeveralMacs && !showsMacAsTitle { return appState.workspaceLabel }
+        return nil
+    }
+
+    private var navigationTitleText: String {
+        if #available(iOS 26.0, *) { return headerTitle }
+        guard let subtitle = headerSubtitle else { return headerTitle }
+        if appState.isReconnecting && !appState.isOffline && !appState.isDemoMode {
+            return subtitle
+        }
+        return "\(headerTitle) · \(subtitle)"
+    }
+
+    @ViewBuilder private var titleMenuItems: some View {
+        if canFilterProjects {
+            Section("Projects") {
+                Picker("Project", selection: $appState.workProject) {
+                    Text("All projects").tag(WorkProject?.none)
+                    ForEach(appState.workProjectChoices) { one in Text(one.name).tag(WorkProject?.some(one)) }
+                }
+                .pickerStyle(.inline)
+            }
+        }
+        if appState.hasSeveralMacs {
+            macMenuItems
         }
     }
 
-    private var statusTextColor: Color {
-        switch appState.connection {
-        case .unreachable, .refused, .damaged: return ToolrollTheme.danger
-        default: return ToolrollTheme.muted
+    @ViewBuilder private var macMenuItems: some View {
+        Section("Macs") {
+            ForEach(appState.macSummaries) { summary in
+                Button {
+                    promptFocused = false
+                    appState.switchMac(to: summary.id)
+                } label: {
+                    if summary.id == appState.activeMacID {
+                        Label(summary.label, systemImage: "checkmark")
+                    } else {
+                        Text(summary.label)
+                    }
+                    Text(MacWords.line(summary))
+                }
+                .accessibilityLabel("\(summary.label), \(MacWords.line(summary))")
+            }
         }
+        Section {
+            Button { promptFocused = false; showAllMacs = true } label: { Label("All Macs", systemImage: "square.stack") }
+            Button { promptFocused = false; showScanner = true } label: { Label("Pair another Mac", systemImage: "plus") }
+        }
+    }
+
+    private func needsSection(_ entries: [NeedsEntry]) -> some View {
+        Section {
+            ForEach(entries) { entry in
+                switch entry {
+                case .task(let row): rowLink(row)
+                case .ask(let need): NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:), onDecide: appState.openFlowDecision)
+                }
+            }
+        } header: {
+            HStack(spacing: 6) {
+                Text("Needs you")
+                Text("\(entries.count)")
+                    .monospacedDigit()
+                    .foregroundStyle(ToolrollTheme.muted)
+                    .contentTransition(.numericText(countsDown: true))
+                    .animation(.snappy(duration: 0.35), value: entries.count)
+                Spacer()
+                if appearance.swipeToDecide && entries.count > 1 {
+                    Button("Review all") { promptFocused = false; showDeck = true }
+                        .font(.subheadline)
+                        .textCase(nil)
+                        .accessibilityIdentifier("work.openDeck")
+                }
+            }
+        }
+        .textCase(nil)
     }
 
     private var terminalCard: some View {
@@ -504,7 +607,7 @@ struct WorkInboxView: View {
                 .font(.callout)
                 .foregroundStyle(ToolrollTheme.body)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Pair again") { showScanner = true }
+            Button("Pair again") { promptFocused = false; showScanner = true }
                 .buttonStyle(SignalButtonStyle(compact: true))
             Button("Remove from this \(CompanionDeviceName.current)") { confirmRemove = true }
                 .font(.subheadline.weight(.semibold))
@@ -522,65 +625,52 @@ struct WorkInboxView: View {
         Binding(get: { filter == .needsYou ? .needsYou : .all }, set: { filter = $0 })
     }
 
-    private var activeFilters: String {
+    private var isStatusNarrowed: Bool {
+        filter == .running || filter == .done
+    }
+
+    private var moreMenuValue: String {
+        guard !appState.isOffline else { return "" }
         let status = filter == .running ? "Running" : filter == .done ? "Finished" : nil
-        return [appState.workProject?.name, status].compactMap { $0 }.joined(separator: " · ")
+        let order = InboxTicket.ordered(filter.view) && appState.needsOrder != .newest ? appState.needsOrder.title : nil
+        return [status, order].compactMap { $0 }.joined(separator: ", ")
     }
 
     private var filterControl: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Picker("Show", selection: scope) {
-                    Text("Needs you").tag(WorkFilter.needsYou)
-                    Text("All").tag(WorkFilter.all)
-                }
-                .pickerStyle(.segmented)
-                .accessibilityHint(appState.needsCount.map { "\($0) waiting" } ?? "")
-                .frame(minHeight: 44)
-                if appearance.swipeToDecide {
-                    Button { showDeck = true } label: {
-                        Image(systemName: "rectangle.stack").frame(minWidth: 44, minHeight: 44)
-                    }
-                    .accessibilityLabel("Deck")
-                    .accessibilityIdentifier("work.openDeck")
-                }
-                Menu {
-                    if appState.workProjectChoices.count >= 2 || appState.workProject != nil {
-                        Picker("Project", selection: $appState.workProject) {
-                            Text("All projects").tag(WorkProject?.none)
-                            ForEach(appState.workProjectChoices) { one in Text(one.name).tag(WorkProject?.some(one)) }
-                        }
-                        .pickerStyle(.menu)
-                    }
-                    Section("Status") {
-                        Picker("Status", selection: $filter) {
-                            Text("Any status").tag(scope.wrappedValue)
-                            Text("Running").tag(WorkFilter.running)
-                            Text("Finished").tag(WorkFilter.done)
-                        }
-                        .pickerStyle(.inline)
-                    }
-                    if InboxTicket.ordered(filter.view) {
-                        Section("Sort waiting tasks") {
-                            Picker("Sort", selection: $appState.needsOrder) {
-                                ForEach(NeedsOrder.allCases) { one in Text(one.title).tag(one) }
-                            }
-                            .pickerStyle(.inline)
-                        }
-                    }
-                } label: {
-                    Image(systemName: activeFilters.isEmpty ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
-                        .font(.title3)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Filter and sort")
-                .accessibilityValue(activeFilters)
+        VStack(alignment: .leading, spacing: 6) {
+            Picker("Show", selection: scope) {
+                Text("Needs you").tag(WorkFilter.needsYou)
+                Text("All").tag(WorkFilter.all)
             }
-            if let project = appState.workProject {
-                Text(project.name).font(.footnote).foregroundStyle(ToolrollTheme.muted)
+            .pickerStyle(.segmented)
+            .accessibilityHint(appState.needsCount.map { "\($0) waiting" } ?? "")
+            .frame(minHeight: 44)
+            if isStatusNarrowed {
+                statusFilterLine
             }
         }
+    }
+
+    private var statusFilterLine: some View {
+        let label = Text(filter == .running ? "Running only" : "Finished only")
+            .font(.footnote)
+            .foregroundStyle(ToolrollTheme.muted)
+        let clear = Button("Show all") { filter = .all }
+            .font(.footnote.weight(.medium))
+            .frame(minHeight: 44)
+            .accessibilityHint("Shows all statuses")
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                label
+                Spacer(minLength: 8)
+                clear
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                label
+                clear
+            }
+        }
+        .padding(.horizontal, 4)
     }
 
     // MARK: Rows
@@ -607,14 +697,14 @@ struct WorkInboxView: View {
                         .foregroundStyle(.secondary)
                 }
                 if let waiting = sections.first, waiting.id == .decide {
-                    decisionDeck(waiting.entries)
+                    needsSection(waiting.entries)
                 }
                 ForEach(sections.filter { $0.id != .decide }) { section in
                     Section(section.id.rawValue) {
                         ForEach(section.entries) { entry in
                             switch entry {
                             case .task(let row): rowLink(row)
-                            case .ask(let need): NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:))
+                            case .ask(let need): NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:), onDecide: appState.openFlowDecision)
                             }
                         }
                     }
@@ -640,7 +730,7 @@ struct WorkInboxView: View {
                 switch entry {
                 case .task(let row): decisionLink(row, visible: current?.id == entry.id)
                 case .ask(let need):
-                    NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:))
+                    NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:), onDecide: appState.openFlowDecision)
                         .card()
                 }
             }
@@ -778,17 +868,36 @@ struct WorkInboxView: View {
 
     private var emptyState: some View {
         VStack(spacing: 8) {
-            Image(systemName: filter == .needsYou ? "checkmark.circle.fill" : "tray")
-                .font(.title)
-                .foregroundStyle(filter == .needsYou ? ToolrollTheme.success : ToolrollTheme.muted)
-                .accessibilityHidden(true)
+            if filter == .needsYou {
+                CaughtUpMark()
+            } else {
+                Image(systemName: "tray")
+                    .font(.title)
+                    .foregroundStyle(ToolrollTheme.muted)
+                    .accessibilityHidden(true)
+            }
             Text(emptyTitle)
                 .font(.headline)
                 .foregroundStyle(ToolrollTheme.ink)
-            if filter == .needsYou {
-                Button("Show all work") { filter = .all }
-                    .buttonStyle(.borderless)
-                    .frame(minHeight: 44)
+            if let detail = emptyDetail {
+                Text(detail)
+                    .font(.subheadline)
+                    .foregroundStyle(ToolrollTheme.muted)
+                    .multilineTextAlignment(.center)
+            }
+            if filter != .all || appState.workProject != nil {
+                VStack(spacing: 0) {
+                    if filter != .all {
+                        Button("Show all work") { filter = .all }
+                            .buttonStyle(.borderless)
+                            .frame(minHeight: 44)
+                    }
+                    if appState.workProject != nil {
+                        Button("Show all projects") { appState.workProject = nil }
+                            .buttonStyle(.borderless)
+                            .frame(minHeight: 44)
+                    }
+                }
             }
         }
         .padding(24)
@@ -797,11 +906,23 @@ struct WorkInboxView: View {
 
     private var emptyTitle: String {
         switch filter {
-        case .needsYou: return "Nothing waiting on you"
+        case .needsYou: return "All caught up"
         case .all: return "No tasks yet"
         case .running: return "Nothing running"
         case .done: return "Nothing finished yet"
         }
+    }
+
+    private var emptyDetail: String? {
+        if let project = appState.workProject {
+            switch filter {
+            case .needsYou: return "Nothing is waiting on you in \(project.name)."
+            case .all: return "No tasks in \(project.name)."
+            case .running: return "Nothing is running in \(project.name)."
+            case .done: return "Nothing has finished in \(project.name)."
+            }
+        }
+        return filter == .needsYou ? "Nothing is waiting on you." : nil
     }
 
     @ViewBuilder
@@ -868,11 +989,11 @@ struct WorkInboxView: View {
         let parts = screen.split(separator: ":").map(String.init)
         switch parts.first {
         case "settings":
-            showSettings = true
+            promptFocused = false; showSettings = true
         case "canvas":
             canvasDebugProject = parts.count >= 2 ? CanvasProject(id: parts[1], name: parts.count >= 3 ? parts[2] : "toolroll", hasCanvas: true) : nil
             canvasDebugScreen = parts.count >= 4 ? parts[3...].joined(separator: ":") : nil
-            showCanvas = true
+            promptFocused = false; showCanvas = true
         case "all":
             filter = .all
         case "newtask":
@@ -1145,7 +1266,7 @@ struct OfflineCard: View {
                         .buttonStyle(SignalButtonStyle(compact: true))
                         .accessibilityHint("Tries to reach your Mac again.")
                 }
-                Button(showDetails ? "Hide" : "Details") { withAnimation(.easeOut(duration: 0.16)) { showDetails.toggle() } }
+                Button(showDetails ? "Hide" : "Details") { withAnimation(interactionSpring) { showDetails.toggle() } }
                     .buttonStyle(PillButtonStyle())
                     .frame(minHeight: 44)
             }
@@ -1244,9 +1365,64 @@ struct WorkProjectMenu: View {
 struct NeedOnlyRow: View {
     let need: NeedRow
     var onDismiss: (@MainActor (String) async -> (ok: Bool, message: String))? = nil
+    /// Opens a workflow card's decision; a refusal comes back as words.
+    var onDecide: (@MainActor (NeedRow) async -> String?)? = nil
     @State private var dismissal: LoadPhase = .idle
+    @State private var opening: LoadPhase = .idle
+
+    private var decidable: Bool { onDecide != nil && flowCardRef(need.action?.href ?? need.href) != nil }
 
     var body: some View {
+        if decidable { flowRow } else { askRow }
+    }
+
+    /// A workflow decision reads like a task waiting on you: glyph, title, project and age, what it waits for; the row
+    /// opens its decision sheet.
+    private var flowRow: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                guard opening != .loading, let onDecide else { return }
+                opening = .loading
+                Task {
+                    let refused = await onDecide(need)
+                    opening = refused.map(LoadPhase.failed) ?? .idle
+                }
+            } label: {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    StatusGlyph(tone: .needs)
+                        .font(.title3)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(verbatim: need.title)
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(ToolrollTheme.ink)
+                            .lineLimit(2)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        WorkMetadata(nil, project: need.project, age: need.age)
+                            .foregroundStyle(ToolrollTheme.muted)
+                        Text(verbatim: opening == .loading ? "Opening…" : (need.line ?? "Waiting for your decision"))
+                            .font(.footnote)
+                            .foregroundStyle(ToolrollTheme.muted)
+                            .lineLimit(2)
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.vertical, 5)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Opens the workflow decision")
+            if case .failed(let message) = opening {
+                Text(verbatim: message)
+                    .font(.footnote)
+                    .foregroundStyle(ToolrollTheme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var askRow: some View {
         VStack(alignment: .leading, spacing: 6) {
             let canDismiss = onDismiss != nil && need.id.hasPrefix("harness-problem:")
             let decision = HomeDecision(kind: need.ask == .wrong || canDismiss ? .attention : .note,
@@ -1475,3 +1651,63 @@ struct PeekSummaryPreviewCard: View {
     }
 }
 
+
+/// The check that draws itself in when the last thing waiting on you is done.
+private struct CaughtUpMark: View {
+    @State private var shown = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Group {
+            if #available(iOS 26.0, *), !reduceMotion {
+                Image(systemName: "checkmark.circle.fill")
+                    .symbolEffect(.drawOn, isActive: !shown)
+            } else {
+                Image(systemName: "checkmark.circle.fill")
+                    .symbolEffect(.bounce, value: shown)
+            }
+        }
+        .font(.system(size: 44))
+        .foregroundStyle(ToolrollTheme.success)
+        .accessibilityHidden(true)
+        .onAppear {
+            withAnimation(.smooth(duration: 0.6)) { shown = true }
+        }
+    }
+}
+
+/// A success tap only when the number of things waiting on you goes down.
+private struct CountDownFeedback: ViewModifier {
+    let count: Int
+
+    func body(content: Content) -> some View {
+        content.sensoryFeedback(trigger: count) { old, new in new < old ? .success : nil }
+    }
+}
+
+/// The navigation title opens a menu for projects, Macs, or both; otherwise it is plain text.
+private struct WorkTitleMenu<Items: View>: ViewModifier {
+    let enabled: Bool
+    @ViewBuilder let items: () -> Items
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content.toolbarTitleMenu { items() }
+        } else {
+            content
+        }
+    }
+}
+
+/// Native iOS 26 inline navigation subtitle; omitted when nil so single-line titles stay optically centered.
+private struct NavigationBarSubtitle: ViewModifier {
+    let text: String?
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *), let text, !text.isEmpty {
+            content.navigationSubtitle(Text(verbatim: text))
+        } else {
+            content
+        }
+    }
+}

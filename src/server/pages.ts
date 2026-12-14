@@ -1610,7 +1610,8 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     const make = (now: Date): ListRead => {
       const managed = runtime.managedRepos(), projectScoped = restricted();
       const operator = browser && store.isInstanceOperator(who.name);
-      const asks = approver && options.state === null && options.cursor === null ? askInputs(runtime, who.name, project, now) : null;
+      const asks = options.state !== null || options.cursor !== null ? null
+        : ctx.companionAsks ?? (approver ? askInputs(runtime, who.name, project, now) : null);
       return {
         kind: "list", options, access: workAccess(), evidenceRoot, project, projects: runtime.sidebarProjects(),
         role: who.role, approver, projectScoped, chat: !projectScoped && !unscopedMode && managed.length > 0,

@@ -1,8 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "vitest";
-import { V224_SHAPE_SHA256, v224Schema } from "../test/schema-history.js";
+import { V224_SHAPE_SHA256, V225_SHAPE_SHA256, v224Schema } from "../test/schema-history.js";
 import { adoptComputerUse, computerUseShapeProblem } from "./computer-use/schema.js";
-import { BASELINE_SHAPE_SHA256, schemaShape } from "./store-baseline.js";
+import { schemaShape } from "./store-baseline.js";
 
 test("v224 preserves the append-only ledger, adds no authority and requires one window", () => {
   const db = new DatabaseSync(":memory:");
@@ -13,7 +13,7 @@ test("v224 preserves the append-only ledger, adds no authority and requires one 
     adoptComputerUse(db);
     adoptComputerUse(db);
     expect(computerUseShapeProblem(db)).toBeNull();
-    expect(schemaShape(db)).toBe(BASELINE_SHAPE_SHA256);
+    expect(schemaShape(db)).toBe(V225_SHAPE_SHA256); // v226 (chat timeline) and v227 follow
     expect(db.prepare("SELECT actor FROM action_ledger WHERE id=1").get()).toEqual({ actor: "alex" });
     expect(() => db.exec("DELETE FROM action_ledger")).toThrow();
     expect(db.prepare("SELECT * FROM computer_use_app").all()).toEqual([]);

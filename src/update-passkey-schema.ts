@@ -8,17 +8,27 @@ export const V214_PASSKEY_CHALLENGES_KIND_CHECK =
   "kind IN ('register', 'approve', 'accept', 'land', 'ship', 'unlock', 'resume', 'policy')";
 export const V215_PASSKEY_CHALLENGES_KIND_CHECK =
   "kind IN ('register', 'approve', 'accept', 'land', 'ship', 'unlock', 'resume', 'policy', 'update')";
+/** v227 (flow-passkey-schema.ts) widens it once more, adding 'flow'; kept here beside the lists it extends. */
+export const V227_PASSKEY_CHALLENGES_KIND_CHECK =
+  "kind IN ('register', 'approve', 'accept', 'land', 'ship', 'unlock', 'resume', 'policy', 'update', 'flow')";
+
+/** A passkey_challenges table v215 already widened: holding its list, or v227's later one, and not v214's. */
+export function passkeyKindAtLeastV215(sql: string): boolean {
+  return occurrences(sql, V214_PASSKEY_CHALLENGES_KIND_CHECK) === 0
+    && occurrences(sql, V215_PASSKEY_CHALLENGES_KIND_CHECK) + occurrences(sql, V227_PASSKEY_CHALLENGES_KIND_CHECK) === 1;
+}
 
 /** The one widened CHECK in v215: passkey_challenges.kind adds 'update'. */
 export const V215_WIDENED: readonly (readonly [table: string, before: string, after: string])[] = Object.freeze([
   ["passkey_challenges", V214_PASSKEY_CHALLENGES_KIND_CHECK, V215_PASSKEY_CHALLENGES_KIND_CHECK],
 ] as const);
 
-/** v215's shape check: passkey_challenges holds the widened CHECK including 'update' and not the older v214 list. */
+/** v215's shape check: passkey_challenges holds the widened CHECK including 'update' (or v227's, which keeps it) and not
+ * the older v214 list. */
 export function passkeyUpdateVerbShapeProblem(db: Database): string | null {
   const sql = tableSql(db, "passkey_challenges");
   if (sql === null) return "the passkey_challenges table is missing";
-  if (occurrences(sql, V215_PASSKEY_CHALLENGES_KIND_CHECK) !== 1 || occurrences(sql, V214_PASSKEY_CHALLENGES_KIND_CHECK) !== 0) {
+  if (!passkeyKindAtLeastV215(sql)) {
     return "the passkey_challenges table has an unknown shape (it can't record update challenges)";
   }
   return null;
@@ -28,7 +38,7 @@ export function passkeyUpdateVerbShapeProblem(db: Database): string | null {
 export function adoptPasskeyUpdateVerb(db: Database): void {
   const sql = tableSql(db, "passkey_challenges");
   if (sql === null) throw new Error("the passkey_challenges table is missing");
-  if (occurrences(sql, V215_PASSKEY_CHALLENGES_KIND_CHECK) === 1 && occurrences(sql, V214_PASSKEY_CHALLENGES_KIND_CHECK) === 0) return;
+  if (passkeyKindAtLeastV215(sql)) return;
   if (occurrences(sql, V214_PASSKEY_CHALLENGES_KIND_CHECK) !== 1 || occurrences(sql, V215_PASSKEY_CHALLENGES_KIND_CHECK) !== 0) {
     throw new Error("the passkey_challenges table has an unknown shape; refusing to widen it");
   }

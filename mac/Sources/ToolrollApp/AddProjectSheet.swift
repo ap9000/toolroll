@@ -222,7 +222,6 @@ public struct AddProjectSheet: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
             .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -239,8 +238,7 @@ public struct AddProjectSheet: View {
                 .foregroundStyle(ToolrollPalette.ink)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 7)
-                .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 5))
-                .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
+                .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 5))
         }
     }
 

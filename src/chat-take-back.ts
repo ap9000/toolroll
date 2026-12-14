@@ -10,6 +10,7 @@
  * - Restores console attachments bound to the retracted message back to `ready` so the client can immediately put
  *   the exact text and attachments straight back into the composer.
  */
+import { cascadeRemovedMessages, leadMessageKeys } from "./chat-v2/cascade.js";
 import type { Store } from "./store.js";
 import { TAKE_BACK_WINDOW_MS, takeBackRemainingMs } from "./take-back-window.js";
 
@@ -139,7 +140,9 @@ export function takeBackLeadMessage(
         db.prepare("DELETE FROM lead_proposal WHERE turn = ? AND state IN ('drafting', 'pending')").run(turnId);
         db.prepare("DELETE FROM lead_turn_evidence WHERE turn = ?").run(turnId);
         db.prepare("DELETE FROM lead_ask WHERE turn = ?").run(turnId);
+        const replies = db.prepare("SELECT id FROM lead_message WHERE thread = ? AND turn = ? AND role = 'assistant'").all(threadId, turnId) as { id: unknown }[];
         db.prepare("DELETE FROM lead_message WHERE thread = ? AND turn = ? AND role = 'assistant'").run(threadId, turnId);
+        cascadeRemovedMessages(db, leadMessageKeys(replies.map(row => Number(row.id))));
       }
     }
 
@@ -169,8 +172,9 @@ export function takeBackLeadMessage(
       }
     }
 
-    // Remove the retracted operator message (cascades any waiting `lead_queue` row).
+    // Remove the retracted operator message (cascades any waiting `lead_queue` row) and its timeline side rows.
     db.prepare("DELETE FROM lead_message WHERE id = ?").run(newestId);
+    cascadeRemovedMessages(db, leadMessageKeys([newestId]));
 
     return {
       ok: true,

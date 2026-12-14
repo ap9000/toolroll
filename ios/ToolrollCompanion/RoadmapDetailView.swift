@@ -125,10 +125,6 @@ struct RoadmapBoardCardView: View {
                         .foregroundStyle(ToolrollTheme.muted)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                .strokeBorder(ToolrollTheme.border, lineWidth: 1)
-                        )
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
@@ -145,22 +141,16 @@ struct RoadmapBoardCardView: View {
                         .foregroundStyle(ToolrollTheme.muted)
                 }
                 if let task = card.linkedTasks.first {
-                    Circle()
-                        .fill(task.needsYou ? appearance.signal : (task.statusTone == "info" ? ToolrollTheme.info : ToolrollTheme.success))
-                        .frame(width: 6, height: 6)
-                        .accessibilityLabel("Linked task \(task.statusWord)")
+                    Label(task.statusWord, systemImage: "checklist")
+                        .font(.caption2)
+                        .foregroundStyle(task.needsYou ? appearance.signalText : ToolrollTheme.muted)
+                        .lineLimit(1)
                 }
             }
         }
         .padding(12)
         .background(isSelected ? ToolrollTheme.raised : ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(
-                    card.needsYou ? appearance.signal : (isSelected ? ToolrollTheme.ink : ToolrollTheme.border),
-                    lineWidth: card.needsYou || isSelected ? 1.5 : 1
-                )
-        )
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityElement(children: .combine)
         .accessibilityIdentifier("roadmap.card.\(card.id)")
     }
@@ -180,6 +170,7 @@ struct RoadmapDetailView: View {
     @State private var newLabelText = ""
     @State private var commentText = ""
     @State private var sendingComment = false
+    @State private var commentFailure: String?
     @State private var showProvenance = false
     @State private var actionMessage: String?
     @State private var actionFeedback = 0
@@ -212,6 +203,34 @@ struct RoadmapDetailView: View {
             .padding(16)
         }
         .background(ToolrollTheme.paper.ignoresSafeArea())
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if let detail = state.value, detail.canEdit {
+                let trimmed = commentText.trimmingCharacters(in: .whitespacesAndNewlines)
+                VStack(alignment: .leading, spacing: 6) {
+                    if let commentFailure {
+                        Text(commentFailure).font(.footnote).foregroundStyle(ToolrollTheme.danger)
+                    }
+                    InlineComposer(text: $commentText, prompt: "Add a comment…", action: "Post",
+                                   busy: sendingComment, enabled: !trimmed.isEmpty) {
+                        guard !sendingComment else { return }
+                        commentFailure = nil
+                        sendingComment = true
+                        Task {
+                            let res = await appState.addRoadmapComment(itemId: detail.item.id, body: trimmed)
+                            sendingComment = false
+                            if res.ok {
+                                commentText = ""
+                                actionFeedback += 1
+                            } else {
+                                commentFailure = res.message ?? "Couldn’t post the comment. Try again."
+                            }
+                        }
+                    }
+                }
+                .composerDock()
+            }
+        }
         .navigationTitle("Item")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
@@ -308,6 +327,7 @@ struct RoadmapDetailView: View {
         // Sole primary CTA on item detail: Turn into task (opens TaskDetailView for Gate 2 passkey approval).
         if detail.canPromote {
             Button {
+                dismissKeyboard()
                 showPromote = true
             } label: {
                 Label("Turn into task", systemImage: "arrow.right.circle")
@@ -427,7 +447,6 @@ struct RoadmapDetailView: View {
             }
         }
         .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
 
         // Labels
         VStack(alignment: .leading, spacing: 8) {
@@ -470,13 +489,13 @@ struct RoadmapDetailView: View {
                                         .font(.system(size: 9, weight: .semibold))
                                         .foregroundStyle(ToolrollTheme.muted)
                                 }
+                                .frame(minWidth: 44, minHeight: 44)
                                 .accessibilityLabel("Remove \(raw)")
                             }
                         }
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .background(ToolrollTheme.surface, in: Capsule())
-                        .overlay(Capsule().strokeBorder(ToolrollTheme.border, lineWidth: 1))
+                        .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 8))
                     }
                 }
             }
@@ -495,7 +514,6 @@ struct RoadmapDetailView: View {
                     .padding(12)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
             }
         }
 
@@ -520,7 +538,6 @@ struct RoadmapDetailView: View {
                             .foregroundStyle(ToolrollTheme.ink)
                             .padding(10)
                             .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
                         }
                     }
                 }
@@ -558,10 +575,6 @@ struct RoadmapDetailView: View {
                         }
                         .padding(12)
                         .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .strokeBorder(task.needsYou ? appearance.signal : ToolrollTheme.border, lineWidth: task.needsYou ? 1.5 : 1)
-                        )
                     }
                     .buttonStyle(.plain)
                 }
@@ -584,7 +597,6 @@ struct RoadmapDetailView: View {
                     }
                     .padding(10)
                     .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
                 }
             }
         }
@@ -606,7 +618,6 @@ struct RoadmapDetailView: View {
                     }
                     .padding(10)
                     .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
                 }
             }
         }
@@ -631,7 +642,6 @@ struct RoadmapDetailView: View {
         .foregroundStyle(ToolrollTheme.muted)
         .padding(12)
         .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
 
         // Comments
         VStack(alignment: .leading, spacing: 10) {
@@ -658,43 +668,6 @@ struct RoadmapDetailView: View {
                 .padding(10)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollTheme.border, lineWidth: 1))
-            }
-
-            if detail.canEdit {
-                HStack(spacing: 8) {
-                    TextField("Add a comment…", text: $commentText, axis: .vertical)
-                        .lineLimit(1...4)
-                        .font(.subheadline)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollTheme.controlLine, lineWidth: 1))
-
-                    Button {
-                        let trimmed = commentText.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !trimmed.isEmpty, !sendingComment else { return }
-                        sendingComment = true
-                        Task {
-                            let res = await appState.addRoadmapComment(itemId: item.id, body: trimmed)
-                            sendingComment = false
-                            if res.ok {
-                                commentText = ""
-                                actionFeedback += 1
-                            } else {
-                                actionMessage = res.message
-                            }
-                        }
-                    } label: {
-                        if sendingComment {
-                            ProgressView()
-                        } else {
-                            Text("Post")
-                        }
-                    }
-                    .buttonStyle(OutlineButtonStyle())
-                    .disabled(commentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || sendingComment)
-                }
             }
         }
     }
@@ -714,9 +687,9 @@ struct RoadmapDetailView: View {
 
 // MARK: - Quick-Add Composer (always explicit tap to submit; never silent-submits)
 
-struct RoadmapQuickAddSheet: View {
+struct RoadmapQuickAddComposer: View {
+    let cancel: () -> Void
     let appState: CompanionAppState
-    let initialDraft: CompanionRoadmapDraft?
     let columns: [RoadmapColumnView]
     let projects: [RoadmapProjectOption]
     let reloadRequest: CompanionRoadmapBoardRequest
@@ -730,10 +703,11 @@ struct RoadmapQuickAddSheet: View {
     @State private var selectedRepo: String
     @State private var errorMessage: String?
     @State private var saving = false
-    @Environment(\.dismiss) private var dismiss
+    @State private var expanded: Bool
 
     init(
         appState: CompanionAppState,
+        cancel: @escaping () -> Void,
         initialDraft: CompanionRoadmapDraft?,
         columns: [RoadmapColumnView],
         projects: [RoadmapProjectOption],
@@ -741,8 +715,9 @@ struct RoadmapQuickAddSheet: View {
         reloadRequest: CompanionRoadmapBoardRequest,
         onCreated: @escaping (String?) -> Void
     ) {
+        self.cancel = cancel
+        _expanded = State(initialValue: initialDraft != nil)
         self.appState = appState
-        self.initialDraft = initialDraft
         self.columns = columns
         self.projects = projects
         self.reloadRequest = reloadRequest
@@ -755,86 +730,69 @@ struct RoadmapQuickAddSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                if initialDraft != nil {
-                    Section {
-                        Text("Review this draft before adding it to your roadmap. Nothing is saved until you tap Add.")
-                            .font(.footnote)
-                            .foregroundStyle(ToolrollTheme.muted)
-                    }
-                }
-
-                Section {
-                    TextField("Title", text: $title)
-                        .accessibilityIdentifier("roadmap.quickadd.title")
-                    TextField("Notes (optional)", text: $notes, axis: .vertical)
-                        .lineLimit(3...8)
-                        .accessibilityIdentifier("roadmap.quickadd.notes")
-                    TextField("Link URL (optional)", text: $linkURL)
-                        .keyboardType(.URL)
-                        .autocorrectionDisabled()
-                        .textInputAutocapitalization(.never)
-                        .accessibilityIdentifier("roadmap.quickadd.url")
-                }
-
-                Section {
-                    if !columns.isEmpty {
-                        Picker("Column", selection: $columnId) {
-                            ForEach(columns) { col in
-                                Text(col.name).tag(col.id)
+        VStack(alignment: .leading, spacing: 4) {
+            DisclosureGroup("Details", isExpanded: $expanded) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        TextField("Notes", text: $notes, axis: .vertical)
+                            .lineLimit(1...4)
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("roadmap.quickadd.notes")
+                        TextField("Link", text: $linkURL)
+                            .keyboardType(.URL)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("roadmap.quickadd.url")
+                        if !columns.isEmpty {
+                            LabeledContent("Column") {
+                                Picker("Column", selection: $columnId) {
+                                    ForEach(columns) { Text($0.name).tag($0.id) }
+                                }
+                                .labelsHidden()
+                            }
+                        }
+                        LabeledContent("Priority") {
+                            Picker("Priority", selection: $priority) {
+                                Text("None").tag(0)
+                                Text("Medium").tag(1)
+                                Text("High").tag(2)
+                                Text("Urgent").tag(3)
+                            }
+                            .labelsHidden()
+                        }
+                        if !projects.isEmpty {
+                            LabeledContent("Project") {
+                                Picker("Project", selection: $selectedRepo) {
+                                    Text("Workspace").tag("")
+                                    ForEach(projects, id: \.path) { Text($0.name).tag($0.path) }
+                                }
+                                .labelsHidden()
                             }
                         }
                     }
-                    Picker("Priority", selection: $priority) {
-                        Text("None").tag(0)
-                        Text("Medium").tag(1)
-                        Text("High").tag(2)
-                        Text("Urgent").tag(3)
-                    }
-                    if !projects.isEmpty {
-                        Picker("Project", selection: $selectedRepo) {
-                            Text("Workspace").tag("")
-                            ForEach(projects, id: \.path) { proj in
-                                Text(proj.name).tag(proj.path)
-                            }
-                        }
-                    }
+                    .textFieldStyle(.plain)
+                    .pickerStyle(.menu)
                 }
-
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(ToolrollTheme.danger)
-                    }
-                }
+                .frame(maxHeight: 180)
+                .scrollBounceBehavior(.basedOnSize)
             }
-            .navigationTitle("New roadmap item")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        submit()
-                    } label: {
-                        if saving {
-                            ProgressView()
-                        } else {
-                            Text("Add")
-                                .fontWeight(.semibold)
-                        }
-                    }
-                    .disabled(saving || title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .accessibilityIdentifier("roadmap.quickadd.submit")
-                }
+            .padding(.horizontal, 12)
+            .frame(minHeight: 44)
+            .disabled(saving)
+            if let errorMessage {
+                Text(errorMessage).font(.footnote).foregroundStyle(ToolrollTheme.danger)
             }
+            InlineComposer(text: $title, prompt: "New roadmap item", action: "Add",
+                           identifier: "roadmap.quickadd", fieldIdentifier: "roadmap.quickadd.title", busy: saving,
+                           enabled: !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                           cancel: cancel, submit: submit)
         }
+        .composerDock()
     }
 
     private func submit() {
+        guard !saving else { return }
         errorMessage = nil
         let cleanURL = linkURL.trimmingCharacters(in: .whitespacesAndNewlines)
         switch CompanionRoadmapDraft.validate(title: title, body: notes, url: cleanURL.isEmpty ? nil : cleanURL, repo: selectedRepo.isEmpty ? nil : selectedRepo) {
@@ -858,7 +816,6 @@ struct RoadmapQuickAddSheet: View {
                 saving = false
                 if res.ok {
                     onCreated(res.itemId)
-                    dismiss()
                 } else {
                     errorMessage = res.message ?? "Couldn't add roadmap item."
                 }
@@ -887,93 +844,68 @@ struct RoadmapPromoteSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
-            Form {
-                if loading {
-                    HStack {
-                        ProgressView()
-                        Text("Preparing task proposal…")
-                            .font(.subheadline)
-                            .foregroundStyle(ToolrollTheme.muted)
-                    }
-                } else if let preview {
-                    if preview.quarantined {
-                        Section {
-                            Text("This item came from an agent or external source. Review the goal before creating a task.")
-                                .font(.footnote)
-                                .foregroundStyle(ToolrollTheme.dangerInk)
-                        }
-                    }
-
-                    Section("Proposal") {
-                        if !preview.projects.isEmpty {
-                            Picker("Project", selection: $repo) {
-                                ForEach(preview.projects, id: \.path) { proj in
-                                    Text(proj.name).tag(proj.path)
-                                }
-                            }
-                            .onChange(of: repo) { _, newRepo in
-                                guard !newRepo.isEmpty, newRepo != preview.repo else { return }
-                                Task { await loadPreview(repo: newRepo) }
-                            }
-                        }
-                        TextField("Task title", text: $title)
-                        TextField("Goal", text: $goal, axis: .vertical)
-                            .lineLimit(3...6)
-                    }
-
-                    if preview.requiresAdditionalAck {
-                        Section {
-                            Toggle("Create another linked task", isOn: $allowAdditional)
-                        } footer: {
-                            Text("This item already has \(preview.existingTaskIds.count) linked task(s).")
-                        }
-                    }
-
-                    Section {
-                        Text("Creates an unapproved task proposal, then opens it so you can review the plan and approve with your passkey.")
-                            .font(.footnote)
-                            .foregroundStyle(ToolrollTheme.muted)
-                    }
-                }
-
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .font(.footnote)
-                            .foregroundStyle(ToolrollTheme.danger)
-                    }
-                }
+        FittedSheet {
+            HStack {
+                Text("Turn into task").font(.headline)
+                Spacer()
+                Button("Cancel") { dismiss() }.frame(minHeight: 44).disabled(submitting)
             }
-            .navigationTitle("Turn into task")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+            if loading {
+                ProgressView("Preparing task…").frame(maxWidth: .infinity)
+            } else if let preview {
+                if preview.quarantined {
+                    Text("This item came from an agent or external source. Review the goal before creating a task.")
+                        .font(.footnote).foregroundStyle(ToolrollTheme.dangerInk)
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button {
-                        promote()
-                    } label: {
-                        if submitting {
-                            ProgressView()
-                        } else {
-                            Text("Create task")
-                                .fontWeight(.semibold)
+                if !preview.projects.isEmpty {
+                    LabeledContent("Project") {
+                        Picker("Project", selection: $repo) {
+                            ForEach(preview.projects, id: \.path) { Text($0.name).tag($0.path) }
+                        }
+                        .pickerStyle(.menu)
+                        .labelsHidden()
+                        .onChange(of: repo) { _, newRepo in
+                            guard !newRepo.isEmpty, newRepo != preview.repo else { return }
+                            Task { await loadPreview(repo: newRepo) }
                         }
                     }
-                    .disabled(loading || submitting || preview == nil || repo.isEmpty || (preview?.requiresAdditionalAck == true && !allowAdditional))
-                    .accessibilityIdentifier("roadmap.promote.confirm")
                 }
+                TextField("Task title", text: $title)
+                    .font(.headline)
+                    .padding(12)
+                    .composerFill()
+                TextField("Goal", text: $goal, axis: .vertical)
+                    .lineLimit(4, reservesSpace: true)
+                    .padding(12)
+                    .composerFill()
+                if preview.requiresAdditionalAck {
+                    Toggle("Create another linked task", isOn: $allowAdditional)
+                    Text("Linked tasks: \(preview.existingTaskIds.count)").font(.footnote)
+                }
+                Text("Review and approve the plan with your passkey before work starts.")
+                    .font(.footnote).foregroundStyle(.secondary)
+                Button(action: promote) {
+                    if submitting { ProgressView() } else { Text("Create task") }
+                }
+                .buttonStyle(SignalButtonStyle(compact: true))
+                .disabled(submitting || repo.isEmpty || (preview.requiresAdditionalAck && !allowAdditional))
+                .accessibilityIdentifier("roadmap.promote.confirm")
             }
-            .task {
-                await loadPreview(repo: defaultRepo)
+            if let errorMessage {
+                Text(errorMessage).font(.footnote).foregroundStyle(ToolrollTheme.danger)
+                if preview == nil {
+                    Button("Try again") { Task { await loadPreview(repo: defaultRepo) } }
+                }
             }
         }
+        .disabled(submitting)
+        .interactiveDismissDisabled(submitting)
+        .task { await loadPreview(repo: defaultRepo) }
     }
 
     private func loadPreview(repo targetRepo: String?) async {
         loading = true
+        preview = nil
         errorMessage = nil
         do {
             let p = try await appState.previewPromoteRoadmapItem(itemId: itemId, repo: targetRepo)
@@ -989,7 +921,7 @@ struct RoadmapPromoteSheet: View {
     }
 
     private func promote() {
-        guard let preview, !repo.isEmpty else { return }
+        guard let preview, !repo.isEmpty, !submitting else { return }
         submitting = true
         errorMessage = nil
         let req = CompanionRoadmapPromoteRequest(
@@ -1030,24 +962,33 @@ struct RoadmapDisplaySheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("Layout") {
+        FittedSheet {
+            HStack {
+                Text("Display and filter").font(.headline)
+                Spacer()
+                Button("Done") { dismiss() }.frame(minHeight: 44)
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                LabeledContent("Group by") {
                     Picker("Group by", selection: $groupBy) {
                         ForEach(RoadmapGroupBy.allCases) { option in
                             Text(option.label).tag(option)
                         }
                     }
+                    .labelsHidden()
+                }
+                LabeledContent("Sort by") {
                     Picker("Sort by", selection: $sort) {
                         ForEach(RoadmapOrdering.allCases) { option in
                             Text(option.label).tag(option)
                         }
                     }
-                    Toggle("Show completed", isOn: $showCompleted)
+                    .labelsHidden()
                 }
-
-                Section("Filter") {
-                    if !projects.isEmpty {
+                Toggle("Show completed", isOn: $showCompleted)
+                Divider()
+                if !projects.isEmpty {
+                    LabeledContent("Project") {
                         Picker("Project", selection: Binding(
                             get: { selectedRepo ?? "" },
                             set: { selectedRepo = $0.isEmpty ? nil : $0 }
@@ -1057,7 +998,10 @@ struct RoadmapDisplaySheet: View {
                                 Text(proj.name).tag(proj.path)
                             }
                         }
+                        .labelsHidden()
                     }
+                }
+                LabeledContent("Priority") {
                     Picker("Priority", selection: Binding(
                         get: { selectedPriority ?? -1 },
                         set: { selectedPriority = $0 < 0 ? nil : $0 }
@@ -1068,27 +1012,20 @@ struct RoadmapDisplaySheet: View {
                         Text("Medium").tag(1)
                         Text("None").tag(0)
                     }
+                    .labelsHidden()
                 }
-
                 if selectedRepo != nil || selectedPriority != nil || groupBy != .column || sort != .manual || !showCompleted {
-                    Section {
-                        Button("Reset view") {
-                            groupBy = .column
-                            sort = .manual
-                            showCompleted = true
-                            selectedRepo = nil
-                            selectedPriority = nil
-                        }
+                    Button("Reset view") {
+                        groupBy = .column
+                        sort = .manual
+                        showCompleted = true
+                        selectedRepo = nil
+                        selectedPriority = nil
                     }
+                    .frame(minHeight: 44)
                 }
             }
-            .navigationTitle("Display & Filter")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                }
-            }
+            .pickerStyle(.menu)
         }
     }
 }

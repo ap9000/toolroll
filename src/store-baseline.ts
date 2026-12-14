@@ -9,7 +9,7 @@ import { V210_ALL_ADDED_DDL } from "./lead-step-schema.js";
 import { V212_ALL_ADDED_DDL, V212_FINDING_COLUMNS, V212_PASS_KIND_COLUMN, V212_REVIEW_INDEXES } from "./review-loop-schema.js";
 import { V213_ALL_ADDED_DDL } from "./roadmap-schema.js";
 import { V214_IDLE_CHECK, V214_LOW_DISK_COLUMN } from "./storage-policy-schema.js";
-import { V215_PASSKEY_CHALLENGES_KIND_CHECK } from "./update-passkey-schema.js";
+import { V227_PASSKEY_CHALLENGES_KIND_CHECK } from "./update-passkey-schema.js";
 import { V216_LANDED_CLEANUP_DDL, V216_LANDED_CLEANUP_TASK_INDEX_DDL, V216_TASK_EDGE_DDL, V216_WAIT_UNTIL_LANDED_TRIGGERS } from "./wait-until-landed-schema.js";
 import { V217_ALL_ADDED_DDL } from "./dispatch-skip-schema.js";
 import { V218_ALL_ADDED_DDL } from "./review-check-schema.js";
@@ -17,6 +17,7 @@ import { V219_CREDENTIAL_KIND_CHECK } from "./grok-credential-schema.js";
 import { V213_ROADMAP_ITEM_TASK_RELATION_CHECK, V220_ROADMAP_ITEM_TASK_RELATION_CHECK, V220_TASK_ARCHIVE_DDL } from "./move-to-roadmap-schema.js";
 import { V225_TABLES, V225_INDEXES } from "./computer-use/schema.js";
 import { V224_APPEARANCE_DDL } from "./appearance-schema.js";
+import { V226_ALL_ADDED_DDL } from "./chat-timeline-schema.js";
 import { V223_ALL_ADDED_DDL } from "./library-schema.js";
 import { V221_ALL_ADDED_DDL } from "./plan-committee-schema.js";
 import { createHash } from "node:crypto";
@@ -32,10 +33,10 @@ import type { Database } from "./store.js";
  * come from acp-providers-schema.ts and every-agent-schema.ts, the lists the
  * v195 and v196 migrations widen to.
  */
-export const BASELINE_SCHEMA_VERSION = 225;
+export const BASELINE_SCHEMA_VERSION = 227;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "65906763deb39683dbacdf3ed772f387f01b3820b06429449109f3bb9a82ce2c";
+export const BASELINE_SHAPE_SHA256 = "69ddaeb25ca043572dc67822c0e8951143dea9877e1c2a38edbca9cb5ecba15e";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
@@ -4722,7 +4723,7 @@ CREATE TABLE account_passkeys (
 CREATE INDEX idx_account_passkeys_owner ON account_passkeys (workspace_id, account_name, recovery_generation);
 CREATE TABLE passkey_challenges (
   challenge TEXT PRIMARY KEY,
-  kind TEXT NOT NULL CHECK (${V215_PASSKEY_CHALLENGES_KIND_CHECK}),
+  kind TEXT NOT NULL CHECK (${V227_PASSKEY_CHALLENGES_KIND_CHECK}),
   workspace_id TEXT NOT NULL,
   account_name TEXT NOT NULL,
   device_id TEXT NOT NULL,
@@ -4910,6 +4911,7 @@ ${V221_ALL_ADDED_DDL.join(";\n")};
 ${V223_ALL_ADDED_DDL.join(";\n")};
 ${V224_APPEARANCE_DDL};
 ${Object.values({ ...V225_TABLES, ...V225_INDEXES }).join(";\n")};
+${V226_ALL_ADDED_DDL.join(";\n")};
 INSERT INTO queue_state (id, revision) VALUES (1, 0);
 INSERT INTO permission_default (id, mode, updated_at, updated_by) VALUES (1, 'auto', NULL, NULL);
 INSERT INTO quality_default (id, mode, updated_at, updated_by) VALUES (1, 'default', NULL, NULL);

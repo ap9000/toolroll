@@ -84,14 +84,18 @@ private struct RootView: View {
                     }
                 }
                 .id(appState.activeMacID ?? "none")
+                // A workflow decision opened from Needs you or the deck, on iPhone and iPad alike.
+                .sheet(item: $appState.flowDecision) { read in
+                    FlowDecisionView(appState: appState, read: read)
+                }
                 .modifier(PhoneAppearance(app: appState))
                 .systemRoutes(app: appState)
             }
         }
         // Widgets, the Live Activity and the control open `toolroll://` links; they only navigate (SystemRoutes.swift).
         .onOpenURL { SystemRouter.shared.open($0) }
-        .animation(.snappy(duration: 0.25), value: appState.pairing)
-        .animation(.snappy(duration: 0.25), value: appState.approvalsSetup == nil)
+        .animation(interactionSpring, value: appState.pairing)
+        .animation(interactionSpring, value: appState.approvalsSetup == nil)
         .sensoryFeedback(.success, trigger: appState.pairedCount)
         .sensoryFeedback(.success, trigger: appState.approvalsReadyCount)
     }
@@ -187,7 +191,8 @@ private struct PhoneAppearance: ViewModifier {
                 if next == .active { Task { await appearance.synchronize(app) } }
             }
             .sheet(isPresented: Binding(get: { appearance.model.customizing }, set: { _ in })) {
-                CustomizeLook(appearance.model)
+                NavigationStack { CustomizeLook(appearance.model) }
+                    .presentationDetents([.large])
             }
     }
 }

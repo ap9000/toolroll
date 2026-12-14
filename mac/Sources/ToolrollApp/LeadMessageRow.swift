@@ -1,6 +1,8 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import enum ToolrollShared.ChatReplyWords
+import enum ToolrollShared.RelativeTime
 
 private struct LocalImageGallerySelection: Identifiable {
     let id = UUID()
@@ -217,17 +219,45 @@ struct LeadMessageRow: View {
     var onConfirmProposal: ((LeadChatCard) -> Void)? = nil
     var onDismissProposal: ((LeadChatCard) -> Void)? = nil
     var onOpenLink: ((LeadChatLink) -> Void)? = nil
+    var askedAt: String? = nil
 
     @State private var previewGallery: LocalImageGallerySelection? = nil
+    @State private var detailsOpen = false
+
+    private static let clock: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.timeStyle = .short
+        formatter.dateStyle = .none
+        return formatter
+    }()
+
+    private var sentAt: Date? { RelativeTime.date(message.at) }
 
     private var isYours: Bool { message.role == "operator" || message.role == "user" }
 
     var body: some View {
         if isYours {
             let parsed = ComposerAttachmentStore.parseAttachedContext(from: message.text)
-            HStack(alignment: .top, spacing: wide ? 10 : 9) {
-                UserMonogramBadge(account: account, size: wide ? 22 : 20)
-                VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .bottom, spacing: 8) {
+                Spacer(minLength: wide ? 120 : 72)
+                if canTakeBack, let onTakeBack {
+                    Button {
+                        onTakeBack()
+                    } label: {
+                        Text(isTakingBack ? "Taking back…" : "Take back")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(ToolrollPalette.muted)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .toolrollHoverSurface(cornerRadius: 6, isSelected: false)
+                    .disabled(isTakingBack)
+                    .help("Take back this message (\(takeBackSecondsLeft)s left)")
+                    .accessibilityLabel("Take back message, \(takeBackSecondsLeft) seconds left")
+                }
+                VStack(alignment: .trailing, spacing: 8) {
                     if !parsed.body.isEmpty {
                         Text(parsed.body)
                             .font(.system(size: wide ? 13.5 : 13))
@@ -245,33 +275,11 @@ struct LeadMessageRow: View {
                         }
                     }
                 }
-                Spacer(minLength: 0)
-                if canTakeBack, let onTakeBack {
-                    Button {
-                        onTakeBack()
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.uturn.backward")
-                                .font(.system(size: 9.5, weight: .semibold))
-                            Text(isTakingBack ? "Taking back…" : "Take back")
-                                .font(.system(size: 10.5, weight: .medium))
-                        }
-                        .foregroundStyle(ToolrollPalette.muted)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 3.5)
-                        .background(ToolrollPalette.paper.opacity(0.85), in: Capsule())
-                        .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(isTakingBack)
-                    .help("Take back this message (\(takeBackSecondsLeft)s left)")
-                    .accessibilityLabel("Take back message, \(takeBackSecondsLeft) seconds left")
-                }
+                .padding(.horizontal, wide ? 14 : 12)
+                .padding(.vertical, wide ? 9 : 8)
+                .background(ToolrollPalette.chatBubble, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
-            .padding(.horizontal, wide ? 13 : 11)
-            .padding(.vertical, wide ? 10 : 8)
-            .background(ToolrollPalette.chatBubble, in: RoundedRectangle(cornerRadius: wide ? 11 : 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: wide ? 11 : 10, style: .continuous).strokeBorder(ToolrollPalette.chatBubbleBorder, lineWidth: 1))
+            .frame(maxWidth: .infinity, alignment: .trailing)
             .accessibilityElement(children: .combine)
             .accessibilityLabel("You: \(parsed.body.isEmpty ? message.text : parsed.body)")
             .sheet(item: $previewGallery) { gallery in
@@ -289,11 +297,30 @@ struct LeadMessageRow: View {
                             .font(.system(size: wide ? 12 : 11.5, weight: .semibold))
                             .tracking(-0.1)
                             .foregroundStyle(ToolrollPalette.ink)
-                        if let activity = message.activity, !activity.isEmpty {
-                            Text("· \(activity)")
+                        if let sentAt {
+                            Text(Self.clock.string(from: sentAt))
                                 .font(.system(size: 11))
                                 .foregroundStyle(ToolrollPalette.muted)
-                                .lineLimit(1)
+                                .accessibilityLabel("Sent \(Self.clock.string(from: sentAt))")
+                        }
+                    }
+                    if let counts = ChatReplyWords.counts(message.activity) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            Text(ChatReplyWords.workedLine(replyAt: sentAt, askedAt: RelativeTime.date(askedAt)))
+                                .font(.system(size: 11.5))
+                                .foregroundStyle(ToolrollPalette.muted)
+                            DisclosureGroup(isExpanded: $detailsOpen) {
+                                Text(counts)
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(ToolrollPalette.muted)
+                                    .padding(.top, 2)
+                            } label: {
+                                Text("Details")
+                                    .font(.system(size: 11.5))
+                                    .foregroundStyle(ToolrollPalette.muted)
+                            }
+                            .disclosureGroupStyle(.automatic)
+                            .accessibilityLabel("Details: \(counts)")
                         }
                     }
 
@@ -389,23 +416,9 @@ struct LeadMessageRow: View {
                             }
                             .buttonStyle(KitButtonStyle(.primary, compact: true))
                         } else if let href = primary.href {
-                            Button {
+                            linkButton(primary.label) {
                                 onOpenLink?(LeadChatLink(label: primary.label, href: href, task: primary.task, tab: primary.tab))
-                            } label: {
-                                HStack(spacing: 4) {
-                                    Text(primary.label)
-                                    Image(systemName: "arrow.up.right")
-                                        .font(.system(size: 9, weight: .semibold))
-                                }
-                                .font(.system(size: 11.5, weight: .medium))
-                                .foregroundStyle(ToolrollPalette.ink)
-                                .padding(.horizontal, 10)
-                                .frame(height: 26)
-                                .background(ToolrollPalette.ground, in: Capsule())
-                                .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
-                                .contentShape(Capsule())
                             }
-                            .buttonStyle(.plain)
                         }
                     }
 
@@ -425,23 +438,7 @@ struct LeadMessageRow: View {
                     }
 
                     ForEach(filteredLinks) { link in
-                        Button {
-                            onOpenLink?(link)
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text(link.label)
-                                Image(systemName: "arrow.up.right")
-                                    .font(.system(size: 9, weight: .semibold))
-                            }
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundStyle(ToolrollPalette.ink)
-                            .padding(.horizontal, 9)
-                            .frame(height: 26)
-                            .background(ToolrollPalette.ground, in: Capsule())
-                            .overlay(Capsule().strokeBorder(ToolrollPalette.line, lineWidth: 1))
-                            .contentShape(Capsule())
-                        }
-                        .buttonStyle(.plain)
+                        linkButton(link.label) { onOpenLink?(link) }
                     }
 
                     Spacer(minLength: 0)
@@ -450,11 +447,7 @@ struct LeadMessageRow: View {
             }
         }
         .padding(12)
-        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 11, style: .continuous)
-                .strokeBorder(isApprovalPending && !card.data ? ToolrollPalette.inputLine : ToolrollPalette.line, lineWidth: 1)
-        )
+        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 
     private func leadAskView(_ ask: LeadChatAsk) -> some View {
@@ -467,8 +460,9 @@ struct LeadMessageRow: View {
             }
 
             if !ask.options.isEmpty {
-                VStack(alignment: .leading, spacing: 5) {
-                    ForEach(ask.options, id: \.self) { option in
+                VStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(ask.options.enumerated()), id: \.offset) { index, option in
+                        if index > 0 { HairlineDivider() }
                         Button {
                             onSelectAskOption?(option)
                         } label: {
@@ -479,16 +473,14 @@ struct LeadMessageRow: View {
                                     .multilineTextAlignment(.leading)
                                 Spacer(minLength: 6)
                                 if ask.open {
-                                    Image(systemName: "arrow.right")
+                                    Image(systemName: "chevron.right")
                                         .font(.system(size: 9.5, weight: .semibold))
                                         .foregroundStyle(ToolrollPalette.muted)
                                 }
                             }
-                            .padding(.horizontal, 11)
-                            .padding(.vertical, 7)
-                            .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(ToolrollPalette.line, lineWidth: 1))
-                            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+                            .padding(.horizontal, 2)
+                            .frame(minHeight: 30)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .disabled(!ask.open)
@@ -497,8 +489,24 @@ struct LeadMessageRow: View {
             }
         }
         .padding(12)
-        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(ask.open ? ToolrollPalette.inputLine : ToolrollPalette.line, lineWidth: 1))
+        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    private func linkButton(_ label: String, act: @escaping () -> Void) -> some View {
+        Button(action: act) {
+            HStack(spacing: 4) {
+                Text(label)
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: 9, weight: .semibold))
+            }
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(ToolrollPalette.ink)
+            .padding(.horizontal, 6)
+            .frame(height: 26)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .toolrollHoverSurface(cornerRadius: 6, isSelected: false)
     }
 
     private func cardTone(state: String, isApprovalPending: Bool) -> TaskStatusTone {
@@ -511,13 +519,6 @@ struct LeadMessageRow: View {
     }
 
     private func cardStateLabel(_ state: String) -> String {
-        switch state {
-        case "pending": return "Needs approval"
-        case "confirmed": return "Confirmed"
-        case "refused": return "Refused"
-        case "dismissed": return "Dismissed"
-        case "expired": return "Expired"
-        default: return state.capitalized
-        }
+        ChatReplyWords.cardState(state)
     }
 }

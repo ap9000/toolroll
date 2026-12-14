@@ -498,7 +498,6 @@ struct PhonePairSheet: View {
         }
         .padding(12)
         .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(ToolrollPalette.line, lineWidth: 1))
     }
 
     private var demoGuidanceCard: some View {
@@ -519,7 +518,6 @@ struct PhonePairSheet: View {
         }
         .padding(14)
         .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 8))
-        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(ToolrollPalette.line, lineWidth: 1))
     }
 
     private var mobileWebContent: some View {
@@ -576,8 +574,7 @@ struct PhonePairSheet: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
-            .background(ToolrollPalette.codeBg, in: RoundedRectangle(cornerRadius: 6))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(ToolrollPalette.line, lineWidth: 1))
+            .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 6))
         }
     }
 

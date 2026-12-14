@@ -233,7 +233,7 @@ function proposalLinesOf(
   return { label: presentation.label, action: presentation.action, lines, irreversible };
 }
 
-function projectLeadCard(proposal: LeadProposal, inert: boolean, decision: Decision | null): LeadChatCard {
+export function projectLeadCard(proposal: LeadProposal, inert: boolean, decision: Decision | null): LeadChatCard {
   const payload = proposal.payload;
   const text = (key: string): string => (typeof payload[key] === "string" ? (payload[key] as string) : "");
   const task = text("task");

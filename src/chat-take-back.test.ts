@@ -84,6 +84,14 @@ describe("chat-take-back unit rules", () => {
       dataBase64: Buffer.from("line 1\nline 2\n", "utf8").toString("base64"),
     }, sendTime);
     attachConsoleReady(store, "alex", [saved.id], newestMsgId, threadId, sendTime);
+    // Timeline side rows (v226) on the retracted message, its partial reply and the kept earlier message.
+    const replyId = Number(store.handle.prepare("SELECT id FROM lead_message WHERE turn = ? AND role = 'assistant'").get(opened.id)!["id"]);
+    const at = sendTime.toISOString(), key = `lead:${threadId}`;
+    const anchor = store.handle.prepare("INSERT INTO decision_anchor (kind, ref, thread_key, under_message_key, created_at) VALUES ('proposal', ?, ?, ?, ?)");
+    anchor.run("1", key, `lm:${newestMsgId}`, at); anchor.run("2", key, `lm:${replyId}`, at); anchor.run("3", key, `lm:${firstReplyId}`, at);
+    store.handle.prepare("INSERT INTO chat_external_ref (provider, installation, channel, external_msg_id, thread_key, message_key, direction, created_at) VALUES ('slack', 'T', 'C', 'x', ?, ?, 'out', ?)").run(key, `lm:${replyId}`, at);
+    store.handle.prepare("INSERT INTO thread_aside (thread_key, account, text, reply_to_key, origin, created_at) VALUES (?, 'alex', 'between us', ?, 'console', ?)").run(key, `lm:${newestMsgId}`, at);
+    store.handle.prepare("INSERT INTO thread_pin (thread_key, pin_kind, lead, message_key, text, created_at, refreshed_at) VALUES (?, 'status', NULL, ?, 'Working', ?, ?)").run(key, `lm:${newestMsgId}`, at, at);
 
     const res = takeBackLeadMessage(store, { approver: "alex", threadId, messageId: newestMsgId, now: T0 });
     expect(res.ok).toBe(true);
@@ -109,6 +117,12 @@ describe("chat-take-back unit rules", () => {
     expect(attRow["state"]).toBe("ready");
     expect(attRow["message"]).toBeNull();
     expect(attRow["thread"]).toBeNull();
+
+    // The retracted message's anchors and app references went with it; the aside and the pin stay, unanchored; the kept message keeps its anchor.
+    expect(store.handle.prepare("SELECT ref FROM decision_anchor ORDER BY ref").all().map(row => row["ref"])).toEqual(["3"]);
+    expect(store.handle.prepare("SELECT COUNT(*) AS n FROM chat_external_ref").get()!["n"]).toBe(0);
+    expect(store.handle.prepare("SELECT text, reply_to_key FROM thread_aside").all()).toEqual([{ text: "between us", reply_to_key: null }]);
+    expect(store.handle.prepare("SELECT text, message_key FROM thread_pin").all()).toEqual([{ text: "Working", message_key: null }]);
   });
 
   test("rejects taking back a message older than 60 seconds with 409", () => {

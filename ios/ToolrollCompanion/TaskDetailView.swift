@@ -17,8 +17,12 @@ struct TaskDetailView: View {
     @State private var finishItem: FinishSheetItem?
     @State private var answerNote = ""
     @State private var decisionNote = ""
+    @State private var approvedFlash = false
+    @State private var doneToast = "Approved"
     @State private var confirmIrreversibleOption: StepQuestion.Option?
-    @State private var showRetryNoteSheet = false
+    @State private var writingRetry = false
+    @State private var retryNote = ""
+    @State private var retryTarget: StepRetry?
     @State private var showReleaseChanges = false
     /// The result a Send back was opened for (its run and revision source, pinned at the tap).
     @State private var sendBackTarget: SendBackTarget?
@@ -30,6 +34,7 @@ struct TaskDetailView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.toolrollAppearance) private var appearance
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openRoute) private var openRoute
     @Environment(\.replaceTaskRoute) private var replaceTaskRoute
 
     static let handoffActivity = "dev.toolroll.ios.task"
@@ -105,7 +110,7 @@ struct TaskDetailView: View {
                     }
 
                     bodyContent
-                    if !pinTaskActions { dock(proxy: proxy) }
+                    if !pinTaskActions && sendBackTarget == nil && !writingRetry { dock(proxy: proxy) }
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 8)
@@ -118,10 +123,34 @@ struct TaskDetailView: View {
                 if steps.phase == .loaded { refreshed += 1 }
             }
             .sensoryFeedback(.success, trigger: refreshed)
+            .overlay(alignment: .bottom) {
+                if approvedFlash {
+                    DoneToast(text: doneToast)
+                        .padding(.bottom, 28)
+                        .transition(.scale(scale: 0.85).combined(with: .opacity))
+                }
+            }
+            .animation(.spring(response: 0.3, dampingFraction: 0.8), value: approvedFlash)
             .sensoryFeedback(.success, trigger: actionSuccessCount)
             .scrollDismissesKeyboard(.interactively)
             .safeAreaInset(edge: .bottom, spacing: 0) {
-                if pinTaskActions { dock(proxy: proxy) }
+                if let target = sendBackTarget {
+                    SendBackComposer(review: DiffReviews.shared.review(task: taskId, run: target.run, app: appState),
+                                     current: isCurrent(target), cancel: { sendBackTarget = nil }) { await sendBack(target) }
+                } else if writingRetry {
+                    retryComposer
+                } else {
+                    if next == .answerQuestion, activeQuestion != nil, !isDemoDone {
+                        TextField("Add context for the agent…", text: $answerNote, axis: .vertical)
+                            .lineLimit(1...4)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 11)
+                            .composerFill()
+                            .composerDock()
+                            .disabled(appState.actionInFlight || !appState.canRunActions)
+                    }
+                    if pinTaskActions { dock(proxy: proxy) }
+                }
             }
         }
         .overlay(alignment: .top) { SigningBanner(wording: appState.signingWording) }
@@ -177,6 +206,11 @@ struct TaskDetailView: View {
             confirmIrreversibleOption = nil
         }
         .onChange(of: taskId) { _, _ in
+            writingRetry = false
+            retryNote = ""
+            retryTarget = nil
+            sendBackTarget = nil
+            answerNote = ""
             decisionNote = ""
             showFullPlan = false
             showFiles = false
@@ -200,26 +234,8 @@ struct TaskDetailView: View {
         .onDisappear {
             if notice?.kind == .confirmed { appState.clearNotice(for: taskId) }
         }
-        .sheet(item: $liveSheet) { sheet in
+        .fullScreenCover(item: $liveSheet) { sheet in
             LiveWatchView(appState: appState, taskId: taskId, run: sheet.run, title: title, steer: steps.value?.steer)
-        }
-        .sheet(item: $sendBackTarget) { target in
-            SendBackSheet(review: DiffReviews.shared.review(task: taskId, run: target.run, app: appState)) { await sendBack(target) }
-        }
-        .sheet(isPresented: $showRetryNoteSheet) {
-            RetryWithNoteSheet(
-                title: title,
-                suggestion: steps.value?.failure?.suggestion,
-                inFlight: appState.actionInFlight
-            ) { note in
-                showRetryNoteSheet = false
-                Task {
-                    let retry = steps.value?.retry
-                    if await appState.requeueTask(taskId: taskId, run: retry?.run, digest: retry?.digest, note: note) {
-                        actionSuccessCount += 1
-                    }
-                }
-            }
         }
         .confirmationDialog(
             confirmIrreversibleOption.map { "“\($0.label)” can't be undone" } ?? "Confirm answer",
@@ -633,22 +649,50 @@ struct TaskDetailView: View {
         }
 
         if !isDemoDone {
-            TextField("Anything to add?", text: $decisionNote, axis: .vertical)
-                .lineLimit(1...4)
-                .font(.subheadline)
-                .foregroundStyle(ToolrollTheme.ink)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 11)
-                .frame(minHeight: 44)
-                .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .strokeBorder(ToolrollTheme.controlLine, lineWidth: 1)
-                )
-                .disabled(appState.actionInFlight || !appState.canRunActions)
-                .accessibilityIdentifier("decision.note")
-                .accessibilityLabel("Anything to add?")
-                .accessibilityHint("Optional note sent with the button you press")
+            let more = Menu {
+                Button("Decline", systemImage: "xmark", role: .destructive) {
+                    let note = decisionNote
+                    Task {
+                        if await appState.declineDecision(
+                            taskId: taskId,
+                            cards: cards,
+                            note: note,
+                            onOpenOnMac: { showOpenOnMac = true }
+                        ) {
+                            decisionNote = ""
+                            actionSuccessCount += 1
+                            await advanceAfterAnswer()
+                        }
+                    }
+                }
+                .accessibilityHint("Declines or stops this task")
+            } label: {
+                Image(systemName: "ellipsis.circle")
+                    .font(.title3)
+                    .foregroundStyle(ToolrollTheme.muted)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(appState.actionInFlight || !appState.canRunActions)
+            .accessibilityLabel("More choices")
+            HStack(alignment: .bottom, spacing: 6) {
+                TextField("Anything to add?", text: $decisionNote, axis: .vertical)
+                    .lineLimit(1...4)
+                    .font(.subheadline)
+                    .foregroundStyle(ToolrollTheme.ink)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 11)
+                    .frame(minHeight: 44)
+                    .composerFill()
+                    .disabled(appState.actionInFlight || !appState.canRunActions)
+                    .accessibilityIdentifier("decision.note")
+                    .accessibilityLabel("Anything to add?")
+                    .accessibilityHint("Optional note sent with the button you press")
+                if !appState.isOffline && !needsPasskeySetup {
+                    more
+                }
+            }
 
             if appState.isOffline {
                 pausedBar
@@ -659,72 +703,53 @@ struct TaskDetailView: View {
                     UnlockedLine(until: until, appState: appState)
                 }
 
-                VStack(spacing: 8) {
-                    Button {
-                        let note = decisionNote
-                        Task {
-                            if await appState.approveAndBuild(taskId: taskId, terms: terms, note: note) {
-                                decisionNote = ""
-                                actionSuccessCount += 1
-                                await advanceAfterAnswer()
-                            }
+                let approve = Button {
+                    let note = decisionNote
+                    Task {
+                        if await appState.approveAndBuild(taskId: taskId, terms: terms, note: note) {
+                            decisionNote = ""
+                            actionSuccessCount += 1
+                            doneToast = "Approved"
+                            withAnimation(.snappy(duration: 0.3)) { approvedFlash = true }
+                            try? await Task.sleep(for: .milliseconds(reduceMotion ? 250 : 650))
+                            await advanceAfterAnswer()
+                            approvedFlash = false
                         }
-                    } label: {
-                        approveAndBuildLabel(
-                            recommended: decision.recommended == .approve,
-                            glyph: until == nil
-                        )
                     }
-                    .modifier(PrimaryStyle(deliberate: alwaysAsks != nil))
-                    .disabled(appState.actionInFlight || !appState.canRunActions)
-                    .accessibilityLabel(decision.recommended == .approve ? "Approve and build, Recommended" : "Approve and build")
-                    .accessibilityHint(approveCaption(alwaysAsks: alwaysAsks, unlocked: until != nil))
+                } label: {
+                    approveAndBuildLabel(recommended: decision.recommended == .approve, glyph: until == nil)
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+                .disabled(appState.actionInFlight || !appState.canRunActions)
+                .accessibilityLabel(decision.recommended == .approve ? "Approve and build, Recommended" : "Approve and build")
+                .accessibilityHint(approveCaption(alwaysAsks: alwaysAsks, unlocked: until != nil))
 
-                    let layout = dynamicTypeSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 10))
-                    layout {
-                        Button {
-                            let note = decisionNote
-                            Task {
-                                if await appState.planDifferently(taskId: taskId, cards: cards, note: note) {
-                                    decisionNote = ""
-                                    actionSuccessCount += 1
-                                    await advanceAfterAnswer()
-                                }
-                            }
-                        } label: {
-                            Text("Plan it differently").multilineTextAlignment(.center)
+                let replan = Button("Change plan") {
+                    let note = decisionNote
+                    Task {
+                        if await appState.planDifferently(taskId: taskId, cards: cards, note: note) {
+                            decisionNote = ""
+                            actionSuccessCount += 1
+                            await advanceAfterAnswer()
                         }
-                        .buttonStyle(OutlineButtonStyle(compact: true))
-                        .disabled(appState.actionInFlight || !appState.canRunActions)
-                        .accessibilityLabel("Plan it differently")
-                        .accessibilityHint("Sends the plan back to the planner with your note")
-
-                        Button {
-                            let note = decisionNote
-                            Task {
-                                if await appState.declineDecision(
-                                    taskId: taskId,
-                                    cards: cards,
-                                    note: note,
-                                    onOpenOnMac: { showOpenOnMac = true }
-                                ) {
-                                    decisionNote = ""
-                                    actionSuccessCount += 1
-                                    await advanceAfterAnswer()
-                                }
-                            }
-                        } label: {
-                            Text("Decline")
-                                .font(.subheadline.weight(.medium))
-                                .foregroundStyle(ToolrollTheme.muted)
-                                .frame(minWidth: 80, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(appState.actionInFlight || !appState.canRunActions)
-                        .accessibilityLabel("Decline")
-                        .accessibilityHint("Declines or stops this task")
                     }
+                }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .controlSize(.large)
+                .lineLimit(1)
+                .fixedSize()
+                .disabled(appState.actionInFlight || !appState.canRunActions)
+                .accessibilityHint("Sends the plan back to the planner with your note")
+
+
+                if dynamicTypeSize >= .xxLarge {
+                    VStack(spacing: 8) { approve; replan }
+                } else {
+                    HStack(spacing: 10) { replan; approve }
                 }
             }
         }
@@ -735,17 +760,11 @@ struct TaskDetailView: View {
         if appState.actionInFlight {
             ProgressView().tint(ToolrollTheme.muted)
         } else {
-            ViewThatFits(in: .horizontal) {
-                if recommended {
-                    HStack {
-                        if glyph { Image(systemName: "faceid") }
-                        Text("Approve and build")
-                        Text("Recommended").font(.caption)
-                    }
-                    .fixedSize()
-                }
-                actionLabel("Approve and build", glyph: glyph)
+            HStack(spacing: 6) {
+                if glyph { Image(systemName: "faceid") }
+                Text("Approve and build").lineLimit(1)
             }
+            .font(.body.weight(.semibold))
         }
     }
 
@@ -1175,7 +1194,7 @@ struct TaskDetailView: View {
             ReplyText(text: showFullReport || !preview.clipped ? body : preview.text, font: .subheadline)
             if preview.clipped {
                 Button(showFullReport ? "Show less" : "Show full report") {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { showFullReport.toggle() }
+                    withAnimation(reduceMotion ? nil : .spring()) { showFullReport.toggle() }
                 }
                 .font(.footnote.weight(.semibold))
                 .foregroundStyle(ToolrollTheme.ink)
@@ -1388,10 +1407,12 @@ struct TaskDetailView: View {
 
                 VStack(spacing: 0) {
                     ForEach(Array(value.files.enumerated()), id: \.element.file) { index, entry in
-                        NavigationLink(value: Route.diff(DiffRoute(
-                            task: taskId, run: run, file: entry.file, path: entry.path,
-                            additions: entry.additions, deletions: entry.deletions
-                        ))) {
+                        Button {
+                            openRoute(.diff(DiffRoute(
+                                task: taskId, run: run, file: entry.file, path: entry.path,
+                                additions: entry.additions, deletions: entry.deletions
+                            )))
+                        } label: {
                             FileRow(entry: entry, protectedPaths: steps.value?.passkey?.protectedPaths ?? [])
                         }
                         .buttonStyle(.plain)
@@ -1629,10 +1650,10 @@ struct TaskDetailView: View {
 
             QuestionAnswers(question.options.map {
                 .init($0.id, $0.label, $0.consequence, recommended: $0.recommended, irreversible: !$0.reversible)
-            }, note: $answerNote) { id in
+            }) { id in
                 guard let option = question.options.first(where: { $0.id == id }) else { return }
                 if option.reversible { sendAnswer(question, option: option, confirm: false) }
-                else { confirmIrreversibleOption = option }
+                else { dismissKeyboard(); confirmIrreversibleOption = option }
             }
             .id(question.id)
             .disabled(isDemoDone || appState.isOffline || appState.actionInFlight || !appState.canRunActions)
@@ -1656,7 +1677,7 @@ struct TaskDetailView: View {
     /// Work when none waits. A failure never gets here: the card stays, with its note.
     private func advanceAfterAnswer() async {
         let nextId = await appState.nextWaiting(after: taskId)
-        var transaction = Transaction(animation: reduceMotion ? nil : .easeOut(duration: 0.2))
+        var transaction = Transaction(animation: reduceMotion ? nil : .spring())
         transaction.disablesAnimations = reduceMotion
         withTransaction(transaction) {
             if let nextId { replaceTaskRoute(nextId) } else { dismiss() }
@@ -1714,7 +1735,10 @@ struct TaskDetailView: View {
             caption("Clears the planner stop and tries planning again.")
         } else if cards.retry != nil || cards.failure != nil {
             HStack(spacing: 10) {
-                Button("With note") { showRetryNoteSheet = true }
+                Button("With note") {
+                    retryTarget = cards.retry
+                    writingRetry = true
+                }
                     .buttonStyle(OutlineButtonStyle())
                     .frame(maxWidth: 132)
                     .disabled(appState.actionInFlight || !appState.canRunActions)
@@ -1906,11 +1930,11 @@ struct TaskDetailView: View {
         layout {
             Group {
                 if let first = firstFileRoute {
-                    NavigationLink(value: Route.diff(first)) { Text("Review diff") }
-                        .buttonStyle(OutlineButtonStyle())
+                    Button("Review diff") { openRoute(.diff(first)) }
+                        .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.large)
                 } else {
                     Button("Review diff") { jumpToChanges(proxy) }
-                        .buttonStyle(OutlineButtonStyle())
+                        .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.large)
                         .disabled(diff.value?.files.isEmpty ?? true)
                 }
             }
@@ -1927,37 +1951,66 @@ struct TaskDetailView: View {
                         } else {
                             Task {
                                 let intent = ApprovalIntent.accept(task: taskId, runId: review.run, receiptDigest: review.receipt, note: nil, publish: false)
-                                if await appState.perform(intent) { actionSuccessCount += 1 }
+                                if await appState.perform(intent) {
+                                    actionSuccessCount += 1
+                                    doneToast = "Accepted"
+                                    withAnimation(.snappy(duration: 0.3)) { approvedFlash = true }
+                                    try? await Task.sleep(for: .milliseconds(reduceMotion ? 300 : 900))
+                                    approvedFlash = false
+                                }
                             }
                         }
                     } label: {
                         actionLabel(alwaysAsks != nil ? "Accept with passkey" : "Accept result", glyph: until == nil)
+                            .font(.body.weight(.semibold))
+                            .frame(maxWidth: .infinity)
                     }
-                    .modifier(PrimaryStyle(deliberate: alwaysAsks != nil))
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .controlSize(.large)
                     .disabled(appState.actionInFlight || !appState.canRunActions)
                 }
             }
         }
         .fixedSize(horizontal: false, vertical: true)
-        // Send back is always one tap away while a result waits, even when its diff has no files (a note alone goes).
-        if canSendBack, let review = steps.value?.review {
-            Button {
-                sendBackTarget = SendBackTarget(run: review.run, source: review.source)
-            } label: {
-                Text("Send back").lineLimit(1)
+        let prOffer: (String, FinishRequest)? = {
+            guard !isDemoDone, !appState.isOffline, !setupFirst,
+                  case .act(let label, let request, _, _)? = finishOffer, case .openPullRequest = request else { return nil }
+            return (label, request)
+        }()
+        let showCaption = !isDemoDone && steps.value?.review != nil && !appState.isOffline && !setupFirst
+        if showCaption || canSendBack || prOffer != nil {
+            HStack(alignment: .center, spacing: 8) {
+                if showCaption {
+                    caption(alwaysAsks?.caption ?? "Marks the task Complete. Nothing is published or deployed.")
+                        .accessibilityIdentifier("review.effect")
+                }
+                Spacer(minLength: 0)
+                if (canSendBack && steps.value?.review != nil) || prOffer != nil {
+                    Menu {
+                        if canSendBack, let review = steps.value?.review {
+                            Button("Send back", systemImage: "arrow.uturn.backward") {
+                                sendBackTarget = SendBackTarget(run: review.run, source: review.source)
+                            }
+                            .accessibilityHint("Sends this result back with your note, as one revision")
+                        }
+                        if let prOffer {
+                            Button(prOffer.0, systemImage: "arrow.triangle.pull") {
+                                dismissKeyboard(); finishItem = FinishSheetItem(request: prOffer.1)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .font(.title3)
+                            .foregroundStyle(ToolrollTheme.muted)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(appState.actionInFlight || !appState.canRunActions)
+                    .accessibilityLabel("More choices")
+                }
             }
-            .buttonStyle(OutlineButtonStyle(compact: true))
-            .disabled(appState.actionInFlight || !appState.canRunActions)
-            .accessibilityHint("Sends this result back with your note, as one revision")
-        }
-        if !isDemoDone, !appState.isOffline, !setupFirst, case .act(let label, let request, _, _)? = finishOffer, case .openPullRequest = request {
-            Button { finishItem = FinishSheetItem(request: request) } label: { Text(label).lineLimit(1).minimumScaleFactor(0.85) }
-                .buttonStyle(OutlineButtonStyle(compact: true))
-                .disabled(appState.actionInFlight || !appState.canRunActions)
-        }
-        if !isDemoDone, steps.value?.review != nil, !appState.isOffline, !setupFirst {
-            caption(alwaysAsks?.caption ?? "Marks the task Complete. Nothing is published or deployed.")
-                .accessibilityIdentifier("review.effect")
         }
     }
 
@@ -1966,9 +2019,43 @@ struct TaskDetailView: View {
         !isDemoDone && !appState.isOffline && (appState.isDemoMode || appState.macFeatures?.contains(WorkFeature.flag) == true)
     }
 
-    /// Sends the review's comments and note back for the result pinned at the tap (the same `task.revise` the diff
-    /// screen sends), then opens the revision.
+    private var retryComposer: some View {
+        let note = retryNote.trimmingCharacters(in: .whitespacesAndNewlines)
+        let current = steps.value?.retry == retryTarget && (retryTarget != nil || steps.value?.failure != nil)
+        return VStack(alignment: .leading, spacing: 6) {
+            if !current {
+                Text("This attempt changed. Close the note and review the task.")
+                    .font(.footnote).foregroundStyle(ToolrollTheme.danger)
+            } else if let notice {
+                NoticeView(notice: notice, verb: .approve)
+            } else if let suggestion = steps.value?.failure?.suggestion, !suggestion.isEmpty {
+                ScrollView { Text(verbatim: suggestion).frame(maxWidth: .infinity, alignment: .leading) }
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .frame(maxHeight: 72).scrollBounceBehavior(.basedOnSize)
+            }
+            InlineComposer(text: $retryNote, prompt: "Note for the next attempt", action: "Retry",
+                           busy: appState.actionInFlight, enabled: current && !note.isEmpty && appState.canRunActions,
+                           cancel: { writingRetry = false }) {
+                let target = retryTarget
+                Task {
+                    if await appState.requeueTask(taskId: taskId, run: target?.run, digest: target?.digest, note: note) {
+                        writingRetry = false
+                        retryNote = ""
+                        actionSuccessCount += 1
+                    }
+                }
+            }
+        }
+        .composerDock()
+    }
+
+    private func isCurrent(_ target: SendBackTarget) -> Bool {
+        guard let review = steps.value?.review else { return false }
+        return review.run == target.run && review.source == target.source
+    }
+
     private func sendBack(_ target: SendBackTarget) async {
+        guard isCurrent(target) else { return }
         let review = DiffReviews.shared.review(task: taskId, run: target.run, app: appState)
         guard let result = await review.sendBack(source: target.source, app: appState) else { return }
         sendBackTarget = nil
@@ -1986,7 +2073,7 @@ struct TaskDetailView: View {
             ApprovalsNeedPasskeyCard(appState: appState)
         } else {
             FinishDock(offer: offer, enabled: !appState.actionInFlight && appState.canRunActions, hasHandoff: handoffURL != nil,
-                       onAct: { finishItem = FinishSheetItem(request: $0) }, onOpenOnMac: { showOpenOnMac = true })
+                       onAct: { dismissKeyboard(); finishItem = FinishSheetItem(request: $0) }, onOpenOnMac: { showOpenOnMac = true })
         }
     }
 
@@ -2051,7 +2138,7 @@ struct TaskDetailView: View {
     }
 
     private func jumpToChanges(_ proxy: ScrollViewProxy) {
-        withAnimation(.snappy) { proxy.scrollTo("changes", anchor: .top) }
+        withAnimation(interactionSpring) { proxy.scrollTo("changes", anchor: .top) }
     }
 
     // MARK: Bits
@@ -2352,69 +2439,6 @@ private struct ExceptionAcceptSheet: View {
     }
 }
 
-private struct RetryWithNoteSheet: View {
-    let title: String
-    let suggestion: String?
-    let inFlight: Bool
-    let onSubmit: (String) -> Void
-    @State private var note = ""
-    @Environment(\.dismiss) private var dismiss
-
-    private var trimmed: String { note.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if let suggestion, !suggestion.isEmpty {
-                        VStack(alignment: .leading, spacing: 4) {
-                            SectionLabel("Suggestion")
-                            Text(verbatim: suggestion)
-                                .font(.footnote)
-                                .foregroundStyle(ToolrollTheme.body)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        .padding(14)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .card()
-                    }
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Note for the next attempt")
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(ToolrollTheme.ink)
-                        TextField("For example: run npm ci first, or skip the flaky webkit check.", text: $note, axis: .vertical)
-                            .lineLimit(4...8)
-                            .padding(.horizontal, 14)
-                            .padding(.vertical, 12)
-                            .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(ToolrollTheme.controlLine, lineWidth: 1))
-                        Text("Queued with the retry as steering guidance for the builder.")
-                            .font(.caption)
-                            .foregroundStyle(ToolrollTheme.muted)
-                    }
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 12)
-            }
-            .background(ToolrollTheme.paper.ignoresSafeArea())
-            .safeAreaInset(edge: .bottom) {
-                Button("Retry with note") { onSubmit(trimmed) }
-                    .buttonStyle(SignalButtonStyle())
-                    .disabled(trimmed.isEmpty || inFlight)
-                    .padding(.horizontal, 20)
-                    .padding(.vertical, 12)
-                    .background(ToolrollTheme.paper)
-            }
-            .navigationTitle("Retry build")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-            }
-        }
-        .presentationDetents([.medium, .large])
-    }
-}
-
 private struct FileRow: View {
     let entry: ResultDiffEntry
     var protectedPaths: [String] = []
@@ -2692,7 +2716,7 @@ private struct ZoomableShot<Content: View>: View {
                         .onEnded { _ in dragged = offset })
             )
             .onTapGesture(count: 2) {
-                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                withAnimation(reduceMotion ? nil : .spring()) {
                     let zoomed = scale > 1
                     scale = zoomed ? 1 : 2
                     settled = scale
@@ -2782,5 +2806,43 @@ struct ResultCheckDisclosure: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .card()
         .accessibilityHint("Shows the check's output")
+    }
+}
+
+/// A short confirmation that something you decided went through: a check that draws in, on glass.
+struct DoneToast: View {
+    let text: String
+    @State private var drawn = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Group {
+                if #available(iOS 26.0, *), !reduceMotion {
+                    Image(systemName: "checkmark.circle.fill").symbolEffect(.drawOn, isActive: !drawn)
+                } else {
+                    Image(systemName: "checkmark.circle.fill")
+                }
+            }
+            .font(.title3)
+            .foregroundStyle(ToolrollTheme.success)
+            Text(text).font(.subheadline.weight(.semibold)).foregroundStyle(ToolrollTheme.ink)
+        }
+        .padding(.horizontal, 18)
+        .padding(.vertical, 12)
+        .modifier(DoneToastGlass())
+        .onAppear { withAnimation(.smooth(duration: 0.45)) { drawn = true } }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isStaticText)
+    }
+}
+
+private struct DoneToastGlass: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular, in: Capsule())
+        } else {
+            content.background(.regularMaterial, in: Capsule()).shadow(color: .black.opacity(0.12), radius: 10, y: 3)
+        }
     }
 }

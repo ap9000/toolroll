@@ -37,11 +37,7 @@ struct StepUpConfirmationSheet: View {
                     .font(.system(size: 12.5))
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
-                    .background(ToolrollPalette.ground, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .strokeBorder(ToolrollPalette.inputLine, lineWidth: 1)
-                    )
+                    .background(ToolrollPalette.field, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                     .onSubmit {
                         guard !passwordDraft.isEmpty && !isBusy else { return }
                         submitPassword()

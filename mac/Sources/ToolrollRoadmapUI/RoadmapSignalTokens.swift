@@ -6,6 +6,7 @@ public enum RoadmapSignal {
     public static let ground = DesignTokens.surfaceWindow
     public static let paper = DesignTokens.surfaceCell
     public static let raised = DesignTokens.surfaceRaised
+    public static let field = DesignTokens.surfaceField
     public static let ink = DesignTokens.textPrimary
     public static let inverseInk = DesignTokens.tintOnAction
     public static let muted = DesignTokens.textSecondary

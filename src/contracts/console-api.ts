@@ -315,6 +315,11 @@ export const CONSOLE_FORMS = {
   coordinatorProposal: formContract("POST /proposals/<id>/confirm|dismiss", ["return", "confirm"]),
   // The engine API's send is the same message, read the same way (a JSON body becomes these fields).
   chat: formContract("POST /chat, /engine/chat/send", ["task", "project", "result", "mode", "request", "request-session", "message", "images", "attachmentIds", "attachments", "instant", "token"]),
+  // Chat v2: a lead's open question answered or dismissed in its thread, and a question's saved answer in the tray
+  // (a JSON body becomes these fields; approvals are never saved).
+  chatAsk: formContract("POST /engine/chat/ask/<id>/answer|dismiss", ["option", "text"]),
+  chatTrayDraft: formContract("POST /engine/chat/tray/draft, /engine/chat/tray/draft/remove", ["need", "payload"]),
+  chatThreadRead: formContract("POST /engine/chat/thread/<key>/read", ["key", "at"]),
   chatAttachment: formContract("POST /chat/attachments", ["filename", "mime", "dataBase64"]),
   chatFile: formContract("POST /chat/file/<id>", ["token"]),
   chatAck: formContract("POST /chat/ack/<id>", ["token", "nonce"]),

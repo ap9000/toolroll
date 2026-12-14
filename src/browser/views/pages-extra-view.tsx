@@ -2219,7 +2219,7 @@ export function DemoChatView({ view }: { view: BrowserDemoChatView }) {
           <textarea id="demo-message" name="message" rows={1} maxLength={500} placeholder="Ask for a change" required aria-describedby="demo-composer-hint" onKeyDown={onComposerKeyDown} />
           <div className="demo-composer-bar">
             <span id="demo-composer-hint">Enter to send · Shift + Enter for a new line</span>
-            <button type="submit" className="demo-primary demo-send" aria-label="Send">Send</button>
+            <button type="submit" className="demo-primary demo-send" aria-label="Send" title="Send"><KIcon name="send" /></button>
           </div>
         </div>
       </PostForm>

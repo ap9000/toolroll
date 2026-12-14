@@ -5,11 +5,13 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "535da8f17758ceb7fbf8570a60a7a83d1396c01886edaf3de5b33a388a20566c";
+    "d7632d1bf2fc13cf349983639c701eee915b72803fe11f7296ec26f75ec02be4";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
     "automations",
+    "chatThread",
+    "chatTray",
     "decideDeck",
     "directChatAttached",
     "directChatDetail",
@@ -2349,6 +2351,182 @@ pub struct DecideDeck {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_cursor: Option<String>,
     pub cards: Vec<DecideCard>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrayAnswer {
+    pub option: Option<i64>,
+    pub text: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct TrayDraft {
+    pub payload: TrayAnswer,
+    pub updated_at: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct TrayItem {
+    pub id: String,
+    pub authority: String,
+    pub title: String,
+    pub line: Option<String>,
+    pub project: Option<String>,
+    pub at: Option<String>,
+    pub href: String,
+    pub route: Option<String>,
+    pub options: Vec<String>,
+    pub saveable: bool,
+    pub thread_key: Option<String>,
+    pub lead: Option<String>,
+    pub card: Option<DecideCard>,
+    pub draft: Option<TrayDraft>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct TrayCounts {
+    pub needs_you: i64,
+    pub chat: i64,
+    pub approvals: i64,
+    pub questions: i64,
+    pub total: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ChatTray {
+    pub version: u32,
+    pub generated_at: String,
+    pub project: Option<String>,
+    pub thread_key: Option<String>,
+    pub items: Vec<TrayItem>,
+    pub counts: TrayCounts,
+    pub stale_drafts: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum ThreadSender {
+    Person {
+        name: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Lead {
+        lead_id: Option<String>,
+        name: String,
+    },
+    Agent {
+        provider: String,
+        model: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum ThreadBlock {
+    Paragraph {
+        lines: Vec<Vec<RoadmapMarkdownInline>>,
+    },
+    List {
+        ordered: bool,
+        items: Vec<RoadmapMarkdownListItem>,
+    },
+    Code {
+        lang: String,
+        code: String,
+    },
+    Steer {
+        path: String,
+        line: String,
+        removed: bool,
+        run: String,
+        code: String,
+        comment: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadAttachment {
+    pub id: String,
+    pub filename: String,
+    pub mime: String,
+    pub bytes: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum ThreadItem {
+    Message {
+        key: String,
+        sender: ThreadSender,
+        text: String,
+        at: String,
+        origin: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pending: Option<bool>,
+        blocks: Vec<ThreadBlock>,
+        cards: Vec<LeadCard>,
+        attachments: Vec<ThreadAttachment>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Aside {
+        key: String,
+        sender: ThreadSender,
+        text: String,
+        at: String,
+        reply_to: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Pin {
+        key: String,
+        pin_kind: String,
+        sender: ThreadSender,
+        text: String,
+        at: String,
+        edited_at: String,
+        revision: i64,
+    },
+    #[serde(rename_all = "camelCase")]
+    Decision {
+        key: String,
+        anchor_id: i64,
+        decision_kind: String,
+        ref_id: String,
+        under_message_key: Option<String>,
+        question: String,
+        options: Vec<String>,
+        state: String,
+        answered_by: Option<String>,
+        at: String,
+        href: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThreadReadMark {
+    pub key: String,
+    pub at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ChatThread {
+    pub version: u32,
+    pub thread: String,
+    pub threads: Vec<String>,
+    pub role: String,
+    pub lead_name: String,
+    pub items: Vec<ThreadItem>,
+    pub older: Option<String>,
+    pub newer: Option<String>,
+    pub read_mark: Option<ThreadReadMark>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

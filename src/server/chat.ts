@@ -77,7 +77,7 @@ import { loadOrCreateVapidKeys,loadVapidKeys,validatePushEndpoint } from "../pus
 import {
 parseResultTab
 } from "../result-review.js";
-import type { ChatConfig, ChatTurn, CoordinatorProposal, Decision, DirectChatProviderId, LeadSession } from "../store.js";
+import type { ChatConfig, ChatTurn, CoordinatorProposal, Decision, DirectChatProviderId, LeadSession, LeadThread } from "../store.js";
 import {
 resolveChatDailyTurns,
 type Store
@@ -93,7 +93,8 @@ import { requestContext } from "./request-context.js";
 import { type Chrome,type Screen } from "./screen.js";
 import { chatMoney } from "./chrome-helpers.js";
 import { refuse } from "./refuse.js";
-import { chatPanelResultHref,chatReturnWithLatest,chatRefusal,chatReturnWithSaid,projectChatHref,redirect,respond,safeChatReturn,safeReturn,taskChatHref,taskHref } from "./http.js";
+import { chatPanelResultHref,chatReturnWithLatest,chatRefusal,chatReturnWithSaid,jsonBodyOf,projectChatHref,redirect,respond,safeChatReturn,safeReturn,taskChatHref,taskHref } from "./http.js";
+import { rereadBrowser } from "./live.js";
 import { coordinatorProposalData,decisionsFor,leadBrowserMessages,leadChatVersion,NOT_STARTED_SESSION,PHONE_CARD_FACT,replacedBrowserMessages,TASK_COMPOSER_MODES,taskChatFocusData,teamProposalCardData,type AssignmentChatSnapshot,type ChatEnablement,type LeadThreadRows,type LiveTurn,type TaskChatFocus,type TaskComposerMode } from "./chat-projection.js";
 import { type ProjectPeek } from "../task-projection.js";
 import { hardBlockerOf,homePhaseWords,owedAcceptanceOf,resultPanelData } from "../result-projection.js";
@@ -1442,6 +1443,93 @@ export function createChatHandlers(
   }
   const chatSend = (ctx: HandlerContext): Promise<void> => sendLeadMessage(ctx, { forceJson: false, allowBearer: false });
   const engineChatSend = (ctx: HandlerContext): Promise<void> => sendLeadMessage(ctx, { forceJson: true, allowBearer: true });
+
+  // ---- The lead's questions answered from the Needs-you tray (chat-v2.md V2-B1) ------------------------------------
+  // An answer is the person's own next message in the thread that asked, through the same door as anything they type
+  // (sendLeadMessage): the same standing, session, queue and refusals. Only the person the lead asked may answer, only
+  // while the question is open and the thread it was asked in is still their live one; nothing else is read from the
+  // body, so no approval, nonce or digest rides along.
+  const askSaid = (response: HandlerContext["response"], status: number, said: string): void => respond(response, status, "application/json", JSON.stringify({ ok: false, said }));
+  /** The signed-in approver as they stand now, or null after the refusal was sent. */
+  function proveApprover(ctx: HandlerContext): { name: string } | null {
+    const { who, request, response } = ctx;
+    if (who.via === "cookie") {
+      const current = rereadBrowser(runtime, request, who);
+      if (current === null || current.role !== "approver") { askSaid(response, 403, "Sign in as an approver to answer the Lead."); return null; }
+      return { name: current.name };
+    }
+    const account = store.accountOf(who.name);
+    if (who.via !== "bearer" || account === null || account.revokedAt !== null || account.generation !== who.generation || account.role !== "approver" || who.principal?.scope !== "act") {
+      askSaid(response, 403, "Sign in as an approver to answer the Lead."); return null;
+    }
+    return { name: who.name };
+  }
+  /** The thread's project: its project scope, or its task's project; null for the central thread. */
+  const threadProjectOf = (thread: LeadThread): string | null =>
+    thread.scope.kind === "project" ? thread.scope.key : thread.scope.kind === "task" ? store.lookupRef(thread.scope.key)?.repo ?? null : null;
+  /** The question named in the path as this caller may act on it, or null after the refusal was sent. The route admits
+   * as /engine/chat/send does; the same is proved again here, at the moment of use: no project-limited person or
+   * project-limited token, and the thread's project visible to this caller and within their access now. */
+  function askOf(ctx: HandlerContext, person: { name: string }): { turn: number; found: ReturnType<Store["leadAskState"]>; thread: LeadThread } | null {
+    const { url, response, now, who } = ctx;
+    const turn = Number(url.pathname.split("/")[4]);
+    const leadTurn = Number.isSafeInteger(turn) ? store.getLeadTurn(turn) : null;
+    const ask = leadTurn === null ? null : store.leadAsk(turn);
+    // Someone else's question is no question of this person's: the same words as none.
+    if (leadTurn === null || ask === null || leadTurn.approver !== person.name) { askSaid(response, 404, "No such question."); return null; }
+    const thread = store.getLeadThread(ask.thread);
+    if (thread === null) { askSaid(response, 404, "No such question."); return null; }
+    const project = threadProjectOf(thread);
+    const limited = runtime.restricted() || store.accountOf(person.name)?.projects !== null || (who.via === "bearer" && who.principal?.projects != null);
+    if (limited || (project !== null && (!visible(project) || !managedRepos().includes(project) || !store.accountCanAccess(person.name, project)))) {
+      askSaid(response, 403, "This area requires instance access. Your account operates within its assigned projects.");
+      return null;
+    }
+    return { turn, found: store.leadAskState(turn, now), thread };
+  }
+  async function engineChatAskAnswer(ctx: HandlerContext): Promise<void> {
+    const { response, now } = ctx;
+    const person = proveApprover(ctx);
+    if (person === null) return;
+    const named = askOf(ctx, person);
+    if (named === null) return;
+    const { turn, found, thread } = named;
+    if (found.state !== "open") return askSaid(response, 409, found.state === "answered" ? "This question was already answered." : "This question expired. If it still matters, say it in the thread.");
+    if (store.handle.prepare("SELECT 1 FROM team_conversation WHERE thread = ?").get(thread.id) !== undefined) return askSaid(response, 409, "Answer this question in its shared thread.");
+    if (thread.closedAt !== null || store.liveLeadThreadFor(person.name, thread.scope)?.id !== thread.id) return askSaid(response, 409, "That question belongs to an earlier conversation. Open the thread to continue.");
+    const raw = jsonBodyOf(ctx.posted);
+    if (raw === null || !raw.ok) return askSaid(response, 400, "Send the answer as JSON: an option number or your own words.");
+    const keys = Object.keys(raw.data);
+    const option = raw.data["option"], words = raw.data["text"];
+    const chosen = keys.length === 1 && keys[0] === "option" && typeof option === "number" && Number.isInteger(option) && option >= 0 && option < found.ask.options.length ? found.ask.options[option]! : null;
+    const typed = keys.length === 1 && keys[0] === "text" && typeof words === "string" && words.trim() !== "" && words.length <= 4_000 ? words.trim() : null;
+    if (chosen === null && typed === null) return askSaid(response, 400, "Send the answer as JSON: an option number or your own words.");
+    const posted = new URLSearchParams({ message: chosen ?? typed! });
+    if (thread.scope.kind === "task") posted.set("task", thread.scope.key);
+    if (thread.scope.kind === "project") posted.set("project", thread.scope.key);
+    await sendLeadMessage({ ...ctx, posted }, { forceJson: true, allowBearer: true });
+    // Sent: the question is answered by that message, and a saved answer for it is spent.
+    if (store.leadAskState(turn, now).state === "answered") store.handle.prepare("DELETE FROM tray_draft WHERE account = ? AND need_id = ?").run(person.name, `ask:${turn}`);
+  }
+  async function engineChatAskDismiss(ctx: HandlerContext): Promise<void> {
+    const { response, now } = ctx;
+    const person = proveApprover(ctx);
+    if (person === null) return;
+    const named = askOf(ctx, person);
+    if (named === null) return;
+    const raw = jsonBodyOf(ctx.posted);
+    if (raw !== null && (!raw.ok || Object.keys(raw.data).length !== 0)) return askSaid(response, 400, "A dismissal takes no body.");
+    const { turn, thread } = named;
+    const team = store.handle.prepare("SELECT id FROM team_conversation WHERE thread = ?").get(thread.id);
+    const threadKey = team === undefined ? `lead:${thread.id}` : `team:${String(team["id"])}`;
+    // Dismissed in the tray only: the lead is told nothing, the question stays in the thread, and it leaves the tray.
+    store.transact(() => {
+      store.handle.prepare(`INSERT INTO decision_anchor (kind, ref, thread_key, under_message_key, created_at, dismissed_at, dismissed_by) VALUES ('lead_ask', ?, ?, NULL, ?, ?, ?)
+        ON CONFLICT(kind, ref) DO UPDATE SET dismissed_at = excluded.dismissed_at, dismissed_by = excluded.dismissed_by`).run(String(turn), threadKey, now.toISOString(), now.toISOString(), person.name);
+      store.handle.prepare("DELETE FROM tray_draft WHERE account = ? AND need_id = ?").run(person.name, `ask:${turn}`);
+    });
+    respond(response, 200, "application/json", JSON.stringify({ ok: true }));
+  }
   async function chatFile(ctx: HandlerContext): Promise<void> {
     const { url, who, response, now, posted } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.chatFile);
@@ -1934,6 +2022,8 @@ export function createChatHandlers(
     "chat.send": chatSend,
     "chat.attachments": chatUploadAttachment,
     "engine.chat.send": engineChatSend,
+    "engine.chat.ask-answer": engineChatAskAnswer,
+    "engine.chat.ask-dismiss": engineChatAskDismiss,
     "engine.chat.reorder": reorderLead,
     "engine.chat.take-back": engineChatTakeBack,
     "chat.file": chatFile,
@@ -2057,6 +2147,9 @@ function leadScreenData(chrome: Chrome, data: LeadThreadRows & {
         project: chatProject,
         failure: data.pending === null ? data.failure ?? null : null,
         ...(data.previous == null ? {} : { previous: { messages: replacedBrowserMessages(data.previous) } }),
+        // Chat v2: the thread's key for the timeline window, and where this person has read to (the unread hairline).
+        threadKey: data.thread == null ? null : `lead:${data.thread}`,
+        readMark: data.readMark ?? null,
       },
       focus: data.focusTask === null ? null : taskChatFocusData(data.focusTask, data.csrf, requestContext.getStore()?.workspaceRead === true, data.pending !== null),
       result: data.resultPanelData ?? null,

@@ -68,9 +68,9 @@
   --so-live: #0d74ce;
   --so-success: #218358;
   --so-danger: #c4320a;
-  --so-field: #ececec;
-  --so-composer: #f2f2f2;
-  --so-composer-control: #dcdcdc;
+  --so-field: rgba(118,118,128,.14);
+  --so-composer: rgba(118,118,128,.14);
+  --so-composer-control: #dcdcdf;
   --so-code-bg: #fafafa;
   --so-line: #e6e6e6;
   --so-accent-hover: var(--tr-tint-action);
@@ -331,9 +331,9 @@
   --so-live: #70b8ff;
   --so-success: #3dd68c;
   --so-danger: #ff977d;
-  --so-field: #232323;
-  --so-composer: #242424;
-  --so-composer-control: #333333;
+  --so-field: rgba(255,255,255,.085);
+  --so-composer: rgba(255,255,255,.085);
+  --so-composer-control: #3a3a3a;
   --so-code-bg: #111111;
   --so-line: #262626;
   --so-danger-soft: rgb(255 151 125 / .12);
@@ -430,9 +430,9 @@
   --so-live: #70b8ff;
   --so-success: #3dd68c;
   --so-danger: #ff977d;
-  --so-field: #232323;
-  --so-composer: #242424;
-  --so-composer-control: #333333;
+  --so-field: rgba(255,255,255,.085);
+  --so-composer: rgba(255,255,255,.085);
+  --so-composer-control: #3a3a3a;
   --so-code-bg: #111111;
   --so-line: #262626;
   --so-danger-soft: rgb(255 151 125 / .12);

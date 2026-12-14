@@ -732,6 +732,9 @@ export function coordinatorProposalData(proposal: CoordinatorProposal, now: Date
 export type LeadThreadRows = {
   failure?: string | null;
   previous?: ReplacedThread | null;
+  /** Chat v2: the lead thread the rows came from, and where this person has read to in it. */
+  thread?: number | null;
+  readMark?: { key: string; at: string } | null;
   messages: LeadMessage[];
   proposals: LeadProposal[];
   decisions: Map<number, Decision>;

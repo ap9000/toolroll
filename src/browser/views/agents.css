@@ -90,7 +90,7 @@
 .agents-inspector-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding-right: 2px; }
 .agents-inspector-steer { display: flex; flex-direction: column; gap: 6px; padding-top: 10px; border-top: 1px solid var(--so-line); }
 .agents-inspector-steer-row { display: flex; align-items: flex-end; gap: 8px; }
-[data-view] .agents-inspector-steer-input, .agents-inspector-steer-input { flex: 1 1 auto; min-width: 0; min-height: 38px; max-height: 120px; resize: vertical; padding: 8px 10px; border: 1px solid var(--so-input-line); border-radius: var(--so-radius-md); background: var(--so-raised); color: var(--so-ink); font: 400 13px/1.45 var(--so-font-sans); }
+[data-view] .agents-inspector-steer-input, .agents-inspector-steer-input { flex: 1 1 auto; min-width: 0; min-height: 38px; max-height: 120px; resize: vertical; padding: 8px 10px; border: 1px solid transparent; border-radius: var(--so-radius-md); background: var(--so-field); color: var(--so-ink); font: 400 13px/1.45 var(--so-font-sans); }
 [data-view] .agents-inspector-steer-input:focus-visible, .agents-inspector-steer-input:focus-visible { outline: 2px solid var(--so-signal); outline-offset: 1px; border-color: var(--so-signal); }
 [data-view] .agents-inspector-steer-send, .agents-inspector-steer-send { height: 38px; padding: 0 14px; border: 1px solid var(--so-signal); border-radius: var(--so-radius-md); background: var(--so-signal); color: var(--so-on-signal); font: 500 12.5px/1 var(--so-font-sans); cursor: pointer; flex: none; }
 [data-view] .agents-inspector-steer-send:disabled, .agents-inspector-steer-send:disabled { opacity: .45; cursor: default; }

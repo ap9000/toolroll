@@ -145,7 +145,6 @@ final class VoiceInputController {
         recognitionRequest = request
         audioEngine = engine
         isListening = true
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
 
         inputNode.removeTap(onBus: 0)
         inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak request, weak self] buffer, _ in
@@ -298,6 +297,6 @@ struct VoiceListeningBanner: View {
             }
         }
         .frame(height: 16)
-        .animation(.linear(duration: 0.08), value: controller.audioLevel)
+        .animation(interactionSpring, value: controller.audioLevel)
     }
 }

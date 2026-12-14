@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "535da8f17758ceb7fbf8570a60a7a83d1396c01886edaf3de5b33a388a20566c"
+    public static let engineContractDigest = "d7632d1bf2fc13cf349983639c701eee915b72803fe11f7296ec26f75ec02be4"
     public static let engineAPIVersion = 1
 }
 
@@ -4086,6 +4086,315 @@ public struct DecideDeckResponse: Codable, Equatable, Sendable {
         self.hasMore = hasMore
         self.nextCursor = nextCursor
         self.cards = cards
+    }
+}
+
+public struct TrayAnswer: Codable, Equatable, Sendable {
+    public let option: Int?
+    public let text: String?
+
+    public init(option: Int? = nil, text: String? = nil) {
+        self.option = option
+        self.text = text
+    }
+}
+
+public struct TrayDraft: Codable, Equatable, Sendable {
+    public let payload: TrayAnswer
+    public let updatedAt: String
+    public let expiresAt: String
+
+    public init(payload: TrayAnswer, updatedAt: String, expiresAt: String) {
+        self.payload = payload
+        self.updatedAt = updatedAt
+        self.expiresAt = expiresAt
+    }
+}
+
+public struct TrayItem: Codable, Equatable, Sendable {
+    public let id: String
+    public let authority: String
+    public let title: String
+    public let line: String?
+    public let project: String?
+    public let at: String?
+    public let href: String
+    public let route: String?
+    public let options: [String]
+    public let saveable: Bool
+    public let threadKey: String?
+    public let lead: String?
+    public let card: DecideCard?
+    public let draft: TrayDraft?
+
+    public init(id: String, authority: String, title: String, line: String? = nil, project: String? = nil, at: String? = nil, href: String, route: String? = nil, options: [String] = [], saveable: Bool, threadKey: String? = nil, lead: String? = nil, card: DecideCard? = nil, draft: TrayDraft? = nil) {
+        self.id = id
+        self.authority = authority
+        self.title = title
+        self.line = line
+        self.project = project
+        self.at = at
+        self.href = href
+        self.route = route
+        self.options = options
+        self.saveable = saveable
+        self.threadKey = threadKey
+        self.lead = lead
+        self.card = card
+        self.draft = draft
+    }
+}
+
+public struct TrayCounts: Codable, Equatable, Sendable {
+    public let needsYou: Int
+    public let chat: Int
+    public let approvals: Int
+    public let questions: Int
+    public let total: Int
+
+    public init(needsYou: Int, chat: Int, approvals: Int, questions: Int, total: Int) {
+        self.needsYou = needsYou
+        self.chat = chat
+        self.approvals = approvals
+        self.questions = questions
+        self.total = total
+    }
+}
+
+public struct ChatTrayResponse: Codable, Equatable, Sendable {
+    public let version: Int
+    public let generatedAt: String
+    public let project: String?
+    public let threadKey: String?
+    public let items: [TrayItem]
+    public let counts: TrayCounts
+    public let staleDrafts: [String]
+
+    public init(version: Int = 1, generatedAt: String, project: String? = nil, threadKey: String? = nil, items: [TrayItem] = [], counts: TrayCounts, staleDrafts: [String] = []) {
+        self.version = version
+        self.generatedAt = generatedAt
+        self.project = project
+        self.threadKey = threadKey
+        self.items = items
+        self.counts = counts
+        self.staleDrafts = staleDrafts
+    }
+}
+
+public enum ThreadSender: Codable, Equatable, Sendable {
+    case person(name: String)
+    case lead(leadId: String?, name: String)
+    case agent(provider: String, model: String?)
+    case other(String)
+
+    private enum CodingKeys: String, CodingKey { case kind, name, leadId, provider, model }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try c.decode(String.self, forKey: .kind)
+        switch kind {
+        case "person":
+            self = .person(name: try c.decode(String.self, forKey: .name))
+        case "lead":
+            self = .lead(leadId: try c.decodeIfPresent(String.self, forKey: .leadId), name: try c.decode(String.self, forKey: .name))
+        case "agent":
+            self = .agent(provider: try c.decode(String.self, forKey: .provider), model: try c.decodeIfPresent(String.self, forKey: .model))
+        default: self = .other(kind)
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .person(let name):
+            try c.encode("person", forKey: .kind)
+            try c.encode(name, forKey: .name)
+        case .lead(let leadId, let name):
+            try c.encode("lead", forKey: .kind)
+            try c.encodeIfPresent(leadId, forKey: .leadId)
+            try c.encode(name, forKey: .name)
+        case .agent(let provider, let model):
+            try c.encode("agent", forKey: .kind)
+            try c.encode(provider, forKey: .provider)
+            try c.encodeIfPresent(model, forKey: .model)
+        case .other(let kind):
+            try c.encode(kind, forKey: .kind)
+        }
+    }
+}
+
+public enum ThreadBlock: Codable, Equatable, Sendable {
+    case paragraph(lines: [[RoadmapMarkdownInline]])
+    case list(ordered: Bool, items: [RoadmapMarkdownListItem])
+    case code(lang: String, code: String)
+    case steer(path: String, line: String, removed: Bool, run: String, code: String, comment: String)
+    case other(String)
+
+    private enum CodingKeys: String, CodingKey { case kind, lines, ordered, items, lang, code, path, line, removed, run, comment }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try c.decode(String.self, forKey: .kind)
+        switch kind {
+        case "paragraph":
+            self = .paragraph(lines: try c.decode([[RoadmapMarkdownInline]].self, forKey: .lines))
+        case "list":
+            self = .list(ordered: try c.decode(Bool.self, forKey: .ordered), items: try c.decode([RoadmapMarkdownListItem].self, forKey: .items))
+        case "code":
+            self = .code(lang: try c.decode(String.self, forKey: .lang), code: try c.decode(String.self, forKey: .code))
+        case "steer":
+            self = .steer(path: try c.decode(String.self, forKey: .path), line: try c.decode(String.self, forKey: .line), removed: try c.decode(Bool.self, forKey: .removed), run: try c.decode(String.self, forKey: .run), code: try c.decode(String.self, forKey: .code), comment: try c.decode(String.self, forKey: .comment))
+        default: self = .other(kind)
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .paragraph(let lines):
+            try c.encode("paragraph", forKey: .kind)
+            try c.encode(lines, forKey: .lines)
+        case .list(let ordered, let items):
+            try c.encode("list", forKey: .kind)
+            try c.encode(ordered, forKey: .ordered)
+            try c.encode(items, forKey: .items)
+        case .code(let lang, let code):
+            try c.encode("code", forKey: .kind)
+            try c.encode(lang, forKey: .lang)
+            try c.encode(code, forKey: .code)
+        case .steer(let path, let line, let removed, let run, let code, let comment):
+            try c.encode("steer", forKey: .kind)
+            try c.encode(path, forKey: .path)
+            try c.encode(line, forKey: .line)
+            try c.encode(removed, forKey: .removed)
+            try c.encode(run, forKey: .run)
+            try c.encode(code, forKey: .code)
+            try c.encode(comment, forKey: .comment)
+        case .other(let kind):
+            try c.encode(kind, forKey: .kind)
+        }
+    }
+}
+
+public struct ThreadAttachment: Codable, Equatable, Sendable {
+    public let id: String
+    public let filename: String
+    public let mime: String
+    public let bytes: Int
+
+    public init(id: String, filename: String, mime: String, bytes: Int) {
+        self.id = id
+        self.filename = filename
+        self.mime = mime
+        self.bytes = bytes
+    }
+}
+
+public enum ThreadItem: Codable, Equatable, Sendable {
+    case message(key: String, sender: ThreadSender, text: String, at: String, origin: String, pending: Bool?, blocks: [ThreadBlock], cards: [LeadChatCard], attachments: [ThreadAttachment])
+    case aside(key: String, sender: ThreadSender, text: String, at: String, replyTo: String?)
+    case pin(key: String, pinKind: String, sender: ThreadSender, text: String, at: String, editedAt: String, revision: Int)
+    case decision(key: String, anchorId: Int, decisionKind: String, refId: String, underMessageKey: String?, question: String, options: [String], state: String, answeredBy: String?, at: String, href: String?)
+    case other(String)
+
+    private enum CodingKeys: String, CodingKey { case kind, key, sender, text, at, origin, pending, blocks, cards, attachments, replyTo, pinKind, editedAt, revision, anchorId, decisionKind, refId, underMessageKey, question, options, state, answeredBy, href }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try c.decode(String.self, forKey: .kind)
+        switch kind {
+        case "message":
+            self = .message(key: try c.decode(String.self, forKey: .key), sender: try c.decode(ThreadSender.self, forKey: .sender), text: try c.decode(String.self, forKey: .text), at: try c.decode(String.self, forKey: .at), origin: try c.decode(String.self, forKey: .origin), pending: try c.decodeIfPresent(Bool.self, forKey: .pending), blocks: try c.decode([ThreadBlock].self, forKey: .blocks), cards: try c.decode([LeadChatCard].self, forKey: .cards), attachments: try c.decode([ThreadAttachment].self, forKey: .attachments))
+        case "aside":
+            self = .aside(key: try c.decode(String.self, forKey: .key), sender: try c.decode(ThreadSender.self, forKey: .sender), text: try c.decode(String.self, forKey: .text), at: try c.decode(String.self, forKey: .at), replyTo: try c.decodeIfPresent(String.self, forKey: .replyTo))
+        case "pin":
+            self = .pin(key: try c.decode(String.self, forKey: .key), pinKind: try c.decode(String.self, forKey: .pinKind), sender: try c.decode(ThreadSender.self, forKey: .sender), text: try c.decode(String.self, forKey: .text), at: try c.decode(String.self, forKey: .at), editedAt: try c.decode(String.self, forKey: .editedAt), revision: try c.decode(Int.self, forKey: .revision))
+        case "decision":
+            self = .decision(key: try c.decode(String.self, forKey: .key), anchorId: try c.decode(Int.self, forKey: .anchorId), decisionKind: try c.decode(String.self, forKey: .decisionKind), refId: try c.decode(String.self, forKey: .refId), underMessageKey: try c.decodeIfPresent(String.self, forKey: .underMessageKey), question: try c.decode(String.self, forKey: .question), options: try c.decode([String].self, forKey: .options), state: try c.decode(String.self, forKey: .state), answeredBy: try c.decodeIfPresent(String.self, forKey: .answeredBy), at: try c.decode(String.self, forKey: .at), href: try c.decodeIfPresent(String.self, forKey: .href))
+        default: self = .other(kind)
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .message(let key, let sender, let text, let at, let origin, let pending, let blocks, let cards, let attachments):
+            try c.encode("message", forKey: .kind)
+            try c.encode(key, forKey: .key)
+            try c.encode(sender, forKey: .sender)
+            try c.encode(text, forKey: .text)
+            try c.encode(at, forKey: .at)
+            try c.encode(origin, forKey: .origin)
+            try c.encodeIfPresent(pending, forKey: .pending)
+            try c.encode(blocks, forKey: .blocks)
+            try c.encode(cards, forKey: .cards)
+            try c.encode(attachments, forKey: .attachments)
+        case .aside(let key, let sender, let text, let at, let replyTo):
+            try c.encode("aside", forKey: .kind)
+            try c.encode(key, forKey: .key)
+            try c.encode(sender, forKey: .sender)
+            try c.encode(text, forKey: .text)
+            try c.encode(at, forKey: .at)
+            try c.encodeIfPresent(replyTo, forKey: .replyTo)
+        case .pin(let key, let pinKind, let sender, let text, let at, let editedAt, let revision):
+            try c.encode("pin", forKey: .kind)
+            try c.encode(key, forKey: .key)
+            try c.encode(pinKind, forKey: .pinKind)
+            try c.encode(sender, forKey: .sender)
+            try c.encode(text, forKey: .text)
+            try c.encode(at, forKey: .at)
+            try c.encode(editedAt, forKey: .editedAt)
+            try c.encode(revision, forKey: .revision)
+        case .decision(let key, let anchorId, let decisionKind, let refId, let underMessageKey, let question, let options, let state, let answeredBy, let at, let href):
+            try c.encode("decision", forKey: .kind)
+            try c.encode(key, forKey: .key)
+            try c.encode(anchorId, forKey: .anchorId)
+            try c.encode(decisionKind, forKey: .decisionKind)
+            try c.encode(refId, forKey: .refId)
+            try c.encodeIfPresent(underMessageKey, forKey: .underMessageKey)
+            try c.encode(question, forKey: .question)
+            try c.encode(options, forKey: .options)
+            try c.encode(state, forKey: .state)
+            try c.encodeIfPresent(answeredBy, forKey: .answeredBy)
+            try c.encode(at, forKey: .at)
+            try c.encodeIfPresent(href, forKey: .href)
+        case .other(let kind):
+            try c.encode(kind, forKey: .kind)
+        }
+    }
+}
+
+public struct ThreadReadMark: Codable, Equatable, Sendable {
+    public let key: String
+    public let at: String
+
+    public init(key: String, at: String) {
+        self.key = key
+        self.at = at
+    }
+}
+
+public struct ChatThreadResponse: Codable, Equatable, Sendable {
+    public let version: Int
+    public let thread: String
+    public let threads: [String]
+    public let role: String
+    public let leadName: String
+    public let items: [ThreadItem]
+    public let older: String?
+    public let newer: String?
+    public let readMark: ThreadReadMark?
+
+    public init(version: Int = 1, thread: String, threads: [String] = [], role: String, leadName: String, items: [ThreadItem] = [], older: String? = nil, newer: String? = nil, readMark: ThreadReadMark? = nil) {
+        self.version = version
+        self.thread = thread
+        self.threads = threads
+        self.role = role
+        self.leadName = leadName
+        self.items = items
+        self.older = older
+        self.newer = newer
+        self.readMark = readMark
     }
 }
 
