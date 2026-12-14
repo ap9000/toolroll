@@ -2553,7 +2553,16 @@ public actor ToolrollClient {
             accept: "application/json",
             includeMutationKey: true
         )
-        let (data, response) = try await session.data(for: req)
+        let base = try Self.normalizedOrigin(transport.origin)
+        let (data, response) = try await session.data(for: req, delegate: NoRedirectSessionDelegate.shared)
+        if let http = response as? HTTPURLResponse {
+            if (300...399).contains(http.statusCode) {
+                throw ToolrollClientError.refused("Refused unexpected redirect while changing a terminal.")
+            }
+            guard LocalConsoleConnector.matchesOrigin(http.url, expected: base) else {
+                throw ToolrollClientError.refused("Refused response from unexpected host.")
+            }
+        }
         struct ActionReply: Codable {
             let ok: Bool?
             let error: String?
