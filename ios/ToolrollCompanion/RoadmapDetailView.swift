@@ -913,7 +913,7 @@ struct RoadmapPromoteSheet: View {
             repo = p.repo ?? p.projects.first?.path ?? ""
             title = p.title
             goal = p.goal
-            allowAdditional = !p.requiresAdditionalAck
+            allowAdditional = p.allowAdditionalTask
         } catch {
             errorMessage = error.localizedDescription
         }

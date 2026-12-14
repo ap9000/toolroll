@@ -854,4 +854,138 @@ describe("companion roadmap.v1 RPCs and live events", () => {
       }),
     ).rejects.toMatchObject({ code: "idempotency_key_conflict" });
   });
+
+  test("accepts iPhone boardRequest payloads (boolean showCompleted, boardId default/global, legacy dep otherItemId) while failing closed on invalid inputs and repo boundaries", async () => {
+    const runtime = makeRuntime();
+    const alex = pairDevice("alex", "dev_rm_phone_compat");
+    const sam = pairDevice("sam", "dev_rm_phone_compat_sam", { role: "viewer", projects: [repoA] });
+    const roadmap = createCompanionRoadmap({ runtime });
+
+    const inboxA = (await roadmap.call(alex, "roadmap.item.create", {
+      boardId: "default",
+      title: "Open alpha item",
+      repo: repoA,
+      idempotencyKey: KEY(901),
+    })) as RoadmapMutatedRead;
+    const doneA = (await roadmap.call(alex, "roadmap.item.create", {
+      title: "Completed alpha item",
+      columnId: "done",
+      repo: repoA,
+      idempotencyKey: KEY(902),
+    })) as RoadmapMutatedRead;
+    const secretB = (await roadmap.call(alex, "roadmap.item.create", {
+      title: "Hidden beta item",
+      repo: repoB,
+      idempotencyKey: KEY(903),
+    })) as RoadmapMutatedRead;
+    expect(inboxA.ok && doneA.ok && secretB.ok).toBe(true);
+
+    // Exact default iPhone RoadmapView.boardRequest payload (boardId: "default", showCompleted: true)
+    const phoneShowAll = checkEngineResponse(
+      "roadmapBoard",
+      await roadmap.call(alex, "roadmap.board", {
+        boardId: "default",
+        groupBy: "column",
+        sort: "manual",
+        orderCompletedByRecency: true,
+        showCompleted: true,
+      }),
+    ) as RoadmapBoardRead;
+    const allIds = phoneShowAll.columns.flatMap(c => c.items.map(i => i.id));
+    expect(phoneShowAll.board.id).toBe("global");
+    expect(allIds).toContain(inboxA.itemId);
+    expect(allIds).toContain(doneA.itemId);
+    expect(allIds).toContain(secretB.itemId);
+
+    // Toggling Show completed OFF (both boolean false and canonical "hide") hides Done column items
+    for (const showCompleted of [false, "hide"] as const) {
+      const hidden = checkEngineResponse(
+        "roadmapBoard",
+        await roadmap.call(alex, "roadmap.board", {
+          boardId: "default",
+          groupBy: "column",
+          sort: "manual",
+          orderCompletedByRecency: true,
+          showCompleted,
+        }),
+      ) as RoadmapBoardRead;
+      const ids = hidden.columns.flatMap(c => c.items.map(i => i.id));
+      expect(ids).toContain(inboxA.itemId);
+      expect(ids).not.toContain(doneA.itemId);
+    }
+
+    // Column pagination with boardId: "default" and boolean showCompleted works and filters done items
+    const donePageHidden = checkEngineResponse(
+      "roadmapColumnPage",
+      await roadmap.call(alex, "roadmap.column", {
+        boardId: "default",
+        columnId: "done",
+        groupBy: "column",
+        sort: "manual",
+        orderCompletedByRecency: true,
+        showCompleted: false,
+      }),
+    ) as RoadmapColumnPageRead;
+    expect(donePageHidden.items).toHaveLength(0);
+
+    const donePageShown = checkEngineResponse(
+      "roadmapColumnPage",
+      await roadmap.call(alex, "roadmap.column", {
+        boardId: "global",
+        columnId: "done",
+        showCompleted: "all",
+      }),
+    ) as RoadmapColumnPageRead;
+    expect(donePageShown.items.map(i => i.id)).toContain(doneA.itemId);
+
+    // Schema, views, and events accept "default" as alias for "global" while keeping viewer repo isolation
+    const samBoard = (await roadmap.call(sam, "roadmap.board", {
+      boardId: "default",
+      showCompleted: true,
+    })) as RoadmapBoardRead;
+    const samIds = samBoard.columns.flatMap(c => c.items.map(i => i.id));
+    expect(samIds).toContain(inboxA.itemId);
+    expect(samIds).not.toContain(secretB.itemId);
+    expect(samBoard.canEdit).toBe(false);
+
+    const schema = (await roadmap.call(sam, "roadmap.schema", { boardId: "default" })) as RoadmapSchemaRead;
+    expect(schema.board.id).toBe("global");
+    const views = (await roadmap.call(sam, "roadmap.views", { boardId: "default" })) as RoadmapViewsRead;
+    expect(views.boardId).toBe("global");
+    const events = (await roadmap.call(sam, "roadmap.events", { boardId: "default", since: 0 })) as RoadmapEventsRead;
+    expect(events.boardId).toBe("global");
+    expect(events.events.map(e => e.itemId)).not.toContain(secretB.itemId);
+
+    // Invalid types and unknown board IDs still fail closed
+    await expect(
+      roadmap.call(alex, "roadmap.board", { boardId: "global", showCompleted: 123 }),
+    ).rejects.toMatchObject({ code: "invalid_params" });
+    await expect(
+      roadmap.call(alex, "roadmap.board", { boardId: "nonexistent-board", showCompleted: "all" }),
+    ).rejects.toMatchObject({ code: "not_found" });
+
+    // roadmap.dep accepts legacy otherItemId as well as canonical targetItemId, and refuses mismatches
+    const depLegacy = checkEngineResponse(
+      "roadmapMutated",
+      await roadmap.call(alex, "roadmap.dep", {
+        itemId: inboxA.itemId!,
+        otherItemId: doneA.itemId!,
+        kind: "relates",
+        action: "add",
+        idempotencyKey: KEY(904),
+      }),
+    ) as RoadmapMutatedRead;
+    expect(depLegacy.ok).toBe(true);
+
+    await expect(
+      roadmap.call(alex, "roadmap.dep", {
+        itemId: inboxA.itemId!,
+        targetItemId: doneA.itemId!,
+        otherItemId: secretB.itemId!,
+        kind: "relates",
+        action: "add",
+        idempotencyKey: KEY(905),
+      }),
+    ).rejects.toMatchObject({ code: "invalid_params" });
+  });
 });

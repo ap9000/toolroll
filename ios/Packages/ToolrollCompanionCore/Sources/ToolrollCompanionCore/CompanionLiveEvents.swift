@@ -167,10 +167,10 @@ public enum LiveEventsPolicy {
     static func target(of room: String) -> LiveRefreshTarget? {
         if room == "workspace" || room == "summary" { return .work }
         if room == UpdateFeature.room { return .update(nil) }
-        if room == "roadmap" { return .roadmap(boardId: "default") }
+        if room == "roadmap" { return .roadmap(boardId: "global") }
         if room.hasPrefix("roadmap:") {
             let decoded = String(room.dropFirst("roadmap:".count)).removingPercentEncoding
-            return .roadmap(boardId: (decoded?.isEmpty == false ? decoded! : "default"))
+            return .roadmap(boardId: (decoded?.isEmpty == false ? decoded! : "global"))
         }
         if room == "chat" { return .chat(task: nil) }
         if room.hasPrefix("chat?task=") { return .chat(task: String(room.dropFirst("chat?task=".count)).removingPercentEncoding) }
