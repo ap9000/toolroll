@@ -19,6 +19,87 @@ final class SmokeUITests: XCTestCase {
         if UIDevice.current.userInterfaceIdiom == .phone { checkPhoneWork(app) }
     }
 
+    func testPhonePinArchiveRestoreAndCancelDelete() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone row gestures") }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo"]
+        app.launch()
+        let elements = app.descendants(matching: .any)
+        let task = elements["work.task.t-frame-limits"].firstMatch
+        let first = elements["work.task.t-auth-refresh"].firstMatch
+        XCTAssertTrue(first.waitForExistence(timeout: 15))
+        if !task.isHittable { app.swipeUp() }
+        XCTAssertTrue(task.wait(for: \.isHittable, toEqual: true, timeout: 5))
+
+        func swipe(_ element: XCUIElement, right: Bool) {
+            let left = element.coordinate(withNormalizedOffset: CGVector(dx: 0.05, dy: 0.5))
+            let end = element.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5))
+            (right ? left : end).press(forDuration: 0.05, thenDragTo: right ? end : left)
+        }
+        swipe(task, right: true)
+        XCTAssertTrue(app.staticTexts["Pinned"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertLessThan(task.frame.minY, first.frame.minY)
+        keep(app, "demo-work-pinned")
+        task.press(forDuration: 0.8)
+        XCTAssertTrue(app.buttons["Unpin"].waitForExistence(timeout: 5))
+        app.buttons["Delete"].firstMatch.tap()
+        let cancel = app.buttons["Cancel"].firstMatch
+        XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        cancel.tap()
+        XCTAssertTrue(task.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        swipe(task, right: false)
+        XCTAssertTrue(task.waitForNonExistence(timeout: 5))
+        app.buttons["More"].firstMatch.tap()
+        let archived = app.menuItems["Archived"].exists ? app.menuItems["Archived"] : app.buttons["Archived"].firstMatch
+        XCTAssertTrue(archived.waitForExistence(timeout: 5))
+        archived.tap()
+        XCTAssertTrue(task.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        swipe(task, right: false)
+        XCTAssertTrue(app.staticTexts["Nothing archived"].waitForExistence(timeout: 5))
+        app.segmentedControls.firstMatch.buttons["Needs you"].tap()
+        XCTAssertTrue(task.waitForExistence(timeout: 5))
+    }
+
+    func testPhoneWorkComposerWhileScrollingAndEditing() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone composer") }
+        let device = XCUIDevice.shared
+        let saved = device.appearance
+        defer { device.appearance = saved }
+        for appearance in [XCUIDevice.Appearance.light, .dark] {
+            device.appearance = appearance
+            let app = XCUIApplication()
+            app.launchArguments = ["--demo"]
+            app.launch()
+            let all = app.segmentedControls.firstMatch.buttons["All"]
+            XCTAssertTrue(all.waitForExistence(timeout: 15))
+            all.tap()
+            let prompt = app.descendants(matching: .any)["work.prompt"].firstMatch
+            XCTAssertTrue(prompt.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            let tabs = app.tabBars.firstMatch
+            XCTAssertLessThan(prompt.frame.maxY, tabs.frame.minY)
+            let name = appearance == .dark ? "dark" : "light"
+            keep(app, "demo-work-edge-" + name)
+            app.swipeUp()
+            let last = app.descendants(matching: .any)["work.task.t-restore-wipe"].firstMatch
+            XCTAssertTrue(last.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            XCTAssertLessThanOrEqual(last.frame.maxY, prompt.frame.minY)
+            prompt.tap()
+            XCTAssertTrue(tabs.waitForNonExistence(timeout: 5))
+            let draft = "Review the changes to sign-in and check whether a returning customer can still finish checkout after refreshing the page."
+            prompt.typeText(draft)
+            if let keyboard = app.keyboards.allElementsBoundByIndex.first {
+                XCTAssertLessThanOrEqual(prompt.frame.maxY, keyboard.frame.minY)
+            }
+            keep(app, "demo-work-draft-" + name)
+            app.buttons["Dismiss keyboard"].tap()
+            XCTAssertTrue(tabs.waitForExistence(timeout: 5))
+            XCTAssertEqual(prompt.value as? String, draft)
+            XCTAssertLessThan(prompt.frame.maxY, tabs.frame.minY)
+            app.terminate()
+        }
+    }
+
     /// Demo Lead: the title menu offers New Conversation and New Lead…; New Conversation moves the conversation to
     /// Earlier at once, it opens read only, and Back returns to the empty current one.
     func testDemoNewConversationAndEarlier() throws {
@@ -98,13 +179,8 @@ final class SmokeUITests: XCTestCase {
         scope.buttons["Needs you"].tap()
 
         for (id, action) in [("t-auth-refresh", "Approve and build"), ("t-frame-limits", "Accept result")] {
-            if id == "t-frame-limits" {
-                let next = app.buttons["Next card"]
-                XCTAssertTrue(next.wait(for: \.isHittable, toEqual: true, timeout: 5))
-                next.tap()
-                XCTAssertTrue(elements["work.task.t-auth-refresh"].waitForNonExistence(timeout: 5))
-            }
             let task = elements["work.task.\(id)"]
+            if !task.isHittable { app.swipeUp() }
             XCTAssertTrue(task.wait(for: \.isHittable, toEqual: true, timeout: 10))
             task.tap()
             let primary = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", action)).firstMatch
