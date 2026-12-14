@@ -418,7 +418,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
   };
   /** The card this approver may read, or not_found (missing and out of view answer alike). */
   function flowCardIn(accountName: string, params: Record<string, unknown>): PhoneFlowCard {
-    const read = phoneFlowCard(store, positiveId(params, "flow"), positiveId(params, "card"), { name: accountName }, flowReposOf(accountName));
+    const read = phoneFlowCard(store, positiveId(params, "flow"), positiveId(params, "card"), { name: accountName }, flowReposOf(accountName), runtime.options?.configDir ?? null);
     if (read === null) throw new CompanionActionError("not_found", "No such workflow card.");
     return read;
   }
@@ -458,7 +458,9 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       : (() => { throw new CompanionActionError("invalid_params", "label must be text"); })();
     if ((choice === null) !== (label === null)) throw new CompanionActionError("invalid_params", "An option needs its place and its words.");
     if (choice === null && note === null) throw new CompanionActionError("invalid_params", "Say what you'd change.");
-    return { action, entry, choice, label, note: choice === null ? note : null };
+    // An option goes as chosen; words beside it would be dropped by the flow, so they are refused instead.
+    if (choice !== null && note !== null) throw new CompanionActionError("invalid_params", "Choose an option, or reply in your own words, not both.");
+    return { action, entry, choice, label, note };
   }
   /** The binding a workflow act's proof must carry, from the card as it stands and the act's fields: refused unless the
    * card waits on this act from this person now. */
@@ -475,8 +477,9 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
     if (fields.choice !== null) {
       const option = choose.options.find(one => one.choice === fields.choice);
       if (read.ask !== "choose" || option === undefined || option.label !== fields.label) throw new CompanionActionError("changed", FLOW_CHANGED);
-    } else if (read.ask !== "reply" && choose.options.length > 0 && fields.note === null) {
-      throw new CompanionActionError("invalid_params", "Choose one of the options, or say what you'd change.");
+    } else if (choose.reply !== true) {
+      // A reply goes only where this zone sends replies.
+      throw new CompanionActionError("refused", "Choose one of the options; this step doesn't take a reply.");
     }
     return { ...common, action: "choose", entry: fields.entry, choice: fields.choice, label: fields.label, noteHash: flowTextHash(fields.note) };
   }

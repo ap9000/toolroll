@@ -37,11 +37,13 @@ export function flowTextHash(text: string | null | undefined): string {
   return sha256(typeof text === "string" ? text.trim() : "");
 }
 
-/** The card as shown, hashed: every field a decision rests on, the visit included. */
+/** The card as shown, hashed: every field a decision rests on and everything the phone shows of it (its outputs, the
+ * choice's words), its project and visit included. */
 export function flowCardDigest(flow: FlowRow, row: FlowCardRow, card: BrowserFlowCard): string {
   return sha256(JSON.stringify({
-    v: 1,
+    v: 2,
     flow: flow.id,
+    repo: flow.repo,
     revision: flow.revision,
     card: row.id,
     stage: row.stage,
@@ -49,9 +51,11 @@ export function flowCardDigest(flow: FlowRow, row: FlowCardRow, card: BrowserFlo
     entry: row.entry,
     waiting: row.waiting,
     title: row.title,
-    draft: card.draft?.text ?? null,
+    draft: card.draft === null ? null : { title: card.draft.title, text: card.draft.text },
+    outputs: card.outputs.map(one => ({ stage: one.stage, title: one.title, text: one.text })),
     choose: card.choose === null || card.choose === undefined ? null
-      : { entry: card.choose.entry, options: card.choose.options.map(one => ({ choice: one.choice, label: one.label })) },
+      : { entry: card.choose.entry, title: card.choose.title, summary: card.choose.summary, person: card.choose.person, reply: card.choose.reply,
+        options: card.choose.options.map(one => ({ choice: one.choice, label: one.label })) },
     question: card.question?.id ?? null,
   }));
 }
@@ -60,12 +64,14 @@ export function flowCardDigest(flow: FlowRow, row: FlowCardRow, card: BrowserFlo
  * The card for this approver, or null when it isn't there for them (missing, another flow's, or a project they can't
  * see: all answer alike). `repos` are the projects this device's account may see now.
  */
-export function phoneFlowCard(store: Store, flowId: number, cardId: number, viewer: { name: string }, repos: readonly string[]): PhoneFlowCard | null {
+export function phoneFlowCard(store: Store, flowId: number, cardId: number, viewer: { name: string }, repos: readonly string[],
+  /** The console's config folder, so the card's task words redact saved flow secrets as the flow page does. */
+  configDir: string | null): PhoneFlowCard | null {
   const flow = store.getFlow(flowId);
   if (flow === null || flow.state !== "active" || !repos.includes(flow.repo) || !store.accountCanAccess(viewer.name, flow.repo)) return null;
   const row = store.getFlowCard(cardId);
   if (row === null || row.flow !== flow.id) return null;
-  const view = flowView(store, flow, { name: viewer.name, approver: true }, cardId, { dir: null, repos });
+  const view = flowView(store, flow, { name: viewer.name, approver: true }, cardId, { dir: configDir, repos });
   const card = view.cards.find(one => one.id === cardId);
   if (card === undefined) return null;
   const waits = flowCardWaitsOn(store, flow, row, { name: viewer.name, approver: true });

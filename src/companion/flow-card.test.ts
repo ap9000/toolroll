@@ -67,7 +67,7 @@ describe("flow.card.read", () => {
     const sam = await read(flow.cards.sam!);
     expect(sam).toMatchObject({ flow: { id: flow.flow, name: "Refunds" }, card: { id: flow.cards.sam, title: "Refund $30", waiting: "Waiting for sam" }, ask: "decide" });
     const row = store.getFlowCard(flow.cards.sam!)!, flowRow = store.getFlow(flow.flow)!;
-    const view = phoneFlowCard(store, flow.flow, flow.cards.sam!, { name: "sam" }, [REPO])!;
+    const view = phoneFlowCard(store, flow.flow, flow.cards.sam!, { name: "sam" }, [REPO], null)!;
     expect(sam.digest).toBe(flowCardDigest(flowRow, row, view.card));
     // Another person's decision reads, but asks nothing of sam.
     expect((await read(flow.cards.owner!)).ask).toBe("none");
@@ -171,5 +171,12 @@ describe("flow.card.choose", () => {
       challenge: asked.challenge, assertion: assertionPayload(key, asked.challenge, handle()), idempotencyKey: fresh() });
     expect(done).toMatchObject({ ok: true, said: "Ignored. The card is closed." });
     expect(store.getFlowCard(flow.cards.pick!)!.state).toBe("cancelled");
+  });
+
+  test("an option takes no note, and a step without a reply takes none", async () => {
+    const pick = await read(flow.cards.pick!);
+    const entry = pick.card.choose!.entry;
+    expect((await codeOf(() => challenge({ action: "choose", card: flow.cards.pick, digest: pick.digest, entry, choice: 0, label: "Ship it", note: "and thank them" }))).code).toBe("invalid_params");
+    expect((await codeOf(() => challenge({ action: "choose", card: flow.cards.pick, digest: pick.digest, entry, note: "Something else" }))).code).toBe("refused");
   });
 });

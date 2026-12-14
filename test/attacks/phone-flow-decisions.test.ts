@@ -117,6 +117,15 @@ describe("a workflow decision proof is spent only on what it was made for", () =
     expect(unspent(challenge)).toBe(true);
   });
 
+  test("a proof is refused once anything the phone showed of the card changes: an earlier step's output", async () => {
+    const digest = await digestOf(flow.cards.sam!);
+    const challenge = await challengeFor({ action: "decide", card: flow.cards.sam, digest, decision: "approve" });
+    store.updateFlowCard(flow.cards.sam!, { outputs: { "sam-decides": "Refund $3000 to a new account" } }, NOW);
+    expect(await codeOf(() => actions.flowCardDecide(phone, { flow: flow.flow, card: flow.cards.sam, digest, decision: "approve", ...proof(challenge) }))).toBe("changed");
+    expect(stageOf(flow.cards.sam!)).toBe("sam-decides");
+    expect(unspent(challenge)).toBe(true);
+  });
+
   test("the approvals window never stands in for the tap", async () => {
     const digest = await digestOf(flow.cards.sam!);
     expect(await codeOf(() => actions.flowCardDecide(phone, { flow: flow.flow, card: flow.cards.sam, digest, decision: "approve", useFreshSession: true, idempotencyKey: fresh() }))).not.toBe("ok");
