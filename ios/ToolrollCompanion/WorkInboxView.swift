@@ -148,26 +148,51 @@ struct WorkInboxView: View {
             }
             .sensoryFeedback(.success, trigger: refreshed)
             .modifier(CountDownFeedback(count: appState.needsCount ?? 0))
-            .navigationTitle(placeTitle)
+            .navigationTitle(navigationTitleText)
             .navigationBarTitleDisplayMode(.inline)
-            .modifier(MacTitleMenu(enabled: appState.hasSeveralMacs) { macMenuItems })
+            .modifier(NavigationBarSubtitle(text: headerSubtitle))
+            .modifier(WorkTitleMenu(enabled: hasTitleMenu) { titleMenuItems })
             .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if !appState.isTerminal && !appState.isOffline {
+                if !appState.isTerminal && !appState.isOffline {
+                    ToolbarItem(placement: .topBarLeading) {
                         Button("Activity", systemImage: "waveform.path.ecg") {
                             activity = nil
                             activityFailure = nil
                             promptFocused = false
                             showActivity.toggle()
                         }
-                            .keyboardShortcut(".", modifiers: .command)
-                            .popover(isPresented: $showActivity) { activityPopover }
+                        .keyboardShortcut(".", modifiers: .command)
+                        .popover(isPresented: $showActivity) { activityPopover }
                     }
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
                     if !appState.isTerminal {
-                        Menu("Tools", systemImage: "ellipsis") {
-                            Button("Browser", systemImage: "globe") { promptFocused = false; showBrowser = true }
-                            Button("Canvas", systemImage: "square.grid.2x2") { promptFocused = false; showCanvas = true }
+                        Menu("More", systemImage: "ellipsis") {
+                            if !appState.isOffline {
+                                Section("Status") {
+                                    // Needs you and All live on the segmented control; this narrows All.
+                                    Picker("Status", selection: $filter) {
+                                        Text("Any status").tag(scope.wrappedValue)
+                                        Text("Running").tag(WorkFilter.running)
+                                        Text("Finished").tag(WorkFilter.done)
+                                    }
+                                    .pickerStyle(.inline)
+                                }
+                                if InboxTicket.ordered(filter.view) {
+                                    Section("Sort waiting tasks") {
+                                        Picker("Sort", selection: $appState.needsOrder) {
+                                            ForEach(NeedsOrder.allCases) { one in Text(one.title).tag(one) }
+                                        }
+                                        .pickerStyle(.inline)
+                                    }
+                                }
+                            }
+                            Section("Tools") {
+                                Button("Browser", systemImage: "globe") { promptFocused = false; showBrowser = true }
+                                Button("Canvas", systemImage: "square.grid.2x2") { promptFocused = false; showCanvas = true }
+                            }
                         }
+                        .accessibilityValue(moreMenuValue)
                     }
                     Button("Settings", systemImage: "slider.horizontal.3") { promptFocused = false; showSettings = true }
                 }
@@ -336,21 +361,6 @@ struct WorkInboxView: View {
 
     // MARK: Header
 
-    private var workspace: some View {
-        MacSwitcherMenu(appState: appState, showAllMacs: { showAllMacs = true }, pairAnother: { promptFocused = false; showScanner = true }) {
-            HStack(spacing: 4) {
-                if appState.isReconnecting { ProgressView().controlSize(.mini) }
-                Text(statusText).font(.subheadline).foregroundStyle(statusTextColor)
-                    .lineLimit(1).truncationMode(.tail)
-                    .accessibilityLabel(appState.isDemoMode ? "Demo workspace · Sample data" : statusText)
-                if appState.hasSeveralMacs {
-                    Image(systemName: "chevron.up.chevron.down").font(.caption2).accessibilityHidden(true)
-                }
-            }
-            .frame(minHeight: 44)
-        }
-    }
-
     private var activityPopover: some View {
         NavigationStack {
             Group {
@@ -461,34 +471,80 @@ struct WorkInboxView: View {
         return appState.isDemoMode || appState.macFeatures?.contains(WorkFeature.flag) == true
     }
 
-    private var macName: String { appState.isDemoMode ? "Demo workspace" : appState.workspaceLabel }
+    private var canFilterProjects: Bool {
+        !appState.isOffline && !appState.isTerminal && (appState.workProjectChoices.count >= 2 || appState.workProject != nil)
+    }
 
-    private var statusText: String {
-        if appState.isReconnecting, !appState.isDemoMode { return "\(macName) · Reconnecting…" }
-        switch appState.connection {
-        case .demo: return "Demo workspace"
-        case .connecting: return "\(macName) · Connecting…"
-        case .connected:
-            if let path = appState.connectedPath, path.kind == .hosted { return "\(macName) · Connected through the relay" }
-            return "\(macName) · Connected"
-        case .unreachable: return "\(macName) · Can't reach"
-        case .refused, .damaged: return "\(macName) · Not connected"
-        case .unpaired: return "Not paired"
+    private var hasTitleMenu: Bool {
+        canFilterProjects || appState.hasSeveralMacs
+    }
+
+    private var showsMacAsTitle: Bool {
+        if !appState.isPaired && !appState.isDemoMode { return false }
+        if appState.isTerminal || appState.connection == .connecting { return true }
+        if !appState.isDemoMode, appState.workProject == nil, appState.workProjectChoices.isEmpty,
+           let features = appState.macFeatures, !features.contains(WorkFeature.flag) {
+            return true
+        }
+        return false
+    }
+
+    private var headerTitle: String {
+        if !appState.isPaired && !appState.isDemoMode { return "Not paired" }
+        if showsMacAsTitle { return appState.workspaceLabel }
+        if let project = appState.workProject { return project.name }
+        if appState.workProjectChoices.count == 1, let only = appState.workProjectChoices.first {
+            return only.name
+        }
+        return "All projects"
+    }
+
+    private var headerSubtitle: String? {
+        guard appState.isPaired || appState.isDemoMode else { return nil }
+        if appState.isTerminal { return "Not connected" }
+        if appState.isOffline {
+            // The project in view stays the title (it can't change until the Mac is back); the Mac and why sit here.
+            let state = appState.isRestartingUpdate ? "Restarting…" : appState.isReconnecting ? "Reconnecting…" : "Can't reach"
+            return appState.isDemoMode ? state : "\(appState.workspaceLabel) · \(state)"
+        }
+        if appState.connection == .connecting { return "Connecting…" }
+        if appState.isReconnecting && !appState.isDemoMode {
+            return "\(appState.workspaceLabel) · Reconnecting…"
+        }
+        if appState.isDemoMode { return "Demo" }
+        if appState.hasSeveralMacs && !showsMacAsTitle { return appState.workspaceLabel }
+        return nil
+    }
+
+    private var navigationTitleText: String {
+        if #available(iOS 26.0, *) { return headerTitle }
+        guard let subtitle = headerSubtitle else { return headerTitle }
+        if appState.isReconnecting && !appState.isOffline && !appState.isDemoMode {
+            return subtitle
+        }
+        return "\(headerTitle) · \(subtitle)"
+    }
+
+    @ViewBuilder private var titleMenuItems: some View {
+        if canFilterProjects {
+            Section("Projects") {
+                Picker("Project", selection: $appState.workProject) {
+                    Text("All projects").tag(WorkProject?.none)
+                    ForEach(appState.workProjectChoices) { one in Text(one.name).tag(WorkProject?.some(one)) }
+                }
+                .pickerStyle(.inline)
+            }
+        }
+        if appState.hasSeveralMacs {
+            macMenuItems
         }
     }
-
-    private var placeTitle: String {
-        if appState.connection == .demo { return "Demo" }
-        if !appState.isPaired { return "Not paired" }
-        if appState.isOffline || appState.isReconnecting { return statusText }
-        return macName
-    }
-
 
     @ViewBuilder private var macMenuItems: some View {
         Section("Macs") {
             ForEach(appState.macSummaries) { summary in
                 Button {
+                    promptFocused = false
                     appState.switchMac(to: summary.id)
                 } label: {
                     if summary.id == appState.activeMacID {
@@ -498,10 +554,13 @@ struct WorkInboxView: View {
                     }
                     Text(MacWords.line(summary))
                 }
+                .accessibilityLabel("\(summary.label), \(MacWords.line(summary))")
             }
         }
-        Button { showAllMacs = true } label: { Label("All Macs", systemImage: "square.stack") }
-        Button { promptFocused = false; showScanner = true } label: { Label("Pair another Mac", systemImage: "plus") }
+        Section {
+            Button { promptFocused = false; showAllMacs = true } label: { Label("All Macs", systemImage: "square.stack") }
+            Button { promptFocused = false; showScanner = true } label: { Label("Pair another Mac", systemImage: "plus") }
+        }
     }
 
     private func needsSection(_ entries: [NeedsEntry]) -> some View {
@@ -530,13 +589,6 @@ struct WorkInboxView: View {
             }
         }
         .textCase(nil)
-    }
-
-    private var statusTextColor: Color {
-        switch appState.connection {
-        case .unreachable, .refused, .damaged: return ToolrollTheme.danger
-        default: return ToolrollTheme.muted
-        }
     }
 
     private var terminalCard: some View {
@@ -573,58 +625,52 @@ struct WorkInboxView: View {
         Binding(get: { filter == .needsYou ? .needsYou : .all }, set: { filter = $0 })
     }
 
-    private var activeFilters: String {
+    private var isStatusNarrowed: Bool {
+        filter == .running || filter == .done
+    }
+
+    private var moreMenuValue: String {
+        guard !appState.isOffline else { return "" }
         let status = filter == .running ? "Running" : filter == .done ? "Finished" : nil
-        return [appState.workProject?.name, status].compactMap { $0 }.joined(separator: " · ")
+        let order = InboxTicket.ordered(filter.view) && appState.needsOrder != .newest ? appState.needsOrder.title : nil
+        return [status, order].compactMap { $0 }.joined(separator: ", ")
     }
 
     private var filterControl: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Picker("Show", selection: scope) {
-                    Text("Needs you").tag(WorkFilter.needsYou)
-                    Text("All").tag(WorkFilter.all)
-                }
-                .pickerStyle(.segmented)
-                .accessibilityHint(appState.needsCount.map { "\($0) waiting" } ?? "")
-                .frame(minHeight: 44)
-                Menu {
-                    if appState.workProjectChoices.count >= 2 || appState.workProject != nil {
-                        Picker("Project", selection: $appState.workProject) {
-                            Text("All projects").tag(WorkProject?.none)
-                            ForEach(appState.workProjectChoices) { one in Text(one.name).tag(WorkProject?.some(one)) }
-                        }
-                        .pickerStyle(.menu)
-                    }
-                    Section("Status") {
-                        Picker("Status", selection: $filter) {
-                            Text("Any status").tag(scope.wrappedValue)
-                            Text("Running").tag(WorkFilter.running)
-                            Text("Finished").tag(WorkFilter.done)
-                        }
-                        .pickerStyle(.inline)
-                    }
-                    if InboxTicket.ordered(filter.view) {
-                        Section("Sort waiting tasks") {
-                            Picker("Sort", selection: $appState.needsOrder) {
-                                ForEach(NeedsOrder.allCases) { one in Text(one.title).tag(one) }
-                            }
-                            .pickerStyle(.inline)
-                        }
-                    }
-                } label: {
-                    Image(systemName: activeFilters.isEmpty ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
-                        .font(.title3)
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
-                }
-                .accessibilityLabel("Filter and sort")
-                .accessibilityValue(activeFilters)
+        VStack(alignment: .leading, spacing: 6) {
+            Picker("Show", selection: scope) {
+                Text("Needs you").tag(WorkFilter.needsYou)
+                Text("All").tag(WorkFilter.all)
             }
-            if let project = appState.workProject {
-                Text(project.name).font(.footnote).foregroundStyle(ToolrollTheme.muted)
+            .pickerStyle(.segmented)
+            .accessibilityHint(appState.needsCount.map { "\($0) waiting" } ?? "")
+            .frame(minHeight: 44)
+            if isStatusNarrowed {
+                statusFilterLine
             }
         }
+    }
+
+    private var statusFilterLine: some View {
+        let label = Text(filter == .running ? "Running only" : "Finished only")
+            .font(.footnote)
+            .foregroundStyle(ToolrollTheme.muted)
+        let clear = Button("Show all") { filter = .all }
+            .font(.footnote.weight(.medium))
+            .frame(minHeight: 44)
+            .accessibilityHint("Shows all statuses")
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                label
+                Spacer(minLength: 8)
+                clear
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                label
+                clear
+            }
+        }
+        .padding(.horizontal, 4)
     }
 
     // MARK: Rows
@@ -833,13 +879,25 @@ struct WorkInboxView: View {
             Text(emptyTitle)
                 .font(.headline)
                 .foregroundStyle(ToolrollTheme.ink)
-            if filter == .needsYou {
-                Text("Nothing is waiting on you.")
+            if let detail = emptyDetail {
+                Text(detail)
                     .font(.subheadline)
                     .foregroundStyle(ToolrollTheme.muted)
-                Button("Show all work") { filter = .all }
-                    .buttonStyle(.borderless)
-                    .frame(minHeight: 44)
+                    .multilineTextAlignment(.center)
+            }
+            if filter != .all || appState.workProject != nil {
+                VStack(spacing: 0) {
+                    if filter != .all {
+                        Button("Show all work") { filter = .all }
+                            .buttonStyle(.borderless)
+                            .frame(minHeight: 44)
+                    }
+                    if appState.workProject != nil {
+                        Button("Show all projects") { appState.workProject = nil }
+                            .buttonStyle(.borderless)
+                            .frame(minHeight: 44)
+                    }
+                }
             }
         }
         .padding(24)
@@ -853,6 +911,18 @@ struct WorkInboxView: View {
         case .running: return "Nothing running"
         case .done: return "Nothing finished yet"
         }
+    }
+
+    private var emptyDetail: String? {
+        if let project = appState.workProject {
+            switch filter {
+            case .needsYou: return "Nothing is waiting on you in \(project.name)."
+            case .all: return "No tasks in \(project.name)."
+            case .running: return "Nothing is running in \(project.name)."
+            case .done: return "Nothing has finished in \(project.name)."
+            }
+        }
+        return filter == .needsYou ? "Nothing is waiting on you." : nil
     }
 
     @ViewBuilder
@@ -1615,14 +1685,27 @@ private struct CountDownFeedback: ViewModifier {
     }
 }
 
-/// The title switches Macs only when there is another one to switch to; otherwise it is just the Mac's name.
-private struct MacTitleMenu<Items: View>: ViewModifier {
+/// The navigation title opens a menu for projects, Macs, or both; otherwise it is plain text.
+private struct WorkTitleMenu<Items: View>: ViewModifier {
     let enabled: Bool
     @ViewBuilder let items: () -> Items
 
     func body(content: Content) -> some View {
         if enabled {
             content.toolbarTitleMenu { items() }
+        } else {
+            content
+        }
+    }
+}
+
+/// Native iOS 26 inline navigation subtitle; omitted when nil so single-line titles stay optically centered.
+private struct NavigationBarSubtitle: ViewModifier {
+    let text: String?
+
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *), let text, !text.isEmpty {
+            content.navigationSubtitle(Text(verbatim: text))
         } else {
             content
         }
