@@ -103,7 +103,7 @@ type Operator = Who & { via: "cookie" };
 
 export function createTerminalHandlers(runtime: ServerRuntime, deps: TerminalDeps) {
   const { store, codingActorAllowed } = runtime;
-  const { operatorAllowed, projectAllowed, ownedBy, takeOverOf } = terminalAdmission(runtime);
+  const { startProof, fastStart, operatorAllowed, projectAllowed, ownedBy, takeOverOf } = terminalAdmission(runtime);
   const transportOfRequest = (request: IncomingMessage): Transport => transportOf({ peer: request.socket.remoteAddress, joinSource: deps.forwardedSourceOf(request),
     forwardedProto: request.headers["x-forwarded-proto"], forwarded: request.headers["forwarded"] });
   const sockets = new Set<WebSocket>();
@@ -236,14 +236,8 @@ export function createTerminalHandlers(runtime: ServerRuntime, deps: TerminalDep
       const stopped = store.sessionPolicyRefusal(program, null, "live terminals");
       if (stopped !== null) return answer(403, { ok: false, error: stopped });
     }
-    const fastOk = fastOwnerMay("take-over", runtime.fastPrincipalOf(who, ctx.request), runtime.clock());
-    const proved = fastOk
-      ? { ok: true as const, method: (who.authority === "full" ? "session" : "local-owner") as "session" | "local-owner", at: runtime.clock().getTime() }
-      : runtime.authenticateApprover(who, body.get("password") ?? "");
-    if (!proved.ok) return answer(403, { ok: false, error: "Enter your Toolroll password to start a terminal." });
-    // A local owner's start is proved only by its own prover (never a typed password or Passwordless), and a full
-    // session's never by that one.
-    if ((proved.method === "local-owner") !== (who.authority !== "full")) return answer(403, { ok: false, error: "Your access changed. Sign in again." });
+    const proved = startProof({ kind: "browser", who, request: ctx.request, password: body.get("password") ?? "" });
+    if (!proved.ok) return answer(403, { ok: false, error: proved.error });
     // The same session, still an operator of the same generation, and the project still theirs: asked right before the
     // program starts (after the slow worktree work) and again once it has. A start the session alone proved (solo or
     // Passwordless, install-mode.ts) also needs the session to stand in still: a person who joined, or Passwordless
@@ -251,7 +245,7 @@ export function createTerminalHandlers(runtime: ServerRuntime, deps: TerminalDep
     const stillAllowed = (): string | null => {
       const again = rereadBrowser(runtime, ctx.request, who);
       if (again === null || operatorOf(again) === null) return "Your access changed. Sign in again.";
-      if (proved.method === "session" && (!sessionStandsIn(store) || !fastOwnerMay("take-over", runtime.fastPrincipalOf(again, ctx.request), runtime.clock()))) return "This install's sign-in rules changed. Enter your Toolroll password to start a terminal.";
+      if (proved.method === "session" && (!sessionStandsIn(store) || !fastStart(again, ctx.request))) return "This install's sign-in rules changed. Enter your Toolroll password to start a terminal.";
       // A local owner's (operatorOf above read solo and the local sign-in again): its own proof, still standing.
       if (proved.method === "local-owner" && (again.authority !== "local-owner" || again.session.localGeneration !== who.session.localGeneration)) return "Your access changed. Sign in again.";
       if (!projectAllowed(who.name, repo) || !runtime.consoleProjects().includes(repo)) return "That project is no longer available to your account.";

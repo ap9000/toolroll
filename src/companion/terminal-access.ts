@@ -3,7 +3,6 @@ import { realpathSync, statSync } from "node:fs";
 import { canvasProjectId } from "../canvas-reads.js";
 import { deviceActors } from "../engine-service.js";
 import type { TerminalHost, TerminalSummary } from "../live-terminal.js";
-import { ownerModeSetting } from "../owner-mode.js";
 import { projectName } from "../project.js";
 import { terminalAdmission } from "../server/terminal-admission.js";
 import type { ServerRuntime } from "../server/runtime.js";
@@ -63,10 +62,9 @@ export function terminalAccess(runtime: ServerRuntime, host: TerminalHost) {
       const current = row?.["principal"] === principal;
       const level = current ? row["level"] as Level : "off";
       const relay = current ? row["relay"] as string | null : null;
-      const mode = ownerModeSetting(store, runtime.clock());
       return { repo, id, name: projectName(repo), principal, generation: c.generation, level, relay,
         approvedRelay: c.relay, revision: Number(row?.["revision"] ?? 0),
-        mayStart: mode.mode === "fast" && mode.owner === p.accountName };
+        mayStart: admission.startProof(p).ok };
     });
   }
 

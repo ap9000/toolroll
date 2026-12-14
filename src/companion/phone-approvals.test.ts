@@ -20,7 +20,8 @@ import { derivePasskeyUserHandle } from "./webauthn.js";
 import { phoneTerminal } from "../../test/phone-terminal.js";
 import { TerminalConnection } from "./terminals.js";
 import { FrameType, TerminalTag, type CompanionFrame } from "./framing.js";
-import { setOwnerMode } from "../owner-mode.js";
+import { declareNewInstallSolo } from "../install-mode.js";
+import { ownerModeSetting, setOwnerMode } from "../owner-mode.js";
 import { familyStamp } from "./list-actions.js";
 import { CompanionWorkError, createCompanionWork } from "./work.js";
 
@@ -445,10 +446,42 @@ describe("one terminal approval per writer", () => {
     } finally { await f.stop(); }
   });
 
+  test.each(["inherited Fast", "Fast LAN", "Fast approved relay", "Secure"] as const)(
+    "%s pairing and a registered passkey cannot substitute for shell start authority", async scenario => {
+      const f = await fixture();
+      try {
+        const route = scenario === "Fast approved relay" ? "wss://relay.example.test" : null;
+        if (scenario === "inherited Fast") declareNewInstallSolo(store, f.p.accountName, clock());
+        else setOwnerMode(store, scenario === "Secure" ? "secure" : "fast", f.p.accountName, clock());
+        expect(ownerModeSetting(store, clock())).toMatchObject({
+          mode: scenario === "Secure" ? "secure" : "fast", explicit: scenario !== "inherited Fast",
+        });
+        f.enable(route);
+        f.change(f.p, "control", route);
+        const connection = new TerminalConnection(f.handlers, f.p, route, () => clockAt, () => true);
+        expect((await connection.call("terminal.list.v1", {}, () => true)).result)
+          .toMatchObject({ projects: [{ control: true, start: false }] });
+        for (const extra of [{}, { task: "t", run: 1 }]) {
+          await expect(connection.call("terminal.challenge.v1", {
+            action: "start-and-control", project: f.project(), ...extra,
+          }, () => true)).rejects.toMatchObject({ code: "local_confirmation" });
+        }
+        expect(f.host.list(f.p.accountName)).toEqual([]);
+        expect(f.exits).toHaveLength(0);
+      } finally { await f.stop(); }
+    });
+
+  // Exercise the separate signed reservation protocol with a synthetic start
+  // authority. No paired transport currently supplies one.
+  function allowFixtureStart(f: Awaited<ReturnType<typeof fixture>>) {
+    const read = f.handlers.access.read;
+    vi.spyOn(f.handlers.access, "read").mockImplementation((...args) => ({ ...read(...args), mayStart: true }));
+  }
+
   test.each(["none", "prepared", "spawned"] as const)("start consumes once, redemption is exclusive, revocation at %s", async revoke => {
     const f = await fixture();
     try {
-      setOwnerMode(store, "fast", f.p.accountName, clock());
+      allowFixtureStart(f);
       f.change(f.p, "control");
       const signed = await f.sign({ action: "start-and-control", project: f.project() });
       if (revoke !== "none") {
