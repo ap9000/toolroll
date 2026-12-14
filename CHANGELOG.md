@@ -4,25 +4,32 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
-## 0.9.178 — 2026-12-13
+## 0.9.178 — 2026-12-14
 
-Let an agent see one window on your Mac — off until you turn it on.
+Decide anything that waits on you from your iPhone or Mac, in a calmer, more native app.
 
 ### New
-- **Computer use: View (preview, off by default).** An operator allows an app in Settings → Approvals and safety,
-  you pair the Mac in Settings → Connection & Account, and an agent can then ask to see exactly one window. You pick
-  the window on your Mac, see who will receive it and for how long, and choose Allow viewing or Cancel. The agent
-  gets screenshots and the window's accessibility text — never control, never other windows.
-- **It stops when you do.** Viewing pauses the moment you type or move the mouse, when a password field is focused,
-  when an excluded app comes forward, or when the screen locks; ⌘⎋ stops it outright, even if Toolroll's server is
-  gone. Resuming always asks you again.
-- **Only the real app connects.** The Mac app is checked by its Developer ID signature, your user and your login
-  session before anything is shared; development builds can only show a demo window.
+- **Workflow decisions on iPhone and Mac.** A workflow card waiting on you sits in Needs you; open it to approve, send
+  back, pick an option or reply. On iPhone each choice is signed with Face ID for exactly that card.
+- **Fast approvals.** Settings → Approvals and safety → Fast: one Face ID covers routine plan approvals for an hour;
+  access changes, deletes, controlling your Mac and releases that aren't green still ask every time.
+- **One Needs-you count.** The badge, the Needs you filter and the deck count the same things on every surface,
+  workflow decisions and held releases included.
+- **Computer use: View (preview, off by default).** Allow an app and pair the Mac, and an agent can ask to see exactly
+  one window — never control. It pauses when you type or move the mouse; ⌘⎋ stops it outright.
 
 ### Improved
-- What an agent reads on screen is treated as untrusted and kept out of logs; while viewing, its other tools are
-  read-only and its network is limited to the project's allowed hosts.
-- A licence check now covers npm, Rust and Swift dependencies.
+- **iPhone Work.** The title names the project you're looking at (tap to switch); status and sort live in ⋯, and
+  tasks and workflow decisions read alike.
+- **Polish everywhere.** Text boxes stand out by their fill in light and dark, cards drop their outlines, buttons say
+  the same words on iPhone, Mac and web, and sheets open only as tall as they need.
+- **Lead chat.** A jump-to-latest button, quieter grey badges, and the Needs you count rolls down as you clear it.
+- Text an agent reads on screen is treated as untrusted and kept out of logs; licences are checked across npm, Rust
+  and Swift dependencies.
+
+### Fixed
+- Voice input on iPhone and Mac no longer crashes when you tap the microphone.
+- Settings rows keep their icons instead of a clock for "not set up yet", and chat's send button is an arrow again.
 
 ## 0.9.177 — 2026-12-13
 
