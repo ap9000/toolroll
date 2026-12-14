@@ -130,6 +130,36 @@ public struct PaneWorkspaceState: Sendable, Equatable {
     }
 
     public var allLeaves: [WorkbenchPane] { root.leaves }
+
+    public var isPrimaryWorkFocused: Bool {
+        root.pane(id: focusedPaneId)?.content == .activeWork
+    }
+
+    /// Anything but the primary work can open in a split pane. A terminal pane owns its own terminal in the keyed
+    /// TerminalSessionStore, so two terminal panes never share one shell.
+    public static func splittable(_ content: PaneContentKind) -> Bool {
+        content != .activeWork
+    }
+
+    /// The next pane to open: an open chat, then a CLI session, then a terminal for `terminalProject` when no
+    /// terminal pane is open yet, then the document.
+    public static func defaultSplitContent(
+        existing: [PaneContentKind],
+        chatThreadIds: [String],
+        cliThreadIds: [String],
+        terminalProject: String?? = .none
+    ) -> PaneContentKind {
+        if let chat = chatThreadIds.first(where: { !existing.contains(.agentChat(threadId: $0)) }) {
+            return .agentChat(threadId: chat)
+        }
+        if let cli = cliThreadIds.first(where: { !existing.contains(.cliThread(threadId: $0)) }) {
+            return .cliThread(threadId: cli)
+        }
+        if case .some(let project) = terminalProject, !existing.contains(where: { if case .terminal = $0 { return true } else { return false } }) {
+            return .terminal(program: "shell", project: project)
+        }
+        return .artifact
+    }
     public var isSplit: Bool { allLeaves.count > 1 }
     public var focusedPane: WorkbenchPane? { root.pane(id: focusedPaneId) ?? allLeaves.first }
 

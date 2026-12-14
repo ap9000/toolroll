@@ -9,6 +9,7 @@ import { HUB_ANCHORS } from "../../settings-anchors.js";
 import { flagsOf, groupTitle, needsByGroup, RESULT_SHOT_CHOICES, settingsNavFor, settingsNeeds } from "../../settings-shared.js";
 import type { EmailFacts, ProviderFacts, SettingsFacts, SettingsGroup } from "../../settings-data.js";
 import {
+  channelOffered,
   NOTIFICATION_CHANNELS,
   NOTIFICATION_STATES,
   setNotificationChannel,
@@ -544,6 +545,11 @@ function NotificationsByStateSection(): React.ReactElement {
               <span>{st.label}</span>
             </span>
             {NOTIFICATION_CHANNELS.map(ch => {
+              if (!channelOffered(st.key, ch.key)) {
+                return <span key={ch.key} className="k-notif-cell" role="cell" aria-label={`${st.label}: no ${ch.label.toLowerCase()} on the web`}>
+                  <span className="k-notif-mobile-label">{ch.label}</span><span aria-hidden="true">—</span>
+                </span>;
+              }
               const checked = prefs[st.key][ch.key];
               const id = `notif-${st.key}-${ch.key}`;
               return (

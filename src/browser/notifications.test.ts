@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, test } from "vitest";
 import { statusStateOf } from "../design/kit.js";
 import {
+  channelOffered,
   DEFAULT_NOTIFICATION_PREFERENCES,
   loadNotificationPreferences,
   setNotificationChannel,
@@ -61,4 +62,14 @@ describe("notification preferences", () => {
     expect(loaded.needs.sound).toBe(false);
     expect(loaded.error.sound).toBe(true);
   });
+});
+
+test("the web offers alerts and sound only for Needs you, the one state the chime can tell", () => {
+  for (const state of ["working", "error", "done"] as const) {
+    expect(channelOffered(state, "systemNotification")).toBe(false);
+    expect(channelOffered(state, "sound")).toBe(false);
+    expect(channelOffered(state, "listBadge")).toBe(true);
+  }
+  expect(channelOffered("needs", "systemNotification")).toBe(true);
+  expect(channelOffered("needs", "sound")).toBe(true);
 });

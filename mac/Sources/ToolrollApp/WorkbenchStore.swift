@@ -2231,16 +2231,14 @@ public final class WorkbenchStore {
             workspaceMode = .workbench
         }
         let project = selectedChatThread?.projectName ?? selectedRow?.project ?? activeProject ?? selectedProject
-        let nextContent = content ?? defaultSplitContent(project: project)
+        let requested = content.flatMap { PaneWorkspaceState.splittable($0) ? $0 : nil }
+        let nextContent = requested ?? PaneWorkspaceState.defaultSplitContent(
+            existing: paneWorkspace.allLeaves.map(\.content),
+            chatThreadIds: chatThreads.map(\.id).filter { $0 != selectedChatThread?.id },
+            cliThreadIds: localCliThreads.map(\.id),
+            terminalProject: .some(project)
+        )
         paneWorkspace.split(paneId: id, axis: axis, newContent: nextContent)
-    }
-
-    private func defaultSplitContent(project: String?) -> PaneContentKind {
-        let existing = Set(paneWorkspace.allLeaves.map(\.content))
-        let term = PaneContentKind.terminal(program: "shell", project: project)
-        if !existing.contains(term) { return term }
-        if !existing.contains(.artifact) { return .artifact }
-        return term
     }
 
     public func toggleZoomPane(id: UUID? = nil) {

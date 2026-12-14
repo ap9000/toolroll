@@ -6,10 +6,6 @@
  * open tab: the check and the remembering happen under one Web Lock. A key once heard is remembered for 30 days, and an
  * ask unchanged since before that memory reaches back is never news, so a reconnect, another tab or a returning
  * subject replays nothing. The first snapshot a page sees only learns what is already waiting.
- *
- * Done, Error and Working come from the same snapshots (no request of their own): the summed Done, Error (failed or
- * stuck) and Working counts. A rise since the last snapshot any tab claimed is news for that state, told once across tabs under the same
- * lock, by that state's Notifications settings. Counts carry no words, so neither does the notification.
  */
 import type { BrowserAsk, BrowserProjectState } from "../browser-workspace.js";
 import { hasSavedNotificationPreferences, loadNotificationPreferences } from "./notifications.js";
@@ -20,8 +16,6 @@ const MEMORY = "toolroll.chime.v2";
 /** An earlier format kept words: it is removed, never read. */
 const LEGACY = "toolroll.chime.heard";
 const CHANNEL = "toolroll-chime";
-/** The Done, Error and Working totals the last claiming tab saw, so another tab never tells the same rise twice. */
-const TOTALS = "toolroll.chime.totals.v1";
 /** How long a tab waits to hear that a visible tab is showing the subject before claiming it. */
 export const CHIME_SETTLE_MS = 200;
 /** How long a heard key is kept. An ask unchanged since before the memory reaches back is never news. */
@@ -61,28 +55,6 @@ function heardBefore(ask: BrowserAsk, kept: Memory): boolean {
   return Object.hasOwn(kept.keys, ask.key) || (kept.since > 0 && Date.parse(ask.at) <= kept.since);
 }
 
-type Totals = { done: number; error: number; working: number };
-/** Done, Error and Working across every project in a snapshot (stuck work is an error a person has to look at). */
-function totalsOf(states: readonly BrowserProjectState[]): Totals {
-  let done = 0, error = 0, working = 0;
-  for (const one of states) { done += one.counts.done; error += one.counts.failed + one.counts.stuck; working += one.counts.working; }
-  return { done, error, working };
-}
-function keptTotals(): Totals | null {
-  try {
-    const raw = JSON.parse(storage()?.getItem(TOTALS) ?? "null") as Partial<Totals> | null;
-    return typeof raw?.done === "number" && typeof raw.error === "number" && typeof raw.working === "number"
-      ? { done: raw.done, error: raw.error, working: raw.working } : null;
-  } catch { return null; }
-}
-function keepTotals(totals: Totals): void {
-  try { storage()?.setItem(TOTALS, JSON.stringify(totals)); } catch { /* nothing to remember with */ }
-}
-function notify(body: string): void {
-  if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
-  try { new Notification("Toolroll", { body }); } catch { /* notifications blocked or unsupported */ }
-}
-
 /** A tone, made here (no file to fetch): two short notes. */
 function playChime(): void {
   try {
@@ -116,7 +88,6 @@ async function exclusively(act: () => void): Promise<void> {
  */
 export function createChime(play: () => void = playChime, showing: () => Showing = () => ({ visible: document.visibilityState === "visible", task: null, run: null })) {
   let known: Set<string> | null = null;
-  let totalsSeen = false;
   const shown = new Set<string>();
   let channel: BroadcastChannel | null = null;
   try { channel = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel(CHANNEL); } catch { channel = null; }
@@ -133,35 +104,6 @@ export function createChime(play: () => void = playChime, showing: () => Showing
       const here = showing();
       const onScreen = asks.filter(one => here.visible && ((one.task !== null && one.task === here.task) || (one.run !== null && one.run === here.run))).map(one => one.key);
       for (const key of onScreen) { shown.add(key); channel?.postMessage({ showing: key }); }
-      const totals = totalsOf(states);
-      const firstTotals = !totalsSeen;
-      totalsSeen = true;
-      window.setTimeout(() => {
-        void exclusively(() => {
-          // Under the lock: the first tab to see a rise tells it and moves the mark, so the others see none.
-          const kept = keptTotals();
-          // A page's first snapshot only learns (another open tab's mark stands).
-          if (firstTotals && kept !== null) return;
-          keepTotals(totals);
-          if (firstTotals || kept === null) return;
-          const prefs = loadNotificationPreferences();
-          const errors = totals.error - kept.error, done = totals.done - kept.done, working = totals.working - kept.working;
-          let sound = false;
-          if (errors > 0) {
-            sound ||= prefs.error.sound;
-            if (prefs.error.systemNotification) notify(errors === 1 ? "A task hit an error." : `${errors} tasks hit an error.`);
-          }
-          if (done > 0) {
-            sound ||= prefs.done.sound;
-            if (prefs.done.systemNotification) notify(done === 1 ? "A task is done." : `${done} tasks are done.`);
-          }
-          if (working > 0) {
-            sound ||= prefs.working.sound;
-            if (prefs.working.systemNotification) notify(working === 1 ? "A task started working." : `${working} tasks started working.`);
-          }
-          if (sound) play();
-        });
-      }, CHIME_SETTLE_MS);
       if (before === null) { remember(asks.map(one => one.key), Date.now()); return; }
       const fresh = asks.filter(one => !before.has(one.key));
       if (fresh.length === 0) return;
@@ -176,7 +118,13 @@ export function createChime(play: () => void = playChime, showing: () => Showing
           const unseen = mine.filter(one => !shown.has(one.key));
           if (unseen.length > 0) {
             if (playSound) play();
-            if (prefs.needs.systemNotification) notify(unseen.length === 1 ? "Something needs your attention." : `${unseen.length} items need your attention.`);
+            if (prefs.needs.systemNotification && typeof Notification !== "undefined" && Notification.permission === "granted") {
+              try {
+                new Notification("Toolroll", {
+                  body: unseen.length === 1 ? "Something needs your attention." : `${unseen.length} items need your attention.`,
+                });
+              } catch { /* notifications blocked or unsupported */ }
+            }
           }
         });
       }, CHIME_SETTLE_MS);

@@ -191,7 +191,7 @@ public struct TaskCockpitView: View {
             projectOverride: row.project,
             threadKey: TerminalSessionStore.taskThreadKey(row.id),
             onCloseSplit: onCloseSplit,
-            isFocused: !store.paneWorkspace.isSplit || store.paneWorkspace.allLeaves.first(where: { $0.id == store.paneWorkspace.focusedPaneId })?.content == .activeWork
+            isFocused: !store.paneWorkspace.isSplit || store.paneWorkspace.isPrimaryWorkFocused
         )
     }
 

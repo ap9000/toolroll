@@ -30,6 +30,13 @@ export const NOTIFICATION_CHANNELS: readonly { key: keyof NotificationChannels; 
   { key: "sound", label: "Sound" },
 ];
 
+/** Whether the web console can deliver this channel for this state. Only Needs you alerts and sounds here: the chime
+ * tells new asks (chime.ts); Done, Error and Working would need per-event ids from the server, since counts fall as
+ * well as rise and can't tell a new event from an old one. */
+export function channelOffered(state: ActiveStatusState, channel: keyof NotificationChannels): boolean {
+  return state === "needs" || channel === "listBadge" || channel === "appBadge";
+}
+
 export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationStatePreferences = {
   needs: { listBadge: true, systemNotification: true, appBadge: true, sound: true },
   error: { listBadge: true, systemNotification: true, appBadge: true, sound: true },
