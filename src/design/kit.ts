@@ -14,12 +14,17 @@ import { HEADLINE_TONE, type Headline } from "../task-status.js";
 /** The four active status states plus idle (no glyph). */
 export type StatusState = "working" | "needs" | "error" | "done" | "idle";
 
-/** Map any task, flow, or agent tone/word onto the four active status states, or idle (no glyph). */
+/** Map any task, flow, or agent tone/word onto the four active status states, or idle (no glyph). A result whose
+ * project check passed (`verified`) shows Done even while it waits in Needs you for acceptance: the machine check stays
+ * distinct from an ordinary ask, as it did before the four states. Only an error, or a row that says Needs you or Blocked
+ * in words (a blocked task), outranks it. */
 export function statusStateOf({ tone, verified, word }: { tone?: string | null; verified?: boolean; word?: string | null }): StatusState {
   if (tone === "failed" || tone === "danger" || tone === "problem" || word === "Failed" || word === "Error" || word === "Offline") return "error";
+  if (word === "Needs you" || word === "Blocked") return "needs";
+  if (verified) return "done";
   if (tone === "needs" || tone === "ask" || tone === "attention" || word === "Needs you" || word === "Blocked") return "needs";
   if (tone === "live" || tone === "working" || word === "Building" || word === "Planning" || word === "Running" || word === "Working") return "working";
-  if (verified || tone === "done" || tone === "success" || tone === "ready" || word === "Complete" || word === "Ready" || word === "Done" || word === "Finished") return "done";
+  if (tone === "done" || tone === "success" || tone === "ready" || word === "Complete" || word === "Ready" || word === "Done" || word === "Finished") return "done";
   return "idle";
 }
 

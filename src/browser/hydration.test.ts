@@ -68,15 +68,16 @@ test("a note whose attempt ended hydrates as nothing, then appears with Send to 
 test("the document shares symbols across both renders and later navigation without replacing the hydrated icons", async () => {
   const icon = createElement(KIcon, { mark: VOCABULARY.status.complete });
   const markup = reactMarkup(renderToString(icon));
+  const symbolId = `ki-${VOCABULARY.status.complete.web}`;
   document.body.innerHTML = htmlString(kitSprite(markup, markup));
-  const first = document.getElementById("ki-check-circle");
+  const first = document.getElementById(symbolId);
   expect(first).not.toBeNull();
   expect(document.querySelectorAll("symbol")).toHaveLength(1);
   completeKitSprite();
   const { host, mismatches } = await hydrate(icon, {});
   expect(mismatches).toEqual([]);
   expect(errors).toEqual([]);
-  expect(document.getElementById("ki-check-circle")).toBe(first);
+  expect(document.getElementById(symbolId)).toBe(first);
   expect(document.querySelectorAll("symbol")).toHaveLength(Object.keys(KIT_ICONS).length);
   for (const name of Object.keys(KIT_ICONS)) expect(document.getElementById("ki-" + name)).not.toBeNull();
   expect(document.querySelector(host.querySelector("use")!.getAttribute("href")!)).toBe(first);
