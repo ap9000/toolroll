@@ -10,21 +10,19 @@ struct RoadmapStatusGlyph: View {
 
     var needsYou = false
 
-    var body: some View {
-        Group {
-            if needsYou {
-                StatusGlyph(tone: .needs)
-            } else {
-                switch role {
-                case "inbox": Image(systemName: "tray").foregroundStyle(.secondary)
-                case "in_progress": StatusGlyph(tone: .live)
-                case "done": StatusGlyph(tone: .done)
-                default: StatusGlyph(tone: .neutral)
-                }
-            }
+    private var tone: WorkTone {
+        if needsYou { return .needs }
+        switch role {
+        case "in_progress": return .live
+        case "done": return .done
+        case "blocked", "needs": return .needs
+        case "failed", "error": return .failed
+        default: return .neutral
         }
-        .font(.footnote)
-        .accessibilityHidden(true)
+    }
+
+    var body: some View {
+        StatusGlyph(tone: tone)
     }
 }
 

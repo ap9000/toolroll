@@ -151,8 +151,8 @@ struct PhonePairSheet: View {
                 Text(channel.title)
                     .font(.system(size: 11.5, weight: selected ? .semibold : .medium))
                 if paired {
-                    Image(systemName: TaskStatusTone.finished.workTone.systemImage)
-                        .foregroundStyle(.green)
+                    StatusGlyph(tone: .finished)
+                        .accessibilityElement(children: .ignore)
                         .accessibilityLabel("Paired")
                 }
             }

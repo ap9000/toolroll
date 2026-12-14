@@ -1,5 +1,6 @@
 import Foundation
 import ToolrollCompanionCore
+import ToolrollShared
 import UIKit
 import UserNotifications
 
@@ -217,7 +218,21 @@ final class ToolrollAppDelegate: NSObject, UIApplicationDelegate, UNUserNotifica
             await CompanionPushCoordinator.withdrawDeliveredNotification(withdrawId: withdrawId, badge: badge)
             return []
         }
-        return [.banner, .sound, .badge]
+        let kind = Self.statusKind(from: userInfo, category: notification.request.content.categoryIdentifier)
+        let channels = NotificationStatePreferences.load()[kind]
+        var options: UNNotificationPresentationOptions = []
+        if channels.systemNotification { options.insert(.banner) }
+        if channels.sound { options.insert(.sound) }
+        if channels.appBadge { options.insert(.badge) }
+        return options
+    }
+
+    private nonisolated static func statusKind(from userInfo: [AnyHashable: Any], category: String) -> WorkStatusKind {
+        let raw = ((userInfo["status"] as? String) ?? (userInfo["kind"] as? String) ?? category).lowercased()
+        if raw.contains("fail") || raw.contains("error") { return .error }
+        if raw.contains("done") || raw.contains("finish") || raw.contains("complete") { return .done }
+        if raw.contains("work") || raw.contains("run") || raw.contains("build") { return .working }
+        return .needsYou
     }
 
     nonisolated func userNotificationCenter(

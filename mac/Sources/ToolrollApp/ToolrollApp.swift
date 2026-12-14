@@ -159,6 +159,67 @@ struct ToolrollMacApp: App {
         .windowToolbarStyle(.unified)
         .defaultSize(width: 1380, height: 860)
         .commands {
+            CommandGroup(after: .toolbar) {
+                Menu("Pane") {
+                    let panesAvailable = !store.isSetupOpen && store.workspaceMode == .workbench
+                    Button("Split Right") {
+                        store.splitPaneRight()
+                    }
+                    .keyboardShortcut("d", modifiers: [.command])
+                    .disabled(!panesAvailable)
+
+                    Button("Split Down") {
+                        store.splitPaneDown()
+                    }
+                    .keyboardShortcut("d", modifiers: [.command, .shift])
+                    .disabled(!panesAvailable)
+
+                    Divider()
+
+                    Button(store.paneWorkspace.zoomedPane != nil ? "Restore Pane Size" : "Zoom Pane") {
+                        store.toggleZoomPane()
+                    }
+                    .keyboardShortcut("z", modifiers: [.command, .option])
+                    .disabled(!panesAvailable || !store.paneWorkspace.isSplit)
+
+                    Button("Close Pane") {
+                        store.closeFocusedPane()
+                    }
+                    .keyboardShortcut("w", modifiers: [.command, .shift])
+                    .disabled(!panesAvailable || !store.paneWorkspace.canClose())
+
+                    Divider()
+
+                    Button("Focus Next Pane") {
+                        store.focusNextPane()
+                    }
+                    .keyboardShortcut("]", modifiers: [.command, .option])
+                    .disabled(!panesAvailable || !store.paneWorkspace.isSplit)
+
+                    Button("Focus Previous Pane") {
+                        store.focusPreviousPane()
+                    }
+                    .keyboardShortcut("[", modifiers: [.command, .option])
+                    .disabled(!panesAvailable || !store.paneWorkspace.isSplit)
+
+                    Divider()
+
+                    Menu("Move Pane") {
+                        Button("Move Pane Forward") {
+                            store.movePaneNext()
+                        }
+                        .keyboardShortcut("]", modifiers: [.control, .option, .command])
+                        .disabled(!panesAvailable || !store.paneWorkspace.isSplit)
+
+                        Button("Move Pane Backward") {
+                            store.movePanePrevious()
+                        }
+                        .keyboardShortcut("[", modifiers: [.control, .option, .command])
+                        .disabled(!panesAvailable || !store.paneWorkspace.isSplit)
+                    }
+                }
+            }
+
             CommandMenu("Work") {
                 Button("Show Toolroll Window") {
                     ToolrollWindowCoordinator.shared.showMainWindow()
@@ -324,6 +385,57 @@ struct ToolrollMacApp: App {
                     store.toggleInspector(tab: .lead)
                 }
                 .keyboardShortcut("l", modifiers: [.command])
+
+                Divider()
+
+                Menu("Thread & Document") {
+                    Button("Ship Chat Changes…") {
+                        if let thread = store.selectedChatThread {
+                            Task { await store.openChatShipSheet(threadId: thread.id) }
+                        }
+                    }
+                    .disabled(store.selectedChatThread == nil)
+
+                    Button("Toggle Chat Changes") {
+                        store.isChatDiffDrawerOpen.toggle()
+                    }
+                    .disabled(store.selectedChatThread == nil)
+
+                    Button("Refresh Chat Diff") {
+                        if let thread = store.selectedChatThread {
+                            Task { await store.refreshChatDiff(threadId: thread.id) }
+                        }
+                    }
+                    .disabled(store.selectedChatThread == nil)
+
+                    Button("Open Shell in Project") {
+                        if let project = store.selectedChatThread?.projectName ?? store.selectedRow?.project ?? store.activeProject {
+                            Task { await store.startProjectTerminal(project: project, program: "shell") }
+                        }
+                    }
+                    .disabled((store.selectedChatThread?.projectName ?? store.selectedRow?.project ?? store.activeProject) == nil)
+
+                    Divider()
+
+                    Button("Copy Document Markdown") {
+                        store.copyActiveArtifactMarkdown()
+                    }
+                    .disabled(store.openArtifacts.isEmpty)
+
+                    Button("Open Document in Editor") {
+                        store.openActiveArtifactInEditor()
+                    }
+                    .disabled(store.openArtifacts.first(where: { $0.id == store.activeArtifactId })?.filePath == nil && store.openArtifacts.first?.filePath == nil)
+
+                    Button(store.terminalSession.isControlling ? "Release Terminal Control" : "Take Terminal Control") {
+                        if store.terminalSession.isControlling {
+                            store.terminalSession.releaseControl()
+                        } else {
+                            _ = store.terminalSession.requestTakeControl()
+                        }
+                    }
+                    .disabled(store.terminalSession.connectionState != .connected)
+                }
 
                 Divider()
 

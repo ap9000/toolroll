@@ -11,16 +11,16 @@ export const VOCABULARY = {
     },
     "planning": {
       "word": "Planning",
-      "sf": "circle.dotted",
-      "web": "loader-circle",
+      "sf": "ellipsis",
+      "web": "status-working",
       "tui": "◐◓◑◒",
       "role": "status.working",
-      "filled": false
+      "filled": true
     },
     "needsYou": {
       "word": "Needs you",
-      "sf": "exclamationmark.circle.fill",
-      "web": "alert-circle",
+      "sf": "hand.raised.fill",
+      "web": "status-needs",
       "tui": "!",
       "role": "status.needs",
       "filled": true
@@ -35,32 +35,32 @@ export const VOCABULARY = {
     },
     "building": {
       "word": "Building",
-      "sf": "circle.dotted",
-      "web": "loader-circle",
+      "sf": "ellipsis",
+      "web": "status-working",
       "tui": "◐◓◑◒",
       "role": "status.working",
-      "filled": false
+      "filled": true
     },
     "ready": {
       "word": "Ready",
-      "sf": "checkmark.circle",
-      "web": "check-circle",
+      "sf": "checkmark",
+      "web": "status-done",
       "tui": "✓",
       "role": "status.done",
-      "filled": false
+      "filled": true
     },
     "complete": {
       "word": "Complete",
-      "sf": "checkmark.circle.fill",
-      "web": "check-circle",
+      "sf": "checkmark",
+      "web": "status-done",
       "tui": "✔",
       "role": "status.done",
       "filled": true
     },
     "failed": {
       "word": "Failed",
-      "sf": "xmark.circle.fill",
-      "web": "x-circle",
+      "sf": "exclamationmark.triangle",
+      "web": "status-error",
       "tui": "✗",
       "role": "status.failed",
       "filled": true
@@ -94,7 +94,7 @@ export const VOCABULARY = {
     "permission": {
       "word": "Permission needed",
       "sf": "hand.raised.fill",
-      "web": "hand",
+      "web": "status-needs",
       "tui": "✋",
       "role": "status.needs",
       "filled": true
@@ -102,26 +102,26 @@ export const VOCABULARY = {
     "passed": {
       "word": "Passed",
       "sf": "checkmark",
-      "web": "check",
+      "web": "status-done",
       "tui": "✓",
       "role": "status.done",
-      "filled": false
+      "filled": true
     },
     "failed": {
       "word": "Failed",
-      "sf": "xmark",
-      "web": "x",
+      "sf": "exclamationmark.triangle",
+      "web": "status-error",
       "tui": "✗",
       "role": "status.failed",
-      "filled": false
+      "filled": true
     },
     "running": {
       "word": "Running",
-      "sf": "circle.dotted",
-      "web": "loader-circle",
+      "sf": "ellipsis",
+      "web": "status-working",
       "tui": "◐◓◑◒",
       "role": "status.working",
-      "filled": false
+      "filled": true
     }
   },
   "groups": {

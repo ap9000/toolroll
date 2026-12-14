@@ -207,9 +207,19 @@ public struct MainWorkbenchView: View {
                     AutomationsView(store: store)
                 } else if store.workspaceMode == .archive {
                     ArchiveView(store: store)
-                } else if store.workspaceMode == .workbench, let chatThread = store.selectedChatThread {
-                    AgentChatView(store: store, thread: chatThread)
-                        .id(chatThread.id)
+                } else if store.workspaceMode == .workbench && (store.paneWorkspace.isSplit || store.selectedChatThread != nil) {
+                    PaneSplitCanvasView(store: store) {
+                        if let chatThread = store.selectedChatThread {
+                            AgentChatView(store: store, thread: chatThread)
+                                .id(chatThread.id)
+                        } else if store.isComposingNewWork {
+                            NewWorkCanvasView(store: store)
+                        } else if store.selectedRow == nil {
+                            WorkHomeView(store: store)
+                        } else {
+                            TaskCockpitView(store: store)
+                        }
+                    }
                 } else if store.isComposingNewWork {
                     NewWorkCanvasView(store: store)
                 } else if store.selectedRow == nil {

@@ -12,6 +12,8 @@
 import { useQuestionKeys } from "../shortcuts.js";
 import { createContext, Fragment, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentType, type Dispatch, type ReactNode, type SetStateAction } from "react";
 import type { BrowserHomeAsk, BrowserHomeRow, BrowserTaskRow, BrowserTaskView, BrowserWorkspace, BrowserWorkView } from "../../browser-workspace.js";
+import { statusStateOf } from "../../design/kit.js";
+import { showListBadgeFor, updateWebAppBadge, useNotificationPreferences } from "../notifications.js";
 import { KButton, KChip, KField, KTextarea, KCount, KDisclose, KEmpty, KGroup, KLinkButton, KLinkSeg, KNotice, KPageHeader, KRadios, KRow, RowStatusGlyph, pressedByPerson, useKMenu } from "../ui/kit/index.js";
 import { FormToken, PostForm } from "../ui/index.js";
 import { WORKSPACE_NUDGE } from "../live-task.js";
@@ -413,6 +415,13 @@ export function WorkView({ view, DecideDeck, workspace }: { view: BrowserWorkVie
     choose(next.id);
     list.current?.querySelector<HTMLElement>(`[data-row="${CSS.escape(next.id)}"] .k-row-t`)?.focus();
   };
+  const runningCount = view.list.tabs.find(one => one.key === "running")?.count ?? 0;
+  const doneCount = view.list.tabs.find(one => one.key === "completed")?.count ?? 0;
+  const errorCount = view.list.rows.filter(one => one.status.tone === "problem").length;
+  const notifPrefs = useNotificationPreferences();
+  useEffect(() => {
+    updateWebAppBadge({ needs: view.needsCount, error: errorCount, working: runningCount, done: doneCount }, notifPrefs);
+  }, [view.needsCount, errorCount, runningCount, doneCount, notifPrefs]);
   const current = view.list.tabs.find(tab => tab.active)?.key ?? "all";
   const deckOn = view.deck === true;
   const deckHref = view.project ? `/?project=${encodeURIComponent(view.project)}&view=deck` : "/?view=deck";
@@ -615,9 +624,15 @@ const WorkRowBody = memo(function WorkRowBody({ item, section, project, presence
   const action = item.home?.action ?? item.task?.need?.action ?? item.task?.action;
   const link = item.act === verbs.openResult && action ? action.href : item.href;
   const navigate = item.act === verbs.openResult || item.act === "Open";
+  const notifPrefs = useNotificationPreferences();
+  const rawGlyph = {
+    word: item.task?.blocked ? groups.you : item.chip.word,
+    tone: item.task?.blocked ? "ask" as const : (item.chip.tone || (item.home ? "ask" as const : "" as const)),
+    verified: item.chip.tone !== "failed" && !!item.task?.reviewCheck,
+  };
+  const glyphState = statusStateOf(rawGlyph);
   return <KRow href={link} title={item.title}
-    glyph={{ word: item.task?.blocked ? groups.you : item.chip.word, tone: item.task?.blocked ? "ask" : item.chip.tone || (item.home ? "ask" : ""),
-      verified: item.chip.tone !== "failed" && !!item.task?.reviewCheck }}
+    glyph={{ ...rawGlyph, state: showListBadgeFor(glyphState, notifPrefs) ? glyphState : "idle" }}
     desc={<>{working ? <span role="status" aria-label={item.chip.word}>Working…</span>
       : showWord && <KChip word={item.chip.word} tone={item.chip.tone} dot={false} />}
       {description}</>}

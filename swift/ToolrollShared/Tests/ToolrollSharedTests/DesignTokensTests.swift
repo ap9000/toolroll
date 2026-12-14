@@ -7,9 +7,13 @@ import ToolrollSharedUI
     for theme in Theme.allCases {
         #expect(theme.colors.terminalAnsi.count == 16)
     }
+    #expect(Vocabulary.Status.building.filled)
+    #expect(Vocabulary.Status.needsYou.filled)
+    #expect(Vocabulary.Status.failed.filled)
     #expect(Vocabulary.Status.complete.filled)
-    #expect(!Vocabulary.Status.ready.filled)
-    #expect(Vocabulary.Status.ready.sf != Vocabulary.Status.complete.sf)
+    #expect(!Vocabulary.Status.waiting.filled)
+    #expect(WorkTone.neutral.systemImage == nil)
+    #expect(Set([WorkTone.live, .needs, .failed, .done].compactMap(\.systemImage)).count == 4)
 }
 
 #if os(macOS)

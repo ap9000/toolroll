@@ -835,7 +835,8 @@ struct WorkInboxView: View {
                 steps: steps,
                 diff: appState.diff(row.id).value,
                 liveTile: tile,
-                offline: appState.isOffline
+                offline: appState.isOffline,
+                notificationPreferences: appState.notificationPreferences
             )
         }
         .listRowBackground(ToolrollTheme.surface)
@@ -1136,12 +1137,6 @@ extension CompanionConnectionState {
     }
 }
 
-/// Work status uses shape as well as color. The adjacent text carries the state for VoiceOver.
-struct StatusGlyph: View {
-    let tone: WorkTone
-    var body: some View { WorkStatusSymbol(tone) }
-}
-
 struct StatusLabel: View {
     let word: String
     let tone: WorkTone
@@ -1170,6 +1165,7 @@ struct WorkRowCard: View {
     let diff: ResultDiff?
     var liveTile: LiveFleetTile? = nil
     var offline = false
+    var notificationPreferences: NotificationStatePreferences = .default
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
     private var paused: Bool { row.kind == .running && (liveTile?.isPaused == true || row.status.token.contains("paused")) }
@@ -1182,9 +1178,11 @@ struct WorkRowCard: View {
     }
 
     var body: some View {
+        let tone = paused || (offline && row.kind == .running) ? WorkTone.neutral : row.workStatus(steps: steps)
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            StatusGlyph(tone: paused || (offline && row.kind == .running) ? .neutral : row.workStatus(steps: steps))
-                .font(.title3)
+            if notificationPreferences.showsListBadge(for: tone) {
+                StatusGlyph(tone: tone, size: 18)
+            }
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: row.title)
                     .font(.body.weight(.medium))

@@ -7,7 +7,10 @@ import SwiftUI
 import ToolrollCore
 import enum ToolrollShared.CanvasNote
 import enum ToolrollShared.ChatImageLimits
+import struct ToolrollShared.NotificationChannelSettings
+import struct ToolrollShared.NotificationStatePreferences
 import struct ToolrollShared.WorkActivity
+import enum ToolrollShared.WorkStatusKind
 import UniformTypeIdentifiers
 
 public enum SidebarGrouping: String, CaseIterable, Identifiable, Sendable {
@@ -433,6 +436,7 @@ public final class WorkbenchStore {
         self.profileStore = profileStore
         self.preferences = preferences
         self.onlyWhenNeeded = preferences.bool(forKey: "toolroll.onlyWhenNeeded")
+        self.notificationPreferences = NotificationStatePreferences.load(from: preferences)
         self.isSetupOpen = !preferences.bool(forKey: "toolroll.setupCompletedV1")
         let loaded = demoMode ? nil : profileStore.load()
         if demoMode {
@@ -1700,6 +1704,7 @@ public final class WorkbenchStore {
         showLeadConversation = false
         if let current = selectedTaskId { backStack.append(current); forwardStack.removeAll() }
         workspaceMode = .workbench
+        paneWorkspace.focusPrimaryWork()
         isComposingNewWork = false
         selectedCliThreadId = nil
         selectedChatThreadId = nil
@@ -1763,6 +1768,7 @@ public final class WorkbenchStore {
 
     public func selectChatThread(_ id: String) {
         workspaceMode = .workbench
+        paneWorkspace.focusPrimaryWork()
         isComposingNewWork = false
         selectedCliThreadId = nil
         selectedTaskId = nil
@@ -1856,8 +1862,112 @@ public final class WorkbenchStore {
         defaultChatEffort = effort
     }
 
+    public var paneWorkspace = PaneWorkspaceState()
+
+    public func splitPaneRight() {
+        splitPane(id: nil, axis: .horizontal)
+    }
+
+    public func splitPaneDown() {
+        splitPane(id: nil, axis: .vertical)
+    }
+
+    public func splitPane(id: UUID? = nil, axis: PaneSplitAxis, content: PaneContentKind? = nil) {
+        guard !isSetupOpen else { return }
+        if workspaceMode != .workbench {
+            workspaceMode = .workbench
+        }
+        let project = selectedChatThread?.projectName ?? selectedRow?.project ?? activeProject ?? selectedProject
+        let nextContent = content ?? defaultSplitContent(project: project)
+        paneWorkspace.split(paneId: id, axis: axis, newContent: nextContent)
+    }
+
+    private func defaultSplitContent(project: String?) -> PaneContentKind {
+        let existing = Set(paneWorkspace.allLeaves.map(\.content))
+        let term = PaneContentKind.terminal(program: "shell", project: project)
+        if !existing.contains(term) { return term }
+        if !existing.contains(.artifact) { return .artifact }
+        return term
+    }
+
+    public func toggleZoomPane(id: UUID? = nil) {
+        paneWorkspace.toggleZoom(paneId: id)
+    }
+
+    public func closeFocusedPane() {
+        paneWorkspace.close(paneId: nil)
+    }
+
+    public func closePane(id: UUID) {
+        paneWorkspace.close(paneId: id)
+    }
+
+    public func focusPane(id: UUID) {
+        paneWorkspace.focus(paneId: id)
+    }
+
+    public func focusNextPane() {
+        paneWorkspace.focusAdjacent(step: 1)
+    }
+
+    public func focusPreviousPane() {
+        paneWorkspace.focusAdjacent(step: -1)
+    }
+
+    public func movePaneNext() {
+        paneWorkspace.moveFocused(step: 1)
+    }
+
+    public func movePanePrevious() {
+        paneWorkspace.moveFocused(step: -1)
+    }
+
+    public func copyActiveArtifactMarkdown() {
+        let active = activeArtifactId.flatMap { id in openArtifacts.first(where: { $0.id == id }) } ?? openArtifacts.first
+        guard let doc = active else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(doc.markdown, forType: .string)
+        notice = WorkbenchNotice(kind: .info, message: "Copied Markdown from \(doc.title).")
+    }
+
+    public func openActiveArtifactInEditor() {
+        let active = activeArtifactId.flatMap { id in openArtifacts.first(where: { $0.id == id }) } ?? openArtifacts.first
+        guard let path = active?.filePath else { return }
+        NSWorkspace.shared.open(URL(fileURLWithPath: path))
+    }
+
     var onlyWhenNeeded = false {
         didSet { preferences.set(onlyWhenNeeded, forKey: "toolroll.onlyWhenNeeded") }
+    }
+
+    var notificationPreferences: NotificationStatePreferences = .default {
+        didSet {
+            notificationPreferences.save(to: preferences)
+            updateDockBadge(for: workRowsResponse.rows)
+        }
+    }
+
+    public private(set) var newlyNeedsYouBounceCounts: [String: Int] = [:]
+
+    func dockBadgeCount(for rows: [WorkRow]) -> Int {
+        var total = 0
+        if notificationPreferences.needsYou.appBadge {
+            total += rows.filter { $0.displayTone == .needs }.count + pendingAgentRequests.count
+        }
+        if notificationPreferences.error.appBadge {
+            total += rows.filter { $0.displayTone == .failed }.count
+        }
+        if notificationPreferences.done.appBadge {
+            total += rows.filter { $0.displayTone == .finished }.count
+        }
+        if notificationPreferences.working.appBadge {
+            total += rows.filter { $0.displayTone == .running }.count
+        }
+        return total
+    }
+
+    private func updateDockBadge(for rows: [WorkRow]) {
+        DesktopNotifier.shared.updateDockBadge(count: dockBadgeCount(for: rows))
     }
 
     public var notificationBellBadgeCount: Int {
@@ -1906,12 +2016,15 @@ public final class WorkbenchStore {
         if directChatAlerts.count > 25 {
             directChatAlerts = Array(directChatAlerts.prefix(25))
         }
-        if (!onlyWhenNeeded || status == "failed") && !(selectedChatThreadId == thread.id && NSApp.isActive) {
+        let chatState: WorkStatusKind = status == "failed" ? .error : .done
+        let chatChannels = notificationPreferences[chatState]
+        if chatChannels.systemNotification && (!onlyWhenNeeded || status == "failed") && !(selectedChatThreadId == thread.id && NSApp.isActive) {
             DesktopNotifier.shared.notifyDirectChat(
                 threadId: thread.id,
                 title: status == "failed" ? "Direct Chat failed" : "Direct Chat finished",
                 subtitle: "\(thread.title) (\(thread.projectName))",
-                body: subtitle
+                body: subtitle,
+                playSound: chatChannels.sound
             )
         }
         Task { await refreshLeadChat() }
@@ -3786,6 +3899,7 @@ public final class WorkbenchStore {
 
     public func selectTask(_ taskId: String, recordHistory: Bool = true) async {
         workspaceMode = .workbench
+        paneWorkspace.focusPrimaryWork()
         if recordHistory && (selectedTaskId != taskId || isComposingNewWork) {
             backStack.append(isComposingNewWork ? nil : selectedTaskId)
             forwardStack.removeAll()
@@ -4886,32 +5000,41 @@ public final class WorkbenchStore {
     }
 
     private func processTaskNotifications(_ rows: [WorkRow]) {
-        let needsTotal = rows.filter { $0.status == .needs }.count + pendingAgentRequests.count
-        DesktopNotifier.shared.updateDockBadge(needsCount: needsTotal)
+        updateDockBadge(for: rows)
 
         let hadBaseline = !lastKnownTaskStatuses.isEmpty
         for row in rows {
+            let current = row.displayTone
             let prev = lastKnownTaskStatuses[row.id]
-            lastKnownTaskStatuses[row.id] = row.status
-            guard hadBaseline, prev != row.status else { continue }
-            if row.status == .needs {
-                lastNotifiedTaskId = row.id
-                let subtitle = row.need?.question != nil ? "Question waiting" : "Needs your approval"
-                DesktopNotifier.shared.notify(
-                    taskId: row.id,
-                    title: row.project ?? "Toolroll",
-                    subtitle: subtitle,
-                    body: row.title
-                )
-            } else if row.status == .finished && prev == .running && !onlyWhenNeeded {
-                lastNotifiedTaskId = row.id
-                DesktopNotifier.shared.notify(
-                    taskId: row.id,
-                    title: row.project ?? "Toolroll",
-                    subtitle: "Task finished",
-                    body: row.title
-                )
+            lastKnownTaskStatuses[row.id] = current
+            guard hadBaseline, prev != current else { continue }
+            if current == .needs {
+                newlyNeedsYouBounceCounts[row.id, default: 0] += 1
             }
+            guard let kind = current.workTone.statusKind else { continue }
+            let channels = notificationPreferences[kind]
+            guard channels.systemNotification else { continue }
+            if onlyWhenNeeded && kind != .needsYou && kind != .error { continue }
+            let subtitle: String
+            switch kind {
+            case .needsYou:
+                subtitle = row.need?.question != nil ? "Question waiting" : "Needs your approval"
+            case .error:
+                subtitle = "Task failed"
+            case .done:
+                guard prev == .running else { continue }
+                subtitle = "Task finished"
+            case .working:
+                subtitle = "Task started"
+            }
+            lastNotifiedTaskId = row.id
+            DesktopNotifier.shared.notify(
+                taskId: row.id,
+                title: row.project ?? "Toolroll",
+                subtitle: subtitle,
+                body: row.title,
+                playSound: channels.sound
+            )
         }
     }
 
@@ -6196,6 +6319,22 @@ public final class WorkbenchStore {
             openRoadmap(itemId: itemId)
         case .openDecideDeck:
             openDecideDeck()
+        case .splitPaneRight:
+            splitPaneRight()
+        case .splitPaneDown:
+            splitPaneDown()
+        case .zoomPane:
+            toggleZoomPane()
+        case .closePane:
+            closeFocusedPane()
+        case .focusNextPane:
+            focusNextPane()
+        case .focusPreviousPane:
+            focusPreviousPane()
+        case .movePaneNext:
+            movePaneNext()
+        case .movePanePrevious:
+            movePanePrevious()
         }
     }
 

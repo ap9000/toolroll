@@ -1,24 +1,32 @@
 /** List rows between hairlines under group headings. Rules: DESIGN.md; same markup as src/server/kit.ts. */
 import type { ReactNode } from "react";
-import type { ChipTone } from "../../../design/kit.js";
+import { statusStateOf, type ChipTone, type StatusState } from "../../../design/kit.js";
 import { VOCABULARY } from "../../../design/vocabulary.js";
 import { cn } from "./utils.js";
 import { KIcon } from "./k-icon.js";
 
 const { status } = VOCABULARY;
-const byTone = { needs: status.needsYou, ask: status.needsYou, live: status.building,
-  done: status.complete, failed: status.failed, "": status.waiting };
+const STATE_MARK = {
+  working: status.building,
+  needs: status.needsYou,
+  error: status.failed,
+  done: status.complete,
+} as const;
+const STATE_CLASS = {
+  working: "live",
+  needs: "needs",
+  error: "failed",
+  done: "done",
+} as const;
 
-type RowStatus = { tone: ChipTone; verified?: boolean; word?: string };
+export type RowStatus = { tone: ChipTone; verified?: boolean; word?: string; state?: StatusState; small?: boolean; className?: string };
 
-/** Keep a machine check distinct from a person's completion. */
-function rowMark({ tone, verified, word }: RowStatus) {
-  const state = Object.values(status).find(one => one.word === word);
-  return tone === "failed" ? status.failed : state ?? (verified ? status.ready : byTone[tone]);
-}
-
+/** One status glyph on web: four active filled-circle states (Working, Needs you, Error, Done); idle renders nothing. */
 export function RowStatusGlyph(props: RowStatus) {
-  return <KIcon mark={rowMark(props)} className={`so-glyph so-glyph-${props.verified ? "done" : props.tone || "muted"}`} />;
+  const state = props.state ?? statusStateOf(props);
+  if (state === "idle") return null;
+  return <KIcon mark={STATE_MARK[state]} {...(props.small ? { small: true } : {})}
+    className={cn("so-glyph", `so-glyph-${STATE_CLASS[state]}`, props.className)} />;
 }
 
 /** A group heading with its count; `right` puts one quiet tool at its end (an Add button, a window choice). */
@@ -33,7 +41,7 @@ export function KRow({ href, chip, glyph, title, desc, meta, action, wait, messa
   { "aria-label"?: string | undefined; href?: string; title: string; desc?: ReactNode; meta?: ReactNode; action?: ReactNode; wait?: boolean; message?: ReactNode }) {
   const linkAction = href !== undefined && typeof action === "string" ? action : null;
   return <div className={cn("k-row", wait && "wait", href === undefined && "k-row-static")}>
-    {glyph ? <KIcon mark={rowMark(glyph)} className="k-row-c" /> : <span className="k-row-c">{chip}</span>}
+    <span className="k-row-c">{glyph ? <RowStatusGlyph {...glyph} /> : chip}</span>
     {href === undefined ? <span className="k-row-t">{title}</span>
       : <a className="k-row-t" href={href} aria-label={linkAction ? `${title}, ${linkAction}` : label}>{title}</a>}
     <span className="k-row-d">{desc}</span>

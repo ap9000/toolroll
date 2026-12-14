@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import ToolrollSharedUI
 
 public struct WorkbenchArtifact: Identifiable, Equatable, Sendable {
     public let id: String
@@ -29,6 +30,7 @@ public struct WorkbenchArtifact: Identifiable, Equatable, Sendable {
 
 struct ArtifactPaneView: View {
     @Bindable var store: WorkbenchStore
+    var embeddedInCard: Bool = false
     @State private var copiedId: String? = nil
 
     private var activeArtifact: WorkbenchArtifact? {
@@ -40,9 +42,38 @@ struct ArtifactPaneView: View {
     }
 
     var body: some View {
+        Group {
+            if embeddedInCard {
+                artifactBody
+            } else {
+                ThreadPaneCard(
+                    symbol: activeArtifact?.filePath != nil ? "doc.text" : "doc.richtext",
+                    name: activeArtifact?.title ?? "Document",
+                    folder: activeArtifact?.subtitle ?? store.activeProject ?? store.selectedProject,
+                    isFocused: true,
+                    canClose: true,
+                    onClose: { store.isInspectorVisible = false }
+                ) {
+                    artifactBody
+                }
+                .padding(PaneSplitCanvasView<EmptyView>.paneGap)
+                .background(ToolrollPalette.ground)
+            }
+        }
+        .onAppear {
+            store.syncTaskArtifacts()
+        }
+        .onChange(of: store.selectedTaskId) { _, _ in
+            store.syncTaskArtifacts()
+        }
+    }
+
+    private var artifactBody: some View {
         VStack(spacing: 0) {
-            artifactTabStrip
-            HairlineDivider()
+            if store.openArtifacts.count > 1 || activeArtifact == nil {
+                artifactTabStrip
+                HairlineDivider()
+            }
 
             if let doc = activeArtifact {
                 HStack(spacing: 8) {
@@ -115,12 +146,6 @@ struct ArtifactPaneView: View {
             }
         }
         .background(ToolrollPalette.paper)
-        .onAppear {
-            store.syncTaskArtifacts()
-        }
-        .onChange(of: store.selectedTaskId) { _, _ in
-            store.syncTaskArtifacts()
-        }
     }
 
     private var artifactTabStrip: some View {

@@ -102,11 +102,7 @@ public struct HomeDecisionLabel: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 4) {
-                if tone == .needs && ready {
-                    Image(systemName: Vocabulary.Status.ready.sf).foregroundStyle(DesignTokens.statusDone).accessibilityHidden(true)
-                } else {
-                    WorkStatusSymbol(tone)
-                }
+                StatusGlyph(tone == .needs && ready ? .done : tone)
                 Text(decision.kind.rawValue).font(.subheadline.weight(.medium)).foregroundStyle(muted)
             }
             Text(verbatim: title).font(DesignTokens.typeTitle2)
@@ -215,7 +211,7 @@ public struct TimelineStep<Content: View>: View {
 
     public var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            WorkStatusSymbol(tone).frame(height: 22)
+            WorkStatusSymbol(tone).frame(width: 16, height: 22)
             content.frame(maxWidth: .infinity, minHeight: 22, alignment: .leading)
         }
         .padding(.bottom, last ? 0 : 16)
