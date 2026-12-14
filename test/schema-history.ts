@@ -15,6 +15,7 @@ import { V210_REVIEW_INDEXES, V212_ALL_ADDED_DDL, V212_FINDING_COLUMNS, V212_PAS
 import { V213_ALL_ADDED_DDL } from "../src/roadmap-schema.js";
 import { V214_LOW_DISK_COLUMN, V214_WIDENED } from "../src/storage-policy-schema.js";
 import { V215_WIDENED } from "../src/update-passkey-schema.js";
+import { V227_WIDENED } from "../src/flow-passkey-schema.js";
 import { V214_LANDED_CLEANUP_DDL, V214_TASK_EDGE_DDL, V216_LANDED_CLEANUP_DDL, V216_LANDED_CLEANUP_TASK_INDEX_DDL, V216_TASK_EDGE_DDL, V216_WAIT_UNTIL_LANDED_TRIGGERS } from "../src/wait-until-landed-schema.js";
 import { V217_ALL_ADDED_DDL } from "../src/dispatch-skip-schema.js";
 import { V218_ALL_ADDED_DDL } from "../src/review-check-schema.js";
@@ -54,7 +55,11 @@ function withoutAdded(schema: string, added: string): string {
 
 /** The v224 baseline (0.9.175 to 0.9.177), before v226 added the Chat v2 timeline tables; v225 is another branch's. */
 export const V224_SHAPE_SHA256 = "226a182de051580feb63fa3972dfd26133b8e5029b5452edca55125c626a3970";
-export const v224Schema = (): string => [...V226_ALL_ADDED_DDL].reverse().reduce(withoutAdded, BASELINE_SCHEMA);
+/** The v226 baseline (Chat v2 timeline), before v227 let passkey_challenges record 'flow' challenges. */
+export const V226_SHAPE_SHA256 = "270689b4bfd869a8a14bd6fd61ab849963b656efa558e8dddbe654e4aa0d1e1a";
+export const v226Schema = (): string => narrowSchema(BASELINE_SCHEMA, V227_WIDENED);
+
+export const v224Schema = (): string => [...V226_ALL_ADDED_DDL].reverse().reduce(withoutAdded, v226Schema());
 
 export const V223_SHAPE_SHA256 = "d7b6e21416f813116dcf704dadf4e3b01c6d3e1e5acea3ecfa4eac9120f35f26";
 export const v223Schema = (): string => withoutAdded(v224Schema(), V224_APPEARANCE_DDL);
