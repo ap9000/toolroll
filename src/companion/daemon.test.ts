@@ -10,6 +10,11 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { openStore, type Store } from "../store.js";
 import { lastPhoneReachedLocally } from "../mac-permission-status.js";
 import { addApprover } from "../scope.js";
+import { phoneTerminal } from "../../test/phone-terminal.js";
+import { assertionPayload, enrollAndUnlock, simulatedPasskey } from "../../test/webauthn-test-support.js";
+import { derivePasskeyUserHandle } from "./webauthn.js";
+import { createCompanionActions } from "./actions.js";
+import type { CompanionReadRuntime } from "./reads.js";
 import { FrameType, TokenBucket } from "./framing.js";
 import { decodeRelayEnvelope, encodeRelayEnvelope, RelayOp } from "./relay-auth.js";
 import { CompanionChatError, type CompanionChatHandlers } from "./chat.js";
@@ -31,13 +36,16 @@ afterEach(() => {
 const BINDING = "owner:s";
 const FRAME = 13 + 60_000;
 
-function engineOf(handlers: Partial<CompanionReadHandlers> = {}, extra: Partial<ConstructorParameters<typeof CompanionDaemonEngine>[0]> = {}) {
+function engineOf(handlers: Partial<CompanionReadHandlers> = {}, extra: Partial<ConstructorParameters<typeof CompanionDaemonEngine>[0]> = {},
+  makeTerminal?: (store: Store) => ReturnType<typeof phoneTerminal>) {
   const dir = mkdtempSync(join(tmpdir(), "toolroll-companion-daemon-"));
   dirs.push(dir);
   const store = openStore(join(dir, "toolroll.db"));
   stores.push(store);
   if (!addApprover(store, "owner", new Date()).ok) throw new Error("approver");
+  const terminal = makeTerminal?.(store);
   const engine = new CompanionDaemonEngine({
+    ...(terminal && { terminals: terminal.handlers }),
     store,
     paths: () => [{ kind: "direct", url: "ws://192.168.1.20:4199/v1/direct" }],
     handlers: {
@@ -69,7 +77,7 @@ function engineOf(handlers: Partial<CompanionReadHandlers> = {}, extra: Partial<
     await phone.answer(3);
     return paired;
   };
-  return { store, engine, start, pair };
+  return { store, engine, start, pair, terminal };
 }
 
 describe("downstream pacing (§3.7)", () => {
@@ -364,4 +372,117 @@ describe("work routes (New task, send back: companion/work.ts)", () => {
     }
     expect(seen).toEqual(["owner:task.projects", "owner:task.create", ...methods.map(method => "owner:" + method)]);
   });
+});
+
+test("hosted terminal saturation and late input leave workspace, Lead and run watches alive", async () => {
+  let now = Date.now();
+  const clock = () => new Date(now);
+  const sources = new Map<string, (data: Buffer) => void>();
+  const watch: NonNullable<CompanionReadHandlers["runWatchSubscribe"]> = (_p, params, emit) => {
+    const id = String(params.watch);
+    sources.set(id, emit);
+    return { ok: true, unsubscribe() { sources.delete(id); } };
+  };
+  const { store, engine, pair, terminal } = engineOf({ runWatchSubscribe: watch, workspaceEvents: watch },
+    { nowMs: () => now, chat: { chatWatchSubscribe: watch } as CompanionChatHandlers }, store => phoneTerminal(store, clock));
+  const f = terminal!;
+  try {
+    const phone = await pair(), relay = "wss://relay.example.test";
+    const pacing = new TokenBucket(12e6, 3e6, now);
+    const wire = EngineWire.open(engine, "device", phone.deviceId, { relay, pacing });
+    const s = await PhoneSession.connect(phone, wire);
+    const p = { kind: "paired-device", accountName: "owner", deviceId: phone.deviceId, workspaceId: phone.qr.workspaceId,
+      recoveryGeneration: phone.recoveryGeneration, requestFromThisComputer: false } as const;
+    f.enable(relay);
+    f.change(p, "control", relay);
+    const handle = derivePasskeyUserHandle(p.workspaceId, p.accountName), key = simulatedPasskey();
+    await enrollAndUnlock(createCompanionActions({ runtime: { store, clock } as CompanionReadRuntime,
+      workspaceLabel: () => "Studio" }), p, key, handle);
+    const { id } = await f.host.start({ name: p.accountName, generation: store.accountOf(p.accountName)!.generation }, f.repo, "shell");
+    await s.call("device.hello", { features: ["terminals.v1"] });
+    const ids = new Map<string, number>();
+    for (const method of ["workspace.events", "chat.watch.subscribe", "run.watch.subscribe"])
+      ids.set(method, await s.open(method, { watch: method }));
+    expect(sources.size).toBe(3);
+    const sid = await s.open("terminal.attach.v1", { terminal: id });
+    await vi.waitFor(() => expect(wire.pending).toBe(3));
+    const { attachment } = JSON.parse((await s.frame())!.payload.subarray(1).toString());
+    await s.frame();
+    await s.frame();
+    const challenge = await s.call("terminal.challenge.v1", { action: "control", terminal: id, attachment, epoch: 1 });
+    if (!challenge.ok) throw Error(challenge.code);
+    const signed = challenge.result as { challenge: string; binding: { operation: string; scopeDigest: string } };
+    const commit = await s.call("terminal.commit.v1", { operation: signed.binding.operation, scopeDigest: signed.binding.scopeDigest,
+      challenge: signed.challenge, assertion: assertionPayload(key, signed.challenge, handle) });
+    expect(commit).toMatchObject({ result: { outcome: "controlled" } });
+    const input = async (seq: number, kind: number, data: Buffer) => {
+      const header = Buffer.alloc(25);
+      header[0] = kind;
+      Buffer.from(attachment, "hex").copy(header, 1);
+      header.writeBigUInt64BE(2n, 17);
+      await s.sendFrame({ type: FrameType.TERM_IN, streamId: sid, seq, payload: Buffer.concat([header, data]) });
+    };
+    await input(1, 2, Buffer.from([0, 90, 0, 30]));
+    expect((await s.frame())?.payload[0]).toBe(6);
+    expect((await s.frame())?.payload[0]).toBe(7);
+    await input(2, 1, Buffer.from("once"));
+    expect((await s.frame())?.payload[0]).toBe(7);
+    let seq = 7;
+    const progress = async (round: number, extra = 0) => {
+      for (const [method, emit] of sources) {
+        const streamId = ids.get(method)!;
+        for (let i = 0; i < 8; i++) {
+          emit(Buffer.from("record"));
+          expect(await s.frame()).toMatchObject({ streamId, type: FrameType.CHUNK, seq: round * 8 + i + extra });
+        }
+        await s.credit(streamId, 8);
+      }
+    };
+    // 32 seconds of continuous output with the real Noise session and all four slots.
+    for (let round = 0; round < 32; round++) {
+      for (let i = 0; i < 8; i++) {
+        now += 125;
+        f.output("redraw");
+        expect(await s.frame()).toMatchObject({ streamId: sid, type: FrameType.CHUNK, seq: seq++ });
+      }
+      await s.credit(sid, 8);
+      await progress(round);
+    }
+    // Empty the shared downstream bucket, queue two records per watch, then
+    // refill. The second terminal record waits for the other three streams.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      pacing.take(pacing.available(now), now);
+      for (let i = 0; i < 2; i++) {
+        now += 5;
+        pacing.take(pacing.available(now), now);
+        f.output("redraw");
+        for (const emit of sources.values()) emit(Buffer.from("record"));
+      }
+      expect(wire.pending).toBe(0);
+      now += 1000;
+      vi.advanceTimersByTime(1000);
+      const order = [];
+      while (wire.pending) order.push((await s.frame())!.streamId);
+      expect(order).toEqual([sid, ...ids.values(), sid, ...ids.values()]);
+    } finally { vi.useRealTimers(); }
+    // Force the daemon's mirror past exhaustion, including crossing credit and input.
+    const ping = { type: FrameType.PING, streamId: 0, seq: 9, payload: Buffer.alloc(0) };
+    for (let i = 0; i < 121; i++) {
+      await s.sendFrame(ping);
+      expect((await s.frame())?.type).toBe(FrameType.PONG);
+    }
+    await input(3, 1, Buffer.from("late"));
+    expect(await s.frame()).toMatchObject({ type: FrameType.ERROR, streamId: sid });
+    await input(3, 1, Buffer.from("late"));
+    await s.credit(sid, 8);
+    await progress(32, 2);
+    await s.cancel(ids.get("chat.watch.subscribe")!);
+    expect(sources.has("chat.watch.subscribe")).toBe(false);
+    await progress(33, 2);
+    expect(f.host.viewerCount(id)).toBe(0);
+    expect(f.input).toEqual(["once"]);
+    expect(wire.closed).toBe(false);
+    expect(await s.call("terminal.list.v1")).toMatchObject({ ok: true });
+  } finally { await f.stop(); }
 });

@@ -1408,7 +1408,10 @@ export class CompanionDaemonEngine {
       return;
     }
     if (frame.type === FrameType.TERM_IN) {
-      if (peer.terminalId !== frame.streamId || !peer.terminals?.stream) { this.dropPeer(peer, "protocol_error"); return; }
+      if (!peer.terminals) { this.dropPeer(peer, "protocol_error"); return; }
+      // CANCEL or a server-side abort can cross an already sent keystroke.
+      // Never route it to a replacement writer or disturb a different watch.
+      if (peer.terminalId !== frame.streamId || !peer.terminals.stream) return;
       peer.terminals.stream.input(frame);
       return;
     }
@@ -1553,8 +1556,10 @@ export class CompanionDaemonEngine {
       this.upstream.set(key, budget);
     }
     const result = budget.take(frame, now);
-    if (result === "exhausted") { this.dropPeer(peer, "relay_budget"); return false; }
-    if (result === "slow" && frame.streamId === peer.terminalId) {
+    // The relay enforces its own hard ceiling. Our mirror gates terminal
+    // traffic only. Always deliver other streams' grants and control frames.
+    if (result !== "ok" && frame.streamId === peer.terminalId &&
+        (frame.type === FrameType.TERM_IN || frame.type === FrameType.CREDIT)) {
       this.terminalError(peer, frame.streamId, "connection_slow");
       return false;
     }
@@ -1835,16 +1840,24 @@ export class CompanionDaemonEngine {
    * served from the queue waits behind them (one ordered queue per connection). Direct links aren't paced.
    */
   private pacingGate(peer: ActivePeerConn, streamId: number): { allow: (bytes: number) => boolean; held: () => boolean } {
-    let held = false;
+    let held = false, served = false;
     const allow = (bytes: number): boolean => {
       if (peer.bucket === null) return true;
       if (held) return false;
       const now = this.nowMs();
+      // One record per turn under contention. Keep the head in place
+      // when it cannot afford its first record, even for large frames.
+      if (served && peer.terminals && peer.draining && peer.waiting.length > 1 && peer.waiting[0] === streamId) {
+        peer.waiting.push(peer.waiting.shift()!);
+        held = true;
+        return false;
+      }
       const queuedAhead = peer.waiting.length > 0 && !(peer.draining && peer.waiting[0] === streamId);
       if (queuedAhead || peer.bucket.available(now) < bytes || (peer.link.pacing !== undefined && peer.link.pacing.available(now) < bytes)) {
         held = true;
         return false;
       }
+      served = true;
       peer.bucket.take(bytes, now);
       peer.link.pacing?.take(bytes, now);
       return true;
