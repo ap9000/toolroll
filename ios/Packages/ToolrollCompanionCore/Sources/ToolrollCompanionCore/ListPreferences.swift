@@ -10,12 +10,20 @@ public enum ListState: String, Codable, Sendable {
     public var hidden: Bool { self == .archived || self == .deleted }
 }
 
-public struct ListPreferences: Decodable, Sendable {
+public struct ListPreferences: Codable, Equatable, Sendable {
     private var items: [String: ListState]
     public init() { items = [:] }
 
+    private static let hex = Array("0123456789abcdef".utf8)
+
     public static func digest(_ id: String) -> String {
-        SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
+        var bytes = [UInt8]()
+        bytes.reserveCapacity(64)
+        for byte in SHA256.hash(data: Data(id.utf8)) {
+            bytes.append(hex[Int(byte >> 4)])
+            bytes.append(hex[Int(byte & 15)])
+        }
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     public subscript(_ id: String) -> ListState {

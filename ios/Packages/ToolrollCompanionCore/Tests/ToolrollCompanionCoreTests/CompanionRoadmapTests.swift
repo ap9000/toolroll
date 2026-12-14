@@ -15,6 +15,10 @@ struct CompanionRoadmapTests {
         #expect(defaultJson?["boardId"] as? String == "global")
         #expect(defaultJson?["showCompleted"] as? String == "all")
 
+        let restore = CompanionRoadmapUpdateRequest(itemId: "rm-1", version: 3, archived: false, idempotencyKey: "key")
+        let restoreJSON = try JSONSerialization.jsonObject(with: JSONEncoder().encode(restore)) as? [String: Any]
+        #expect(restoreJSON?["archived"] as? Bool == false)
+        #expect(restoreJSON?["version"] as? Int == 3)
         let boardReq = CompanionRoadmapBoardRequest(
             repo: "/repos/alpha",
             q: "timer",

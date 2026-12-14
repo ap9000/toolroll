@@ -234,6 +234,9 @@ func loopbackHostedIsDebugOnly() {
 func snapshotPayloadRoundTrip() throws {
     let rows = try CompanionDemoFixtures.workRows()
     var snapshot = CompanionSnapshot(machineId: "m", deviceId: "d", savedAt: Date(timeIntervalSince1970: 1_800_000_000), workspaceLabel: "x")
+    var lists = ListPreferences()
+    lists["task:one"] = .pinned
+    snapshot.lists = lists
     snapshot.inbox["all"] = InboxPage(rows: rows.rows, otherNeeds: rows.needs.flatMap(\.rows), next: "c1")
     for row in rows.rows {
         snapshot.tasks[row.id] = .init(

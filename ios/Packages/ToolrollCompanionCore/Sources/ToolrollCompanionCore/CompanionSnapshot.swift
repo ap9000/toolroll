@@ -55,6 +55,7 @@ public struct CompanionSnapshot: Codable, Equatable, Sendable {
     public var workspaceLabel: String
     public var consoleUrl: String?
     public var needsCount: Int?
+    public var lists: ListPreferences?
     /// Work views by their server name (`needs-you`, `all`, …), page 1 and anything loaded after it.
     public var inbox: [String: InboxPage]
     public var tasks: [String: TaskEntry]
