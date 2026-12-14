@@ -88,6 +88,9 @@ private struct RootView: View {
                 .sheet(item: $appState.flowDecision) { read in
                     FlowDecisionView(appState: appState, read: read)
                 }
+                .task(id: "\(appState.canvasSession)-\(appState.supportsLists)-\(appState.canRunActions)-\(appState.refreshTick)") {
+                    await appState.loadLists()
+                }
                 .modifier(PhoneAppearance(app: appState))
                 .systemRoutes(app: appState)
             }
