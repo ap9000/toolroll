@@ -46,6 +46,7 @@
 		AACA00040000000000000001 /* CanvasViewer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBCA00040000000000000001 /* CanvasViewer.swift */; };
 		AA0000080000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0000080000000000000001 /* Assets.xcassets */; };
 		AA00000E0000000000000001 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = BB00000E0000000000000001 /* PrivacyInfo.xcprivacy */; };
+		AA0D00030000000000000001 /* THIRD_PARTY_NOTICES.md in Resources */ = {isa = PBXBuildFile; fileRef = BB0D00030000000000000001 /* THIRD_PARTY_NOTICES.md */; };
 		AA0000090000000000000001 /* ToolrollCompanionCore in Frameworks */ = {isa = PBXBuildFile; productRef = PP0000010000000000000001 /* ToolrollCompanionCore */; };
 		AA0D00020000000000000001 /* GhosttyTerminal in Frameworks */ = {isa = PBXBuildFile; productRef = PP0D00020000000000000001 /* GhosttyTerminal */; };
 		AA00000A0000000000000001 /* ToolrollShared in Frameworks */ = {isa = PBXBuildFile; productRef = PP0000020000000000000001 /* ToolrollShared */; };
@@ -153,6 +154,7 @@
 		BBCA00040000000000000001 /* CanvasViewer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasViewer.swift; sourceTree = "<group>"; };
 		BB0000080000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		BB00000E0000000000000001 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
+		BB0D00030000000000000001 /* THIRD_PARTY_NOTICES.md */ = {isa = PBXFileReference; lastKnownFileType = net.daringfireball.markdown; name = THIRD_PARTY_NOTICES.md; path = ../THIRD_PARTY_NOTICES.md; sourceTree = SOURCE_ROOT; };
 		BB0000090000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 		BB00000A0000000000000001 /* ToolrollCompanion.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = ToolrollCompanion.entitlements; sourceTree = "<group>"; };
 		BB0000200000000000000001 /* ToolrollCompanion.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = ToolrollCompanion.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -228,6 +230,7 @@
 				GG5Y00020000000000000001 /* ToolrollWidgets */,
 				GGSH00010000000000000001 /* ToolrollShareExtension */,
 				GGUI00010000000000000001 /* ToolrollCompanionUITests */,
+				BB0D00030000000000000001 /* THIRD_PARTY_NOTICES.md */,
 				GG0000040000000000000001 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -484,6 +487,7 @@
 			files = (
 				AA0000080000000000000001 /* Assets.xcassets in Resources */,
 				AA00000E0000000000000001 /* PrivacyInfo.xcprivacy in Resources */,
+				AA0D00030000000000000001 /* THIRD_PARTY_NOTICES.md in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

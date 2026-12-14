@@ -1,3 +1,4 @@
+import CoreText
 import GhosttyTerminal
 import SwiftUI
 import ToolrollCompanionCore
@@ -36,7 +37,6 @@ struct TerminalOutputView: View {
                 let config = configuration
                 OutputSurface(output: output, configuration: config, search: search)
                     .id(config)
-                    .padding(.horizontal, 16)
                     .clipped()
             }
         }
@@ -99,6 +99,13 @@ struct TerminalOutputView: View {
         }
     }
 
+    private static let ghosttyIOSDpiScale = 72.0 / 96.0
+    private static let terminalFontFamily: String = {
+        let descriptor = CTFontDescriptorCreateWithAttributes([kCTFontFamilyNameAttribute: "SF Mono"] as CFDictionary)
+        let matches = CTFontDescriptorCreateMatchingFontDescriptors(descriptor, nil) as? [CTFontDescriptor]
+        return (matches?.isEmpty == false) ? "SF Mono" : "Menlo"
+    }()
+
     private var configuration: TerminalConfiguration {
         let colors = appearance.model.value.palette.colors
         let traits = UITraitCollection(userInterfaceStyle: scheme == .dark ? .dark : .light)
@@ -110,8 +117,8 @@ struct TerminalOutputView: View {
             return String(format: "#%02X%02X%02X", rgb[0], rgb[1], rgb[2])
         }
         return TerminalConfiguration { builder in
-            builder.withFontFamily(UIFont.monospacedSystemFont(ofSize: pointSize, weight: .regular).familyName)
-            builder.withFontSize(Float(pointSize))
+            builder.withFontFamily(Self.terminalFontFamily)
+            builder.withFontSize(Float(pointSize * Self.ghosttyIOSDpiScale))
             builder.withBackground(hex(colors.terminalBackground))
             builder.withForeground(hex(colors.terminalForeground))
             builder.withCursorColor(hex(colors.terminalCursor))
@@ -122,6 +129,7 @@ struct TerminalOutputView: View {
             for (index, color) in colors.terminalAnsi.enumerated() {
                 builder.withPalette(index, color: hex(color))
             }
+            builder.withCustom("window-padding-x", "12")
             builder.withCustom("scrollback-limit", "10000000")
             builder.withCustom("keybind", "clear")
             builder.withCustom("copy-on-select", "false")
