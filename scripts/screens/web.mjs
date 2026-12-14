@@ -15,6 +15,7 @@ const WEB_PAGES = [
   { id: "chat", label: "Chat", path: "/chat" },
   { id: "roadmap", label: "Roadmap", path: "/roadmap" },
   { id: "settings", label: "Settings", path: "/settings" },
+  { id: "settings-alerts", label: "Settings · Notifications", path: "/settings/alerts" },
   { id: "task", label: "Task", path: "/t/guard-payout-limiter" },
   { id: "flow", label: "Workflow", path: "/flows/3?card=6" },
 ];

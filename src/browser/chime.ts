@@ -8,6 +8,7 @@
  * subject replays nothing. The first snapshot a page sees only learns what is already waiting.
  */
 import type { BrowserAsk, BrowserProjectState } from "../browser-workspace.js";
+import { hasSavedNotificationPreferences, loadNotificationPreferences } from "./notifications.js";
 
 const SETTING = "toolroll.chime";
 /** What this browser has heard: opaque keys with when, and how far back that memory reaches. */
@@ -112,7 +113,19 @@ export function createChime(play: () => void = playChime, showing: () => Showing
           const kept = memory();
           const mine = fresh.filter(one => !heardBefore(one, kept));
           remember(fresh.map(one => one.key), Date.now());
-          if (chimeOn() && mine.some(one => !shown.has(one.key))) play();
+          const prefs = loadNotificationPreferences();
+          const playSound = hasSavedNotificationPreferences() ? prefs.needs.sound : chimeOn();
+          const unseen = mine.filter(one => !shown.has(one.key));
+          if (unseen.length > 0) {
+            if (playSound) play();
+            if (prefs.needs.systemNotification && typeof Notification !== "undefined" && Notification.permission === "granted") {
+              try {
+                new Notification("Toolroll", {
+                  body: unseen.length === 1 ? "Something needs your attention." : `${unseen.length} items need your attention.`,
+                });
+              } catch { /* notifications blocked or unsupported */ }
+            }
+          }
         });
       }, CHIME_SETTLE_MS);
     },
