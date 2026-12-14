@@ -94,7 +94,6 @@ public final class TerminalSessionStore {
     public private(set) var summaries: [TerminalSummary] = []
     public private(set) var summariesById: [String: TerminalSummary] = [:]
     public private(set) var threadTerminalBindings: [String: String] = [:]
-    /// The project each binding was made for. A binding only resolves while the terminal still runs in that project.
     public private(set) var threadTerminalProjects: [String: String] = [:]
     public var activeTerminalId: String? = nil
     public var splitTerminalId: String? = nil
@@ -245,8 +244,6 @@ public final class TerminalSessionStore {
         let incomingIds = Set(nextById.keys)
         for (id, session) in sessions {
             if let summary = nextById[id] {
-                // Attached sockets deliver output and exit in order. A concurrent
-                // state refresh must never truncate the end of the stream.
                 if summary.endedAt != nil && !session.isExited && !session.isAttached {
                     session.markExited(code: summary.exit?.code, signal: summary.exit?.signal)
                 }
@@ -529,8 +526,6 @@ public final class TerminalSessionStore {
         splitTerminalId = nil
     }
 
-    /// A terminal has one presentation owner. Changing owners requires an
-    /// explicit move so a delayed start cannot steal a pane's terminal.
     @discardableResult
     public func bind(terminalId: String, toThreadKey key: String, project: String? = nil) -> Bool {
         guard !threadTerminalBindings.contains(where: { $0.value == terminalId && $0.key != key }),
@@ -543,8 +538,6 @@ public final class TerminalSessionStore {
         return true
     }
 
-    /// A nil source means the unbound sidebar row. Check the source, target
-    /// and repository before changing either binding or the active view.
     @discardableResult
     public func transfer(terminalId: String, fromThreadKey source: String?, toPane pane: UUID,
                          project: String? = nil) -> Bool {
@@ -601,8 +594,6 @@ public final class TerminalSessionStore {
         return id
     }
 
-    // MARK: Pane terminals
-
     public nonisolated static func paneThreadKey(_ paneId: UUID) -> String {
         "pane:\(paneId.uuidString.lowercased())"
     }
@@ -611,7 +602,6 @@ public final class TerminalSessionStore {
         key.hasPrefix("pane:")
     }
 
-    /// Terminals a split pane owns. They are shown only in their pane: never reused, listed or re-bound elsewhere.
     public var paneOwnedTerminalIds: Set<String> {
         Set(threadTerminalBindings.compactMap { Self.isPaneKey($0.key) ? $0.value : nil })
     }
@@ -622,8 +612,6 @@ public final class TerminalSessionStore {
         return id
     }
 
-    /// Lets go of terminals whose pane closed: detach the live view and drop the binding. The terminal itself keeps
-    /// running on the console and comes back as an ordinary terminal thread in the sidebar.
     public func releasePaneTerminals(keeping paneIds: Set<UUID>) {
         let keepKeys = Set(paneIds.map(Self.paneThreadKey))
         for (key, id) in threadTerminalBindings where Self.isPaneKey(key) && !keepKeys.contains(key) {
@@ -645,8 +633,6 @@ public final class TerminalSessionStore {
     public func terminalId(forTaskId taskId: String) -> String? {
         let key = Self.taskThreadKey(taskId)
         if threadTerminalBindings[key] != nil { return boundTerminalId(forThreadKey: key) }
-        // A task association comes from the server. Never pick the first
-        // matching run when several IDs exist or borrow another key's ID.
         let owned = Set(threadTerminalBindings.values)
         var candidates = Set(summaries.filter { $0.task == taskId }.map(\.id))
         for (id, session) in sessions where summariesById[id] == nil && session.taskId == taskId {

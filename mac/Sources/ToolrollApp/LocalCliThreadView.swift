@@ -146,7 +146,6 @@ public struct LocalCliThreadView: View {
         .background(ToolrollPalette.paper)
     }
 
-    // Imported files supply both the directory and the provider's session ID.
     static func copyableResumeCommand(for thread: LocalCliThread) -> String? {
         let id = thread.sessionId
         guard !id.isEmpty, !id.hasPrefix("-"),

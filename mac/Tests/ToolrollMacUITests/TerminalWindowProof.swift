@@ -128,8 +128,6 @@ private func presentedFrame(_ layer: CALayer?) -> CIImage? {
     return nil
 }
 
-/// Opt in with TOOLROLL_TERMINAL_WINDOW_OUT. The only input goes to the
-/// in-process demo session in this test's own key window.
 @MainActor
 @Test("Presented Mac terminal windows, focus, Find and process exit")
 func terminalWindowProof() async throws {
@@ -270,8 +268,6 @@ private func runWindowProof(out: String, interactive: Bool) async throws {
     }
 }
 
-/// AppKit caches the terminal's glyphs separately from its opaque backing
-/// layer. Capture both, using the presented surface for Metal content.
 @MainActor
 func windowBitmap(_ view: NSView, sessions: [LiveTerminalSession]) throws -> NSBitmapImageRep {
     let rep = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))

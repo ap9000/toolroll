@@ -110,15 +110,12 @@ func paneTerminalSessionsStayBoundToTheirPane() throws {
     #expect(store.terminalId(forPane: paneB.id, project: "project-b") == "demo-term-b")
     #expect(store.paneOwnedTerminalIds == ["demo-term-a", "demo-term-b"])
 
-    // A pane's terminal is never re-attached elsewhere: not to another pane, a task or a chat thread.
     #expect(!store.bind(terminalId: "demo-term-a", toThreadKey: keyB, project: "project-b"))
     #expect(!store.bind(terminalId: "demo-term-a", toThreadKey: TerminalSessionStore.taskThreadKey("t1")))
     #expect(!store.bind(terminalId: "demo-term-b", toThreadKey: TerminalSessionStore.chatThreadKey("c1")))
     #expect(store.terminalId(forPane: paneB.id, project: "project-b") == "demo-term-b")
-    // ...and never reused for a project or task start.
     #expect(!store.hasReusableLiveTerminal(taskId: nil, runId: nil, project: "project-a", program: "shell", reuseExisting: true))
 
-    // A pane asked about a different project does not resolve to the other project's terminal.
     #expect(store.terminalId(forPane: paneA.id, project: "project-b") == nil)
 
     let beforeDrop = workspace

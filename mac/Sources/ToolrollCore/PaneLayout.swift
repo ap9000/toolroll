@@ -135,14 +135,10 @@ public struct PaneWorkspaceState: Sendable, Equatable {
         root.pane(id: focusedPaneId)?.content == .activeWork
     }
 
-    /// Anything but the primary work can open in a split pane. A terminal pane owns its own terminal in the keyed
-    /// TerminalSessionStore, so two terminal panes never share one shell.
     public static func splittable(_ content: PaneContentKind) -> Bool {
         content != .activeWork
     }
 
-    /// The next pane to open: an open chat, then a CLI session, then a terminal for `terminalProject` when no
-    /// terminal pane is open yet, then the document.
     public static func defaultSplitContent(
         existing: [PaneContentKind],
         chatThreadIds: [String],
@@ -179,8 +175,6 @@ public struct PaneWorkspaceState: Sendable, Equatable {
         return created
     }
 
-    /// Reparent the original leaf. Keeping its UUID preserves the terminal binding
-    /// and allows a late or cancelled drop to fail without changing focus.
     @discardableResult
     public mutating func moveTerminal(_ source: UUID, beside target: UUID, axis: PaneSplitAxis) -> Bool {
         guard source != target, let leaf = root.pane(id: source), case .terminal = leaf.content,

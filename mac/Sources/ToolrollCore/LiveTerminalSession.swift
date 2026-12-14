@@ -49,7 +49,6 @@ public final class URLSessionTerminalSocket: TerminalSocketConnection, @unchecke
         do {
             message = try await task.receive()
         } catch {
-            // A server close (including revocation or viewer limits) is final.
             if task.closeCode != .invalid && task.closeCode != .abnormalClosure {
                 throw ToolrollClientError.refused("The server closed this terminal connection.")
             }
@@ -342,8 +341,6 @@ public final class LiveTerminalSession {
         let conn = socketFactory(request)
         socketConnection = conn
         if retryClient != nil {
-            // A sleeping Mac can lose its route without a socket error. Discard
-            // the old lease and any partial paste before reattaching by ID.
             let wakes = NSWorkspace.shared.notificationCenter.notifications(named: NSWorkspace.didWakeNotification)
             wakeObserver = Task { [weak self] in
                 for await _ in wakes.map({ _ in () }) {
@@ -358,8 +355,6 @@ public final class LiveTerminalSession {
             var pending: TerminalSocketMessage?
             do {
                 while !Task.isCancelled, self?.generation == attempt {
-                    // Check before requesting another frame AND after an in-flight
-                    // receive. A view can unmount while the socket is idle.
                     if self?.canDrainOutput != true {
                         guard await notifications.next() != nil else { break }
                     } else if let message = pending {
@@ -380,8 +375,6 @@ public final class LiveTerminalSession {
         backlogged = false
         let signal = outputSignal
         surface.setOutputBacklogHandler(highWater: Self.highWater, lowWater: Self.lowWater) { _ in
-            // Callbacks may race across parser threads. Read the actual count on
-            // the main actor rather than trusting an out-of-order transition.
             signal?.yield()
         }
     }
@@ -608,8 +601,6 @@ public final class LiveTerminalSession {
         sendJSON(["t": "release-control"])
     }
 
-    // Direct callers cannot attest to a user event. Only the bound surface
-    // callback is an input source for a real terminal.
     func sendInput(_ text: String) {
         if isDemoMode, isAttached, isControlling { handleDemoInput(text) }
     }
@@ -647,12 +638,9 @@ public final class LiveTerminalSession {
                 }
             }
             do {
-                // A canceled task may first run after the new owner typed.
-                // Never remove a value from another lease's queue.
                 while !Task.isCancelled, version == callbackVersion, !inputQueue.isEmpty {
                     let value = inputQueue.removeFirst()
                     for chunk in Self.inputChunks(value) {
-                        // Leave headroom under the server's 256 KiB token bucket.
                         let earliest = nextInputTime.advanced(by: .milliseconds(-500))
                         if earliest > .now { try await Task.sleep(until: earliest, clock: .continuous) }
                         guard !Task.isCancelled, version == callbackVersion, epoch == lease,
@@ -674,8 +662,6 @@ public final class LiveTerminalSession {
     }
 
     private static func inputChunks(_ text: String) -> [String] {
-        // Six bytes per byte is the worst JSON escape. Keep the opening and
-        // closing bracketed-paste markers intact even at the split boundary.
         let limit = 10 * 1024
         guard text.utf8.count > limit else { return [text] }
         var rest = text[...]
@@ -764,11 +750,8 @@ public final class LiveTerminalSession {
                 if let snapshot, !snapshot.isEmpty { surface.receiveReplay(snapshot) }
                 syncSurface()
                 phase = .streaming(ended: ended)
-                // Even an ended hello may precede held output. The server sends
-                // the real exit code/signal after those bytes.
                 connectionState = ended ? .exited(code: nil, signal: nil) : .connected
                 if isSetup && !ended {
-                    // attachOnce grants the only viewer input, with no control broadcast.
                     invalidateInput()
                     bindSurfaceCallbacks()
                     role = .controller
@@ -776,8 +759,6 @@ public final class LiveTerminalSession {
                     sendCurrentGrid()
                 }
             case (.streaming(false), "control") where !isSetup:
-                // Only an explicit null means an idle terminal. A missing
-                // controller must never bypass takeover confirmation.
                 if frame.controller == nil {
                     let object = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
                     guard object?["controller"] is NSNull else { throw invalid }

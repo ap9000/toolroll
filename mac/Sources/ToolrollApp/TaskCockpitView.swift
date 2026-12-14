@@ -3595,8 +3595,6 @@ private struct OverviewActionFlowLayout: Layout {
     }
 }
 
-/// Plain, selectable records from the existing watch. No PTY, URL detection,
-/// terminal parser, or input callbacks are involved.
 struct AgentOutputView: View {
     let records: [LiveAgentRecord]
     let isRunning: Bool

@@ -63,7 +63,6 @@ public enum ClientTransport: Sendable, Equatable {
 public actor ToolrollClient {
     public private(set) var transport: ClientTransport
     private var pinnedInstall: String?
-    // Only successful agent-setup starts grant a single-viewer attachment.
     private enum SetupAttachment { case pending, consumed }
     private var setupTerminals: [String: SetupAttachment] = [:]
     private var terminalRepositories: [String: String] = [:]
