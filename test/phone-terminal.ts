@@ -23,7 +23,7 @@ export function phoneTerminal(store: Store, clock = () => new Date()) {
   const input: string[] = [];
   const exits: (() => void)[] = [];
   let output: (data: string) => void = () => {};
-  const hook = { prepared: () => {}, pending: 0, drop: true };
+  const hook = { prepared: () => {}, spawned: () => {}, pending: 0, drop: true };
   const git = teardownGit();
   const host = new TerminalHost({
     worktreeRoot: join(root, "worktrees"), processes: () => new Map(), env: () => ({ HOME: root, PATH: "/usr/bin:/bin" }),
@@ -35,7 +35,7 @@ export function phoneTerminal(store: Store, clock = () => new Date()) {
     },
     spawn: () => ({
       pid: fakePid(exits.length), tty: null, pendingInput: () => hook.pending, dropInput() { if (hook.drop) hook.pending = 0; },
-      onData(fn) { output = fn; }, onExit(fn) { exits.push(() => fn({ exitCode: 42 })); },
+      onData(fn) { output = fn; }, onExit(fn) { exits.push(() => fn({ exitCode: 42 })); hook.spawned(); },
       write(s) { input.push(s); }, resize() {}, kill() {},
     }),
   });

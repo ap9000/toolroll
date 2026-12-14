@@ -668,6 +668,7 @@ export class TerminalHost {
       const session: Session = { id, owner, generation, localGeneration, task: from?.task ?? null, run: from?.run ?? null, agent: null, base: from === null ? null : base, repo, program, branch, worktree, startedAt: this.clock().toISOString(), endedAt: null, exit: null, endedBy: null, cleanup: null,
         pty, leader: pty.pid, tty: pty.tty, known: new Map(), exitedAt: null, worktreeReal: realpathSync(worktree), startedMs: Date.now(), residentsOnly: false, residentsSeen: new Map(), cols, rows, screen: new ScreenMirror(cols, rows, this.options.scrollbackLines), paused: false, flowTimer: null, attaching: 0, viewers: new Set(), controller: null, leaseEpoch: 1, gridRevision: 1, writerIdentity: null, viewerActors: new Map(), viewerGates: new Map(), closing: null,
         exited: new Promise(resolve => { resolveExited = resolve; }), sensitive: false, attachedOnce: false, early: [], earlyBytes: 0, dropped: false, attachTimer: null, skillsDir };
+      if (ticket) session.withheld = true;
       this.sessions.set(id, session);
       this.ledger.running(id);
       reserved = false;
@@ -696,7 +697,6 @@ export class TerminalHost {
         if (session.closing === null) session.closing = this.sweep(session);
       });
       if (ticket) {
-        session.withheld = true;
         let valid = false;
         try { valid = admit() === null; } catch { /* revoke below */ }
         if (!valid) {

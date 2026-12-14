@@ -9,7 +9,7 @@ import { terminalAdmission } from "../server/terminal-admission.js";
 import type { ServerRuntime } from "../server/runtime.js";
 import { canvasIdKey } from "./canvas.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
-import { deviceApprovalWindowMinutes } from "./passkey-gate.js";
+import { phoneApprovalPolicyOf, passkeyRequiredForApprovals } from "./passkey-gate.js";
 import { getPairedDevice, listActiveAccountPasskeys } from "./store.js";
 import { canonicalJson, PASSKEY_RP_ID } from "./webauthn.js";
 
@@ -133,9 +133,9 @@ export function terminalAccess(runtime: ServerRuntime, host: TerminalHost) {
     return { projects, terminals };
   }
 
-  function policy(p: PairedDevicePrincipal) {
+  function policy(p: PairedDevicePrincipal, repo: string) {
     const keys = listActiveAccountPasskeys(db, p.workspaceId, p.accountName, p.recoveryGeneration);
-    return digest([PASSKEY_RP_ID, deviceApprovalWindowMinutes(store, p.deviceId),
+    return digest([PASSKEY_RP_ID, phoneApprovalPolicyOf(store, p.deviceId), passkeyRequiredForApprovals(store, repo),
       keys.map(k => [k.credentialId, k.publicKeySpki, k.userHandle])]);
   }
 
