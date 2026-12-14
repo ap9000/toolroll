@@ -7,9 +7,12 @@
  * ask unchanged since before that memory reaches back is never news, so a reconnect, another tab or a returning
  * subject replays nothing. The first snapshot a page sees only learns what is already waiting.
  *
- * Done, Error and Working come from the same snapshots (no request of their own): the summed Done, Error (failed or
- * stuck) and Working counts. A rise since the last snapshot any tab claimed is news for that state, told once across tabs under the same
- * lock, by that state's Notifications settings. Counts carry no words, so neither does the notification.
+ * Done and Error come from the same snapshots (no request of their own): the summed Done and Error (failed or stuck)
+ * counts. Each state keeps one high-water mark for every tab, moved only up and only under the same lock: a total
+ * above it is news, told once, by that state's Notifications settings. A lagging tab's lower total never lowers it,
+ * and a page's first snapshot only sets its own baseline (and the mark, when there is none yet), so a returning page
+ * announces nothing that happened while it was closed. Counts carry no words, so neither does the notification.
+ * Working is not told: its count falls as often as it rises, so no mark can tell a new start from an old one.
  */
 import type { BrowserAsk, BrowserProjectState } from "../browser-workspace.js";
 import { hasSavedNotificationPreferences, loadNotificationPreferences } from "./notifications.js";
@@ -20,8 +23,10 @@ const MEMORY = "toolroll.chime.v2";
 /** An earlier format kept words: it is removed, never read. */
 const LEGACY = "toolroll.chime.heard";
 const CHANNEL = "toolroll-chime";
-/** The Done, Error and Working totals the last claiming tab saw, so another tab never tells the same rise twice. */
-const TOTALS = "toolroll.chime.totals.v1";
+/** Done's and Error's high-water marks across tabs: only a total above one is news. */
+const MARKS = "toolroll.chime.marks.v1";
+/** An earlier format let a lagging tab lower the mark: it is removed, never read. */
+const LEGACY_TOTALS = "toolroll.chime.totals.v1";
 /** How long a tab waits to hear that a visible tab is showing the subject before claiming it. */
 export const CHIME_SETTLE_MS = 200;
 /** How long a heard key is kept. An ask unchanged since before the memory reaches back is never news. */
@@ -61,23 +66,24 @@ function heardBefore(ask: BrowserAsk, kept: Memory): boolean {
   return Object.hasOwn(kept.keys, ask.key) || (kept.since > 0 && Date.parse(ask.at) <= kept.since);
 }
 
-type Totals = { done: number; error: number; working: number };
-/** Done, Error and Working across every project in a snapshot (stuck work is an error a person has to look at). */
+type Totals = { done: number; error: number };
+/** Done and Error across every project in a snapshot (stuck work is an error a person has to look at). */
 function totalsOf(states: readonly BrowserProjectState[]): Totals {
-  let done = 0, error = 0, working = 0;
-  for (const one of states) { done += one.counts.done; error += one.counts.failed + one.counts.stuck; working += one.counts.working; }
-  return { done, error, working };
+  let done = 0, error = 0;
+  for (const one of states) { done += one.counts.done; error += one.counts.failed + one.counts.stuck; }
+  return { done, error };
 }
-function keptTotals(): Totals | null {
+function keptMarks(): Totals | null {
+  try { storage()?.removeItem(LEGACY_TOTALS); } catch { /* nothing to remove */ }
   try {
-    const raw = JSON.parse(storage()?.getItem(TOTALS) ?? "null") as Partial<Totals> | null;
-    return typeof raw?.done === "number" && typeof raw.error === "number" && typeof raw.working === "number"
-      ? { done: raw.done, error: raw.error, working: raw.working } : null;
+    const raw = JSON.parse(storage()?.getItem(MARKS) ?? "null") as Partial<Totals> | null;
+    return typeof raw?.done === "number" && typeof raw.error === "number" ? { done: raw.done, error: raw.error } : null;
   } catch { return null; }
 }
-function keepTotals(totals: Totals): void {
-  try { storage()?.setItem(TOTALS, JSON.stringify(totals)); } catch { /* nothing to remember with */ }
+function keepMarks(marks: Totals): void {
+  try { storage()?.setItem(MARKS, JSON.stringify(marks)); } catch { /* nothing to remember with */ }
 }
+const higher = (a: Totals, b: Totals): Totals => ({ done: Math.max(a.done, b.done), error: Math.max(a.error, b.error) });
 function notify(body: string): void {
   if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
   try { new Notification("Toolroll", { body }); } catch { /* notifications blocked or unsupported */ }
@@ -116,7 +122,8 @@ async function exclusively(act: () => void): Promise<void> {
  */
 export function createChime(play: () => void = playChime, showing: () => Showing = () => ({ visible: document.visibilityState === "visible", task: null, run: null })) {
   let known: Set<string> | null = null;
-  let totalsSeen = false;
+  /** This tab's own high-water: its first snapshot, raised by every later one. */
+  let baseline: Totals | null = null;
   const shown = new Set<string>();
   let channel: BroadcastChannel | null = null;
   try { channel = typeof BroadcastChannel === "undefined" ? null : new BroadcastChannel(CHANNEL); } catch { channel = null; }
@@ -134,18 +141,18 @@ export function createChime(play: () => void = playChime, showing: () => Showing
       const onScreen = asks.filter(one => here.visible && ((one.task !== null && one.task === here.task) || (one.run !== null && one.run === here.run))).map(one => one.key);
       for (const key of onScreen) { shown.add(key); channel?.postMessage({ showing: key }); }
       const totals = totalsOf(states);
-      const firstTotals = !totalsSeen;
-      totalsSeen = true;
+      const first = baseline === null;
+      const floor = baseline ?? totals;
+      baseline = higher(floor, totals);
       window.setTimeout(() => {
         void exclusively(() => {
-          // Under the lock: the first tab to see a rise tells it and moves the mark, so the others see none.
-          const kept = keptTotals();
-          // A page's first snapshot only learns (another open tab's mark stands).
-          if (firstTotals && kept !== null) return;
-          keepTotals(totals);
-          if (firstTotals || kept === null) return;
+          // Under the lock: the mark only rises, so the first tab to see a total above it tells it and no tab again.
+          const marks = keptMarks();
+          if (first) { if (marks === null) keepMarks(totals); return; }
+          const seen = higher(marks ?? floor, floor);
+          keepMarks(higher(marks ?? totals, totals));
           const prefs = loadNotificationPreferences();
-          const errors = totals.error - kept.error, done = totals.done - kept.done, working = totals.working - kept.working;
+          const errors = totals.error - seen.error, done = totals.done - seen.done;
           let sound = false;
           if (errors > 0) {
             sound ||= prefs.error.sound;
@@ -154,10 +161,6 @@ export function createChime(play: () => void = playChime, showing: () => Showing
           if (done > 0) {
             sound ||= prefs.done.sound;
             if (prefs.done.systemNotification) notify(done === 1 ? "A task is done." : `${done} tasks are done.`);
-          }
-          if (working > 0) {
-            sound ||= prefs.working.sound;
-            if (prefs.working.systemNotification) notify(working === 1 ? "A task started working." : `${working} tasks started working.`);
           }
           if (sound) play();
         });

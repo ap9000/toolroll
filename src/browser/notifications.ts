@@ -30,6 +30,12 @@ export const NOTIFICATION_CHANNELS: readonly { key: keyof NotificationChannels; 
   { key: "sound", label: "Sound" },
 ];
 
+/** Whether the web console can deliver this channel for this state. Working has no alert or sound here: the chime
+ * tells news from counts (chime.ts), and the Working count falls as often as it rises, so a start can't be told apart. */
+export function channelOffered(state: ActiveStatusState, channel: keyof NotificationChannels): boolean {
+  return state !== "working" || channel === "listBadge" || channel === "appBadge";
+}
+
 export const DEFAULT_NOTIFICATION_PREFERENCES: NotificationStatePreferences = {
   needs: { listBadge: true, systemNotification: true, appBadge: true, sound: true },
   error: { listBadge: true, systemNotification: true, appBadge: true, sound: true },

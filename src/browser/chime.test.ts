@@ -103,12 +103,17 @@ test("an older format that kept words is removed; a subject unchanged since befo
   tab.close();
 });
 
-test("Done and Error come from the same snapshots' counts: told once across tabs, by each state's settings", async () => {
+const counted = (done: number, failed: number, stuck = 0): BrowserProjectState[] => [{ path: "/r", name: "r", href: "/tasks", state: "idle",
+  counts: { ...NO_COUNTS, done, failed, stuck, working: 3 }, tasks: [], more: 0, asks: [] }];
+function notifications() {
   const shown: string[] = [];
   class FakeNotification { static permission = "granted"; constructor(_title: string, options: { body: string }) { shown.push(options.body); } }
   vi.stubGlobal("Notification", FakeNotification);
-  const counted = (done: number, failed: number, stuck = 0): BrowserProjectState[] => [{ path: "/r", name: "r", href: "/tasks", state: "idle",
-    counts: { ...NO_COUNTS, done, failed, stuck }, tasks: [], more: 0, asks: [] }];
+  return shown;
+}
+
+test("Done and Error come from the same snapshots' counts: told once across tabs, by each state's settings", async () => {
+  const shown = notifications();
   let plays = 0;
   const one = createChime(() => { plays += 1; }, away), two = createChime(() => { plays += 1; }, away);
   // The first snapshot only learns what is already done or failed.
@@ -120,11 +125,44 @@ test("Done and Error come from the same snapshots' counts: told once across tabs
   await settle();
   expect(shown).toEqual(["A task hit an error.", "A task is done."]);
   expect(plays).toBe(1);
-  // A count that falls (a task archived) is not news, and the next rise is measured from there.
-  one.see(counted(2, 0)); await settle();
-  one.see(counted(3, 0)); await settle();
-  expect(shown).toEqual(["A task hit an error.", "A task is done.", "A task is done."]);
-  expect(plays).toBe(1);
   vi.unstubAllGlobals();
   one.close(); two.close();
+});
+
+test("a lagging tab's lower total never lowers the mark, so one completion is one alert", async () => {
+  const shown = notifications();
+  const fresh = createChime(() => {}, away), lagging = createChime(() => {}, away);
+  fresh.see(counted(3, 0)); lagging.see(counted(3, 0));
+  await settle();
+  fresh.see(counted(4, 0));
+  await settle();
+  expect(shown).toEqual(["A task is done."]);
+  // The lagging tab still reports the old total, then catches up to the same completion.
+  lagging.see(counted(3, 0)); await settle();
+  lagging.see(counted(4, 0)); await settle();
+  fresh.see(counted(4, 0)); await settle();
+  expect(shown).toEqual(["A task is done."]);
+  // The next completion is news again, once.
+  lagging.see(counted(5, 0)); fresh.see(counted(5, 0));
+  await settle();
+  expect(shown).toEqual(["A task is done.", "A task is done."]);
+  vi.unstubAllGlobals();
+  fresh.close(); lagging.close();
+});
+
+test("a returning page announces nothing that finished while it was closed", async () => {
+  const shown = notifications();
+  const before = createChime(() => {}, away);
+  before.see(counted(2, 0)); await settle();
+  before.close();
+  // Five tasks finish and one fails with no page open; the page comes back.
+  const back = createChime(() => {}, away);
+  back.see(counted(7, 1)); await settle();
+  back.see(counted(7, 1)); await settle();
+  expect(shown).toEqual([]);
+  // Only what happens after it returned is news.
+  back.see(counted(8, 1)); await settle();
+  expect(shown).toEqual(["A task is done."]);
+  vi.unstubAllGlobals();
+  back.close();
 });
