@@ -236,8 +236,11 @@ export function createTerminalHandlers(runtime: ServerRuntime, deps: TerminalDep
       const stopped = store.sessionPolicyRefusal(program, null, "live terminals");
       if (stopped !== null) return answer(403, { ok: false, error: stopped });
     }
-    const proved = startProof({ kind: "browser", who, request: ctx.request, password: body.get("password") ?? "" });
-    if (!proved.ok) return answer(403, { ok: false, error: proved.error });
+    const admission = startProof({ kind: "browser", who, request: ctx.request });
+    if (!admission.ok && admission.error !== "password") return answer(403, { ok: false, error: "Start this shell on Mac" });
+    const proved = admission.ok ? admission : runtime.authenticateApprover(who, body.get("password") ?? "");
+    if (!proved.ok) return answer(403, { ok: false, error: "Enter your Toolroll password to start a terminal." });
+    if ((proved.method === "local-owner") !== (who.authority !== "full")) return answer(403, { ok: false, error: "Your access changed. Sign in again." });
     // The same session, still an operator of the same generation, and the project still theirs: asked right before the
     // program starts (after the slow worktree work) and again once it has. A start the session alone proved (solo or
     // Passwordless, install-mode.ts) also needs the session to stand in still: a person who joined, or Passwordless
