@@ -71,18 +71,7 @@ struct PaneSplitCanvasView<PrimaryContent: View>: View {
         case .activeWork:
             primaryContent()
         case .terminal:
-            if let binding = PaneTerminalBinding(pane: pane) {
-                LiveTerminalPaneView(
-                    store: store,
-                    session: store.paneTerminalSession(for: binding),
-                    inMainPane: true,
-                    embeddedInCard: true,
-                    isFocused: isFocused,
-                    paneTerminal: binding,
-                    onActivate: { store.focusPane(id: pane.id) }
-                )
-                .task(id: pane.id) { await store.startPaneTerminal(binding) }
-            }
+            ContentUnavailableView("Terminal", systemImage: "terminal", description: Text("Open the terminal with ⌘T."))
         case .artifact:
             ArtifactPaneView(store: store, embeddedInCard: true)
         case .cliThread(let threadId):

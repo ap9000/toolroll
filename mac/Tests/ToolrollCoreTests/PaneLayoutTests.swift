@@ -11,7 +11,7 @@ func paneLayoutOperations() {
     let closedSingle = workspace.close()
     #expect(!closedSingle)
 
-    let rightPane = workspace.split(axis: .horizontal, newContent: .terminal(program: "shell", project: "toolroll"))
+    let rightPane = workspace.split(axis: .horizontal, newContent: .agentChat(threadId: "chat-1"))
     #expect(workspace.allLeaves.count == 2)
     #expect(workspace.isSplit)
     #expect(workspace.focusedPaneId == rightPane.id)
@@ -123,4 +123,34 @@ func paneTerminalSessionsStayBoundToTheirPane() {
     let rebound = PaneTerminalBinding(paneId: paneA.id, program: "shell", project: "project-c")
     #expect(sessions.session(for: rebound) !== sessionA)
     #expect(sessionA.connectionState == .idle)
+}
+
+@Test("Split panes hold chats, documents and CLI sessions, never a terminal")
+func splitPanesNeverOpenTerminals() {
+    #expect(!PaneWorkspaceState.splittable(.terminal(program: "shell", project: "toolroll")))
+    #expect(!PaneWorkspaceState.splittable(.activeWork))
+    #expect(PaneWorkspaceState.splittable(.artifact))
+    #expect(PaneWorkspaceState.splittable(.agentChat(threadId: "c")))
+    #expect(PaneWorkspaceState.splittable(.cliThread(threadId: "s")))
+
+    let none = PaneWorkspaceState.defaultSplitContent(existing: [.activeWork], chatThreadIds: [], cliThreadIds: [])
+    #expect(none == .artifact)
+    let chat = PaneWorkspaceState.defaultSplitContent(existing: [.activeWork], chatThreadIds: ["c-1", "c-2"], cliThreadIds: ["s-1"])
+    #expect(chat == .agentChat(threadId: "c-1"))
+    let next = PaneWorkspaceState.defaultSplitContent(existing: [.activeWork, .agentChat(threadId: "c-1"), .agentChat(threadId: "c-2")], chatThreadIds: ["c-1", "c-2"], cliThreadIds: ["s-1"])
+    #expect(next == .cliThread(threadId: "s-1"))
+    let last = PaneWorkspaceState.defaultSplitContent(existing: [.activeWork, .cliThread(threadId: "s-1")], chatThreadIds: [], cliThreadIds: ["s-1"])
+    #expect(last == .artifact)
+}
+
+@Test("Cycling focus back to the primary pane marks it focused, so its composer takes the cursor")
+func primaryPaneFocusFollowsCycling() {
+    var workspace = PaneWorkspaceState(initialContent: .activeWork)
+    #expect(workspace.isPrimaryWorkFocused)
+    _ = workspace.split(axis: .horizontal, newContent: .agentChat(threadId: "c-1"))
+    #expect(!workspace.isPrimaryWorkFocused)
+    workspace.focusAdjacent(step: 1)
+    #expect(workspace.isPrimaryWorkFocused)
+    workspace.focusAdjacent(step: -1)
+    #expect(!workspace.isPrimaryWorkFocused)
 }

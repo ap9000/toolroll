@@ -213,7 +213,7 @@ public struct MainWorkbenchView: View {
                 } else if store.workspaceMode == .workbench && (store.paneWorkspace.isSplit || store.selectedChatThread != nil) {
                     PaneSplitCanvasView(store: store) {
                         if let chatThread = store.selectedChatThread {
-                            AgentChatView(store: store, thread: chatThread)
+                            AgentChatView(store: store, thread: chatThread, paneFocused: store.paneWorkspace.isSplit ? store.paneWorkspace.isPrimaryWorkFocused : nil)
                                 .id(chatThread.id)
                         } else if store.isComposingNewWork {
                             NewWorkCanvasView(store: store)

@@ -15,8 +15,8 @@ Start a fresh lead anywhere, see every status the same way, and add pstack in on
   up to 8 MB with 1 MB files; a skill that's still too big is skipped with a note instead of failing the plug-in.
 - **Notifications by state.** Settings → Notifications chooses which of Working, Needs you, Error and Done reach you,
   and how, on web, iPhone and Mac.
-- **Mac panes.** View → Pane splits right (⌘D) or down (⇧⌘D), zooms, moves and closes panes; the focused pane is
-  the bright one.
+- **Mac panes.** View → Pane splits right (⌘D) or down (⇧⌘D), zooms, moves and closes panes. A pane holds a chat,
+  a document or a CLI session; the terminal stays on ⌘T. The focused pane is the bright one and takes your typing.
 
 ### Improved
 - **One status language.** Working, Needs you, Error and Done use the same symbols and colours on every app.

@@ -104,7 +104,6 @@ struct LiveTerminalPaneView: View {
     var inMainPane: Bool = false
     var embeddedInCard: Bool = false
     var isFocused: Bool = true
-    var paneTerminal: PaneTerminalBinding? = nil
     var onActivate: (() -> Void)? = nil
     @State private var selectedProgram: String = "shell"
     @State private var finding = false
@@ -269,7 +268,7 @@ struct LiveTerminalPaneView: View {
             Button("Find") { finding = true; findFocused = true }
                 .keyboardShortcut(isFocused ? KeyboardShortcut("f", modifiers: .command) : nil)
 
-            if inMainPane && paneTerminal == nil {
+            if inMainPane {
                 Button {
                     withAnimation(WorkspaceThemeEngine.shared.snappyAnimation) {
                         store.setTaskViewMode(.activity)
@@ -304,31 +303,7 @@ struct LiveTerminalPaneView: View {
                 }
             }
 
-            if let paneTerminal {
-                Menu {
-                    ForEach(availablePrograms, id: \.self) { prog in
-                        Button("Start \(prog)") {
-                            selectedProgram = prog
-                            Task { await store.startPaneTerminal(paneTerminal, program: prog, force: true) }
-                        }
-                    }
-                    if session.connectionState != .idle {
-                        Divider()
-                        Button("Detach Terminal") {
-                            session.disconnect(clearOutput: true)
-                        }
-                    }
-                } label: {
-                    programMenuLabel
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .padding(.horizontal, 7)
-                .frame(height: 24)
-                .toolrollHoverSurface(cornerRadius: 4)
-                .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(ToolrollPalette.inputLine, lineWidth: 1))
-            } else if let taskId = store.selectedTaskId {
+            if let taskId = store.selectedTaskId {
                 Menu {
                     ForEach(availablePrograms, id: \.self) { prog in
                         Button("Attach / Start \(prog)") {
@@ -498,18 +473,9 @@ struct LiveTerminalPaneView: View {
         ContentUnavailableView {
             Label("No terminal attached", systemImage: "terminal")
         } description: {
-            if let paneTerminal {
-                Text("A shell in \(paneTerminal.project ?? "the workspace").")
-            } else {
-                Text(store.selectedTaskId == nil ? "Select a task to open its terminal." : "Teammates can watch this terminal live.")
-            }
+            Text(store.selectedTaskId == nil ? "Select a task to open its terminal." : "Teammates can watch this terminal live.")
         } actions: {
-            if let paneTerminal {
-                Button("Start Terminal") {
-                    Task { await store.startPaneTerminal(paneTerminal, force: true) }
-                }
-                .buttonStyle(KitButtonStyle(.primary))
-            } else if let taskId = store.selectedTaskId {
+            if let taskId = store.selectedTaskId {
                 ViewThatFits {
                     HStack(spacing: 8) { terminalActions(taskId) }
                     VStack(spacing: 8) { terminalActions(taskId) }

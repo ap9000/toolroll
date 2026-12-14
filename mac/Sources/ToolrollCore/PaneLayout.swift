@@ -130,6 +130,25 @@ public struct PaneWorkspaceState: Sendable, Equatable {
     }
 
     public var allLeaves: [WorkbenchPane] { root.leaves }
+
+    public var isPrimaryWorkFocused: Bool {
+        root.pane(id: focusedPaneId)?.content == .activeWork
+    }
+
+    public static func splittable(_ content: PaneContentKind) -> Bool {
+        if case .terminal = content { return false }
+        return content != .activeWork
+    }
+
+    public static func defaultSplitContent(existing: [PaneContentKind], chatThreadIds: [String], cliThreadIds: [String]) -> PaneContentKind {
+        if let chat = chatThreadIds.first(where: { !existing.contains(.agentChat(threadId: $0)) }) {
+            return .agentChat(threadId: chat)
+        }
+        if let cli = cliThreadIds.first(where: { !existing.contains(.cliThread(threadId: $0)) }) {
+            return .cliThread(threadId: cli)
+        }
+        return .artifact
+    }
     public var isSplit: Bool { allLeaves.count > 1 }
     public var focusedPane: WorkbenchPane? { root.pane(id: focusedPaneId) ?? allLeaves.first }
 

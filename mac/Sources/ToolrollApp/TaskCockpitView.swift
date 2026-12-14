@@ -74,7 +74,7 @@ public struct TaskCockpitView: View {
                         store: store,
                         session: store.terminalSession,
                         inMainPane: true,
-                        isFocused: !store.paneWorkspace.isSplit || store.paneWorkspace.allLeaves.first(where: { $0.id == store.paneWorkspace.focusedPaneId })?.content == .activeWork
+                        isFocused: !store.paneWorkspace.isSplit || store.paneWorkspace.isPrimaryWorkFocused
                     )
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
