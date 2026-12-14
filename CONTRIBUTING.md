@@ -62,6 +62,15 @@ build. It needs `claude` and `gh` logged in and Playwright's Chromium, takes
 about seven minutes, and writes `report.md`, screenshots and both logs to
 `output/e2e/`.
 
+## Screens check
+
+For any change to how something looks, run `npm run screens` and review the contact sheet it prints (`index.html`): the
+iPhone app in its demo, the Mac windows rendered offscreen with demo data, and the web console from `toolroll demo`, each
+screen in light and dark (web also at phone width). `--only ios,mac,web` narrows it, `--out DIR` keeps the shots, and
+`--keep-build` keeps the iPhone build for a faster next run. It uses its own Simulator (`toolroll-screens`) and a
+throwaway demo, so it touches nothing of yours. Mac settings forms and the sidebar list draw blank offscreen; check those
+in the running app.
+
 ## Writing a provider adapter
 
 The most useful contribution surface, with two ways in. An agent that speaks

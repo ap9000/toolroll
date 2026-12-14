@@ -36,6 +36,7 @@
     "test:native-containment": "vitest run src/containment-native.test.ts src/containment.test.ts",
     "build:browser": "node scripts/browser-build.mjs",
     "tokens:native": "node scripts/design-tokens.mjs",
+    "screens": "node scripts/screens.mjs",
     "build:tui": "node scripts/build-tui-release.mjs",
     "build:engine": "node scripts/engine-build.mjs --bundle dist/engine",
     "e2e:flows": "npm run build && node scripts/flows-e2e.mjs",
