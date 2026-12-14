@@ -197,3 +197,54 @@ final class SmokeUITests: XCTestCase {
         }
     }
 }
+
+/// Uses the built-in streaming fixture on an isolated iPhone simulator.
+@MainActor
+final class WatchOutputUITests: JourneyCase {
+    func testDemoOutput() {
+        let device = XCUIDevice.shared
+        let original = device.appearance
+        defer { device.appearance = original }
+        device.appearance = .light
+        launch(["--demo"])
+        tap("All")
+        tap("More")
+        tap("Running")
+        let task = app.descendants(matching: .any)["work.task.t-live-watch"].firstMatch
+        XCTAssertTrue(task.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        task.tap()
+        tap("Watch live output")
+        tap("Output")
+
+        let surface = app.descendants(matching: .any)["watch.output"].firstMatch
+        XCTAssertTrue(surface.wait(for: \.isHittable, toEqual: true, timeout: 10))
+        waitFor("Reading the task")
+        shot("09-demo-output-light")
+        surface.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: 18, dy: 9)).doubleTap()
+        waitFor("Copy")
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        XCTAssertFalse(app.menuItems["Paste"].exists)
+        shot("09-demo-copy")
+        tap("Copy")
+
+        tap("Find in output")
+        let field = app.textFields["Find in output"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.typeText("Reading")
+        let next = app.buttons["Next match"]
+        XCTAssertTrue(next.wait(for: \.isEnabled, toEqual: true, timeout: 10))
+        next.tap()
+        shot("09-demo-find")
+        tap("Close Find")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+        app.segmentedControls.buttons["Activity"].firstMatch.tap()
+        waitFor("Running the tests")
+        device.appearance = .dark
+        tap("Output")
+        XCTAssertTrue(surface.waitForExistence(timeout: 10))
+        waitFor("swift test")
+        shot("09-demo-output-dark")
+        tap("Done")
+        waitFor("Watch live output")
+    }
+}

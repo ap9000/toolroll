@@ -139,6 +139,12 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("Running")
         openTask("Harden webhook delivery")
         tap("Watch live output")
+        tap("Output")
+        waitFor("Streaming run")
+        XCTAssertFalse(app.keyboards.firstMatch.exists)
+        XCTAssertFalse(app.textFields["Guide this agent…"].exists)
+        shot("09-paired-output")
+        app.segmentedControls.buttons["Activity"].firstMatch.tap()
         let field = app.textFields["Guide this agent…"].exists ? app.textFields["Guide this agent…"] : app.textViews.firstMatch
         if !field.waitForExistence(timeout: 20) { dump("07-no-steer-field") }
         field.tap()
