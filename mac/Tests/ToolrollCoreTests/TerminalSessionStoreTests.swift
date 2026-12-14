@@ -82,6 +82,30 @@ private final class FakeTerminalSocket: TerminalSocketConnection, @unchecked Sen
     private var incomingQueue: [Result<TerminalSocketMessage, Error>] = []
     private var waitingContinuation: CheckedContinuation<TerminalSocketMessage, Error>?
     private var closedFlag = false
+    private var receives = 0
+    private var sendBarrier: CheckedContinuation<Void, Never>?
+    private var blockInput = false
+
+    var receiveCount: Int { lock.withLock { receives } }
+    var isSending: Bool { lock.withLock { sendBarrier != nil } }
+
+    func holdInput() { lock.withLock { blockInput = true } }
+    func resumeInput() {
+        let barrier = lock.withLock {
+            defer { sendBarrier = nil; blockInput = false }
+            return sendBarrier
+        }
+        barrier?.resume()
+    }
+
+    func fail(_ error: URLError) {
+        let reader = lock.withLock {
+            defer { waitingContinuation = nil }
+            if waitingContinuation == nil { incomingQueue.append(.failure(error)) }
+            return waitingContinuation
+        }
+        reader?.resume(throwing: error)
+    }
 
     var sent: [String] {
         lock.lock(); defer { lock.unlock() }
@@ -115,11 +139,21 @@ private final class FakeTerminalSocket: TerminalSocketConnection, @unchecked Sen
             return closedFlag
         }
         if closed { throw CancellationError() }
+        if text.contains(#""t":"in""#) {
+            await withCheckedContinuation { continuation in
+                let wait = lock.withLock {
+                    if blockInput { sendBarrier = continuation }
+                    return blockInput
+                }
+                if !wait { continuation.resume() }
+            }
+        }
     }
 
     func receive() async throws -> TerminalSocketMessage {
         try await withCheckedThrowingContinuation { cont in
             let immediate: Result<TerminalSocketMessage, Error>? = lock.withLock {
+                receives += 1
                 if closedFlag {
                     return .failure(CancellationError())
                 }
@@ -171,6 +205,27 @@ private final class SpyTerminalSurface: TerminalSurfaceProtocol {
     private(set) var feedCount = 0
     private(set) var clearCount = 0
     private(set) var resizeCount = 0
+    var isReadyForOutput = true
+    var hasInputFocus = true
+    var pendingOutputByteCount = 0
+    var backlog: (@Sendable (Bool) -> Void)?
+    var onUserInput: ((String) -> Void)?
+    var onResizeRequest: ((Int, Int) -> Void)?
+    var events: [String] = []
+    var replay: Data?
+    var pauseAfterFeed = false
+
+    func setOutputBacklogHandler(highWater: Int, lowWater: Int, _ handler: (@Sendable (Bool) -> Void)?) {
+        #expect(highWater == 1_048_576 && lowWater == 262_144)
+        backlog = handler
+    }
+
+    func receiveReplay(_ data: Data) {
+        events.append("replay")
+        replay = data
+    }
+
+    func finish(code: Int?, signal: Int?) { events.append("exit") }
 
     init(cols: Int = 80, rows: Int = 24) {
         self.inner = VT100Emulator(cols: cols, rows: rows)
@@ -184,11 +239,17 @@ private final class SpyTerminalSurface: TerminalSurfaceProtocol {
 
     func feed(_ data: Data) {
         feedCount += 1
+        events.append(String(decoding: data, as: UTF8.self))
         inner.feed(data)
+        if pauseAfterFeed {
+            pendingOutputByteCount = 1_048_576
+            backlog?(true)
+        }
     }
 
     func resize(cols: Int, rows: Int) {
         resizeCount += 1
+        events.append("grid \(cols)x\(rows)")
         inner.resize(cols: cols, rows: rows)
     }
 
@@ -205,6 +266,9 @@ private final class SpyTerminalSurface: TerminalSurfaceProtocol {
         inner.plainText()
     }
 }
+
+private let hello = #"{"t":"hello","cols":80,"rows":24,"program":"claude","ended":false}"#
+private let granted = #"{"t":"control","role":"controller","controller":"alex","viewers":["alex"],"epoch":1}"#
 
 private func fakeRequest(_ id: String) -> URLRequest {
     URLRequest(url: URL(string: "ws://127.0.0.1:4180/term/\(id)/socket")!)
@@ -237,6 +301,144 @@ private func makeSummary(
 @Suite("TerminalSessionStore")
 @MainActor
 struct TerminalSessionStoreTests {
+    private func until(_ condition: () -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async throws {
+        let deadline = ContinuousClock.now + .seconds(4)
+        while !condition(), ContinuousClock.now < deadline { await Task.yield() }
+        try #require(condition(), sourceLocation: sourceLocation)
+    }
+
+    @Test("Wait for mount, replay one large snapshot after the grid, then drain in order before exit")
+    func orderedReplay() async throws {
+        let surface = SpyTerminalSurface()
+        surface.isReadyForOutput = false
+        surface.pauseAfterFeed = true
+        let sockets = SocketRecorder()
+        let session = LiveTerminalSession(surface: surface, socketFactory: sockets.makeFactory())
+        session.attach(request: fakeRequest("a"), terminalId: "a", taskId: nil, program: "shell", branch: "")
+        let socket = try #require(sockets.all.first)
+        let snapshot = Data(String(repeating: "é", count: 8 * 1024 * 1024).utf8)
+        socket.push(.data(snapshot))
+        socket.push(.string(hello))
+        socket.push(.data(Data("one".utf8)))
+        socket.push(.data(Data("two".utf8)))
+        socket.push(.string(#"{"t":"exit","code":null,"signal":15}"#))
+        #expect(socket.receiveCount == 0)
+        surface.isReadyForOutput = true
+        surface.backlog?(false)
+        try await until { surface.feedCount == 1 }
+        #expect(surface.events == ["grid 80x24", "replay", "one"])
+        #expect(surface.replay == snapshot)
+        #expect(socket.receiveCount == 3)
+        surface.pauseAfterFeed = false
+        surface.pendingOutputByteCount = 262_144
+        surface.backlog?(false)
+        try await until { session.isExited }
+        #expect(session.connectionState == .exited(code: nil, signal: 15))
+        #expect(socket.isClosed && socket.sent.isEmpty)
+        #expect(surface.events == ["grid 80x24", "replay", "one", "two", "exit"])
+        #expect(surface.clearCount == 1)
+        #expect(session.isRendering)
+    }
+
+    @Test("An ended hello with no snapshot drains held output, and malformed attachments fail closed")
+    func endedAndInvalidAttachments() async throws {
+        let surface = SpyTerminalSurface()
+        let sockets = SocketRecorder()
+        let session = LiveTerminalSession(surface: surface, socketFactory: sockets.makeFactory())
+        func connect() throws -> FakeTerminalSocket {
+            session.attach(request: fakeRequest("a"), terminalId: "a", taskId: nil, program: "shell", branch: "")
+            return try #require(sockets.all.last)
+        }
+        let ended = try connect()
+        ended.push(.string(#"{"t":"hello","cols":40,"rows":8,"program":"shell","ended":true}"#))
+        ended.push(.data(Data("last".utf8)))
+        ended.push(.string(#"{"t":"exit","code":3,"signal":null}"#))
+        try await until { ended.isClosed }
+        #expect(surface.events == ["grid 40x8", "last", "exit"])
+        #expect(session.connectionState == .exited(code: 3, signal: nil))
+
+        for frames: [TerminalSocketMessage] in [
+            [.string(granted)], [.string(hello), .string(hello)],
+            [.data(Data([1])), .data(Data([2]))],
+            [.data(Data(count: 16 * 1024 * 1024 + 1))],
+            [.string(hello), .string(#"{"t":"control","role":"controller","controller":"alex"}"#)],
+            [.string(hello), .string(#"{"t":"control","role":"observer","epoch":2,"viewers":["alex"]}"#)],
+            [.string(hello), .string(granted), .string(#"{"t":"control","role":"observer","controller":null,"epoch":1,"viewers":["alex"]}"#)]
+        ] {
+            let socket = try connect()
+            for frame in frames { socket.push(frame) }
+            try await until { socket.isClosed }
+            #expect(!session.isControlling && !session.isAttached)
+            #expect(surface.replay == nil)
+        }
+    }
+
+    @Test("Stale leases, observers, direct calls and unfocused input never type")
+    func validateCallbacks() async throws {
+        let surface = SpyTerminalSurface()
+        let recorder = SocketRecorder()
+        let session = LiveTerminalSession(surface: surface, socketFactory: recorder.makeFactory())
+        defer { session.detach() }
+        session.attach(request: fakeRequest("a"), terminalId: "a", taskId: nil, program: "shell", branch: "")
+        let socket = try #require(recorder.all.first)
+        session.applyControlFrame(text: hello)
+        let observer = surface.onUserInput
+        session.applyControlFrame(text: granted)
+        let old = surface.onUserInput
+        old?("canceled before dispatch")
+        session.applyControlFrame(text: #"{"t":"control","epoch":2,"role":"observer","controller":"sam","viewers":["sam","alex"]}"#)
+        #expect(!session.requestTakeControl())
+        session.applyControlFrame(text: #"{"t":"control","epoch":3,"role":"controller","controller":"alex","viewers":["alex"]}"#)
+        #expect(!session.takeoverArmed)
+        observer?("observer")
+        old?("stale")
+        session.sendInput("direct")
+        session.sendProtocolResponse("reply")
+        surface.hasInputFocus = false
+        surface.onUserInput?("unfocused")
+        surface.hasInputFocus = true
+        surface.onUserInput?("allowed")
+        try await until { socket.sent.contains { $0.contains("allowed") } }
+        #expect(socket.sent.filter { $0.contains(#""t":"in""#) }.count == 1)
+        session.applyControlFrame(text: granted)
+        #expect(!session.isControlling)
+        #expect(socket.isClosed)
+    }
+
+    @Test("Unicode paste fits serialized frames, retains markers and stops on refusal or handoff")
+    func pasteBoundaries() async throws {
+        let surface = SpyTerminalSurface()
+        let recorder = SocketRecorder()
+        let session = LiveTerminalSession(surface: surface, socketFactory: recorder.makeFactory())
+        defer { session.detach() }
+        session.attach(request: fakeRequest("a"), terminalId: "a", taskId: nil, program: "shell", branch: "")
+        let socket = try #require(recorder.all.first)
+        session.applyControlFrame(text: hello)
+        session.applyControlFrame(text: granted)
+        let paste = "\u{1B}[200~" + String(repeating: "\u{1}😀", count: 12_300) + "\u{1B}[201~"
+        surface.onUserInput?(paste)
+        surface.onUserInput?("done")
+        try await until { socket.sent.contains { $0.contains("done") } }
+        let chunks = try socket.sent.compactMap { frame -> String? in
+            #expect(frame.utf8.count <= 65_536)
+            let obj = try JSONSerialization.jsonObject(with: Data(frame.utf8)) as? [String: String]
+            return obj?["d"]
+        }
+        #expect(chunks.joined() == paste + "done")
+        let before = socket.sent.count
+        for refusal in [#"{"t":"input-full"}"#, #"{"t":"control","role":"observer","controller":"sam","viewers":["sam"],"epoch":2}"#] {
+            socket.holdInput()
+            surface.onUserInput?(paste)
+            try await until { socket.isSending }
+            session.applyControlFrame(text: refusal)
+            socket.resumeInput()
+        }
+        session.applyControlFrame(text: #"{"t":"control","role":"controller","controller":"alex","viewers":["alex"],"epoch":3}"#)
+        surface.onUserInput?("fresh")
+        try await until { socket.sent.contains { $0.contains("fresh") } }
+        #expect(socket.sent.dropFirst(before).filter { $0.contains(#""t":"in""#) }.count == 3)
+    }
+
     @Test("Sessions are keyed by terminal id and attach, detach, and reattach on demand")
     func attachDetachReattachLifecycle() throws {
         let sockets = SocketRecorder()
@@ -274,6 +476,7 @@ struct TerminalSessionStoreTests {
         #expect(store.renderingTerminalIds == Set(["term-1", "term-2"]))
         #expect(store.activeTerminalId == "term-2")
 
+        s1.applyControlFrame(text: hello)
         s1.feedBytes(Data("hello from claude\r\n".utf8))
         #expect(s1.renderLines.map(\.plainText).joined(separator: "\n").contains("hello from claude"))
         #expect(createdSurfaces[0].feedCount == 1)
@@ -295,6 +498,8 @@ struct TerminalSessionStoreTests {
         #expect(reattached === s1)
         #expect(reattached.isAttached == true)
         #expect(reattached.isRendering == true)
+        #expect(reattached.connectionState == .connecting)
+        reattached.applyControlFrame(text: hello)
         #expect(reattached.connectionState == .connected)
         #expect(store.activeTerminalId == "term-1")
         #expect(sockets.all.count == 3)
@@ -341,6 +546,8 @@ struct TerminalSessionStoreTests {
         #expect(surfaces[2].resizeCount == resizesBefore)
         #expect(s3.renderLines.isEmpty)
 
+        s1.applyControlFrame(text: hello)
+        s2.applyControlFrame(text: hello)
         s1.feedBytes(Data("visible split left\r\n".utf8))
         s2.feedBytes(Data("visible split right\r\n".utf8))
         #expect(surfaces[0].feedCount == 1)
@@ -434,6 +641,7 @@ struct TerminalSessionStoreTests {
         #expect(detachedState?.isRunning == true)
 
         let session = try store.reattach(terminalId: "term-codex", request: fakeRequest("term-codex"), makeActive: true)
+        session.applyControlFrame(text: hello)
         session.applyControlFrame(text: #"{"t":"control","role":"controller","controller":"alex","viewers":["alex"],"epoch":1}"#)
 
         let attachedState = store.terminalState(forTaskId: "t-42")
@@ -571,6 +779,7 @@ struct TerminalSessionStoreTests {
         #expect(store.terminalState(forChatThreadId: "chat-1")?.shortLabel == "Running")
 
         let sA = try store.reattach(terminalId: "term-a", request: fakeRequest("term-a"), makeActive: true)
+        sA.applyControlFrame(text: hello)
         sA.applyControlFrame(text: #"{"t":"control","role":"observer","controller":"sam","viewers":["sam","alex"],"epoch":1}"#)
         #expect(store.terminalState(forChatThreadId: "chat-1")?.shortLabel == "Observing")
         #expect(store.terminalState(forChatThreadId: "chat-1")?.isControlling == false)
