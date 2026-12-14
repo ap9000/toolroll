@@ -2792,7 +2792,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     runtime: handlerRuntime,
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }),
   });
-  const phoneTerminals = options.internalPhoneTerminals === true && terminals.host !== null && !store.isDemo()
+  const phoneTerminals = options.internalPhoneTerminals !== false && terminals.host !== null && !store.isDemo()
     ? { store, host: terminals.host, access: terminalAccess(handlerRuntime, terminals.host), label: workspaceLabelOf,
       subscribe: (check: () => void) => liveBus.subscribe(check) }
     : undefined;

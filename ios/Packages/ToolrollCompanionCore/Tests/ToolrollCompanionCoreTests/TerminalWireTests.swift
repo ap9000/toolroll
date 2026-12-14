@@ -250,3 +250,20 @@ private func records() throws -> [Data] {
     #expect(!socket.isClosed)
     await h.client.disconnect()
 }
+
+@Test func terminalNegotiationIsOnByDefaultAndRequiresMacSupport() async throws {
+    let mac = try FakeMac(), box = SocketBox()
+    let client = CompanionRelayClient(healthProbe: { _, _ in nil },
+        sleep: { try await Task.sleep(for: $0) }, socketFactory: { box.open($0, mac: mac) })
+    await #expect(throws: TerminalFailure.self) { try await client.terminalGeneration() }
+    let result = try await client.connect(record: mac.record(paths: [hostedRelay]), devicePsk: mac.devicePsk,
+        phoneNoisePriv: X25519KeyPair.generate().privateKey,
+        deviceRelayPriv: Data(repeating: 1, count: 32))
+    #expect(result.hello.features?.contains("terminals.v1") == true)
+    _ = try await client.terminalGeneration()
+    await client.disconnect()
+    let legacy = try Harness(terminals: false)
+    _ = try await legacy.connect()
+    await #expect(throws: TerminalFailure.self) { try await legacy.client.terminalGeneration() }
+    await legacy.client.disconnect()
+}

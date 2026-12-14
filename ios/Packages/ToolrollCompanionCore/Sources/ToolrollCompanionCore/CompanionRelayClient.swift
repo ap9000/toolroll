@@ -279,7 +279,7 @@ public actor CompanionRelayClient {
     public init(
         pinnedTo pin: CompanionMacPin? = nil,
         timing: Timing = Timing(),
-        acceptTerminals: Bool = CompanionRelayClient.terminalJourneys,
+        acceptTerminals: Bool = true,
         uptime: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime },
         healthProbe: @escaping CompanionHealthProbe,
         discover: CompanionDirectDiscovery? = nil,
@@ -1561,14 +1561,6 @@ private final class WatchPull: @unchecked Sendable {
 
 // Terminal operations share this actor's Noise generation, stream slots, encryption order and cancellation.
 extension CompanionRelayClient {
-    public static var terminalJourneys: Bool {
-        #if DEBUG && targetEnvironment(simulator)
-        ProcessInfo.processInfo.arguments.contains("--internal-phone-terminals")
-        #else
-        false
-        #endif
-    }
-
     public func terminalGeneration() throws -> UInt64 {
         guard acceptTerminals, liveSession?.hello.features?.contains("terminals.v1") == true else {
             throw TerminalFailure.unavailable

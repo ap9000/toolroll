@@ -39,7 +39,7 @@ beforeAll(async () => {
   setLimitOverride(store, "*", { readPerMinute: 600, actPerMinute: 600, perDay: 10000 }, "operator", T0);
   loadOrCreateCompanionHostKeys(store.handle, T0);
   terminals = phoneTerminal(store);
-  server = createDecisionServer({ store, internalPhoneTerminals: true, terminalHost: terminals.host, evidenceRoot: join(dir, "evidence"), repos: [repo, terminals.repo], configDir: join(dir, "config"), telegramTokenFile: join(dir, "config", "telegram-token") });
+  server = createDecisionServer({ store, terminalHost: terminals.host, evidenceRoot: join(dir, "evidence"), repos: [repo, terminals.repo], configDir: join(dir, "config"), telegramTokenFile: join(dir, "config", "telegram-token") });
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
   base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   for (const [key, name, secret] of [["operator", "operator", operator.token], ["limited", "lim", lim.token], ["viewer", "viewer", viewer.token]] as const) {

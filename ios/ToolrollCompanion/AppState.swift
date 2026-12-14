@@ -106,7 +106,7 @@ final class CompanionAppState {
     @ObservationIgnored private lazy var liveTerminals = PhoneTerminalStore(app: self)
     var phoneTerminals: PhoneTerminalStore { isDemoMode ? .demo : liveTerminals }
     var supportsPhoneTerminals: Bool {
-        isDemoMode || (CompanionRelayClient.terminalJourneys && macFeatures?.contains("terminals.v1") == true)
+        isDemoMode || macFeatures?.contains("terminals.v1") == true
     }
 
     func signTerminal(_ review: PhoneTerminalReview) async throws -> WebAuthnAssertion {

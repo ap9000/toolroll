@@ -32,8 +32,8 @@ import { type ProjectIdentities } from "../project-identity.js";
 import { type LearningRunner } from "../learning-look.js";
 
 export type ServeOptions = {
-  /** Internal integration only. Never inferred from an environment variable or an incoming request. */
-  internalPhoneTerminals?: true;
+  /** Disable phone terminal negotiation explicitly. Device and project grants default to off. */
+  internalPhoneTerminals?: boolean;
   /** Tests: runs a person's command for the HTTP MCP gateway instead of operate.ts's. */
   runOperateAs?: import("../mcp-person.js").RunOperateAs;
   /** `toolroll demo`: the scripted lead that answers Chat instead of a model. */
