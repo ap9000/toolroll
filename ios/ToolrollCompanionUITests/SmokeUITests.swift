@@ -41,24 +41,54 @@ final class SmokeUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Pinned"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertLessThan(task.frame.minY, first.frame.minY)
         keep(app, "demo-work-pinned")
+        keep(app, "swipe-right-pinned")
         task.press(forDuration: 0.8)
         XCTAssertTrue(app.buttons["Unpin"].waitForExistence(timeout: 5))
+        keep(app, "long-press-menu")
         app.buttons["Delete"].firstMatch.tap()
         let cancel = app.buttons["Cancel"].firstMatch
         XCTAssertTrue(cancel.waitForExistence(timeout: 5))
+        keep(app, "delete-confirm")
         cancel.tap()
         XCTAssertTrue(task.wait(for: \.isHittable, toEqual: true, timeout: 5))
-        swipe(task, right: false)
+
+        // Partial swipe left reveals Archive and Delete; Delete confirms and moves to Archived → Deleted.
+        let rightStart = task.coordinate(withNormalizedOffset: CGVector(dx: 0.88, dy: 0.5))
+        let midStop = task.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.5))
+        rightStart.press(forDuration: 0.05, thenDragTo: midStop)
+        XCTAssertTrue(app.buttons["Archive"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Delete"].firstMatch.waitForExistence(timeout: 5))
+        keep(app, "swipe-left")
+        app.buttons["Delete"].firstMatch.tap()
+        let confirmDelete = app.alerts.buttons["Delete"].firstMatch
+        XCTAssertTrue(confirmDelete.waitForExistence(timeout: 5))
+        confirmDelete.tap()
         XCTAssertTrue(task.waitForNonExistence(timeout: 5))
+
         app.buttons["More"].firstMatch.tap()
         let archived = app.menuItems["Archived"].exists ? app.menuItems["Archived"] : app.buttons["Archived"].firstMatch
         XCTAssertTrue(archived.waitForExistence(timeout: 5))
         archived.tap()
+        XCTAssertTrue(app.staticTexts["Deleted"].firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(task.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        keep(app, "archived-restore")
         swipe(task, right: false)
         XCTAssertTrue(app.staticTexts["Nothing archived"].waitForExistence(timeout: 5))
         app.segmentedControls.firstMatch.buttons["Needs you"].tap()
         XCTAssertTrue(task.waitForExistence(timeout: 5))
+
+        // Full swipe left archives directly, then Archived → full swipe left restores.
+        swipe(first, right: false)
+        XCTAssertTrue(first.waitForNonExistence(timeout: 5))
+        app.buttons["More"].firstMatch.tap()
+        let archivedAgain = app.menuItems["Archived"].exists ? app.menuItems["Archived"] : app.buttons["Archived"].firstMatch
+        XCTAssertTrue(archivedAgain.waitForExistence(timeout: 5))
+        archivedAgain.tap()
+        XCTAssertTrue(first.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        swipe(first, right: false)
+        XCTAssertTrue(app.staticTexts["Nothing archived"].waitForExistence(timeout: 5))
+        app.segmentedControls.firstMatch.buttons["Needs you"].tap()
+        XCTAssertTrue(first.waitForExistence(timeout: 5))
     }
 
     func testPhoneWorkComposerWhileScrollingAndEditing() throws {
@@ -80,6 +110,12 @@ final class SmokeUITests: XCTestCase {
             XCTAssertLessThan(prompt.frame.maxY, tabs.frame.minY)
             let name = appearance == .dark ? "dark" : "light"
             keep(app, "demo-work-edge-" + name)
+            keep(app, "composer-" + name)
+            // Controlled scroll so the top row crosses into the navigation bar's top scroll edge.
+            let dragStart = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.55))
+            let dragEnd = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.40))
+            dragStart.press(forDuration: 0.05, thenDragTo: dragEnd)
+            keep(app, "scrolled-top-" + name)
             app.swipeUp()
             let last = app.descendants(matching: .any)["work.task.t-restore-wipe"].firstMatch
             XCTAssertTrue(last.wait(for: \.isHittable, toEqual: true, timeout: 5))
@@ -96,6 +132,85 @@ final class SmokeUITests: XCTestCase {
             XCTAssertTrue(tabs.waitForExistence(timeout: 5))
             XCTAssertEqual(prompt.value as? String, draft)
             XCTAssertLessThan(prompt.frame.maxY, tabs.frame.minY)
+            app.terminate()
+        }
+    }
+
+    func testPhoneLeadAndRoadmapQuickActions() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone Lead and Roadmap quick actions") }
+        continueAfterFailure = false
+        let device = XCUIDevice.shared
+        let saved = device.appearance
+        defer { device.appearance = saved }
+
+        func swipe(_ element: XCUIElement, right: Bool) {
+            let left = element.coordinate(withNormalizedOffset: CGVector(dx: 0.08, dy: 0.5))
+            let end = element.coordinate(withNormalizedOffset: CGVector(dx: 0.92, dy: 0.5))
+            (right ? left : end).press(forDuration: 0.05, thenDragTo: right ? end : left)
+        }
+
+        for appearance in [XCUIDevice.Appearance.light, .dark] {
+            device.appearance = appearance
+            let name = appearance == .dark ? "dark" : "light"
+            let app = XCUIApplication()
+            app.launchArguments = ["--demo"]
+            app.launch()
+            XCTAssertTrue(app.segmentedControls.firstMatch.waitForExistence(timeout: 15))
+
+            // Lead Conversations quick actions: pin, archive, restore.
+            app.tabBars.buttons["Lead"].tap()
+            let convButton = app.navigationBars.buttons["Conversations"].firstMatch
+            XCTAssertTrue(convButton.waitForExistence(timeout: 10))
+            convButton.tap()
+            let leadRow = app.descendants(matching: .any)["lead.conversation.lead"].firstMatch
+            let earlierRow = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Plan the release notes")).firstMatch
+            XCTAssertTrue(leadRow.waitForExistence(timeout: 5))
+            XCTAssertTrue(earlierRow.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            swipe(earlierRow, right: true)
+            XCTAssertLessThan(earlierRow.frame.minY, leadRow.frame.minY)
+            keep(app, "lead-conversations-" + name)
+            swipe(earlierRow, right: false)
+            XCTAssertTrue(earlierRow.waitForNonExistence(timeout: 5))
+            app.segmentedControls.firstMatch.buttons["Archived"].tap()
+            XCTAssertTrue(earlierRow.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            swipe(earlierRow, right: false)
+            XCTAssertTrue(app.staticTexts["Nothing archived"].waitForExistence(timeout: 5))
+            app.segmentedControls.firstMatch.buttons["Conversations"].tap()
+            XCTAssertTrue(earlierRow.waitForExistence(timeout: 5))
+            app.navigationBars["Conversations"].buttons["Done"].tap()
+
+            // Roadmap list quick actions: pin order, long-press menu, archive, Show archived, restore.
+            app.tabBars.buttons["Roadmap"].tap()
+            let elements = app.descendants(matching: .any)
+            let second = elements["roadmap.row.rm_demo_3"].firstMatch
+            let first = elements["roadmap.row.rm_demo_2"].firstMatch
+            XCTAssertTrue(first.waitForExistence(timeout: 10))
+            if !second.isHittable { app.swipeUp() }
+            XCTAssertTrue(second.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            swipe(second, right: true)
+            XCTAssertLessThan(second.frame.minY, first.frame.minY)
+            second.press(forDuration: 0.8)
+            XCTAssertTrue(app.buttons["Unpin"].waitForExistence(timeout: 5))
+            XCTAssertTrue(app.buttons["Archive"].exists)
+            XCTAssertTrue(app.buttons["Delete"].exists)
+            keep(app, "roadmap-actions-" + name)
+            app.buttons["Archive"].firstMatch.tap()
+            XCTAssertTrue(second.waitForNonExistence(timeout: 5))
+
+            let display = app.buttons["Display and filter"].firstMatch
+            XCTAssertTrue(display.waitForExistence(timeout: 5))
+            display.tap()
+            let showArchived = app.switches["Show archived"].firstMatch
+            XCTAssertTrue(showArchived.waitForExistence(timeout: 5))
+            showArchived.tap()
+            app.buttons["Done"].firstMatch.tap()
+            XCTAssertTrue(second.wait(for: \.isHittable, toEqual: true, timeout: 5))
+            swipe(second, right: false)
+            display.tap()
+            XCTAssertTrue(showArchived.waitForExistence(timeout: 5))
+            showArchived.tap()
+            app.buttons["Done"].firstMatch.tap()
+            XCTAssertTrue(second.wait(for: \.isHittable, toEqual: true, timeout: 5))
             app.terminate()
         }
     }
@@ -189,7 +304,14 @@ final class SmokeUITests: XCTestCase {
             XCTAssertTrue(primary.isHittable)
             XCTAssertTrue(app.frame.contains(primary.frame))
             if id == "t-frame-limits" {
-                XCTAssertTrue(app.buttons["Send back"].isHittable)
+                let more = app.buttons["More choices"]
+                XCTAssertTrue(more.wait(for: \.isHittable, toEqual: true, timeout: 5))
+                more.tap()
+                let sendBack = app.buttons["Send back"]
+                XCTAssertTrue(sendBack.waitForExistence(timeout: 5))
+                // Dismiss the choices menu cleanly before checking the caption and opening the diff.
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.25)).tap()
+                XCTAssertTrue(sendBack.waitForNonExistence(timeout: 5))
                 let caption = elements["review.effect"]
                 XCTAssertTrue(caption.exists && app.frame.contains(caption.frame))
                 let diff = app.buttons["Review diff"]
