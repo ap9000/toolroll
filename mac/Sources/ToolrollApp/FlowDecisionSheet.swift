@@ -1,8 +1,6 @@
 import SwiftUI
 import ToolrollCore
 
-/// A workflow card's decision, native: approve or send back, pick an option, or reply. Anything with more authority
-/// (a subagent's question, allowing browser use) opens the flow page instead.
 struct FlowDecisionSheet: View {
     @Bindable var store: WorkbenchStore
     let session: FlowDecisionSession
@@ -115,7 +113,9 @@ struct FlowDecisionSheet: View {
                     .buttonStyle(.plain)
                 }
             }
-            replyRow(choose)
+            if choose.reply {
+                replyRow(choose)
+            }
         case .reply(let choose):
             replyRow(choose)
         case .elsewhere(let reason):

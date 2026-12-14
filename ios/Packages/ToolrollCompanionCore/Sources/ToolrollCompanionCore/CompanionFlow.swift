@@ -31,8 +31,19 @@ public struct FlowCardRead: Codable, Equatable, Sendable, Identifiable {
             public let title: String
             public let summary: String
             public let options: [Option]
-            public init(entry: Int, title: String, summary: String, options: [Option]) {
-                self.entry = entry; self.title = title; self.summary = summary; self.options = options
+            /// Whether this zone takes a reply in the person's own words; older consoles don't say, and took one.
+            public let reply: Bool
+            public init(entry: Int, title: String, summary: String, options: [Option], reply: Bool = true) {
+                self.entry = entry; self.title = title; self.summary = summary; self.options = options; self.reply = reply
+            }
+            private enum CodingKeys: String, CodingKey { case entry, title, summary, options, reply }
+            public init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                entry = try c.decode(Int.self, forKey: .entry)
+                title = try c.decode(String.self, forKey: .title)
+                summary = try c.decode(String.self, forKey: .summary)
+                options = try c.decode([Option].self, forKey: .options)
+                reply = try c.decodeIfPresent(Bool.self, forKey: .reply) ?? true
             }
         }
         public struct Output: Codable, Equatable, Sendable {

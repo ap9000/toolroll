@@ -1,7 +1,6 @@
 import Foundation
 import ToolrollCore
 
-/// A workflow card's decision, read fresh from its flow page so the controls match what it waits on now.
 public struct FlowDecisionSession: Identifiable, Equatable {
     public let flow: FlowDecisionView.Flow
     public let card: FlowDecisionCard
@@ -9,7 +8,6 @@ public struct FlowDecisionSession: Identifiable, Equatable {
 }
 
 extension WorkbenchStore {
-    /// Opens the native decision for `/flows/<id>?card=<card>`; anything it can't do natively opens the flow page.
     public func openFlowDecision(href: String?) async {
         guard let ref = flowCardRef(href: href) else { return }
         guard let client, !activeProfile.isDemo else {
@@ -29,7 +27,6 @@ extension WorkbenchStore {
         }
     }
 
-    /// Approve or send back; returns whether it went through, so the sheet can close.
     @discardableResult
     public func decideFlow(_ session: FlowDecisionSession, decision: FlowDecision, note: String?, draft: String?) async -> Bool {
         guard let client else { return false }

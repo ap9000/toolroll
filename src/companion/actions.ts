@@ -153,8 +153,8 @@ export interface CompanionActionHandlers {
   releaseApprove: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   /** A workflow card for this approver (flow-card.ts), and acting on it with a fresh passkey tap bound to it. */
   flowCardRead: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
-  flowCardDecide: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
-  flowCardChoose: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
+  flowCardDecide: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
+  flowCardChoose: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => unknown;
   taskAccept: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   taskLand: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   taskShip: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;

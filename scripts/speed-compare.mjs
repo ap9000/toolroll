@@ -38,7 +38,9 @@ const PROFILES = ["slow", "recent"];
 const PROTOCOLS = ["h1", "h2"];
 
 /** `--only`, `--profiles`, `--protocols` as comma lists; unknown profiles or protocols are refused here, unknown pages
- * once the pages are known. An empty filter is the whole comparison. */
+ * once the pages are known. An empty filter is the whole comparison.
+ * @param {{ only?: string | string[], profiles?: string | string[], protocols?: string | string[] }} [asked]
+ * @returns {Record<string, string[]>} */
 export function filterOf({ only, profiles, protocols } = {}) {
   const list = value => value === undefined || value === null || value === "" ? undefined
     : (Array.isArray(value) ? value : String(value).split(",")).map(one => one.trim()).filter(Boolean);
@@ -145,7 +147,9 @@ async function measureBuilds(builds, filter = {}) {
   }
 }
 
-/** Replace stale evidence even when a visit fails. Only a measured regression exits 1. */
+/** Replace stale evidence even when a visit fails. Only a measured regression exits 1.
+ * @param {{ base: string, candidate: string, output: string, only?: string, profiles?: string, protocols?: string }} options
+ * @param {typeof measureBuilds} [measure] */
 export async function runComparison({ base, candidate, output, only, profiles, protocols }, measure = measureBuilds) {
   const at = new Date().toISOString();
   const out = output ?? join(import.meta.dirname, "..", "evidence", "speed-compare");

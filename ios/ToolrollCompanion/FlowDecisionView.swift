@@ -137,7 +137,9 @@ struct FlowDecisionView: View {
                     .buttonBorderShape(.capsule)
                     .controlSize(.large)
                 }
-                replyRow(placeholder: "Or reply in your own words")
+                if card.choose?.reply ?? true {
+                    replyRow(placeholder: "Or reply in your own words")
+                }
             case .reply:
                 replyRow(placeholder: "Your reply")
             case .elsewhere, .none:

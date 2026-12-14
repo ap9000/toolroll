@@ -691,7 +691,6 @@ private struct SidebarHoverPeekTaskRow: View {
     }
 }
 
-/// A sidebar section title with its count as a quiet trailing number.
 struct SidebarCountHeader: View {
     let title: String
     let count: Int

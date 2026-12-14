@@ -147,7 +147,6 @@ public enum ToolrollPalette {
         WorkspaceThemeEngine.shared.appearance.value.palette
     }
 
-    /// A workspace theme (saved palette or overrides) wins over the design tokens, key by key.
     private static var custom: CustomThemePalette? { WorkspaceThemeEngine.shared.config.effectiveCustomPalette }
     private static func pick(_ key: KeyPath<CustomThemePalette, String?>, _ token: Color) -> Color {
         themed(custom, key, token)
@@ -161,7 +160,6 @@ public enum ToolrollPalette {
     public static var ground: Color { pick(\.ground, DesignTokens.surfaceWindow) }
     public static var paper: Color { pick(\.paper, DesignTokens.surfaceCell) }
     public static var raised: Color { pick(\.raised, DesignTokens.surfaceRaised) }
-    /// Text areas: a solid fill that contrasts with the page in light and dark, never an outline.
     public static var field: Color { pick(\.fill, DesignTokens.surfaceField) }
     public static var ink: Color { pick(\.ink, DesignTokens.textPrimary) }
     public static var inverseInk: Color { DesignTokens.surfaceContent }
@@ -612,7 +610,6 @@ public extension View {
 }
 
 extension Color {
-    /// "#rgb" or "#rrggbb" from a workspace theme file.
     init?(themeHex raw: String) {
         var hex = raw.trimmingCharacters(in: .whitespaces)
         if hex.hasPrefix("#") { hex.removeFirst() }

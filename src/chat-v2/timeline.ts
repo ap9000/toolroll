@@ -92,7 +92,9 @@ function rank(role: unknown): number { return role === "manager" ? 2 : role === 
 const ROLES: readonly TimelineRole[] = ["viewer", "contributor", "manager"];
 
 /** What the caller knows beyond the store: the projects this installation manages (the server's `managedRepos`). */
-export type AdmissionFacts = { enrolled?: readonly string[] };
+/** `limitedTo`: a project-limited token's projects. The viewer's access narrows to them, and the central Lead thread (in no
+ * project) is refused, as /chat refuses a limited caller. */
+export type AdmissionFacts = { enrolled?: readonly string[]; limitedTo?: readonly string[] | null };
 
 /**
  * Whether `viewer` may read the thread now, and as what; null when not. Reads Toolroll's records only. A shared thread
@@ -102,7 +104,7 @@ export function admitThread(store: Store, viewer: TimelineViewer, key: ThreadKey
   const db = store.handle;
   const account = store.accountOf(viewer.name);
   if (account === null || account.revokedAt !== null || account.generation !== viewer.generation) return null;
-  const access = account.projects;
+  const access = facts.limitedTo == null ? account.projects : facts.limitedTo.filter(repo => account.projects === null || account.projects.includes(repo));
   const taskRepo = (task: string): string | null | undefined => {
     const ref = db.prepare("SELECT repo FROM task_ref WHERE backend = 'built-in' AND external_id = ?").get(task);
     return ref === undefined ? undefined : ref["repo"] === null ? null : text(ref["repo"]);
@@ -115,7 +117,7 @@ export function admitThread(store: Store, viewer: TimelineViewer, key: ThreadKey
   switch (key.kind) {
     case "lead": {
       const row = db.prepare("SELECT id, approver, scope_kind, scope_key FROM lead_thread WHERE id = ? AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread = lead_thread.id)").get(key.thread);
-      if (row === undefined || text(row["approver"]) !== viewer.name) return null;
+      if (row === undefined || text(row["approver"]) !== viewer.name || facts.limitedTo != null) return null;
       // A scoped thread is reached by its alias, so one key names one thread.
       if (text(row["scope_kind"]) !== "lead") return null;
       return personal([{ id: num(row["id"]) }]);
@@ -310,7 +312,7 @@ export function readTimeline(store: Store, viewer: TimelineViewer, keyText: stri
   const direction: Direction = options.after != null ? "newer" : "older";
   const limit = Math.min(TIMELINE_PAGE_MAX, Math.max(1, Math.trunc(options.limit ?? TIMELINE_PAGE_DEFAULT)));
 
-  const facts: AdmissionFacts = options.enrolled === undefined ? {} : { enrolled: options.enrolled };
+  const facts: AdmissionFacts = { ...(options.enrolled === undefined ? {} : { enrolled: options.enrolled }), ...(options.limitedTo == null ? {} : { limitedTo: options.limitedTo }) };
   const admission = admitThread(store, viewer, key, facts);
   if (admission === null) return { ok: false, reason: "not-admitted" };
 

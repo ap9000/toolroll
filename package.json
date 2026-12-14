@@ -52,6 +52,7 @@
     "relay:smoke": "tsx relay/cloudflare/scripts/smoke.ts",
     "relay:deploy": "node relay/cloudflare/scripts/deploy.mjs",
     "speed:docs": "node scripts/speed-docs.mjs",
+    "speed:nightly": "node scripts/speed-nightly.mjs",
     "shortcuts:mac": "node scripts/shortcut-keys.mjs"
   },
   "repository": {

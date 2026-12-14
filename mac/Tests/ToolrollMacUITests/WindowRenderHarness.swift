@@ -5,7 +5,6 @@ import ToolrollCore
 @testable import ToolrollApp
 import ToolrollRoadmapUI
 
-/// Draws real windows offscreen with demo data when TOOLROLL_WINDOW_OUT names a folder, for design review.
 @MainActor
 @Test("Main and Settings windows draw offscreen with demo data")
 func renderWindowsForReview() async throws {
@@ -48,8 +47,6 @@ func renderWindowsForReview() async throws {
             window.appearance = NSAppearance(named: appearance)
             window.titlebarAppearsTransparent = true
             window.contentView = NSHostingView(rootView: view(store))
-            // Lazy stacks only draw inside a visible rect, so the window sits on screen,
-            // fully transparent and click-through, behind everything else.
             window.alphaValue = 0
             window.ignoresMouseEvents = true
             window.level = NSWindow.Level(rawValue: NSWindow.Level.normal.rawValue - 1)

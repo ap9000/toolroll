@@ -61,7 +61,7 @@ export const V226_SHAPE_SHA256 = "8ba7544c2a3951c85bce7b86d903658bbfb75b200583ac
 export const v226Schema = (): string => narrowSchema(BASELINE_SCHEMA, V227_WIDENED);
 /** The v225 baseline (computer use), before v226 added the Chat v2 timeline tables. */
 export const V225_SHAPE_SHA256 = "65906763deb39683dbacdf3ed772f387f01b3820b06429449109f3bb9a82ce2c";
-export const v225Schema = (): string => [...V226_ALL_ADDED_DDL].reverse().reduce(withoutAdded, v226Schema());
+const v225Schema = (): string => [...V226_ALL_ADDED_DDL].reverse().reduce(withoutAdded, v226Schema());
 
 export const v224Schema = (): string => Object.values({ ...V225_TABLES, ...V225_INDEXES }).reduce(withoutAdded,
   narrowSchema(v225Schema(), V225_WIDENED).replace(", cu_socket TEXT", "").replace(", computer_use_json TEXT", ""));

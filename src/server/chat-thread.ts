@@ -10,12 +10,11 @@
  * console renders (chat-projection.ts leadBrowserMessages, the same code the page's own HTML uses), the lead's cards as
  * GET /engine/chat sends them, and their files. Reading writes nothing; the read mark is the one write, the person's own.
  */
-import { admitThread, readTimeline, type TimelineItem } from "../chat-v2/timeline.js";
+import { admitThread, readTimeline, type AdmissionFacts, type TimelineItem } from "../chat-v2/timeline.js";
 import { parseMessageKey, parseThreadKey } from "../chat-v2/keys.js";
 import { checkEngineResponse, type ChatThread, type ChatThreadItem } from "../contracts/engine-api.js";
 import { projectLeadCard } from "../engine-chat.js";
 import { leadNameOf } from "../lead-identity.js";
-import { tokenProjects } from "../api-tokens.js";
 import { projectAccessAllows, type ProjectAccess } from "../project-access.js";
 import type { LeadMessage, LeadProposal, Store } from "../store.js";
 import { admitRemoteTerminalRequest, isRemoteTerminalRequest, sendTerminalConnectionRefusal } from "../terminal-connection.js";
@@ -116,6 +115,9 @@ export function createChatThreadHandlers(runtime: ServerRuntime) {
   const { store } = runtime;
   const refusal = (ctx: HandlerContext, status: number, error: string): void => respond(ctx.response, status, "application/json", JSON.stringify({ error }));
 
+  /** Admission facts for this caller: the managed projects, and a project-limited token's projects as its limit. */
+  const factsOf = (ctx: HandlerContext): AdmissionFacts => ({ enrolled: runtime.managedRepos(), limitedTo: ctx.who.via === "bearer" ? ctx.who.principal?.projects ?? null : null });
+
   /** The caller as they stand now (the deck's own proof), or null after the refusal was sent. */
   function prove(ctx: HandlerContext): { name: string; generation: number } | null {
     const { who, request } = ctx;
@@ -145,12 +147,13 @@ export function createChatThreadHandlers(runtime: ServerRuntime) {
     const limitText = params.get("limit");
     const limit = limitText === null ? PAGE_DEFAULT : /^[1-9]\d{0,2}$/.test(limitText) ? Number(limitText) : NaN;
     if (Number.isNaN(limit)) return refusal(ctx, 400, "request");
-    const read = readTimeline(store, viewer, key, { limit, before: params.get("before"), after: params.get("after"), enrolled: runtime.managedRepos() });
+    const facts = factsOf(ctx);
+    const read = readTimeline(store, viewer, key, { limit, before: params.get("before"), after: params.get("after"), ...facts });
     if (!read.ok) return refusal(ctx, read.reason === "not-admitted" ? 404 : 400, read.reason === "not-admitted" ? "thread" : "request");
-    const admission = admitThread(store, viewer, parseThreadKey(key)!, { enrolled: runtime.managedRepos() });
+    const admission = admitThread(store, viewer, parseThreadKey(key)!, facts);
     if (admission === null) return refusal(ctx, 404, "thread");
-    // The viewer's access for what a message carries: their account's, narrowed by a project-limited token's.
-    const access = ctx.who.via === "bearer" && ctx.who.principal?.projects != null ? tokenProjects(admission.access, ctx.who.principal.projects) : admission.access;
+    // The viewer's access for what a message carries: their account's, already narrowed by a project-limited token's.
+    const access = admission.access;
     const body: ChatThread = {
       version: 1, thread: read.window.thread, threads: [...read.window.threads], role: read.window.role, leadName: admission.leadName || leadNameOf(store, viewer.name),
       items: enrichItems(store, read.window.items, admission.threads.flatMap(one => one.leadThread === null ? [] : [one.leadThread]), access, runtime.visible),
@@ -171,13 +174,14 @@ export function createChatThreadHandlers(runtime: ServerRuntime) {
     const { key: itemKey, at } = raw.data;
     const keys = Object.keys(raw.data).sort().join(",");
     if (keys !== "at,key" || typeof itemKey !== "string" || (parseMessageKey(itemKey) === null && !/^anchor:\d{1,15}$/.test(itemKey)) || typeof at !== "string" || !ISO.test(at)) return refusal(ctx, 400, "request");
-    const admission = admitThread(store, viewer, parseThreadKey(key)!, { enrolled: runtime.managedRepos() });
+    const facts = factsOf(ctx);
+    const admission = admitThread(store, viewer, parseThreadKey(key)!, facts);
     if (admission === null) return refusal(ctx, 404, "thread");
     const storageKey = admission.threads[0]?.key ?? key;
     const now = ctx.now.toISOString();
     store.transact(() => {
       // Checked and written together: admitted above, re-proved here, and a mark only ever moves forward.
-      if (admitThread(store, viewer, parseThreadKey(key)!, { enrolled: runtime.managedRepos() }) === null) return;
+      if (admitThread(store, viewer, parseThreadKey(key)!, facts) === null) return;
       store.handle.prepare(`INSERT INTO thread_read (thread_key, account, last_read_key, last_read_at, updated_at) VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(thread_key, account) DO UPDATE SET last_read_key = excluded.last_read_key, last_read_at = excluded.last_read_at, updated_at = excluded.updated_at
         WHERE excluded.last_read_at >= thread_read.last_read_at`).run(storageKey, viewer.name, itemKey, at, now);

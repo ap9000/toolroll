@@ -13,7 +13,7 @@ import type { BrowserFlowCard } from "../browser-workspace.js";
 import { flowCardWaitsOn, flowView } from "../flow-view-data.js";
 import type { FlowCardRow, FlowRow, Store } from "../store.js";
 
-export type PhoneFlowAsk = "decide" | "choose" | "reply" | "elsewhere" | "none";
+type PhoneFlowAsk = "decide" | "choose" | "reply" | "elsewhere" | "none";
 
 export type PhoneFlowCard = {
   flow: FlowRow;
@@ -113,6 +113,7 @@ export function phoneFlowCardWire(read: PhoneFlowCard): Record<string, unknown> 
       choose: card.choose === null || card.choose === undefined || !card.choose.mine ? null : {
         entry: card.choose.entry, title: card.choose.title, summary: card.choose.summary,
         options: card.choose.options.map(one => ({ choice: one.choice, label: one.label })),
+        reply: card.choose.reply === true,
       },
       outputs,
     },

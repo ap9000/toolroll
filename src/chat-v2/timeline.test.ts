@@ -169,6 +169,14 @@ describe("aliases: a person's project and task threads", () => {
     expect(task.ok && task.window.items.map(one => one.key)).toEqual([`lm:${3}`]);
     expect(readTimeline(store, viewer("quinn"), "task:t-b")).toEqual({ ok: false, reason: "not-admitted" });
     expect(readTimeline(store, viewer("alex"), "task:never")).toEqual({ ok: false, reason: "not-admitted" });
+    // A token limited to project A narrows alex's access: B's project and task threads and the central Lead are refused.
+    const onlyA = { limitedTo: [repoA] };
+    expect(readTimeline(store, viewer("alex"), `project:${repoA}`, onlyA).ok).toBe(true);
+    expect(readTimeline(store, viewer("alex"), `project:${repoB}`, onlyA)).toEqual({ ok: false, reason: "not-admitted" });
+    expect(readTimeline(store, viewer("alex"), "task:t-b", onlyA)).toEqual({ ok: false, reason: "not-admitted" });
+    const central = store.openLeadThread("alex", "d4", T0).thread.id;
+    expect(readTimeline(store, viewer("alex"), `lead:${central}`).ok).toBe(true);
+    expect(readTimeline(store, viewer("alex"), `lead:${central}`, onlyA)).toEqual({ ok: false, reason: "not-admitted" });
   });
 });
 

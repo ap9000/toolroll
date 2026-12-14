@@ -197,7 +197,6 @@ public final class WorkbenchStore {
     private var pendingLeadResumePrompt: String? = nil
     private var returnToLeadAfterProjectAdd: Bool = false
     public var isForkSheetOpen: Bool = false
-    /// A workflow card decision, opened from Needs you or the deck (FlowDecisionSheet).
     public var flowDecision: FlowDecisionSession?
     public var isPhonePairSheetOpen: Bool = false
     var shortcutRevision = 0

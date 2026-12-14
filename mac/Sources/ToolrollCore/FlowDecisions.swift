@@ -1,7 +1,5 @@
 import Foundation
 
-/// The part of a flow page (`GET /flows/<id>?format=json`, BrowserFlowView) a native decision needs: the flow and the
-/// cards, each with what it waits on. Decoding stays lenient: the web view carries much more.
 public struct FlowDecisionView: Decodable, Equatable, Sendable {
     public struct Flow: Decodable, Equatable, Sendable {
         public let id: Int
@@ -34,6 +32,19 @@ public struct FlowDecisionCard: Decodable, Equatable, Sendable, Identifiable {
         public let person: String
         public let mine: Bool
         public let options: [Option]
+        public let reply: Bool
+
+        private enum CodingKeys: String, CodingKey { case entry, title, summary, person, mine, options, reply }
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            entry = try c.decode(Int.self, forKey: .entry)
+            title = try c.decode(String.self, forKey: .title)
+            summary = try c.decode(String.self, forKey: .summary)
+            person = try c.decode(String.self, forKey: .person)
+            mine = try c.decode(Bool.self, forKey: .mine)
+            options = try c.decode([Option].self, forKey: .options)
+            reply = try c.decodeIfPresent(Bool.self, forKey: .reply) ?? true
+        }
     }
 
     public struct Question: Decodable, Equatable, Sendable {
@@ -60,7 +71,6 @@ public struct FlowDecisionCard: Decodable, Equatable, Sendable, Identifiable {
     public let question: Question?
     public let outputs: [Output]?
 
-    /// What the card asks of the viewer, and so which controls the Mac offers.
     public var ask: FlowCardAsk {
         if browserWait == true { return .elsewhere("This step needs browser use allowed for the workflow.") }
         if let question, question.mine { return .elsewhere("A subagent asked you a question, which may approve a tool call.") }
@@ -72,13 +82,9 @@ public struct FlowDecisionCard: Decodable, Equatable, Sendable, Identifiable {
 }
 
 public enum FlowCardAsk: Equatable, Sendable {
-    /// Approve the card's work (or its draft) or send it back, with an optional note.
     case decide
-    /// Pick one of a "Person chooses" zone's options, bound to the visit it was sent on.
     case choose(FlowDecisionCard.Choose)
-    /// A "Person chooses" zone without options: a reply becomes the note.
     case reply(FlowDecisionCard.Choose)
-    /// Handled on the web for now: browser grants and subagent answers carry more authority (parity plan, Codex review).
     case elsewhere(String)
     case none
 }
@@ -93,7 +99,6 @@ extension ToolrollClient {
         try await send(try makeRequest(path: "/flows/\(flowId)?format=json"), as: FlowDecisionView.self)
     }
 
-    /// `POST /flows/<id>/cards/<card>/decide`, the same act the flow page's Approve and Send back make.
     public func decideFlowCard(flowId: Int, cardId: Int, decision: FlowDecision, note: String?, draft: String?) async throws -> String {
         var fields: [(String, String)] = [("decision", decision.rawValue)]
         if let note, !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { fields.append(("note", note)) }
@@ -102,7 +107,6 @@ extension ToolrollClient {
                                      defaultDone: decision == .approve ? "Approved." : "Sent back.")
     }
 
-    /// `POST /flows/<id>/cards/<card>/choose`: an option by its place and words, on the visit it was sent on, or a reply.
     public func chooseFlowCard(flowId: Int, cardId: Int, entry: Int, option: FlowDecisionCard.Choose.Option?, reply: String?) async throws -> String {
         var fields: [(String, String)] = [("entry", String(entry))]
         if let option {
@@ -115,7 +119,6 @@ extension ToolrollClient {
     }
 }
 
-/// `/flows/3?card=6` (or an ask id `flow:6` with that link) → the flow and card a native decision opens.
 public func flowCardRef(href: String?) -> (flow: Int, card: Int)? {
     guard let href, let components = URLComponents(string: href) else { return nil }
     let parts = components.path.split(separator: "/")
