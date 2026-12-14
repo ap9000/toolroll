@@ -46,8 +46,8 @@ function makeV224Db(): string {
 describe("schema v226 (Chat v2 timeline tables)", () => {
   test("upgrades v224 to v226 cleanly, matches the baseline shape, keeps every row, is idempotent and update-safe", () => {
     // v227 (flow-passkey-schema.ts) follows; this test reads v226's own step on the way.
-    expect(SCHEMA_VERSION).toBe(227);
-    expect(BASELINE_SCHEMA_VERSION).toBe(227);
+    expect(SCHEMA_VERSION).toBe(228);
+    expect(BASELINE_SCHEMA_VERSION).toBe(228);
     expect(UPDATE_SAFE_MIGRATIONS).toContain(225);
     expect(UPDATE_SAFE_MIGRATIONS).toContain(226);
     expect(updateSafeSchema(224)).toBe(true);
@@ -57,8 +57,8 @@ describe("schema v226 (Chat v2 timeline tables)", () => {
     const store = openStore(file, { migrationStep: step => steps.push(step) });
     try {
       expect(steps[0]).toBe("epoch");
-      expect(steps.slice(-2)).toEqual(["chat-timeline", "passkey-flow-verb"]);
-      expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: 227 });
+      expect(steps.slice(-3)).toEqual(["chat-timeline", "passkey-flow-verb", "list-preference"]);
+      expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: 228 });
       expect(chatTimelineShapeProblem(store.handle)).toBeNull();
       expect(schemaShape(store.handle)).toBe(BASELINE_SHAPE_SHA256);
       for (const table of CHAT_V2_TABLES) expect(store.handle.prepare(`SELECT count(*) AS n FROM ${table}`).get()).toEqual({ n: 0 });

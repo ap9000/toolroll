@@ -16,6 +16,7 @@ import { V218_ALL_ADDED_DDL } from "./review-check-schema.js";
 import { V219_CREDENTIAL_KIND_CHECK } from "./grok-credential-schema.js";
 import { V213_ROADMAP_ITEM_TASK_RELATION_CHECK, V220_ROADMAP_ITEM_TASK_RELATION_CHECK, V220_TASK_ARCHIVE_DDL } from "./move-to-roadmap-schema.js";
 import { V225_TABLES, V225_INDEXES } from "./computer-use/schema.js";
+import { V228_LIST_DDL } from "./list-preference-schema.js";
 import { V224_APPEARANCE_DDL } from "./appearance-schema.js";
 import { V226_ALL_ADDED_DDL } from "./chat-timeline-schema.js";
 import { V223_ALL_ADDED_DDL } from "./library-schema.js";
@@ -33,10 +34,10 @@ import type { Database } from "./store.js";
  * come from acp-providers-schema.ts and every-agent-schema.ts, the lists the
  * v195 and v196 migrations widen to.
  */
-export const BASELINE_SCHEMA_VERSION = 227;
+export const BASELINE_SCHEMA_VERSION = 228;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "69ddaeb25ca043572dc67822c0e8951143dea9877e1c2a38edbca9cb5ecba15e";
+export const BASELINE_SHAPE_SHA256 = "b37b99bb31ad52842d0bc5252cbe8bffc945dc2be53e61b19fa1e6aaf532f075";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
@@ -4910,6 +4911,7 @@ ${V218_ALL_ADDED_DDL.join(";\n")};
 ${V221_ALL_ADDED_DDL.join(";\n")};
 ${V223_ALL_ADDED_DDL.join(";\n")};
 ${V224_APPEARANCE_DDL};
+${V228_LIST_DDL};
 ${Object.values({ ...V225_TABLES, ...V225_INDEXES }).join(";\n")};
 ${V226_ALL_ADDED_DDL.join(";\n")};
 INSERT INTO queue_state (id, revision) VALUES (1, 0);
