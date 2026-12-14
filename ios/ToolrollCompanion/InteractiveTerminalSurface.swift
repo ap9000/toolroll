@@ -95,7 +95,11 @@ final class TerminalSurfaceController {
 
     func applyFontPointSize(_ pointSize: Int) {
         let ghosttyPoints = Float(Double(pointSize) * InteractiveTerminalSurface.ghosttyIOSDpiScale)
+        view?.clearFittedHostSize()
         _ = view?.performBindingAction("set_font_size:\(ghosttyPoints)")
+        if let view, !view.isWritable, let hostSize {
+            try? view.fitHost(hostSize)
+        }
     }
 
     func recordFeedBytes(_ data: Data) {
@@ -160,6 +164,16 @@ final class TerminalSurfaceController {
     var hostSize: TerminalSize?
     var canRestore = true
     @ObservationIgnored var onFind: (() -> Void)?
+    #if DEBUG && targetEnvironment(simulator)
+    @ObservationIgnored var onBenchAttachReady: ((InteractiveGhosttyView) -> Void)?
+    @ObservationIgnored var onBenchWriterReady: ((InteractiveGhosttyView) -> Void)?
+    @ObservationIgnored var onBenchLiveOutput: ((Data) -> Void)?
+    var isBenchWriterReady: Bool {
+        guard let view, view.isWritable, view.isFirstResponder, gate.epoch == writerEpoch,
+              deadline.map({ $0 > Date() }) == true, acknowledged == measured, awaiting == nil else { return false }
+        return true
+    }
+    #endif
 
     func stopEvents() {
         gate.invalidate()
@@ -272,8 +286,18 @@ final class TerminalSurfaceController {
                 if case TerminalFailure.invalid = error { failure = "Couldn’t restore the screen."; return }
                 store.change(id) { $0.connectionState = uncertain ? .inputStopped(reconnecting: true) : .reconnecting }
                 let waiting = token
-                guard let app = store.app, app.appIsActive, await app.reconnect(quiet: true),
-                      token == waiting, !Task.isCancelled else {
+                var reconnected = false
+                if let app = store.app, app.appIsActive {
+                    for delayMs in [0, 250, 750, 1500] {
+                        if delayMs > 0 { try? await Task.sleep(for: .milliseconds(delayMs)) }
+                        guard token == waiting, !Task.isCancelled, app.appIsActive else { break }
+                        if await app.reconnect(quiet: true) {
+                            reconnected = true
+                            break
+                        }
+                    }
+                }
+                guard reconnected, token == waiting, !Task.isCancelled else {
                     if token == waiting { failure = "Can’t reach \(store.macName)" }
                     return
                 }
@@ -332,6 +356,11 @@ final class TerminalSurfaceController {
                 }
                 view.superview?.setNeedsLayout()
             }
+            #if DEBUG && targetEnvironment(simulator)
+            if previous == 0 && epoch > 0 {
+                onBenchAttachReady?(view)
+            }
+            #endif
         case .output(let bytes):
             let alternate = modes.alternate
             let filtered = modes.filter(bytes)
@@ -350,7 +379,13 @@ final class TerminalSurfaceController {
         case .accepted(let epoch, let until, let size):
             guard deadline != nil, writerEpoch == epoch else { return }
             setExpiry(until)
-            store.change(id) { $0.owner = .thisDevice(locksAt: until) }
+            if let current = store.session(id: id)?.owner,
+               case .thisDevice(let shown) = current,
+               abs(shown.timeIntervalSince(until)) < 10 {
+                // Keep exact lock timer via setExpiry(until) without triggering a full SwiftUI body/updateUIView pass per keystroke.
+            } else {
+                store.change(id) { $0.owner = .thisDevice(locksAt: until) }
+            }
             if let size {
                 guard size == awaiting else { throw TerminalFailure.stopped }
                 awaiting = nil
@@ -398,6 +433,9 @@ final class TerminalSurfaceController {
         guard deadline.map({ $0 > Date() }) == true, acknowledged == measured, awaiting == nil,
               gate.epoch != writerEpoch else { return }
         gate.enable(epoch: writerEpoch)
+        #if DEBUG && targetEnvironment(simulator)
+        if let view { onBenchWriterReady?(view) }
+        #endif
     }
 
     func send(_ text: String, paste: Bool = false) {
@@ -449,7 +487,8 @@ final class TerminalSurfaceController {
         guard gate.epoch != nil, view.isFirstResponder else { return }
         clearModifiers()
         view.cancelMarkedText()
-        guard let raw = UIPasteboard.general.string, let paste = TerminalPaste(raw, bracketed: modes.bracketedPaste) else {
+        guard let raw = UIPasteboard.general.string, !raw.isEmpty else { return }
+        guard let paste = TerminalPaste(raw, bracketed: modes.bracketedPaste) else {
             pasteRejectedMessage = "Remove control characters or paste less text."
             return
         }
@@ -489,7 +528,18 @@ final class PhoneGridViewport: UIScrollView {
     override func layoutSubviews() {
         super.layoutSubviews()
         guard !bounds.isEmpty else { return }
-        let target = grid.isWritable ? nil : grid.surfaceController?.hostSize
+        if grid.isWritable {
+            if grid.frame.size != bounds.size {
+                grid.frame = CGRect(origin: .zero, size: bounds.size)
+                contentSize = bounds.size
+                grid.setNeedsLayout()
+            }
+            if contentOffset != .zero {
+                contentOffset = .zero
+            }
+            return
+        }
+        let target = grid.surfaceController?.hostSize
         let size = target.flatMap { grid.pixelSize($0) } ?? bounds.size
         if grid.frame.size != size {
             grid.frame = CGRect(origin: .zero, size: size)
@@ -499,7 +549,7 @@ final class PhoneGridViewport: UIScrollView {
     }
 
     func followCursor() {
-        guard !isTracking, !isDecelerating, !grid.hasSelectedText, grid.surfaceController?.isScrolledUp != true else { return }
+        guard !grid.isWritable, !isTracking, !isDecelerating, !grid.hasSelectedText, grid.surfaceController?.isScrolledUp != true else { return }
         let rect = grid.caretRect(for: grid.endOfDocument)
         if !rect.isEmpty { scrollRectToVisible(rect.insetBy(dx: -8, dy: -4), animated: false) }
     }
@@ -530,6 +580,29 @@ struct InteractiveTerminalSurface: UIViewRepresentable {
         return (matches?.isEmpty == false) ? "SF Mono" : "Menlo"
     }()
 
+    /// Reuse one Ghostty app/config controller across terminal opens (libghostty-spm is designed for shared controllers;
+    /// each UITerminalView still owns its own isolated surface and InMemoryTerminalSession).
+    @MainActor
+    private static var cachedGhostty: (controller: TerminalController, signature: String, pointSize: Int)?
+
+    @MainActor
+    private func sharedGhosttyController() -> TerminalController? {
+        if let cached = Self.cachedGhostty {
+            if cached.signature != visualSignature || cached.pointSize != pointSize {
+                let config = buildConfiguration()
+                guard cached.controller.updateConfigSource(.generated(config.rendered)),
+                      cached.controller.lastConfigurationIssue == nil else { return nil }
+                Self.cachedGhostty = (cached.controller, visualSignature, pointSize)
+            }
+            return cached.controller
+        }
+        let config = buildConfiguration()
+        let created = TerminalController(configuration: config, theme: TerminalTheme())
+        guard created.lastConfigurationIssue == nil else { return nil }
+        Self.cachedGhostty = (created, visualSignature, pointSize)
+        return created
+    }
+
     func makeUIView(context: Context) -> PhoneGridViewport {
         let viewport = PhoneGridViewport(frame: .zero)
         let view = viewport.grid
@@ -552,9 +625,7 @@ struct InteractiveTerminalSurface: UIViewRepresentable {
             backend: .inMemory(view.session),
             scrollBehavior: .restsAnywhere
         )
-        let config = buildConfiguration()
-        let ghosttyController = TerminalController(configuration: config, theme: TerminalTheme())
-        guard ghosttyController.lastConfigurationIssue == nil else {
+        guard let ghosttyController = sharedGhosttyController() else {
             view.reportFailure()
             return viewport
         }
@@ -587,6 +658,9 @@ struct InteractiveTerminalSurface: UIViewRepresentable {
             let config = buildConfiguration()
             if ghosttyController.updateConfigSource(.generated(config.rendered)) {
                 view.appliedVisualSignature = visualSignature
+                if Self.cachedGhostty?.controller === ghosttyController {
+                    Self.cachedGhostty = (ghosttyController, visualSignature, pointSize)
+                }
                 // Re-apply active font size after config reload.
                 controller.applyFontPointSize(pointSize)
             }
@@ -1100,6 +1174,9 @@ final class InteractiveGhosttyView: UITerminalView,
         guard !data.isEmpty, surface != nil else { return }
         surfaceController?.recordFeedBytes(data)
         session.receive(data)
+        #if DEBUG && targetEnvironment(simulator)
+        surfaceController?.onBenchLiveOutput?(data)
+        #endif
         (superview as? PhoneGridViewport)?.followCursor()
     }
 
@@ -1331,21 +1408,58 @@ final class InteractiveGhosttyView: UITerminalView,
     }
 
     private var metrics: TerminalGridMetrics?
+    private var fittedHostSize: (target: TerminalSize, points: CGSize)?
+
+    func clearFittedHostSize() {
+        fittedHostSize = nil
+    }
+
+    private var resolvedScale: CGFloat {
+        max(1, window?.screen.nativeScale ?? traitCollection.displayScale)
+    }
+
     func pixelSize(_ size: TerminalSize) -> CGSize? {
+        if let fitted = fittedHostSize, fitted.target == size {
+            return fitted.points
+        }
         guard let metrics, metrics.cellWidthPixels > 0, metrics.cellHeightPixels > 0 else { return nil }
-        let scale = window?.screen.scale ?? traitCollection.displayScale
-        return CGSize(width: CGFloat(size.columns * Int(metrics.cellWidthPixels)) / scale + 16,
-                      height: CGFloat(size.rows * Int(metrics.cellHeightPixels)) / scale + 8)
+        let scale = resolvedScale
+        let widthPx = size.columns * Int(metrics.cellWidthPixels) + 16
+        let heightPx = size.rows * Int(metrics.cellHeightPixels) + 8
+        return CGSize(
+            width: (CGFloat(widthPx) + 0.5) / scale,
+            height: (CGFloat(heightPx) + 0.5) / scale
+        )
     }
 
     func fitHost(_ size: TerminalSize) throws {
-        guard let viewport = superview as? PhoneGridViewport, surface != nil, pixelSize(size) != nil else {
+        guard let viewport = superview as? PhoneGridViewport, surface != nil,
+              let currentMetrics = metrics, currentMetrics.cellWidthPixels > 0, currentMetrics.cellHeightPixels > 0 else {
             throw TerminalFailure.invalid
         }
-        viewport.setNeedsLayout()
-        viewport.layoutIfNeeded()
-        layoutIfNeeded()
-        fitToSize()
+        let scale = resolvedScale
+        var widthPx = size.columns * Int(currentMetrics.cellWidthPixels) + 16
+        var heightPx = size.rows * Int(currentMetrics.cellHeightPixels) + 8
+        for _ in 0..<4 {
+            let points = CGSize(
+                width: (CGFloat(widthPx) + 0.5) / scale,
+                height: (CGFloat(heightPx) + 0.5) / scale
+            )
+            fittedHostSize = (size, points)
+            frame = CGRect(origin: .zero, size: points)
+            viewport.contentSize = points
+            fitToSize()
+            if lastGrid.columns == size.columns && lastGrid.rows == size.rows {
+                return
+            }
+            let cellW = Int((metrics ?? currentMetrics).cellWidthPixels)
+            let cellH = Int((metrics ?? currentMetrics).cellHeightPixels)
+            let nextW = widthPx + (size.columns - lastGrid.columns) * cellW
+            let nextH = heightPx + (size.rows - lastGrid.rows) * cellH
+            guard nextW > 0, nextH > 0 else { break }
+            widthPx = nextW
+            heightPx = nextH
+        }
         guard lastGrid.columns == size.columns, lastGrid.rows == size.rows else { throw TerminalFailure.invalid }
     }
 
@@ -1519,11 +1633,33 @@ final class TerminalAccessoryBarView: UIInputView {
         let height = bounds.height
         scrollView.frame = CGRect(x: leftSafe, y: 0, width: safeWidth, height: height)
 
+        let isLandscape = traitCollection.verticalSizeClass == .compact || bounds.width > 500
         let ordered = KeyID.allCases.compactMap { buttons[$0] }
         let minContentWidths = ordered.map { max(44, ceil($0.minimumContentWidth + 12)) }
         let maxRequiredCell = minContentWidths.max() ?? 44
 
-        // A single row across the safe width in either orientation.
+        if isLandscape {
+            // Landscape (design.md §3C): two groups of four aligned toward each thumb, 56 pt per key when space permits.
+            let margin: CGFloat = 8
+            let preferredKeyWidth: CGFloat = 56
+            let keyWidth = max(maxRequiredCell, min(preferredKeyWidth, floor((safeWidth - margin * 2 - 24) / 8)))
+            let groupWidth = keyWidth * 4
+            if groupWidth * 2 + margin * 2 <= safeWidth {
+                scrollView.isScrollEnabled = false
+                scrollView.contentSize = CGSize(width: safeWidth, height: height)
+                for i in 0..<4 {
+                    ordered[i].frame = CGRect(x: margin + CGFloat(i) * keyWidth, y: 0, width: keyWidth, height: height)
+                }
+                let trailingStart = safeWidth - margin - groupWidth
+                for i in 0..<4 {
+                    ordered[4 + i].frame = CGRect(x: trailingStart + CGFloat(i) * keyWidth, y: 0, width: keyWidth, height: height)
+                }
+                onLayout?()
+                return
+            }
+        }
+
+        // Portrait (design.md §3C):
         // At 402 pt with 8 pt end margins -> 48.25 pt per key.
         // At 375 pt -> 44.875 pt per key.
         // Reduce margins to zero down to 352 pt.
