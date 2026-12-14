@@ -526,10 +526,11 @@ async function githubRawFile(owner: string, repoName: string, commit: string, pa
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
-      size += value.byteLength;
-      if (size > cap) return null;
+      // Every byte received counts against the bundle budget, including bytes of a file then refused for size.
       budget.remaining -= value.byteLength;
       if (budget.remaining < 0) throw Error("GitHub bundle response exceeded the 24 MB size limit.");
+      size += value.byteLength;
+      if (size > cap) return null;
       chunks.push(value);
     }
   } finally { await reader.cancel().catch(() => undefined); }

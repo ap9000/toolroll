@@ -275,6 +275,13 @@ describe("pstack-shaped plug-ins", () => {
     expect((await fetchGithubSkillBundle("https://github.com/acme/notes", pluginGithub(files(), { requests }))).skills).toHaveLength(1);
     expect(requests.filter(url => url.includes("/git/blobs/"))).toHaveLength(2);
   });
+  test("oversized raw answers count against the bundle budget before the API fallback", async () => {
+    const fixture = { "skills/a/SKILL.md": pluginSkill("a"), ...Object.fromEntries(Array.from({ length: 30 }, (_, i) => [`skills/a/r${i}.md`, `ref ${i}`])) };
+    const api = pluginGithub(fixture);
+    const fetcher = (async (input, init) => String(input).startsWith("https://raw.githubusercontent.com/")
+      ? new Response(new Uint8Array(SKILL_LIMITS.fileBytes + 1)) : api(input, init)) as typeof fetch;
+    await expect(fetchGithubSkillBundle("https://github.com/acme/notes", fetcher)).rejects.toThrow(/24 MB size limit/);
+  });
   test("the recommended pstack installs from its upstream folder pinned to an exact commit", () => {
     const pstackEntry = recommendedPlugin("pstack")!;
     const parsed = parseGithubBundleUrl(pstackEntry.installUrl);
