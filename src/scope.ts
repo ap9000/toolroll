@@ -1292,7 +1292,7 @@ export function authenticateAccount(
  * - An identity-provider re-check made **on request** (a step-up's re-authentication, never an ordinary sign-in) stands
  *   in for one password typed now, for ONE step-up of any kind, within five minutes: it is consumed by the act it
  *   proves (`sso-now`). Never reused across acts.
- * - A password verified on this session, or that explicit re-check, stands in for fifteen minutes — but only inside an
+ * - A password verified on this session, or that explicit re-check, stands in for one hour — but only inside an
  *   allowlisted act (`withFreshness`), only for this person, only on a direct local request (`fresh-password`,
  *   `fresh-sso`). Never extended by use.
  * Every fact is read at the moment of the act (`FreshFacts` are live readers, not a snapshot), so a sign-out, a session
@@ -1312,7 +1312,7 @@ export type AuthMethod = "password-now" | "sso-now" | "fresh-password" | "fresh-
  * Scoped to that command's async chain; a browser request in the console's own process never carries it.
  */
 export const rememberedLogin = new AsyncLocalStorage<{ login: { name: string; token: string } | null }>();
-export const FRESH_WINDOW_MS = 15 * 60_000;
+export const FRESH_WINDOW_MS = 60 * 60_000;
 /** How long an explicit provider re-check stands in for one password typed now. */
 export const SSO_NOW_MS = 5 * 60_000;
 export type FreshFacts = {
@@ -1418,6 +1418,7 @@ export function proveAccountNow(store: Store, by: string, token: string, options
       refunds.getStore()?.push(refund);
       return { ok: true, method: "sso-now", at };
     }
+    if (options.credential === true) return { ok: false, reason: "not-an-approver" };
     const fresh = freshnessFor(by, now);
     return fresh === null ? { ok: false, reason: "not-an-approver" } : { ok: true, method: fresh.method, at: fresh.at };
   }
@@ -1811,7 +1812,7 @@ export function approvalWindowCovers(store: Store, taskId: string, by: string): 
 /** Whether a remembered password may approve these terms: one approver (no protected work), standard permissions
  * (never escalated), and not filed by a coordinator, a lead or a scout (those keep their own password ceremony). */
 export function freshlyApprovable(store: Store, taskId: string, scope: Scope, singleApprover: boolean): boolean {
-  if (!singleApprover) return false;
+  if (!singleApprover || releaseCheckScope(scope)) return false;
   if (scope.profile == null || levelOfProfile(scope.profile) === "escalated") return false;
   const ref = store.handle.prepare("SELECT coordinator_cid FROM task_ref WHERE backend = 'built-in' AND external_id = ?").get(taskId);
   if (ref === undefined || ref["coordinator_cid"] != null) return false;

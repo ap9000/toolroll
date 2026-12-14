@@ -10,7 +10,7 @@ export const DESTINATIONS: readonly (readonly [title: string, href: string, wher
   ["Learning", "/settings/learning", "Settings → Agents and models", "lessons"],
   ["Chat apps", "/settings/alerts#chat-apps", "Settings → Chat apps and alerts", "telegram slack discord teams phone"],
   ["Operating mode", "/mode", "Settings → Approvals and safety", "hands-off mode"],
-  ["Approval rules", "/settings/approval", "Settings → Approvals and safety", "automatic approval auto-approve"],
+  ["Approval rules", "/settings/approval", "Settings → Approvals and safety", "automatic approval auto-approve Fast passkey Face ID"],
   ["Policy", "/settings/policy", "Settings → Approvals and safety", "protected paths"],
   ["Checks", "/settings/checks", "Settings → Approvals and safety", "tests release check"],
   ["Pull requests", "/settings/pull-requests", "Settings → Projects", "github publish merge"],

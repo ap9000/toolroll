@@ -291,7 +291,7 @@ export function PeopleView({ view }: { view: Extract<SettingsBrowserView, { kind
 }
 
 export function SessionsView({ data, said, problem }: { data: SessionsViewData; said: string | null; problem: string | null }): React.ReactElement {
-  // An act on this page (sign out, revoke): one button, nothing to prove (the proof row covers only making a token).
+  // Revoking a token requires the same live proof as creating one.
   const act = (fields: Record<string, string>, label: string, variant: "tinted" | "danger" = "tinted") => (
     <SettingsSectionForm form={{ action: "/settings/sessions", hidden: { ...fields, ...(data.everyone ? { everyone: "1" } : {}) }, save: { label, variant, sm: true }, fields: [] }} />
   );
@@ -330,7 +330,11 @@ export function SessionsView({ data, said, problem }: { data: SessionsViewData; 
               title={<>{data.everyone ? <><b>{one.account}</b> · </> : null}{one.name}</>}
               sub={one.sub}
               when={one.when}
-              action={act({ action: "revoke-token", token: one.id }, "Revoke", "danger")}
+              action={<SettingsSectionForm form={{
+                id: `revoke-${one.id}`, proof: "sessions-token", action: "/settings/sessions", native: true,
+                hidden: { action: "revoke-token", token: one.id, ...(data.everyone ? { everyone: "1" } : {}) },
+                save: { label: "Revoke", variant: "danger" }, confirm: "Revoke this token", fields: [],
+              }} />}
             />
           ))
         )}

@@ -13,7 +13,7 @@ import { openStore, type Store } from "../store.js";
 import { enrollAndUnlock, simulatedPasskey, assertionPayload } from "../../test/webauthn-test-support.js";
 import { createCompanionActions, type CompanionActionHandlers } from "./actions.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
-import { activePasskeyLease, deviceApprovalWindowMinutes, phoneApprovalPolicyOf, renewPasskeyLease, setPhoneApprovalPolicy } from "./passkey-gate.js";
+import { activePasskeyLease, deviceApprovalWindowMinutes, phoneApprovalPolicyOf, renewPasskeyLease, setPasskeyApprovalWindowMinutes, setPhoneApprovalPolicy } from "./passkey-gate.js";
 import type { CompanionReadRuntime } from "./reads.js";
 import { activatePendingDevice, loadOrCreateCompanionHostKeys, savePendingDevice } from "./store.js";
 import { derivePasskeyUserHandle } from "./webauthn.js";
@@ -33,7 +33,7 @@ function work() {
   });
 }
 function actions(): CompanionActionHandlers {
-  const runtime = { store, clock, evidenceRoot, visible: (r: string | null) => r !== null, familyOf: (id: string) => store.taskFamilyOf(id, null, true), runVisible: () => true,
+  const runtime = { store, clock, evidenceRoot, managedRepos: () => [repo], visible: (r: string | null) => r !== null, familyOf: (id: string) => store.taskFamilyOf(id, null, true), runVisible: () => true,
     taskRepoOf: () => repo, workAccess: () => ({ ok: true }) as never, options: {} as never, liveCeiling: () => ({ repos: new Set([repo]), roots: new Set([repo]) }) } as unknown as CompanionReadRuntime;
   return createCompanionActions({ runtime, workspaceLabel: () => "Shop" });
 }
@@ -84,6 +84,7 @@ afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); 
 
 describe("each phone's approvals setting, kept on the Mac", () => {
   test("a pairing from before v193 keeps the workspace's window (never loosened by the upgrade); a set one is the phone's own", () => {
+    setPasskeyApprovalWindowMinutes(store, 15);
     const old = pairPhone("dev-old"), other = pairPhone("dev-new");
     expect(phoneApprovalPolicyOf(store, old.deviceId)).toEqual({ minutes: 15, source: "workspace" });
     store.transact(() => setPhoneApprovalPolicy(store, { deviceId: other.deviceId, minutes: 480, by: "alex", via: "mac", now: clock() }));
@@ -250,12 +251,36 @@ describe("the window's bounds (Codex final #2, #3, #4)", () => {
   test("a phone from before v193 (a fixed workspace window) can't become a renewable window without a live passkey, even at the same minutes", async () => {
     const phone = pairPhone("dev-legacy"), handlers = actions(), key = simulatedPasskey();
     await enrollAndUnlock(handlers, phone, key, handle(), { unlock: false });
-    expect(phoneApprovalPolicyOf(store, phone.deviceId)).toEqual({ minutes: 15, source: "workspace" });
-    expect(await codeOf(() => handlers.passkeyPolicy(phone, { minutes: 15 }))).toBe("passkey_step_up_required");
+    expect(phoneApprovalPolicyOf(store, phone.deviceId)).toEqual({ minutes: 60, source: "workspace" });
+    expect(await codeOf(() => handlers.passkeyPolicy(phone, { minutes: 60 }))).toBe("passkey_step_up_required");
     expect(phoneApprovalPolicyOf(store, phone.deviceId).source).toBe("workspace");
     // Asking every time is tighter whatever it was.
     expect(await handlers.passkeyPolicy(phone, { minutes: 0 })).toMatchObject({ ok: true });
-    expect(store.handle.prepare("SELECT outcome FROM action_ledger WHERE action = 'phone approvals changed'").all()).toEqual([{ outcome: "fixed 15 min → every time" }]);
+    expect(store.handle.prepare("SELECT outcome FROM action_ledger WHERE action = 'phone approvals changed'").all()).toEqual([{ outcome: "fixed 60 min → every time" }]);
   });
 });
 
+
+test("Fast signs its own exact preview, ends the window and restores the phone's saved 8 hours", async () => {
+  const { setOwnerMode } = await import("../owner-mode.js");
+  setOwnerMode(store, "fast", "alex", clock());
+  const phone = pairPhone("dev-fast"), handlers = actions(), key = simulatedPasskey();
+  store.transact(() => setPhoneApprovalPolicy(store, { deviceId: phone.deviceId, minutes: 480, by: "alex", via: "mac", now: clock() }));
+  await enrollAndUnlock(handlers, phone, key, handle());
+  const status = async () => (await handlers.passkeyStatus(phone) as { fast: { on: boolean; digest: string } }).fast;
+  const first = await status();
+  const params = { action: "fast", on: true, digest: first.digest };
+  const ordinary = await handlers.approvalChallenge(phone, { verb: "policy", minutes: 60 }) as { challenge: string };
+  expect(await codeOf(() => handlers.passkeyPolicy(phone, { ...params, challenge: ordinary.challenge, assertion: assertionPayload(key, ordinary.challenge, handle()) }))).toBe("passkey_failed");
+  expect((await status()).on).toBe(false);
+  for (const on of [true, false]) {
+    const terms = { ...params, on, digest: (await status()).digest };
+    const asked = await handlers.approvalChallenge(phone, { verb: "policy", ...terms }) as { challenge: string; freshApproved: boolean };
+    expect(asked.freshApproved).toBe(false);
+    const signed = { ...terms, challenge: asked.challenge, assertion: assertionPayload(key, asked.challenge, handle()) };
+    expect(await handlers.passkeyPolicy(phone, signed)).toMatchObject({ ok: true, policy: { minutes: on ? 60 : 480 } });
+    expect((await status()).on).toBe(on);
+    expect(activePasskeyLease(store, phone.deviceId, "alex", clock())).toBeNull();
+    expect(await codeOf(() => handlers.passkeyPolicy(phone, signed))).toBe("changed");
+  }
+});

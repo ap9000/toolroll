@@ -3593,7 +3593,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
  * putting away many is an approver's step-up bound to the digest of exactly what the preview showed. Each write
  * re-proves the person's standing inside its own transaction. */
 export function createTidyHandlers(runtime: ServerRuntime) {
-  const { store, evidenceRoot, sendScreen, chromeFor, visible, authenticateApprover, workAccess, bustBadge } = runtime;
+  const { store, evidenceRoot, sendScreen, chromeFor, visible, authenticateCredential, workAccess, bustBadge } = runtime;
 
   async function showArchive(ctx: HandlerContext): Promise<void> {
     const { url, who, response, now, project } = ctx;
@@ -3701,7 +3701,7 @@ export function createTidyHandlers(runtime: ServerRuntime) {
     const days = tidyDays(body.get("days"));
     const back = (problem: string): void => redirect(response, `/tasks/archive?${new URLSearchParams({ ...(days === null || days === TIDY_DEFAULT_DAYS ? {} : { days: String(days) }), problem })}`);
     if (days === null) return back("Choose a number of days from 1 to 365.");
-    if (!authenticateApprover(who, body.get("password") ?? "").ok) return back("Enter your Toolroll password to archive these.");
+    if (!authenticateCredential(who, body.get("password") ?? "").ok) return back("Enter your Toolroll password to archive these.");
     const done = applyTidy(store, now, { by: who.name, days, digest: body.get("digest") ?? "", only: body.getAll("task"), releases: releaseFactsOf(store), access: workAccess() });
     if (!done.ok) return back(done.message);
     bustBadge();
@@ -3900,7 +3900,7 @@ function createAgentSignalHandlers(runtime: ServerRuntime) {
  * unchanged approve() (release-approval.ts approveReleaseCard).
  */
 export function createReleaseSheetHandlers(runtime: ServerRuntime) {
-  const { store, sendScreen, chromeFor, visible, mintApprovalNonce, clock, authenticateApprover } = runtime;
+  const { store, sendScreen, chromeFor, visible, mintApprovalNonce, clock, authenticateCredential } = runtime;
   const missing = (who: Who, response: ServerResponse) => refuse(response, who, 404, "There's no release waiting for approval at this address.", "/work");
 
   /** The sheet, with a problem said where it happened. */
@@ -3963,7 +3963,7 @@ export function createReleaseSheetHandlers(runtime: ServerRuntime) {
     if (task === null || who.via !== "cookie") return missing(who, response);
     const ref = store.lookupRef(task.taskId);
     if (ref === null || !visible(ref.repo)) return missing(who, response);
-    if (!authenticateApprover(who, body.get("password") ?? "", ref.repo).ok) return sheetScreen(ctx, task.taskId, "Enter your Toolroll password to let this release go on.", 403);
+    if (!authenticateCredential(who, body.get("password") ?? "", ref.repo).ok) return sheetScreen(ctx, task.taskId, "Enter your Toolroll password to let this release go on.", 403);
     const allowed = allowAutoPublish(store, { taskId: task.taskId, by: who.name, now });
     if (!allowed.ok) return sheetScreen(ctx, task.taskId, allowed.why, 409);
     return redirect(response, releaseSheetHref(task.taskId));

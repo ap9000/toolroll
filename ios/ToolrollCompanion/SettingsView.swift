@@ -2,10 +2,11 @@ import SwiftUI
 import ToolrollCompanionCore
 import UserNotifications
 import ToolrollSharedUI
+import struct ToolrollShared.FastApprovals
 
 private enum SettingsPage: String {
     case general = "General", agents = "Agents & Models", lead = "Lead", projects = "Projects"
-    case macs = "Macs & Pairing", approvals = "Approvals & Passkey", notifications = "Notifications"
+    case macs = "Macs & Pairing", approvals = "Approvals and safety", notifications = "Notifications"
     case appearance = "Appearance", demo = "Demo", security = "Security & Details", about = "About"
 
     var tile: (symbol: String, tint: Color) {
@@ -60,6 +61,8 @@ struct SettingsView: View {
     @State private var modelProblem: String?
     @State private var alerts: String?
     @State private var policyProblem: String?
+    @State private var savingFast = false
+    @State private var fastProblem: String?
 
     private var paired: Bool { appState.pairedRecord != nil && !appState.isDemoMode }
     private var updates: Bool { paired && (appState.supportsUpdates || appState.lastUpdateStatus != nil) }
@@ -97,6 +100,7 @@ struct SettingsView: View {
         links += [
             SettingsLink(.general, "Swipe to decide", "swipe", "deck review roadmap inbox"),
             SettingsLink(.agents, "Project defaults", "scope", "all projects overrides reset"),
+            SettingsLink(.approvals, "Fast", "fast", "lead plans green releases"),
             SettingsLink(.approvals, "Approval frequency", "policy", "passkey prompt ask every time minutes hours"),
             SettingsLink(.approvals, "Unlock on open", "unlock", "unlock approvals when I open Toolroll"),
             SettingsLink(.approvals, "Always ask", "always", DeviceUnlockName.current),
@@ -439,6 +443,29 @@ struct SettingsView: View {
     private var macWindow: Int? { appState.passkeyStatus?.windowMinutes }
 
     @ViewBuilder private var approvals: some View {
+        if paired, let fast = appState.passkeyStatus?.fast {
+            Section {
+                Toggle("Fast", isOn: Binding(get: { fast.on }, set: { wanted in
+                    savingFast = true
+                    Task {
+                        fastProblem = await appState.changeFast(on: wanted, digest: fast.digest)
+                        savingFast = false
+                    }
+                }))
+                .disabled(!registered || savingFast || appState.actionInFlight || fast.problem != nil)
+                .id("fast")
+                Text(FastApprovals.summary)
+                if !fast.projects.isEmpty {
+                    DisclosureGroup("Projects (\(fast.projects.count))") { Text(fast.projects.joined(separator: ", ")) }
+                }
+                if let restore = fast.restore { Text(restore) }
+                if let problem = fast.problem ?? fastProblem { Text(problem).foregroundStyle(ToolrollTheme.danger) }
+                if !registered { Text("Set up a passkey below to use Fast.") }
+            } footer: {
+                Text(FastApprovals.exceptions)
+            }
+            .tint(appearance.toggleTint)
+        }
         Section {
             TimelineView(.periodic(from: .now, by: 30)) { context in
                 if let until = appState.approvalsUnlockedUntil(now: context.date) {
@@ -458,7 +485,7 @@ struct SettingsView: View {
                     set: { chosen in Task { policyProblem = await appState.setApprovalPolicy(minutes: chosen) } }
                 )) {
                     ForEach(PhoneApprovalPolicy.choices, id: \.self) { minutes in
-                        Text(PhoneApprovalPolicy.words(minutes)).tag(minutes)
+                        Text(minutes == PhoneApprovalPolicy.defaultMinutes ? "Ask once, then 1 hour (Recommended)" : PhoneApprovalPolicy.words(minutes)).tag(minutes)
                     }
                 } label: {
                     labelStack("Approvals", policy.source == "phone" ? "Saved on your Mac for this \(CompanionDeviceName.current)" : "Uses your Mac’s setting")

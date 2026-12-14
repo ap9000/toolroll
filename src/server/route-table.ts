@@ -998,6 +998,7 @@ post("settings", "settings.just-me", "/settings/install-mode/solo", { callers: [
 // Fast or Secure owner mode (plan-v2 §Slice B #1): switching to Secure is one tap; switching Secure → Fast proves a
 // typed password or live passkey inside the write transaction.
 post("settings", "settings.owner-mode", "/settings/owner-mode", { callers: ["cookie"], scope: "step-up", ...operator("An instance operator switches Fast or Secure mode.", "/settings/general?section=owner-mode") });
+post("settings", "settings.fast-approvals", "/settings/fast-approvals", { callers: ["cookie"], scope: "step-up", ...operator("Only an owner changes Fast.", "/settings/approval") });
 // Release approval (docs/plans/auto-approve-green.md): an approver of the project, from a browser. Approving releases
 // automatically takes a typed password (the handler proves it as a credential act); asking again is one click.
 post("settings", "settings.release-approval-send", "/settings/release-approval", { callers: ["cookie"], ...approver("An approver sets how releases are approved.", "/settings/approval") });

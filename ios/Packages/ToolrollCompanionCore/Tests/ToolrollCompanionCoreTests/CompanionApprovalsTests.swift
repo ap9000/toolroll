@@ -483,6 +483,7 @@ func appLockMethod() {
     #expect(method(enabled: false) == AppUnlockMethod.none)
     #expect(AppLockPolicy.method(enabled: true, paired: true, demo: true, reachable: true, alwaysAsk: false, passkeyRegistered: true, macWindow: 15, chosenMinutes: nil, macSupportsUnlock: true) == AppUnlockMethod.none)
     #expect(method() == .passkey(minutes: 15))
+    #expect(method(window: nil) == .passkey(minutes: 60))
     #expect(method(window: 60, chosen: 30) == .passkey(minutes: 30))
     #expect(method(window: 15, chosen: 60) == .passkey(minutes: 15))
     #expect(method(reachable: false) == .deviceOwner(.offline))
@@ -745,6 +746,14 @@ func approvalPolicyWords() throws {
     #expect(status.policy == PhoneApprovalPolicy(minutes: 60, source: "phone", words: "Ask once an hour"))
     let old = try JSONDecoder().decode(PasskeyStatus.self, from: Data(#"{"registered":true,"count":1,"enrollmentOpen":false,"rpId":"toolroll.dev"}"#.utf8))
     #expect(old.policy == nil)
+}
+
+@Test("Fast survives a lock update and binds both the direction and the preview")
+func fastApprovalPreview() throws {
+    let status = try JSONDecoder().decode(PasskeyStatus.self, from: Data(#"{"registered":true,"count":1,"enrollmentOpen":false,"rpId":"toolroll.dev","fast":{"on":false,"digest":"d","projects":["Shop"],"phones":1}}"#.utf8))
+    #expect(status.with(freshUntil: nil).fast?.projects == ["Shop"])
+    let binding = try JSONDecoder().decode(ChallengeBinding.self, from: Data(#"{"verb":"policy","action":"fast","on":true,"digest":"d"}"#.utf8))
+    #expect(binding.on == true && binding.action == "fast" && binding.digest == status.fast?.digest)
 }
 
 @Test("passkey.policy's answer decodes as the Mac sends it (no choices list); a workspace window made renewable asks less often, even at the same minutes")

@@ -53,7 +53,7 @@ export const RESOURCE: Readonly<Record<"idle" | "building" | "offline", { word: 
 
 /**
  * none = one click (answer, accept, retry, merge, remove a hold);
- * standard = a password unless Passwordless is on or a password was typed in the last 15 minutes here;
+ * standard = a password unless Passwordless is on or a password was typed in the last hour here;
  * step-up = a password unless Passwordless is on;
  * way-in = anything that creates or widens a way in (invites, tokens, sign-in methods, widening access):
  *          always the password typed now.

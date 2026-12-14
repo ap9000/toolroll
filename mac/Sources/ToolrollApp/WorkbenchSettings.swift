@@ -1,6 +1,7 @@
 import SwiftUI
 import ToolrollCore
 import ToolrollSharedUI
+import struct ToolrollShared.FastApprovals
 
 enum SettingsPane: String, CaseIterable {
     case general, appearance, agents, keyboard, notifications, connection
@@ -139,7 +140,10 @@ struct WorkbenchSettings: View {
                     Text("Use two fingers or the arrow keys. Press ⌘Z within 4 seconds to undo.")
                 }
             }
-            Section("Approvals") {
+            if store.isLocalSession, let client = store.client {
+                FastApprovalSettings(client: client).id(ObjectIdentifier(client))
+            }
+            Section("Local confirmation") {
                 Toggle(isOn: Binding(
                     get: { store.requireApprovalConfirmation },
                     set: { store.setRequireApprovalConfirmation($0) }
@@ -191,5 +195,61 @@ struct WorkbenchSettings: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+private struct FastApprovalSettings: View {
+    let client: ToolrollClient
+    @State private var preview: FastApprovals?
+    @State private var problem: String?
+    @State private var confirming = false
+    @State private var password = ""
+    @State private var saving = false
+
+    var body: some View {
+        Section("Approvals and safety") {
+            if let preview {
+                Toggle("Fast", isOn: Binding(get: { preview.on }, set: { _ in confirming = true }))
+                    .disabled(saving || preview.problem != nil)
+                    .alert(preview.on ? "Restore previous approvals?" : "Turn on Fast?", isPresented: $confirming) {
+                        SecureField("Toolroll password", text: $password)
+                        Button("Cancel", role: .cancel) { password = "" }
+                        Button(preview.on ? "Restore" : "Turn on") {
+                            let typed = password
+                            password = ""
+                            Task { await update(preview, password: typed) }
+                        }
+                    } message: {
+                        Text(preview.restore ?? FastApprovals.summary)
+                    }
+                Text(FastApprovals.summary)
+                Text(FastApprovals.exceptions)
+                if !preview.projects.isEmpty {
+                    DisclosureGroup("Projects (\(preview.projects.count))") { Text(preview.projects.joined(separator: ", ")) }
+                }
+                if let restore = preview.restore { Text(restore) }
+                if let reason = preview.problem { Text(reason).foregroundStyle(.secondary) }
+            }
+            if let problem {
+                Text(problem)
+                Button("Reload") { Task { await update() } }.disabled(saving)
+            }
+        }
+        .task { await update() }
+    }
+
+    private func update(_ previous: FastApprovals? = nil, password: String = "") async {
+        guard !saving else { return }
+        saving = true
+        defer { saving = false }
+        do {
+            let reply: ToolrollClient.FastReply
+            if let previous { reply = try await client.changeFast(previous, password: password) }
+            else { reply = try await client.fastApprovals() }
+            preview = reply.fast
+            problem = reply.problem
+        } catch {
+            problem = "Couldn’t load Fast approvals. Check your connection and sign-in."
+        }
     }
 }

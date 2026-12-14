@@ -179,6 +179,8 @@ public protocol CompanionDataSource: Sendable {
     /// `task.resume` for exactly the stop the challenge bound, or inside this iPhone's approvals window.
     func resumeTask(task: String, runId: Int, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion?, useFreshSession: Bool) async throws -> TaskResumeResponse
     /// A live challenge bound to asking less often (`minutes`).
+    func fastChallenge(on: Bool, digest: String) async throws -> ApprovalChallengeResponse
+    func changeFast(on: Bool, digest: String, challenge: String, assertion: WebAuthnAssertion) async throws -> PhoneApprovalPolicyResponse
     func policyChallenge(minutes: Int) async throws -> ApprovalChallengeResponse
     /// `passkey.policy`: asking more often needs nothing; asking less often sends the live assertion.
     func setApprovalPolicy(minutes: Int, challenge: String?, assertion: WebAuthnAssertion?) async throws -> PhoneApprovalPolicyResponse
@@ -320,6 +322,12 @@ public extension CompanionDataSource {
 public extension CompanionDataSource {
     func resumeTask(task: String, runId: Int, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion?, useFreshSession: Bool) async throws -> TaskResumeResponse {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Resume this on your Mac.")
+    }
+    func fastChallenge(on: Bool, digest: String) async throws -> ApprovalChallengeResponse {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to change Fast.")
+    }
+    func changeFast(on: Bool, digest: String, challenge: String, assertion: WebAuthnAssertion) async throws -> PhoneApprovalPolicyResponse {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to change Fast.")
     }
     func policyChallenge(minutes: Int) async throws -> ApprovalChallengeResponse {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Change this on your Mac.")
@@ -882,6 +890,23 @@ public struct LiveCompanionSource: CompanionDataSource {
 
     public func resumeTask(task: String, runId: Int, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion?, useFreshSession: Bool) async throws -> TaskResumeResponse {
         try await client.call("task.resume", params: Self.resumeParams(task: task, runId: runId, challenge: challenge, idempotencyKey: idempotencyKey, assertion: assertion, useFreshSession: useFreshSession))
+    }
+
+    private struct FastParams: Encodable, Sendable {
+        let action = "fast"
+        let on: Bool
+        let digest: String
+        let verb: String?
+        let challenge: String?
+        let assertion: WebAuthnAssertion?
+    }
+
+    public func fastChallenge(on: Bool, digest: String) async throws -> ApprovalChallengeResponse {
+        try await client.call("approval.challenge", params: FastParams(on: on, digest: digest, verb: "policy", challenge: nil, assertion: nil))
+    }
+
+    public func changeFast(on: Bool, digest: String, challenge: String, assertion: WebAuthnAssertion) async throws -> PhoneApprovalPolicyResponse {
+        try await client.call("passkey.policy", params: FastParams(on: on, digest: digest, verb: nil, challenge: challenge, assertion: assertion))
     }
 
     private struct PolicyChallengeParams: Encodable, Sendable {

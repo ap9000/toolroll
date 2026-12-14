@@ -856,6 +856,7 @@ export type SettingsBrowserView = { nav?: import("../../settings-shared.js").Set
       chosen: string;
       rules: ApprovalRulesView;
       release: ReleaseApprovalView | null;
+      fast?: import("../../fast-approvals.js").FastApprovalView | null | undefined;
       autoFinish?: AutoFinishView | null;
       mode: string;
       advanced?: { on: boolean; modeActive: boolean; policy?: string | null } | undefined;

@@ -26,6 +26,7 @@ import { land, landingWords, readLanding, type LandingPlan } from "../local-land
 import { verifyApproverStanding, type VerifiedApprover } from "../principal.js";
 import { completeAndOpenPullRequest, mergeAsPerson, pullRequestOnGitHub, pullRequestViewOf } from "../pull-request-flow.js";
 import { approvalWindowCovers, approve } from "../scope.js";
+import { changeFastApprovals, fastApprovalView } from "../fast-approvals.js";
 import { approveReleaseCard, releaseApprovalCard, releaseTaskOf } from "../release-approval.js";
 import { requestContext } from "../server/request-context.js";
 import { decideFlowCard } from "../flow-engine.js";
@@ -536,6 +537,17 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
     });
   }
 
+  const fastContext = (by: string, at: Date) => ({
+    by, now: at, visible: runtime.visible,
+    projects: () => [...runtime.managedRepos(), ...store.listProjects().map(project => project.path), ...store.knownRepos()],
+  });
+  function fastBinding(by: string, params: Record<string, unknown>, at: Date) {
+    const view = fastApprovalView(store, fastContext(by, at));
+    if (!view || view.problem) throw new CompanionActionError("refused", view?.problem ?? "Only an owner can change Fast.");
+    if (params["on"] !== !view.on || params["digest"] !== view.digest) throw new CompanionActionError("changed", "Settings changed. Review Fast again.");
+    return { verb: "policy", action: "fast", on: !view.on, digest: view.digest } as const;
+  }
+
   const agents = deps.agents?.(liveProofOf);
   return {
     ...(agents ? { agents } : {}),
@@ -557,7 +569,9 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       const { accountName } = standsApprover(principal);
       const identity = store.workspaceIdentity();
       const active = listActiveAccountPasskeys(store.handle, identity.id, accountName, identity.recoveryGeneration);
+      const fast = fastApprovalView(store, fastContext(accountName, now()));
       return {
+        ...(fast ? { fast } : {}),
         registered: active.length > 0,
         count: active.length,
         enrollmentOpen: isEnrollmentOpen(accountName, principal.deviceId),
@@ -825,6 +839,8 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         const bound = resumeBindingOf(store, taskId, runIdRaw, t);
         if (bound === null) throw new CompanionActionError("changed", "This stop changed since you looked. Nothing was resumed.");
         binding = bound;
+      } else if (verb === "policy" && params["action"] === "fast") {
+        binding = fastBinding(accountName, params, t);
       } else if (verb === "policy" && params["action"] === "models" && agents) {
         binding = agents.challenge(principal, params);
       } else if (verb === "policy") {
@@ -1201,6 +1217,23 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
     },
 
     passkeyPolicy: async (principal, params) => {
+      if (params["action"] === "fast") {
+        if (params["useFreshSession"] === true || !params["assertion"]) throw new CompanionActionError("passkey_step_up_required", "Confirm Fast with your passkey.");
+        if (Object.keys(params).some(k => !["action", "on", "digest", "challenge", "assertion"].includes(k))) throw new CompanionActionError("invalid_params", "Choose only Fast.");
+        const { accountName } = standsApprover(principal);
+        const t = now();
+        const binding = fastBinding(accountName, params, t);
+        const problem = changeFastApprovals(store, fastContext(accountName, t), binding.on, binding.digest, () => {
+          standsApprover(principal);
+          const checked = verifyPasskeyAction(store, { accountName, repo: null, anyProject: true,
+            verb: "policy", expectedBinding: binding, proof: liveProofOf(principal, params), now: t });
+          if (!checked.ok) throw new CompanionActionError("passkey_failed", checked.message);
+          return "passkey";
+        });
+        if (problem) throw new CompanionActionError("refused", problem);
+        deps.onMutated?.();
+        return { ok: true, policy: phoneApprovalPolicyOf(store, principal.deviceId), freshUntil: null };
+      }
       const minutes = params["minutes"];
       if (!isPhoneApprovalWindow(minutes)) throw new CompanionActionError("invalid_params", "minutes must be 0, 15, 60 or 480");
       for (const key of Object.keys(params)) if (!["minutes", "challenge", "assertion"].includes(key)) throw new CompanionActionError("invalid_params", `unknown parameter ${key}`);

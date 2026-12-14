@@ -36,6 +36,7 @@ export const CHAT_CONTROLS = {
   mode: { label: "Review automatic approvals", href: "/mode" },
   // Settings → Approvals and safety: Finish green results automatically (auto-finish.ts), changed there by an approver.
   computerUse: { label: "Review computer use", href: "/settings/approval#computer-use" },
+  fastApprovals: { label: "Review Fast approvals", href: "/settings/approval#fast-approvals" },
   autoFinish: { label: "Review automatic finishing", href: "/settings/approval#auto-finish" },
   // Sprint 8: allowed providers, models and tools, and the permission ceiling. Changed there, with a password.
   policy: { label: "Review organisation policy", href: "/settings/policy" },

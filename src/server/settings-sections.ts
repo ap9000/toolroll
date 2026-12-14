@@ -334,7 +334,7 @@ function thisBrowserSection(): SectionImpl<{ forget: boolean }> {
       items: [
         {
           type: "note",
-          text: "Remembered password: after you type your password, standard approvals skip it on this computer for 15 minutes.",
+          text: "Remembered password: after you type your password, standard approvals skip it on this computer for 1 hour.",
         },
         ...(summary.forget
           ? [

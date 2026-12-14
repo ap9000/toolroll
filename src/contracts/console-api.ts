@@ -134,6 +134,7 @@ export const CONSOLE_FORMS = {
   flexibleSignIn: formContract("POST /settings/flexible-sign-in", ["token", "password"]),
   flexibleSignInCheck: formContract("POST /settings/flexible-sign-in-check", ["password"]),
   flexibleSignInClear: formContract("POST /settings/flexible-sign-in-clear", ["person", "password"]),
+  fastApprovals: formContract("POST /settings/fast-approvals", ["on", "digest", "password", "quiet"]),
   releaseApproval: formContract("POST /settings/release-approval", ["repo", "action", "password"]),
   // Finish green results automatically (auto-finish.ts): an approver's project switch; on takes a typed password.
   computerUse: formContract("POST /settings/computer-use/apps", ["repo", "app", "action", "password"]),
