@@ -25,6 +25,8 @@ test("items merge into one order (time, then what was said, asides, the pin, dec
   const merged = mergeThreadItems([message(1, "alex", 0), message(2, "lead", 10, "page copy")], [decision(1, 10), aside(1, 10), pin(1, 10), message(2, "lead", 10, "window copy"), message(3, "alex", 20)]);
   expect(merged.map(one => one.key)).toEqual(["lm:1", "lm:2", "aside:1", "pin:1", "anchor:1", "lm:3"]);
   expect(merged.find(one => one.key === "lm:2")).toMatchObject({ text: "page copy" });
+  // In one second, messages keep their numeric order (lm:9 before lm:10), as the server pages them.
+  expect(mergeThreadItems([message(10, "lead", 30), message(9, "alex", 30)], []).map(one => one.key)).toEqual(["lm:9", "lm:10"]);
   const page: BrowserMessage[] = [{ id: 7, role: "operator", text: "hi", createdAt: at(1), activity: null, cards: [], blocks: [{ kind: "paragraph", lines: [[{ kind: "text", text: "hi" }]] }, { kind: "queued", messageId: 7, status: "queued", detail: "", removeAction: null, returnTo: null } as never] }];
   const items = threadItemsOf(page, "alex", "Toolroll");
   expect(items[0]).toMatchObject({ key: "lm:7", sender: { kind: "person", name: "alex" } });

@@ -27,7 +27,14 @@ export type ReadMark = { key: string; at: string } | null;
 
 /** Where an item sits among items of one second: what was said first, then asides, the pin, then a decision. */
 const RANK: Record<ThreadItem["kind"], number> = { message: 0, aside: 2, pin: 3, decision: 4 };
-const compare = (a: ThreadItem, b: ThreadItem): number => a.at !== b.at ? (a.at < b.at ? -1 : 1) : RANK[a.kind] !== RANK[b.kind] ? RANK[a.kind] - RANK[b.kind] : a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+/** Keys of one kind (`lm:9`, `lm:10`) by their sequence number, as the server pages them; others as text. */
+const compareKeys = (a: string, b: string): number => {
+  const [pa, na] = [a.slice(0, a.lastIndexOf(":") + 1), Number(a.slice(a.lastIndexOf(":") + 1))];
+  const [pb, nb] = [b.slice(0, b.lastIndexOf(":") + 1), Number(b.slice(b.lastIndexOf(":") + 1))];
+  if (pa === pb && Number.isSafeInteger(na) && Number.isSafeInteger(nb)) return na - nb;
+  return a < b ? -1 : a > b ? 1 : 0;
+};
+const compare = (a: ThreadItem, b: ThreadItem): number => a.at !== b.at ? (a.at < b.at ? -1 : 1) : RANK[a.kind] !== RANK[b.kind] ? RANK[a.kind] - RANK[b.kind] : compareKeys(a.key, b.key);
 
 /** `base` and `extras` as one ordered list, each key once (the page's own copy of a message wins). */
 export function mergeThreadItems(base: readonly ThreadItem[], extras: readonly ThreadItem[]): ThreadItem[] {
