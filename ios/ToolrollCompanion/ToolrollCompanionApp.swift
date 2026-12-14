@@ -74,6 +74,29 @@ private struct RootView: View {
                 // The pairing flow's last step: turn on approvals with a passkey.
                 TurnOnApprovalsView(appState: appState).readableColumn()
             } else {
+                #if DEBUG && targetEnvironment(simulator)
+                if let benchTarget = DebugTerminalBench.targetID {
+                    DebugTerminalBenchView(appState: appState, terminalID: benchTarget)
+                } else {
+                    Group {
+                        if sizeClass == .regular {
+                            IPadRootView(appState: appState)
+                        } else {
+                            RootTabs(appState: appState)
+                        }
+                    }
+                    .id(appState.activeMacID ?? "none")
+                    // A workflow decision opened from Needs you or the deck, on iPhone and iPad alike.
+                    .sheet(item: $appState.flowDecision) { read in
+                        FlowDecisionView(appState: appState, read: read)
+                    }
+                    .task(id: "\(appState.canvasSession)-\(appState.supportsLists)-\(appState.canRunActions)-\(appState.refreshTick)") {
+                        await appState.loadLists()
+                    }
+                    .modifier(PhoneAppearance(app: appState))
+                    .systemRoutes(app: appState)
+                }
+                #else
                 // Keyed by the Mac on screen: switching Macs rebuilds the screens, so nothing of the previous Mac (an
                 // open task, a sheet, a diff, a half-typed comment) stays up to act on the new one.
                 Group {
@@ -93,6 +116,7 @@ private struct RootView: View {
                 }
                 .modifier(PhoneAppearance(app: appState))
                 .systemRoutes(app: appState)
+                #endif
             }
         }
         // Widgets, the Live Activity and the control open `toolroll://` links; they only navigate (SystemRoutes.swift).
