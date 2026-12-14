@@ -33,30 +33,37 @@ const post = async (cookie: string, path: string, fields: Record<string, string>
   return { status: response.status, location: decodeURIComponent(response.headers.get("location") ?? "") };
 };
 
+// An ordinary step-up: a monthly budget. Retention deletes for good, so it always takes a typed password (Fast's
+// "always confirm" list), Passwordless or not.
+const budget = (cookie: string, csrf: string, fields: Record<string, string> = {}) => post(cookie, "/spend/budget", { csrf, target: "installation:*", usd: "40", ...fields });
+const passwordField = /<input(?=[^>]*type="password")(?=[^>]*name="password")[^>]*>/;
+
 test("turning it on takes a typed password; with it on, an ordinary step-up needs only the session", async () => {
   const cookie = await login();
   const csrf = csrfOf(await page(cookie, "/settings/passwordless"));
   expect(csrf).not.toBe("");
-  // Off: the retention save asks for the password.
-  expect((await post(cookie, "/settings/retention", { csrf })).location).toMatch(/Enter your Toolroll password/);
+  // Off: the budget save asks for the password.
+  expect((await budget(cookie, csrf)).location).toMatch(/password.didn't.match/);
   // On needs the password, typed.
   expect((await post(cookie, "/settings/passwordless", { csrf, action: "on" })).location).toMatch(/Enter your Toolroll password to turn Passwordless on/);
   expect(passwordlessOn(store)).toBe(false);
   expect((await post(cookie, "/settings/passwordless", { csrf, action: "on", password })).location).toMatch(/Passwordless is on/);
   expect(passwordlessOn(store)).toBe(true);
-  // On: the same save with no password goes through.
-  expect((await post(cookie, "/settings/retention", { csrf })).location).toMatch(/said=Nothing changed/);
+  // On: the same save with no password goes through; deleting data for good still asks.
+  expect((await budget(cookie, csrf)).location).toMatch(/said=/);
+  expect((await post(cookie, "/settings/retention", { csrf })).location).toMatch(/Enter your Toolroll password/);
   // Off is one click.
   expect((await post(cookie, "/settings/passwordless", { csrf, action: "off" })).location).toMatch(/Passwordless is off/);
-  expect((await post(cookie, "/settings/retention", { csrf })).location).toMatch(/Enter your Toolroll password/);
+  expect((await budget(cookie, csrf, { usd: "41" })).location).toMatch(/password.didn't.match/);
 });
 
 test("with it on, ceremony forms show no password field; the sign-in form still does", async () => {
   const cookie = await login();
   const csrf = csrfOf(await page(cookie, "/settings/passwordless"));
-  expect(await page(cookie, "/settings/retention")).toMatch(/<input(?=[^>]*type="password")(?=[^>]*name="password")[^>]*>/);
+  expect(await page(cookie, "/spend?edit=installation:*")).toMatch(passwordField);
   await post(cookie, "/settings/passwordless", { csrf, action: "on", password });
-  expect(await page(cookie, "/settings/retention")).not.toMatch(/<input(?=[^>]*type="password")(?=[^>]*name="password")[^>]*>/);
+  expect(await page(cookie, "/spend?edit=installation:*")).not.toMatch(passwordField);
+  expect(await page(cookie, "/settings/retention")).toMatch(passwordField);
   expect(await (await fetch(`${base}/login`)).text()).toMatch(/type="password"/);
 });
 
@@ -78,8 +85,8 @@ test("a session ended from another process no longer signs anyone in, even with 
   await post(cookie, "/settings/passwordless", { csrf, action: "on", password });
   // Another process ends the saved session; this one still holds it in memory.
   store.dropWebSession(PersistentSessions.hash(/=([0-9a-f]{64})/.exec(cookie)![1]!));
-  const response = await post(cookie, "/settings/retention", { csrf });
-  expect(response.location).not.toMatch(/said=Nothing changed/);
+  const response = await budget(cookie, csrf);
+  expect(response.location).not.toMatch(/said=/);
 });
 
 test("with it on, adding a webhook trigger (an address) still takes a typed password; a schedule doesn't", async () => {

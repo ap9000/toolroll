@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
+import { chromiumLaunchOptions } from "../chrome-launch.mjs";
 import { loadPlaywright } from "../e2e-kit.mjs";
 
 const WEB_PAGES = [
@@ -63,7 +64,7 @@ export async function webScreens({ root, out, log = () => {} }) {
   let started = null;
   const shots = [];
   const pw = await loadPlaywright();
-  const browser = await pw.chromium.launch();
+  const browser = await pw.chromium.launch(chromiumLaunchOptions({}, { ephemeral: true }));
   try {
     started = await ready;
     for (const size of SIZES) for (const mode of ["light", "dark"]) {

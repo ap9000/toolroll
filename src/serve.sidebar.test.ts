@@ -116,7 +116,8 @@ describe("the sidebar's project states", () => {
     // Beside it, the badge's own figures as a page read gives them (every project's, and each project's on its row):
     // a page keeps its Needs-you count current from this, never by reading the list again.
     const read = await page("/agents", alex);
-    expect(read.needsYou!.count).toBe(1);
+    // The agent's question and the setup step (no builder connected here): one count with every ask.
+    expect(read.needsYou!.count).toBe(2);
     expect(needsOf(frame)).toBe(read.needsYou!.count);
     expect(next.map(one => [one.path, one.needsYou])).toEqual(next.map(one => [one.path, read.needsYouByProject!.find(row => row.path === one.path)?.count ?? 0]));
     expect(statesOf(read.projectStates)[repoA]!.needsYou).toBe(1);

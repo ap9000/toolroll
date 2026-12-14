@@ -623,9 +623,12 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     // that are left (no builder yet), which take the empty line's place.
     expect(workListOf(workspaceOf(empty)).empty?.text).toContain("Nothing is in progress.");
     expect(rowsOf(empty)).toEqual([]);
-    expect(countsOf(empty)).toEqual({ All: 0, "Needs you": 0, Ready: 0, Running: 0, Queued: 0, Complete: 0 });
+    // Needs you is the one count (the badge's): the first-run steps left wait on this person too.
+    const setupSteps = workspaceOf(empty).needsYou?.count ?? 0;
+    expect(setupSteps).toBeGreaterThan(0);
+    expect(countsOf(empty)).toEqual({ All: 0, "Needs you": setupSteps, Ready: 0, Running: 0, Queued: 0, Complete: 0 });
     // Archived is counted where it is drawn, under the Complete view.
-    expect(countsOf(await page(cookie, "/?view=completed"))).toEqual({ All: 0, "Needs you": 0, Ready: 0, Running: 0, Queued: 0, Complete: 0, Archived: 0 });
+    expect(countsOf(await page(cookie, "/?view=completed"))).toEqual({ All: 0, "Needs you": setupSteps, Ready: 0, Running: 0, Queued: 0, Complete: 0, Archived: 0 });
 
     // Approved and waiting for a builder; chained behind it; on hold;
     // failed; cancelled; running under a live claim; and finished builds.
@@ -905,7 +908,8 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     expect(scopedRows).not.toContain("alpha-000");
     expect(scopedRows).toContain("alpha-200");
     expect(scopedRows).not.toContain("beta-newest");
-    expect(countsOf(scoped)).toEqual({ All: 201, "Needs you": 201, Ready: 0, Running: 0, Queued: 0, Complete: 0 });
+    // Needs you is the one count: the 201 tasks and the setup step still left in this project.
+    expect(countsOf(scoped)).toEqual({ All: 201, "Needs you": 202, Ready: 0, Running: 0, Queued: 0, Complete: 0 });
     expect(scoped).not.toContain("200+");
     expect(scoped).not.toContain("data-work-bound");
     expect(scoped).not.toContain('<div class="k-empty">');
@@ -917,7 +921,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
       const html = await page(cookie, next);
       const rows = rowsOf(html).map(row => row.id);
       expect(rows.length).toBeLessThanOrEqual(40);
-      expect(countsOf(html)).toEqual({ All: 201, "Needs you": 201, Ready: 0, Running: 0, Queued: 0, Complete: 0 });
+      expect(countsOf(html)).toEqual({ All: 201, "Needs you": 202, Ready: 0, Running: 0, Queued: 0, Complete: 0 });
       seen.push(...rows);
       expect(seen.length).toBeLessThanOrEqual(201);
       next = nextOf(html);
@@ -948,7 +952,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     const small = await page(cookie, `/?${B}`);
     expect(rowsOf(small).map(row => row.id)).toEqual(["beta-newest"]);
     expect(nextOf(small)).toBeNull();
-    expect(countsOf(small)).toEqual({ All: 1, "Needs you": 1, Ready: 0, Running: 0, Queued: 0, Complete: 0 });
+    expect(countsOf(small)).toEqual({ All: 1, "Needs you": 2, Ready: 0, Running: 0, Queued: 0, Complete: 0 });
     expect(await page(cookie, `/?${B}&view=completed`)).toContain("Nothing has finished in this view yet.");
 
     // 501 newer tasks in a repository outside the ceiling: the roll-up's
@@ -972,7 +976,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     expect(rollupRows).toContain("alpha-200");
     expect(rollupRows).not.toContain("alpha-001");
     expect(rollup).not.toContain('<div class="k-empty">');
-    expect(countsOf(rollup)).toEqual({ All: 202, "Needs you": 201, Ready: 0, Running: 0, Queued: 0, Complete: 0 });
+    expect(countsOf(rollup)).toEqual({ All: 202, "Needs you": 202, Ready: 0, Running: 0, Queued: 0, Complete: 0 });
     expect(nextOf(rollup)).not.toBeNull();
     // The chrome badge uses the same exact admitted count, not only this page.
     const waitingBadge = railNeedsOf(rollup);

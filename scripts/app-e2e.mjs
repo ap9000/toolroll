@@ -429,7 +429,9 @@ await journey("console", SCRIPTED, "Sessions and API tokens: a read token made i
   const writes = await fetch(`${base}/tasks/add`, { method: "POST", headers, body: new URLSearchParams({ title: "from a read token", repo }), redirect: "manual" });
   if (writes.status !== 403) throw new Error(`a read token filed work: ${writes.status}`);
   await page.goto(`${base}/settings/sessions`);
-  await Promise.all([page.waitForNavigation(), page.locator('[data-token] button:has-text("Revoke")').first().click()]);
+  // Changing tokens always takes the typed password (Fast's always-confirm list), revoking included.
+  const revokeForm = page.locator('[data-token] form[id^="revoke-"]').first();
+  await kitSave(page, revokeForm, { password: w.passwords.alex, button: revokeForm.locator('button:has-text("Revoke")') });
   const after = await fetch(`${base}/ledger?format=json`, { headers, redirect: "manual" });
   if (after.status !== 303) throw new Error(`the revoked token still answers: ${after.status}`);
   if (rows("SELECT 1 FROM action_ledger WHERE action = 'API token revoked: e2e-dashboard'").length !== 1) throw new Error("the revocation isn't in the ledger");

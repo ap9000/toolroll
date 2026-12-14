@@ -2292,7 +2292,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     return chromeRead(`asks\u0000${name}\u0000${project ?? ''}\u0000${accessKey(access)}`, () => {
       const now = clock();
       const asks = otherAsks(store, now, { access, project, asks: askInputs(handlerRuntime, name, project, now) });
-      return asks.held.length + asks.flows.length + (asks.projects?.length ?? 0) + (asks.harnessProblems?.length ?? 0) + asks.setup.length;
+      // Work's own rule (home.ts workNeeds): the builder step waits behind a task row that already asks for a builder.
+      const setup = asks.setup.filter(one => one.key !== 'builder' || sharedIndexPage(access, { view: 'needs-you', limit: 1, project }).builderWaits === 0);
+      return asks.held.length + asks.flows.length + (asks.projects?.length ?? 0) + (asks.harnessProblems?.length ?? 0) + setup.length;
     });
   }
   /** One work index page for an already-admitted reader, through the chrome cache: a whole view the chat landing reads

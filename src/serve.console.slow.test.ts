@@ -2058,8 +2058,8 @@ describe("the roll-up Home — every project, one ceiling, links only", () => {
     // Links only in the roll-up: no capture form, no inline verbs.
     expect(html).not.toContain("/tasks/add");
     expect(html).not.toMatch(/<form[^>]*requeue/);
-    // The badge counted 3 admitted approvals, never the secret one.
-    expect(workspaceOf(html).needsYou?.count).toBe(3);
+    // The badge counted 3 admitted approvals and the setup step (no builder), never the secret one.
+    expect(workspaceOf(html).needsYou?.count).toBe(4);
     // Task rows only: this console has no builder, so Home also offers a "Finish setting up" row (id "setup:…").
     expect(homeRowsOf(html).map(one => one.id).filter(id => !id.startsWith("setup:")).sort()).toEqual(["t-free", "t-main", "t-side"]);
     expect(homeRowsOf(html).map(one => one.id)).toContain("setup:builder");
