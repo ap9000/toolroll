@@ -158,6 +158,9 @@ const PAIRED_DEVICE_GATE2_ROUTES = new Set<string>([
   "approval.challenge",
   "task.approve",
   "release.approve",
+  "flow.card.read",
+  "flow.card.decide",
+  "flow.card.choose",
   "task.accept",
   "task.land",
   "task.ship",
@@ -1550,7 +1553,8 @@ export class CompanionDaemonEngine {
             "task.result.image": () => r.taskResultImage !== undefined ? r.taskResultImage(p, params) : Promise.reject(Object.assign(new Error("Result evidence is not configured."), { code: "unsupported" })),
             "passkey.status": () => a.passkeyStatus(p), "passkey.lock": () => a.passkeyLock(p), "passkey.unlock": () => a.passkeyUnlock(p, params),
             "passkey.register.begin": () => a.passkeyRegisterBegin(p, params), "passkey.register.finish": () => a.passkeyRegisterFinish(p, params),
-            "approval.challenge": () => a.approvalChallenge(p, params), "task.approve": () => a.taskApprove(p, params), "release.approve": () => a.releaseApprove(p, params), "task.accept": () => a.taskAccept(p, params),
+            "approval.challenge": () => a.approvalChallenge(p, params), "task.approve": () => a.taskApprove(p, params), "flow.card.read": () => a.flowCardRead(p, params), "flow.card.decide": () => a.flowCardDecide(p, params), "flow.card.choose": () => a.flowCardChoose(p, params),
+            "release.approve": () => a.releaseApprove(p, params), "task.accept": () => a.taskAccept(p, params),
             "task.land": () => a.taskLand(p, params), "task.ship": () => a.taskShip(p, params),
             "task.resume": () => {
               const isPauseResume = this.work !== null

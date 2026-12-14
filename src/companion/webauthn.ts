@@ -26,7 +26,7 @@ const P256_SPKI_PREFIX = Buffer.from("3059301306072a8648ce3d020106082a8648ce3d03
 const P256_P = BigInt("0xffffffff00000001000000000000000000000000ffffffffffffffffffffffff");
 const P256_B = BigInt("0x5ac635d8aa3a93e7b3ebbd55769886bc651d06b0cc53b0f63bce3c3e27d2604b");
 
-export type PasskeyVerb = "approve" | "accept" | "land" | "ship" | "unlock" | "resume" | "policy" | "update";
+export type PasskeyVerb = "approve" | "accept" | "land" | "ship" | "unlock" | "resume" | "policy" | "update" | "flow";
 
 /** Toolroll's own update acts that a paired operator phone confirms with a fresh passkey assertion. */
 export type UpdatePasskeyAction = "start" | "cancel" | "rollback";
@@ -111,6 +111,13 @@ export type VerbChallengeBinding =
   /** Switch the installation's owner mode from secure to fast (plan-v2 §Slice B #2). */
   | { verb: "policy"; ownerMode: "fast" }
   | { verb: "policy"; action: "models"; project: string; title: string; digest: string; role: string; provider: string | null; model: string | null; repairFollowed: RepairPreview[] }
+  /** A workflow card decided from a paired iPhone (companion/flow-card.ts): the card exactly as shown (`sawDigest`, which
+   * covers its visit), the decision, and the note and any edited draft by hash. Always a live tap, never the window.
+   * `title` and `flowName` are shown in the confirmation only. */
+  | { verb: "flow"; action: "decide"; flowId: number; cardId: number; title: string; flowName: string; sawDigest: string; decision: "approve" | "send-back"; noteHash: string; draftHash: string }
+  /** A "Person chooses" zone answered from a paired iPhone: the visit it was sent on, the option by place and words, or a
+   * reply (choice null) by hash. */
+  | { verb: "flow"; action: "choose"; flowId: number; cardId: number; title: string; flowName: string; sawDigest: string; entry: number; choice: number | null; label: string | null; noteHash: string }
   /** Toolroll's own update (A51 exact-attempt binding): always a fresh single-use assertion, never a lease. */
   | {
     verb: "update";
@@ -217,6 +224,11 @@ function wordingForBinding(binding: VerbChallengeBinding): string {
       return "ownerMode" in binding
         ? "Switch Toolroll to Fast mode"
         : `Change approvals on this iPhone (${binding.minutes} minutes)`;
+    case "flow":
+      if (binding.action === "decide") {
+        return binding.decision === "approve" ? `Approve “${binding.title}” in ${binding.flowName}` : `Send back “${binding.title}” in ${binding.flowName}`;
+      }
+      return binding.label === null ? `Reply to “${binding.title}” in ${binding.flowName}` : `Choose “${binding.label}” for “${binding.title}” in ${binding.flowName}`;
     case "update":
       if (binding.action === "cancel") return `Cancel Toolroll update to ${binding.to}`;
       if (binding.action === "rollback") return `Roll back Toolroll from ${binding.from} to ${binding.to}`;
