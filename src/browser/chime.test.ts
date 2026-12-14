@@ -102,3 +102,29 @@ test("an older format that kept words is removed; a subject unchanged since befo
   expect(plays).toBe(1);
   tab.close();
 });
+
+test("Done and Error come from the same snapshots' counts: told once across tabs, by each state's settings", async () => {
+  const shown: string[] = [];
+  class FakeNotification { static permission = "granted"; constructor(_title: string, options: { body: string }) { shown.push(options.body); } }
+  vi.stubGlobal("Notification", FakeNotification);
+  const counted = (done: number, failed: number, stuck = 0): BrowserProjectState[] => [{ path: "/r", name: "r", href: "/tasks", state: "idle",
+    counts: { ...NO_COUNTS, done, failed, stuck }, tasks: [], more: 0, asks: [] }];
+  let plays = 0;
+  const one = createChime(() => { plays += 1; }, away), two = createChime(() => { plays += 1; }, away);
+  // The first snapshot only learns what is already done or failed.
+  one.see(counted(3, 1)); two.see(counted(3, 1));
+  await settle();
+  expect(shown).toEqual([]);
+  // One more done and one more stuck: each tab sees it, one tells it. Defaults: Done notifies quietly, Error with sound.
+  one.see(counted(4, 1, 1)); two.see(counted(4, 1, 1));
+  await settle();
+  expect(shown).toEqual(["A task hit an error.", "A task is done."]);
+  expect(plays).toBe(1);
+  // A count that falls (a task archived) is not news, and the next rise is measured from there.
+  one.see(counted(2, 0)); await settle();
+  one.see(counted(3, 0)); await settle();
+  expect(shown).toEqual(["A task hit an error.", "A task is done.", "A task is done."]);
+  expect(plays).toBe(1);
+  vi.unstubAllGlobals();
+  one.close(); two.close();
+});
