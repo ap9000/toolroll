@@ -2,20 +2,6 @@ import AppKit
 import SwiftUI
 import ToolrollCore
 
-#if !canImport(GhosttyTerminal)
-// SwiftTerm-only builds use the same entry point as ToolrollCore's dual-engine build.
-enum TerminalEngine: String {
-    case swiftTerm, ghostty
-    static let preferenceKey = "terminalEngine"
-    static let preferred = TerminalEngine.swiftTerm
-}
-
-@MainActor
-func makeTerminalSurface(engine: TerminalEngine = .preferred) -> any TerminalSurfaceProtocol {
-    SwiftTermSurface(theme: terminalTheme(scheme: NSApp?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .dark : .light))
-}
-#endif
-
 @MainActor
 func terminalTheme(scheme: ColorScheme) -> TerminalSurfaceTheme {
     let palette = ToolrollPalette.terminal
@@ -32,15 +18,26 @@ func terminalTheme(scheme: ColorScheme) -> TerminalSurfaceTheme {
     )
 }
 
-// Renderer choice is fixed at attachment, even if Appearance changes while
-// the session is open. Ghostty already asks before sending a multiline paste.
+@MainActor
+func currentAppTerminalTheme() -> TerminalSurfaceTheme {
+    let scheme: ColorScheme
+    if let preferred = WorkspaceThemeEngine.shared.preferredColorScheme {
+        scheme = preferred
+    } else if NSApp?.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .aqua {
+        scheme = .light
+    } else {
+        scheme = .dark
+    }
+    return terminalTheme(scheme: scheme)
+}
+
 @MainActor
 enum WorkbenchSurfaces {
     private static let confirmsPaste = NSHashTable<AnyObject>.weakObjects()
 
     static func make() -> any TerminalSurfaceProtocol {
         let engine = TerminalEngine.preferred
-        let surface = makeTerminalSurface(engine: engine)
+        let surface = makeTerminalSurface(engine: engine, theme: currentAppTerminalTheme())
         if engine == .ghostty { confirmsPaste.add(surface as AnyObject) }
         return surface
     }
@@ -53,7 +50,6 @@ enum WorkbenchSurfaces {
 struct TerminalSurfaceHostView: View {
     @Bindable var session: LiveTerminalSession
     var autoFocus: Bool = true
-    /// False for a terminal in an unfocused split pane: it gives up keyboard focus so typing goes to the focused pane.
     var isFocused: Bool = true
     var onActivate: (() -> Void)? = nil
     @Environment(\.colorScheme) private var colorScheme
@@ -184,11 +180,15 @@ final class TerminalContainerNSView: NSView {
         view.removeFromSuperview()
         view.translatesAutoresizingMaskIntoConstraints = false
         addSubview(view)
+        let insetLead: CGFloat = session.currentSurface is GhosttySurface ? 0 : 6
+        let insetTrail: CGFloat = session.currentSurface is GhosttySurface ? 0 : 4
+        let insetTop: CGFloat = session.currentSurface is GhosttySurface ? 0 : 6
+        let insetBottom: CGFloat = session.currentSurface is GhosttySurface ? 0 : 4
         NSLayoutConstraint.activate([
-            view.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            view.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
-            view.topAnchor.constraint(equalTo: topAnchor, constant: 6),
-            view.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -4),
+            view.leadingAnchor.constraint(equalTo: leadingAnchor, constant: insetLead),
+            view.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -insetTrail),
+            view.topAnchor.constraint(equalTo: topAnchor, constant: insetTop),
+            view.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -insetBottom),
         ])
         mountedView = view
         if autoFocus {
@@ -256,8 +256,6 @@ final class TerminalContainerNSView: NSView {
         alert.addButton(withTitle: "Cancel")
         alert.addButton(withTitle: "Paste")
         guard alert.runModal() == .alertSecondButtonReturn else { return false }
-        // Let the original key event continue to the renderer only while its
-        // destination, lease and clipboard still match the user's confirmation.
         return board.changeCount == revision && session.epoch == epoch && session.lastAttachedAt == attached
             && session.isControlling && session.isRendering && session.hostView === target
             && isPaneFocused && window === win && win.isKeyWindow && win.attachedSheet == nil

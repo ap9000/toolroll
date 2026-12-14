@@ -9,6 +9,17 @@ struct PaneSplitCanvasView<PrimaryContent: View>: View {
     @Bindable var store: WorkbenchStore
     @ViewBuilder let primaryContent: () -> PrimaryContent
 
+    private var usesTerminalFlushLayout: Bool {
+        guard store.paneWorkspace.zoomedPane == nil else {
+            if case .terminal = store.paneWorkspace.zoomedPane?.content { return true }
+            return store.paneWorkspace.zoomedPane?.content == .activeWork && store.showingStandaloneTerminal
+        }
+        return store.paneWorkspace.allLeaves.allSatisfy { pane in
+            if case .terminal = pane.content { return true }
+            return pane.content == .activeWork && store.showingStandaloneTerminal
+        }
+    }
+
     var body: some View {
         Group {
             if let zoomed = store.paneWorkspace.zoomedPane {
@@ -17,7 +28,7 @@ struct PaneSplitCanvasView<PrimaryContent: View>: View {
                 nodeView(store.paneWorkspace.root)
             }
         }
-        .padding(Self.paneGap)
+        .padding(usesTerminalFlushLayout ? 0 : Self.paneGap)
         .background(ToolrollPalette.ground)
     }
 
@@ -26,17 +37,20 @@ struct PaneSplitCanvasView<PrimaryContent: View>: View {
         case .leaf(let pane):
             return AnyView(paneCard(for: pane))
         case .split(_, let axis, let first, let second):
+            let flush = usesTerminalFlushLayout
             if axis == .horizontal {
                 return AnyView(
-                    HStack(spacing: Self.paneGap) {
+                    HStack(spacing: flush ? 0 : Self.paneGap) {
                         nodeView(first)
+                        if flush { HairlineDivider(vertical: true) }
                         nodeView(second)
                     }
                 )
             } else {
                 return AnyView(
-                    VStack(spacing: Self.paneGap) {
+                    VStack(spacing: flush ? 0 : Self.paneGap) {
                         nodeView(first)
+                        if flush { HairlineDivider() }
                         nodeView(second)
                     }
                 )

@@ -58,7 +58,6 @@ struct TerminalEngineSettings: View {
     @AppStorage(TerminalEngine.preferenceKey) private var engine = TerminalEngine.preferred
 
     var body: some View {
-        #if canImport(GhosttyTerminal)
         Picker("Terminal engine", selection: $engine) {
             Text("Ghostty").tag(TerminalEngine.ghostty)
             Text("SwiftTerm").tag(TerminalEngine.swiftTerm)
@@ -67,8 +66,5 @@ struct TerminalEngineSettings: View {
         if !store.terminalsAwaitingReconnect.isDisjoint(with: store.visibleTerminalIds) {
             Button("Reconnect open terminals") { Task { await store.reconnectTerminals() } }
         }
-        #else
-        LabeledContent("Terminal engine", value: "SwiftTerm")
-        #endif
     }
 }

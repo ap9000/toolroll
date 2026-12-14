@@ -139,16 +139,31 @@ struct LiveTerminalPaneView: View {
     private var name: String {
         Self.programDisplayName(session?.program ?? summary?.program ?? program)
     }
+    private var exitStatusText: String {
+        var code = summary?.exit?.code
+        var signal = summary?.exit?.signal
+        if case .exited(let c, let s) = session?.connectionState {
+            code = c ?? code
+            signal = s ?? signal
+        }
+        if let signal, signal != 0 { return "Ended by signal \(signal)" }
+        return code.map { "Exited (\($0))" } ?? "Ended"
+    }
+
+    private var exitHadFailure: Bool {
+        var code = summary?.exit?.code
+        var signal = summary?.exit?.signal
+        if case .exited(let c, let s) = session?.connectionState {
+            code = c ?? code
+            signal = s ?? signal
+        }
+        if let signal, signal != 0 { return true }
+        return (code ?? 0) != 0
+    }
+
     private var status: String {
         if ended {
-            var code = summary?.exit?.code
-            var signal = summary?.exit?.signal
-            if case .exited(let c, let s) = session?.connectionState {
-                code = c ?? code
-                signal = s ?? signal
-            }
-            if let signal, signal != 0 { return "Ended by signal \(signal)" }
-            return code.map { "Exited (\($0))" } ?? "Ended"
+            return session?.isRendering == true ? name : exitStatusText
         }
         if disconnected { return "Disconnected" }
         if id == nil { return "New terminal" }
@@ -179,6 +194,7 @@ struct LiveTerminalPaneView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            HairlineDivider()
             if let session, let note = session.statusNote, !ended && !disconnected {
                 HStack {
                     Text(note).font(.callout).textSelection(.enabled)
@@ -193,7 +209,9 @@ struct LiveTerminalPaneView: View {
                 TerminalSurfaceHostView(session: session, isFocused: focused, onActivate: activate)
                     .id(session.terminalId)
             }
-            if ended || id == nil {
+            if ended && session?.isRendering == true {
+                exitedFooter
+            } else if ended || id == nil {
                 launchControls
                     .padding(12)
                     .frame(maxWidth: .infinity, maxHeight: session?.isRendering == true ? nil : .infinity)
@@ -218,17 +236,61 @@ struct LiveTerminalPaneView: View {
             if !inMainPane, task != nil { program = store.drawerProgram }
         }
         .task(id: id) {
-            // Mounting a pane may restore its exact ID, never launch a new shell.
             guard let id, !disconnected, session?.isAttached != true else { return }
             await store.reattachTerminal(id: id, makeActive: !isSplitSecondary && paneId == nil)
         }
+    }
+
+    @ViewBuilder private var exitedFooter: some View {
+        let paths = store.terminalProjects(matching: project)
+        let selected = paths.count == 1 ? paths.first : paths.first { $0 == chosenProject }
+        let canRestart = store.terminalStore.canStartNewTerminal
+            && (task != nil ? (!store.isLocalSession || store.taskBuildRun(task!) != nil) : (store.supportsProjectTerminals && selected != nil))
+        HairlineDivider()
+        HStack(spacing: 10) {
+            Label(exitStatusText, systemImage: exitHadFailure ? "exclamationmark.circle" : "checkmark.circle")
+                .font(.callout)
+                .foregroundStyle(exitHadFailure ? ToolrollPalette.danger : .secondary)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            if let id {
+                Button("Remove") {
+                    Task { await store.removeTerminal(id: id) }
+                }
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+            }
+            if canRestart {
+                Button("Start new") {
+                    activate()
+                    starting = true
+                    let key = threadKey
+                    let secondary = isSplitSecondary
+                    let choice = session?.program ?? summary?.program ?? program
+                    Task {
+                        defer { starting = false }
+                        await store.startTerminalForCurrentContext(program: choice, projectOverride: selected,
+                                                                   threadKey: key, inSplitPane: secondary)
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .fixedSize()
+                .disabled(starting)
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 36)
+        .background(ToolrollPalette.paper)
     }
 
     private var header: some View {
         HStack(spacing: 8) {
             if standalone && !isSplitSecondary {
                 Button("Back", systemImage: "chevron.left") { store.leaveStandaloneTerminal() }
-                    .labelStyle(.iconOnly).help("Back (⌘T)")
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(.secondary)
+                    .help("Back (⌘T)")
             }
             let title = Label(status, systemImage: disconnected ? "exclamationmark.triangle" : "terminal")
                 .font(.callout.weight(.medium))
@@ -240,7 +302,7 @@ struct LiveTerminalPaneView: View {
             } else {
                 title
             }
-            if id != nil, !ended, let project, !project.isEmpty {
+            if id != nil, (!ended || session?.isRendering == true), let project, !project.isEmpty {
                 Text(URL(fileURLWithPath: project).lastPathComponent)
                     .font(.callout).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
                     .help(project)
@@ -250,32 +312,42 @@ struct LiveTerminalPaneView: View {
                 Button(session.requiresTakeoverConfirm ? "Take over" : "Take control") {
                     activate()
                     _ = session.requestTakeControl()
-                }.fixedSize()
+                }
+                .controlSize(.small)
+                .fixedSize()
             }
             if let session, session.isRendering {
                 Button("Find", systemImage: "magnifyingglass") {
                     activate()
                     session.showFindBar()
                 }
-                .labelStyle(.iconOnly).help("Find (⌘F)")
+                .labelStyle(.iconOnly)
+                .foregroundStyle(.secondary)
+                .help("Find (⌘F)")
             }
             if standalone && !isSplitSecondary && id != nil {
                 Button("Split", systemImage: "rectangle.split.2x1") { store.toggleThreadSplitMode() }
-                    .labelStyle(.iconOnly).help("Split terminal (⌥⌘T)")
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(.secondary)
+                    .help("Split terminal (⌥⌘T)")
             }
             actions
             if let paneId {
                 Button("Close pane", systemImage: "xmark") { store.closePane(id: paneId) }
                     .labelStyle(.iconOnly)
+                    .foregroundStyle(.secondary)
             } else if let onCloseSplit {
-                Button("Close split", systemImage: "xmark", action: onCloseSplit).labelStyle(.iconOnly)
+                Button("Close split", systemImage: "xmark", action: onCloseSplit)
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(.secondary)
             } else if !inMainPane {
                 Button("Close drawer", systemImage: "xmark") { store.isInspectorVisible = false }
                     .labelStyle(.iconOnly)
+                    .foregroundStyle(.secondary)
             }
         }
         .buttonStyle(.borderless)
-        .padding(.horizontal, 12).frame(minHeight: 36)
+        .padding(.horizontal, 12).frame(minHeight: 34)
         .background(ToolrollPalette.paper)
     }
 
@@ -332,15 +404,20 @@ struct LiveTerminalPaneView: View {
                 if let count = session?.otherViewersCount, count > 0 { Text("Other viewers: \(count)") }
             }
         } label: {
-            Image(systemName: "ellipsis").frame(width: 24, height: 24)
+            Image(systemName: "ellipsis")
+                .foregroundStyle(.secondary)
+                .frame(width: 24, height: 24)
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).tint(.secondary).fixedSize()
         .accessibilityLabel("Terminal actions")
     }
 
     private func split(_ axis: PaneSplitAxis) {
         activate()
         store.splitPane(id: paneId, axis: axis, content: .terminal(program: "shell", project: project))
+        if let created = store.paneWorkspace.focusedPane {
+            store.autoStartPaneShellIfReady(paneId: created.id)
+        }
     }
 
     @ViewBuilder private var launchControls: some View {

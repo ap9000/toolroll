@@ -619,8 +619,6 @@ public final class WorkbenchStore {
     }
 
     public func detachHiddenTerminals() {
-        // A session has one native view. When its thread takes it back, close
-        // the drawer instead of replacing that view with another Start button.
         if drawerVisible, let id = drawerTerminalId, canvasTerminalIds.contains(id) {
             isInspectorVisible = false
             return
@@ -721,7 +719,6 @@ public final class WorkbenchStore {
         taskTerminalId(taskId).flatMap { terminalStore.session(for: $0) }
     }
 
-    /// The terminal the app menu's Take/Release Terminal Control acts on: the one on screen in front.
     public var commandTerminalSession: LiveTerminalSession? {
         if drawerFocused && drawerVisible { return drawerSessionId.flatMap { terminalStore.session(for: $0) } }
         if let focused = paneWorkspace.focusedPane, case .agentChat(let id) = focused.content {
@@ -2273,7 +2270,6 @@ public final class WorkbenchStore {
         }
     }
 
-    /// The project a terminal pane runs in: the one it was opened for, else the current workspace project.
     public func paneTerminalProject(_ pane: WorkbenchPane) -> String? {
         guard case .terminal(_, let project) = pane.content else { return nil }
         return project
@@ -2289,8 +2285,6 @@ public final class WorkbenchStore {
             .flatMap { terminalStore.summariesById[$0] }
     }
 
-    /// Opens the pane's own terminal: reattach the one this pane started, else start a fresh one for this pane.
-    /// A pane never picks up a terminal another pane, thread or task holds.
     public func startPaneTerminal(paneId: UUID, program: String? = nil, force: Bool = false) async {
         guard let pane = paneWorkspace.allLeaves.first(where: { $0.id == paneId }),
               case .terminal(let paneProgram, let paneProject) = pane.content else { return }
@@ -3416,6 +3410,9 @@ public final class WorkbenchStore {
                     canvasTerminalIds.contains(id) || terminalStore.paneOwnedTerminalIds.contains(id) ? nil : id
                 }
                 showTerminalDrawer(id: last, task: last == drawerTerminalId ? drawerTaskId : nil)
+                if last == nil {
+                    autoStartShellIfReady(project: terminalProject, threadKey: "drawer")
+                }
                 return
             }
             inspectorTab = tab
@@ -5511,7 +5508,6 @@ public final class WorkbenchStore {
         case .chat(let id) where chatThreads.contains(where: { $0.id == id }):
             selectChatThread(id)
         case .task(let id):
-            // Opening a standalone shell leaves the selected build and activity cursor intact.
             if stepCards?.task.id == id {
                 selectedTaskId = id
                 setTaskViewMode(.activity)
@@ -5544,8 +5540,6 @@ public final class WorkbenchStore {
         showTerminalDrawer(id: taskTerminalId(task), task: task)
     }
 
-    /// An existing pane keeps its key. A sidebar or thread session is rebound
-    /// synchronously, before SwiftUI can mount either side of the move.
     @discardableResult
     func moveTerminal(_ id: String, from source: UUID?, beside target: UUID, axis: PaneSplitAxis) -> Bool {
         guard !isSetupOpen, workspaceMode == .workbench, id != activeAgentSetupTerminalId,
@@ -6193,16 +6187,59 @@ public final class WorkbenchStore {
         return selectedChatThreadId
     }
 
+    func autoStartShellIfReady(project: String?, threadKey: String?, inSplitPane: Bool = false) {
+        guard !isSetupOpen, pendingTerminalStart == nil, supportsProjectTerminals,
+              terminalStore.canStartNewTerminal else { return }
+        let matches = terminalProjects(matching: project)
+        guard matches.count == 1, let resolved = matches.first else { return }
+        Task {
+            await self.startTerminalForCurrentContext(
+                program: "shell",
+                projectOverride: resolved,
+                threadKey: threadKey,
+                inSplitPane: inSplitPane
+            )
+        }
+    }
+
+    func autoStartPaneShellIfReady(paneId: UUID) {
+        guard !isSetupOpen, pendingTerminalStart == nil, supportsProjectTerminals,
+              terminalStore.canStartNewTerminal,
+              let pane = paneWorkspace.allLeaves.first(where: { $0.id == paneId }) else { return }
+        let matches = terminalProjects(matching: paneTerminalProject(pane))
+        guard matches.count == 1 else { return }
+        Task {
+            await self.startPaneTerminal(paneId: paneId)
+        }
+    }
+
     public func toggleThreadTerminalMode() {
         guard !isSetupOpen else { return }
         if let id = focusedChatId {
-            setChatThreadViewMode(chatMode(for: id) == .terminal ? .chat : .terminal, for: id)
-        } else if selectedTaskId != nil {
+            let next: ChatThreadViewMode = chatMode(for: id) == .terminal ? .chat : .terminal
+            setChatThreadViewMode(next, for: id)
+            if next == .terminal, terminalStore.terminalId(forChatThreadId: id) == nil,
+               let chat = chatThreads.first(where: { $0.id == id }) {
+                autoStartShellIfReady(project: chat.projectName, threadKey: TerminalSessionStore.chatThreadKey(id))
+            }
+        } else if let taskId = selectedTaskId {
             toggleTaskTerminalMode()
+            if taskViewMode == .terminal, taskTerminalId(taskId) == nil,
+               pendingTerminalStart == nil, terminalStore.canStartNewTerminal,
+               (!isLocalSession || taskBuildRun(taskId) != nil) {
+                Task {
+                    await self.startTerminalForCurrentContext(
+                        program: "shell",
+                        threadKey: TerminalSessionStore.taskThreadKey(taskId)
+                    )
+                }
+            }
         } else if showingStandaloneTerminal {
             leaveStandaloneTerminal()
         } else if supportsProjectTerminals {
-            openNewTerminal(project: selectedCliThread?.projectPath ?? terminalProject)
+            let targetProject = selectedCliThread?.projectPath ?? terminalProject
+            openNewTerminal(project: targetProject)
+            autoStartShellIfReady(project: targetProject, threadKey: nil)
         } else {
             toggleInspector(tab: .terminal)
         }
@@ -6214,11 +6251,20 @@ public final class WorkbenchStore {
             setChatThreadViewMode(chatMode(for: id) == .split ? .chat : .split, for: id)
         } else if selectedTaskId != nil {
             setTaskViewMode(taskViewMode == .split ? .activity : .split)
-        } else if selectedTerminalId != nil {
+        } else if let primaryId = selectedTerminalId {
             if isTerminalSplitOpen { closeTerminalSplit() }
-            else { isTerminalSplitOpen = true }
+            else {
+                isTerminalSplitOpen = true
+                if terminalStore.splitTerminalId == nil {
+                    let project = terminalDraftProject ?? terminalSummary(forId: primaryId)?.repo ?? terminalStore.session(for: primaryId)?.project
+                    autoStartShellIfReady(project: project, threadKey: nil, inSplitPane: true)
+                }
+            }
         } else if supportsProjectTerminals {
             splitPane(axis: .horizontal, content: .terminal(program: "shell", project: terminalProject))
+            if let created = paneWorkspace.focusedPane {
+                autoStartPaneShellIfReady(paneId: created.id)
+            }
         }
     }
 
@@ -7871,8 +7917,6 @@ public final class WorkbenchStore {
     }
 }
 
-// Use the store's native transfer when available. This default keeps the
-// SwiftTerm baseline buildable until the transport slice is merged.
 @MainActor
 private protocol TerminalPaneTransfer: AnyObject {
     func transfer(terminalId: String, fromThreadKey: String?, toPane: UUID, project: String?) -> Bool
