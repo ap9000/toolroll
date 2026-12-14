@@ -53,7 +53,7 @@ struct AgentsModelsView: View {
             if let settings { setup(settings) }
         }
         .onChange(of: editing?.id) { _, id in if id == nil { modelQuery = "" } }
-        .popover(item: $editing) { choice in
+        .sheet(item: $editing) { choice in
             if let settings {
                 ModelList(appState: appState, settings: settings, choice: choice, saved: { updated in
                     self.settings = updated
@@ -393,7 +393,8 @@ private struct ModelList: View {
                 Button("OK") { dismiss() }
             } message: { Text(problem ?? "") }
         }
-        .choicePopover()
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
         .interactiveDismissDisabled(saving)
     }
 
