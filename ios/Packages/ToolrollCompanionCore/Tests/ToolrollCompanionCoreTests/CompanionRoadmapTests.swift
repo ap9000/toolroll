@@ -5,12 +5,17 @@ import ToolrollShared
 
 @Suite("Companion Roadmap Slice 3")
 struct CompanionRoadmapTests {
-    @Test("Roadmap feature flag and board/column requests encode 0.9.162 server-side grouping and sorting params")
+    @Test("Roadmap feature flag and board/column/dep requests match the Mac EngineAPI contract")
     func requestEncoding() throws {
         #expect(RoadmapFeature.flag == "roadmap.v1")
 
+        let defaultBoardReq = CompanionRoadmapBoardRequest(groupBy: .column, sort: .manual, orderCompletedByRecency: true, showCompleted: true)
+        let defaultEncoded = try JSONEncoder().encode(defaultBoardReq)
+        let defaultJson = try JSONSerialization.jsonObject(with: defaultEncoded) as? [String: Any]
+        #expect(defaultJson?["boardId"] as? String == "global")
+        #expect(defaultJson?["showCompleted"] as? String == "all")
+
         let boardReq = CompanionRoadmapBoardRequest(
-            boardId: "default",
             repo: "/repos/alpha",
             q: "timer",
             columns: ["inbox", "next_up"],
@@ -24,31 +29,48 @@ struct CompanionRoadmapTests {
         )
         let encoded = try JSONEncoder().encode(boardReq)
         let json = try JSONSerialization.jsonObject(with: encoded) as? [String: Any]
-        #expect(json?["boardId"] as? String == "default")
+        #expect(json?["boardId"] as? String == "global")
         #expect(json?["repo"] as? String == "/repos/alpha")
         #expect(json?["q"] as? String == "timer")
         #expect(json?["groupBy"] as? String == "priority")
         #expect(json?["sort"] as? String == "updated")
         #expect(json?["orderCompletedByRecency"] as? Bool == true)
-        #expect(json?["showCompleted"] as? Bool == false)
+        #expect(json?["showCompleted"] as? String == "hide")
         #expect(json?["perColumnLimit"] as? Int == 25)
         #expect(json?["where"] as? [String] == ["area=ios"])
 
         let colReq = CompanionRoadmapColumnRequest(
-            boardId: "default",
             columnId: "_group",
             groupKey: "priority:2",
             cursor: "opaque-cur",
             limit: 15,
             groupBy: .priority,
-            sort: .priority
+            sort: .priority,
+            showCompleted: false
         )
         let colData = try JSONEncoder().encode(colReq)
         let colJson = try JSONSerialization.jsonObject(with: colData) as? [String: Any]
+        #expect(colJson?["boardId"] as? String == "global")
         #expect(colJson?["columnId"] as? String == "_group")
         #expect(colJson?["groupKey"] as? String == "priority:2")
         #expect(colJson?["cursor"] as? String == "opaque-cur")
         #expect(colJson?["groupBy"] as? String == "priority")
+        #expect(colJson?["showCompleted"] as? String == "hide")
+
+        let depReq = CompanionRoadmapDepRequest(
+            itemId: "rm-1",
+            action: "add",
+            otherItemId: "rm-2",
+            kind: "blocks",
+            idempotencyKey: "00000000-0000-4000-8000-000000000001"
+        )
+        let depData = try JSONEncoder().encode(depReq)
+        let depJson = try JSONSerialization.jsonObject(with: depData) as? [String: Any]
+        #expect(depJson?["itemId"] as? String == "rm-1")
+        #expect(depJson?["targetItemId"] as? String == "rm-2")
+        #expect(depJson?.keys.contains("otherItemId") == false)
+        #expect(depJson?["kind"] as? String == "blocks")
+        #expect(depJson?["action"] as? String == "add")
     }
 
     @Test("LiveEventsPolicy routes roadmap room and fits within maxRooms")
@@ -63,9 +85,9 @@ struct CompanionRoadmapTests {
         let essential = LiveEventsPolicy.essential(rooms)
         #expect(essential == ["workspace"])
 
-        #expect(LiveEventsPolicy.refresh(for: .change(room: "roadmap")) == .roadmap(boardId: "default"))
+        #expect(LiveEventsPolicy.refresh(for: .change(room: "roadmap")) == .roadmap(boardId: "global"))
         #expect(LiveEventsPolicy.refresh(for: .change(room: "roadmap:custom-1")) == .roadmap(boardId: "custom-1"))
-        #expect(LiveEventsPolicy.refresh(for: .gone(room: "roadmap")) == .roadmap(boardId: "default"))
+        #expect(LiveEventsPolicy.refresh(for: .gone(room: "roadmap")) == .roadmap(boardId: "global"))
     }
 
     @Test("CompanionRoadmapDraft validates title, URL, length, and rejects secrets")

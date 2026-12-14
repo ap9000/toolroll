@@ -188,8 +188,13 @@ function parseLabelsParam(raw: unknown, key: string): RoadmapLabel[] | undefined
   return out;
 }
 
+function boardIdOf(params: Record<string, unknown>): string {
+  const raw = stringOf(params, "boardId", false)?.trim();
+  return !raw || raw === "default" ? ROADMAP_GLOBAL_BOARD_ID : raw;
+}
+
 function parseBoardFilterOptions(params: Record<string, unknown>): ReadRoadmapBoardOptions {
-  const boardId = stringOf(params, "boardId", false)?.trim() || ROADMAP_GLOBAL_BOARD_ID;
+  const boardId = boardIdOf(params);
   const repo = stringOf(params, "repo", false)?.trim() || null;
   const query = stringOf(params, "q", false)?.trim() || null;
   const includeArchived = params["includeArchived"] === true;
@@ -242,8 +247,14 @@ function parseBoardFilterOptions(params: Record<string, unknown>): ReadRoadmapBo
     : undefined;
 
   const orderCompletedByRecency = params["orderCompletedByRecency"] === true ? true : undefined;
-  const showCompletedRaw = stringOf(params, "showCompleted", false)?.trim();
-  const showCompleted = showCompletedRaw === "hide" || showCompletedRaw === "all" ? showCompletedRaw : undefined;
+  const rawShowCompleted = params["showCompleted"];
+  let showCompleted: "all" | "hide" | undefined;
+  if (typeof rawShowCompleted === "boolean") {
+    showCompleted = rawShowCompleted ? "all" : "hide";
+  } else {
+    const showCompletedRaw = stringOf(params, "showCompleted", false)?.trim();
+    showCompleted = showCompletedRaw === "hide" || showCompletedRaw === "all" ? showCompletedRaw : undefined;
+  }
   const showSubItems = typeof params["showSubItems"] === "boolean" ? params["showSubItems"] : undefined;
   const showEmptyGroups = typeof params["showEmptyGroups"] === "boolean" ? params["showEmptyGroups"] : undefined;
 
@@ -438,7 +449,7 @@ export function createCompanionRoadmap(deps: CompanionRoadmapDeps): CompanionRoa
 
     "roadmap.events": (principal, params) => {
       onlyKeys(params, ["boardId", "sinceSeq", "since", "columnId", "limit"]);
-      const boardId = stringOf(params, "boardId", false)?.trim() || ROADMAP_GLOBAL_BOARD_ID;
+      const boardId = boardIdOf(params);
       const columnId = stringOf(params, "columnId", false)?.trim() || null;
       let since = 0;
       const rawSince = params["sinceSeq"] ?? params["since"];
@@ -466,7 +477,7 @@ export function createCompanionRoadmap(deps: CompanionRoadmapDeps): CompanionRoa
 
     "roadmap.schema": (principal, params) => {
       onlyKeys(params, ["boardId"]);
-      const boardId = stringOf(params, "boardId", false)?.trim() || ROADMAP_GLOBAL_BOARD_ID;
+      const boardId = boardIdOf(params);
       admit(principal);
       const access = viewerAccessOf(principal);
       const schema = readRoadmapSchema(store, access, { boardId });
@@ -477,7 +488,7 @@ export function createCompanionRoadmap(deps: CompanionRoadmapDeps): CompanionRoa
 
     "roadmap.views": (principal, params) => {
       onlyKeys(params, ["boardId"]);
-      const boardId = stringOf(params, "boardId", false)?.trim() || ROADMAP_GLOBAL_BOARD_ID;
+      const boardId = boardIdOf(params);
       admit(principal);
       const access = viewerAccessOf(principal);
       const views = readRoadmapViews(store, access, runtime.clock(), { boardId });
@@ -496,7 +507,8 @@ export function createCompanionRoadmap(deps: CompanionRoadmapDeps): CompanionRoa
       const key = keyOf(params);
       const title = stringOf(params, "title", true)!.trim();
       const body = stringOf(params, "body", false) ?? "";
-      const boardId = stringOf(params, "boardId", false)?.trim() || undefined;
+      const rawBoardId = stringOf(params, "boardId", false)?.trim();
+      const boardId = !rawBoardId || rawBoardId === "default" ? undefined : rawBoardId;
       const columnId = stringOf(params, "columnId", false)?.trim() || undefined;
       const parentItemId = stringOf(params, "parentItemId", false)?.trim() || null;
       const repo = stringOf(params, "repo", false)?.trim() || null;
@@ -734,10 +746,16 @@ export function createCompanionRoadmap(deps: CompanionRoadmapDeps): CompanionRoa
     },
 
     "roadmap.dep": (principal, params) => {
-      onlyKeys(params, ["itemId", "targetItemId", "kind", "action", "op", "idempotencyKey"]);
+      onlyKeys(params, ["itemId", "targetItemId", "otherItemId", "kind", "action", "op", "idempotencyKey"]);
       const key = keyOf(params);
       const itemId = stringOf(params, "itemId", true)!.trim();
-      const targetItemId = stringOf(params, "targetItemId", true)!.trim();
+      const rawTargetItemId = stringOf(params, "targetItemId", false);
+      const rawOtherItemId = stringOf(params, "otherItemId", false);
+      if (rawTargetItemId !== null && rawOtherItemId !== null && rawTargetItemId.trim() !== rawOtherItemId.trim()) {
+        refuse("invalid_params", "targetItemId and otherItemId must match");
+      }
+      const targetItemId = (rawTargetItemId ?? rawOtherItemId ?? "").trim();
+      if (!targetItemId) refuse("invalid_params", "targetItemId is required");
       const kindRaw = stringOf(params, "kind", true)!.trim();
       if (kindRaw !== "blocks" && kindRaw !== "relates") refuse("invalid_params", "kind must be blocks or relates");
       const actionRaw = (stringOf(params, "action", false) ?? stringOf(params, "op", false) ?? "").trim();
