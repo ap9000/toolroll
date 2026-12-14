@@ -109,9 +109,9 @@ struct AgentsModelsView: View {
                         }
                         Button(action: open) {
                             HStack {
-                                RowPin(lists[key] == .pinned)
                                 Label(recent.title, systemImage: Vocabulary.Symbols.thread)
                                 Spacer()
+                                RowPin(lists[key] == .pinned)
                                 if recent.thread == chat.thread { Image(systemName: Vocabulary.Symbols.selected) }
                             }
                             .frame(minHeight: 44)

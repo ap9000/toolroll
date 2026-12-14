@@ -30,6 +30,7 @@ struct ChatComposer: View {
     let onSend: () -> Void
     @State private var voice = VoiceInputController()
     @FocusState private var focused: Bool
+    @Environment(\.colorScheme) private var colorScheme
     @ScaledMetric(relativeTo: .body) private var arrowSize: CGFloat = 32
 
     private var count: Int { text.trimmingCharacters(in: .whitespacesAndNewlines).count }
@@ -129,7 +130,7 @@ struct ChatComposer: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(ToolrollTheme.ink)
                 .frame(width: 32, height: 32)
-                .background(Circle().fill(ToolrollTheme.surface))
+                .background(Circle().fill(colorScheme == .dark ? ToolrollTheme.surface : ToolrollTheme.raised))
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
@@ -147,14 +148,15 @@ struct ChatComposer: View {
 
 extension View {
     func composerFill() -> some View {
-        // System fills are translucent. Composite on a grouped cell, never the moving rows.
-        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
-        return background(ToolrollTheme.raised, in: shape)
-            .background(ToolrollTheme.surface, in: shape)
+        modifier(ComposerFill())
     }
 
-    func composerBar<Bar: View>(@ViewBuilder _ bar: () -> Bar) -> some View {
-        modifier(ComposerBar(bar: bar()))
+    func composerBar<Bar: View>(surface: Color = ToolrollTheme.paper, @ViewBuilder _ bar: @escaping () -> Bar) -> some View {
+        modifier(ComposerBar(surface: surface, bar: bar))
+    }
+
+    func softTopScrollEdge(_ surface: Color = ToolrollTheme.paper) -> some View {
+        modifier(SoftTopScrollEdge(surface: surface))
     }
 
     func composerDock() -> some View {
@@ -238,25 +240,87 @@ struct InlineComposer: View {
     }
 }
 
-private struct ComposerBar<Bar: View>: ViewModifier {
-    let bar: Bar
-    @Environment(\.accessibilityReduceTransparency) private var opaque
+private struct ComposerFill: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
 
-    @ViewBuilder func body(content: Content) -> some View {
-        if #available(iOS 26.0, *), !opaque {
-            content.safeAreaBar(edge: .bottom, spacing: 0) { bar }
-                .scrollEdgeEffectStyle(.soft, for: .bottom)
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
+        if colorScheme == .dark {
+            // System fills are translucent. Composite on a grouped cell, never the moving rows.
+            content
+                .background(ToolrollTheme.raised, in: shape)
+                .background(ToolrollTheme.surface, in: shape)
         } else {
-            content.safeAreaInset(edge: .bottom, spacing: 0) {
-                bar.background {
-                    if opaque {
-                        ToolrollTheme.paper.ignoresSafeArea(edges: .bottom)
-                    } else {
-                        Rectangle().fill(.thickMaterial)
+            // Light mode: pure grouped cell fill with a subtle floating shadow reads clearly on grouped paper.
+            content
+                .background(ToolrollTheme.surface, in: shape)
+                .shadow(color: .black.opacity(0.08), radius: 12, y: 3)
+        }
+    }
+}
+
+private struct ComposerBar<Bar: View>: ViewModifier {
+    let surface: Color
+    @ViewBuilder let bar: () -> Bar
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @State private var barHeight: CGFloat = 0
+
+    func body(content: Content) -> some View {
+        content.safeAreaInset(edge: .bottom, spacing: 0) {
+            bar()
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
+                .background(alignment: .bottom) {
+                    if barHeight > 1 {
+                        if opaque {
+                            surface.ignoresSafeArea(edges: .bottom)
+                        } else {
+                            VStack(spacing: 0) {
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: surface.opacity(0), location: 0),
+                                        .init(color: surface.opacity(0.72), location: 0.5),
+                                        .init(color: surface, location: 1),
+                                    ],
+                                    startPoint: .top,
+                                    endPoint: .bottom
+                                )
+                                .frame(height: 24)
+                                surface
+                            }
+                            .padding(.top, -14)
                             .ignoresSafeArea(edges: .bottom)
+                            .allowsHitTesting(false)
+                        }
                     }
                 }
+        }
+    }
+}
+
+private struct SoftTopScrollEdge: ViewModifier {
+    let surface: Color
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+
+    func body(content: Content) -> some View {
+        content.overlay(alignment: .top) {
+            VStack(spacing: 0) {
+                Color.clear
+                    .frame(height: 1)
+                    .background(surface.ignoresSafeArea(edges: .top))
+                if !opaque {
+                    LinearGradient(
+                        stops: [
+                            .init(color: surface, location: 0),
+                            .init(color: surface.opacity(0.72), location: 0.45),
+                            .init(color: surface.opacity(0), location: 1),
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                    .frame(height: 20)
+                }
             }
+            .allowsHitTesting(false)
         }
     }
 }

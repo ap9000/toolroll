@@ -122,6 +122,7 @@ struct WorkInboxView: View {
                 .listSectionSpacing(.compact)
                 .animation(reduceMotion ? nil : .snappy(duration: 0.4), value: appState.needsCount)
                 .contentMargins(.top, 12, for: .scrollContent)
+                .contentMargins(.bottom, 12, for: .scrollContent)
                 .environment(\.showsStaleData, appState.isOffline)
                 .refreshable {
                     guard !appState.isTerminal else { return }
@@ -135,6 +136,7 @@ struct WorkInboxView: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
             }
+            .softTopScrollEdge(ToolrollTheme.paper)
             .composerBar {
                 if !appState.isTerminal { homeComposer }
             }
@@ -437,13 +439,13 @@ struct WorkInboxView: View {
         let open = { showActivity = false; path.append(.task(row.id)) }
         return Button(action: open) {
             HStack {
-                RowPin(appState.lists["task:" + row.id] == .pinned)
                 WorkStatusSymbol(item.tone)
                 VStack(alignment: .leading) {
                     Text(item.title).font(.body.weight(.medium))
                     if let project = item.project { Text(project).font(.footnote).foregroundStyle(.secondary) }
                 }
                 Spacer(minLength: 0)
+                RowPin(appState.lists["task:" + row.id] == .pinned)
             }
             .frame(minHeight: 44)
             .contentShape(Rectangle())
@@ -484,6 +486,7 @@ struct WorkInboxView: View {
                 .textFieldStyle(.plain)
                 .accessibilityIdentifier("work.prompt")
                 .lineLimit(1...4)
+                .padding(.vertical, 10)
                 .frame(minHeight: 44)
                 .padding(.horizontal, 8)
             if promptFocused {
@@ -501,7 +504,7 @@ struct WorkInboxView: View {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.system(size: 30))
                     .symbolRenderingMode(.palette)
-                    .foregroundStyle(empty ? ToolrollTheme.paper : Color.white, empty ? ToolrollTheme.muted.opacity(0.35) : ToolrollTheme.ink)
+                    .foregroundStyle(empty ? ToolrollTheme.surface : ToolrollTheme.onInk, empty ? ToolrollTheme.muted.opacity(0.35) : ToolrollTheme.ink)
                     .animation(.snappy(duration: 0.18), value: empty)
                     .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
@@ -668,10 +671,12 @@ struct WorkInboxView: View {
 
     private func askLink(_ need: NeedRow) -> some View {
         let archived = filter == .archived
-        return HStack(alignment: .firstTextBaseline) {
-            RowPin(appState.lists[need.listKey] == .pinned)
-            NeedOnlyRow(need: need, onDismiss: appState.dismissHarnessProblem(needId:), onDecide: appState.openFlowDecision)
-        }
+        return NeedOnlyRow(
+            need: need,
+            pinned: !archived && appState.lists[need.listKey] == .pinned,
+            onDismiss: appState.dismissHarnessProblem(needId:),
+            onDecide: appState.openFlowDecision
+        )
         .modifier(ListActions(app: appState, id: need.listKey, title: need.title, link: appState.listURL(need.href),
                               archived: archived, canFile: appState.supportsLists,
                               deleteDetail: "Removes this request from your list. It stays unanswered and can be restored from Archived.") {
@@ -702,6 +707,7 @@ struct WorkInboxView: View {
 
     private func workSection(_ section: WorkSection) -> some View {
         let entries = section.entries
+        let hasHeader = !section.name.isEmpty || section.waiting || (appearance.swipeToDecide && section.reviewAll)
         return Section {
             ForEach(entries) { entry in
                 switch entry {
@@ -710,21 +716,23 @@ struct WorkInboxView: View {
                 }
             }
         } header: {
-            HStack(spacing: 6) {
-                Text(section.waiting ? "Needs you" : section.name)
-                if section.waiting {
-                    Text("\(entries.count)")
-                        .monospacedDigit()
-                        .foregroundStyle(ToolrollTheme.muted)
-                        .contentTransition(.numericText(countsDown: true))
-                        .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: entries.count)
-                }
-                Spacer()
-                if appearance.swipeToDecide && section.reviewAll {
-                    Button("Review all") { promptFocused = false; showDeck = true }
-                        .font(.subheadline)
-                        .textCase(nil)
-                        .accessibilityIdentifier("work.openDeck")
+            if hasHeader {
+                HStack(spacing: 6) {
+                    Text(section.waiting ? "Needs you" : section.name)
+                    if section.waiting {
+                        Text("\(entries.count)")
+                            .monospacedDigit()
+                            .foregroundStyle(ToolrollTheme.muted)
+                            .contentTransition(.numericText(countsDown: true))
+                            .animation(reduceMotion ? nil : .snappy(duration: 0.35), value: entries.count)
+                    }
+                    Spacer()
+                    if appearance.swipeToDecide && section.reviewAll {
+                        Button("Review all") { promptFocused = false; showDeck = true }
+                            .font(.subheadline)
+                            .textCase(nil)
+                            .accessibilityIdentifier("work.openDeck")
+                    }
                 }
             }
         }
@@ -959,15 +967,16 @@ struct WorkInboxView: View {
         let steps = appState.steps(row.id).value
         let tile = appState.liveTile(for: row.id)
         return NavigationLink(value: Route.task(row.id)) {
-            RowPin(filter != .archived && appState.lists["task:" + row.id] == .pinned)
             WorkRowCard(
                 row: row,
                 steps: steps,
                 diff: appState.diff(row.id).value,
                 liveTile: tile,
                 offline: appState.isOffline,
+                archived: filter == .archived,
                 notificationPreferences: appState.notificationPreferences
             )
+            RowPin(filter != .archived && appState.lists["task:" + row.id] == .pinned)
         }
         .listRowBackground(ToolrollTheme.surface)
         .accessibilityIdentifier("work.task.\(row.id)")
@@ -1297,9 +1306,11 @@ struct WorkRowCard: View {
     let diff: ResultDiff?
     var liveTile: LiveFleetTile? = nil
     var offline = false
+    var archived = false
     var notificationPreferences: NotificationStatePreferences = .default
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
 
+    private var isArchived: Bool { archived || row.archived != nil }
     private var paused: Bool { row.kind == .running && (liveTile?.isPaused == true || row.status.token.contains("paused")) }
 
     private var summary: String {
@@ -1312,7 +1323,7 @@ struct WorkRowCard: View {
     var body: some View {
         let tone = paused || (offline && row.kind == .running) ? WorkTone.neutral : row.workStatus(steps: steps)
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            if row.archived == nil && notificationPreferences.showsListBadge(for: tone) {
+            if !isArchived && notificationPreferences.showsListBadge(for: tone) {
                 StatusGlyph(tone: tone, size: 18)
             }
             VStack(alignment: .leading, spacing: 4) {
@@ -1322,7 +1333,7 @@ struct WorkRowCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 row.metadata(steps: steps, diff: diff, tile: liveTile, offline: offline)
                     .foregroundStyle(ToolrollTheme.muted)
-                if row.archived != nil {
+                if isArchived {
                     EmptyView()
                 } else if row.kind == .running && !paused && !offline && row.workStatus(steps: steps) == .live {
                     Text("Working").font(.footnote).foregroundStyle(ToolrollTheme.muted)
@@ -1343,7 +1354,7 @@ struct WorkRowCard: View {
 
     private var accessibilityDetails: String {
         let text = summary
-        let action = row.archived == nil && row.kind.isNeedsYou ? row.kind.word(for: row) : nil
+        let action = !isArchived && row.kind.isNeedsYou ? row.kind.word(for: row) : nil
         return [action, row.project, liveTile?.agentLabel].compactMap { $0 }
             .filter { !$0.isEmpty && !text.contains($0) }
             .joined(separator: ", ")
@@ -1496,6 +1507,7 @@ struct WorkProjectMenu: View {
 /// A waiting request that isn't a task.
 struct NeedOnlyRow: View {
     let need: NeedRow
+    var pinned = false
     var onDismiss: (@MainActor (String) async -> (ok: Bool, message: String))? = nil
     /// Opens a workflow card's decision; a refusal comes back as words.
     var onDecide: (@MainActor (NeedRow) async -> String?)? = nil
@@ -1536,6 +1548,7 @@ struct NeedOnlyRow: View {
                             .foregroundStyle(ToolrollTheme.muted)
                             .lineLimit(2)
                     }
+                    RowPin(pinned)
                     Image(systemName: "chevron.right")
                         .font(.footnote.weight(.semibold))
                         .foregroundStyle(.tertiary)
@@ -1562,6 +1575,9 @@ struct NeedOnlyRow: View {
             HomeDecisionLabel(title: need.title, decision: decision, action: nil,
                               metadata: WorkMetadata(nil, project: need.project, age: need.age),
                               tone: need.ask == .wrong ? .failed : .needs)
+                .overlay(alignment: .topTrailing) {
+                    RowPin(pinned).padding(.top, 2)
+                }
             if let quote = need.agentQuote {
                 let byLine = (quote.count ?? 1) > 1
                     ? "\(quote.attribution) (\(quote.count ?? 1) reports)"

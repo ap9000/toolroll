@@ -432,7 +432,7 @@ struct RoadmapView: View {
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(ToolrollTheme.ink)
                                     .textCase(nil)
-                                Text("\(group.totalCount)")
+                                Text("\(appState.usesDemoData ? ordered(group.items).count : group.totalCount)")
                                     .font(.caption2.monospacedDigit())
                                     .foregroundStyle(ToolrollTheme.muted)
                                 Spacer()
@@ -469,7 +469,7 @@ struct RoadmapView: View {
             .truncationMode(.tail)
     }
 
-    private func groupedRow(_ card: RoadmapCard, role: String) -> some View {
+    private func groupedRow(_ card: RoadmapCard, role: String, pinned: Bool = false, archived: Bool = false) -> some View {
         HStack(alignment: .top, spacing: 10) {
             RoadmapStatusGlyph(role: role, needsYou: card.needsYou)
                 .padding(.top, 2)
@@ -482,8 +482,18 @@ struct RoadmapView: View {
                 roadmapMeta(card)
             }
             Spacer(minLength: 4)
-            RoadmapPriorityBars(priority: card.priority)
-                .padding(.top, 4)
+            HStack(spacing: 6) {
+                if archived {
+                    Image(systemName: "archivebox")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("Archived")
+                } else {
+                    RowPin(pinned)
+                }
+                RoadmapPriorityBars(priority: card.priority)
+            }
+            .padding(.top, 4)
         }
         .padding(.vertical, 3)
         .accessibilityElement(children: .combine)
@@ -564,15 +574,11 @@ struct RoadmapView: View {
     private func cardButton(_ card: RoadmapCard, board: RoadmapBoardResponse, role: String, boardLayout: Bool) -> some View {
         let key = "roadmap:" + card.id
         let archived = card.archivedAt != nil || (appState.usesDemoData && appState.lists[key].hidden)
+        let pinned = !archived && appState.lists[key] == .pinned
         return Button { path.append(.item(card.id)) } label: {
-            HStack {
-                if archived {
-                    Image(systemName: "archivebox").accessibilityLabel("Archived")
-                } else {
-                    RowPin(appState.lists[key] == .pinned)
-                }
-                if boardLayout { RoadmapBoardCardView(card: card, columnRole: role) }
-                else { groupedRow(card, role: role) }
+            Group {
+                if boardLayout { RoadmapBoardCardView(card: card, columnRole: role, pinned: pinned, archived: archived) }
+                else { groupedRow(card, role: role, pinned: pinned, archived: archived) }
             }
             .contentShape(Rectangle())
         }

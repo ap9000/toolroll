@@ -137,6 +137,7 @@ struct LeadChatView: View {
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(ToolrollTheme.content)
+                .softTopScrollEdge(ToolrollTheme.content)
                 // A tap anywhere on the conversation (or its empty, loading or offline state) puts the keyboard away,
                 // as in Messages. Simultaneous, so links, cards and buttons still get the same tap.
                 .contentShape(Rectangle())
@@ -402,8 +403,7 @@ struct LeadChatView: View {
         return lists.ordered(choices.filter { lists[$0.key].hidden == archived }, id: \.key)
     }
 
-    private func icon(_ choice: ThreadChoice) -> String {
-        if appState.lists[choice.key] == .pinned { return "pin.fill" }
+    private func threadIcon(_ choice: ThreadChoice) -> String {
         switch choice.thread {
         case .lead: return "bubble.left.and.bubble.right"
         case .project: return "folder"
@@ -412,22 +412,41 @@ struct LeadChatView: View {
         }
     }
 
+    private func icon(_ choice: ThreadChoice) -> String {
+        if appState.lists[choice.key] == .pinned { return "pin.fill" }
+        return threadIcon(choice)
+    }
+
     private var conversationList: some View {
         let choices = visible(currentChoices + taskThreads + earlierChoices, archived: showArchived)
         return NavigationStack {
             List {
-                Picker("Show", selection: $showArchived) {
-                    Text("Conversations").tag(false)
-                    Text("Archived").tag(true)
+                Section {
+                    Picker("Show", selection: $showArchived) {
+                        Text("Conversations").tag(false)
+                        Text("Archived").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(EdgeInsets())
                 }
-                .pickerStyle(.segmented).listRowBackground(Color.clear).listRowInsets(EdgeInsets())
                 if choices.isEmpty {
-                    ContentUnavailableView(showArchived ? "Nothing archived" : "No conversations", systemImage: "bubble.left.and.bubble.right")
-                }
-                ForEach(choices, id: \.thread) { choice in
-                    conversationRow(choice)
+                    Section {
+                        ContentUnavailableView(showArchived ? "Nothing archived" : "No conversations", systemImage: "bubble.left.and.bubble.right")
+                            .listRowBackground(Color.clear)
+                            .listRowSeparator(.hidden)
+                    }
+                } else {
+                    Section {
+                        ForEach(choices, id: \.thread) { choice in
+                            conversationRow(choice)
+                        }
+                    }
                 }
             }
+            .listStyle(.insetGrouped)
+            .listSectionSpacing(.compact)
             .navigationTitle("Conversations")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { showConversations = false } }
@@ -451,16 +470,18 @@ struct LeadChatView: View {
                     if appState.lists[choice.key] == .deleted {
                         Image(systemName: "trash").accessibilityLabel("Deleted")
                     } else {
-                        Image(systemName: icon(choice))
+                        Image(systemName: threadIcon(choice))
                     }
                 }
                 Spacer()
+                RowPin(!showArchived && appState.lists[choice.key] == .pinned)
                 if choice.thread == chat.thread { Image(systemName: "checkmark").accessibilityLabel("Current") }
             }
             .frame(minHeight: 44)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("lead.conversation." + choice.thread.key)
         .modifier(ListActions(app: appState, id: choice.key, title: choice.title,
                               link: CompanionHandoff.chatURL(consoleUrl: appState.consoleUrl, thread: choice.thread),
                               archived: showArchived,
@@ -964,20 +985,43 @@ private struct EndOvershootFix18: ViewModifier {
     }
 }
 
-/// The keyboard and the composer don't resize the conversation: they deepen its bottom inset. When that inset grows while
-/// the end of the conversation was in view, this scrolls the end back into view above it, as Messages does.
+/// The keyboard and the composer either deepen the bottom inset or shrink the visible viewport. When either happens
+/// while the end of the conversation was in view, this scrolls the end back into view above it, as Messages does.
 private struct KeepsEndInView: ViewModifier {
     let scrollToEnd: () -> Void
     @State private var keyboardPinned = false
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
-            content.onScrollGeometryChange(for: EndState.self) { geometry in
-                EndState(inset: geometry.contentInsets.bottom,
-                         gap: geometry.contentSize.height - (geometry.contentOffset.y + geometry.contentInsets.top + geometry.containerSize.height))
-            } action: { old, new in
-                if new.inset > old.inset + 1 && old.gap < 80 { withAnimation(interactionSpring) { scrollToEnd() } }
-            }
+            content
+                .onScrollPhaseChange { _, phase in
+                    if phase == .interacting { keyboardPinned = false }
+                }
+                .onScrollGeometryChange(for: EndState.self) { geometry in
+                    let visibleBottom = geometry.contentOffset.y + geometry.contentInsets.top + geometry.containerSize.height
+                    return EndState(
+                        inset: geometry.contentInsets.bottom,
+                        viewport: geometry.containerSize.height,
+                        gap: geometry.contentSize.height - visibleBottom
+                    )
+                } action: { old, new in
+                    let shrank = new.inset > old.inset + 1 || new.viewport < old.viewport - 1
+                    if shrank && (old.gap < 80 || keyboardPinned) {
+                        keyboardPinned = true
+                        withAnimation(interactionSpring) { scrollToEnd() }
+                    } else if !shrank && new.gap >= 80 {
+                        keyboardPinned = false
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                    if keyboardPinned {
+                        withAnimation(interactionSpring) { scrollToEnd() }
+                        keyboardPinned = false
+                    }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+                    keyboardPinned = false
+                }
         } else {
             content
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardPinned = true }
@@ -990,6 +1034,7 @@ private struct KeepsEndInView: ViewModifier {
 
     private struct EndState: Equatable {
         let inset: CGFloat
+        let viewport: CGFloat
         let gap: CGFloat
     }
 }

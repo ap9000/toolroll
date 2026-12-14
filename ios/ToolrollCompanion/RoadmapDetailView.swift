@@ -84,6 +84,8 @@ struct RoadmapBoardCardView: View {
     let card: RoadmapCard
     let columnRole: String
     var isSelected: Bool = false
+    var pinned: Bool = false
+    var archived: Bool = false
     @Environment(\.toolrollAppearance) private var appearance
 
     var body: some View {
@@ -97,6 +99,16 @@ struct RoadmapBoardCardView: View {
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                if archived {
+                    Image(systemName: "archivebox")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 3)
+                        .accessibilityLabel("Archived")
+                } else if pinned {
+                    RowPin(true)
+                        .padding(.top, 3)
+                }
                 if card.priority > 0 {
                     RoadmapPriorityBars(priority: card.priority)
                         .padding(.top, 3)
@@ -602,9 +614,10 @@ struct RoadmapDetailView: View {
                 Section("Sub-items (\(detail.item.subItemsDone)/\(detail.item.subItemsTotal))") {
                     ForEach(lists.ordered(children) { "roadmap:" + $0.id }) { sub in
                         NavigationLink(value: RoadmapRoute.item(sub.id)) {
-                            RowPin(lists["roadmap:" + sub.id] == .pinned)
                             RoadmapStatusGlyph(role: detail.columns.first(where: { $0.id == sub.columnId })?.role ?? "inbox")
                             Text(sub.title)
+                            Spacer(minLength: 0)
+                            RowPin(lists["roadmap:" + sub.id] == .pinned)
                         }
                         .modifier(RoadmapRowActions(appState: appState, card: sub, canEdit: detail.canEdit,
                                                     archived: false, request: reloadRequest, parent: itemId) {

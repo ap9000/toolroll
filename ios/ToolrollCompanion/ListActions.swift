@@ -33,49 +33,54 @@ struct ListActions<Extra: View, Preview: View>: ViewModifier {
     func body(content: Content) -> some View {
         context(content)
             .accessibilityActions { menu }
-            .swipeActions(edge: .leading) { pin }
+            .swipeActions(edge: .leading) { pinButton.tint(.orange) }
             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                 if canFile && canSwipe && app.canRunActions {
-                    archive(swipe: true)
+                    archiveButton(swipe: true).tint(.blue)
                     if !archived {
                         Button("Delete", systemImage: "trash") { confirming = true }.tint(.red)
                     }
                 }
             }
-            .confirmationDialog("Delete “\(title)”?", isPresented: $confirming, titleVisibility: .visible) {
+            .alert("Delete “\(title)”?", isPresented: $confirming) {
                 Button("Delete", role: .destructive) { apply(.delete) }
                 Button("Cancel", role: .cancel) {}
             } message: { Text(deleteDetail) }
-            .alert("Couldn’t change this item", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
-                Button("OK", role: .cancel) {}
-            } message: { Text(failure ?? "") }
+            .background {
+                Color.clear
+                    .alert("Couldn’t change this item", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+                        Button("OK", role: .cancel) {}
+                    } message: { Text(failure ?? "") }
+            }
     }
 
-    @ViewBuilder private var pin: some View {
+    @ViewBuilder private var pinButton: some View {
         if canPin && app.supportsLists && app.canRunActions && !archived {
             Button(pinned ? "Unpin" : "Pin", systemImage: pinned ? "pin.slash" : "pin") {
                 let state: ListState = pinned ? .normal : .pinned
                 perform { try await app.setListItem(id, to: state) }
-            }.tint(.orange)
+            }
         }
     }
 
-    private func archive(swipe: Bool) -> some View {
+    private func archiveButton(swipe: Bool) -> some View {
         Button(archived ? "Restore" : "Archive", systemImage: archived ? "arrow.uturn.backward" : "archivebox") {
             apply(archived ? .restore : .archive, swipe: swipe)
-        }.tint(.blue)
+        }
     }
 
     @ViewBuilder private var menu: some View {
         extra()
-        pin
+        pinButton
         if let link {
             Button("Copy link", systemImage: "link") { UIPasteboard.general.url = link }
         }
         if canFile && app.canRunActions {
-            archive(swipe: false)
+            archiveButton(swipe: false)
             if !archived {
+                Divider()
                 Button("Delete", systemImage: "trash", role: .destructive) { confirming = true }
+                    .tint(.red)
             }
         }
     }
@@ -115,7 +120,7 @@ struct RowPin: View {
     init(_ pinned: Bool) { self.pinned = pinned }
     var body: some View {
         if pinned {
-            Image(systemName: "pin.fill").font(.footnote)
+            Image(systemName: "pin.fill").font(.caption)
                 .foregroundStyle(.secondary).accessibilityLabel("Pinned")
         }
     }
