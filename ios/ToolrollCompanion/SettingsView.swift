@@ -396,19 +396,22 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
             }
         }
-        ForEach(WorkStatusKind.allCases) { kind in
-            Section {
-                Toggle("List badge", isOn: notificationBinding(kind, \.listBadge))
-                Toggle("Notification", isOn: notificationBinding(kind, \.systemNotification))
-                Toggle("App badge", isOn: notificationBinding(kind, \.appBadge))
-                Toggle("Sound", isOn: notificationBinding(kind, \.sound))
-            } header: {
-                HStack(spacing: 6) {
-                    StatusGlyph(state: kind, animate: false)
-                    Text(kind.title)
+        // Only what this iPhone can honour. The Mac decides which pushes it sends, and iOS shows them as they arrive:
+        // per-state alert, sound and badge choices would only hold while the app is open, so they aren't offered here.
+        Section {
+            ForEach(WorkStatusKind.allCases) { kind in
+                Toggle(isOn: notificationBinding(kind, \.listBadge)) {
+                    Label {
+                        Text(kind.title)
+                    } icon: {
+                        StatusGlyph(state: kind, animate: false)
+                    }
                 }
-                .textCase(nil)
             }
+        } header: {
+            Text("Status in lists")
+        } footer: {
+            Text("These choose which states show a symbol in your lists. Needs you and Error alerts always reach this iPhone. Done and Working updates arrive as normal pushes unless Only when something needs me is on. Banners and sounds are set in Notification settings.")
         }
     }
 

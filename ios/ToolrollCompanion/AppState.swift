@@ -5,7 +5,6 @@ import Observation
 import ToolrollCompanionCore
 import struct ToolrollShared.AppearancePreference
 import UIKit
-import UserNotifications
 
 /// Where one screen's data stands. `value` survives a failed refresh, so cached data stays visible (dimmed).
 enum LoadPhase: Equatable {
@@ -1381,7 +1380,6 @@ final class CompanionAppState {
             c.needsCount = page.needsCount
             for row in page.rows { c.rows[row.id] = row }
             cache = c
-            syncAppBadge()
             noteSuccess()
         } catch let error as CompanionRPCError where error.code == "not_found" && asked.project != nil {
             // The project went out of view (removed, or this account lost it): back to every project.
@@ -1430,7 +1428,6 @@ final class CompanionAppState {
             c.needsCount = next.needsCount
             for row in next.rows { c.rows[row.id] = row }
             cache = c
-            syncAppBadge()
             noteSuccess()
         } catch let error as CompanionRPCError where error.code == CompanionRPCError.invalidCursor {
             // The cursor expired: start over from page 1 (only while this is still the list it was read for).
@@ -1947,33 +1944,9 @@ final class CompanionAppState {
             Task { await syncPushTokens() }
         }
     }
+    /// Which states show their glyph in lists (iPhone-local). Push alerts, sounds and the app badge come from the Mac.
     var notificationPreferences = NotificationStatePreferences.load() {
-        didSet {
-            notificationPreferences.save()
-            syncAppBadge()
-        }
-    }
-
-    func syncAppBadge() {
-        guard !isDemoMode else { return }
-        let rows = Array(cache.rows.values)
-        var total = 0
-        if notificationPreferences.needsYou.appBadge {
-            let rowNeeds = rows.filter { $0.workStatus(steps: cache.steps[$0.id]?.value).statusKind == .needsYou }.count
-            total += max(rowNeeds, cache.needsCount ?? 0)
-        }
-        if notificationPreferences.error.appBadge {
-            total += rows.filter { $0.workStatus(steps: cache.steps[$0.id]?.value).statusKind == .error }.count
-        }
-        if notificationPreferences.done.appBadge {
-            total += rows.filter { $0.workStatus(steps: cache.steps[$0.id]?.value).statusKind == .done }.count
-        }
-        if notificationPreferences.working.appBadge {
-            total += rows.filter { $0.workStatus(steps: cache.steps[$0.id]?.value).statusKind == .working }.count
-        }
-        Task {
-            try? await UNUserNotificationCenter.current().setBadgeCount(max(0, total))
-        }
+        didSet { notificationPreferences.save() }
     }
     var pushPreferencePending = false
 
