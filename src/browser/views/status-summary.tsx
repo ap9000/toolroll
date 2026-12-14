@@ -5,28 +5,22 @@
  * exact technical reasons sit behind More. */
 import { StatusGlyph, type GlyphKind } from "../ui/status-glyph.js";
 import { PostForm } from "../ui/index.js";
-import { AlertTriangle, Check, Circle, CircleDot, X } from "lucide-react";
 import type { ReactNode } from "react";
 import { type DetailMark, type HeadlineTone, type StatusDetail, type TaskStatus } from "../../task-status.js";
 import { Button, cn } from "../ui/index.js";
 
-const HEADLINE_DOT: Record<HeadlineTone, string> = {
-  neutral: "bg-muted-foreground", live: "bg-info", attention: "bg-attention",
-  ready: "bg-transparent ring-2 ring-inset ring-success", success: "bg-success", danger: "bg-destructive",
-};
-
 const MARK_ICON: Record<DetailMark, ReactNode> = {
-  ok: <Check className="size-3.5 text-success" aria-hidden="true" />,
-  running: <CircleDot className="size-3.5 text-info" aria-hidden="true" />,
-  none: <Circle className="size-3 text-muted-foreground" aria-hidden="true" />,
-  note: <AlertTriangle className="size-3.5 text-muted-foreground" aria-hidden="true" />,
-  failed: <X className="size-3.5 text-destructive" aria-hidden="true" />,
+  ok: <StatusGlyph kind="done" />,
+  running: <StatusGlyph kind="building" />,
+  none: null,
+  note: <StatusGlyph kind="decide" />,
+  failed: <StatusGlyph kind="failed" />,
 };
 
 export function StatusHeadline({ status, as = "h2" }: { status: TaskStatus; as?: "h2" | "h3" }) {
   const Tag = as;
-  return <Tag className="flex items-center gap-2.5 text-lg font-semibold leading-snug" data-headline={status.headline}>
-    <span aria-hidden="true" className={cn("size-2.5 shrink-0 rounded-full", HEADLINE_DOT[status.tone])} />{status.headline}
+  return <Tag className="flex items-center gap-2 text-lg font-semibold leading-snug" data-headline={status.headline}>
+    <StatusGlyph kind={HEADLINE_GLYPH[status.tone]} />{status.headline}
   </Tag>;
 }
 

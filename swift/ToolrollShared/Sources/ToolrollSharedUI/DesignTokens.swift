@@ -68,7 +68,7 @@ public enum DesignTokens {
     #else
     public static let focus = Color(uiColor: .systemBlue)
     #endif
-    public static let statusNeeds = Color.primary
+    public static let statusNeeds = Color.yellow
     public static let statusWorking = Color.blue
     public static let statusDone = Color.green
     public static let statusFailed = Color.red
@@ -77,6 +77,8 @@ public enum DesignTokens {
     #else
     public static let statusNeutral = Color(uiColor: .tertiaryLabel)
     #endif
+    public static let statusOnFill = asset("statusOnFill", light: 0xffffff, dark: 0xffffff)
+    public static let statusOnNeeds = asset("statusOnNeeds", light: 0x1d1d1f, dark: 0x1c1c1e)
     public static let diffAdded = Color.green
     public static let diffRemoved = Color.red
     public static let diffAddedFill = Color.green.opacity(0.15)
@@ -317,22 +319,22 @@ public enum Vocabulary {
     }
     public enum Status {
         public static let queued = Mark(word: "Queued", sf: "clock", web: "clock", tui: "…", role: "status.neutral", filled: false)
-        public static let planning = Mark(word: "Planning", sf: "circle.dotted", web: "loader-circle", tui: "◐◓◑◒", role: "status.working", filled: false)
-        public static let needsYou = Mark(word: "Needs you", sf: "exclamationmark.circle.fill", web: "alert-circle", tui: "!", role: "status.needs", filled: true)
+        public static let planning = Mark(word: "Planning", sf: "ellipsis", web: "status-working", tui: "◐◓◑◒", role: "status.working", filled: true)
+        public static let needsYou = Mark(word: "Needs you", sf: "hand.raised.fill", web: "status-needs", tui: "!", role: "status.needs", filled: true)
         public static let waiting = Mark(word: "Waiting", sf: "clock", web: "clock", tui: "…", role: "status.neutral", filled: false)
-        public static let building = Mark(word: "Building", sf: "circle.dotted", web: "loader-circle", tui: "◐◓◑◒", role: "status.working", filled: false)
-        public static let ready = Mark(word: "Ready", sf: "checkmark.circle", web: "check-circle", tui: "✓", role: "status.done", filled: false)
-        public static let complete = Mark(word: "Complete", sf: "checkmark.circle.fill", web: "check-circle", tui: "✔", role: "status.done", filled: true)
-        public static let failed = Mark(word: "Failed", sf: "xmark.circle.fill", web: "x-circle", tui: "✗", role: "status.failed", filled: true)
+        public static let building = Mark(word: "Building", sf: "ellipsis", web: "status-working", tui: "◐◓◑◒", role: "status.working", filled: true)
+        public static let ready = Mark(word: "Ready", sf: "checkmark", web: "status-done", tui: "✓", role: "status.done", filled: true)
+        public static let complete = Mark(word: "Complete", sf: "checkmark", web: "status-done", tui: "✔", role: "status.done", filled: true)
+        public static let failed = Mark(word: "Failed", sf: "exclamationmark.triangle", web: "status-error", tui: "✗", role: "status.failed", filled: true)
         public static let notInstalled = Mark(word: "Not installed", sf: "minus.circle", web: "minus-circle", tui: "–", role: "status.neutral", filled: false)
         public static let stopped = Mark(word: "Stopped", sf: "pause.circle", web: "pause-circle", tui: "■", role: "status.neutral", filled: false)
     }
     public enum Marks {
         public static let unread = Mark(word: "Unread", sf: "circle.fill", web: "circle", tui: "•", role: "tint", filled: true)
-        public static let permission = Mark(word: "Permission needed", sf: "hand.raised.fill", web: "hand", tui: "✋", role: "status.needs", filled: true)
-        public static let passed = Mark(word: "Passed", sf: "checkmark", web: "check", tui: "✓", role: "status.done", filled: false)
-        public static let failed = Mark(word: "Failed", sf: "xmark", web: "x", tui: "✗", role: "status.failed", filled: false)
-        public static let running = Mark(word: "Running", sf: "circle.dotted", web: "loader-circle", tui: "◐◓◑◒", role: "status.working", filled: false)
+        public static let permission = Mark(word: "Permission needed", sf: "hand.raised.fill", web: "status-needs", tui: "✋", role: "status.needs", filled: true)
+        public static let passed = Mark(word: "Passed", sf: "checkmark", web: "status-done", tui: "✓", role: "status.done", filled: true)
+        public static let failed = Mark(word: "Failed", sf: "exclamationmark.triangle", web: "status-error", tui: "✗", role: "status.failed", filled: true)
+        public static let running = Mark(word: "Running", sf: "ellipsis", web: "status-working", tui: "◐◓◑◒", role: "status.working", filled: true)
     }
     public enum Groups {
         public static let blocked = "Blocked"

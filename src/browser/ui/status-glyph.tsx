@@ -1,13 +1,18 @@
-import { VOCABULARY } from "../../design/vocabulary.js";
-import { KIcon } from "./kit/index.js";
+import type { StatusState } from "../../design/kit.js";
+import { RowStatusGlyph } from "./kit/index.js";
 
-const { status } = VOCABULARY;
-const marks = {
-  decide: status.needsYou, review: status.ready, building: status.building,
-  unblock: status.failed, failed: status.failed, done: status.complete, idle: status.waiting,
+const GLYPH_STATE: Record<GlyphKind, StatusState> = {
+  decide: "needs",
+  review: "done",
+  building: "working",
+  unblock: "error",
+  failed: "error",
+  done: "done",
+  idle: "idle",
 };
-export type GlyphKind = keyof typeof marks;
+
+export type GlyphKind = "decide" | "review" | "building" | "unblock" | "failed" | "done" | "idle";
 
 export function StatusGlyph({ kind, className = "" }: { kind: GlyphKind; className?: string }) {
-  return <KIcon small mark={marks[kind]} className={className} />;
+  return <RowStatusGlyph tone="" state={GLYPH_STATE[kind]} small className={className} />;
 }

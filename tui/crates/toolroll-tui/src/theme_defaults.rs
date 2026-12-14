@@ -7,7 +7,7 @@ pub fn light() -> Palette {
         Role::Line => "#d4d4d4",
         Role::Selection => "#d4d4d4",
         Role::SelectionInk => "#171717",
-        Role::NeedsYou => "#171717",
+        Role::NeedsYou => "#b46900",
         Role::Running => "#0d74ce",
         Role::Passed => "#218358",
         Role::Failed => "#c4320a",
@@ -30,7 +30,7 @@ pub fn dark() -> Palette {
         Role::Line => "#363636",
         Role::Selection => "#3a3a3a",
         Role::SelectionInk => "#ededed",
-        Role::NeedsYou => "#ededed",
+        Role::NeedsYou => "#ffd60a",
         Role::Running => "#70b8ff",
         Role::Passed => "#3dd68c",
         Role::Failed => "#ff977d",
@@ -53,7 +53,7 @@ pub fn high_contrast() -> Palette {
         Role::Line => "#a3a3a3",
         Role::Selection => "#ffffff",
         Role::SelectionInk => "#000000",
-        Role::NeedsYou => "#ffffff",
+        Role::NeedsYou => "#ffd60a",
         Role::Running => "#8ec8ff",
         Role::Passed => "#5ff0a8",
         Role::Failed => "#ffa08a",
@@ -90,22 +90,22 @@ pub struct Mark {
 }
 pub mod status {
     pub const QUEUED: super::Mark = super::Mark { word: "Queued", sf: "clock", web: "clock", tui: "…", role: super::Role::Muted, filled: false };
-    pub const PLANNING: super::Mark = super::Mark { word: "Planning", sf: "circle.dotted", web: "loader-circle", tui: "◐◓◑◒", role: super::Role::Running, filled: false };
-    pub const NEEDS_YOU: super::Mark = super::Mark { word: "Needs you", sf: "exclamationmark.circle.fill", web: "alert-circle", tui: "!", role: super::Role::NeedsYou, filled: true };
+    pub const PLANNING: super::Mark = super::Mark { word: "Planning", sf: "ellipsis", web: "status-working", tui: "◐◓◑◒", role: super::Role::Running, filled: true };
+    pub const NEEDS_YOU: super::Mark = super::Mark { word: "Needs you", sf: "hand.raised.fill", web: "status-needs", tui: "!", role: super::Role::NeedsYou, filled: true };
     pub const WAITING: super::Mark = super::Mark { word: "Waiting", sf: "clock", web: "clock", tui: "…", role: super::Role::Muted, filled: false };
-    pub const BUILDING: super::Mark = super::Mark { word: "Building", sf: "circle.dotted", web: "loader-circle", tui: "◐◓◑◒", role: super::Role::Running, filled: false };
-    pub const READY: super::Mark = super::Mark { word: "Ready", sf: "checkmark.circle", web: "check-circle", tui: "✓", role: super::Role::Passed, filled: false };
-    pub const COMPLETE: super::Mark = super::Mark { word: "Complete", sf: "checkmark.circle.fill", web: "check-circle", tui: "✔", role: super::Role::Passed, filled: true };
-    pub const FAILED: super::Mark = super::Mark { word: "Failed", sf: "xmark.circle.fill", web: "x-circle", tui: "✗", role: super::Role::Failed, filled: true };
+    pub const BUILDING: super::Mark = super::Mark { word: "Building", sf: "ellipsis", web: "status-working", tui: "◐◓◑◒", role: super::Role::Running, filled: true };
+    pub const READY: super::Mark = super::Mark { word: "Ready", sf: "checkmark", web: "status-done", tui: "✓", role: super::Role::Passed, filled: true };
+    pub const COMPLETE: super::Mark = super::Mark { word: "Complete", sf: "checkmark", web: "status-done", tui: "✔", role: super::Role::Passed, filled: true };
+    pub const FAILED: super::Mark = super::Mark { word: "Failed", sf: "exclamationmark.triangle", web: "status-error", tui: "✗", role: super::Role::Failed, filled: true };
     pub const NOT_INSTALLED: super::Mark = super::Mark { word: "Not installed", sf: "minus.circle", web: "minus-circle", tui: "–", role: super::Role::Muted, filled: false };
     pub const STOPPED: super::Mark = super::Mark { word: "Stopped", sf: "pause.circle", web: "pause-circle", tui: "■", role: super::Role::Muted, filled: false };
 }
 pub mod marks {
     pub const UNREAD: super::Mark = super::Mark { word: "Unread", sf: "circle.fill", web: "circle", tui: "•", role: super::Role::Running, filled: true };
-    pub const PERMISSION: super::Mark = super::Mark { word: "Permission needed", sf: "hand.raised.fill", web: "hand", tui: "✋", role: super::Role::NeedsYou, filled: true };
-    pub const PASSED: super::Mark = super::Mark { word: "Passed", sf: "checkmark", web: "check", tui: "✓", role: super::Role::Passed, filled: false };
-    pub const FAILED: super::Mark = super::Mark { word: "Failed", sf: "xmark", web: "x", tui: "✗", role: super::Role::Failed, filled: false };
-    pub const RUNNING: super::Mark = super::Mark { word: "Running", sf: "circle.dotted", web: "loader-circle", tui: "◐◓◑◒", role: super::Role::Running, filled: false };
+    pub const PERMISSION: super::Mark = super::Mark { word: "Permission needed", sf: "hand.raised.fill", web: "status-needs", tui: "✋", role: super::Role::NeedsYou, filled: true };
+    pub const PASSED: super::Mark = super::Mark { word: "Passed", sf: "checkmark", web: "status-done", tui: "✓", role: super::Role::Passed, filled: true };
+    pub const FAILED: super::Mark = super::Mark { word: "Failed", sf: "exclamationmark.triangle", web: "status-error", tui: "✗", role: super::Role::Failed, filled: true };
+    pub const RUNNING: super::Mark = super::Mark { word: "Running", sf: "ellipsis", web: "status-working", tui: "◐◓◑◒", role: super::Role::Running, filled: true };
 }
 pub mod groups {
     pub const BLOCKED: &str = "Blocked";

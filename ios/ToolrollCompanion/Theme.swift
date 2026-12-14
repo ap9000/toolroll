@@ -6,6 +6,7 @@ import ToolrollSharedUI
 import WidgetKit
 
 typealias RelativeTime = ToolrollShared.RelativeTime
+typealias StatusGlyph = ToolrollSharedUI.StatusGlyph
 
 @Observable
 final class ToolrollAppearance: @unchecked Sendable {
