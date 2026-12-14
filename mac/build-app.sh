@@ -74,6 +74,10 @@ fi
 echo "==> Checking the Canvas capture script built into the app..."
 "$SCRIPT_DIR/scripts/embed-canvas-capture.sh" --check
 
+if [[ -n "${TOOLROLL_GHOSTTY_VENDOR:-}" ]]; then
+  "$SCRIPT_DIR/scripts/seed-ghostty.sh" "$TOOLROLL_GHOSTTY_VENDOR"
+fi
+
 SWIFT_BUILD_ARGS=(-c release)
 if [[ "$PREPARE_VERIFICATION" -eq 1 ]]; then
   if [[ "$REQUIRE_SIGNING" -eq 1 || -n "$PAIRING_PROFILE" ]]; then
@@ -113,6 +117,13 @@ cp "$REPO_ROOT/THIRD_PARTY_NOTICES.md" "$RESOURCES_DIR/"
 
 cp "$BIN_PATH" "$MACOS_DIR/ToolrollApp"
 chmod +x "$MACOS_DIR/ToolrollApp"
+
+ghostty_bundles=("$BIN_DIR"/*_GhosttyTerminal.bundle)
+if [[ ${#ghostty_bundles[@]} -ne 1 || ! -d "${ghostty_bundles[0]}" ]]; then
+  echo "error: expected one GhosttyTerminal resource bundle in $BIN_DIR" >&2
+  exit 1
+fi
+ditto "${ghostty_bundles[0]}" "$RESOURCES_DIR/$(basename "${ghostty_bundles[0]}")"
 
 ICON_SRC="$SCRIPT_DIR/Assets/AppIcon.icns"
 if [[ -f "$ICON_SRC" ]]; then

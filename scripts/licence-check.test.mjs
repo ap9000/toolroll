@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { check, crates, npmPackages, permits, swiftPackages } from "./licence-check.mjs";
@@ -33,4 +34,16 @@ await test("no Swift pin can declare itself approved", () => {
   const pin = { identity: "unknown", location: "fixture", state: { revision: "a".repeat(40) }, license: "MIT" };
   assert.throws(() => check(swiftPackages({ version: 3, pins: [pin] })), /unknown licence/);
   assert.throws(() => swiftPackages({ version: 2, pins: [{ ...pin, state: { branch: "main" } }] }));
+});
+
+await test("renderer pins require the reviewed revision and source together", () => {
+  const lock = JSON.parse(readFileSync(new URL("../mac/Package.resolved", import.meta.url), "utf8"));
+  for (const identity of ["libghostty-spm", "displaylink"]) {
+    const pin = lock.pins.find(p => p.identity === identity);
+    assert.ok(pin);
+    const verify = candidate => check(swiftPackages({ version: lock.version, pins: [candidate] }));
+    verify(pin);
+    assert.throws(() => verify({ ...pin, location: "https://example.org/fork.git" }), /unknown licence/);
+    assert.throws(() => verify({ ...pin, state: { ...pin.state, revision: "0".repeat(40) } }), /unknown licence/);
+  }
 });

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -21,6 +21,8 @@ const exceptions = new Map([
 // SwiftPM records no licence. Match the reviewed source AND commit, including transitive pins.
 // A new row also needs its notice in THIRD_PARTY_NOTICES.md.
 const swiftLicences = new Map([
+  [JSON.stringify(["swift:displaylink@41bea2661e04bebcb1c4f15fc0b6197850100fdd", "https://github.com/Lakr233/DisplayLink.git"]), "MIT"],
+  [JSON.stringify(["swift:libghostty-spm@54ceb7386c124b215b90793d21d7157bfac7e797", "https://github.com/Lakr233/libghostty-spm.git"]), "MIT"],
   [JSON.stringify(["swift:axorcist@192906f44700948e29c3568d32c685c19516d190", "https://github.com/openclaw/AXorcist.git"]), "MIT"],
   [JSON.stringify(["swift:commander@e8572b84fae01c250d2d54396825a1adf052cb51", "https://github.com/steipete/Commander.git"]), "MIT"],
   [JSON.stringify(["swift:swift-log@c7413d967b97aae67c46452bf7645bdb7b200e8e", "https://github.com/apple/swift-log.git"]), "Apache-2.0"],
@@ -103,6 +105,8 @@ export function check(rows) {
 function main() {
   const npm = npmPackages(read("package-lock.json"));
   const swift = swiftPackages(read("mac/Package.resolved"));
+  const companion = "ios/ToolrollCompanion.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved";
+  if (existsSync(resolve(root, companion))) swift.push(...swiftPackages(read(companion)));
   check([...npm, ...swift]);
   console.log(`Checked ${npm.length} production npm packages and ${swift.length} SwiftPM pins.`);
   const cargo = crates(JSON.parse(execFileSync("cargo", ["metadata", "--locked", "--format-version", "1"], {
