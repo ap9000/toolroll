@@ -595,6 +595,7 @@ struct Harness {
         }
         client = CompanionRelayClient(
             timing: timing, acceptTerminals: terminals,
+            uptime: { clock.map { $0.date.timeIntervalSince($0.start) } ?? ProcessInfo.processInfo.systemUptime },
             healthProbe: { url, _ in box.probe(url) },
             discover: discover,
             sleep: sleep,

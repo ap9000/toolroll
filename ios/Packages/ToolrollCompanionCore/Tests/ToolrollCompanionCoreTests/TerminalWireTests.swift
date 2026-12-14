@@ -141,3 +141,85 @@ private func records() throws -> [Data] {
     _ = await watch.result
     await h.client.disconnect()
 }
+
+@Test @MainActor func hostedTerminalReturnsBothCreditBatchesAlongsideThreeWatches() async throws {
+    let clock = ManualClock()
+    let h = try Harness(terminals: true, clock: clock, now: { Date(timeIntervalSince1970: 1) })
+    _ = try await h.connectResult(paths: [hostedRelay])
+    let socket = try #require(h.box.socket)
+    let gen = try await h.client.terminalGeneration()
+    let token = UUID(), granted = Signal(), resized = Signal()
+    let r = try records()
+    var initial = r.prefix(6).map { String(decoding: $0, as: UTF8.self) }
+    initial.append("\u{4}{\"role\":\"controller\",\"epoch\":2,\"owner\":\"self\",\"deadline\":61000}")
+    await h.mac.set("terminal.attach.v1", .watch(initial))
+    let screen = Task {
+        try await h.client.terminalWatch(gen, id: terminal, operation: nil, token: token) { event in
+            switch event {
+            case .role(_, 2, _, _): await granted.fire()
+            case .accepted: await resized.fire()
+            default: break
+            }
+        }
+    }
+    try await waitUntil("writer ready") { await granted.isFired }
+    try await h.client.terminalSend(gen, token: token, epoch: 2, command: .grid(.init(90, 30)), permit: .init())
+    try await waitUntil("grid sent") { await h.mac.terminalFrames.count == 1 }
+    await h.mac.push(.init(type: .chunk, streamId: 3, seq: 7, payload: r[6]), socket)
+    try await waitUntil("grid acknowledged") { await resized.isFired }
+    let permit = TerminalPermit()
+    try await h.client.terminalSend(gen, token: token, epoch: 2, command: .input("once"), permit: permit)
+    var readers = [Task<Void, Error>]()
+    for method in ["workspace.events", "chat.watch.subscribe", "run.watch.subscribe"] {
+        await h.mac.set(method, .silent)
+        let watch = try await h.client.watch(method: method, params: [String: String]())
+        readers.append(Task { for try await _ in watch { try Task.checkCancellation() } })
+    }
+    defer { screen.cancel(); for reader in readers { reader.cancel() } }
+    let streams: [UInt32] = [3, 5, 7, 9]
+    func batch(_ sid: UInt32, _ start: Int) async {
+        let data = Data((sid == 3 ? "\u{5}redraw" : "record").utf8)
+        for i in start..<(start + 16) {
+            await h.mac.push(.init(type: .chunk, streamId: sid, seq: UInt32(i), payload: data), socket)
+        }
+    }
+    // Spend the burst, then refill in one-second steps. Send no more than
+    // the two initial batches until the Mac has both grants back.
+    // 11 burst rounds, 33 seconds with refill, then 8 more burst rounds.
+    let rounds = 52
+    for round in 0..<rounds {
+        let end = (round + 1) * 16
+        for sid in streams { await batch(sid, end - 16 + (sid == 3 ? 8 : 0)) }
+        if round == 11 {
+            try await waitUntil("credit held at the liveness reserve") { clock.deadlines.contains(.milliseconds(100)) }
+        }
+        if (11..<44).contains(round) { clock.advance(by: .seconds(1)) }
+        try await waitUntil("all watches repaid through \(end)") {
+            let credits = await h.mac.credits
+            return streams.allSatisfy { credits[$0] == end + ($0 == 3 ? 8 : 0) }
+        }
+    }
+    #expect(await h.mac.pings > 0)
+    // 416 credit frames, hello, four requests, two inputs and one ping
+    // leave 16 tokens or fewer. Typing must stop before spending the reserve.
+    await #expect(throws: TerminalFailure.self) {
+        try await h.client.terminalSend(gen, token: token, epoch: 2, command: .input("late"), permit: permit)
+    }
+    try await waitUntil("only terminal cancelled") { await h.mac.cancels == [3] }
+    _ = await screen.result
+    readers[1].cancel()
+    try await waitUntil("Lead cancelled separately") { await h.mac.cancels.contains(7) }
+    for sid: UInt32 in [5, 9] { await batch(sid, rounds * 16) }
+    try await waitUntil("remaining watches keep moving") { clock.deadlines.contains(.milliseconds(33100)) }
+    clock.advance(by: .seconds(1))
+    try await waitUntil("remaining credits restored") {
+        let credits = await h.mac.credits
+        return credits[5] == (rounds + 1) * 16 && credits[9] == (rounds + 1) * 16
+    }
+    let sent = await h.mac.terminalFrames
+    #expect(sent.map(\.seq) == [1, 2])
+    #expect(sent.last?.payload.dropFirst(25) == Data("once".utf8))
+    #expect(!socket.isClosed)
+    #expect(try await h.client.terminalGeneration() == gen)
+    await h.client.disconnect()
+}

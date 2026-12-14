@@ -236,19 +236,24 @@ extension String {
 
 /// Conservative connection-wide hosted accounting, including Noise overhead and non-terminal watches.
 struct TerminalBudget {
-    private var last = ProcessInfo.processInfo.systemUptime
+    private var last = 0.0, outputGrants = 60.0
     private var frames = 110.0, bytes = 1_000_000.0, keys = 10.0
-    mutating func charge(_ frame: CompanionFrame, at now: Double = ProcessInfo.processInfo.systemUptime) throws {
+    mutating func charge(_ frame: CompanionFrame, terminalCredit: Bool, at now: Double) throws {
         let delta = max(0, now - last)
-        last = now
+        last = max(last, now)
         frames = min(110, frames + delta * 10)
         bytes = min(1_000_000, bytes + delta * 69_000)
         keys = min(10, keys + delta * 6)
+        // Even a continuously scrolling terminal leaves at least three of ten
+        // frames per second for other watches, requests and keepalives.
+        outputGrants = min(60, outputGrants + delta * 7)
         let typing = frame.type == .termIn && frame.payload.first != 3
         let urgent = [.cancel, .pong, .ping].contains(frame.type) || (frame.type == .termIn && !typing)
         let cost = Double(frame.payload.count + 29)
-        guard frames >= (urgent ? 1 : 15), bytes >= cost + (urgent ? 0 : 8192),
-              !typing || keys >= 1 else { throw TerminalFailure.slow }
+        let reserve = urgent ? 0.0 : frame.type == .credit ? 10.0 : 16.0
+        guard frames >= reserve + 1, bytes >= cost + (urgent ? 0 : frame.type == .credit ? 4096 : 8192),
+              !terminalCredit || outputGrants >= 1, !typing || keys >= 1 else { throw TerminalFailure.slow }
+        if terminalCredit { outputGrants -= 1 }
         frames -= 1
         bytes -= cost
         if typing { keys -= 1 }

@@ -283,6 +283,7 @@ final class TerminalSurfaceController {
             case "snapshot_failed","grid_changed": failure = "Couldn’t restore the screen."
             case "connection_slow": failure = "Connection too slow for typing."
             default:
+                if case TerminalFailure.slow = error { failure = "Connection too slow for typing."; return }
                 if case TerminalFailure.invalid = error { failure = "Couldn’t restore the screen."; return }
                 store.change(id) { $0.connectionState = uncertain ? .inputStopped(reconnecting: true) : .reconnecting }
                 let waiting = token

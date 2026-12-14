@@ -133,8 +133,8 @@ public enum CompanionPairingCompletion: Equatable, Sendable {
 
 /// The Noise IKpsk2 relay client.
 ///
-/// One connection at a time. All Noise state lives on this actor: frames are encrypted here and handed, in order,
-/// to a single writer task (so the nonce order matches the send order); one reader task receives ciphertexts and hands
+/// One connection at a time. The single writer encrypts on this actor just before each send.
+/// One reader task receives ciphertexts and hands
 /// them back here to decrypt and dispatch by `streamId`. A generation number fences every task and timer of an older
 /// connection, so nothing from it can publish after a reconnect.
 public actor CompanionRelayClient {
@@ -203,6 +203,7 @@ public actor CompanionRelayClient {
     private let discover: CompanionDirectDiscovery?
     private let sleep: CompanionSleep
     private let now: CompanionNow
+    private let uptime: @Sendable () -> Double
     private let timing: Timing
 
     private var generation: UInt64 = 0
@@ -219,7 +220,7 @@ public actor CompanionRelayClient {
         let id: UInt32
         let token: UUID
         var wire: TerminalWire
-        var credit = 16, owed = 0
+        var credit = 16
         var group = Data()
         var permit: TerminalPermit?
         var flush: Task<Void, Never>?
@@ -229,7 +230,8 @@ public actor CompanionRelayClient {
     private var hostedTerminal = false
     private var budget = TerminalBudget()
     private struct Outgoing: Sendable {
-        let ciphertext: Data
+        let plaintext: Data
+        let sid: UInt32
         let permit, writer: TerminalPermit?
     }
     private var outbox: AsyncStream<Outgoing>.Continuation?
@@ -245,6 +247,8 @@ public actor CompanionRelayClient {
     private var watches: [UInt32: WatchState] = [:]
     /// Chunks taken but not yet credited back, per stream (B1).
     private var ungranted: [UInt32: UInt32] = [:]
+    private var creditQueue: [UInt32] = []
+    private var creditRetry: Task<Void, Never>?
     /// Calls waiting for one of the Mac's 8 stream slots (B2).
     private var slotWaiters: [(id: UInt64, continuation: CheckedContinuation<Void, Error>)] = []
     private var nextWaiterId: UInt64 = 0
@@ -276,6 +280,7 @@ public actor CompanionRelayClient {
         pinnedTo pin: CompanionMacPin? = nil,
         timing: Timing = Timing(),
         acceptTerminals: Bool = CompanionRelayClient.terminalJourneys,
+        uptime: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime },
         healthProbe: @escaping CompanionHealthProbe,
         discover: CompanionDirectDiscovery? = nil,
         sleep: @escaping CompanionSleep,
@@ -283,6 +288,7 @@ public actor CompanionRelayClient {
         socketFactory: @escaping CompanionSocketFactory = { URLSessionCompanionSocket(request: $0) }
     ) {
         self.acceptTerminals = acceptTerminals
+        self.uptime = uptime
         self.pin = pin
         self.timing = timing
         self.healthProbe = healthProbe
@@ -1057,6 +1063,7 @@ public actor CompanionRelayClient {
     private func removeWatch(_ sid: UInt32) -> WatchState? {
         guard let watch = watches.removeValue(forKey: sid) else { return nil }
         ungranted.removeValue(forKey: sid)
+        creditQueue.removeAll { $0 == sid }
         slotFreed()
         return watch
     }
@@ -1070,13 +1077,11 @@ public actor CompanionRelayClient {
         let (stream, continuation) = AsyncStream<Outgoing>.makeStream(bufferingPolicy: .unbounded)
         outbox = continuation
         writerTask = Task { [weak self] in
-            for await ciphertext in stream {
-                do {
-                    // A cancelled ciphertext cannot be skipped without desynchronizing Noise nonces.
-                    guard !Task.isCancelled, ciphertext.permit?.valid != false, ciphertext.writer?.valid != false else { throw TerminalFailure.closed }
-                    try await ws.send(ciphertext.ciphertext)
-                } catch {
-                    await self?.connectionLost(generation: gen, end: .lost)
+            for await item in stream {
+                guard !Task.isCancelled, let self else { return }
+                do { try await self.write(item, to: ws, generation: gen) }
+                catch {
+                    await self.connectionLost(generation: gen, end: .lost)
                     return
                 }
             }
@@ -1105,20 +1110,25 @@ public actor CompanionRelayClient {
         }
     }
 
-    /// Encrypts and queues one frame. Runs on the actor without suspending, so queue order is nonce order.
-    /// A Noise session that can't encrypt any more (expired, closed, at its message limit) is a lost connection.
-    private func enqueue(_ frame: CompanionFrame, permit: TerminalPermit? = nil) throws {
-        if hostedTerminal { try budget.charge(frame) }
-        guard let session, let outbox else { throw CompanionConnectionError.closed }
-        let plaintext = try frame.encode()
-        let ciphertext: Data
-        do {
-            ciphertext = try session.encrypt(plaintext)
-        } catch {
-            connectionLost(generation: generation, end: .lost)
-            throw CompanionConnectionError.closed
+    /// Only this session's single socket writer consumes send nonces. Discard
+    /// cancelled input before encryption so the next watch keeps nonce order.
+    private func write(_ item: Outgoing, to ws: any CompanionSocket, generation gen: UInt64) async throws {
+        guard gen == generation, let session else { throw CompanionConnectionError.closed }
+        guard item.permit?.valid != false, item.writer?.valid != false else {
+            if terminalWatchState?.id == item.sid { abortTerminal(item.sid, TerminalFailure.stopped) }
+            return
         }
-        outbox.yield(Outgoing(ciphertext: ciphertext, permit: permit, writer: permit == nil ? nil : terminalWatchState?.writer))
+        try await ws.send(session.encrypt(item.plaintext))
+    }
+
+    private func enqueue(_ frame: CompanionFrame, permit: TerminalPermit? = nil) throws {
+        guard session != nil, let outbox else { throw CompanionConnectionError.closed }
+        let plaintext = try frame.encode()
+        if hostedTerminal {
+            try budget.charge(frame, terminalCredit: frame.type == .credit && terminalWatchState?.id == frame.streamId, at: uptime())
+        }
+        outbox.yield(Outgoing(plaintext: plaintext, sid: frame.streamId, permit: permit,
+                             writer: permit == nil ? nil : terminalWatchState?.writer))
     }
 
     /// One PING with a PONG deadline (A6). A ping already awaiting its PONG isn't doubled.
@@ -1263,16 +1273,52 @@ public actor CompanionRelayClient {
         }
     }
 
-    /// One chunk taken on `sid`: a CREDIT for the batch once 8 are owed (B1).
+    /// Keep one queue entry per stream. A held batch still belongs to its
+    /// consumer until enqueue succeeds, including when both batches are owed.
     private func chunkTaken(_ sid: UInt32) {
-        let owed = (ungranted[sid] ?? 0) + 1
-        guard owed >= CompanionWire.creditBatch else {
-            ungranted[sid] = owed
-            return
+        ungranted[sid, default: 0] += 1
+        guard ungranted[sid] == CompanionWire.creditBatch else { return }
+        creditQueue.append(sid)
+        drainCredits()
+    }
+
+    private func drainCredits() {
+        let batch = CompanionWire.creditBatch
+        while !creditQueue.isEmpty {
+            var sent = false
+            for _ in 0..<creditQueue.count {
+                let sid = creditQueue.removeFirst()
+                guard let owed = ungranted[sid], owed >= batch else { continue }
+                do {
+                    try enqueue(CompanionFrame.creditFrame(streamId: sid, grant: batch))
+                } catch TerminalFailure.slow {
+                    // A throttled terminal must not hold up another watch.
+                    creditQueue.append(sid)
+                    continue
+                } catch {
+                    connectionLost(generation: generation, end: .lost)
+                    return
+                }
+                sent = true
+                ungranted[sid] = owed - batch
+                if terminalWatchState?.id == sid { terminalWatchState?.credit += Int(batch) }
+                if owed - batch >= batch { creditQueue.append(sid) }
+                break // Start the next turn with the oldest remaining debtor.
+            }
+            if !sent { break }
         }
-        ungranted[sid] = 0
-        guard let credit = try? CompanionFrame.creditFrame(streamId: sid, grant: owed) else { return }
-        try? enqueue(credit)
+        guard !creditQueue.isEmpty, creditRetry == nil else { return }
+        let gen = generation, sleeper = sleep
+        creditRetry = Task { [weak self] in
+            do { try await sleeper(.milliseconds(100)) } catch { return }
+            await self?.retryCredits(gen)
+        }
+    }
+
+    private func retryCredits(_ gen: UInt64) {
+        guard gen == generation else { return }
+        creditRetry = nil
+        drainCredits()
     }
 
     private func sendCancel(_ sid: UInt32) {
@@ -1283,6 +1329,7 @@ public actor CompanionRelayClient {
     private func finishCall(_ sid: UInt32, with result: Result<Data, Error>) {
         guard let call = pending.removeValue(forKey: sid) else { return }
         ungranted.removeValue(forKey: sid)
+        creditQueue.removeAll { $0 == sid }
         call.deadline.cancel()
         call.continuation.resume(with: result)
         slotFreed()
@@ -1353,6 +1400,9 @@ public actor CompanionRelayClient {
         session?.close()
         session = nil
         ungranted = [:]
+        creditQueue.removeAll()
+        creditRetry?.cancel()
+        creditRetry = nil
 
         let calls = pending
         pending = [:]
@@ -1627,12 +1677,7 @@ extension CompanionRelayClient {
             }
             try await consume(event)
             guard terminalWatchState?.token == token else { throw end.error ?? TerminalFailure.closed }
-            terminalWatchState?.owed += 1
-            if terminalWatchState?.owed == 8 && watches[sid] != nil {
-                try enqueue(CompanionFrame.creditFrame(streamId: sid, grant: 8))
-                terminalWatchState?.owed = 0
-                terminalWatchState?.credit += 8
-            }
+            if watches[sid] != nil { chunkTaken(sid) }
         }
         guard terminalWatchState?.token == token, terminalWatchState?.wire.finished == true else { throw TerminalFailure.closed }
     }
@@ -1658,7 +1703,10 @@ extension CompanionRelayClient {
         guard permit.valid, let t = terminalWatchState, t.token == token,
               watches[t.id] != nil, t.wire.epoch == epoch else { throw TerminalFailure.closed }
         if case .input(let text) = command, !paste, hostedTerminal && (budget.groupTyping || t.flush != nil) {
-            guard t.group.count + text.utf8.count <= 16384, t.permit == nil || t.permit === permit else { throw TerminalFailure.slow }
+            guard t.group.count + text.utf8.count <= 16384, t.permit == nil || t.permit === permit else {
+                abortTerminal(t.id, TerminalFailure.slow)
+                throw TerminalFailure.slow
+            }
             terminalWatchState?.group.append(contentsOf: text.utf8)
             terminalWatchState?.permit = permit
             if t.flush == nil {
@@ -1675,8 +1723,15 @@ extension CompanionRelayClient {
             terminalWatchState?.group = Data()
             terminalWatchState?.flush = nil
             terminalWatchState?.permit = nil
-        } else if t.flush != nil { throw TerminalFailure.slow }
-        try transmitTerminal(command, epoch: epoch, permit: permit)
+        } else if t.flush != nil {
+            abortTerminal(t.id, TerminalFailure.slow)
+            throw TerminalFailure.slow
+        }
+        do { try transmitTerminal(command, epoch: epoch, permit: permit) }
+        catch TerminalFailure.slow {
+            abortTerminal(t.id, TerminalFailure.slow)
+            throw TerminalFailure.slow
+        }
     }
 
     private func flushTerminal(_ token: UUID, epoch: UInt64) {
