@@ -18,6 +18,9 @@
 import { createHash } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import type { PhoneViewData } from "../browser/views/settings-types.js";
+import { rereadBrowser } from "./live.js";
+import { requireTerminal, type GrantChange, type TerminalAccess } from "../companion/terminal-access.js";
+
 import type { PhoneAccess } from "../companion/access.js";
 import { loosens, phoneApprovalPolicyOf, phoneApprovalWords, setPhoneApprovalPolicy } from "../companion/passkey-gate.js";
 import { getPairedDevice } from "../companion/store.js";
@@ -128,6 +131,7 @@ export const PHONE_PAIRING_SCRIPT =
   `setTimeout(check,3000);})();`;
 
 export interface PhoneSettingsDeps {
+  terminalSettings?: { access: TerminalAccess; runtime: ServerRuntime };
   access: PhoneAccess;
   /** Which word this computer goes by ("this Mac" on macOS, "this computer" elsewhere); a test seam. */
   platform?: NodeJS.Platform;
@@ -555,6 +559,16 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
   }
 
   return {
+    // Protected settings adapter for the forthcoming Mac review. Never registered as a phone RPC.
+    saveTerminalGrant(ctx: HandlerContext, edit: GrantChange, password: string) {
+      const settings = deps.terminalSettings;
+      const who = browserCaller(ctx.who);
+      requireTerminal(settings && who.authority === "full");
+      const identity = store.workspaceIdentity();
+      settings.access.change({ kind: "paired-device", deviceId: edit.device, accountName: who.name,
+        workspaceId: identity.id, recoveryGeneration: identity.recoveryGeneration, requestFromThisComputer: false }, edit, widening =>
+        rereadBrowser(settings.runtime, ctx.request, who)?.authority === "full" && (!widening || passwordHolds(who, password)));
+    },
     registrations: handlersOf("settings", {
       "settings.phone": phonePage,
       "settings.phone-pairing": pairingJson,

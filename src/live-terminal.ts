@@ -173,6 +173,9 @@ export class ScreenMirror {
       let lines = Math.min(256, buffer.normal.baseY);
       try {
         for (;;) {
+          // A wrapped continuation is not a history boundary. Skip it rather than
+          // creating a fragment at the start of the serialized scrollback.
+          while (lines > 0 && buffer.normal.getLine(buffer.normal.length - rows - lines)?.isWrapped) lines--;
           // Bound serializer scratch before calling the addon, including combined characters
           // (one cell may contain an arbitrarily long string) and both buffers.
           let chars = 0;
@@ -226,6 +229,7 @@ export type PassiveReplay = {
   replay(grid: TerminalGrid, screen: string, shortened: boolean, ended: boolean, writer: WriterState): void;
   grid(grid: TerminalGrid): void;
   failed(): void;
+  caughtUp?(): void;
   reservation?: StartReservation;
 };
 
@@ -925,7 +929,8 @@ export class TerminalHost {
         for (const one of held) deliver(one);
         held.length = 0;
         live = true;
-        this.broadcastControl(session);
+        passive?.caughtUp?.();
+        this.broadcastControl(session, passive ? gate : undefined);
       } catch { overflow(); }
       finally { done(); }
     };
@@ -934,6 +939,10 @@ export class TerminalHost {
       else session.screen.snapshot(finish);
     } catch (error) { detach(); throw error; }
     return detach;
+  }
+
+  matchesTaskRevision(id: string, revision: string): boolean {
+    return this.sessions.get(id)?.base === revision;
   }
 
   writerState(id: string): WriterState | null {
@@ -978,10 +987,11 @@ export class TerminalHost {
     return !!s?.pty && !s.closing && s.leaseEpoch === epoch && this.isController(id, viewer) && this.drained(s);
   }
 
-  private broadcastControl(session: Session): void {
+  private broadcastControl(session: Session, except?: TerminalViewer): void {
     const controller = session.controller === null ? null : session.viewerActors.get(session.controller) ?? session.owner;
     const viewers = [...session.viewers].map(one => session.viewerActors.get(one) ?? session.owner);
     for (const one of session.viewers) {
+      if (one === except) continue;
       try {
         one.control({
           t: "control",
@@ -1124,9 +1134,10 @@ export class TerminalHost {
 
   /** Type into the program. False (nothing queued) while it has MAX_PENDING_INPUT unread, or can't be measured. */
   input(id: string, data: string): boolean {
-    const pty = this.sessions.get(id)?.pty;
-    if (pty == null) return true;
-    if (!this.drained(this.sessions.get(id)!) || pty.pendingInput() + Buffer.byteLength(data) > MAX_PENDING_INPUT) return false;
+    const session = this.sessions.get(id);
+    if (!session?.pty) return true;
+    const pty = session.pty;
+    if (!this.drained(session) || pty.pendingInput() + Buffer.byteLength(data) > MAX_PENDING_INPUT) return false;
     pty.write(data);
     this.noteSoon();
     return true;
