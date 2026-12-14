@@ -70,7 +70,7 @@ struct ArtifactPaneView: View {
 
     private var artifactBody: some View {
         VStack(spacing: 0) {
-            if store.openArtifacts.count > 1 || activeArtifact == nil {
+            if store.openArtifacts.count > 1 || (activeArtifact == nil && !store.openArtifacts.isEmpty) {
                 artifactTabStrip
                 HairlineDivider()
             }
@@ -232,7 +232,23 @@ struct ArtifactPaneView: View {
         } description: {
             Text("Select a task to read its plan or result.")
         } actions: {
-            Button("Open Markdown file…") { store.pickAndOpenMarkdownArtifact() }
+            let projectDocs = store.discoverProjectMarkdownFiles()
+            if projectDocs.isEmpty {
+                Button("Open Markdown File…") { store.pickAndOpenMarkdownArtifact() }
+            } else {
+                Menu("Open Document") {
+                    Section("Project Docs") {
+                        ForEach(projectDocs, id: \.path) { docURL in
+                            Button(docURL.lastPathComponent) {
+                                store.openMarkdownArtifact(path: docURL.path)
+                            }
+                        }
+                    }
+                    Divider()
+                    Button("Open Markdown File…") { store.pickAndOpenMarkdownArtifact() }
+                }
+                .fixedSize()
+            }
         }
     }
 }
