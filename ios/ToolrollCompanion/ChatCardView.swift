@@ -37,6 +37,7 @@ struct ChatCardView: View {
                 Spacer(minLength: 8)
                 if let word = stateWord {
                     StatusLabel(word: word.text, tone: word.tone)
+                        .accessibilityIdentifier(word.tone == .needs ? "chat.card.waiting" : "chat.card.state")
                 }
             }
             if card.truncated {

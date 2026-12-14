@@ -45,8 +45,9 @@ final class IPadJourneyUITests: JourneyCase {
         waitFor("How should webhook retries back off?")
         shot("ipad-05-task-beside-sidebar-landscape")
         tap("Fixed 5-minute retries")
-        tap("Save & next")
-        waitFor("Answered: Fixed 5-minute retries", timeout: 20)
+        tap("question.submit") // "Save & next"
+        // Answered, the page moves on (a refused answer keeps the question on screen).
+        waitGone("How should webhook retries back off?", timeout: 20)
         XCUIDevice.shared.orientation = .portrait
         RunLoop.current.run(until: Date().addingTimeInterval(1.5))
         shot("ipad-06-task-portrait")

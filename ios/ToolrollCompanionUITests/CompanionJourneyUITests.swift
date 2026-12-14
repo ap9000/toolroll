@@ -2,9 +2,10 @@ import XCTest
 
 /// The phone's journeys against a seeded Mac (scripts/companion-e2e-mac.ts, "a"): real pairing (codes compared on the
 /// Mac), the passkey set up through the Mac's own checks (the authenticator is the DEBUG software passkey), then Wave 2
-/// acts and live cards on their real Mac paths. Ordered: each step starts from the pairing the first one made.
+/// acts and live cards on their real Mac paths. Ordered within a run: each step starts from the pairing test00 made
+/// (run-ui-journeys.sh runs test00 first in every shard).
 final class CompanionJourneyUITests: JourneyCase {
-    func test01PairingAndApprovalsPolicy() throws {
+    func test00PairingAndApprovalsPolicy() throws {
         let mac = try E2EMac.named("a")
         let console = MacConsole(mac)
         let payload = try onMac { try await console.signIn(); return try await console.startPairing() }
@@ -68,8 +69,9 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("How should webhook retries back off?")
         tap("Fixed 5-minute retries")
         shot("05-question-reversible")
-        tap("Save & next")
-        waitFor("Answered: Fixed 5-minute retries", timeout: 20)
+        tap("question.submit") // "Save & next"
+        // Answered, the page moves on to the next item waiting (a refused answer keeps the question on screen).
+        waitGone("How should webhook retries back off?", timeout: 20)
         shot("06-question-answered")
     }
 
@@ -89,7 +91,7 @@ final class CompanionJourneyUITests: JourneyCase {
         XCTAssertTrue(element(containing: "Drop the legacy sessions table?").exists, "the question is still open")
         tap("Review answer")
         tap("Confirm and send")
-        waitFor("Answered: Drop it now", timeout: 30)
+        waitGone("Drop the legacy sessions table?", timeout: 30)
         shot("09-irreversible-allowed-after-unlock")
     }
 
@@ -132,7 +134,8 @@ final class CompanionJourneyUITests: JourneyCase {
 
     func test07SteerAndStop() throws {
         launchLocked()
-        tap("Filter and sort")
+        // Status lives in More now (the segmented control holds Needs you and All).
+        tap("More")
         tap("Running")
         openTask("Harden webhook delivery")
         tap("Watch live output")
@@ -158,7 +161,8 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("Conversation:")
     }
 
-    func waitingCards() -> Int { app.staticTexts.matching(NSPredicate(format: "label == %@", "Waiting for you")).count }
+    /// Lead cards still waiting on the person (ChatCardView's state, by identifier: its words follow the web's).
+    func waitingCards() -> Int { app.descendants(matching: .any).matching(identifier: "chat.card.waiting").count }
 
     func waitForWaitingCards(_ n: Int, timeout: TimeInterval = 30, file: StaticString = #filePath, line: UInt = #line) {
         let deadline = Date().addingTimeInterval(timeout)
@@ -176,8 +180,9 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("Put away task: Put away Tidy the footer links")
         waitForWaitingCards(4)
         shot("20-card-confirmed")
-        // Dismiss.
-        tap("Dismiss: New task")
+        // Dismiss, from the card's More menu.
+        tap("More: New task")
+        tap("Dismiss")
         waitForWaitingCards(3)
         shot("21-card-dismissed")
         // A Stop card asks before it is sent.
@@ -212,16 +217,16 @@ final class CompanionJourneyUITests: JourneyCase {
         launchLocked()
         let row = element(containing: "Refund for order 42?")
         XCTAssertTrue(row.waitForExistence(timeout: 30), "the workflow decision isn't in Needs you")
-        row.scrollIntoViewIfNeeded(in: app)
+        clearOfDock(row)
         shot("24b-workflow-row")
         row.tap()
         waitFor("Hi Priya", timeout: 30)
         shot("24c-workflow-sheet")
         dump("24c-workflow-sheet")
-        app.buttons.matching(NSPredicate(format: "label == %@", "Approve")).firstMatch.tap()
-        waitFor("Approved", timeout: 30)
-        shot("24d-workflow-approved")
+        tap("flow.approve")
+        // Decided: the sheet shows Approved for a moment and closes (a refusal keeps it open with the reason).
         waitGone("Hi Priya", timeout: 30)
+        shot("24d-workflow-approved")
         waitGone("Refund for order 42?", timeout: 30)
         shot("24e-workflow-gone")
     }
@@ -253,7 +258,7 @@ final class CompanionJourneyUITests: JourneyCase {
         reveal("I've prepared a pause", timeout: 60)
         dump("28-lead-reply-card")
         // The newest card's own button (its label is "<action>: <card>"; Dismiss and the conversation title aside).
-        let pause = NSPredicate(format: "label CONTAINS %@ AND NOT (label BEGINSWITH %@) AND NOT (label BEGINSWITH %@)", ": ", "Dismiss", "Conversation")
+        let pause = NSPredicate(format: "label CONTAINS %@ AND NOT (label BEGINSWITH %@) AND NOT (label BEGINSWITH %@) AND NOT (label BEGINSWITH %@)", ": ", "Dismiss", "Conversation", "More")
         let confirm = app.buttons.matching(pause).allElementsBoundByIndex.last ?? app.buttons.matching(pause).firstMatch
         XCTAssertTrue(confirm.waitForExistence(timeout: 10))
         confirm.scrollIntoViewIfNeeded(in: app)
@@ -280,7 +285,7 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("app")
         waitFor("Using defaults")
         tap("models.role.lead")
-        XCTAssertTrue(app.buttons["model.codex-subscription.default"].waitForExistence(timeout: 10))
+        XCTAssertTrue(scrollToExist(app.buttons["model.codex-subscription.default"]), "the lead's model list has the seeded provider")
         shot("29c-model-search")
         tap("model.codex-subscription.default")
         waitGone("Using defaults")
@@ -342,9 +347,9 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("How often should approvals ask?", timeout: 30)
         tap("Continue")
         waitFor("Needs you", timeout: 30)
-        waitFor("Studio B")
+        waitForMac("Studio B")
         shot("33-second-mac-paired")
-        app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Studio B")).firstMatch.tap()
+        openTitleMenu()
         tap("All Macs")
         let macs = app.navigationBars["All Macs"]
         XCTAssertTrue(macs.waitForExistence(timeout: 10))
@@ -355,13 +360,13 @@ final class CompanionJourneyUITests: JourneyCase {
 
     func switchToMac(_ name: String) {
         app.navigationBars.buttons["Back"].firstMatch.exists ? app.navigationBars.buttons["Back"].firstMatch.tap() : ()
-        let header = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Studio ")).firstMatch
-        XCTAssertTrue(header.waitForExistence(timeout: 10))
-        header.tap()
-        let item = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+        openTitleMenu()
+        let begins = NSPredicate(format: "label BEGINSWITH %@", name)
+        let menuItem = app.menuItems.matching(begins).firstMatch
+        let item = menuItem.waitForExistence(timeout: 5) ? menuItem : app.buttons.matching(begins).firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 10))
         item.tap()
-        waitFor("\(name) · ", timeout: 20)
+        waitForMac(name)
     }
 
     /// An answer that needs a passkey starts on Studio B; while the passkey sheet is up (held 25 s: switching through
@@ -369,7 +374,7 @@ final class CompanionJourneyUITests: JourneyCase {
     /// not take it either once B is off screen (the run script's Mac logs and databases show both).
     func test14SwitchMidActionNothingCrosses() throws {
         launchLocked(["--soft-passkey-delay", "25"])
-        if !element(containing: "Studio B · ").exists { switchToMac("Studio B") }
+        if !showsMac("Studio B") { switchToMac("Studio B") }
         openTask("Retire the legacy sessions table")
         waitFor("Drop the legacy sessions table?")
         tap("Drop it now")
@@ -446,7 +451,12 @@ final class CompanionJourneyUITests: JourneyCase {
         app.buttons.matching(NSPredicate(format: "label == %@", "Remove")).firstMatch.tap()
         waitGone("More for Studio B", timeout: 30)
         shot("40-mac-removed")
-        tap("Close Settings")
+        // With one Mac left the header names the project, not the Mac, so the pairing list is the proof.
+        if !button("Macs & Pairing").exists {
+            if button("settings.close").exists { tap("settings.close") }
+            openSettings()
+            tap("Macs & Pairing")
+        }
         waitFor("Studio A", timeout: 20)
         shot("41-other-mac-still-paired")
     }
@@ -535,12 +545,13 @@ final class CompanionJourneyUITests: JourneyCase {
         let toggle = app.switches["appearance.swipeToDecide"]
         toggle.scrollIntoViewIfNeeded(in: app)
         XCTAssertTrue(toggle.waitForExistence(timeout: 10))
-        toggle.tap()
+        turnOn(toggle)
         shot("48-settings-swipe-opt-in")
-        tap("Close Settings")
+        tap("settings.close")
 
         let openDeck = app.buttons["work.openDeck"]
-        XCTAssertTrue(openDeck.waitForExistence(timeout: 15))
+        if !openDeck.waitForExistence(timeout: 15) { dump("no-open-deck") }
+        XCTAssertTrue(openDeck.exists, "Review all opens the deck once swipe to decide is on")
         openDeck.tap()
         waitFor("Swipe to decide", timeout: 20)
         shot("49-deck-open")
@@ -549,7 +560,7 @@ final class CompanionJourneyUITests: JourneyCase {
         let countButton = app.buttons["deck.count"]
         XCTAssertTrue(countButton.waitForExistence(timeout: 15))
         countButton.tap()
-        let roadmapOption = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Show elapsed timer in Deck undo bar")).firstMatch
+        let roadmapOption = button("Show elapsed timer in Deck undo bar") // the count menu lists its cards as menu items
         XCTAssertTrue(roadmapOption.waitForExistence(timeout: 10))
         roadmapOption.tap()
         waitFor("Show elapsed timer in Deck undo bar", timeout: 10)
@@ -567,7 +578,7 @@ final class CompanionJourneyUITests: JourneyCase {
 
         // Send back a plan with a note.
         countButton.tap()
-        let sendBackOption = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Refine mobile filter chips")).firstMatch
+        let sendBackOption = button("Refine mobile filter chips") // the count menu lists its cards as menu items
         XCTAssertTrue(sendBackOption.waitForExistence(timeout: 10))
         sendBackOption.tap()
         waitFor("Refine mobile filter chips", timeout: 10)
@@ -584,7 +595,7 @@ final class CompanionJourneyUITests: JourneyCase {
 
         // Gated card (protected work -> requires live passkey): shows reason banner, declines first passkey, then approves on retry!
         countButton.tap()
-        let gatedOption = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Rotate auth signing keys")).firstMatch
+        let gatedOption = button("Rotate auth signing keys") // the count menu lists its cards as menu items
         XCTAssertTrue(gatedOption.waitForExistence(timeout: 10))
         gatedOption.tap()
         waitFor("Rotate auth signing keys", timeout: 10)
