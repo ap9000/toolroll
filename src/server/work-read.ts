@@ -63,11 +63,12 @@ export function listOptions(url: URL, cookie: string | undefined) {
 export function otherAsks(store: Store, now: Date, job: Pick<Common, "access" | "project" | "asks">): HomeAsks {
   const { access, project, asks } = job;
   if (asks === null) return NO_HOME_ASKS;
-  const { name, managed, steps, blocked, phone } = asks;
+  const { name, managed, steps, blocked } = asks;
   const visible = (repo: string | null) => repo === null ? access.includeUnplaced : access.repos === null || access.repos.includes(repo);
   return {
     ...releaseAsks(store, now, access, project, true),
-    flows: phone ? [] : flowAsks(store, asks.flows, { name, approver: true }, project),
+    // A paired iPhone decides flow cards too (companion/flow-acts.ts); its `flows` are the projects its access shows.
+    flows: flowAsks(store, asks.flows, { name, approver: true }, project),
     setup: steps === null ? [] : setupAsks(withBuilderStep(steps, builderReadyFor(store, firstRunBuilderRepo(store, project, visible, managed), now)), true),
     projects: blocked ?? [],
     harnessProblems: harnessProblemAsks(store, project, true, repo => store.accountCanAccess(name, repo), store.accountOf(name)?.projects === null, now),
