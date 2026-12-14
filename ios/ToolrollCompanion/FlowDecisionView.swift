@@ -111,6 +111,7 @@ struct FlowDecisionView: View {
                         .buttonStyle(.bordered)
                         .buttonBorderShape(.capsule)
                         .controlSize(.large)
+                        .accessibilityIdentifier("flow.sendBack")
                     Button {
                         send(.approve)
                     } label: {
@@ -121,6 +122,7 @@ struct FlowDecisionView: View {
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.capsule)
                     .controlSize(.large)
+                    .accessibilityIdentifier("flow.approve")
                 }
             case .choose:
                 ForEach(card.choose?.options ?? []) { option in

@@ -31,6 +31,8 @@ class JourneyCase: XCTestCase {
     }
 
     func dump(_ name: String) {
+        // A name can carry a path ("missing-evidence/payouts…"): keep it one file.
+        let name = name.replacingOccurrences(of: "/", with: "-")
         let tree = app.debugDescription
         let attachment = XCTAttachment(string: tree)
         attachment.name = "\(name).txt"
@@ -40,6 +42,12 @@ class JourneyCase: XCTestCase {
             try? FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
             try? tree.write(to: URL(fileURLWithPath: out).appendingPathComponent("\(name).txt"), atomically: true, encoding: .utf8)
         }
+    }
+
+    /// Every failed journey leaves the screen it failed on, whatever step failed.
+    override func tearDown() async throws {
+        if (testRun?.totalFailureCount ?? 0) > 0 { dump("failed-\(name.replacingOccurrences(of: " ", with: "-"))") }
+        try await super.tearDown()
     }
 
     /// Any element whose label (or value) contains `text`.
@@ -80,10 +88,78 @@ class JourneyCase: XCTestCase {
         }
     }
 
+    /// A button, or a menu's item (an iOS 26 title menu lists its items as menu items, not buttons), by identifier or
+    /// label: an exact match first, then one whose label contains `label`.
     func button(_ label: String) -> XCUIElement {
-        let exact = app.buttons[label]
-        if exact.exists { return exact.firstMatch }
-        return app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", label)).firstMatch
+        for query in [app.buttons, app.menuItems] {
+            let exact = query[label]
+            if exact.exists { return exact.firstMatch }
+        }
+        // One lazy query over both kinds, so waiting for it works whether a button or a menu item appears.
+        let either = NSPredicate(format: "(elementType == %d OR elementType == %d) AND (identifier == %@ OR label CONTAINS[c] %@)",
+                                 XCUIElement.ElementType.button.rawValue, XCUIElement.ElementType.menuItem.rawValue, label, label)
+        return app.descendants(matching: .any).matching(either).firstMatch
+    }
+
+    /// The Mac on screen is `name`: the navigation bar names it (its title, or the line under it).
+    func showsMac(_ name: String) -> Bool {
+        let bar = app.navigationBars.firstMatch
+        return bar.identifier.contains(name)
+            || bar.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch.exists
+    }
+
+    func waitForMac(_ name: String, timeout: TimeInterval = 20, file: StaticString = #filePath, line: UInt = #line) {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline, !showsMac(name) { RunLoop.current.run(until: Date().addingTimeInterval(0.5)) }
+        if !showsMac(name) { dump("mac-\(name.replacingOccurrences(of: " ", with: "-"))"); XCTFail("\(name) isn't the Mac on screen", file: file, line: line) }
+    }
+
+    /// Swipes up until `element` exists: a lazy list (a half-height sheet's especially) makes rows below the fold only
+    /// when they scroll into view.
+    @discardableResult
+    func scrollToExist(_ element: XCUIElement, swipes: Int = 8) -> Bool {
+        var tries = 0
+        while !element.waitForExistence(timeout: tries == 0 ? 5 : 1) && tries < swipes {
+            app.swipeUp()
+            tries += 1
+        }
+        return element.exists
+    }
+
+    /// Settles `element` between the navigation bar and the bottom dock (the composer and tab bar float over the
+    /// list's last rows; the bar covers its first), with short drags, so a tap lands on it and not on either.
+    func clearOfDock(_ element: XCUIElement) {
+        let window = app.windows.firstMatch.frame
+        let top = max(app.navigationBars.firstMatch.frame.maxY, window.minY + 120) + 12
+        let bottom = window.maxY - 220
+        let middle = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        var tries = 0
+        while element.exists && tries < 10 && (element.frame.maxY > bottom || element.frame.minY < top) {
+            let up = element.frame.maxY > bottom
+            middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: up ? -160 : 160)))
+            tries += 1
+        }
+    }
+
+    /// Turns a switch on by tapping the switch itself (on iOS 26 the middle of a toggle's row is its label, which doesn't
+    /// flip it), then checks it is on.
+    func turnOn(_ toggle: XCUIElement, file: StaticString = #filePath, line: UInt = #line) {
+        if (toggle.value as? String) == "1" { return }
+        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.93, dy: 0.5)).tap()
+        let on = NSPredicate(format: "value == '1'")
+        if XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: on, object: toggle)], timeout: 5) != .completed {
+            toggle.switches.firstMatch.tap()
+        }
+        XCTAssertEqual(toggle.value as? String, "1", "the switch didn't turn on", file: file, line: line)
+    }
+
+    /// Opens the Work title's menu (which lists the Macs when there are several).
+    func openTitleMenu(file: StaticString = #filePath, line: UInt = #line) {
+        let title = app.navigationBars.firstMatch.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Studio ")).firstMatch
+        if !title.waitForExistence(timeout: 10) { dump("no-title-menu"); XCTFail("no title menu", file: file, line: line); return }
+        // A title menu opened through accessibility sometimes needs a press rather than a tap.
+        title.tap()
+        if !app.menuItems.firstMatch.waitForExistence(timeout: 2) { title.press(forDuration: 0.8) }
     }
 
     func tap(_ label: String, timeout: TimeInterval = 20, file: StaticString = #filePath, line: UInt = #line) {
