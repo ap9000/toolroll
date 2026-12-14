@@ -20,10 +20,11 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")/../.." && pwd)"
 udid="${1:?usage: run-ui-journeys.sh <simulator udid> [filter …] [--smoke] [--shards N] [--out DIR]}"
 shift
-out=""; smoke=0; shards=2; filters=()
+terminals=0; terminalFlag=""; out=""; smoke=0; shards=2; filters=()
 while [ $# -gt 0 ]; do
   case "$1" in
     --out) out="${2:?}"; shift 2 ;;
+    --internal-phone-terminals) terminals=1; terminalFlag="--internal-phone-terminals"; shift ;;
     --smoke) smoke=1; shift ;;
     --shards) shards="${2:?}"; shift 2 ;;
     *) filters+=("$1"); shift ;;
@@ -93,7 +94,7 @@ runs=()
 for ((s = 0; s < ${#plan[@]}; s++)); do
   dir="$out/shard$s"; mkdir -p "$dir"
   a=$((4461 + 10 * s)); b=$((a + 1))
-  (cd "$here" && exec node scripts/companion-e2e-macs.mjs --out "$dir" --macs "A:$a:$((a + 200)),B:$b:$((b + 200))" > "$dir/macs.log" 2>&1) &
+  (cd "$here" && exec node scripts/companion-e2e-macs.mjs $terminalFlag --out "$dir" --macs "A:$a:$((a + 200)),B:$b:$((b + 200))" > "$dir/macs.log" 2>&1) &
   pids+=($!)
   if [ ${#plan[@]} -eq 1 ]; then sim="$udid"; else
     sim="$(xcrun simctl clone "$udid" "toolroll-journeys-$$-$s")"; clones+=("$sim")
@@ -108,7 +109,7 @@ for ((s = 0; s < ${#plan[@]}; s++)); do
   xcrun simctl uninstall "$sim" dev.toolroll.ios 2>/dev/null || true # guard: allow a fresh simulator has no app to remove
   xcrun simctl keychain "$sim" reset
   only=(); for t in ${plan[$s]}; do only+=("-only-testing:$t"); done
-  (TEST_RUNNER_E2E_MACS="$(cat "$dir/macs.json")" TEST_RUNNER_E2E_OUT="$dir/shots" xcodebuild -project ToolrollCompanion.xcodeproj \
+  (TEST_RUNNER_E2E_TERMINALS="$terminals" TEST_RUNNER_E2E_MACS="$(cat "$dir/macs.json")" TEST_RUNNER_E2E_OUT="$dir/shots" xcodebuild -project ToolrollCompanion.xcodeproj \
     -scheme ToolrollCompanion -destination "platform=iOS Simulator,id=$sim" -derivedDataPath "$dd" \
     -resultBundlePath "$dir/journeys.xcresult" test-without-building "${only[@]}" > "$dir/xcodebuild.log" 2>&1; echo $? > "$dir/status") &
   runs+=($!)

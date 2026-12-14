@@ -15,6 +15,9 @@ class JourneyCase: XCTestCase {
     func launch(_ extra: [String] = []) {
         app.terminate()
         app.launchArguments = ["--soft-passkey"] + extra
+        if ProcessInfo.processInfo.environment["E2E_TERMINALS"] == "1" {
+            app.launchArguments.append("--internal-phone-terminals")
+        }
         app.launch()
     }
 

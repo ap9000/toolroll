@@ -365,12 +365,12 @@ final class TerminalDesignShots: JourneyCase {
         // Connection lost with typed input warning (Dark + Light)
         launch(["--demo", "--screen", "terminal:input-stopped"])
         waitForSurfaceText("git push origin")
-        waitFor("Input stopped. Check what arrived.")
-        waitFor("Review output")
+        waitFor("Input stopped.")
+        waitFor("Review")
         shot("30-input-stopped-dark")
 
         setAppearance(.light)
-        waitFor("Input stopped. Check what arrived.")
+        waitFor("Input stopped.")
         shot("31-input-stopped-light")
 
         // Ended with exit code 42 (Dark + Light)

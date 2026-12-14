@@ -58,7 +58,14 @@ const { requestTaskStop } = await import("../src/task-control.js");
 mkdirSync(join(dir, "app"));
 mkdirSync(join(dir, "evidence"));
 const repo = realpathSync(join(dir, "app"));
-execFileSync("git", ["init", "-q", repo]);
+const { checkedEnv } = await import("./e2e-kit.mjs");
+const fixtureGit = (...args: string[]) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", ...args],
+  { cwd: repo, env: checkedEnv(), encoding: "utf8" }).trim();
+fixtureGit("init", "-q");
+const journeys = process.argv.includes("--internal-phone-terminals");
+// This empty repository is made here, before starting the server or accepting any input.
+if (journeys) fixtureGit("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-q", "--allow-empty", "-m", "Journey base");
+const terminalCommit = journeys ? fixtureGit("rev-parse", "HEAD") : null;
 const evidenceRoot = join(dir, "evidence");
 
 const now = new Date();
@@ -87,7 +94,7 @@ function building(id: string, title: string, minutes: number): { ref: number; ru
   const route = store.routeAuthorityFor(ref, "builder");
   if (!route?.ok) throw new Error(`${id}: route`);
   const run = store.startRun({ taskRef: ref, leaseId: claim.claim.leaseId, runner: "e2e-builder", branch: `toolroll/${id}`, worktree: join(dir, "worktrees", id), route: route.stamp, now: ago(minutes) });
-  store.stampRun(run, { scopeDigest: scope.digest });
+  store.stampRun(run, { scopeDigest: scope.digest, ...(terminalCommit && { baseRevision: terminalCommit }) });
   return { ref, run, digest: scope.digest, lease: claim.claim.leaseId };
 }
 // The builder exists only so claims are honest; it never connects, so nothing it "holds" ever runs.
@@ -143,7 +150,7 @@ const second = building("speed-up-exports", "Speed up CSV exports", 15);
 // 9. A finished result to review: two proof screenshots, a failed check, and a saved diff to comment on.
 const reviewed = building("payout-totals", "Show totals in the payouts list", 25);
 {
-  const head = "a".repeat(40);
+  const head = terminalCommit ?? "a".repeat(40);
   store.stampRun(reviewed.run, { scopeDigest: reviewed.digest, baseRevision: "b".repeat(40) });
   store.recordOutcomeFacts(reviewed.run, { headRevision: head, handoff: "The payouts list shows a total row under the last payout." });
   store.finishRun(reviewed.run, { outcome: "built", committed: true, now: ago(10) });
@@ -218,7 +225,25 @@ const shown = cards("A few things are ready for you. The footer task is finished
 
 // The scripted lead: a message from the phone gets a pause card for the footer task, then a line of text.
 let replies = 0;
+async function journeyHost() {
+  const { loadPtySpawn, TerminalHost } = await import("../src/live-terminal.js");
+  const { openTerminalLedger } = await import("../src/terminal-catalog.js");
+  const spawn = loadPtySpawn();
+  const shell = checkedEnv().SHELL;
+  const ledger = openTerminalLedger(store.raw());
+  if (!spawn || !shell || !ledger) refuse("the terminal journey needs node-pty, an isolated shell and the terminal ledger");
+  return new TerminalHost({
+    worktreeRoot: join(dir, "live-worktrees"), ledger, buildWritable: () => [dir, repo],
+    programs: { shell: { file: shell, args: [] } }, env: () => checkedEnv(),
+    spawn(file, args, options) {
+      if (file !== shell) throw new Error("The journey only runs the fixture shell.");
+      return spawn(file, args, { ...options, env: checkedEnv(options.env) });
+    },
+  });
+}
+const terminalHost = journeys ? await journeyHost() : null;
 const server = createDecisionServer({
+  internalPhoneTerminals: journeys, terminalHost,
   store, evidenceRoot, clock: () => new Date(), repos: [repo], chatEnv: {},
   subscriptionChatRunner: async request => {
     replies++;
@@ -239,7 +264,7 @@ server.listen(port, "127.0.0.1", () => {
   writeFileSync(join(dir, "mac.json"), `${line}\n`, { mode: 0o600 });
   process.stdout.write(`${line}\n`);
 });
-const stop = (): void => { server.closeAllConnections(); server.close(() => { store.close(); process.exit(0); }); };
+const stop = (): void => { server.closeAllConnections(); server.close(async () => { await terminalHost?.stop(); store.close(); process.exit(0); }); };
 process.on("SIGTERM", stop);
 process.on("SIGINT", stop);
 void irreversible; void incident;
