@@ -4,6 +4,30 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.179 — 2026-12-14
+
+Start a fresh lead anywhere, see every status the same way, and add pstack in one click.
+
+### New
+- **New conversation and New lead.** iPhone: tap Lead at the top. Mac: File menu or ⇧⌘N. Web: the chat header. The
+  old conversation stays under Earlier, read-only, instead of being wiped.
+- **pstack in one click.** Settings → Plug-ins → Recommended, or `toolroll plugin install pstack`. Skills can now be
+  up to 8 MB with 1 MB files; a skill that's still too big is skipped with a note instead of failing the plug-in.
+- **Notifications by state.** Settings → Notifications chooses which of Working, Needs you, Error and Done reach you,
+  and how, on web, iPhone and Mac.
+- **Mac panes.** View → Pane splits right (⌘D) or down (⇧⌘D), zooms, moves and closes panes; the focused pane is
+  the bright one.
+
+### Improved
+- **One status language.** Working, Needs you, Error and Done use the same symbols and colours on every app.
+- **iPhone Lead.** The message box stays above the keyboard, a tap on the conversation closes the keyboard, and the
+  title is the standard iOS menu for projects, earlier conversations and lead settings.
+- Plug-ins from Claude Code and Cursor layouts both install; GitHub imports no longer stall on rate limits.
+
+### Fixed
+- The iPhone Lead tab no longer shows an empty black area in long conversations or at large text sizes.
+- The web warning about an old Node SQLite is one line, with the steps under How to fix.
+
 ## 0.9.178 — 2026-12-14
 
 Decide anything that waits on you from your iPhone or Mac, in a calmer, more native app.
