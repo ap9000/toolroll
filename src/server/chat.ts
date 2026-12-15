@@ -34,7 +34,6 @@ import {
   type AttachmentRow,
 } from "../companion/attachments.js";
 import { ATTACHMENTS_ONLY_MESSAGE } from "../lead-queue-runtime.js";
-import { remoteAllows } from "../operate-remote.js";
 import {
 buildDataDocument,
 composeRequest,
@@ -66,7 +65,7 @@ import { createLiveReply } from "../live-reply.js";
 import type { ShapeOptions } from "../reply-shape.js";
 import { LEAD_FAILURE_COPY, LEAD_MESSAGE_MAX_CHARS, runLeadTurn } from "../lead.js";
 import { livePin } from "../model-catalog.js";
-import { verifyApproverByPassword,verifyApproverStanding,type VerifiedApprover } from "../principal.js";
+import { ceilingDigestOf, verifyApproverByPassword, verifyApproverStanding, type VerifiedApprover } from "../principal.js";
 import {
 projectName
 } from "../project.js";
@@ -97,7 +96,7 @@ import { chatMoney } from "./chrome-helpers.js";
 import { refuse } from "./refuse.js";
 import { chatPanelResultHref,chatReturnWithLatest,chatRefusal,chatReturnWithSaid,jsonBodyOf,projectChatHref,redirect,respond,safeChatReturn,safeReturn,taskChatHref,taskHref } from "./http.js";
 import { rereadBrowser } from "./live.js";
-import { coordinatorProposalData,decisionsFor,leadBrowserMessages,leadChatVersion,NOT_STARTED_SESSION,PHONE_CARD_FACT,replacedBrowserMessages,TASK_COMPOSER_MODES,taskChatFocusData,teamProposalCardData,type AssignmentChatSnapshot,type ChatEnablement,type LeadThreadRows,type LiveTurn,type TaskChatFocus,type TaskComposerMode } from "./chat-projection.js";
+import { chatRecovery,coordinatorProposalData,decisionsFor,leadBrowserMessages,leadChatVersion,NOT_STARTED_SESSION,PHONE_CARD_FACT,replacedBrowserMessages,TASK_COMPOSER_MODES,taskChatFocusData,teamProposalCardData,type AssignmentChatSnapshot,type ChatEnablement,type LeadThreadRows,type LiveTurn,type TaskChatFocus,type TaskComposerMode } from "./chat-projection.js";
 import { type ProjectPeek } from "../task-projection.js";
 import { hardBlockerOf,homePhaseWords,owedAcceptanceOf,resultPanelData } from "../result-projection.js";
 import { drawFocusTask,viewerOf } from "../workspace-ssr.js";
@@ -112,7 +111,7 @@ export function createChatHandlers(
     sharedBrowser?: import("./shared-browser.js").SharedBrowserLeadRunner;
   },
 ) {
-  const { firstRunStepsNow, managedRepos, leadWords, store, options, phoneSetup, visible, liveTurns, leadSaid, evidenceRoot, clock, sessions, CHAT_CANDIDATE_TTL_MS, chatFetcher, CHAT_CANDIDATES_PER_APPROVER, chatCeilingDigest, workAccess, familyOf, firstTasks, leadPrincipal, taskChatFocus, chatScopeOf, leadConversationRows, demoLeadHere, sendScreen, chromeFor, teamBrowserReply, team, teamChatProvider, runVisible, runIsLive, resultDetailOf, pullRequestTargetOf, chatEnablement, sharedIndexPage, startLeadConversation, projectFamilyPeek, needsYouBadge, liveRefreshSeconds, chatCatalog, checkLocalAgents, agentSignInCommand, bustBadge, authenticateApprover, revisionDestination, armTaskResume } = runtime;
+  const { firstRunStepsNow, managedRepos, leadWords, store, options, phoneSetup, visible, liveTurns, leadSaid, evidenceRoot, clock, sessions, CHAT_CANDIDATE_TTL_MS, chatFetcher, CHAT_CANDIDATES_PER_APPROVER, workAccess, familyOf, firstTasks, leadPrincipal, taskChatFocus, chatScopeOf, leadConversationRows, demoLeadHere, sendScreen, chromeFor, teamBrowserReply, team, teamChatProvider, runVisible, runIsLive, resultDetailOf, pullRequestTargetOf, chatEnablement, sharedIndexPage, startLeadConversation, projectFamilyPeek, needsYouBadge, liveRefreshSeconds, chatCatalog, checkLocalAgents, agentSignInCommand, bustBadge, authenticateApprover, revisionDestination, armTaskResume } = runtime;
 
 
   // The read-only refresh (package 2): the same JSON status as before —
@@ -130,9 +129,9 @@ export function createChatHandlers(
     const principal = leadPrincipal(who);
     // Quiet page visits: a membership conversation not started yet is still a page to keep current (its task's
     // progress and approval); it reads as session 0, and nothing here starts it.
-    const notStarted = principal !== null && enabled.ok && enabled.billing === "subscription" && (found === null || found.ceilingDigest !== principal.ceilingDigest);
+    const notStarted = principal !== null && enabled.ok && enabled.billing === "subscription" && (found === null || !principal.acceptsCeiling(found.ceilingDigest));
     const session = notStarted ? null : found;
-    if (principal === null || (!notStarted && (session === null || session.ceilingDigest !== principal.ceilingDigest || session.approverGeneration !== principal.generation))) {
+    if (principal === null || (!notStarted && (session === null || !principal.acceptsCeiling(session.ceilingDigest) || session.approverGeneration !== principal.generation))) {
       return respond(response, 200, "application/json", JSON.stringify({ session: null }));
     }
     const sessionId = session?.id ?? NOT_STARTED_SESSION;
@@ -316,7 +315,7 @@ export function createChatHandlers(
     // thread — the same rows the CLI reads. Without one, fleet chat as
     // before, plus the card that mints a session.
     const leadSession = enabled.ok && who.role === "approver" ? store.activeLeadSession(who.name, enabled.credentialKey) : null;
-    const principal = enabled.ok && who.role === "approver" ? leadPrincipal(who) : null;
+    const principal = who.role === "approver" ? leadPrincipal(who) : null;
     // Chat opens ready to talk (2026-09-23): an approver in good standing
     // needs no second password to start their own conversation. Quiet page
     // visits (2026-10-27): a visit only shows it. With no membership
@@ -326,11 +325,11 @@ export function createChatHandlers(
     // spending limit (no password).
     const settingsView = url.searchParams.get("settings") === "1";
     const notStarted = !settingsView && enabled.ok && enabled.billing === "subscription" && principal !== null &&
-      (leadSession === null || leadSession.ceilingDigest !== principal.ceilingDigest);
+      (leadSession === null || !principal.acceptsCeiling(leadSession.ceilingDigest));
     // A session under another ceiling is not continuable from here; a GET
     // writes nothing (slice-2 review, finding 7) — the mint card below
     // starts a new conversation, and minting ends the old session.
-    const ceilingStale = !notStarted && enabled.ok && leadSession !== null && principal !== null && leadSession.ceilingDigest !== principal.ceilingDigest;
+    const ceilingStale = !notStarted && enabled.ok && leadSession !== null && principal !== null && !principal.acceptsCeiling(leadSession.ceilingDigest);
     const brief = assignmentCatchUp(store, now, { principal: "operator", repos }, { limit: 6 }, evidenceRoot);
     const catchUpData = leadBriefData(brief);
     const chatProjects = repos.map((repo, index) => {
@@ -357,14 +356,17 @@ export function createChatHandlers(
       }
     }
     // The first run belongs to the lead conversation, for someone who can act on it.
-    const firstRun = focusTask === null && who.role === "approver" ? chatFirstRun(now, chatProject) : undefined;
+    const firstRun = focusTask === null && principal?.allProjects ? chatFirstRun(now, chatProject) : undefined;
     const phone = focusTask === null && who.via === "cookie" ? phoneCard(who, now) : undefined;
     // Console v2: the landing's live view (who is working, four counts, Catch up in tabs).
     const home = focusTask === null && chatProject === null && !roomId ? chatHomeOf(who, repos, now) : null;
     const withFirstRun = (shown: Screen): Screen => firstRun === undefined && phone === undefined && home === null ? shown
       : { ...shown, ...(home === null ? {} : { refreshSeconds: liveRefreshSeconds() }),
         workspace: { ...shown.workspace, ...(firstRun === undefined ? {} : { firstRun }), ...(phone === undefined ? {} : { phone }), ...(home === null ? {} : { home }) } };
-    if (enabled.ok && principal !== null && (past !== null || notStarted || (leadSession !== null && !ceilingStale))) {
+    const setup = enabled.ok ? null : chatRecovery(enabled.code, enabled.why, principal?.allProjects === true);
+    // Losing the last project disables sending, but the owner can still read their conversation.
+    if (principal !== null && (enabled.ok ? (past !== null || notStarted || (leadSession !== null && !ceilingStale))
+        : enabled.code !== "demo" && (past !== null || principal.allProjects && store.liveLeadThreadFor(who.name, chatScopeOf(focusTask, chatProject)) !== null))) {
       {
         const said = past !== null ? null : takeLeadNote(who.session.csrf, notStarted ? null : leadSession?.id ?? null);
         const shown = leadScreenData(chromeFor(null, "chat", undefined, "all"), {
@@ -375,10 +377,12 @@ export function createChatHandlers(
               current: past.thread.scope.kind === "task" ? taskChatHref(past.thread.scope.key) : past.thread.scope.kind === "project" ? projectChatHref(past.thread.scope.key) : "/chat" },
             earlier: earlierLinks(who.name),
             chatProject,
-            config: enabled.config,
+            config: enabled.ok ? enabled.config : null,
+            ...(setup ? { blocked: { reason: setup.problem, ...(setup.recovery === "projects"
+              ? { href: "/projects", label: "Open projects" } : setup.recovery === "lead" ? { href: "/settings/lead", label: "Lead settings" } : {}) } } : {}),
             turnsToday: store.chatTurnsToday(who.name, now),
-            weeklySpent: store.chatWeeklySpendMicrousd(enabled.credentialKey, now),
-            follow: leadFollowStatus(store, who.name),
+            weeklySpent: enabled.ok ? store.chatWeeklySpendMicrousd(enabled.credentialKey, now) : 0,
+            follow: leadFollowStatus(store, who.name, principal.repos),
             focusTask,
             csrf: who.session.csrf,
             problem: url.searchParams.get("said") ?? focusProblem ?? said,
@@ -397,7 +401,7 @@ export function createChatHandlers(
       takeLeadNote(who.session.csrf, null);
     const fallbackView = chatFallbackViewData({
       firstRunShown: firstRun !== undefined,
-      enabled,
+      enabled: !enabled.ok && setup ? { ...enabled, why: setup.problem } : enabled,
       pending,
       chat: who.session.chat ?? null,
       recent: store.recentChatTurns(who.name, 10),
@@ -405,7 +409,7 @@ export function createChatHandlers(
       weeklySpent: enabled.ok ? store.chatWeeklySpendMicrousd(enabled.credentialKey, now) : 0,
       projectsCount: chatProjects.length,
       focusTask,
-      canManage: who.role === "approver",
+      canManage: enabled.ok ? who.role === "approver" : principal?.allProjects === true,
       problem: problemText,
       coordinatorRows,
       coordinatorDecisions: decisionsFor(store, coordinatorRows),
@@ -446,7 +450,8 @@ export function createChatHandlers(
     if(principal===null)return refuse(response,who,403,'Your access changed. Sign in again.','/chat');
     try {
       const id=proposalId,saved=store.getLeadProposal(id),savedAction=saved?.kind==='action'?sharedActionPayload(saved.payload):null;
-      if(saved&&savedAction&&saved.state!=='pending'&&(sharedConversation!==null||store.getLeadThread(saved.thread)?.approver===principal.name)&&principal.repos.includes(savedAction.repo)&&store.accountCanAccess(principal.name,savedAction.repo)) {
+      const source = saved && store.getLeadThread(saved.thread);
+      if(saved&&savedAction&&saved.state!=='pending'&&(sharedConversation!==null||(source?.approver===principal.name && principal.acceptsHistory(source.ceilingDigest)))&&principal.repos.includes(savedAction.repo)&&store.accountCanAccess(principal.name,savedAction.repo)) {
         const task = typeof saved.outcome?.['taskId']==='string' ? saved.outcome['taskId'] : typeof savedAction.request['task']==='string' ? savedAction.request['task'] : null;
         // A flow action leads back to its flow (a page path of our own making, never the proposal's words).
         const flowId = savedAction.operation.startsWith('flow_') && Number.isSafeInteger(savedAction.request['flow']) ? Number(savedAction.request['flow']) : null;
@@ -779,7 +784,7 @@ export function createChatHandlers(
     // The signed-in session is the authority (an approver in good
     // standing); a typed password, when sent, is still checked.
     const token = body.get("token") ?? "";
-    const verified = token === "" ? verifyApproverStanding(store, who.name, who.session.generation, managedRepos()) : verifyApproverByPassword(store, who.name, token, managedRepos());
+    const verified = token === "" ? verifyApproverStanding(store, who.name, who.session.generation, managedRepos(), "personal") : verifyApproverByPassword(store, who.name, token, managedRepos(), "personal");
     if (!verified.ok) return redirect(response, chatReturnWithSaid(back, token === "" ? "Your access changed. Sign in again to start chat." : "That password did not match."));
     // The start form always posts follow=no and, when the box is ticked, also follow=yes. Any yes is an explicit on
     // that wins over an earlier off; only no is an explicit off; no field at all keeps the default (on for a
@@ -797,7 +802,7 @@ export function createChatHandlers(
     if (who.via !== "cookie") return refuse(response, who, 403, "Open the conversation to change automatic updates.");
     const principal = leadPrincipal(who), session = store.activeLeadSession(who.name);
     // A conversation its first message started from a task or project page has no main thread yet: this act opens it.
-    const thread = principal && session && session.ceilingDigest === principal.ceilingDigest ? store.openLeadThread(who.name, principal.ceilingDigest, now).thread : null;
+    const thread = principal && session && principal.acceptsCeiling(session.ceilingDigest) ? store.openLeadThread(who.name, principal, now).thread : null;
     if (!principal || !session || !thread || !configureLeadFollow(store, principal, session, thread, body.get("enabled") === "yes", now)) return refuse(response, who, 409, "Conversation access changed. Start chat again.", "/chat");
     return redirect(response, safeChatReturn(body.get("return")));
   }
@@ -877,7 +882,7 @@ export function createChatHandlers(
     const body = readForm(posted, CONSOLE_FORMS.leadReorder);
     const ids = (key: "order" | "expected") => (body.get(key) ?? "").split(",").map(Number);
     const ok = store.transact(() => {
-      const principal = resolveLeadPrincipal(who);
+      const principal = leadPrincipal(who);
       if (!principal) return false;
       const task = body.get("task")?.trim();
       const focus = task ? taskChatFocus(task, now, who, { mintNonce: false }) : null;
@@ -885,8 +890,8 @@ export function createChatHandlers(
       const project = focus ? null : chatProjectOf(body.getAll("project").filter(Boolean));
       if (project === undefined) return false;
       const thread = store.liveLeadThreadFor(who.name, chatScopeOf(focus, project));
-      return !!thread && thread.ceilingDigest === principal.ceilingDigest &&
-        runtime.personalQueue.queue.reorder({ ...principal, name: who.name }, thread.id, ids("expected"), ids("order"));
+      return !!thread && principal.acceptsHistory(thread.ceilingDigest) &&
+        runtime.personalQueue.queue.reorder(principal, thread.id, ids("expected"), ids("order"));
     });
     respond(response, ok ? 200 : 409, "application/json", JSON.stringify({ ok, said: ok ? "Queue updated." : "The queue changed. Check the order and try again." }));
   }
@@ -894,7 +899,7 @@ export function createChatHandlers(
     const { who, response, now, posted } = ctx;
     if (!mode.allowBearer && who.via !== "cookie") return refuse(response, who, 403, "the lead is a browser surface");
     const body = readForm(posted, CONSOLE_FORMS.leadTakeBack);
-    const principal = resolveLeadPrincipal(who);
+    const principal = leadPrincipal(who);
     if (principal === null) {
       return respond(response, 403, "application/json", JSON.stringify({ ok: false, said: "Your sign-in changed. Sign in again.", error: "standing" }));
     }
@@ -918,7 +923,7 @@ export function createChatHandlers(
       messageId = parsed;
     }
     const found = store.liveLeadThreadFor(who.name, chatScopeOf(focusTask, chatProject));
-    if (found === null || found.ceilingDigest !== principal.ceilingDigest) {
+    if (found === null || !principal.acceptsHistory(found.ceilingDigest)) {
       return respond(response, 409, "application/json", JSON.stringify({ ok: false, said: TAKE_BACK_EXPIRED_MESSAGE, error: TAKE_BACK_EXPIRED_MESSAGE }));
     }
     const result = takeBackLeadMessage(store, { approver: who.name, threadId: found.id, messageId, now });
@@ -1099,22 +1104,10 @@ export function createChatHandlers(
     return cachedAttachmentFiles;
   };
 
-  const resolveLeadPrincipal = (who: Who): VerifiedApprover | null => {
-    if (who.via === "cookie") return who.role === "approver" ? leadPrincipal(who) : null;
-    if (who.role !== "approver") return null;
-    const account = store.accountOf(who.name);
-    if (account === null || account.role !== "approver") return null;
-    const allowedRepos = who.principal !== undefined
-      ? runtime.managedRepos().filter(repo => remoteAllows(store, who.principal!, repo))
-      : runtime.managedRepos();
-    const verified = verifyApproverStanding(store, who.name, who.generation, allowedRepos);
-    return verified.ok ? verified.who : null;
-  };
-
   /** POST /chat/attachments: upload one Lead chat attachment (image, PDF, text/markdown/JSON/code) and return its id. */
   async function chatUploadAttachment(ctx: HandlerContext): Promise<void> {
     const { who, response, now, posted } = ctx;
-    const principal = resolveLeadPrincipal(who);
+    const principal = leadPrincipal(who);
     if (principal === null) {
       return respond(response, 403, "application/json", JSON.stringify({ ok: false, error: "standing", message: "Sign in as an approver to attach files in Lead chat." }));
     }
@@ -1205,11 +1198,11 @@ export function createChatHandlers(
     const unbound = binding.length === 0 || (binding.length === 1 && binding[0] === String(NOT_STARTED_SESSION));
     if (!unbound && leadSession === null && store.activeLeadSession(who.name) !== null) return said(409, "The Lead conversation changed. Reload and send your message again.");
     if (who.role === "approver" && enabled.billing === "subscription" && unbound) {
-      const principal = resolveLeadPrincipal(who);
+      const principal = leadPrincipal(who);
       if (principal === null) return wantsJson ? said(403, "Your sign-in changed. Sign in again.") : refuse(response, who, 403, "Your sign-in changed. Sign in again.", back);
       const sentRequest = body.get("request");
       if (sentRequest !== null && (body.getAll("request").length !== 1 || !/^[a-f0-9]{32}$/.test(sentRequest))) return said(409, "This conversation changed. Reload it before sending your message.");
-      const usable = leadSession !== null && leadSession.ceilingDigest === principal.ceilingDigest && leadSession.approverGeneration === principal.generation;
+      const usable = leadSession !== null && principal.acceptsCeiling(leadSession.ceilingDigest) && leadSession.approverGeneration === principal.generation;
       // The conversation this very request started, if it started one: a retry or double submit lands only there.
       const startedBy = sentRequest === null ? null : store.leadStartReceipt(who.name, sentRequest);
       if (startedBy !== null) {
@@ -1242,7 +1235,7 @@ export function createChatHandlers(
       }
       // Every send has one identity (a form without one gets it here): a message that waits is known by it.
       const requestId = sentRequest ?? randomBytes(16).toString("hex");
-      const principal = resolveLeadPrincipal(who);
+      const principal = leadPrincipal(who);
       if (principal === null) return wantsJson ? said(403, "Your sign-in changed. Sign in again.") : refuse(response, who, 403, "Your sign-in changed. Sign in again.", back);
       if (effectiveMessage === "" || rawMessage.length > LEAD_MESSAGE_MAX_CHARS) {
         return said(400, `a message is 1 to ${LEAD_MESSAGE_MAX_CHARS} characters`, leadSession.id);
@@ -1252,7 +1245,7 @@ export function createChatHandlers(
         try { readyRows = readyConsoleAttachments(store, who.name, attachmentIds, now); }
         catch (err) { return said(400, err instanceof AttachmentError ? err.message : "An attachment isn't available any more. Attach it again.", leadSession.id); }
       }
-      const opened = store.openLeadThread(who.name, principal.ceilingDigest, now, chatScopeOf(focusTask, chatProject));
+      const opened = store.openLeadThread(who.name, principal, now, chatScopeOf(focusTask, chatProject));
       // The personal queue (docs/plans/lead-message-queue.md): while this person's lead is busy, or something of theirs
       // waits, the message waits its turn instead of being refused. A request the engine already took replays as before.
       const queueContext: LeadQueueContext | null = focusTask !== null
@@ -1298,6 +1291,8 @@ export function createChatHandlers(
       const wantsInstantLocal = canActLocally && body.get("instant") === "1";
       const noteForCookie = (words: string): void => { if (who.via === "cookie") noteLead(who.session.csrf, null, words); };
       void freshFacts.run(null, () => runLeadTurn({ store, who: principal, session: leadSession, thread: opened.thread, config: enabled.config, key: enabled.key, message: effectiveMessage,
+        revalidate: async () => leadPrincipal(who)?.ceilingDigest === principal.ceilingDigest
+          ? { ok: true } : { ok: false, reason: "projects-changed" },
         ...(rawMessage === "" ? { queuedText: rawMessage } : {}),
         ...(turnImages.length > 0 ? { images: turnImages } : {}),
         ...(prepared.entries.length > 0 ? { attachmentFiles: prepared.entries } : {}),
@@ -1543,7 +1538,8 @@ export function createChatHandlers(
     if (candidate.state !== "pending") return refuse(response, who, 409, "that draft is already being filed", "/chat");
     candidate.state = "filing";
     const enabled = chatEnablement();
-    if (!enabled.ok || candidate.approver !== who.name || candidate.ceilingDigest !== chatCeilingDigest()) {
+    const actor = leadPrincipal(who);
+    if (!enabled.ok || candidate.approver !== who.name || !actor?.acceptsCeiling(candidate.ceilingDigest) || !actor.repos.includes(candidate.repoPath)) {
       candidate.state = "pending";
       return refuse(response, who, 409, "the world changed since this draft was made — it cannot be filed", "/chat");
     }
@@ -1566,7 +1562,7 @@ export function createChatHandlers(
         touches: candidate.draft.touches,
         acceptance: candidate.draft.acceptance,
         filedVia, filedBy: { name: who.name, kind: "person" as const },
-        admittedRepos: managedRepos(),
+        admittedRepos: actor.repos,
       },
       now,
     );
@@ -1873,7 +1869,7 @@ export function createChatHandlers(
         repoPath,
         provider: enabled.config.provider,
         approver: session.name,
-        ceilingDigest: chatCeilingDigest(turnRepos),
+        ceilingDigest: ceilingDigestOf(turnRepos),
         createdAt: Date.now(),
         state: "pending",
       });
@@ -2063,7 +2059,8 @@ function leadScreenData(chrome: Chrome, data: LeadThreadRows & {
   chatProject: string | null;
   follow: { enabled: boolean; detail: string };
   resultRunId: number | null;
-  config: ChatConfig;
+  config: ChatConfig | null;
+  blocked?: NonNullable<import("../browser-workspace.js").BrowserConversation["blocked"]>;
   turnsToday: number;
   weeklySpent: number;
   catchUpData: BrowserCatchUpBrief["brief"];
@@ -2074,12 +2071,12 @@ function leadScreenData(chrome: Chrome, data: LeadThreadRows & {
   past?: { id: number; title: string; endedAt: string; current: string } | null;
   earlier?: BrowserEarlierConversation[];
 }): Screen {
-  const subscription = isSubscriptionChatProvider(data.config.provider);
+  const subscription = data.config !== null && isSubscriptionChatProvider(data.config.provider);
   const chatProject = data.focusTask === null ? data.chatProject ?? null : null;
   const returnTo = data.focusTask !== null ? taskChatHref(data.focusTask.id) : chatProject !== null ? projectChatHref(chatProject) : "/chat";
   const sessionId = data.session?.id ?? NOT_STARTED_SESSION;
   const approver = data.session?.approver ?? data.approver;
-  const controls: BrowserChatControls = {
+  const controls: BrowserChatControls | null = data.config === null ? null : {
     returnTo,
     provider: data.config.provider,
     model: data.config.model,
@@ -2113,6 +2110,7 @@ function leadScreenData(chrome: Chrome, data: LeadThreadRows & {
         sessionId,
         user: approver,
         version: leadChatVersion(data),
+        ...(data.blocked ? { blocked: data.blocked } : {}),
         messages: leadBrowserMessages(data, data.focusTask === null && chatProject === null ? null : returnTo, { task: data.focusTask?.id ?? null, project: chatProject }),
         pendingTurnId: data.pending?.id ?? null,
         requestId: randomBytes(16).toString("hex"),

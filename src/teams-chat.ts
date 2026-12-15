@@ -165,7 +165,7 @@ export async function deliverTeamsPart(options: TeamsChatOptions): Promise<boole
   }
   try {
     const session = event.session === null ? null : store.getLeadSession(event.session);
-    const repos = await channelAccess(shared, binding, session?.ceilingDigest);
+    const repos = await channelAccess(shared, binding, session ? state.replyCeiling(identity.installation, event.id, session.ceilingDigest) : undefined);
     if (event.kind === "notice" && options.canNotify?.() === false) return false;
     const content = partContent(row.payload);
     // Past here every call names this part's project if its words have to go as their safe version (outbound-privacy.ts).

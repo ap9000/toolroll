@@ -24,7 +24,6 @@ import { agentRunFingerprint } from "../agents-board.js";
 import { hasForbiddenControls } from "../decision.js";
 import { createLiveRooms, KEEP_ALIVE_MS, LiveConnection, liveOrderAfter, type LiveBus, type LiveViewer } from "../live-bus.js";
 import { remoteAllows, reproveRemote } from "../operate-remote.js";
-import { verifyApproverStanding } from "../principal.js";
 import { admitRemoteTerminalRequest, isRemoteTerminalRequest } from "../terminal-connection.js";
 import { rowVisible } from "../project.js";
 import type { LeadThreadScope } from "../store.js";
@@ -547,17 +546,10 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
         joins.push(connection => flowRooms.join(flow.id, { name: who.name, room: name, connection, card: room.card, editing: room.editing,
           valid: () => signedIn() && rowVisible(liveCeiling(), repo) && store.accountCanAccess(who.name, repo) } satisfies FlowRoomViewer));
       } else if (room.kind === "chat") {
-        const resolveChatPrincipal = () => {
-          if (who.via === "cookie") return who.role === "approver" ? leadPrincipal(who) : null;
-          if (remotePrincipal === null || !remoteValid()) return null;
-          const account = store.accountOf(who.name);
-          if (account === null || account.role !== "approver") return null;
-          const allowedRepos = runtime.managedRepos().filter(repo => remoteAllows(store, remotePrincipal, repo));
-          const verified = verifyApproverStanding(store, who.name, who.generation, allowedRepos);
-          return verified.ok ? verified.who : null;
-        };
+        const resolveChatPrincipal = () => who.via === "cookie" || remoteValid() ? leadPrincipal(who, "read") : null;
         if (who.via === "cookie" && who.role !== "approver") return json(response, 403, { error: "session" });
-        if (resolveChatPrincipal() === null) return json(response, 403, { error: "standing" });
+        const initial = resolveChatPrincipal();
+        if (initial === null) return json(response, 403, { error: "standing" });
         const focusRoot = room.task === null ? null : taskScopeRoot(room.task);
         if (room.task !== null && focusRoot === null) return json(response, 404, { error: "task" });
         const chatProject = focusRoot !== null ? null : live.chatProjectOf(room.project === null ? [] : [room.project]);
@@ -572,10 +564,10 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
           } else {
             principal = resolveChatPrincipal();
           }
-          if (principal === null) return false;
+          if (principal === null || principal.ceilingDigest !== initial.ceilingDigest) return false;
           const thread = store.liveLeadThreadFor(who.name, scope);
-          // Even the default lead room is bound to the projects admitted when its thread opened.
-          if (thread !== null && thread.ceilingDigest !== principal.ceilingDigest) return false;
+          // Live delivery stays pinned to the snapshot at subscription. A fresh read can resume the thread.
+          if (thread !== null && !principal.acceptsHistory(thread.ceilingDigest)) return false;
           if (expectedThread !== undefined && thread?.id !== expectedThread) return false;
           if (scope.kind === "task") {
             return taskScopeRoot(room.task) === scope.key;

@@ -1086,6 +1086,26 @@ describe("the lead's turn", () => {
     expect(outside).toMatchObject({ ok: false, message: expect.stringContaining("not-found") });
   });
 
+  test("a draft keeps the r1 it saw, and a thread spanning different sets cannot be read with just its first set", async () => {
+    const full = verifyApproverStanding(store, "alex", who.generation, who.repos, "personal");
+    if (!full.ok) throw Error(full.reason);
+    const live = session(), where = store.openLeadThread("alex", full.who, clock()).thread;
+    const script = scripted([answer([call("propose_task", { repo: "r1", title: "Check totals", goal: "Verify the totals", acceptance: [{ id: "c1", statement: "Totals match", evidence: ["manual-review"] }] })]), text("Ready.")]);
+    expect(await turn("Check totals", script.fetcher, { who: full.who, session: live, thread: where })).toMatchObject({ ok: true, proposals: 1 });
+    const draft = store.listLeadProposals(where.id)[0]!;
+    const { proposalPreview } = await import("./chat-channel.js");
+    expect(proposalPreview(store, draft, [OTHER, INSIDE]).text).toContain("inside-PATH-CANARY");
+    const next = verifyApproverStanding(store, "alex", who.generation, [OTHER, OUTSIDE], "personal");
+    if (!next.ok) throw Error(next.reason);
+    expect(await turn("What changed?", scripted([text("Done.")]).fetcher, { who: next.who, session: live, thread: where })).toMatchObject({ ok: true });
+    expect(who.acceptsCeiling(store.getLeadThread(where.id)!.ceilingDigest)).toBe(false);
+    expect(store.getLeadProposal(draft.id)?.payload["repo"]).toBe(INSIDE);
+    expect(store.startNewLeadThread("alex", where.scope, clock())).toMatchObject({ ok: true, closed: where.id });
+    const fresh = store.openLeadThread("alex", next.who, clock()).thread;
+    expect(store.replacedLeadThread(fresh)).toBeNull();
+    expect(store.pastLeadThreadFor("alex", where.id)?.id).toBe(where.id);
+  });
+
   test("project lookup gives names without exposing paths, sensitive labels or unadmitted projects", () => {
     const projects = ["/private/standing-orders", "C:\\private\\my-tool", "/private/alex", "/private/" + "a".repeat(64), "/private/<script>bad</script>", "/private/" + "AKIA" + "ABCDEFGHIJKLMNOP", "/private/" + "x".repeat(81)];
     const admitted = principal("alex", projects);
@@ -1321,9 +1341,8 @@ describe("the lead's turn", () => {
       const first = busy(live, where);
       const a = send(queue, live, where, "A", "a".repeat(32)), b = send(queue, live, where, "B", "b".repeat(32), { mode: "review" });
       if (a.kind !== "queued" || b.kind !== "queued") throw new Error("unreachable");
-      const who = { name: "alex", generation: a.row.approverGeneration, ceilingDigest: a.row.ceilingDigest };
       const initial = [a.row.message, b.row.message], desired = [...initial].reverse();
-      expect(queue.reorder({ ...who, name: "other" }, where.id, initial, desired)).toBe(false);
+      expect(queue.reorder(principal("root", [INSIDE, OTHER]), where.id, initial, desired)).toBe(false);
       expect(queue.reorder(who, where.id, initial, desired)).toBe(true);
       const { leadBrowserMessages } = await import("./server/chat-projection.js");
       const projected = leadBrowserMessages({ messages: store.listLeadMessages(where.id, 10),
@@ -2081,8 +2100,8 @@ describe("the lead's turn", () => {
     const live = session();
     const narrowed = principal("alex", [INSIDE]);
     expect(narrowed.ceilingDigest).not.toBe(who.ceilingDigest);
-    // Order is part of the ceiling: rN is an index (slice-2 review, finding 3).
-    expect(ceilingDigestOf([OTHER, INSIDE])).not.toBe(who.ceilingDigest);
+    // The set is unchanged. Tool indices still belong to the immutable turn snapshot.
+    expect(ceilingDigestOf([OTHER, INSIDE])).toBe(who.ceilingDigest);
     expect(ceilingDigestOf([INSIDE, OTHER])).toBe(who.ceilingDigest);
     expect(await turn("hello", scripted([text("hi")]).fetcher, { who: narrowed, session: live })).toMatchObject({ ok: false, refused: "ceiling-changed" });
     // The thread under the old ceiling closes when a new ceiling opens one, and its pending proposals expire.

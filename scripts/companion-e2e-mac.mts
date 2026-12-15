@@ -202,7 +202,7 @@ const standing = verifyApproverStanding(store, name, store.accountOf(name)!.gene
 if (!standing.ok) throw new Error("standing");
 const who: VerifiedApprover = standing.who;
 const session = store.mintLeadSession({ approver: name, approverGeneration: who.generation, credentialKey: "e2e", ceilingMicrousd: 10_000_000, ceilingDigest: who.ceilingDigest, termsDigest: "e2e" }, ago(10));
-const thread = store.openLeadThread(name, who.ceilingDigest, ago(10)).thread.id;
+const thread = store.openLeadThread(name, who, ago(10)).thread.id;
 function cards(text: string, drafts: { kind: LeadProposal["kind"]; payload: Record<string, unknown> }[], at: Date): number[] {
   const turn = store.openLeadTurn({ approver: name, session, thread, credentialKey: "e2e", reservedMicrousd: 0, dailyTurns: 200, weeklyCeilingMicrousd: 10_000_000, deadlineMs: 60_000 }, at);
   if (!turn.ok) throw new Error(turn.reason);
@@ -259,7 +259,7 @@ async function slowLead(request: Parameters<NonNullable<Parameters<typeof create
   const words = "Every link in the footer now opens the right page, ready for your review.";
   for (let at = 12; at < words.length; at += 12) { request.onText?.(words.slice(0, at)); await pause(2_500); }
   setTimeout(() => {
-    const current = store.openLeadThread(name, who.ceilingDigest, new Date()).thread.id;
+    const current = store.openLeadThread(name, who, new Date()).thread.id;
     store.appendLeadMessage({ thread: current, turn: null, role: "assistant", text: "Another device added this while you watched.", activity: null }, new Date());
   }, 12_000);
   return answer(words);

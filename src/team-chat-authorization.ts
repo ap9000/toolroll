@@ -29,7 +29,7 @@ export function teamChatAuthorization(store: Store, actor: TeamActor, conversati
   const session = store.teamMateSession(actor.name, conversation.threadId);
   const ceiling = direct ? (session ? session.ceilingMicrousd / 1_000_000 : Math.min(5, config.weeklyCeilingMicrousd / 1_000_000)) : null;
   const termsDigest = hash({ version: 1, actor: actor.name, generation: actor.generation, conversation: conversation.id,
-    projects: conversation.projects, credential, provider: config.provider, model: config.model,
+    projects: [...conversation.projects].sort(), credential, provider: config.provider, model: config.model,
     daily: config.dailyTurns, weekly: config.weeklyCeilingMicrousd, priceIn: config.priceInMicrousd, priceOut: config.priceOutMicrousd, ceiling });
   const enabled = session !== null && session.approverGeneration === actor.generation && session.endedAt === null
     && session.credentialKey === credential && session.ceilingDigest === ceilingDigestOf(conversation.projects) && session.termsDigest === termsDigest;

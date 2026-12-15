@@ -46,11 +46,11 @@ function pairPhone(deviceId: string, account = "alex"): PairedDevicePrincipal {
 
 const enablement = (): ChatEnablement => ({ ok: true, billing: "subscription", config: CONFIG as ChatConfig & { provider: "claude-subscription" }, key: null, keySource: null, price: null, credentialKey: subscriptionCredentialKey("claude-subscription") });
 
-function harness(options: { kick?: () => void } = {}) {
+function harness(options: { enabled?: () => ChatEnablement; kick?: () => void; repos?: string[] } = {}) {
   const queue = new PersonalQueue(store);
   const chat = createCompanionChat({
     runtime: {
-      store, clock, managedRepos: () => [REPO], visible: repo => repo === REPO, chatEnablement: enablement,
+      store, clock, managedRepos: () => options.repos ?? [REPO], visible: repo => repo !== null && (options.repos ?? [REPO]).includes(repo), chatEnablement: options.enabled ?? enablement,
       familyOf: task => store.taskFamilyOf(task, [REPO], false),
     },
     queue: { queue, kick: options.kick ?? (() => undefined) }, liveTurns, nowMs: () => clockAt, watchPollMs: 60_000,
@@ -395,8 +395,18 @@ describe("the watch (F7)", () => {
     } finally { if (watch.ok) watch.unsubscribe(); }
   });
 
-  test("changing Lead on the Mac wakes only the affected project, even before its first message", async () => {
-    const { chat } = harness();
+  test("the phone refreshes when setup changes without a model change", () => {
+    let enabled = enablement();
+    const { chat } = harness({ enabled: () => enabled });
+    const room = chat.liveRoomOf!(pairPhone("settings"), null)!;
+    const before = room.fingerprint();
+    enabled = { ok: false, code: "unresolved", why: "Folder unavailable" };
+    expect(room.fingerprint()).not.toBe(before);
+  });
+
+  test("the phone sees changes to its model and project availability without sending", async () => {
+    const repos = [REPO];
+    const { chat } = harness({ repos });
     const phone = pairPhone("dev-a");
     const project = canvasProjectId(REPO, canvasIdKey(store));
     const records: unknown[] = [];
@@ -408,6 +418,14 @@ describe("the watch (F7)", () => {
       store.transact(() => saveSubscriptionLead(store, REPO, { provider: "codex-subscription", model: "default" }, "alex", T0));
       chat.turnStarted(0);
       expect(records).toEqual([expect.objectContaining({ k: "changed", thread: "project:" + project })]);
+      records.length = 0;
+      repos.pop();
+      chat.turnStarted(0);
+      expect(records).toEqual([expect.objectContaining({ k: "changed", thread: "lead" })]);
+      expect(chat.chatRead(phone, { thread: LEAD })).toMatchObject({ canSend: false, recovery: "projects" });
+      repos.push(REPO);
+      chat.turnStarted(0);
+      expect(chat.chatRead(phone, { thread: LEAD })).toMatchObject({ canSend: true });
       expect(counts().threads).toBe(0);
     } finally { for (const watch of watches) if (watch.ok) watch.unsubscribe(); }
   });
@@ -516,6 +534,96 @@ describe("the queued phone turn (F2, F3)", () => {
   });
   const answer = (text: string, calls: { id: string; name: string; args: Record<string, unknown> }[] = []) =>
     ({ ok: true as const, answer: { text, calls, tokensIn: 1, tokensOut: 1, reportedCostMicrousd: null } });
+
+  test("the first insert protects the full conversation, including legacy notes after narrowing", async () => {
+    const { searchMemory } = await import("../project-memory.js");
+    const { admitThread } = await import("../chat-v2/timeline.js");
+    const actor = store.accountOf("alex")!;
+    const full = verifyApproverStanding(store, "alex", actor.generation, [REPO], "personal");
+    if (!full.ok) throw Error(full.reason);
+    const old = store.openLeadThread("alex", full.who, T0).thread;
+    expect.soft(old.ceilingDigest).toBe("all-projects");
+    expect.soft(() => store.openLeadThread("alex", "all-projects", T0)).toThrow();
+    const narrow = verifyApproverStanding(store, "alex", actor.generation, [REPO], "restricted");
+    if (!narrow.ok) throw Error(narrow.reason);
+    expect.soft(() => store.openLeadThread("alex", narrow.who, T0)).toThrow();
+    expect.soft(store.liveLeadThreadFor("alex")?.id).toBe(old.id);
+    // Simulate a pre-update conversation with a note appended outside a turn.
+    store.handle.prepare("UPDATE lead_thread SET ceiling_digest=? WHERE id=?").run(full.who.ceilingDigest, old.id);
+    store.appendLeadMessage({ thread: old.id, turn: null, role: "assistant", text: "cobaltbudget" }, T0);
+    expect(store.startNewLeadThread("alex", old.scope, T0).ok).toBe(true);
+    const hits = () => searchMemory(store, { actor: "alex", repos: [REPO], query: "cobaltbudget" });
+    expect(hits()).toHaveLength(1);
+    store.saveApprover("admin", "h".repeat(64), T0);
+    expect(store.setAccountProjects("alex", [REPO], "admin", T0).ok).toBe(true);
+    const limited = store.accountOf("alex")!;
+    expect.soft(admitThread(store, { name: "alex", generation: limited.generation }, { kind: "lead", thread: old.id })).toBeNull();
+    expect.soft(hits()).toEqual([]);
+    expect.soft(codeOf(() => harness().chat.chatRead(pairPhone("narrow"), { thread: { kind: "past", id: old.id } }))).toBe("not_found");
+  });
+
+  test("a personal thread and its waiting messages survive registry edits and run with today's projects", async () => {
+    const repos = [REPO, "/repo/old"];
+    const { chat, queue } = harness({ repos });
+    const phone = pairPhone("dev-registry");
+    const first = send(chat, phone, "Review the latest changes.", KEY(1)).message;
+    const thread = store.liveLeadThreadFor("alex")!;
+    const session = store.activeLeadSession("alex")!;
+    repos.splice(0, 2, "/repo/new", REPO);
+    expect(chat.chatRead(phone, { thread: LEAD })).toMatchObject({ waiting: [first] });
+    const second = send(chat, phone, "Check the tests too.", KEY(2)).message;
+    expect(chat.chatReorder(phone, { thread: LEAD, expected: [first, second], order: [second, first] })).toBe(true);
+    expect(store.liveLeadThreadFor("alex")?.id).toBe(thread.id);
+    expect(store.activeLeadSession("alex")?.id).toBe(session.id);
+    const seen: string[][] = [];
+    const runtime = runtimeWith(async () => answer("Done."), {
+      admittedReposFor: () => repos,
+      runTurn: async input => {
+        seen.push([...input.who.repos]);
+        return (await import("../lead.js")).runLeadTurn(input);
+      },
+    });
+    try {
+      await runtime.drain();
+      expect(queue.get(second)?.status).toBe("answered");
+      await runtime.drain(); // one waiting turn per person per queue pass
+      expect(queue.get(first)?.status).toBe("answered");
+      expect(seen).toEqual([repos, repos]);
+    } finally { await runtime.close(); }
+  });
+
+  test("a limited account loses live and earlier messages when a project leaves", () => {
+    store.saveApprover("admin", "h".repeat(64), T0);
+    const repos = [REPO, "/repo/other"];
+    expect(store.setAccountProjects("alex", repos, "admin", T0).ok).toBe(true);
+    const { chat } = harness({ repos }), phone = pairPhone("limited");
+    const digest = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [...repos, "/hidden"], "personal");
+    if (!digest.ok) throw Error("standing");
+    expect(digest.who.repos).toEqual(repos);
+    const old = store.openLeadThread("alex", digest.who, T0).thread;
+    store.appendLeadMessage({ thread: old.id, turn: null, role: "operator", text: "Restricted notes" }, T0);
+    repos.reverse();
+    expect(chat.chatRead(phone, { thread: LEAD })).toMatchObject({ messages: [{ text: "Restricted notes" }] });
+    repos.shift();
+    expect(chat.chatRead(phone, { thread: LEAD })).toMatchObject({ messages: [] });
+    send(chat, phone, "What changed?", KEY(1));
+    expect(chat.chatRead(phone, { thread: LEAD })).toMatchObject({ conversations: [] });
+    expect(codeOf(() => chat.chatRead(phone, { thread: { kind: "past", id: old.id } }))).toBe("not_found");
+  });
+
+  test("a limited pairing gets no settings action it cannot use", () => {
+    store.saveApprover("admin", "h".repeat(64), T0);
+    expect(store.setAccountProjects("alex", [REPO], "admin", T0).ok).toBe(true);
+    store.clearChatConfig();
+    const read = harness().chat.chatRead(pairPhone("setup"), { thread: LEAD });
+    expect(read).toMatchObject({ canSend: false });
+    expect(read).not.toHaveProperty("recovery");
+  });
+
+  test("an unconfigured phone chat identifies the recovery destination", () => {
+    store.clearChatConfig();
+    expect(harness().chat.chatRead(pairPhone("setup"), { thread: LEAD })).toMatchObject({ canSend: false, recovery: "lead" });
+  });
 
   test("the queued project reply runs under its own membership and leaves the central Lead alone", async () => {
     const { chat, queue } = harness();

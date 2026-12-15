@@ -23,6 +23,7 @@
  * project would give (attack row A14). Asides are projected only here, only for people: no model, memory, search or
  * queue reader imports this module.
  */
+import { admitsHistory, personalHistory } from "../principal.js";
 import { leadNameOf } from "../lead-identity.js";
 import { projectAccessAllows, readProjectAccess, type ProjectAccess } from "../project-access.js";
 import type { Store } from "../store.js";
@@ -91,9 +92,7 @@ const num = (value: unknown): number => Number(value);
 function rank(role: unknown): number { return role === "manager" ? 2 : role === "contributor" ? 1 : 0; }
 const ROLES: readonly TimelineRole[] = ["viewer", "contributor", "manager"];
 
-/** What the caller knows beyond the store: the projects this installation manages (the server's `managedRepos`). */
-/** `limitedTo`: a project-limited token's projects. The viewer's access narrows to them, and the central Lead thread (in no
- * project) is refused, as /chat refuses a limited caller. */
+/** Managed projects and the caller's token limit, intersected with current account access. */
 export type AdmissionFacts = { enrolled?: readonly string[]; limitedTo?: readonly string[] | null };
 
 /**
@@ -110,28 +109,31 @@ export function admitThread(store: Store, viewer: TimelineViewer, key: ThreadKey
     return ref === undefined ? undefined : ref["repo"] === null ? null : text(ref["repo"]);
   };
   /** A personal thread's admission; `repo` is the project it is scoped to, checked against the viewer's access when given. */
-  const personal = (threads: { id: number }[], repo?: string | null): Admission | null => {
+  const personal = (rows: Row[], repo?: string | null): Admission | null => {
     if (repo !== undefined && (repo === null ? access !== null : !projectAccessAllows(access, repo))) return null;
+    const history = personalHistory(account.generation, access?.filter(repo => !facts.enrolled || facts.enrolled.includes(repo)) ?? null);
+    const threads = rows.filter(one => admitsHistory(history, one["ceiling_digest"])).map(one => ({ id: num(one["id"]) }));
+    if (key.kind === "lead" && !threads.length) return null;
     return { key, role: "owner", threads: threads.map(one => ({ key: `lead:${one.id}`, leadThread: one.id })), direct: null, leadId: null, leadName: leadNameOf(store, viewer.name), approver: viewer.name, access };
   };
   switch (key.kind) {
     case "lead": {
-      const row = db.prepare("SELECT id, approver, scope_kind, scope_key FROM lead_thread WHERE id = ? AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread = lead_thread.id)").get(key.thread);
-      if (row === undefined || text(row["approver"]) !== viewer.name || facts.limitedTo != null) return null;
+      const row = db.prepare("SELECT id, approver, scope_kind, scope_key, ceiling_digest FROM lead_thread WHERE id = ? AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread = lead_thread.id)").get(key.thread);
+      if (row === undefined || text(row["approver"]) !== viewer.name) return null;
       // A scoped thread is reached by its alias, so one key names one thread.
       if (text(row["scope_kind"]) !== "lead") return null;
-      return personal([{ id: num(row["id"]) }]);
+      return personal([row]);
     }
     case "project": {
       if (!projectAccessAllows(access, key.repo)) return null;
-      const rows = db.prepare("SELECT id FROM lead_thread WHERE approver = ? AND scope_kind = 'project' AND scope_key = ? AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread = lead_thread.id) ORDER BY id").all(viewer.name, key.repo) as Row[];
-      return personal(rows.map(one => ({ id: num(one["id"]) })), key.repo);
+      const rows = db.prepare("SELECT id, ceiling_digest FROM lead_thread WHERE approver = ? AND scope_kind = 'project' AND scope_key = ? AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread = lead_thread.id) ORDER BY id").all(viewer.name, key.repo) as Row[];
+      return personal(rows, key.repo);
     }
     case "task": {
       const repo = taskRepo(key.task);
       if (repo === undefined) return null;
-      const rows = db.prepare("SELECT id FROM lead_thread WHERE approver = ? AND scope_kind = 'task' AND scope_key = ? AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread = lead_thread.id) ORDER BY id").all(viewer.name, key.task) as Row[];
-      return personal(rows.map(one => ({ id: num(one["id"]) })), repo);
+      const rows = db.prepare("SELECT id, ceiling_digest FROM lead_thread WHERE approver = ? AND scope_kind = 'task' AND scope_key = ? AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread = lead_thread.id) ORDER BY id").all(viewer.name, key.task) as Row[];
+      return personal(rows, repo);
     }
     case "direct": {
       if (account.role !== "approver") return null;

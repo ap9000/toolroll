@@ -1947,6 +1947,10 @@ const ACTION_HANDLERS: Record<ChatAction, ActionSpec> = {
   roadmap_promote: roadmapPromoteActionSpec(),
 };
 
+function actionStamp({ operation, request, repo, state, terms }: Pick<SharedAction, "operation" | "request" | "repo" | "state" | "terms">, who: VerifiedApprover, ceiling: string) {
+  return hash({ operation, request, repo, state, terms, actor: who.name, generation: who.generation, ceiling });
+}
+
 /** No writes, including at preview. Store-derived snapshots are never accepted
  * from a model. Rebuilding the same request before execution catches changes. */
 export function prepareSharedAction(
@@ -1968,7 +1972,7 @@ export function prepareSharedAction(
     const finalRequest = prepared.request ?? request;
     const title = prepared.title ?? (CHAT_ACTIONS[operation].label as string);
     if (APPROVAL_ACTIONS.has(operation)) prepared.state["shown"] = cardTermsDigest(prepared.terms.join("\n"));
-    const stamp = hash({ operation, request: finalRequest, repo, state: prepared.state, terms: prepared.terms, actor: who.name, generation: who.generation, ceiling: who.ceilingDigest });
+    const stamp = actionStamp({ operation, request: finalRequest, repo, state: prepared.state, terms: prepared.terms }, who, who.ceilingDigest);
     return { version: SHARED_ACTION_VERSION, operation, request: finalRequest, repo, title, terms: prepared.terms, stamp, state: prepared.state };
   };
   if (OWNER_ACTIONS.has(operation)) {
@@ -2060,6 +2064,7 @@ function savedActionContext(
       proposal?.kind === "action"
         ? sharedActionPayload(proposal.payload)
         : null;
+  const thread = proposal && store.getLeadThread(proposal.thread);
   const shared=proposal&&store.handle.prepare('SELECT id FROM team_conversation WHERE thread=?').get(proposal.thread);
   const session = shared&&proposal ? store.teamMateSession(who.name,proposal.thread) : store.activeLeadSession(who.name),
     turn = proposal ? store.getLeadTurn(proposal.turn) : null;
@@ -2067,14 +2072,14 @@ function savedActionContext(
     !proposal ||
     !payload ||
     proposal.state !== state ||
-    (shared ? !store.canUseTeamMateThread(who.name,who.generation,proposal.thread) : store.getLeadThread(proposal.thread)?.approver !== who.name)
+    (shared ? who.allProjects || !store.canUseTeamMateThread(who.name,who.generation,proposal.thread) : thread?.approver !== who.name || !who.acceptsHistory(thread.ceilingDigest))
   )
     throw Error("This action is no longer waiting for your review.");
   if (
     !session ||
     session.approverGeneration !== who.generation ||
-    session.ceilingDigest !== who.ceilingDigest ||
-    proposal.ceilingDigest !== who.ceilingDigest ||
+    !who.acceptsCeiling(session.ceilingDigest) ||
+    !who.acceptsCeiling(proposal.ceilingDigest) ||
     (!shared && turn?.session !== session.id) ||
     !leadTurnKeepsProposals(turn)
   )
@@ -2092,8 +2097,12 @@ const termsStampOf = (action: Pick<SharedAction, "operation" | "request" | "repo
  * approver's yes on these exact terms (awaiting the second), the same terms — each reviewer's own nonce and authority
  * are still bound to them individually.
  */
-function sameSharedAction(store: Store, who: VerifiedApprover, live: SharedAction, saved: SharedAction): boolean {
+function sameSharedAction(store: Store, who: VerifiedApprover, id: number, live: SharedAction, saved: SharedAction): boolean {
   if (live.stamp === saved.stamp) return true;
+  // savedActionContext re-proved current access. Rebuild the original stamp with today's exact
+  // target, request, state and terms. Never substitute the new stamp for a signed review nonce.
+  const ceiling = store.getLeadProposal(id)?.ceilingDigest;
+  if (ceiling !== undefined && who.acceptsCeiling(ceiling) && actionStamp(live, who, ceiling) === saved.stamp) return true;
   if (saved.operation !== "scope_approve" || termsStampOf(live) !== termsStampOf(saved)) return false;
   const task = typeof saved.request["task"] === "string" ? saved.request["task"] : null;
   const scope = task === null ? null : store.getScope(task);
@@ -2118,7 +2127,7 @@ export function mintSharedActionReview(
     store.getLeadProposal(id)?.turn,
     payload.operation === "plugin_install" ? payload.state["bundle"] as FetchedSkillBundle : undefined,
   );
-  if (!sameSharedAction(store, who, live, payload))
+  if (!sameSharedAction(store, who, id, live, payload))
     throw Error("This action changed. Ask for a fresh proposal.");
   const nonce = randomBytes(24).toString("hex");
   if (
@@ -2218,7 +2227,7 @@ export function executeSharedAction(
       store.getLeadProposal(id)?.turn,
       saved.operation === "plugin_install" ? saved.state["bundle"] as FetchedSkillBundle : undefined,
     );
-    if (!sameSharedAction(store, who, live, saved))
+    if (!sameSharedAction(store, who, id, live, saved))
       return refuse("stale", "This action changed. Ask for a fresh proposal.");
   } catch (error) {
     return refuse(

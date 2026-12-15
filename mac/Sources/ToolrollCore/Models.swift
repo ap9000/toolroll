@@ -1600,6 +1600,7 @@ public struct LeadChatResponse: Codable, Sendable, Equatable {
     public let room: String
     public let leadName: String
     public let canSend: Bool
+    public let recovery: String?
     public let problem: String?
     public let busy: Bool
     public let pendingProposals: Int
@@ -1610,7 +1611,7 @@ public struct LeadChatResponse: Codable, Sendable, Equatable {
     public let past: LeadPastConversation?
 
     enum CodingKeys: String, CodingKey {
-        case version, room, busy, messages, problem, session, queued, earlier, past
+        case version, room, busy, messages, problem, recovery, session, queued, earlier, past
         case leadName = "lead_name"
         case canSend = "can_send"
         case pendingProposals = "pending_proposals"
@@ -1623,6 +1624,7 @@ public struct LeadChatResponse: Codable, Sendable, Equatable {
         room: String = "chat",
         leadName: String = "Lead",
         canSend: Bool = true,
+        recovery: String? = nil,
         problem: String? = nil,
         busy: Bool = false,
         pendingProposals: Int = 0,
@@ -1639,6 +1641,7 @@ public struct LeadChatResponse: Codable, Sendable, Equatable {
         self.room = room
         self.leadName = leadName
         self.canSend = canSend
+        self.recovery = recovery
         self.problem = problem
         self.busy = busy
         self.pendingProposals = pendingProposals
@@ -1654,6 +1657,7 @@ public struct LeadChatResponse: Codable, Sendable, Equatable {
         leadName = (try? c.decodeIfPresent(String.self, forKey: .leadName))
             ?? (try? alt.decodeIfPresent(String.self, forKey: .leadName))
             ?? "Lead"
+        recovery = try? c.decodeIfPresent(String.self, forKey: .recovery)
         canSend = (try? c.decodeIfPresent(Bool.self, forKey: .canSend))
             ?? (try? alt.decodeIfPresent(Bool.self, forKey: .canSend))
             ?? false

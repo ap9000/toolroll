@@ -9,11 +9,10 @@
  * finding 3): a principal is frozen at mint and remembered in a private
  * set, so a structural look-alike, a mutated copy, or a repos list edited
  * after the fact is refused by `isVerifiedApprover` and `reproveApprover`.
- * The ceiling rides on it — the admitted repos and their digest — so a
- * principal minted on one surface can never read or confirm on another's
- * wider or narrower view.
+ * Personal history may span registries. Tools always use this turn's repos.
  */
 import { createHash } from "node:crypto";
+import { projectAccessAllows, type ProjectAccess } from "./project-access.js";
 import type { Store } from "./store.js";
 import { authenticateAccount } from "./scope.js";
 
@@ -27,24 +26,57 @@ export type VerifiedApprover = {
   /** The admitted repos, in the surface's own order — `r1..rN` maps by index. */
   readonly repos: readonly string[];
   readonly ceilingDigest: string;
+  /** Only a personal, unrestricted sign-in can continue across a change of projects. */
+  readonly allProjects: boolean;
+  readonly history: string;
+  readonly scope: Scope;
+  acceptsHistory(digest: string): boolean;
+  acceptsCeiling(digest: string): boolean;
 };
 
-/** The lead's ceiling digest: the admitted repos IN ORDER, hashed — `rN`
- * is an index, so two surfaces naming the same repos in a different order
- * hold different ceilings (slice-2 review, finding 3). */
+/** Access is a set. The immutable turn snapshot, never this hash, defines r1..rN. */
+const orderedDigest = (repos: readonly string[]) => createHash("sha256").update(repos.join("\n")).digest("hex");
 export function ceilingDigestOf(repos: readonly string[]): string {
-  return createHash("sha256").update(repos.join("\n")).digest("hex");
+  return orderedDigest([...new Set(repos)].sort());
 }
+
+export function matchesCeiling(repos: readonly string[], digest: string): boolean {
+  return digest === ceilingDigestOf(repos) || digest === orderedDigest(repos);
+}
+
+// Each project has its own fingerprint so a background note can prove membership
+// without guessing which projects were registered when the conversation opened.
+export const ALL_PROJECTS_HISTORY = "all-projects";
+export function personalHistory(generation: number, repos: ProjectAccess): string {
+  return repos === null ? ALL_PROJECTS_HISTORY : `scoped:${generation}:${[...new Set(repos)].sort().map(repo => orderedDigest([repo])).join(":")}`;
+}
+
+export function historyIncludesProject(saved: string, owner: { generation: number; projects: ProjectAccess }, repo: string): boolean {
+  // Only a full account can read legacy bare hashes.
+  if (!saved.includes(":")) return owner.projects === null;
+  if (!projectAccessAllows(owner.projects, repo)) return false;
+  return saved.startsWith(`scoped:${owner.generation}:`) && saved.split(":").includes(orderedDigest([repo]));
+}
+
+export function admitsHistory(history: string, saved: unknown): boolean {
+  return history === ALL_PROJECTS_HISTORY || history === saved;
+}
+
+type Scope = "personal" | "restricted" | "fixed";
 
 /** Every principal this process minted. Membership IS the brand at runtime. */
 const minted = new WeakSet<object>();
 
-function verified(row: { name: string; generation: number; repos: readonly string[] }): VerifiedApprover {
+function verified(row: { name: string; generation: number; repos: readonly string[] }, history: string, scope: Scope): VerifiedApprover {
+  const allProjects = history === ALL_PROJECTS_HISTORY;
+  const ceilingDigest = ceilingDigestOf(row.repos), legacy = orderedDigest(row.repos);
   const who = Object.freeze({
     name: row.name,
     generation: row.generation,
     repos: Object.freeze([...row.repos]),
-    ceilingDigest: ceilingDigestOf(row.repos),
+    ceilingDigest, allProjects, history, scope,
+    acceptsHistory: (saved: string) => admitsHistory(history, saved),
+    acceptsCeiling: (digest: string) => allProjects || digest === ceilingDigest || digest === legacy,
   }) as unknown as VerifiedApprover;
   minted.add(who);
   return who;
@@ -63,11 +95,12 @@ export function verifyApproverByPassword(
   name: string,
   token: string,
   repos: readonly string[],
+  scope: Scope = "fixed",
 ): { ok: true; who: VerifiedApprover } | PrincipalRefusal {
   const account = authenticateAccount(store, name, token);
   if (!account.ok) return { ok: false, reason: account.reason };
   if (account.role !== "approver") return { ok: false, reason: "not-an-approver" };
-  return { ok: true, who: verified({ name, generation: account.generation, repos }) };
+  return verifyApproverStanding(store, name, account.generation, repos, scope);
 }
 
 /**
@@ -82,13 +115,16 @@ export function verifyApproverStanding(
   name: string,
   generation: number,
   repos: readonly string[],
+  scope: Scope = "fixed",
 ): { ok: true; who: VerifiedApprover } | PrincipalRefusal {
   const account = store.accountOf(name);
   if (account === null) return { ok: false, reason: "unknown" };
   if (account.revokedAt !== null) return { ok: false, reason: "revoked" };
   if (account.role !== "approver") return { ok: false, reason: "not-an-approver" };
   if (account.generation !== generation) return { ok: false, reason: "generation" };
-  return { ok: true, who: verified({ name, generation: account.generation, repos }) };
+  const admitted = account.projects === null ? repos : repos.filter(repo => projectAccessAllows(account.projects, repo));
+  const history = scope === "fixed" ? ceilingDigestOf(admitted) : personalHistory(generation, scope === "personal" && account.projects === null ? null : admitted);
+  return { ok: true, who: verified({ name, generation, repos: admitted }, history, scope) };
 }
 
 /** Re-prove a principal minted earlier: minted here, intact, same row, same generation, still an approver. */
@@ -99,5 +135,6 @@ export function reproveApprover(store: Store, who: VerifiedApprover): { ok: true
   if (account.revokedAt !== null) return { ok: false, reason: "revoked" };
   if (account.role !== "approver") return { ok: false, reason: "not-an-approver" };
   if (account.generation !== who.generation) return { ok: false, reason: "generation" };
+  if (who.allProjects && account.projects !== null) return { ok: false, reason: "generation" };
   return { ok: true };
 }

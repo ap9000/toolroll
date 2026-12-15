@@ -5,6 +5,7 @@
  * token's) projects; a task's while its project is. Reads Toolroll's records only.
  */
 import { projectAccessAllows } from "../project-access.js";
+import { admitsHistory, personalHistory } from "../principal.js";
 import { projectName } from "../project.js";
 import type { LeadThread, Store } from "../store.js";
 
@@ -25,7 +26,8 @@ function placeOf(store: Store, deps: PastConversationDeps, approver: string, thr
   if (account === null || account.revokedAt !== null) return false;
   const allows = (repo: string): boolean => projectAccessAllows(account.projects, repo) && (limitedTo === null || limitedTo.includes(repo))
     && deps.managedRepos().includes(repo) && deps.visible(repo);
-  if (thread.scope.kind === "lead") return limitedTo === null ? null : false;
+  if (!admitsHistory(personalHistory(account.generation, account.projects === null && limitedTo === null ? null : deps.managedRepos().filter(allows)), thread.ceilingDigest)) return false;
+  if (thread.scope.kind === "lead") return null;
   if (thread.scope.kind === "project") return allows(thread.scope.key) ? projectName(thread.scope.key) : false;
   const ref = store.lookupRef(thread.scope.key), task = store.getTask(thread.scope.key);
   return ref !== null && ref.repo !== null && task !== null && allows(ref.repo) ? task.title : false;

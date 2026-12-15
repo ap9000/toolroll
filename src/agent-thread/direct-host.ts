@@ -357,8 +357,8 @@ export class DirectChatHost {
   private notifyOwnerLeadThread(thread: DirectChatThreadRow, turnId: string, finalStatus: DirectChatTurnStatus, assistantText: string, errorText: string | null, diff: DirectChatDiffSummary | null, now: Date): void {
     if ((finalStatus !== "completed" && finalStatus !== "failed" && finalStatus !== "interrupted") || this.leadNotifiedTurnIds.has(turnId)) return;
     this.leadNotifiedTurnIds.add(turnId);
-    const openLead = this.qGet("SELECT id FROM lead_thread WHERE approver = ? AND closed_at IS NULL ORDER BY id DESC LIMIT 1", thread.owner);
-    const leadThreadId = openLead === undefined ? 0 : Number(openLead["id"]); if (!Number.isInteger(leadThreadId) || leadThreadId <= 0) return;
+    const openLead = this.store.liveLeadThreadFor(thread.owner);
+    if (!openLead) return;
     const providerLabel = directChatProviderLabel(thread.provider), proj = projectName(thread.repo), title = sanitizeLine(thread.title).slice(0, 80) || "Direct Chat";
     let text: string;
     if (finalStatus === "completed") {
@@ -366,7 +366,7 @@ export class DirectChatHost {
       const diffPart = changed > 0 ? `${changed} ${changed === 1 ? "file" : "files"} changed. [Review it](/direct-chats/${thread.id})` : `no file changes yet. [Open it](/direct-chats/${thread.id})`;
       text = snippet ? `Direct Chat finished — "${title}" (${providerLabel}, ${proj}): ${diffPart}\n${snippet}${assistantText.trim().length > 160 ? "…" : ""}` : `Direct Chat finished — "${title}" (${providerLabel}, ${proj}): ${diffPart}`;
     } else text = `Direct Chat ${finalStatus} — "${title}" (${providerLabel}, ${proj}): ${sanitizeLine(errorText ?? "Ended without completing.").slice(0, 180)} [Open it](/direct-chats/${thread.id})`;
-    this.store.appendLeadMessage({ thread: leadThreadId, turn: null, role: "assistant", text, activity: null }, now);
+    this.store.appendLeadNote(openLead, thread.repo, text, now);
   }
   private turnDiffPath = (threadId: string, turnId: string) => join(this.stateRoot, "direct-chat", "turns", threadId, `${turnId}.diff.json`);
   private captureTurnDiff(thread: DirectChatThreadRow, turnId: string): DirectChatDiffSummary | null {

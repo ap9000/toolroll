@@ -73,21 +73,9 @@ export function formatBuildDebrief(input: BuildDebriefInput): string {
  */
 export function postBuildDebriefToTaskLead(store: Store, input: BuildDebriefInput, now: Date): boolean {
   try {
-    const threads = store.handle
-      .prepare("SELECT id FROM lead_thread WHERE scope_kind = 'task' AND scope_key = ? AND closed_at IS NULL ORDER BY id DESC LIMIT 1")
-      .all(input.taskId) as Array<{ id: number }>;
-    const thread = threads[0];
-    if (!thread) return false;
-
-    const tag = `debrief:run:${input.runId}`;
-    const existing = store.handle
-      .prepare("SELECT id FROM lead_message WHERE thread = ? AND activity = ? LIMIT 1")
-      .get(thread.id, tag);
-    if (existing !== undefined) return false;
-
-    const text = formatBuildDebrief(input);
-    store.appendLeadMessage({ thread: thread.id, turn: null, role: "assistant", text, activity: tag }, now);
-    return true;
+    const row = store.handle.prepare("SELECT id FROM lead_thread WHERE scope_kind='task' AND scope_key=? AND closed_at IS NULL ORDER BY id DESC LIMIT 1").get(input.taskId);
+    return !!row && store.appendLeadNote(store.getLeadThread(Number(row["id"])), store.lookupRef(input.taskId)?.repo ?? null,
+      formatBuildDebrief(input), now, `debrief:run:${input.runId}`);
   } catch {
     return false;
   }

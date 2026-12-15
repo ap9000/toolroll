@@ -79,7 +79,7 @@ test("moving a queued message sends the browser key and the exact order being ed
 });
 
 test("Chat keeps New conversation and settings in the bar and identifies the lead at the composer", async () => {
-  await mount(workspace({ conversation: conversation({ messages: [message(1, "operator", "Hi")] }) }));
+  await mount(workspace({ canConfigureLead: true, conversation: conversation({ messages: [message(1, "operator", "Hi")] }) }));
   const bar = document.querySelector(".k-tb")!;
   expect(bar.querySelector("h1")!.textContent).toBe("Chat");
   expect(bar.textContent).not.toContain("Ada");

@@ -208,7 +208,7 @@ export async function runLeadAnswerEval(options: { mode: "scripted" | "real"; k?
     const session = store.getLeadSession(store.mintLeadSession({ approver: "owner", approverGeneration: who.generation, credentialKey: subscriptionCredentialKey("claude-subscription"),
       ceilingMicrousd: 0, ceilingDigest: who.ceilingDigest, termsDigest: "e".repeat(64) }, clock()))!;
     store.closeLeadThreadsFor("owner", clock());
-    const thread = store.openLeadThread("owner", who.ceilingDigest, clock()).thread;
+    const thread = store.openLeadThread("owner", who, clock()).thread;
     const started = clock().getTime();
     const outcome = await runLeadTurn({ store, who, session, thread, config, key: null, message: question.text, clock, ...(runner === undefined ? {} : { subscriptionRunner: runner }) });
     const ms = clock().getTime() - started;

@@ -16,10 +16,11 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { adoptLeadOpenRouterKey, readOpenRouterKey } from "./openrouter-key.js";
-import { LEAD_ASK_OTHER, type ChatConfig, type DirectChatProviderId, type LeadProposal, type Store, type SubscriptionChatProviderId } from "./store.js";
+import { LEAD_ASK_OTHER, LeadAccessChanged, type LeadThread, type ChatConfig, type DirectChatProviderId, type LeadProposal, type Store, type SubscriptionChatProviderId } from "./store.js";
 import { CHAT_KEY_ENV, credentialKeyOf, isDirectChatProvider, priceForConfig, subscriptionCredentialKey } from "./converse.js";
 import { livePin, reconcileStaleChatPricePin } from "./model-catalog.js";
-import { reproveApprover, verifyApproverByPassword, type VerifiedApprover } from "./principal.js";
+import { activeRemote } from "./remote-run.js";
+import { reproveApprover, verifyApproverByPassword } from "./principal.js";
 import { runLeadTurn, type LeadTurnOutcome } from "./lead.js";
 import { voiceReply, type ShapeOptions } from "./reply-shape.js";
 import { confirmLeadProposal, dismissLeadProposal } from "./lead-doors.js";
@@ -48,6 +49,7 @@ export type LeadCliInput = {
   credentials: { name: string; token: string };
   /** The ceiling: explicit `--repo` paths, or the enrolled projects when none are named. */
   repos: readonly string[];
+  explicitRepos?: boolean;
   say: string | undefined;
   end: boolean;
   follow?: boolean;
@@ -108,11 +110,7 @@ function proposalLines(proposals: readonly LeadProposal[], repos: readonly strin
     const number = ordinal(one) || index + 1;
     const payload = one.payload;
     const t = (key: string): string => (typeof payload[key] === "string" ? (payload[key] as string) : "");
-    const repoLabel = (() => {
-      const id = t("repoId");
-      const path = /^r[0-9]+$/.test(id) ? repos[Number(id.slice(1)) - 1] : undefined;
-      return path === undefined ? id : `${id} ${projectName(path)}`;
-    })();
+    const repoLabel = repos.includes(t("repo")) ? projectName(t("repo")) : "unavailable project";
     const what = one.kind === "task_action"
       ? `${isChatTaskAction(payload["operation"]) ? CHAT_TASK_ACTIONS[payload["operation"]].label : "Unavailable"}: ${t("taskTitle") || t("task")}${t("dependencyTitle") ? ` · ${t("dependencyTitle")}` : ""}`
       : one.kind === "review"
@@ -194,34 +192,41 @@ export async function runLeadCli(input: LeadCliInput): Promise<LeadCliResult> {
     return { code, reason, message };
   };
 
-  if (store.isDemo()) return refuse("demo", "this is a demo database — chat cannot contact an external model");
+  if (store.isDemo()) return refuse("demo", "Chat is unavailable in this demo. Start Toolroll in a project folder.");
   reconcileStaleChatPricePin(store, clock());
   const config = store.getChatConfig();
   if (config === null) return refuse("unconfigured", "chat is not configured — choose a membership or direct API provider with toolroll config set chat");
   const directProvider = isDirectChatProvider(config.provider) ? config.provider : null;
   const subscriptionProvider = directProvider === null ? config.provider as SubscriptionChatProviderId : null;
   const direct = directProvider !== null;
-  if (direct && priceForConfig(config, livePin(store, directProvider, config.model)) === null) return refuse("unpriced", `no pinned price for ${config.model} — re-save the chat configuration`);
+  if (direct && priceForConfig(config, livePin(store, directProvider, config.model)) === null) return refuse("unpriced", `Save the Lead settings again to update the price for ${config.model}.`);
   // The lead's old OpenRouter key file is folded into the shared key first (never overwriting a different one).
   if (directProvider === "openrouter-api") adoptLeadOpenRouterKey(store, { configDir: dirname(input.databaseFile), env });
   const key = direct ? keyFor(config as ChatConfig & { provider: DirectChatProviderId }, input.databaseFile, env) : null;
   if (direct && key === null) return refuse("no-key", `no ${directProvider} key — export ${CHAT_KEY_ENV[directProvider]}, or paste one on the console's chat page`);
-  const repos = [...input.repos];
-  if (repos.length === 0) return refuse("empty-ceiling", "The lead has no projects to look at. Name some with --repo, or add projects in the console.", LEAD_CLI_EXIT.usage);
-
-  const verified = verifyApproverByPassword(store, input.credentials.name, input.credentials.token, repos);
+  const restricted = input.explicitRepos || activeRemote()?.allows(null) === false;
+  const verified = verifyApproverByPassword(store, input.credentials.name, input.credentials.token, input.repos, restricted ? "restricted" : "personal");
   if (!verified.ok) return refuse("unauthenticated", "that is not an approver, or the password does not match");
-  const who: VerifiedApprover = verified.who;
+  const who = verified.who, repos = who.repos;
+  if (!repos.length) return refuse("empty-ceiling", "The lead has no projects to look at. Name some with --repo, or add projects in the console.", LEAD_CLI_EXIT.usage);
+  const changed = () => refuse("projects", "Open chat without a project filter to manage the full conversation.");
   let now = clock();
+  if (restricted) {
+    const open = store.liveLeadThreadFor(who.name), live = store.activeLeadSession(who.name);
+    if (input.end || (open && !who.acceptsHistory(open.ceilingDigest)) || (live && !who.acceptsCeiling(live.ceilingDigest))) {
+      return changed();
+    }
+  }
 
-  if (input.end) {
+  const end = () => {
     const turns = store.failLiveLeadTurnsFor(who.name, "ended", now);
     const sessions = store.endLeadSessionsFor(who.name, who.name, now);
     const threads = store.closeLeadThreadsFor(who.name, now);
-    emit({ ok: true, ended: { sessions, threads, turns } });
+    emit({ ok: true, ended: input.end ? { sessions, threads, turns } : true });
     say(sessions === 0 ? "No conversation was open, so there was nothing to end." : "The conversation has ended and its history is forgotten.");
     return { code: LEAD_CLI_EXIT.ok };
-  }
+  };
+  if (input.end) return end();
 
   store.sweepStaleLeadTurns(now);
   let session = store.activeLeadSession(who.name);
@@ -231,7 +236,7 @@ export async function runLeadCli(input: LeadCliInput): Promise<LeadCliResult> {
     // one (slice-2 review, finding 9): say so, never loop on `not-yours`.
     return refuse("key-mismatch", "The open conversation was started with a different provider key. Use that key, or end it with --end and start a new one.");
   }
-  if (session !== null && session.ceilingDigest !== who.ceilingDigest) {
+  if (session !== null && !who.acceptsCeiling(session.ceilingDigest)) {
     store.endLeadSession(session.id, who.name, now);
     store.closeLeadThreadsFor(who.name, now);
     say("The projects you named differ from the open conversation's, so it ended. Starting a new one.");
@@ -256,12 +261,15 @@ export async function runLeadCli(input: LeadCliInput): Promise<LeadCliResult> {
   } else {
     say(`lead conversation live: ${direct ? `${money(session.spentMicrousd)} of ${money(session.ceilingMicrousd)} spent` : "subscription usage (no dollar limit)"} — live until you end it`);
   }
-  const thread = store.openLeadThread(who.name, who.ceilingDigest, now).thread;
+  let thread: LeadThread;
+  try { thread = store.openLeadThread(who.name, who, now).thread; }
+  catch (error) { if (error instanceof LeadAccessChanged) return changed(); throw error; }
   if (input.follow !== undefined) {
     if (!configureLeadFollow(store, who, session, thread, input.follow, now)) return refuse("standing", "Conversation access changed.");
-    say(leadFollowStatus(store, who.name).detail);
-    emit({ ok: true, follow: leadFollowStatus(store, who.name) });
-  } else if (startedSession) {
+    const follow = leadFollowStatus(store, who.name, repos);
+    say(follow.detail);
+    emit({ ok: true, follow });
+  } else if (startedSession && !restricted) {
     carryLeadFollow(store, who, session, thread, true, now);
   }
 
@@ -301,8 +309,8 @@ export async function runLeadCli(input: LeadCliInput): Promise<LeadCliResult> {
     const standing = (turnId: number | null): boolean => {
       if (!reproveApprover(store, who).ok) return false;
       const nowSession = store.getLeadSession(live.id), nowThread = store.getLeadThread(thread.id);
-      if (nowSession === null || nowSession.endedAt !== null || nowSession.approver !== who.name || nowSession.approverGeneration !== who.generation || nowSession.ceilingDigest !== who.ceilingDigest) return false;
-      if (nowThread === null || nowThread.closedAt !== null || nowThread.approver !== who.name || nowThread.ceilingDigest !== who.ceilingDigest) return false;
+      if (nowSession === null || nowSession.endedAt !== null || nowSession.approver !== who.name || nowSession.approverGeneration !== who.generation || !who.acceptsCeiling(nowSession.ceilingDigest)) return false;
+      if (nowThread === null || nowThread.closedAt !== null || nowThread.approver !== who.name || !who.acceptsHistory(nowThread.ceilingDigest)) return false;
       if (turnId === null) return true;
       const row = store.getLeadTurn(turnId);
       if (row === null || row.state !== "running" || row.session !== live.id || row.thread !== thread.id) return false;
@@ -364,6 +372,10 @@ export async function runLeadCli(input: LeadCliInput): Promise<LeadCliResult> {
     const line = raw.trim();
     if (line === "") continue;
     now = clock();
+    const current = store.liveLeadThreadFor(who.name);
+    if (!reproveApprover(store, who).ok || current?.id !== thread.id || !who.acceptsHistory(current.ceilingDigest) || (restricted && line.toLowerCase() === "end")) {
+      return changed();
+    }
     const act = /^(confirm|dismiss|open)\s+([0-9]{1,3})(\s+yes)?$/i.exec(line);
     if (act !== null) {
       for (const row of pendingProposals()) ordinalOf(row);
@@ -402,14 +414,7 @@ export async function runLeadCli(input: LeadCliInput): Promise<LeadCliResult> {
       continue;
     }
     if (word === "quit" || word === "exit") break;
-    if (word === "end") {
-      store.failLiveLeadTurnsFor(who.name, "ended", now);
-      store.endLeadSessionsFor(who.name, who.name, now);
-      store.closeLeadThreadsFor(who.name, now);
-      say("The conversation has ended and its history is forgotten.");
-      emit({ ok: true, ended: true });
-      return { code: LEAD_CLI_EXIT.ok };
-    }
+    if (word === "end") return end();
     if (word === "help" || word === "?") {
       say("say something, or: proposals · confirm N · dismiss N · open N · end · quit");
       continue;

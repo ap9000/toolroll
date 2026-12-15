@@ -269,7 +269,8 @@ export async function deliverDiscordPart(
   try {
     const session =
         event.session === null ? null : store.getLeadSession(event.session),
-      repos = await channelAccess(shared, binding, session?.ceilingDigest);
+      ceiling = session ? state.replyCeiling(identity.installation, event.id, session.ceilingDigest) : undefined,
+      repos = await channelAccess(shared, binding, ceiling);
     if (event.kind === "notice" && options.canNotify?.() === false)
       return false;
     const content = partContent(row.payload);
@@ -471,7 +472,7 @@ export async function deliverDiscordPart(
         state.setPartFile(row.id, null, Boolean(content.image && Array.isArray(found.attachments) && found.attachments.length), target);
       }
     }
-    await channelAccess(shared, binding, session?.ceilingDigest);
+    await channelAccess(shared, binding, ceiling);
     if (file && content.image) {
       const fresh = verifyResultImage(
         store,

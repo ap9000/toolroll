@@ -1,3 +1,4 @@
+import { reproveApprover, type VerifiedApprover } from "./principal.js";
 import { leadFailureText } from "./lead.js";
 import { queueSlot } from "./lead-queue-order.js";
 /**
@@ -81,14 +82,15 @@ export class PersonalQueue {
   }
 
   /** Compare the complete waiting list under the same write lock used by claimNext. */
-  reorder(who: { name: string; generation: number; ceilingDigest: string }, thread: number, expected: unknown, order: unknown): boolean {
+  reorder(who: VerifiedApprover, thread: number, expected: unknown, order: unknown): boolean {
     if (!Array.isArray(expected) || !Array.isArray(order) || order.length < 2 || order.length > LEAD_QUEUE_MAX_MESSAGES ||
         expected.length !== order.length || new Set(order).size !== order.length) return false;
     return this.store.transact(() => {
+      if (!reproveApprover(this.store, who).ok) return false;
       const rows = this.db.prepare(`SELECT q.*, ${queueSlot("q")} AS slot FROM lead_queue q
         WHERE thread = ? AND approver = ? AND status = 'queued' ORDER BY slot`).all(thread, who.name);
       if (rows.length !== expected.length || rows.some((row, i) => row["message"] !== expected[i] ||
-          row["approver_generation"] !== who.generation || row["ceiling_digest"] !== who.ceilingDigest) ||
+          row["approver_generation"] !== who.generation || !who.acceptsCeiling(String(row["ceiling_digest"]))) ||
           order.some(id => !expected.includes(id))) return false;
       const update = this.db.prepare("UPDATE lead_queue SET context_json = ?, revision = revision + 1 WHERE message = ? AND status = 'queued'");
       for (const [i, message] of order.entries()) {

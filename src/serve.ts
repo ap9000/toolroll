@@ -1724,13 +1724,12 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       return { messages, proposals, decisions: decisionsFor(store, proposals), coordinatorProposals: [], pending: null, recent: [], ask: null, staleAsk: null, asks,
         queue: new Map(), previous: null, failure: null, thread: null, readMark: null };
     }
-    const allCoordinatorRows = store.listCoordinatorProposals({ repos: managedRepos(), states: ["pending", "confirmed", "refused"], limit: 30 });
+    const allCoordinatorRows = store.listCoordinatorProposals({ repos: [...principal.repos], states: ["pending", "confirmed", "refused"], limit: 30 });
     const coordinatorProposals = focusTask !== null ? allCoordinatorRows.filter(one => focusTask.family.versions.some(version => version.id === one.payload["task"]))
       : chatProject !== null ? allCoordinatorRows.filter(one => one.repo === chatProject) : allCoordinatorRows;
-    // A visit only reads (quiet page visits): this opens no thread. The first message opens it (chatSend), and a
-    // live thread kept under another ceiling is what that message replaces, so it reads here as the earlier one.
+    // A visit never starts or replaces a conversation.
     const found = store.liveLeadThreadFor(who.name, chatScopeOf(focusTask, chatProject));
-    const thread = found !== null && found.ceilingDigest === principal.ceilingDigest ? found : null;
+    const thread = found !== null && principal.acceptsHistory(found.ceilingDigest) ? found : null;
     const proposals = thread === null ? [] : store.listLeadProposals(thread.id);
     // One reply runs at a time per person; this thread shows it only when
     // the reply is its own.
@@ -1747,9 +1746,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const asks = new Map(messages.flatMap(one => { const asked = one.role === "assistant" && one.turn !== null ? store.leadAsk(one.turn) : null; return asked === null ? [] : [[asked.turn, asked] as const]; }));
     // The person's queued messages in this thread: each shows waiting (with Remove) or why it was not sent.
     const queue = new Map(thread === null ? [] : personalQueue.queue.forThread(thread.id).map(row => [row.message, row] as const));
-    // The thread a ceiling change replaced (ruling 9), display only: closed already, or still live under the old ceiling.
-    const replaced = thread !== null ? store.replacedLeadThread(thread)
-      : found !== null && found.scope.kind === "lead" && store.listLeadMessages(found.id, 1).length > 0 ? found : null;
+    // Legacy replaced history is display-only and never a fallback for a restricted reader.
+    const replaced = thread !== null && principal.allProjects ? store.replacedLeadThread(thread) : null;
     const previousProposals = replaced === null ? [] : store.listLeadProposals(replaced.id);
     // How this thread's last reply ended, read from its saved turn (never process memory, which a restart loses): a
     // failed turn that saved no message of its own says why in the thread, until the next reply starts.
@@ -1792,9 +1790,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const principal = enabled.ok ? leadPrincipal(who) : null;
     if (!enabled.ok || principal === null) return null;
     const found = store.activeLeadSession(who.name, enabled.credentialKey);
-    const notStarted = (found === null || found.ceilingDigest !== principal.ceilingDigest) && enabled.billing === "subscription";
+    const notStarted = (found === null || !principal.acceptsCeiling(found.ceilingDigest)) && enabled.billing === "subscription";
     const session = notStarted ? null : found;
-    if (!notStarted && (session === null || session.ceilingDigest !== principal.ceilingDigest || session.approverGeneration !== principal.generation)) return null;
+    if (!notStarted && (session === null || !principal.acceptsCeiling(session.ceilingDigest) || session.approverGeneration !== principal.generation)) return null;
     const rows = leadConversationRows(who, principal, focusTask, now, chatProject);
     return {
       sessionId: session?.id ?? NOT_STARTED_SESSION, user: session?.approver ?? who.name, version: leadChatVersion({ ...rows, focusTask }),
@@ -1820,7 +1818,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           now,
         );
         // The thread the first message goes to (quiet page visits: a task's first message opens only the task's thread).
-        const thread = store.openLeadThread(who.name, principal.ceilingDigest, now, scope).thread;
+        const thread = store.openLeadThread(who.name, principal, now, scope).thread;
         carryLeadFollow(store, principal, store.getLeadSession(sessionId)!, thread, follow, now);
         if (who.via === "cookie") leadSaid.delete(who.session.csrf);
         return sessionId;
@@ -1830,8 +1828,14 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         () => ({ session: start() })).session;
     });
   }
-  function leadPrincipal(who: Who & { via: "cookie" }): VerifiedApprover | null {
-    const verified = verifyApproverStanding(store, who.name, who.session.generation, managedRepos());
+  function leadPrincipal(who: Who, access: "read" | "act" = "act"): VerifiedApprover | null {
+    // Read tokens have viewer role even when their account is an approver.
+    if (who.role !== "approver" && !(access === "read" && who.via === "bearer" && who.principal?.scope === "read")) return null;
+    if (who.via === "bearer" && !who.principal) return null;
+    const limit = who.via === "cookie" ? null : who.principal!.projects;
+    const repos = managedRepos().filter(repo => limit === null || limit.includes(repo));
+    const generation = who.via === "cookie" ? who.session.generation : who.generation;
+    const verified = verifyApproverStanding(store, who.name, generation, repos, limit === null ? "personal" : "restricted");
     return verified.ok ? verified.who : null;
   }
   const CHAT_CANDIDATES_PER_APPROVER = 9;
@@ -1839,8 +1843,6 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
 
   /** The frozen explicit repo list, digested canonically (sorted) — every
    * candidate binds to it and filing re-proves it (v2 new finding 5). */
-  const chatCeilingDigest = (repos: readonly string[] = managedRepos()): string =>
-    createHash("sha256").update([...repos].sort().join("\n")).digest("hex");
 
   /** The scripted lead answers only inside a demo database. */
   function demoLeadHere(): DemoLead | null {
@@ -1850,14 +1852,14 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   /** Every condition re-proved per request — the render and the POST each
    * ask again; nothing is cached into authority. */
   function chatEnablement(project: string | null = null): ChatEnablement {
-    if (pageReaderOf(store).isDemo()) return { ok: false, code: "demo", why: "this is a demo database — chat cannot contact an external model" };
-    if (unscopedMode) return { ok: false, code: "unscoped", why: "chat needs at least one added project" };
+    if (pageReaderOf(store).isDemo()) return { ok: false, code: "demo", why: "Chat is unavailable in this demo." };
+    if (unscopedMode) return { ok: false, code: "unscoped", why: "Chat needs a project." };
     if (options.currentRepos === undefined && unresolvedRepos().length > 0) {
-      return { ok: false, code: "unresolved", why: "a configured project folder hasn't been found yet — chat runs once it answers; if its path is wrong, fix it and restart" };
+      return { ok: false, code: "unresolved", why: "A project folder is unavailable. Check its location on your Mac." };
     }
-    if (managedRepos().length === 0) return { ok: false, code: "empty", why: "add a project first — chat will include it automatically" };
+    if (managedRepos().length === 0) return { ok: false, code: "empty", why: "No projects are available." };
     const config = leadConfigFor(store, project);
-    if (config === null) return { ok: false, code: "unconfigured", why: "the lead is off — turn it on in Settings → Lead, or from the terminal: toolroll config set chat" };
+    if (config === null) return { ok: false, code: "unconfigured", why: "Choose a Lead model to start chatting." };
     if (isSubscriptionChatProvider(config.provider)) {
       return {
         ok: true,
@@ -1870,9 +1872,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       };
     }
     const price = priceForConfig(config, livePin(store, config.provider, config.model));
-    if (price === null) return { ok: false, code: "unpriced", why: `no pinned price for ${config.model} — re-save the configuration to pin one` };
+    if (price === null) return { ok: false, code: "unpriced", why: `Save the Lead settings again to update the price for ${config.model}.` };
     const key = chatKeyFor(config.provider);
-    if (key === null) return { ok: false, code: "no-key", why: `no ${config.provider} key — paste one below (stored 0600 beside the database, never in it), or export ${CHAT_KEY_ENV[config.provider]} in the serve environment` };
+    if (key === null) return { ok: false, code: "no-key", why: `There’s no ${config.provider} key.` };
     return { ok: true, billing: "metered", config: config as ChatConfig & { provider: DirectChatProviderId }, key: key.key, keySource: key.source, price, credentialKey: credentialKeyOf(config.provider, key.key) };
   }
 
@@ -2081,6 +2083,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           if (sensitive || !actor || requestFacts.csrf === '' || requestFacts.advanced === false || !store.isInstanceOperator(actor)) return {};
           try { const usage = usageChipOf(store.providerLimits(), clock()); return usage === null ? {} : { usage }; } catch { return {}; }
         })(),
+        ...(requestFacts.actor && (conversation || extras.team) && !s.chrome.demo && store.isInstanceOperator(requestFacts.actor) ? { canConfigureLead: true } : {}),
         conversation, ...(extras.team ? { team: extras.team } : {}), focus: extras.focus ?? null, result: extras.result ?? null,
         catchUp: extras.catchUp ?? null, controls: extras.controls ?? null, notices, view: extras.view ?? null,
         ...(s.chrome.demo ? { demo: { text: DEMO_BANNER, short: DEMO_BANNER_SHORT } } : {}),
@@ -2767,7 +2770,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     sharedIndexPage, chatKeyFor, chatCatalog, chatCatalogKnown, checkLocalAgents: requestLocalAgents, localAgentsSettled, agentSignInCommand, connectionCheck,
     connectionKnown, lastChecks, checkRelease, modelCatalog, modelSeams, toolsViewOf, codexServers, projectViewOf, sessions, integrations,
     consoleOrigin, storagePool, ssoSettings, leadWords, settingsUpdates, phoneSetup, authenticateApprover, projectOf, bustBadge, revisionDestination,
-    deletedRepos, lookupSession, authorizeMutation, leadSaid, armTaskResume, chatFetcher, chatCeilingDigest, consumeApprovalNonce, recordSignIn,
+    deletedRepos, lookupSession, authorizeMutation, leadSaid, armTaskResume, chatFetcher, consumeApprovalNonce, recordSignIn,
     providerFor, providerKnown, connectVisits, googleVisits, ssoOffer, signInLinks, linkKey, fromThisComputer, fastTransportOf, fastPrincipalOf, freshFactsOf, passwordAllowed, arrival,
     cookieSecure, ssoVisits, ssoHandoffs, joinSourceOf, signInBudget, signInActor, minutesWords, joinBySource, CHAT_CANDIDATE_TTL_MS,
     CHAT_CANDIDATES_PER_APPROVER, peekSay, peekCache, PEEK_CACHE_TTL_MS, peekInFlight, PEEK_GLOBAL_INFLIGHT, peekBySession, PEEK_SESSION_INFLIGHT,

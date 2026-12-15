@@ -41,7 +41,7 @@ import type { LeadQueueContext, LeadQueueRow, PersonalQueue } from "../lead-queu
 import type { VerifiedApprover } from "../principal.js";
 import { ActLimits, deviceActors, deviceReceipts, EngineError, idempotencyKeyOf, onlyKeys, refuse, TASK_ID } from "../engine-service.js";
 import { chatSnapshot } from "../server/live.js";
-import { decisionsFor, type LiveTurn } from "../server/chat-projection.js";
+import { chatRecovery, decisionsFor, type LiveTurn } from "../server/chat-projection.js";
 import type { ServerRuntime } from "../server/runtime.js";
 import type { DemoLead } from "../demo.js";
 import { LEAD_THREAD, type LeadThread, type LeadThreadScope, type LeadTurn, type Store, type TaskFamily } from "../store.js";
@@ -398,25 +398,31 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
   }
 
   /** Why sending is off right now (plain words), or null. Phone chat is membership chat, as a paired chat app's is. */
-  function sendProblem(scope: LeadThreadScope): string | null {
-    if (store.isDemo()) return deps.demoLead?.() == null ? "The demo lead isn't running." : null;
+  function sendProblem(who: VerifiedApprover, scope: LeadThreadScope): { problem: string; recovery?: string } | null {
+    if (store.isDemo()) return deps.demoLead?.() == null ? { problem: "Chat is unavailable in this demo.", recovery: "demo" } : null;
+    if (!who.repos.length) return chatRecovery("empty", "No projects are available.", who.allProjects);
     const repo = scope.kind === "project" ? scope.key : null;
     const config = leadConfigFor(store, repo);
-    if (config === null) return "Chat isn't set up yet. Choose a chat provider in Toolroll settings on your Mac.";
-    if (isDirectChatProvider(config.provider)) return "Chat from the iPhone uses your membership login. Direct API chat stays on your Mac.";
+    if (config === null) return chatRecovery("unconfigured", "Choose a Lead model to start chatting.", who.allProjects);
+    if (isDirectChatProvider(config.provider)) return chatRecovery("unconfigured", "Phone chat needs a membership model.", who.allProjects);
     const enabled = runtime.chatEnablement(repo);
-    return enabled.ok ? null : enabled.why;
+    return enabled.ok ? null : chatRecovery(enabled.code, enabled.why, who.allProjects);
+  }
+
+  function chatFingerprint(who: VerifiedApprover, scope: LeadThreadScope, thread: number | null) {
+    const lead = leadConfigFor(store, scope.kind === "project" ? scope.key : null);
+    return JSON.stringify([thread === null ? null : threadFingerprint(thread, who.name), lead?.provider, lead?.model, who.ceilingDigest, sendProblem(who, scope)]);
   }
 
   // ---- read --------------------------------------------------------------------------------------------------------
 
   function threadHead(resolved: ThreadResolved, who: VerifiedApprover, busy: boolean): Record<string, unknown> {
-    const problem = sendProblem(resolved.scope);
+    const problem = sendProblem(who, resolved.scope);
     return {
       v: 1, key: resolved.key,
       thread: resolved.project ? { kind: "project", project: resolved.project.id, title: resolved.project.name }
         : resolved.family === null ? { kind: "lead" } : { kind: "task", task: resolved.family.root.id, title: resolved.family.root.title },
-      leadName: leadNameOf(store, who.name), canSend: problem === null, problem, busy,
+      leadName: leadNameOf(store, who.name), canSend: problem === null, ...(problem ?? { problem: null }), busy,
     };
   }
 
@@ -426,7 +432,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     if (store.isDemo()) return [];
     const out: { id: number; title: string; place: string | null; at: string }[] = [];
     for (const thread of store.pastLeadThreads(who.name, 30)) {
-      const place = pastPlace(principal, thread);
+      const place = pastPlace(principal, who, thread);
       if (place === false) continue;
       out.push({ id: thread.id, title: thread.title, place: place === null ? null : clip(place, 120), at: thread.lastMessageAt });
       if (out.length >= 10) break;
@@ -435,7 +441,8 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
   }
 
   /** Where an earlier conversation belongs, as this phone may see it now: null for the lead's, false when hidden. */
-  function pastPlace(principal: PairedDevicePrincipal, thread: LeadThread): string | null | false {
+  function pastPlace(principal: PairedDevicePrincipal, who: VerifiedApprover, thread: LeadThread): string | null | false {
+    if (!who.acceptsHistory(thread.ceilingDigest)) return false;
     if (thread.scope.kind === "lead") return null;
     try {
       if (thread.scope.kind === "project") {
@@ -452,7 +459,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
   function readPast(principal: PairedDevicePrincipal, id: number): Record<string, unknown> {
     const who = approverOf(principal);
     const thread = store.isDemo() ? null : store.pastLeadThreadFor(who.name, id);
-    const place = thread === null ? false : pastPlace(principal, thread);
+    const place = thread === null ? false : pastPlace(principal, who, thread);
     if (thread === null || place === false) throw new CompanionChatError("not_found", "That conversation isn't available.");
     const head = { v: 1, key: `past:${thread.id}`, thread: { kind: "past", id: thread.id, title: place === null ? "Earlier conversation" : place, endedAt: thread.closedAt ?? "" },
       leadName: leadNameOf(store, who.name), canSend: false, problem: null, busy: false, conversations: earlierConversations(principal, who) };
@@ -463,9 +470,9 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     const who = approverOf(principal);
     const resolved = resolveThread(principal, asked);
     if (store.isDemo() && resolved.family === null) return demoRead(resolved, who);
-    // A read only reads: it opens no thread. A thread kept under another ceiling reads as empty (the next send replaces it).
+    // Reading never opens a thread or replaces one outside the current access.
     const found = store.liveLeadThreadFor(who.name, resolved.scope);
-    const thread = found !== null && found.ceilingDigest === who.ceilingDigest ? found : null;
+    const thread = found !== null && who.acceptsHistory(found.ceilingDigest) ? found : null;
     const conversations = earlierConversations(principal, who);
     if (thread === null) return boundedRead({ ...threadHead(resolved, who, false), conversations }, [], false);
     const live = store.liveLeadTurnFor(who.name);
@@ -655,8 +662,8 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     // 5. Limits on new sends only: per iPhone and per account, a minute and an hour each.
     const limited = limits.take(principal.deviceId, principal.accountName, nowMs());
     if (limited !== "ok") throw new CompanionChatError("rate_limited", limited === "minute" ? "You're sending quickly. Wait a moment, then send again." : "You've sent a lot this hour. Try again later, or use Toolroll on your Mac.");
-    const problem = sendProblem(resolved.scope);
-    if (problem !== null) throw new CompanionChatError("chat_unavailable", problem);
+    const problem = sendProblem(who, resolved.scope);
+    if (problem !== null) throw new CompanionChatError("chat_unavailable", problem.problem);
     // 6 and 7, one transaction: the conversation (this may start a membership session and open the thread, as a paired
     // chat app's first message does), then the message, its queue row, its origin and receipt and a ledger line, under
     // the caps shared with the console. Any refusal in here (busy, a full queue, a racing conflict) rolls ALL of it back:
@@ -713,7 +720,9 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
         admit(principal);
         const current = approverOf(principal);
         resolveThread(principal, threadParam(params));
-        return current.name === who.name && current.generation === who.generation && current.ceilingDigest === who.ceilingDigest;
+        if (current.name !== who.name || current.generation !== who.generation || !current.acceptsCeiling(who.ceilingDigest)) return false;
+        who = current;
+        return true;
       }
       catch { return false; }
     };
@@ -764,10 +773,9 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
         return;
       }
       const found = store.liveLeadThreadFor(who.name, resolved.scope);
-      const thread = found !== null && found.ceilingDigest === who.ceilingDigest ? found : null;
+      const thread = found !== null && who.acceptsHistory(found.ceilingDigest) ? found : null;
       // A settings change can enable or disable sending without adding a message, even in an empty conversation.
-      const lead = leadConfigFor(store, resolved.scope.kind === "project" ? resolved.scope.key : null);
-      const now = JSON.stringify([thread === null ? null : threadFingerprint(thread.id, who.name), lead?.provider, lead?.model]);
+      const now = chatFingerprint(who, resolved.scope, thread?.id ?? null);
       // The first tick closes the gap between chat.read and attaching this watch.
       // A write in that gap would otherwise become the silent baseline forever.
       if (now !== fingerprint) send({ k: "changed", thread: resolved.key, seq: ++seq });
@@ -836,7 +844,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
   function threadReadable(principal: PairedDevicePrincipal, who: VerifiedApprover, threadId: number | null): boolean {
     if (threadId === null) return store.isDemo();
     const thread = store.getLeadThread(threadId);
-    if (thread === null || thread.approver !== who.name || thread.closedAt !== null || thread.ceilingDigest !== who.ceilingDigest) return false;
+    if (thread === null || thread.approver !== who.name || thread.closedAt !== null || !who.acceptsHistory(thread.ceilingDigest)) return false;
     if (thread.scope.kind === "lead") return true;
     if (thread.scope.kind === "project") {
       const repo = thread.scope.key;
@@ -1009,7 +1017,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
       return { message: exchange.id * 2 - 1, key, replayed: false, delivery: { state: "replying", detail: null } };
     }
     // A task's thread in the demo: the words are kept in that task's own thread, with a short scripted answer.
-    const thread = store.openLeadThread(who.name, who.ceilingDigest, now, resolved.scope).thread;
+    const thread = store.openLeadThread(who.name, who, now, resolved.scope).thread;
     const message = store.appendLeadMessage({ thread: thread.id, turn: null, role: "operator", text }, now);
     if (demoEngine !== null) attempt(() => demoEngine.attach({ deviceId: principal.deviceId, account: principal.accountName }, attachmentIds, message, thread.id));
     demoReceipts.set(receiptKey, { hash, message });
@@ -1073,7 +1081,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     if (!dismissLeadProposal(store, who, cardId, runtime.clock())) {
       const proposal = store.getLeadProposal(cardId);
       const thread = proposal === null ? null : store.getLeadThread(proposal.thread);
-      if (proposal === null || thread === null || thread.approver !== who.name) refuse("not_found", "No such card.");
+      if (proposal === null || thread === null || thread.approver !== who.name || !who.acceptsHistory(thread.ceilingDigest)) refuse("not_found", "No such card.");
       refuse("already_acted", "That card was already acted on.");
     }
     return { card: cardId, dismissed: true };
@@ -1094,8 +1102,8 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
         admit(principal);
         const who = approverOf(principal);
         const { scope } = resolveThread(principal, threadParam(params));
-        const problem = sendProblem(scope);
-        if (problem !== null) throw new CompanionChatError("chat_off", problem);
+        const problem = sendProblem(who, scope);
+        if (problem !== null) throw new CompanionChatError("chat_off", problem.problem);
         return store.startNewLeadThread(who.name, scope, runtime.clock());
       });
       if (!started.ok) throw new CompanionChatError("busy", "Wait for the reply to finish, or stop it, then start a new conversation.");
@@ -1108,7 +1116,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
         const who = approverOf(principal);
         const { scope } = resolveThread(principal, threadParam(params));
         const thread = store.liveLeadThreadFor(who.name, scope);
-        return !!thread && thread.ceilingDigest === who.ceilingDigest && sendProblem(scope) === null &&
+        return !!thread && who.acceptsHistory(thread.ceilingDigest) && sendProblem(who, scope) === null &&
           deps.queue.queue.reorder(who, thread.id, params["expected"], params["order"]);
       });
       if (ok) deps.onMutated?.();
@@ -1121,8 +1129,8 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
         const { scope } = resolveThread(principal, threadParam(params));
         const thread = store.liveLeadThreadFor(who.name, scope);
         const live = store.liveLeadTurnFor(who.name);
-        if (!thread || thread.ceilingDigest !== who.ceilingDigest || !live || live.thread !== thread.id ||
-          live.id !== params["turn"] || sendProblem(scope) !== null) return false;
+        if (!thread || !who.acceptsHistory(thread.ceilingDigest) || !live || live.thread !== thread.id ||
+          live.id !== params["turn"] || sendProblem(who, scope) !== null) return false;
         return store.failLiveLeadTurnsFor(who.name, "stopped", runtime.clock(), true, live.id) === 1;
       });
       if (stopped) deps.onMutated?.();
@@ -1150,10 +1158,17 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
         fingerprint: () => {
           if (store.isDemo() && resolved.family === null) return demoFingerprint(resolved.key);
           const found = store.liveLeadThreadFor(who.name, resolved.scope);
-          return found !== null && found.ceilingDigest === who.ceilingDigest ? threadFingerprint(found.id, who.name) : "none";
+          return chatFingerprint(who, resolved.scope, found && who.acceptsHistory(found.ceilingDigest) ? found.id : null);
         },
         valid: () => {
-          try { admit(principal); approverOf(principal); resolveThread(principal, asked); return true; } catch { return false; }
+          try {
+            admit(principal);
+            const current = approverOf(principal);
+            if (!current.acceptsCeiling(who.ceilingDigest)) return false;
+            resolveThread(principal, asked);
+            who = current;
+            return true;
+          } catch { return false; }
         },
       };
     },

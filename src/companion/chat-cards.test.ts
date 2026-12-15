@@ -38,14 +38,14 @@ function pairPhone(deviceId: string, account = "alex"): PairedDevicePrincipal {
 }
 const enablement = (): ChatEnablement => ({ ok: true, billing: "subscription", config: { provider: "claude-subscription" } as never, key: null, keySource: null, price: null,
   credentialKey: subscriptionCredentialKey("claude-subscription") });
-function harness() {
+function harness(repos = [REPO]) {
   return createCompanionChat({
-    runtime: { store, clock: () => T0, managedRepos: () => [REPO], visible: repo => repo === REPO, chatEnablement: enablement, familyOf: task => store.taskFamilyOf(task, [REPO], false) },
+    runtime: { store, clock: () => T0, managedRepos: () => repos, visible: repo => repo !== null && repos.includes(repo), chatEnablement: enablement, familyOf: task => store.taskFamilyOf(task, [REPO], false) },
     queue: { queue: new PersonalQueue(store), kick: () => undefined }, liveTurns, nowMs: () => T0.getTime(), watchPollMs: 60_000,
   });
 }
 function card(kind: LeadProposal["kind"], payload: Record<string, unknown>): number {
-  const turn = store.openLeadTurn({ approver: who.name, session, thread, credentialKey: "cards", reservedMicrousd: 0, dailyTurns: 100, weeklyCeilingMicrousd: 10_000_000, deadlineMs: 60_000 }, T0);
+  const turn = store.openLeadTurn({ principal: who, approver: who.name, session, thread, credentialKey: "cards", reservedMicrousd: 0, dailyTurns: 100, weeklyCeilingMicrousd: 10_000_000, deadlineMs: 60_000 }, T0);
   if (!turn.ok) throw Error(turn.reason);
   const started = store.startLeadTurn(turn.id, T0);
   if (!started.ok) throw Error("start");
@@ -97,6 +97,59 @@ beforeEach(() => {
 afterEach(() => store.close());
 
 describe("what a card's button does on the iPhone (derived on the Mac)", () => {
+  test.each(["phone", "token"])("enrolling another project cannot put its notes into an existing %s view", async view => {
+    const { noteLeadPlanApproved } = await import("../lead-plan-approval.js");
+    const { trayOf, saveTrayDraft } = await import("../chat-v2/tray.js");
+    const projects = [REPO, "/other"];
+    store.saveApprover("admin", "h".repeat(64), T0);
+    expect(store.setAccountProjects("alex", projects, "admin", T0).ok).toBe(true);
+    const open = (repos: string[]) => {
+      const actor = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, repos, "personal");
+      if (!actor.ok) throw Error(actor.reason);
+      who = actor.who;
+      thread = store.openLeadThread("alex", who, T0).thread.id;
+      session = store.mintLeadSession({ approver: "alex", approverGeneration: who.generation, credentialKey: "cards", ceilingMicrousd: 0, ceilingDigest: who.ceilingDigest, termsDigest: "fixture" }, T0);
+    };
+    open([REPO]);
+    card("task", { title: "Review totals", repo: REPO });
+    expect(fileTaskProposal(store, { id: "t-2", title: "Private plan", repo: "/other", filedVia: "cli" }, T0).ok).toBe(true);
+    expect.soft(noteLeadPlanApproved(store, "alex", "t-2", "other", T0)).toBe(false);
+    expect(noteLeadPlanApproved(store, "alex", "t-1", "same", T0)).toBe(true);
+    if (view === "phone") {
+      const read = harness().chatRead(pairPhone("limited"), { thread: { kind: "lead" } });
+      expect(JSON.stringify(read)).not.toContain("Private plan");
+    } else {
+      const tray = (repos: string[]) => trayOf({ store, now: T0, project: null, deck: { cards: [], needsYouCount: 0 },
+        viewer: { name: "alex", role: "approver", access: projects, repos, includeUnscoped: false, visible: () => true } });
+      expect(tray([REPO]).counts.chat).toBe(1);
+      expect.soft(JSON.stringify(store.listLeadMessages(thread, 10))).not.toContain("Private plan");
+      open(projects);
+      const turn = store.getLeadProposal(card("task", { title: "Mixed", repo: REPO }))!.turn;
+      store.recordLeadAsk({ turn, thread, question: "Mixed?", options: ["Yes", "No"] }, T0);
+      expect(tray(projects).counts.chat).toBe(1);
+      const fewer = tray([REPO]);
+      expect(fewer.items).toEqual([]);
+      expect(saveTrayDraft(store, fewer, "alex", `ask:${turn}`, { option: 0 }, T0).ok).toBe(false);
+    }
+  });
+
+  test("a restricted token cannot read or draft on a mixed project thread", async () => {
+    const { trayOf, saveTrayDraft } = await import("../chat-v2/tray.js");
+    const proposal = card("task", { title: "Restricted", repo: REPO });
+    const turn = store.getLeadProposal(proposal)!.turn;
+    store.recordLeadAsk({ turn, thread, question: "Restricted?", options: ["Yes", "No"] }, T0);
+    store.handle.prepare("UPDATE lead_thread SET scope_kind='project', scope_key=?, ceiling_digest='all-projects' WHERE id=?").run(REPO, thread);
+    const tray = (includeUnscoped: boolean) => trayOf({ store, now: T0, project: null,
+      deck: { cards: [], needsYouCount: 0 },
+      viewer: { name: "alex", role: "approver", access: null, repos: [REPO], includeUnscoped, visible: () => true } });
+    expect(tray(true).counts.chat).toBe(2);
+    expect(saveTrayDraft(store, tray(true), "alex", `ask:${turn}`, { option: 1 }, T0).ok).toBe(true);
+    const limited = tray(false);
+    expect.soft(limited.items).toEqual([]);
+    expect(limited.staleDrafts).toEqual([]);
+    expect(saveTrayDraft(store, limited, "alex", `ask:${turn}`, { option: 0 }, T0)).toMatchObject({ ok: false, status: 404 });
+  });
+
   test("allowlisted cards tap; approvals go to their passkey verb with the card's own binding; the rest wait for the Mac", () => {
     const chat = harness(), phone = pairPhone("dev-a");
     const archive = action("task_archive", { task: "t-1" });
@@ -121,6 +174,17 @@ describe("what a card's button does on the iPhone (derived on the Mac)", () => {
 });
 
 describe("chat.proposal.confirm and dismiss", () => {
+  test("an unchanged card survives a new project, but cannot act after its target leaves", () => {
+    const repos = ["/repo/new", REPO], chat = harness(repos), phone = pairPhone("dev-a");
+    const archive = action("task_archive", { task: "t-1" });
+    repos.pop();
+    expect(codeOf(() => chat.chatCardConfirm(phone, { card: archive, idempotencyKey: KEY(8) }))).toBe("refused");
+    expect(store.getLeadProposal(archive)?.state).not.toBe("confirmed");
+    repos.push(REPO);
+    const next = action("task_archive", { task: "t-1" });
+    expect(chat.chatCardConfirm(phone, { card: next, idempotencyKey: KEY(9) })).toMatchObject({ ok: true });
+  });
+
   test("a tap card confirms as this iPhone's own tap; a replay is the same answer; the key can't be reused for another card", () => {
     const chat = harness(), phone = pairPhone("dev-a");
     const run = building();

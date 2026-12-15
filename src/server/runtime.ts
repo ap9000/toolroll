@@ -118,7 +118,7 @@ export interface ServerRuntime {
   flowRooms: FlowRooms;
   providerHome: string;
   toolHome: string | undefined;
-  leadPrincipal: (who: Who & { via: "cookie"; }) => VerifiedApprover | null;
+  leadPrincipal: (who: Who, access?: "read" | "act") => VerifiedApprover | null;
   chatScopeOf: (focusTask: TaskChatFocus | null, chatProject: string | null) => LeadThreadScope;
   liveTurns: Map<number, LiveTurn>;
   /** A lead reply started on a thread: pages with that conversation open follow it (server/live.ts). */
@@ -181,7 +181,6 @@ export interface ServerRuntime {
   leadSaid: Map<string, { turn: number | null; message: string; }>;
   armTaskResume: (response: ServerResponse, who: Who, taskId: string, named: string, returnTo: "chat" | "task", now: Date) => void;
   chatFetcher: { (input: RequestInfo | URL, init?: RequestInit): Promise<Response>; (input: string | URL | Request, init?: RequestInit): Promise<Response>; };
-  chatCeilingDigest: (repos?: readonly string[]) => string;
   consumeApprovalNonce: (nonce: string, name: string, taskId: string, digest: string) => boolean;
   recordSignIn: (actor: string, action: string, outcome: string, detail?: string | null) => void;
   ssoProvider: { issuer: string; provider: OidcProvider; at: number; } | null;

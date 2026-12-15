@@ -281,11 +281,11 @@ struct WorkHomeView: View {
 
     private var composerDock: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if currentGear == .lead, let problem = store.leadChat.problem, !problem.isEmpty,
-               problem != store.workDraft.problem {
-                Text(verbatim: problem).font(.callout).foregroundStyle(ToolrollPalette.danger)
-            }
             if currentGear == .lead {
+                LeadSendRecovery(store: store)
+                if store.leadChat.canSend, let problem = store.leadChat.problem, !problem.isEmpty, problem != store.workDraft.problem {
+                    Text(verbatim: problem).font(.callout).foregroundStyle(ToolrollPalette.danger)
+                }
                 let waiting = store.leadChat.queued.filter { $0.status == "queued" }
                 if waiting.count > 1 {
                     let ids = waiting.map(\.id)
@@ -555,7 +555,7 @@ struct WorkHomeView: View {
 
             VoiceListeningPill(controller: VoiceDictationController.shared)
 
-            if let problem = store.workDraft.problem {
+            if currentGear != .lead || store.leadChat.canSend || store.activeProfile.isDemo, let problem = store.workDraft.problem {
                 Text(verbatim: problem)
                     .font(.callout)
                     .foregroundStyle(ToolrollPalette.danger)
@@ -1171,5 +1171,43 @@ struct LeadActivityLine: View {
             KineticThinkingRow(label: ChatReplyWords.timedStatus(words, started: turn?.stepStartedAt, now: tick.date))
                 .monospacedDigit()
         }
+    }
+}
+
+struct LeadSendRecovery: View {
+    let store: WorkbenchStore
+
+    var body: some View {
+        let chat = store.leadChat
+        if !chat.canSend && !store.activeProfile.isDemo {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(chat.problem ?? "Chat is unavailable.")
+                    .font(.callout).fixedSize(horizontal: false, vertical: true)
+                if let recovery = chat.recovery {
+                    ViewThatFits(in: .horizontal) {
+                        HStack { actions(recovery) }
+                        VStack(alignment: .leading) { actions(recovery) }
+                    }
+                    .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                } else if chat.problem == nil {
+                    refresh
+                }
+            }
+        }
+    }
+
+    private var refresh: some View {
+        Button("Refresh") { Task { await store.refreshLeadChat() } }
+    }
+
+    @ViewBuilder private func actions(_ recovery: String) -> some View {
+        switch recovery {
+        case "projects": Button("Open projects") { store.openInBrowser(path: "/projects") }
+        case "lead": Button("Lead settings") { store.openInBrowser(path: "/settings/lead") }
+        case "people": Button("People") { store.openInBrowser(path: "/people") }
+        case "demo": Button("Start Toolroll") { store.openInBrowser(path: "/chat") }
+        default: Button("Open chat") { store.openInBrowser(path: "/chat") }
+        }
+        refresh
     }
 }

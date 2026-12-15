@@ -100,11 +100,11 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
   function standing(row: LeadQueueRow): { ok: true; who: ReturnType<typeof verifiedWho> } | { ok: false; why: string } {
     const session = store.getLeadSession(row.session);
     if (session === null || session.endedAt !== null || session.approver !== row.approver) return { ok: false, why: "Not sent: this conversation ended before it ran." };
-    const verified = verifyApproverStanding(store, row.approver, row.approverGeneration, options.admittedReposFor(row.approver));
+    const verified = verifyApproverStanding(store, row.approver, row.approverGeneration, options.admittedReposFor(row.approver), "personal");
     if (!verified.ok) return { ok: false, why: "Not sent: your access changed before it ran." };
-    if (verified.who.ceilingDigest !== row.ceilingDigest || session.ceilingDigest !== row.ceilingDigest) return { ok: false, why: "Not sent: your projects changed before it ran." };
+    if (session.approverGeneration !== row.approverGeneration || !verified.who.acceptsCeiling(row.ceilingDigest) || !verified.who.acceptsCeiling(session.ceilingDigest)) return { ok: false, why: "Not sent: your projects changed before it ran." };
     const thread = store.getLeadThread(row.thread);
-    if (thread === null || thread.closedAt !== null) return { ok: false, why: "Not sent: this conversation was closed before it ran." };
+    if (thread === null || thread.approver !== row.approver || !verified.who.acceptsHistory(thread.ceilingDigest) || thread.closedAt !== null) return { ok: false, why: "Not sent: this conversation was closed before it ran." };
     // A phone message (ADR 0006) runs only while its iPhone still stands; a phone row without provenance fails closed.
     if (row.origin === "phone" && !phoneOriginStands(store, row.message)) return { ok: false, why: PHONE_ORIGIN_GONE };
     if (row.context !== null && !options.contextStands(row.approver, row.context)) return { ok: false, why: "Not sent: the task it was about is no longer available." };
@@ -149,7 +149,8 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
         // Before every step: still this claim, still this person at this generation and session, still the same projects.
         revalidate: async () => {
           if (holding()) { held = true; return { ok: false as const, reason: "access-changed" as const }; }
-          return queue.current(claim) && standing(claim).ok ? { ok: true as const } : { ok: false as const, reason: "access-changed" as const };
+          const current = standing(claim);
+          return queue.current(claim) && current.ok && current.who.ceilingDigest === proof.who.ceilingDigest ? { ok: true as const } : { ok: false as const, reason: "access-changed" as const };
         },
         ...(options.fetcher === undefined ? {} : { fetcher: options.fetcher }),
         ...(options.subscriptionRunner === undefined ? {} : { subscriptionRunner: options.subscriptionRunner }),

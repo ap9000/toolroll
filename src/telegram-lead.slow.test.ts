@@ -188,7 +188,7 @@ describe("Telegram conversation: the same chat, from the phone", () => {
     ((call?.params["reply_markup"] as { inline_keyboard?: { text: string; url?: string }[][] } | undefined)?.inline_keyboard ?? []).flat().filter(one => one.url !== undefined).map(one => [one.text, one.url]);
   const lastEdit = () => script.calls.filter(call => call.method === "editMessageText").at(-1);
   const who = () => {
-    const verified = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [repo]);
+    const verified = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [repo], "personal");
     if (!verified.ok) throw new Error(verified.reason);
     return verified.who;
   };
@@ -226,8 +226,8 @@ describe("Telegram conversation: the same chat, from the phone", () => {
       store.mintLeadSession({ approver: "alex", approverGeneration: me.generation, credentialKey, ceilingMicrousd: 0, ceilingDigest: me.ceilingDigest, termsDigest: "t".repeat(64) }, now);
       session = store.activeLeadSession("alex")!;
     }
-    const thread = store.openLeadThread("alex", me.ceilingDigest, now).thread;
-    const opened = store.openLeadTurn({ approver: "alex", session: session.id, thread: thread.id, credentialKey, reservedMicrousd: 0, dailyTurns: 50, weeklyCeilingMicrousd: 0, deadlineMs: 60_000 }, now);
+    const thread = store.openLeadThread("alex", me, now).thread;
+    const opened = store.openLeadTurn({ approver: "alex", principal: me, session: session.id, thread: thread.id, credentialKey, reservedMicrousd: 0, dailyTurns: 50, weeklyCeilingMicrousd: 0, deadlineMs: 60_000 }, now);
     if (!opened.ok) throw new Error(opened.reason);
     const started = store.startLeadTurn(opened.id, now);
     if (!started.ok) throw new Error("start");
@@ -363,7 +363,7 @@ describe("Telegram conversation: the same chat, from the phone", () => {
     expect(sent.rows[0]!.map(one => one.text)).toEqual(["Confirm", "Dismiss"]);
     // The console's view: the same live thread under the same ceiling, its messages and pending card.
     const me = who();
-    const opened = store.openLeadThread(me.name, me.ceilingDigest, now);
+    const opened = store.openLeadThread(me.name, me, now);
     expect(opened.ceilingChanged).toBe(false);
     expect(store.listLeadMessages(opened.thread.id, 10).map(one => [one.role, one.text])).toEqual([
       ["operator", "Please tighten the payout guard so an over-limit payout is refused"],
@@ -948,12 +948,17 @@ describe("Telegram conversation: the same chat, from the phone", () => {
     });
 
     test("an ok answer without a message id is not a delivery: the part stays pending and uncertain, and the row is not done until Telegram confirms one", async () => {
+      const second = join(dir, "another");
+      mkdirSync(second);
+      projects = [repo, second].sort().reverse();
       answers.push({ text: "Nothing waits on you." });
       script.fault = () => "no-id";
       script.updates.push([textUpdate(2, "what needs me?")]);
       expect(await pass()).toMatchObject({ ok: true, report: { problems: [expect.stringContaining("Telegram returned no confirmed message identity")] } });
       expect(parts()).toEqual([expect.objectContaining({ kind: "reply", state: "pending", messageId: null, attempts: 1, uncertain: 1, lastError: "Telegram returned no confirmed message identity" })]);
       expect(row()).toMatchObject({ state: "queued", outcome: "delivering", replyMessageId: null });
+      // Simulate a reply queued before canonical project ordering.
+      store.handle.prepare("UPDATE lead_session SET ceiling_digest=? WHERE id=?").run(createHash("sha256").update(projects.join("\n")).digest("hex"), row().session!);
       script.fault = null;
       later(PART_RETRY_MS[0]);
       expect(await pass()).toMatchObject({ ok: true, report: { chatAnswered: 1 } });
@@ -1122,8 +1127,8 @@ describe("Telegram conversation: the same chat, from the phone", () => {
     expect(store.getLeadProposal(proposal.id)?.outcome).toMatchObject({ ok: true, via: "telegram" });
   });
 
-  test("a session mismatch starts a fresh lead session and the person gets an answer; while a console turn runs the message waits instead (c2)", async () => {
-    // Oct 1: a console session over another ceiling refused the phone ("refused:session-mismatch") and nothing was sent.
+  test("a registry change keeps the same session and delivers under the current projects; a busy console still makes the message wait", async () => {
+    // A session opened before a project left must not suppress the next reply.
     const me = who();
     store.mintLeadSession({ approver: "alex", approverGeneration: me.generation, credentialKey: subscriptionCredentialKey("claude-subscription"), ceilingMicrousd: 0, ceilingDigest: ceilingDigestOf([repo, "/elsewhere"]), termsDigest: "t".repeat(64) }, now);
     const stale = store.activeLeadSession("alex")!;
@@ -1132,16 +1137,16 @@ describe("Telegram conversation: the same chat, from the phone", () => {
     expect(await pass()).toMatchObject({ ok: true, report: { chatQueued: 1, chatAnswered: 1 } });
     expect(script.texts()).toEqual(["Toolroll 0.9.9 is the latest."]);
     const fresh = store.activeLeadSession("alex")!;
-    expect(fresh.id).not.toBe(stale.id);
-    expect(fresh).toMatchObject({ ceilingDigest: me.ceilingDigest, endedAt: null });
-    expect(store.getLeadSession(stale.id)?.endedAt).not.toBeNull();
+    expect(fresh.id).toBe(stale.id);
+    expect(fresh).toMatchObject({ ceilingDigest: stale.ceilingDigest, endedAt: null });
+    expect(store.getLeadSession(stale.id)?.endedAt).toBeNull();
     expect(store.listTelegramConversations(BOT).at(-1)).toMatchObject({ state: "done", outcome: "answered", session: fresh.id });
     expect(requests).toHaveLength(1);
     // A mismatched session with a turn still running on the computer is not ended under it: the message waits.
     store.mintLeadSession({ approver: "alex", approverGeneration: me.generation, credentialKey: subscriptionCredentialKey("claude-subscription"), ceilingMicrousd: 0, ceilingDigest: ceilingDigestOf([repo, "/elsewhere"]), termsDigest: "t".repeat(64) }, now);
     const busy = store.activeLeadSession("alex")!;
-    const busyThread = store.openLeadThread("alex", ceilingDigestOf([repo, "/elsewhere"]), now).thread;
-    const console = store.openLeadTurn({ approver: "alex", session: busy.id, thread: busyThread.id, credentialKey: subscriptionCredentialKey("claude-subscription"), reservedMicrousd: 0, dailyTurns: 50, weeklyCeilingMicrousd: 0, deadlineMs: 60_000 }, now);
+    const busyThread = store.openLeadThread("alex", me, now).thread;
+    const console = store.openLeadTurn({ approver: "alex", principal: me, session: busy.id, thread: busyThread.id, credentialKey: subscriptionCredentialKey("claude-subscription"), reservedMicrousd: 0, dailyTurns: 50, weeklyCeilingMicrousd: 0, deadlineMs: 60_000 }, now);
     if (!console.ok) throw new Error(console.reason);
     const consoleStarted = store.startLeadTurn(console.id, now);
     if (!consoleStarted.ok) throw new Error("start");
@@ -1155,11 +1160,11 @@ describe("Telegram conversation: the same chat, from the phone", () => {
     now = new Date(now.getTime() + 6_000);
     expect(await pass()).toMatchObject({ ok: true, report: { chatAnswered: 1 } });
     expect(script.texts().at(-1)).toBe("0.9.8 before it.");
-    expect(store.getLeadSession(busy.id)?.endedAt).not.toBeNull();
+    expect(store.getLeadSession(busy.id)?.endedAt).toBeNull();
     // Nobody waits forever: a message that stays blocked is answered in plain words once it gives up.
     store.mintLeadSession({ approver: "alex", approverGeneration: me.generation, credentialKey: subscriptionCredentialKey("claude-subscription"), ceilingMicrousd: 0, ceilingDigest: ceilingDigestOf([repo, "/elsewhere"]), termsDigest: "t".repeat(64) }, now);
     const stuck = store.activeLeadSession("alex")!;
-    const stuckTurn = store.openLeadTurn({ approver: "alex", session: stuck.id, thread: store.openLeadThread("alex", ceilingDigestOf([repo, "/elsewhere"]), now).thread.id, credentialKey: subscriptionCredentialKey("claude-subscription"), reservedMicrousd: 0, dailyTurns: 50, weeklyCeilingMicrousd: 0, deadlineMs: 60 * 60_000 }, now);
+    const stuckTurn = store.openLeadTurn({ approver: "alex", principal: me, session: stuck.id, thread: store.openLeadThread("alex", me, now).thread.id, credentialKey: subscriptionCredentialKey("claude-subscription"), reservedMicrousd: 0, dailyTurns: 50, weeklyCeilingMicrousd: 0, deadlineMs: 60 * 60_000 }, now);
     if (!stuckTurn.ok || !store.startLeadTurn(stuckTurn.id, now).ok) throw new Error("start");
     script.updates.push([textUpdate(5, "still there?")]);
     expect(await pass()).toMatchObject({ ok: true, report: { chatQueued: 1 } });
@@ -1177,8 +1182,8 @@ describe("Telegram conversation: the same chat, from the phone", () => {
     // A turn already running on the console: the phone's message waits its turn.
     answers.push({ text: "Hi." });
     const session = store.mintLeadSession({ approver: "alex", approverGeneration: me.generation, credentialKey: subscriptionCredentialKey("claude-subscription"), ceilingMicrousd: 0, ceilingDigest: me.ceilingDigest, termsDigest: "t".repeat(64) }, now);
-    const thread = store.openLeadThread("alex", me.ceilingDigest, now).thread;
-    const running = store.openLeadTurn({ approver: "alex", session, thread: thread.id, credentialKey: subscriptionCredentialKey("claude-subscription"), reservedMicrousd: 0, dailyTurns: 50, weeklyCeilingMicrousd: 0, deadlineMs: 60_000 }, now);
+    const thread = store.openLeadThread("alex", me, now).thread;
+    const running = store.openLeadTurn({ approver: "alex", principal: me, session, thread: thread.id, credentialKey: subscriptionCredentialKey("claude-subscription"), reservedMicrousd: 0, dailyTurns: 50, weeklyCeilingMicrousd: 0, deadlineMs: 60_000 }, now);
     if (!running.ok) throw new Error(running.reason);
     const startedRunning = store.startLeadTurn(running.id, now);
     if (!startedRunning.ok) throw new Error("start");
@@ -1204,8 +1209,8 @@ describe("Telegram conversation: the same chat, from the phone", () => {
   test("a phone message that waited past two hours is never sent, even once the lead is free; a receipted turn still running is waited for even when the projects can't be read", async () => {
     const me = who();
     const session = store.mintLeadSession({ approver: "alex", approverGeneration: me.generation, credentialKey: subscriptionCredentialKey("claude-subscription"), ceilingMicrousd: 0, ceilingDigest: me.ceilingDigest, termsDigest: "t".repeat(64) }, now);
-    const thread = store.openLeadThread("alex", me.ceilingDigest, now).thread;
-    const running = store.openLeadTurn({ approver: "alex", session, thread: thread.id, credentialKey: subscriptionCredentialKey("claude-subscription"), reservedMicrousd: 0, dailyTurns: 50, weeklyCeilingMicrousd: 0, deadlineMs: 4 * 60 * 60_000 }, now);
+    const thread = store.openLeadThread("alex", me, now).thread;
+    const running = store.openLeadTurn({ approver: "alex", principal: me, session, thread: thread.id, credentialKey: subscriptionCredentialKey("claude-subscription"), reservedMicrousd: 0, dailyTurns: 50, weeklyCeilingMicrousd: 0, deadlineMs: 4 * 60 * 60_000 }, now);
     if (!running.ok) throw new Error(running.reason);
     const started = store.startLeadTurn(running.id, now);
     if (!started.ok) throw new Error("start");
@@ -1236,8 +1241,8 @@ describe("Telegram conversation: the same chat, from the phone", () => {
   test("an answered, receipted turn is delivered after a registry outage, however long it lasts (a day and more) — never abandoned", async () => {
     const me = who();
     const session = store.mintLeadSession({ approver: "alex", approverGeneration: me.generation, credentialKey: subscriptionCredentialKey("claude-subscription"), ceilingMicrousd: 0, ceilingDigest: me.ceilingDigest, termsDigest: "t".repeat(64) }, now);
-    const thread = store.openLeadThread("alex", me.ceilingDigest, now).thread;
-    const running = store.openLeadTurn({ approver: "alex", session, thread: thread.id, credentialKey: subscriptionCredentialKey("claude-subscription"), reservedMicrousd: 0, dailyTurns: 50, weeklyCeilingMicrousd: 0, deadlineMs: 4 * 60 * 60_000 }, now);
+    const thread = store.openLeadThread("alex", me, now).thread;
+    const running = store.openLeadTurn({ approver: "alex", principal: me, session, thread: thread.id, credentialKey: subscriptionCredentialKey("claude-subscription"), reservedMicrousd: 0, dailyTurns: 50, weeklyCeilingMicrousd: 0, deadlineMs: 4 * 60 * 60_000 }, now);
     if (!running.ok) throw new Error(running.reason);
     const started = store.startLeadTurn(running.id, now);
     if (!started.ok) throw new Error("start");
@@ -1261,8 +1266,8 @@ describe("Telegram conversation: the same chat, from the phone", () => {
   test("behind the person's lead queue the phone's message waits (said once), and ten waiting messages per chat is the bound", async () => {
     const me = who();
     const session = store.mintLeadSession({ approver: "alex", approverGeneration: me.generation, credentialKey: subscriptionCredentialKey("claude-subscription"), ceilingMicrousd: 0, ceilingDigest: me.ceilingDigest, termsDigest: "t".repeat(64) }, now);
-    const thread = store.openLeadThread("alex", me.ceilingDigest, now).thread;
-    const running = store.openLeadTurn({ approver: "alex", session, thread: thread.id, credentialKey: subscriptionCredentialKey("claude-subscription"), reservedMicrousd: 0, dailyTurns: 50, weeklyCeilingMicrousd: 0, deadlineMs: 60_000 }, now);
+    const thread = store.openLeadThread("alex", me, now).thread;
+    const running = store.openLeadTurn({ approver: "alex", principal: me, session, thread: thread.id, credentialKey: subscriptionCredentialKey("claude-subscription"), reservedMicrousd: 0, dailyTurns: 50, weeklyCeilingMicrousd: 0, deadlineMs: 60_000 }, now);
     if (!running.ok) throw new Error(running.reason);
     expect(store.startLeadTurn(running.id, now).ok).toBe(true);
     // A console message waits in alex's lead queue; then the console turn ends — the queue's message is next, not the phone's.
@@ -1648,11 +1653,13 @@ describe("Telegram conversation: the same chat, from the phone", () => {
     test("the reply to a typed yes links the started task, and the card is repainted as started with the same link and no buttons", async () => {
       origin = "https://console.example";
       const card = await startCard();
+      store.handle.prepare("UPDATE lead_session SET ceiling_digest=? WHERE id=?").run(ceilingDigestOf([repo, "/removed"]), store.activeLeadSession("alex")!.id);
       await say("yes", { message_id: card.messageId + 1 });
       const taskId = startedTasks()[0]!;
       const link = [["Open task", `https://console.example/chat?task=${taskId}`]];
       const reply = script.sends().at(-1)!;
       expect(String(reply.params["text"])).toBe("Started. It's building now.");
+      expect(store.handle.prepare("SELECT key FROM chat_meta WHERE key LIKE 'reply-projects:%'").all()).toEqual([]);
       expect(urlButtons(reply)).toEqual(link);
       const edit = lastEdit()!;
       expect(edit.params["message_id"]).toBe(card.messageId);

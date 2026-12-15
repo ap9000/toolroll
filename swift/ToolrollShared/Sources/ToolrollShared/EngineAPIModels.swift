@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "ae7c5b3cd8976f600f5c16166b79ec9e930a9f5174c27525e9ed9575608c63bc"
+    public static let engineContractDigest = "487c9f577358ea8e7565fc1c2d464b4a816c10f81be2d297fd14db50096d67c1"
     public static let engineAPIVersion = 1
 }
 
@@ -2488,6 +2488,7 @@ public struct LeadChatResponse: Codable, Equatable, Sendable {
     public let session: Int?
     public let leadName: String
     public let canSend: Bool
+    public let recovery: String?
     public let problem: String?
     public let project: String?
     public let busy: Bool
@@ -2497,12 +2498,13 @@ public struct LeadChatResponse: Codable, Equatable, Sendable {
     public let earlier: [LeadEarlierConversation]?
     public let past: LeadPastConversation?
 
-    public init(version: Int = 1, room: String, session: Int? = nil, leadName: String, canSend: Bool, problem: String? = nil, project: String? = nil, busy: Bool, pendingProposals: Int, queued: [LeadQueuedMessage] = [], messages: [LeadMessage] = [], earlier: [LeadEarlierConversation]? = nil, past: LeadPastConversation? = nil) {
+    public init(version: Int = 1, room: String, session: Int? = nil, leadName: String, canSend: Bool, recovery: String? = nil, problem: String? = nil, project: String? = nil, busy: Bool, pendingProposals: Int, queued: [LeadQueuedMessage] = [], messages: [LeadMessage] = [], earlier: [LeadEarlierConversation]? = nil, past: LeadPastConversation? = nil) {
         self.version = version
         self.room = room
         self.session = session
         self.leadName = leadName
         self.canSend = canSend
+        self.recovery = recovery
         self.problem = problem
         self.project = project
         self.busy = busy

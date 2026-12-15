@@ -1897,7 +1897,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     await post(cookie, "/chat/proposal/2/dismiss", { csrf });
     expect(store.getLeadProposal(2)?.state).toBe("dismissed");
     expect(store.activeHolds(store.refFor("built-in", "b").id, clockNow)).toEqual([]);
-    const threadId = store.openLeadThread("alex", store.activeLeadSession("alex")!.ceilingDigest, clockNow).thread.id;
+    const threadId = store.liveLeadThreadFor("alex")!.id;
     expect(store.listLeadMessages(threadId, 10)).toHaveLength(2);
     const ended = await post(cookie, "/chat/mate/end", { csrf });
     expect(ended.status).toBe(303);
@@ -2103,11 +2103,11 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     // The task page now shows the started conversation.
     const task = await (await fetch(url("/t/a?format=workspace"), { headers: { cookie } })).json() as import("./browser-workspace.js").BrowserWorkspace;
     expect(task.conversation?.sessionId).toBe(store.activeLeadSession("alex")!.id);
-    // Once that conversation ended, or its ceiling changed, a retry of the send that started it starts nothing again:
+    // A retry after registry churn replays the start, but after an explicit end is refused:
     // the start is recorded with the request, durably (a restart forgets nothing).
     const first = store.activeLeadSession("alex")!;
     store.raw().prepare("UPDATE lead_session SET ceiling_digest = ? WHERE id = ?").run("f".repeat(64), first.id);
-    expect((await sendJson(cookie, fields)).status).toBe(409);
+    expect((await sendJson(cookie, fields)).status).toBe(202);
     expect((await post(cookie, "/chat/mate/end", { csrf })).status).toBe(303);
     expect((await sendJson(cookie, fields)).status).toBe(409);
     expect(counts()).toMatchObject({ sessions: 1, turns: 1 });
@@ -2140,7 +2140,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(counts()).toEqual({ sessions: 0, threads: 0, turns: 0 });
   });
 
-  test("a change in reachable projects starts a new thread as before; the old one stays readable above a divider and never reaches the model", async () => {
+  test("an unrestricted membership keeps its conversation and model history across registry changes", async () => {
     store.setChatConfig({ provider: "codex-subscription", model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
     const cookie = await login();
     const workspaceOf = (html: string) => JSON.parse(/<script type="application\/json" id="standing-orders-workspace-data"[^>]*>([\s\S]*?)<\/script>/.exec(html)![1]!) as import("./browser-workspace.js").BrowserWorkspace;
@@ -2158,30 +2158,29 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     store.raw().prepare("UPDATE lead_thread SET ceiling_digest = ? WHERE approver = 'alex' AND closed_at IS NULL").run("f".repeat(64));
     const before = counts() as { sessions: number; threads: number };
     html = await page(cookie);
-    // Quiet page visits: the page shows the old words as the earlier conversation and starts nothing.
+    // Quiet page visits: the same conversation is immediately visible without any writes.
     expect(counts()).toEqual(before);
     const workspace = workspaceOf(html);
-    expect(workspace.conversation?.sessionId).toBe(0);
-    expect(workspace.conversation?.messages).toEqual([]);
-    expect(workspace.conversation?.previous?.messages.map(one => one.text)).toEqual(["Remember the payments route", "The old route was through the payments project."]);
+    expect(workspace.conversation?.sessionId).toBe(old.id);
+    expect(workspace.conversation?.previous).toBeUndefined();
+    expect(workspace.conversation?.messages.map(one => one.text)).toEqual(["Remember the payments route", "The old route was through the payments project."]);
     // Reading again, or refreshing the workspace, writes nothing more.
     await page(cookie);
     const refreshed = await (await fetch(url("/chat?format=workspace"), { headers: { cookie } })).json() as import("./browser-workspace.js").BrowserWorkspace;
-    expect(refreshed.conversation?.previous?.messages).toHaveLength(2);
+    expect(refreshed.conversation?.messages).toHaveLength(2);
     expect(counts()).toEqual(before);
-    // The first message starts exactly one new session and one new thread; the new thread's model input carries
-    // none of the old thread's words.
+    // The next turn uses the same session, history and thread.
     const fresh = csrfFrom(html);
-    subscriptionAnswers.push({ text: "Starting fresh.", calls: [], tokensIn: 10, tokensOut: 5, reportedCostMicrousd: null });
-    expect((await post(cookie, "/chat", { csrf: fresh, message: "What can you reach now?", "request-session": "0" })).status).toBe(303);
+    subscriptionAnswers.push({ text: "Continuing.", calls: [], tokensIn: 10, tokensOut: 5, reportedCostMicrousd: null });
+    expect((await post(cookie, "/chat", { csrf: fresh, message: "What can you reach now?", "request-session": String(old.id) })).status).toBe(303);
     await settle();
-    expect(counts()).toEqual({ sessions: before.sessions + 1, threads: before.threads + 1 });
-    expect(workspaceOf(await page(cookie)).conversation?.previous?.messages).toHaveLength(2);
+    expect(counts()).toEqual(before);
+    expect(workspaceOf(await page(cookie)).conversation?.messages).toHaveLength(4);
     expect(subscriptionRequests).toHaveLength(2);
     const input = JSON.stringify(subscriptionRequests[1]);
     expect(input).toContain("What can you reach now?");
-    expect(input).not.toContain("payments route");
-    expect(input).not.toContain("The old route was through the payments project.");
+    expect(input).toContain("payments route");
+    expect(input).toContain("The old route was through the payments project.");
     // Ending the conversation forgets the current thread; the replaced one is not shown after it.
     expect((await post(cookie, "/chat/mate/end", { csrf: fresh })).status).toBe(303);
     expect(workspaceOf(await page(cookie)).conversation?.previous ?? null).toBeNull();
@@ -2212,14 +2211,20 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const viewerMint = await w.postTo("/chat/mate/mint", { cookie: viewerCookie, origin: base }, { csrf: viewerCsrf, "ceiling-usd": "5", token: "watching-only-1" });
     expect(viewerMint.status).toBe(403);
     expect(store.activeLeadSession("vic")).toBeNull();
-    // The approver's session, minted under a different repo order than the server holds: the page says so and changes nothing.
+    // The all-projects owner can immediately read and continue a legacy conversation without rewriting it on GET.
     await mint(cookie);
     const live = store.activeLeadSession("alex")!;
     store.handle.prepare("UPDATE lead_session SET ceiling_digest = ? WHERE id = ?").run("f".repeat(64), live.id);
-    const html = await page(cookie);
-    expect(html).toContain("Project access changed. Your tasks and results are saved. Start a conversation with the current projects to continue.");
-    expect(html).toContain('action="/chat/mate/mint"');
-    expect(store.activeLeadSession("alex")).not.toBeNull();
+    const thread = store.liveLeadThreadFor("alex")!;
+    store.handle.prepare("UPDATE lead_thread SET ceiling_digest = ? WHERE id = ?").run("e".repeat(64), thread.id);
+    store.appendLeadMessage({ thread: thread.id, turn: null, role: "operator", text: "Where were we?" }, clockNow);
+    expect(await page(cookie)).toContain("Where were we?");
+    expect((await status(cookie))["session"]).toBe(live.id);
+    expect(store.liveLeadThreadFor("alex")?.ceilingDigest).toBe("e".repeat(64));
+    script.push(() => answer([{ type: "text", text: "Back to work." }]));
+    expect((await sendJson(cookie, { csrf, message: "Continue", request: "d".repeat(32), "request-session": String(live.id) })).status).toBe(202);
+    await settle();
+    expect(store.listLeadMessages(thread.id, 3).at(-1)?.text).toBe("Back to work.");
   });
 
   test("an operator can stop one in-flight turn without ending the conversation", async () => {
@@ -2227,12 +2232,16 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const csrf = await mint(cookie);
     const session = store.activeLeadSession("alex");
     if (session === null) throw new Error("missing session");
-    const thread = store.openLeadThread("alex", session.ceilingDigest, clockNow).thread;
+    const { verifyApproverStanding } = await import("./principal.js");
+    const actor = verifyApproverStanding(store, "alex", session.approverGeneration, admittedRepos, "personal");
+    if (!actor.ok) throw Error(actor.reason);
+    const thread = store.liveLeadThreadFor("alex")!;
     const opened = store.openLeadTurn(
       {
         approver: "alex",
         session: session.id,
         thread: thread.id,
+        principal: actor.who,
         credentialKey: session.credentialKey,
         reservedMicrousd: 100,
         dailyTurns: 50,

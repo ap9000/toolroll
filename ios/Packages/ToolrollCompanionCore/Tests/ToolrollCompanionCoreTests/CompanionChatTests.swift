@@ -523,4 +523,7 @@ func ignoresLegacyCostTurn() throws {
     #expect(!chat.canSend)
     #expect(chat.messages.first?.earlierUpdate == true)
     #expect(chat.costTurn == nil)
+    #expect(chat.recovery == nil)
+    let setup = Data(#"{"key":"lead","thread":{"kind":"lead"},"canSend":false,"recovery":"lead"}"#.utf8)
+    #expect(try JSONDecoder().decode(PhoneChat.self, from: setup).recovery == "lead")
 }

@@ -579,7 +579,14 @@ export class ChatMessages extends ChatCore {
               WHERE provider = :provider AND id = ? AND claim_owner = ? AND claim_until > ? AND state = 'running'`,
           )
           .run(result.state, result.outcome, result.replyMessageId ?? null, stamp, `m${id}`, owner, stamp);
+    if (changes && result.state === "done") this.clearDeliveredCeiling(`m${id}`, id);
     return Number(changes) === 1;
+  }
+
+  // A finished event may still have replies waiting for Retry. Keep their scope until the last part is sent.
+  protected clearDeliveredCeiling(event: string, key: number | string = event): void {
+    this.prepare(`DELETE FROM chat_meta WHERE provider=:provider AND key=? AND NOT EXISTS
+      (SELECT 1 FROM chat_part WHERE provider=:provider AND event=? AND state!='sent')`).run(`reply-projects:${key}`, event);
   }
 
   /**
