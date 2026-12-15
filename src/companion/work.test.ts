@@ -383,3 +383,13 @@ test("personal list changes never select another account or authorize a task ope
   revokePairedDeviceRecord(store.handle, bea.deviceId, clock(), "removed");
   expect(await codeOf(() => work.call(bea, "list.set", change))).toBe("standing_revoked");
 });
+
+test("clearing a long list is never told to slow down, and starting work still is", async () => {
+  const work = harness(), alex = pairPhone("dev-alex", "alex");
+  for (let i = 0; i < 40; i++)
+    expect(await work.call(alex, "list.set", { item: i.toString(16).padStart(64, "0"), state: "archived", idempotencyKey: KEY(i) })).toMatchObject({ ok: true });
+  expect(Object.keys((await work.call(alex, "list.preferences", {}) as { items: object }).items)).toHaveLength(40);
+  const create = (n: number) => work.call(alex, "task.create", { project: idOf(repo), title: `Task ${n}`, planFirst: true, idempotencyKey: KEY(n) });
+  for (let n = 101; n <= 106; n++) await create(n);
+  expect(await codeOf(() => create(107))).toBe("rate_limited");
+});

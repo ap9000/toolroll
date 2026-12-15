@@ -4,6 +4,14 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.186 — 2026-12-15
+
+Clear a list on iPhone as fast as you can swipe.
+
+### Fixed
+- **Archiving several items in a row on iPhone** no longer stops with "You're going quickly". Archive, restore, delete
+  and pin have their own, much higher limit, and a swipe waits for the one before it instead of being refused.
+
 ## 0.9.185 — 2026-12-15
 
 Chat no longer stops to confirm a cost, results open faster, and builds survive a crash or restart.

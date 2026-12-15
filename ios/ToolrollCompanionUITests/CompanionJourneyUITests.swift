@@ -794,4 +794,29 @@ final class CompanionJourneyUITests: JourneyCase {
         XCTAssertEqual(prefilled.value as? String, "Shared roadmap draft from Safari")
         shot("59-iphone-roadmap-draft-prefilled")
     }
+
+    /// Clearing a list: more rows than the six a minute that start work, each swiped without waiting for the last.
+    /// A task waiting for an answer still has a run, which archiving refuses, so those rows stay.
+    func test20ClearTheListQuickly() throws {
+        launchLocked()
+        let refusal = app.alerts["Couldn’t change this item"]
+        let rows = app.buttons.matching(NSPredicate(format: "(identifier BEGINSWITH 'work.task.' AND NOT label CONTAINS 'Answer') OR label BEGINSWITH 'Refund for order 42?'"))
+        XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 20))
+        var cleared: [String] = []
+        for n in 1 ... 8 {
+            let row = rows.firstMatch
+            guard row.waitForExistence(timeout: 10) else { return XCTFail("only \(cleared.count) rows to clear") }
+            cleared.append(row.label)
+            row.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5))
+                .press(forDuration: 0.02, thenDragTo: row.coordinate(withNormalizedOffset: CGVector(dx: 0.02, dy: 0.5)))
+            if refusal.exists {
+                shot("60-archive-refused")
+                return XCTFail("archive \(n) was refused: \(refusal.staticTexts.allElementsBoundByIndex.map(\.label))")
+            }
+        }
+        shot("60-list-cleared")
+        XCTAssertFalse(refusal.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(Set(cleared).count, 6, "cleared \(cleared)")
+        for label in Set(cleared) { XCTAssertTrue(app.buttons[label].waitForNonExistence(timeout: 10), "\(label) is still there") }
+    }
 }
