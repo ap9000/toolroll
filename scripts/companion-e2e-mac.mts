@@ -204,7 +204,7 @@ const who: VerifiedApprover = standing.who;
 const session = store.mintLeadSession({ approver: name, approverGeneration: who.generation, credentialKey: "e2e", ceilingMicrousd: 10_000_000, ceilingDigest: who.ceilingDigest, termsDigest: "e2e" }, ago(10));
 const thread = store.openLeadThread(name, who, ago(10)).thread.id;
 function cards(text: string, drafts: { kind: LeadProposal["kind"]; payload: Record<string, unknown> }[], at: Date): number[] {
-  const turn = store.openLeadTurn({ approver: name, session, thread, credentialKey: "e2e", reservedMicrousd: 0, dailyTurns: 200, weeklyCeilingMicrousd: 10_000_000, deadlineMs: 60_000 }, at);
+  const turn = store.openLeadTurn({ approver: name, principal: who, session, thread, credentialKey: "e2e", reservedMicrousd: 0, dailyTurns: 200, weeklyCeilingMicrousd: 10_000_000, deadlineMs: 60_000 }, at);
   if (!turn.ok) throw new Error(turn.reason);
   const started = store.startLeadTurn(turn.id, at);
   if (!started.ok) throw new Error("turn");
