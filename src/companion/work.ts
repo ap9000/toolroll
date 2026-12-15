@@ -79,7 +79,8 @@ export interface CompanionWorkDeps {
 /** Write limits (task.create and task.revise together): chat.send's — per iPhone 6 a minute and 60 an hour; per account,
  * across its phones, 10 a minute and 120 an hour. Link reads (a gh call each) have their own buckets of the same size. */
 const WORK_LIMITS = { device: { perMinute: 6, perHour: 60 }, account: { perMinute: 10, perHour: 120 } } as const;
-/** Pinning and archiving start no agent and can be undone. People clear a list as fast as they can swipe. */
+/** Pinning and putting away start no agent and can be undone, and people clear a list as fast as they can swipe.
+ * Restoring a task can restart its work, so it keeps the write limits. */
 const FILING_LIMITS = { device: { perMinute: 120, perHour: 1_200 }, account: { perMinute: 240, perHour: 2_400 } } as const;
 /** Comments one send-back carries at most. */
 const REVISE_MAX_COMMENTS = 50;
@@ -497,7 +498,7 @@ export function createCompanionWork(deps: CompanionWorkDeps): CompanionWorkHandl
     const hash = sha256(JSON.stringify({ v: 1, method, task, ...fields }));
     const replay = receiptOf(principal, key, method, hash);
     if (replay !== null) return replay;
-    take(method === "task.archive" || method === "task.restore" || method === "task.delete" ? filingLimits : writeLimits, principal);
+    take(method === "task.archive" || method === "task.delete" ? filingLimits : writeLimits, principal);
     return claimAndFile(principal, key, method, hash, defer => {
       sameApprover(principal, who);
       const ref = inView();
