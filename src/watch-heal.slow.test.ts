@@ -65,10 +65,13 @@ function lockHolder(db: string, sql: string, params: readonly string[]): { child
 
 /** Leave room for finally to release the writer and stop the watch on a missed condition. */
 function watchWait(output: () => string[]) {
-  return async (check: () => boolean): Promise<void> => {
+  return async (check: () => boolean, state?: () => unknown): Promise<void> => {
     const deadline = Date.now() + 30_000;
     while (!check()) {
-      if (Date.now() >= deadline) throw new Error(`Watch did not reach ${check}. Last output:\n${output().slice(-25).join("\n") || "(none)"}`);
+      if (Date.now() >= deadline) {
+        const last = state ? " Last state: " + JSON.stringify(state()) : "";
+        throw new Error(`Watch did not reach ${check}.${last} Last output:\n${output().slice(-25).join("\n") || "(none)"}`);
+      }
       await new Promise(resolve => setTimeout(resolve, 20)); // guard: bound poll the condition until the diagnostic deadline
     }
   };
@@ -1040,16 +1043,48 @@ describe("self-healing: the watch survives a busy storm", () => {
     }
   });
 
+  // A bounded watch seals the ledger after its first housekeeping tick. A lease alone
+  // can be visible while that tick is still doing Git and SQLite work.
+  function firstPass() {
+    let done = false;
+    const openDatabase = (file: string) => {
+      const store = openStore(file);
+      const seal = store.sealLedger.bind(store);
+      store.sealLedger = () => {
+        const count = seal();
+        done = true;
+        return count;
+      };
+      return store;
+    };
+    return { openDatabase, sealed: () => done };
+  }
+
+  async function waitForRenewal(observer: ReturnType<typeof openStore>, sealed: () => boolean, exited: () => boolean) {
+    const lease = observer.handle.prepare("SELECT started_at, heartbeat_at, heartbeat_at > started_at AS renewed FROM watch_lease WHERE runner = ? AND repo = ?");
+    const read = () => lease.get("builder-1", repo);
+    await until(() => exited() || (sealed() && read()?.["renewed"] === 1), () => ({ sealed: sealed(), lease: read() }));
+    expect(exited(), lines.join("\n")).toBe(false);
+  }
+
+  function taskProgress(observer: ReturnType<typeof openStore>, id: string) {
+    return () => {
+      const task = observer.getTask(id);
+      const run = task && observer.runsFor(observer.refFor("built-in", id).id)[0];
+      return { id, state: task?.state, outcome: run?.outcome, reason: run?.reason };
+    };
+  }
+
   test("a busy storm starves renewal past the lease: the builder keeps its project and the next task runs, no person act", async () => {
     const { runnerToken, approverToken } = await setup();
     const observer = openStore(db);
     let stopNow = false;
     let exited = false;
     let storm: ReturnType<typeof lockHolder> | null = null;
-    const running = watch(runnerToken, () => stopNow || observer.getTask("t-1")?.state === "done").finally(() => { exited = true; });
+    const { openDatabase, sealed } = firstPass();
+    const running = watch(runnerToken, () => stopNow || observer.getTask("t-1")?.state === "done", { openDatabase }).finally(() => { exited = true; });
     try {
-      await until(() => exited || observer.liveWatchLeaseOf("builder-1", new Date()) !== null);
-      expect(exited, lines.join("\n")).toBe(false);
+      await waitForRenewal(observer, sealed, () => exited);
       // The storm: another process holds the write lock, and in the gap the lease runs out (90 s ago), as a renewal
       // starved for longer than the lease would leave it.
       storm = lockHolder(db, "UPDATE watch_lease SET expires_at = ? WHERE runner = ?", [new Date(Date.now() - 90_000).toISOString(), "builder-1"]);
@@ -1063,6 +1098,7 @@ describe("self-healing: the watch survives a busy storm", () => {
       expect(observer.liveWatchLeaseOf("builder-1", new Date())).toMatchObject({ repo });
       // No person act beyond the ordinary approval of new work: the same watch builds it.
       await approve("t-1", approverToken);
+      await until(() => exited, taskProgress(observer, "t-1"));
       const code = await running;
       expect(code).toBe(EXIT.ok);
       expect(observer.getTask("t-1")?.state).toBe("done");
@@ -1081,13 +1117,10 @@ describe("self-healing: the watch survives a busy storm", () => {
     let stopNow = false;
     let storm: ReturnType<typeof lockHolder> | null = null;
     let exited = false;
-    const running = watch(runnerToken, () => stopNow).finally(() => { exited = true; });
+    const { openDatabase, sealed } = firstPass();
+    const running = watch(runnerToken, () => stopNow, { openDatabase }).finally(() => { exited = true; });
     try {
-      // Acquisition precedes startup writes. Take the lock only after a real renewal,
-      // then keep it until this watch has actually missed a beat.
-      const renewed = observer.handle.prepare("SELECT 1 FROM watch_lease WHERE runner = ? AND repo = ? AND heartbeat_at > started_at");
-      await until(() => exited || !!renewed.get("builder-1", repo));
-      expect(exited, lines.join("\n")).toBe(false);
+      await waitForRenewal(observer, sealed, () => exited);
       const winnerUntil = new Date(Date.now() + 60_000).toISOString();
       storm = lockHolder(db, "UPDATE watch_lease SET owner = 'the-winner', generation = generation + 1, expires_at = ? WHERE runner = ?", [winnerUntil, "builder-1"]);
       await storm.locked;
@@ -1114,15 +1147,12 @@ describe("self-healing: the watch survives a busy storm", () => {
     let stopNow = false;
     let exited = false;
     let storm: ReturnType<typeof lockHolder> | null = null;
-    let enteredSymbolicRef!: () => void;
     let releaseSymbolicRef!: () => void;
-    const atSymbolicRef = new Promise<void>(resolve => { enteredSymbolicRef = resolve; });
     const allowSymbolicRef = new Promise<void>(resolve => { releaseSymbolicRef = resolve; });
     let pausedOnce = false;
     const gitRunner: Runner = async (file, args, options) => {
       if (!pausedOnce && args[0] === "symbolic-ref") {
         pausedOnce = true;
-        enteredSymbolicRef();
         await allowSymbolicRef;
       }
       return exec(file, args, options);
@@ -1130,7 +1160,8 @@ describe("self-healing: the watch survives a busy storm", () => {
     const running = watch(runnerToken, () => stopNow || observer.getTask("t-mid")?.state === "done", { gitRunner }).finally(() => { exited = true; });
     try {
       // Fact: tickCommand has passed writerFree and yielded at git symbolic-ref before its SQLite writes.
-      await atSymbolicRef;
+      await until(() => pausedOnce || exited);
+      expect(exited, lines.join("\n")).toBe(false);
       storm = lockHolder(db, "UPDATE watch_lease SET expires_at = ? WHERE runner = ?", [new Date(Date.now() - 90_000).toISOString(), "builder-1"]);
       await storm.locked;
       releaseSymbolicRef();
@@ -1141,6 +1172,7 @@ describe("self-healing: the watch survives a busy storm", () => {
       await until(() => exited || lines.some(line => /renewal late by \d+s/.test(line)));
       expect(exited, lines.join("\n")).toBe(false);
       await approve("t-mid", approverToken);
+      await until(() => exited, taskProgress(observer, "t-mid"));
       const code = await running;
       expect(code, lines.join("\n")).toBe(EXIT.ok);
       expect(observer.getTask("t-mid")?.state).toBe("done");
@@ -1230,21 +1262,11 @@ describe("self-healing: the watch survives a busy storm", () => {
     const observer = openStore(db);
     let stopNow = false;
     let storm: ReturnType<typeof lockHolder> | null = null;
-    let firstPassDone!: () => void;
-    const afterFirstPass = new Promise<void>(resolve => { firstPassDone = resolve; });
-    const openDatabase = (file: string) => {
-      const store = openStore(file);
-      const realSeal = store.sealLedger.bind(store);
-      store.sealLedger = () => {
-        firstPassDone();
-        return realSeal();
-      };
-      return store;
-    };
+    const { openDatabase, sealed } = firstPass();
     const running = watch(runnerToken, () => stopNow, { openDatabase });
     try {
       // Fact: reconciliation and the first housekeeping pass completed (ticks >= 1) before the busy storm hits shutdown.
-      await afterFirstPass;
+      await until(sealed);
       storm = lockHolder(db, "UPDATE watch_lease SET heartbeat_at = heartbeat_at WHERE runner = ?", ["builder-1"]);
       await storm.locked;
       stopNow = true;
@@ -1274,17 +1296,7 @@ describe("self-healing: the watch survives a busy storm", () => {
     const observer = openStore(db);
     let stopNow = false;
     let storm: ReturnType<typeof lockHolder> | null = null;
-    let firstPassDone!: () => void;
-    const afterFirstPass = new Promise<void>(resolve => { firstPassDone = resolve; });
-    const openDatabase = (file: string) => {
-      const store = openStore(file);
-      const realSeal = store.sealLedger.bind(store);
-      store.sealLedger = () => {
-        firstPassDone();
-        return realSeal();
-      };
-      return store;
-    };
+    const { openDatabase, sealed } = firstPass();
     const running = watch(
       runnerToken,
       () => stopNow,
@@ -1292,7 +1304,7 @@ describe("self-healing: the watch survives a busy storm", () => {
       ["--json"],
     );
     try {
-      await afterFirstPass;
+      await until(sealed);
       storm = lockHolder(db, "UPDATE watch_lease SET heartbeat_at = heartbeat_at WHERE runner = ?", ["builder-1"]);
       await storm.locked;
       stopNow = true;
@@ -1314,12 +1326,11 @@ describe("self-healing: the watch survives a busy storm", () => {
     const observer = openStore(db);
     let stopNow = false;
     let storm: ReturnType<typeof lockHolder> | null = null;
-    let enteredAgent!: () => void;
+    let enteredAgent = false;
     let releaseAgent!: () => void;
-    const atAgent = new Promise<void>(resolve => { enteredAgent = resolve; });
     const allowAgent = new Promise<void>(resolve => { releaseAgent = resolve; });
     const blockingAgent: Runner = async (file, args, options) => {
-      enteredAgent();
+      enteredAgent = true;
       await allowAgent;
       return agent(file, args, options);
     };
@@ -1332,7 +1343,7 @@ describe("self-healing: the watch survives a busy storm", () => {
     try {
       await until(() => observer.liveWatchLeaseOf("builder-1", new Date()) !== null);
       await approve("t-drain", approverToken);
-      await atAgent;
+      await until(() => enteredAgent, taskProgress(observer, "t-drain"));
       // Normal lease is ~60 s out; now stop while the build drains so shutdown shortens the lease expiry on entry.
       stopNow = true;
       await until(() => {
