@@ -25,22 +25,22 @@ final class ThemeSurfacesUITests: JourneyCase {
         XCTAssertTrue(app.descendants(matching: .any)["work.task.t-auth-refresh"].firstMatch.waitForExistence(timeout: 10))
         shot("\(theme)-work-\(mode)")
 
-        if extras {
-            // Activity sheet
-            tap("Activity")
-            XCTAssertTrue(app.navigationBars["Activity"].waitForExistence(timeout: 10))
-            shot("\(theme)-activity-\(mode)")
-            app.navigationBars["Activity"].buttons["Done"].tap()
-            XCTAssertTrue(app.navigationBars["Activity"].waitForNonExistence(timeout: 5))
+        // Activity sheet
+        tap("Activity")
+        XCTAssertTrue(app.navigationBars["Activity"].waitForExistence(timeout: 10), "\(theme) \(mode): Activity sheet missing")
+        let activityRow = app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH %@", "activity.task.")).firstMatch
+        XCTAssertTrue(activityRow.waitForExistence(timeout: 10), "\(theme) \(mode): Activity rows missing")
+        shot("\(theme)-activity-\(mode)")
+        app.navigationBars["Activity"].buttons["Done"].tap()
+        XCTAssertTrue(app.navigationBars["Activity"].waitForNonExistence(timeout: 5))
 
-            // Terminals list
-            tap("More")
-            tap("Terminals")
-            waitFor("Shell 7A31")
-            shot("\(theme)-terminals-\(mode)")
-            app.navigationBars.buttons.element(boundBy: 0).tap()
-            XCTAssertTrue(app.segmentedControls.firstMatch.waitForExistence(timeout: 10))
-        }
+        // Terminals list
+        tap("More")
+        tap("Terminals")
+        waitFor("Shell 7A31")
+        shot("\(theme)-terminals-\(mode)")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.segmentedControls.firstMatch.waitForExistence(timeout: 10))
 
         // Task detail
         if !task.isHittable { app.swipeUp() }
@@ -72,6 +72,8 @@ final class ThemeSurfacesUITests: JourneyCase {
         let composer = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
         let field = composer.waitForExistence(timeout: 15) ? composer : app.descendants(matching: .any)["Message"].firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 10), "\(theme) \(mode): Lead composer missing")
+        let newestCard = app.buttons.matching(NSPredicate(format: "label == %@", "More: Plan change")).firstMatch
+        _ = newestCard.waitForExistence(timeout: 10)
         shot("\(theme)-lead-\(mode)")
 
         if extras {
@@ -91,7 +93,7 @@ final class ThemeSurfacesUITests: JourneyCase {
         XCTAssertTrue(firstRoadmap.waitForExistence(timeout: 15), "\(theme) \(mode): Roadmap rows missing")
         shot("\(theme)-roadmap-\(mode)")
 
-        if extras && mode == "dark" {
+        if extras {
             // Empty Lead thread (direct 1:1 check against owner report screenshot)
             launch(["--demo", "--theme", theme, "--lead-tab", "--lead-task", "t-auth-refresh"])
             XCTAssertTrue(app.staticTexts["Ask the lead about this task."].waitForExistence(timeout: 15))
@@ -107,7 +109,7 @@ final class ThemeSurfacesUITests: JourneyCase {
         device.appearance = .dark
 
         for theme in Self.darkThemes {
-            captureCoreScreens(theme: theme, mode: "dark", extras: theme == "night-ferry")
+            captureCoreScreens(theme: theme, mode: "dark", extras: theme == "night-ferry" || theme == "system")
         }
     }
 
@@ -119,7 +121,7 @@ final class ThemeSurfacesUITests: JourneyCase {
         device.appearance = .light
 
         for theme in Self.lightThemes {
-            captureCoreScreens(theme: theme, mode: "light", extras: theme == "night-ferry")
+            captureCoreScreens(theme: theme, mode: "light", extras: theme == "night-ferry" || theme == "system")
         }
     }
 
@@ -144,7 +146,9 @@ final class ThemeSurfacesUITests: JourneyCase {
         if !nightFerry.isHittable { app.swipeUp() }
         XCTAssertTrue(nightFerry.wait(for: \.isHittable, toEqual: true, timeout: 10))
         nightFerry.tap()
+        XCTAssertTrue(app.navigationBars["Appearance"].exists, "Selecting a theme must keep Appearance pushed")
         XCTAssertTrue(nightFerry.wait(for: \.isSelected, toEqual: true, timeout: 5))
+        shot("live-switch-appearance-dark")
 
         // Navigate back to Settings root and verify value label updated
         app.navigationBars["Appearance"].buttons.element(boundBy: 0).tap()
@@ -157,5 +161,10 @@ final class ThemeSurfacesUITests: JourneyCase {
         closeSettings.tap()
         XCTAssertTrue(app.segmentedControls.firstMatch.waitForExistence(timeout: 10))
         shot("live-switch-work-dark")
+
+        app.tabBars.buttons["Lead"].tap()
+        let newestCard = app.buttons.matching(NSPredicate(format: "label == %@", "More: Plan change")).firstMatch
+        XCTAssertTrue(newestCard.waitForExistence(timeout: 15))
+        shot("live-switch-lead-dark")
     }
 }
