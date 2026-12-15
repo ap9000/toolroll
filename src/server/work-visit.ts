@@ -33,7 +33,7 @@ export function snapshotStands(runtime: Pick<ServerRuntime, "clock"> & Partial<P
 }
 
 /** Retry a moved read or a full queue. The last attempt is still uncached, on the same bounded pool. Rows and Deck have
- * never opted into chrome's one-revision lag; a list or a task may be overtaken only on its last attempt, so a busy
+ * never opted into chrome's one-revision lag; a browser's list may be overtaken only on its last attempt, so a busy
  * workspace still opens. A rejected job is not a request to try another execution path. */
 export async function workVisit<T>(runtime: Pick<ServerRuntime, "store" | "clock" | "liveCeiling" | "workAccess" | "managedRepos">
     & Partial<Pick<ServerRuntime, "workReader" | "workRevision" | "workSnapshots" | "identities">>, ctx: HandlerContext | null, make: (now: Date) => WorkRead,
@@ -102,7 +102,8 @@ export async function workVisit<T>(runtime: Pick<ServerRuntime, "store" | "clock
           if ("error" in answer) throw answer.error;
           // Non-authority inputs (e.g. the first-run checklist) can change independently of the SQL revision.
           if (answer.now !== (list?.hit?.now ?? job.now) || JSON.stringify(current) !== JSON.stringify(work)) return "moved";
-          if (!snapshotStands(runtime, answer, attempt === 2 && work.kind !== "deck")) return "moved";
+          // Browser pages only: the phone stamps its rows from the live store to guard Archive, so its rows must be current.
+          if (!snapshotStands(runtime, answer, attempt === 2 && work.kind !== "deck" && ctx?.who.via === "cookie")) return "moved";
           // A fresh read is one consistent transaction: serve it even if unrelated commits landed while it ran, as an
           // in-process read always did. Only an answer kept from an earlier visit must still be current (keep() refuses
           // to keep a read that a commit overtook, so a possibly older answer is served once, never reused).
@@ -147,7 +148,9 @@ export async function workVisit<T>(runtime: Pick<ServerRuntime, "store" | "clock
       console.error(`work: couldn't be read: ${error instanceof Error ? error.message : String(error)}`);
       response.setHeader("Retry-After", "1");
       // A person opening the page gets words and another try, never the app's JSON.
-      if (ctx?.request.headers["sec-fetch-dest"] === "document") {
+      // Browsers leave Sec-Fetch-Dest out over plain HTTP to another machine; Accept then tells a page from a fetch.
+      const headers = ctx?.request.headers, dest = headers?.["sec-fetch-dest"];
+      if (dest === "document" || (dest === undefined && headers?.accept?.includes("text/html"))) {
         response.setHeader("Refresh", "2");
         respond(response, 503, "text/html; charset=utf-8", html`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Work is busy</title><h1>Work is busy</h1><p>Trying again in a moment.</p></html>`);
         return null;

@@ -4,7 +4,7 @@ import { workVisit } from "./work-visit.js";
 import type { WorkRead } from "./work-read.js";
 
 /** A workspace that changes during every read, as it does while agents are building. */
-function busy(options: { kind?: "order" | "deck"; placementMoves?: boolean; accessMovesAt?: number; fails?: boolean } = {}) {
+function busy(options: { kind?: "order" | "deck"; placementMoves?: boolean; accessMovesAt?: number; fails?: boolean; via?: "cookie" | "bearer" } = {}) {
   let revision = 1, placement = 1, reads = 0, access = "all";
   const now = new Date("2026-12-15T12:00:00.000Z");
   const result = { kind: options.kind ?? "order", fragment: true, title: "modulo" };
@@ -30,7 +30,7 @@ function busy(options: { kind?: "order" | "deck"; placementMoves?: boolean; acce
     destroyed: false, writableEnded: false,
   });
   const visit = (headers: Record<string, string> = {}) => workVisit(runtime as never,
-    { now, response, request: { headers }, url: new URL("http://127.0.0.1/"), who: { name: "alex" }, proveWork: () => true } as never,
+    { now, response, request: { headers }, url: new URL("http://127.0.0.1/"), who: { name: "alex", via: options.via ?? "cookie" }, proveWork: () => true } as never,
     () => ({ kind: options.kind ?? "order", fragment: true, access: {} }) as unknown as WorkRead, got => got);
   return { visit, sent, reads: () => reads, result };
 }
@@ -51,6 +51,12 @@ test("a read overtaken by a move between projects, or by lost access, is never s
   expect(lost.sent.status).toBe(403);
 });
 
+test("the phone's rows still need a current read: their Archive stamps come from the live store", async () => {
+  const phone = busy({ via: "bearer" });
+  expect(await phone.visit()).toBeNull();
+  expect(phone.sent.status).toBe(503);
+});
+
 test("decision cards still need a current read", async () => {
   const deck = busy({ kind: "deck" });
   expect(await deck.visit()).toBeNull();
@@ -65,6 +71,9 @@ test("a page that can't be read says so in words and tries again; the app's own 
   expect(page.sent.headers["refresh"]).toBe("2");
   expect(page.sent.body).not.toContain("{\"error\"");
   expect(page.sent.body).toContain("Work is busy");
+  const tailnet = busy({ fails: true }); // plain HTTP: no Sec-Fetch-Dest
+  await tailnet.visit({ accept: "text/html,application/xhtml+xml" });
+  expect(tailnet.sent.body).toContain("Work is busy");
   const app = busy({ fails: true });
   await app.visit({ "sec-fetch-dest": "empty" });
   expect(app.sent.body).toBe(JSON.stringify({ error: "Work is unavailable. Try again shortly." }));
