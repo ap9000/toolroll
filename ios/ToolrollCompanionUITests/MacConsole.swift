@@ -156,7 +156,7 @@ final class MacConsole: @unchecked Sendable {
 
     struct TerminalStateResponse: Decodable, Sendable {
         struct Project: Decodable, Sendable { let path: String; let name: String }
-        struct Session: Decodable, Sendable { let id: String; let program: String; let branch: String; let task: String?; let run: Int? }
+        struct Session: Decodable, Sendable { let id: String; let program: String; let branch: String; let task: String?; let run: Int?; let endedAt: String? }
         let available: Bool
         let projects: [Project]
         let sessions: [Session]

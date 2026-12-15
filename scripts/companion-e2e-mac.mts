@@ -62,10 +62,9 @@ const { checkedEnv } = await import("./e2e-kit.mjs");
 const fixtureGit = (...args: string[]) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", ...args],
   { cwd: repo, env: checkedEnv(), encoding: "utf8" }).trim();
 fixtureGit("init", "-q");
-const journeys = process.argv.includes("--internal-phone-terminals");
 // This empty repository is made here, before starting the server or accepting any input.
-if (journeys) fixtureGit("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-q", "--allow-empty", "-m", "Journey base");
-const terminalCommit = journeys ? fixtureGit("rev-parse", "HEAD") : null;
+fixtureGit("-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "commit", "-q", "--allow-empty", "-m", "Journey base");
+const terminalCommit = fixtureGit("rev-parse", "HEAD");
 const evidenceRoot = join(dir, "evidence");
 
 const now = new Date();
@@ -241,9 +240,9 @@ async function journeyHost() {
     },
   });
 }
-const terminalHost = journeys ? await journeyHost() : null;
+const terminalHost = await journeyHost();
 const server = createDecisionServer({
-  internalPhoneTerminals: journeys, terminalHost,
+  terminalHost,
   store, evidenceRoot, clock: () => new Date(), repos: [repo], chatEnv: {},
   subscriptionChatRunner: async request => {
     replies++;

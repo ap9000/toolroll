@@ -21,7 +21,6 @@ done
 rm -rf "$out/shard0"
 
 bash "$here/ios/scripts/run-ui-journeys.sh" "$udid" \
-  --internal-phone-terminals \
   ToolrollCompanionUITests/PhoneTerminalBenchUITests \
   --out "$out"
 

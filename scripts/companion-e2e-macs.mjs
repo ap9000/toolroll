@@ -48,7 +48,6 @@ for (const mac of macs) {
   const log = openSync(join(out, `mac${mac.letter}.log`), "w");
   mac.dir = join(world, "toolroll");
   const argv = refusePort4180([script, "--dir", mac.dir, "--port", mac.port, "--label", `Studio ${mac.letter}`]);
-  if (process.argv.includes("--internal-phone-terminals")) argv.push("--internal-phone-terminals");
   const child = spawn(process.execPath, argv, { cwd: here, env, detached: true, stdio: ["ignore", log, log] });
   own(child.pid, `Mac ${mac.letter}`);
 }

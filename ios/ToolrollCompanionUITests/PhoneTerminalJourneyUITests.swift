@@ -1,7 +1,7 @@
 import XCTest
 
 /// Live end-to-end iPhone interactive terminal journey against a disposable fixture Mac
-/// (`scripts/companion-e2e-macs.mjs --internal-phone-terminals` + `--soft-passkey`).
+/// (`scripts/companion-e2e-macs.mjs` + `--soft-passkey`, default-on `terminals.v1`).
 /// Exercises real Noise transport, real Mac PTY, real Settings → Phone → Terminal access grants,
 /// WebAuthn verification, single-writer fencing, and reconnect recovery without touching any personal workspace.
 @MainActor
@@ -65,7 +65,7 @@ final class PhoneTerminalJourneyUITests: JourneyCase {
         tap("Terminals")
     }
 
-    /// 0. Pair Studio A and enroll the fixture soft passkey with `--internal-phone-terminals` negotiated.
+    /// 0. Pair Studio A and enroll the fixture soft passkey with default-on `terminals.v1` negotiated.
     func test00PairAndEnrollPasskey() throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone terminal journey") }
         let mac = try E2EMac.named("a")
@@ -436,5 +436,82 @@ final class PhoneTerminalJourneyUITests: JourneyCase {
         shot("live-18-access-revoked-dark")
         tap("Back")
         waitGone("Terminal access ended", timeout: 15)
+    }
+
+    /// 3. H1: with Watch and control granted but no start authority on a paired phone, both the project Terminals list
+    /// and a task's Terminal screen show "Start this shell on Mac" with no New shell control, and no shell is created.
+    func test03StartShellOnMacWhenNoStartAuthority() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone terminal journey") }
+        let device = XCUIDevice.shared
+        let savedAppearance = device.appearance
+        let savedOrientation = device.orientation
+        defer {
+            device.orientation = .portrait
+            device.appearance = savedAppearance
+            if savedOrientation != .unknown { device.orientation = savedOrientation }
+        }
+        device.orientation = .portrait
+        setAppearance(.light)
+
+        let mac = try E2EMac.named("a")
+        let console = MacConsole(mac)
+        let initialSessionIDs: Set<String> = try onMac {
+            try await console.signIn()
+            let access = try await console.terminalAccessRows()
+            if access.rows.first?.before != "control" {
+                let status = try await console.setTerminalAccess(level: "control", includePassword: true)
+                XCTAssertEqual(status, 200, "Granting Watch and control with password should succeed")
+            }
+            let state = try await console.terminalState()
+            XCTAssertTrue(state.sessions.filter { $0.endedAt == nil }.isEmpty, "Expected no running shells before H1 check")
+            return Set(state.sessions.map(\.id))
+        }
+        defer {
+            _ = try? onMac { try await console.setTerminalAccess(level: "off", includePassword: false) }
+        }
+
+        // Project Terminals list: shows "Start this shell on Mac" and offers no New shell / + control.
+        launchPaired()
+        openWorkTerminals()
+        waitFor("Start this shell on Mac", timeout: 20)
+        XCTAssertFalse(app.buttons["terminals.newShell"].exists, "Plus button must not appear without start authority")
+        XCTAssertFalse(app.buttons["New shell"].exists, "New shell button must not appear without start authority")
+        shot("live-19-start-on-mac-list-light")
+        setAppearance(.dark)
+        waitFor("Start this shell on Mac", timeout: 10)
+        shot("live-20-start-on-mac-list-dark")
+        setAppearance(.light)
+
+        // Task -> Terminal for a task run with no shell: also shows "Start this shell on Mac" and Back to task.
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        waitFor("Needs you", timeout: 15)
+        tap("More")
+        tap("Running")
+        let taskRow = element(containing: "Harden webhook delivery")
+        XCTAssertTrue(taskRow.waitForExistence(timeout: 20))
+        taskRow.tap()
+        let terminalRow = app.descendants(matching: .any)["task.terminal.row"].firstMatch
+        XCTAssertTrue(scrollToExist(terminalRow, swipes: 8), "Task -> Terminal row did not appear")
+        clearOfDock(terminalRow)
+        terminalRow.tap()
+
+        waitFor("Start this shell on Mac", timeout: 20)
+        XCTAssertTrue(button("Back to task").waitForExistence(timeout: 10), "Back to task button should appear")
+        XCTAssertFalse(app.buttons["New shell"].exists, "Task terminal must not offer New shell without start authority")
+        shot("live-21-start-on-mac-task-light")
+        setAppearance(.dark)
+        waitFor("Start this shell on Mac", timeout: 10)
+        shot("live-22-start-on-mac-task-dark")
+        setAppearance(.light)
+
+        tap("Back to task")
+        waitGone("Start this shell on Mac", timeout: 15)
+
+        // Confirm zero shells were created on the Mac.
+        try onMac {
+            let after = try await console.terminalState()
+            XCTAssertEqual(Set(after.sessions.map(\.id)), initialSessionIDs, "Phone must not create any shell without Mac start authority")
+            XCTAssertTrue(after.sessions.filter { $0.endedAt == nil }.isEmpty, "No running shell may exist on Mac")
+        }
     }
 }
