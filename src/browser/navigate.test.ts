@@ -189,10 +189,9 @@ test("a menu link changes the page in place: the address, the title, focus, the 
   // Back: the entry is read the same way and swapped without adding one.
   window.history.replaceState(null, "", "/");
   window.dispatchEvent(new PopStateEvent("popstate"));
-  await arrivedAt("/");
-  await settle();
+  // The address already says "/", so only the page itself shows that the read landed.
+  await vi.waitFor(async () => { await settle(); expect(document.querySelector("[data-work]")).not.toBeNull(); }, { timeout: 10_000 });
   expect(loads).toEqual([]);
-  expect(document.querySelector("[data-work]")).not.toBeNull();
   expect(reads.filter(read => read.purpose !== "prefetch").at(-1)).toEqual({ path: "/?format=workspace", purpose: "navigate" });
   expect(window.history.length).toBe(before + 1);
 });
