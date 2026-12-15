@@ -3,9 +3,9 @@
  * sweep forward, and what it did is saved for `toolroll storage` and Settings → Storage. The worker's own pass runs it
  * without anyone running a command; the unit tests keep it off unless a test turns it on.
  */
-import { afterAll, afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { spawn } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
@@ -69,17 +69,14 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true });
 });
 
-/** A repository on `main` with one empty commit, copied from one made per file rather than two git spawns per use. */
-let mainTemplate: string | null = null;
-async function initMain(into: string): Promise<void> {
-  if (mainTemplate === null) {
-    const made = mkdtempSync(join(tmpdir(), "so-sweep-main-"));
-    for (const args of [["init", "-q", "-b", "main"], ["-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "first"]]) await run("git", args, { cwd: made });
-    mainTemplate = made;
+/** Initialize in place so no copy races Git's background maintenance in .git/objects. */
+async function initMain(repo: string): Promise<void> {
+  mkdirSync(repo);
+  for (const args of [["init", "-q", "-b", "main"], ["-c", "user.email=t@example.com", "-c", "user.name=T", "commit", "-q", "--allow-empty", "-m", "first"]]) {
+    const result = await run("git", args, { cwd: repo });
+    expect(result.code, result.stderr).toBe(0);
   }
-  cpSync(mainTemplate, into, { recursive: true });
 }
-afterAll(() => { if (mainTemplate !== null) rmSync(mainTemplate, { recursive: true, force: true }); });
 
 /** Leftover test folders: `stale` untouched for two days, one fresh, one not a test's. */
 function leftovers(stale: number): string[] {
