@@ -18,7 +18,7 @@ import { COMPLETION_ACTION } from "./result-completion.js";
 import { WorktreePool } from "./worktree.js";
 import { checkoutPlan, cleanCheckouts, cleanFinishedOnce, deployedRelease, ONCE_ACTION, onceDatabase, onceFileFor, readOnceInventory, releaseOf, slimKeptCheckouts, taskStatuses, whyWords, type OnceInventory } from "./checkout-cleanup.js";
 import { executeSweep } from "./storage-sweep.js";
-import { parseCleanup } from "./storage.js";
+import { GIB, parseCleanup } from "./storage.js";
 import { lockDigest, promoteInstall } from "./shared-deps.js";
 
 const DAY = 86_400_000;
@@ -319,7 +319,7 @@ test("a task rebuilt after its result merged keeps the new checkout for review i
 });
 
 const onceRuns = () => store.actionLedger({ repos: null }).filter(one => one.action === ONCE_ACTION);
-const sweepDeps = () => ({ databaseFile: file, pool, tempRoots: [], census: () => [], locate: () => new Map(), inUse: () => [], scripts: () => [], cwds: () => new Map<string, number[]>() });
+const sweepDeps = () => ({ databaseFile: file, pool, tempRoots: [], freeBytes: async () => 25 * GIB, census: () => [], locate: () => new Map(), inUse: () => [], scripts: () => [], cwds: () => new Map<string, number[]>() });
 
 test("the storage sweep cleans every finished task's checkout once, past the worker's cap: preview saved first, unsaved work and results in review kept with why, branches kept, never again", async () => {
   const finished: string[] = [];
