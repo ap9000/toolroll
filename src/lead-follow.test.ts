@@ -6,6 +6,7 @@ import { openStore, LEAD_FOLLOW_MESSAGE, type ChatConfig, type Store } from "./s
 import { addApprover, approve, propose } from "./scope.js";
 import { verifyApproverStanding, type VerifiedApprover } from "./principal.js";
 import { fileTaskProposal } from "./proposal.js";
+import { leadChatOf } from "./engine-chat.js";
 import { PersonalQueue } from "./lead-queue.js";
 import { register } from "./runner.js";
 import { acquire } from "./claim.js";
@@ -26,7 +27,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
   const t0 = new Date("2026-10-11T12:00:00.000Z");
   const at = (minutes: number) => new Date(t0.getTime() + minutes * 60_000);
   let asked: { requestId: string; context: string; message?: string; effort?: string; session?: number; thread?: number }[] = [];
-  let answer: "answered" | "refused" | "throws" | "failed" | "failed-shown" = "answered";
+  let answer: "answered" | "refused" | "throws" | "failed" | "failed-shown" | "timeout" = "answered";
 
   beforeEach(() => {
     root = realpathSync(mkdtempSync(join(tmpdir(), "lead-follow-")));
@@ -69,6 +70,10 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     const started = store.startLeadTurn(opened.id, now);
     if (!started.ok) throw Error("start");
     if (input.requestId) store.replay({ idempotencyKey: `mate-send:${input.session.id}:${input.requestId}`, actor: who.name, at: now }, "mate-send", () => ({ digest: "d".repeat(64), turn: opened.id }));
+    if (answer === "timeout") {
+      store.finalizeLeadTurn(opened.id, started.generation, { state: "failed", failureReason: "timeout", settledMicrousd: 0, tokensIn: 0, tokensOut: 0 }, now);
+      return { ok: false, turn: opened.id, failed: "timeout", message: "Stopped.", unknownSpend: false };
+    }
     if (answer === "failed" || answer === "failed-shown") {
       store.finalizeLeadTurn(opened.id, started.generation, {
         state: "failed", settledMicrousd: 0, tokensIn: 0, tokensOut: 0, failureReason: "provider-error",
@@ -86,19 +91,159 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     .all(ASSIGNMENT_STATUS_ACTION).map(row => [row["task_id"], row["state"]]);
   const privateBatches = () => store.handle.prepare("SELECT COUNT(*) AS n FROM action_ledger WHERE action LIKE 'lead batch:%' OR action LIKE 'lead update:%' OR action LIKE 'lead observed:%'").get()!["n"];
 
+  const cancel = (id: string, now: Date) => {
+    file(id, now);
+    store.setTaskState(id, "cancelled", now);
+  };
+  const reopen = () => { store.close(); store = openStore(join(root, "state.db")); };
+  const notifications = () => store.handle.prepare("SELECT recipient FROM notification WHERE dedupe_key LIKE 'lead-update:%'").all();
+
+  test("ten updates wait for two quiet minutes across restart, with one turn and no cancellation alert", async () => {
+    follow(t0);
+    for (let i = 0; i < 10; i++) cancel("burst-" + i, at(1));
+    await pass(at(1));
+    reopen();
+    await pass(at(2.99));
+    expect(asked).toHaveLength(0);
+    await pass(at(3));
+    expect(asked).toHaveLength(1);
+    expect(JSON.parse(asked[0]!.context.split("\n")[1]!)).toHaveLength(10);
+    expect(notifications()).toHaveLength(0);
+  });
+
+  test("a steady trickle across page boundaries lands once at ten minutes", async () => {
+    follow(t0);
+    for (let i = 0; i <= 21; i++) {
+      cancel("steady-" + i, at(1 + i / 2));
+      await pass(at(1 + i / 2));
+      expect(asked).toHaveLength(i < 20 ? 0 : 1);
+    }
+    expect(JSON.parse(asked[0]!.context.split("\n")[1]!)).toHaveLength(21);
+  });
+
+  test("a stall takes the backlog at twenty seconds, urgent first, with one alert", async () => {
+    follow(t0);
+    cancel("quiet", at(1));
+    await pass(at(1));
+    file("urgent", at(2));
+    store.setTaskState("urgent", "failed", at(2));
+    await pass(at(2));
+    await pass(new Date(at(2).getTime() + 19_999));
+    expect(asked).toHaveLength(0);
+    await pass(new Date(at(2).getTime() + 20_000));
+    await pass(at(5));
+    expect(asked).toHaveLength(1);
+    expect(JSON.parse(asked[0]!.context.split("\n")[1]!)).toMatchObject([{ task: "urgent" }, { task: "quiet" }]);
+    expect(notifications()).toEqual([{ recipient: who.name }]);
+  });
+
+  test("a waking state that changes and reverts produces no second turn", async () => {
+    follow(t0);
+    cancel("revert", at(1));
+    await pass(at(1));
+    await pass(at(3));
+    store.setTaskState("revert", "failed", at(4));
+    await pass(at(4));
+    store.setTaskState("revert", "cancelled", at(4.1));
+    await pass(at(4.1));
+    await pass(at(7));
+    expect(followEvents().map(row => row[1])).toEqual(["cancelled", "stalled", "cancelled"]);
+    expect(asked).toHaveLength(1);
+  });
+
+  test("a saved automatic reply awaiting acknowledgement holds its page while the next burst collects", async () => {
+    follow(t0);
+    cancel("in-flight", at(1));
+    await pass(at(1));
+    await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(3),
+      provider: () => ({ config: {} as ChatConfig, key: null }), runTurn: async input => {
+        const first = await runTurn(input);
+        // Simulate a second pass after the answer was saved, before its caller acknowledged the page.
+        cancel("next-a", at(3.1));
+        cancel("next-b", at(3.2));
+        await pass(at(3.2));
+        expect(asked).toHaveLength(1);
+        return first;
+      } });
+    await pass(at(5.2));
+    expect(asked).toHaveLength(2);
+    expect(JSON.parse(asked[1]!.context.split("\n")[1]!).map((item: { task: string }) => item.task)).toEqual(["next-a", "next-b"]);
+  });
+
+  test("a stopped batch reopens once with changes received before the retry", async () => {
+    follow(t0);
+    cancel("before", at(1));
+    await pass(at(1));
+    answer = "timeout";
+    await pass(at(3));
+    expect(store.handle.prepare("SELECT id FROM action_ledger WHERE action LIKE 'assignment delivery acknowledged:%'").all()).toHaveLength(0);
+    reopen();
+    cancel("after", at(4));
+    answer = "answered";
+    await pass(at(4));
+    await pass(at(7));
+    expect(asked).toHaveLength(2);
+    expect(JSON.parse(asked[1]!.context.split("\n")[1]!)).toMatchObject([{ task: "before" }, { task: "after" }]);
+  });
+
+  test("a new question wakes the whole batch after twenty seconds", async () => {
+    follow(t0);
+    cancel("finished-first", at(1));
+    await pass(at(1));
+    file("question", at(2));
+    const ref = store.refFor("built-in", "question");
+    const authority = store.routeAuthorityFor(ref.id, "builder");
+    if (!authority?.ok) throw Error("route");
+    const run = store.startRun({ taskRef: ref.id, leaseId: "ask", runner: "builder-1",
+      branch: "question", worktree: "/pool/question", route: authority.stamp, now: at(2) });
+    store.saveDecision({ run, urgency: "blocking", recap: "Two options", question: "Which format?",
+      options: ["CSV", "JSON"].map(id => ({ id, label: id, consequence: "Export " + id, reversible: true })), recommendation: "CSV" }, at(2));
+    await pass(at(2));
+    expect(asked).toHaveLength(0);
+    await pass(new Date(at(2).getTime() + 20_000));
+    expect(asked).toHaveLength(1);
+    expect(JSON.parse(asked[0]!.context.split("\n")[1]!)).toMatchObject([{ task: "question", state: "needs-decision" }, { task: "finished-first" }]);
+  });
+
+  test("unread updates carry a pending card once and stay folded after reading", () => {
+    const opened = store.openLeadTurn({ approver: who.name, session, thread, credentialKey: "fixture", reservedMicrousd: 0,
+      dailyTurns: 100, weeklyCeilingMicrousd: 10_000_000, deadlineMs: 60_000 }, t0);
+    if (!opened.ok) throw Error(opened.reason);
+    const started = store.startLeadTurn(opened.id, t0);
+    if (!started.ok) throw Error("start");
+    const id = store.draftLeadProposal({ thread, turn: opened.id, kind: "task", payload: { title: "Fix checkout", goal: "Restore checkout", repo }, ceilingDigest: who.ceilingDigest }, t0);
+    store.finalizeLeadTurn(opened.id, started.generation, { state: "answered", settledMicrousd: 0, tokensIn: 0, tokensOut: 0,
+      message: { text: "Checkout needs you.", activity: "Automatic update · 1 task" } }, at(1));
+    const add = (minute: number) => store.appendLeadMessage({ thread, turn: null, role: "assistant", text: "Ready.", activity: "Automatic update · 2 tasks" }, at(minute));
+    add(2);
+    const seen = add(3);
+    store.handle.prepare("INSERT INTO thread_read(thread_key,account,last_read_key,last_read_at,updated_at) VALUES (?,?,?,?,?)")
+      .run("lead:" + thread, who.name, "lm:" + seen, at(3).toISOString(), at(3).toISOString());
+    add(4);
+    const result = leadChatOf({ room: "lead", session, leadName: "Lead", canSend: true, problem: null, project: null,
+      messages: store.listLeadMessages(thread, 20), proposals: store.listLeadProposals(thread), decisions: new Map(), pending: null, ask: null, asks: new Map() });
+    expect(result.messages.map(row => row.earlierUpdate)).toEqual([true, true, undefined, undefined]);
+    expect(result.messages.map(row => row.cards.map(card => card.id))).toEqual([[], [], [id], []]);
+    expect(result.messages[2]?.updateTitle).toBe("Automatic update · 2 tasks");
+    const short = leadChatOf({ room: "lead", session, leadName: "Lead", canSend: true, problem: null, project: null,
+      messages: store.listLeadMessages(thread, 2), proposals: store.listLeadProposals(thread), decisions: new Map(), pending: null, ask: null, asks: new Map() });
+    expect(short.messages.map(row => row.cards.map(card => card.id))).toEqual([[id], []]);
+  });
+
   test("a cancelled task reaches the lead, as one saved page acknowledged after the turn", async () => {
     follow(t0);
     file("login", at(1));
     await pass(at(2));
     store.setTaskState("login", "cancelled", at(3));
     await pass(at(4));
+    await pass(at(6));
 
     expect(asked).toHaveLength(1);
     expect(asked[0]!.effort).toBe("low");
     expect(JSON.parse(asked[0]!.context.split("\n")[1]!)).toEqual([expect.objectContaining({ task: "login", state: "cancelled" })]);
     expect(leadFollowStatus(store, who.name).detail).toBe("Crew updates handled.");
     // The page was acknowledged: the next pass finds nothing new and runs no turn.
-    await pass(at(5));
+    await pass(at(7));
     expect(asked).toHaveLength(1);
     // The status events ride the shared stream; the lead's private batches are gone.
     expect(followEvents().at(-1)).toEqual(["login", "cancelled"]);
@@ -127,6 +272,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     store.setTaskState("second", "cancelled", at(3));
     expect(queue.remove(who.name, sent.row.message, at(3))).toBe("removed");
     await pass(at(4));
+    await pass(at(6));
     expect(asked).toHaveLength(1);
     expect(asked[0]!.context).toContain("first");
     expect(asked[0]!.context).toContain("second");
@@ -134,15 +280,26 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
 
   test("old failures are baselines, a newly failed task still reaches the person", async () => {
     file("old-failure", at(-10));
+    const ref = store.lookupRef("old-failure")!;
+    const authority = store.routeAuthorityFor(ref.id, "builder");
+    if (!authority?.ok) throw Error("route");
+    const runId = store.startRun({ taskRef: ref.id, leaseId: "old-lease", runner: "builder-1", branch: "so/old-failure",
+      worktree: "/pool/old-failure", route: authority.stamp, now: at(-6) });
+    store.finishRun(runId, { outcome: "failed", reason: "interrupted", now: at(-5) });
     store.setTaskState("old-failure", "failed", at(-5));
     follow(t0);
+    recordWorkerDoneReceipt(store, { taskId: "old-failure", runId, repo, outcome: "failed", files: [],
+      checks: { status: "failed", exitCode: 1, command: null }, head: null }, at(1));
+    expect(hasUnreadWorkerDoneReceipts(store)).toBe(true);
     await pass(at(1));
     expect(asked).toHaveLength(0);
     file("new-failure", at(2));
     store.setTaskState("new-failure", "failed", at(3));
     await pass(at(4));
+    await pass(at(4.5));
     expect(asked).toHaveLength(1);
     expect(asked[0]?.context).toContain("new-failure");
+    expect(asked[0]?.context).not.toContain("old-failure");
   });
 
   test("work that has not moved since crew updates were turned on is only a baseline", async () => {
@@ -244,6 +401,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     // A settled review, a lifted hold or a cleared stop changes what the task reads without touching its own times.
     store.handle.prepare("UPDATE task SET state = 'cancelled' WHERE id = 'old'").run();
     await pass(at(2));
+    await pass(at(4));
     expect(followEvents()).toEqual([["old", "cancelled"]]);
     expect(asked).toHaveLength(1);
     expect(JSON.parse(asked[0]!.context.split("\n")[1]!)).toEqual([expect.objectContaining({ task: "old", state: "cancelled" })]);
@@ -268,6 +426,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     store.setServiceCursor(`lead:${grantId()}:delivery`, batch, at(4));
 
     await pass(at(5));
+    await pass(at(7));
     expect(followEvents()).toEqual([["queued", "cancelled"]]);
     expect(asked).toHaveLength(1);
     expect(JSON.parse(asked[0]!.context.split("\n")[1]!)).toEqual([expect.objectContaining({ task: "queued", state: "cancelled" })]);
@@ -288,8 +447,9 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     store.setTaskState("login", "cancelled", at(2));
     answer = "throws";
     await pass(at(3));
+    await pass(at(5));
     // No provider: the page is read but not handed over, so the lead is still waiting on it.
-    await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(4), provider: () => null, runTurn });
+    await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(6), provider: () => null, runTurn });
     expect(leadFollowStatus(store, who.name).detail).toContain("the last update check failed");
   });
 
@@ -303,6 +463,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     // Acknowledged, not waiting: a later cancellation is the next page's only event.
     store.setTaskState("login", "cancelled", at(3));
     await pass(at(4));
+    await pass(at(6));
     expect(asked).toHaveLength(1);
   });
 
@@ -312,9 +473,10 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     store.setTaskState("login", "cancelled", at(2));
     answer = "refused";
     await pass(at(3));
+    await pass(at(5));
     expect(leadFollowStatus(store, who.name).detail).toBe("Crew updates are waiting: The lead is offline.");
     answer = "answered";
-    await pass(at(4));
+    await pass(at(6));
     expect(asked.map(one => one.requestId)).toEqual([asked[0]!.requestId, asked[0]!.requestId]);
     expect(leadFollowStatus(store, who.name).detail).toBe("Crew updates handled.");
   });
@@ -325,12 +487,13 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     store.setTaskState("login", "cancelled", at(2));
     answer = "throws";
     await pass(at(3));
+    await pass(at(5));
     const detail = leadFollowStatus(store, who.name).detail;
     expect(detail).toMatch(/^Crew updates are waiting: the last update check failed \(.*\)\. It retries in a few seconds\.$/);
     expect(detail).not.toContain("/Users/someone");
     // Nothing was acknowledged: the same page is handed to the lead once it works again.
     answer = "answered";
-    await pass(at(4));
+    await pass(at(6));
     expect(asked.map(one => one.requestId)).toEqual([asked[0]!.requestId, asked[0]!.requestId]);
 
     // A failure outside any one conversation (the service's own pass) says so too,
@@ -362,8 +525,10 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
       store.setTaskState("b", "cancelled", at(5));
       await pass(at(5.5));
       expect(asked).toHaveLength(0);
-      // The window (2 minutes from the first held pass at 4) has passed: one page, both, and the sweep's line.
+      // The last event was at 5.5. The new quiet window ends at 7.5.
       await pass(at(6.5));
+      expect(asked).toHaveLength(0);
+      await pass(at(7.5));
       expect(asked).toHaveLength(1);
       expect(asked[0]!.context).toContain("ONE line per sweep");
       expect(asked[0]!.context).toMatch(/"title":"Bug sweep".*"line":"2 of 3 settled"/);
@@ -371,7 +536,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
       expect(updates.map(one => one.task).sort()).toEqual(["a", "b"]);
     });
 
-    test("a non-sweep update is never held", async () => {
+    test("a non-sweep update also waits for quiet", async () => {
       follow(t0);
       for (const id of ["a", "b"]) file(id, at(1));
       file("solo", at(1));
@@ -379,10 +544,11 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
       await pass(at(2));
       store.setTaskState("solo", "cancelled", at(3));
       await pass(at(4));
+      await pass(at(6));
       expect(asked).toHaveLength(1);
     });
 
-    test("a sweep whose children have all settled is not held", async () => {
+    test("a sweep whose children have all settled also waits for quiet", async () => {
       follow(t0);
       for (const id of ["a", "b"]) file(id, at(1));
       sweepOf(["a", "b"], at(1));
@@ -390,6 +556,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
       store.setTaskState("a", "cancelled", at(3));
       store.setTaskState("b", "cancelled", at(3));
       await pass(at(4));
+      await pass(at(6));
       expect(asked).toHaveLength(1);
     });
   });
@@ -408,6 +575,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     const passOffline = (now: Date) => runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => now,
       provider: () => ({ config: {} as ChatConfig, key: null }), runTurn });
     await passOffline(at(5));
+    await passOffline(at(5.5));
     expect(asked).toHaveLength(1);
     expect(asked[0]!.message).toBe(LEAD_FOLLOW_MESSAGE);
     const stalled = JSON.parse(asked[0]!.context.split("\n")[1]!) as { task: string; state: string; detail: string }[];
@@ -427,6 +595,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     const skippedMade = fileTaskProposal(store, { id: "skip-1", title: "Write docs", repo, filedVia: "lead", planning: "skip" }, at(8));
     if (!skippedMade.ok) throw Error(skippedMade.message);
     await pass(at(9));
+    await pass(at(9.5));
     expect(asked).toHaveLength(2);
     const skipped = JSON.parse(asked[1]!.context.split("\n")[1]!) as { task: string; state: string; detail: string }[];
     expect(skipped).toEqual([expect.objectContaining({ task: "skip-1", state: "skipped", detail: expect.stringContaining("Needs a plan") })]);
@@ -442,19 +611,20 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
 
     // Attempt 0 fails with nothing shown: not acknowledged yet, no stopped message posted.
     await pass(at(3));
+    await pass(at(5));
     expect(asked).toHaveLength(1);
     expect(leadFollowStatus(store, who.name).detail).toContain("Retrying once");
-    expect(store.listLeadMessages(thread, 20).filter(m => m.text.includes("lead response stopped"))).toEqual([]);
+    expect(store.listLeadMessages(thread, 20).filter(m => m.activity?.startsWith("Automatic update · "))).toEqual([]);
 
     // Attempt 1 retries with a new requestId; a second failure acknowledges with the stopped line.
-    await pass(at(4));
+    await pass(at(6));
     expect(asked).toHaveLength(2);
     expect(asked[1]!.requestId).not.toBe(asked[0]!.requestId);
     expect(leadFollowStatus(store, who.name).detail).toBe("The lead response stopped. Open chat to continue; crew work was not rerun.");
-    expect(store.listLeadMessages(thread, 20).filter(m => m.text.includes("lead response stopped"))).toHaveLength(1);
+    expect(store.listLeadMessages(thread, 20).filter(m => m.activity?.startsWith("Automatic update · "))).toHaveLength(1);
 
     // Acknowledged: no third attempt on later passes.
-    await pass(at(5));
+    await pass(at(7));
     expect(asked).toHaveLength(2);
 
     // A failed turn that already showed partial text is retried once too, then acknowledged.
@@ -462,14 +632,15 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     store.setTaskState("shown-1", "cancelled", at(7));
     answer = "failed-shown";
     await pass(at(8));
+    await pass(at(10));
     expect(asked).toHaveLength(3);
     expect(leadFollowStatus(store, who.name).detail).toContain("Retrying once");
-    await pass(at(9));
+    await pass(at(11));
     expect(asked).toHaveLength(4);
     expect(asked[3]!.requestId).not.toBe(asked[2]!.requestId);
     expect(leadFollowStatus(store, who.name).detail).toBe("The lead response stopped. Open chat to continue; crew work was not rerun.");
-    expect(store.listLeadMessages(thread, 20).filter(m => m.text.includes("lead response stopped"))).toHaveLength(2);
-    await pass(at(10));
+    expect(store.listLeadMessages(thread, 20).filter(m => m.activity?.startsWith("Automatic update · "))).toHaveLength(2);
+    await pass(at(12));
     expect(asked).toHaveLength(4);
   });
 
@@ -483,6 +654,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     // The builder stops checking in before the first scan; no task record changes.
     await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(5),
       provider: () => ({ config: {} as ChatConfig, key: null }), runTurn });
+    await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(5.5), provider: () => ({ config: {} as ChatConfig, key: null }), runTurn });
     expect(asked).toHaveLength(1);
     const updates = JSON.parse(asked[0]!.context.split("\n")[1]!) as { task: string; state: string; detail: string }[];
     expect(updates).toEqual([expect.objectContaining({ task: "old-stall", state: "stalled", detail: expect.stringContaining("Builder disconnected") })]);
@@ -560,12 +732,13 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     file("carried-1", at(2));
     store.setTaskState("carried-1", "cancelled", at(3));
     await pass(at(4));
+    await pass(at(6));
     expect(asked).toHaveLength(1);
     expect(asked[0]!.session).toBe(session2);
     expect(asked[0]!.thread).toBe(thread2.id);
 
     // Explicit off stays off across a new conversation even when defaultOn is true.
-    expect(configureLeadFollow(store, who, store.getLeadSession(session2)!, thread2, false, at(5))).toBe(true);
+    expect(configureLeadFollow(store, who, store.getLeadSession(session2)!, thread2, false, at(6))).toBe(true);
     expect(leadFollowStatus(store, who.name).enabled).toBe(false);
     store.endLeadSessionsFor(who.name, who.name, at(6));
     store.closeLeadThreadsFor(who.name, at(6));
@@ -591,6 +764,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     file("explicit-1", at(3));
     store.setTaskState("explicit-1", "cancelled", at(4));
     await pass(at(5));
+    await pass(at(7));
     expect(asked).toHaveLength(1);
     expect(asked[0]!.session).toBe(session2);
     expect(asked[0]!.thread).toBe(thread2.id);
@@ -717,8 +891,11 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     // Targeted projection ONLY for the receipt's root — none of the 10 unrelated roots scanned!
     expect(observedBatches).toEqual([["ship-1"]]);
     expect(hasUnreadWorkerDoneReceipts(store)).toBe(false);
+    expect(asked).toHaveLength(0);
+    await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(6), trigger: "receipt", provider: () => ({ config: {} as ChatConfig, key: null }), runTurn });
     expect(asked).toHaveLength(1);
     const updates = JSON.parse(asked[0]!.context.split("\n")[1]!) as Array<Record<string, unknown>>;
+    expect(notifications()).toEqual([{ recipient: who.name }]);
     expect(updates).toEqual([expect.objectContaining({
       task: "ship-1",
       state: "ready-to-check",
@@ -779,6 +956,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
       const run1 = finishTask("burst-1", ["src/one.ts"]);
       const run2 = finishTask("burst-2", ["src/two.ts"]);
       await woke;
+      await pass(at(6));
       expect(asked).toHaveLength(1);
       const updates = JSON.parse(asked[0]!.context.split("\n")[1]!) as Array<{ task: string; receipt?: { runId: number; files: string[] } }>;
       expect(updates.map(u => u.task).sort()).toEqual(["burst-1", "burst-2"]);
@@ -897,6 +1075,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
       provider: () => ({ config: {} as ChatConfig, key: null }),
       runTurn,
     });
+    await pass(at(7));
     const rebuilt = latestWorkerDoneReceiptForRun(store, rRun);
     expect(rebuilt).toMatchObject({
       taskId: "recover-1",

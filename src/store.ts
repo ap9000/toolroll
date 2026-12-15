@@ -8492,7 +8492,7 @@ export class Store {
       .prepare(
         `UPDATE chat_turn SET state = ?, failure_reason = ?, tokens_in = ?, tokens_out = ?,
            settled_microusd = ?, unknown_spend = ?, reply_bytes = ?, candidate_count = ?, cache_read_tokens = ?, cache_write_tokens = ?,
-           model_reported = ?, provider_turns = ?, reported_cost_usd = ?, billing_reported = ?, tools = ?, failure_detail = ?, finished_at = ?
+           model_reported = ?, provider_turns = ?, reported_cost_usd = ?, billing_reported = COALESCE(?, billing_reported), tools = ?, failure_detail = ?, finished_at = ?
          WHERE id = ? AND generation = ? AND state IN ('queued','running')`,
       )
       .run(
@@ -8517,6 +8517,14 @@ export class Store {
         generation,
       );
     return Number(changed.changes) === 1;
+  }
+
+  /** Only the Gemini launch hook with the final key-free environment can
+   * supply this evidence. A late spawn cannot repair a swept or latched step. */
+  recordGeminiDispatch(id: number, generation: number): boolean {
+    return this.changedOne(`UPDATE chat_turn SET billing_reported = 'subscription'
+      WHERE id = ? AND generation = ? AND provider = 'gemini-subscription' AND kind = 'mate-step'
+        AND state = 'running' AND unknown_spend = 0 AND billing_reported IS NOT 'api-key'`, id, generation);
   }
 
   /**
@@ -12699,7 +12707,28 @@ export class Store {
   /** `pending`: a queued message (personal or team) that waits for its turn — out of the model's history until the
    * admission that binds it clears the flag in the same statement (v128). */
   appendLeadMessage(message: { thread: number; turn: number | null; role: "operator" | "assistant"; text: string; activity?: string | null; pending?: boolean }, now: Date): number {
-    const inserted = this.runSql("INSERT INTO lead_message (thread, turn, role, text, activity, created_at, pending) VALUES (?, ?, ?, ?, ?, ?, ?)", message.thread, message.turn, message.role, message.text, message.activity ?? null, now.toISOString(), message.pending === true ? 1 : 0);
+    // Freeze the unread relationship when the answer arrives. Reading the
+    // combined update later must not expand all its predecessors again.
+    let activity = message.activity;
+    if (message.role === "assistant" && activity?.startsWith("Automatic update · ")) {
+      const previous = this.getOne(`SELECT m.id,m.activity,m.turn FROM lead_message m JOIN lead_thread t ON t.id=m.thread
+        LEFT JOIN thread_read r ON r.thread_key='lead:'||m.thread AND r.account=t.approver
+        WHERE m.thread=? AND m.role='assistant' AND m.activity LIKE 'Automatic update%'
+          AND (r.last_read_at IS NULL OR m.created_at > r.last_read_at OR
+            (m.created_at=r.last_read_at AND r.last_read_key LIKE 'lm:%' AND m.id>CAST(substr(r.last_read_key,4) AS INTEGER)))
+        ORDER BY m.id DESC LIMIT 1`, message.thread);
+      if (previous) {
+        // Keep the owning turns of unresolved proposals even when the older
+        // message later falls outside a client's bounded history window.
+        const carried = /^earlier=\d+,([\d,]+)$/.exec(String(previous["activity"]).split("\n", 2)[1] ?? "");
+        const turns = [...(carried?.[1]?.split(",").map(Number) ?? []), previous["turn"]];
+        const pending = this.getAll(`SELECT DISTINCT turn FROM lead_proposal WHERE thread=? AND state='pending'
+          AND turn IN (SELECT value FROM json_each(?)) ORDER BY turn`, message.thread, JSON.stringify(turns));
+        const link = [Number(previous["id"]), ...pending.map(row => Number(row["turn"]))].join(",");
+        activity = activity.replace(/^([^\n]+)/, `$1\nearlier=${link}`);
+      }
+    }
+    const inserted = this.runSql("INSERT INTO lead_message (thread, turn, role, text, activity, created_at, pending) VALUES (?, ?, ?, ?, ?, ?, ?)", message.thread, message.turn, message.role, message.text, activity ?? null, now.toISOString(), message.pending === true ? 1 : 0);
     this.runSql("UPDATE lead_thread SET last_turn_at = ? WHERE id = ?", now.toISOString(), message.thread);
     return Number(inserted.lastInsertRowid);
   }
@@ -13062,7 +13091,11 @@ export class Store {
         this.discardLeadTurnEvidence(id);
         const latched = this.exists("SELECT 1 AS hit FROM chat_turn WHERE mate_turn = ? AND unknown_spend = 1 AND acknowledged_at IS NULL LIMIT 1", id);
         const open = this.exists("SELECT 1 AS hit FROM lead_thread WHERE id = ? AND closed_at IS NULL", Number(row["thread"]));
-        if (open) this.appendLeadMessage({ thread: Number(row["thread"]), turn: id, role: "assistant", text: leadTimeoutNotice(kept > 0, latched), activity: null }, now);
+        if (open) {
+          const automatic = this.exists("SELECT 1 FROM lead_message WHERE turn=? AND role='operator' AND activity='Automatic update'", id);
+          if (!automatic || kept || latched) this.appendLeadMessage({ thread: Number(row["thread"]), turn: id, role: "assistant",
+            text: leadTimeoutNotice(kept > 0, latched), activity: automatic ? "Automatic update" : null }, now);
+        }
       }
       return rows.length;
     });

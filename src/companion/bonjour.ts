@@ -9,7 +9,7 @@
  * shell (the machine id is checked against its grammar first). Bonjour being unavailable never fails the listener.
  */
 import { spawn as nodeSpawn, type ChildProcess, type SpawnOptions } from "node:child_process";
-import { withoutLeadTokenEnv } from "../names.js";
+import type { Socket } from "node:net";
 
 const BONJOUR_SERVICE = "_toolroll._tcp";
 const MACHINE_ID = /^[a-z2-7]{26}$/;
@@ -32,13 +32,36 @@ export function bonjourCommand(platform: NodeJS.Platform, port: number, machineI
   return null;
 }
 
+// dns-sd ignores EOF. A separate process owns exactly one advertiser and
+// watches a private pipe whose only writer is the service. Even SIGKILL of
+// the service closes that pipe. Never scan process names or trust a PID file.
+// Keep the supervisor in its own group so a service group kill leaves it
+// alive to reap the advertiser. Pass every argument separately, no shell.
+const supervise = `
+  const { spawn } = require("node:child_process");
+  const [file, ...args] = process.argv.slice(1);
+  const child = spawn(file, args, { stdio: "ignore", shell: false, env: { PATH: process.env.PATH } });
+  function stop() {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  }
+  child.once("error", () => { process.exitCode = 1; });
+  child.once("close", () => process.stdin.destroy());
+  process.once("SIGTERM", stop);
+  process.once("SIGINT", stop);
+  process.stdin.once("error", stop).once("end", stop).resume();
+`;
+
 export function startBonjour(opts: { port: number; machineId: string; log?: (line: string) => void; platform?: NodeJS.Platform; spawn?: Spawner }): BonjourAdvert {
   const log = opts.log ?? (() => {});
   const argv = bonjourCommand(opts.platform ?? process.platform, opts.port, opts.machineId);
   if (argv === null) return { argv: null, stop: () => {} };
   let child: ChildProcess | null = null;
   try {
-    child = (opts.spawn ?? nodeSpawn)(argv[0]!, argv.slice(1), { shell: false, stdio: "ignore", detached: false, env: withoutLeadTokenEnv(process.env) });
+    child = (opts.spawn ?? nodeSpawn)(process.execPath, ["-e", supervise, "--", ...argv], {
+      shell: false, stdio: ["pipe", "ignore", "ignore"], detached: true, env: { PATH: process.env["PATH"] },
+    });
+    child.stdin?.on("error", () => { /* the advertiser already exited */ });
+    (child.stdin as Socket | null)?.unref?.();
   } catch (error) {
     log(`phone access: not advertising on the local network (${error instanceof Error ? error.message : String(error)})`);
     return { argv, stop: () => {} };
@@ -49,13 +72,16 @@ export function startBonjour(opts: { port: number; machineId: string; log?: (lin
     if (!stopped) log(`phone access: not advertising on the local network (${(error as NodeJS.ErrnoException).code ?? error.message})`);
     child = null;
   });
-  child.on("exit", () => { child = null; });
+  child.on("exit", code => {
+    if (!stopped && code !== 0) log("phone access: not advertising on the local network");
+    child = null;
+  });
   child.unref?.();
   return {
     argv,
     stop: () => {
       stopped = true;
-      if (child !== null && child.exitCode === null) child.kill("SIGTERM");
+      child?.stdin?.destroy();
       child = null;
     },
   };

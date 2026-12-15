@@ -1,3 +1,4 @@
+import { automaticTitle } from "./lead-display.js";
 import { preparePluginInstallAction } from "./chat-actions.js";
 /**
  * The lead's turn engine (mate arc §3): one reservation for the whole
@@ -142,6 +143,8 @@ const LEAD_HISTORY_MAX_MESSAGES = 40;
 
 export type LeadTurnInput = {
   automatic?: true;
+  /** Roots in this follow delivery. Ordinary replies retain the full catch-up. */
+  updateTasks?: readonly string[];
   store: Store;
   who: VerifiedApprover;
   session: LeadSession;
@@ -648,7 +651,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   const buildContextSnapshot = (at: Date, excludeMemoryMessageId?: number) => leadContextData(store, who.repos, at, {
     owner: who.name,
     thread: thread.id,
-    query: message,
+    ...(input.updateTasks ? { updateTasks: input.updateTasks } : { query: message }),
     ...(excludeMemoryMessageId === undefined ? {} : { excludeMemoryMessageId }),
     redact: text => redactForLead(text, view),
     projectName: (path, index) => projectLabelForLead(path, index, view.names),
@@ -671,7 +674,8 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   const historyMessage = input.context === undefined ? authoredMessage : `${redactForLead(input.context, view)}\n\n${authoredMessage}`;
   const turnImages = input.images !== undefined && input.images.length > 0 ? input.images : undefined;
   const rawHistory: LeadHistoryMessage[] = [
-    ...historyFor(store, thread.id, handoff?.operatorMessageId ?? input.queuedMessageId, input.queuedMessageId !== undefined && !personalQueued),
+    // A fresh delivery must not inherit stale failures from the transcript.
+    ...(input.updateTasks ? [] : historyFor(store, thread.id, handoff?.operatorMessageId ?? input.queuedMessageId, input.queuedMessageId !== undefined && !personalQueued)),
     { role: "operator", text: historyMessage, ...(turnImages === undefined ? {} : { images: turnImages }) },
   ];
   const standingDirectionsSha = createHash("sha256").update(standingDirections).digest("hex");
@@ -951,7 +955,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   const finished: LeadLiveTool[] = [];
   // Keep the audit summary separate from the display labels. Never save
   // arguments, tool output, error text or provisional words as steps.
-  const withDetails = (summary: string) => [...(input.automatic ? ["Automatic update"] : []), summary, ...groupedCalls([finished])[0]!.map(call =>
+  const withDetails = (summary: string) => [...(input.automatic ? [automaticTitle(input.updateTasks?.length)] : []), summary, ...groupedCalls([finished])[0]!.map(call =>
     call.state === "failed" ? `${call.label} (failed)` : call.label)].join("\n");
   let reads = 0;
   let steps = 0;
@@ -988,7 +992,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   const timedOut = (unknownSpend: boolean, failureDetail: LeadFailureDetail | null = null): LeadTurnOutcome => {
     now = clock();
     const message = leadTimeoutNotice(proposals > 0, unknownSpend);
-    const saved = store.finalizeLeadTurn(turnId, started.generation, { state: "failed", settledMicrousd: settled, unknownSpend, tokensIn, tokensOut, failureReason: "timeout", failureDetail, keepProposals: true, message: { text: message, activity: withDetails(activitySummary(reads, proposals, steps)) } }, now);
+    const saved = store.finalizeLeadTurn(turnId, started.generation, { state: "failed", settledMicrousd: settled, unknownSpend, tokensIn, tokensOut, failureReason: "timeout", failureDetail, keepProposals: true, ...(!input.updateTasks?.length || proposals || unknownSpend ? { message: { text: message, activity: withDetails(activitySummary(reads, proposals, steps)) } } : {}) }, now);
     store.dropLeadAsk(turnId);
     if (!saved) return { ok: false, turn: turnId, failed: "superseded", message: LEAD_FAILURE_COPY.stopped, unknownSpend: false };
     return { ok: false, turn: turnId, failed: "timeout", message, unknownSpend, saved: true };
@@ -1199,11 +1203,16 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       .then(value => value === LATE ? { ok: false as const, problem: "timeout" } : controller.signal.aborted
         ? { ok: false as const, problem: "timeout", ...(!value.ok && "quiet" in value && typeof value.quiet === "boolean" ? { quiet: value.quiet } : {}) } : value)
       .finally(() => clearTimeout(abortAt));
+    let keyFreeGemini = false;
     if (direct) {
       result = await settle(performLeadRequest(request as { url: string; headers: Record<string, string>; body: string; maxOutputTokens?: number }, directProvider, controller.signal, fetcher)
         .catch(() => ({ ok: false as const, problem: "network" })));
     } else {
       const subRequest: SubscriptionLeadRequest = {
+        ...(subscriptionProvider === "gemini-subscription" ? { onKeyFreeGeminiDispatch: () => {
+          keyFreeGemini = store.recordGeminiDispatch(step.id, stepStarted.generation);
+          return keyFreeGemini;
+        } } : {}),
         provider: subscriptionProvider as SubscriptionChatProviderId,
         model: stepModel,
         system: LEAD_CONTRACT,
@@ -1269,7 +1278,8 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         const quiet = "quiet" in result ? result.quiet : undefined;
         const detail: LeadFailureDetail | null = result.problem === "timeout" ? (quiet === true ? "timeout-silent" : quiet === false ? "timeout-output" : null)
           : result.problem === "not-found" ? "not-installed" : result.problem === "malformed-reply" ? null : "sign-in";
-        finishStep({ state: "failed", failureReason: result.problem === "timeout" ? "timeout" : result.problem === "malformed-reply" ? "malformed-reply" : "provider-error", settledMicrousd: 0, failureDetail: detail });
+        const unknown = result.problem === "timeout" && subscriptionProvider === "gemini-subscription" && !keyFreeGemini;
+        finishStep({ state: "failed", failureReason: result.problem === "timeout" ? "timeout" : result.problem === "malformed-reply" ? "malformed-reply" : "provider-error", settledMicrousd: unknown ? null : 0, unknownSpend: unknown, failureDetail: detail });
         queueStepLedger(null);
         const message =
           result.problem === "not-found"
@@ -1279,7 +1289,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
               : result.problem === "malformed-reply"
                 ? LEAD_FAILURE_COPY.unreadable
                 : LEAD_FAILURE_COPY.signIn;
-        if (result.problem === "timeout") return timedOut(false, detail);
+        if (result.problem === "timeout") return timedOut(unknown, detail);
         return fail(result.problem === "malformed-reply" ? "malformed-reply" : "provider-error", message, false, detail);
       }
       if (result.problem.startsWith("status-")) {

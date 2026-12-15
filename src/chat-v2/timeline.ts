@@ -251,9 +251,10 @@ function candidates(store: Store, admission: Admission, cursor: TimelinePosition
     }
     for (const row of rows) {
       const key = `lm:${num(row["id"])}`, at = text(row["created_at"]);
-      const automatic = text(row["activity"]).split("\n", 1)[0] === "Automatic update";
+      const title = text(row["activity"]).split("\n", 1)[0]!;
+      const automatic = /^Automatic update(?: · \d+ tasks?)?$/.test(title);
       const sender: Sender = text(row["role"]) === "assistant"
-        ? { kind: "lead", leadId: admission.leadId, name: automatic ? "Automatic update" : admission.leadName }
+        ? { kind: "lead", leadId: admission.leadId, name: automatic ? title : admission.leadName }
         : { kind: "person", name: row["author"] === null || row["author"] === undefined ? admission.approver : text(row["author"]) };
       out.push({ position: { ts: at, rank: RANK.message, seq: num(row["id"]), key }, project: null,
         item: { kind: "message", key, sender, text: text(row["text"]), at, origin: origins.get(key) ?? "toolroll", ...(num(row["pending"]) === 1 ? { pending: true } : {}) } });

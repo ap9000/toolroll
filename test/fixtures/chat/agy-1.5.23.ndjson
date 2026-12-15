@@ -1,0 +1,21 @@
+{"event":"init","init":{"model":"gemini-4-neon-low"}}
+{"event":"step_update","step_update":{"step_index":0,"state":"DONE","step_type":"user_input"}}
+{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"{\"text\": \"Tides are the regular rise"}}
+{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":" and fall"}}
+{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":" of ocean wa"}}
+{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"ter levels a"}}
+{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"long coastlines. They ar"}}
+{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"e primarily caused by th"}}
+{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"e gravitatio"}}
+{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"nal pull of the Moon and the Sun on "}}
+{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"Earth's oceans. As Earth"}}
+{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":" rotates, coastal areas "}}
+{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"pass through"}}
+{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":" two tidal bulges each day, creating"}}
+{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":" high and lo"}}
+{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"w tides. When the Sun, M"}}
+{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"oon, and Earth align, th"}}
+{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":"eir combined"}}
+{"event":"step_update","step_update":{"step_index":1,"state":"ACTIVE","step_type":"agent_response","text_delta":" gravity produces stronger spring tides.\", \"call"}}
+{"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"s\": []}\n","duration_seconds":5.201038,"usage":{"input_tokens":10255,"output_tokens":275,"thinking_tokens":192,"cache_read_tokens":0,"total_tokens":10530}}}
+{"event":"result","result":{"status":"SUCCESS","response":"{\"text\": \"Tides are the regular rise and fall of ocean water levels along coastlines. They are primarily caused by the gravitational pull of the Moon and the Sun on Earth's oceans. As Earth rotates, coastal areas pass through two tidal bulges each day, creating high and low tides. When the Sun, Moon, and Earth align, their combined gravity produces stronger spring tides.\", \"calls\": []}\n","duration_seconds":5.329406,"num_turns":1,"usage":{"input_tokens":10255,"output_tokens":275,"thinking_tokens":192,"cache_read_tokens":0,"total_tokens":10530}}}

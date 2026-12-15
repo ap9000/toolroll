@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "536ec7e76f1c2865e8da1fc5f380c6874f26ae92d53c7f35aba02b6604c00101"
+    public static let engineContractDigest = "ae7c5b3cd8976f600f5c16166b79ec9e930a9f5174c27525e9ed9575608c63bc"
     public static let engineAPIVersion = 1
 }
 
@@ -2431,6 +2431,8 @@ public struct LeadChatAsk: Codable, Equatable, Sendable {
 }
 
 public struct LeadMessage: Codable, Equatable, Sendable, Identifiable {
+    public let updateTitle: String?
+    public let earlierUpdate: Bool?
     public let automatic: Bool?
     public let id: Int
     public let role: String
@@ -2440,7 +2442,9 @@ public struct LeadMessage: Codable, Equatable, Sendable, Identifiable {
     public let cards: [LeadChatCard]
     public let ask: LeadChatAsk?
 
-    public init(automatic: Bool? = nil, id: Int, role: String, text: String, activity: String? = nil, createdAt: String, cards: [LeadChatCard] = [], ask: LeadChatAsk? = nil) {
+    public init(updateTitle: String? = nil, earlierUpdate: Bool? = nil, automatic: Bool? = nil, id: Int, role: String, text: String, activity: String? = nil, createdAt: String, cards: [LeadChatCard] = [], ask: LeadChatAsk? = nil) {
+        self.updateTitle = updateTitle
+        self.earlierUpdate = earlierUpdate
         self.automatic = automatic
         self.id = id
         self.role = role

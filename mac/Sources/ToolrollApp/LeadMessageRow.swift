@@ -235,7 +235,20 @@ struct LeadMessageRow: View {
 
     private var isYours: Bool { message.role == "operator" || message.role == "user" }
 
+    @State private var seenHere = false
+
     var body: some View {
+        if message.earlierUpdate == true, !seenHere {
+            DisclosureGroup("Earlier updates") { content }
+                .font(.callout)
+        } else {
+            content.onAppear {
+                if message.automatic == true { seenHere = true }
+            }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
         if isYours {
             let parsed = ComposerAttachmentStore.parseAttachedContext(from: message.text)
             HStack(alignment: .bottom, spacing: 8) {
@@ -293,7 +306,7 @@ struct LeadMessageRow: View {
 
                 VStack(alignment: .leading, spacing: wide ? 8 : 6) {
                     HStack(spacing: 6) {
-                        Text(message.automatic == true ? "Automatic update" : leadName)
+                        Text(message.updateTitle ?? (message.automatic == true ? "Automatic update" : leadName))
                             .font(.system(size: wide ? 12 : 11.5, weight: .semibold))
                             .tracking(-0.1)
                             .foregroundStyle(ToolrollPalette.ink)

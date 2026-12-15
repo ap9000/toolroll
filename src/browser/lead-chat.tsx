@@ -118,8 +118,8 @@ function YourMessage({ message, onEdit, takeBack = null, arrived = false }: {
 function LeadMessage({ message, workspace, onChanged, took, retry, readOnly = true, arrived = false }: { readOnly?: boolean; message: BrowserMessage; workspace: BrowserWorkspace; onChanged: () => void; took: string | null; retry: (() => Promise<string | null>) | null; arrived?: boolean }) {
   const [retryError, setRetryError] = useState<string | null>(null);
   const name = workspace.leadName ?? "Toolroll";
-  return <article className={arrived ? "lc-msg lc-lead lc-new" : "lc-msg lc-lead"} data-message-id={message.id} aria-label={name}>
-    <header className="lc-who"><ChatMark /><b>{message.automatic ? "Automatic update" : name}</b><When at={message.createdAt} /></header>
+  const reply = <article className={arrived ? "lc-msg lc-lead lc-new" : "lc-msg lc-lead"} data-message-id={message.id} aria-label={name}>
+    <header className="lc-who"><ChatMark /><b>{message.updateTitle ?? (message.automatic ? "Automatic update" : name)}</b><When at={message.createdAt} /></header>
     {message.activity && <div className="lc-activity" data-activity><span>{took === null ? "Worked" : `Worked ${took}`}</span>
       <KDisclose summary="Details"><span className="lc-activity-counts">{message.activity.replace(/ · \d+% cached\b/, "").split("\n").map((line, index) => <span key={index} className="block break-words">{line}</span>)}</span></KDisclose></div>}
     <div className="lc-body"><ReplyBlocks blocks={message.blocks} wrapCopy /></div>
@@ -130,6 +130,7 @@ function LeadMessage({ message, workspace, onChanged, took, retry, readOnly = tr
     </div>}
     {retryError !== null && <p className="lc-said k-err" role="alert">{retryError}</p>}
   </article>;
+  return message.earlierUpdate ? <KDisclose summary="Earlier updates">{reply}</KDisclose> : reply;
 }
 
 function CatchUpBrief({ catchUp }: { catchUp: BrowserCatchUpBrief }) {

@@ -4,7 +4,7 @@
  * raw HTML. Every internal task link is parsed from Toolroll's own fixed routes so a terminal client can jump its Peek
  * inspector straight to that task and tab without ever guessing from model prose.
  */
-import { displayLeadMessages } from "./lead-display.js";
+import { displayLeadMessages, proposalsFor } from "./lead-display.js";
 import { CHAT_ACTIONS, sharedActionNeedsReview, sharedActionPayload, sharedActionReviewPath } from "./chat-actions.js";
 import { cardOfProposal, cardPlainOf, cardsFirst, isCardProposal } from "./chat-card.js";
 import { CHAT_CONTROLS, chatControlHref, isChatControl } from "./chat-controls.js";
@@ -404,9 +404,9 @@ export function leadChatOf(input: LeadChatReadInput): LeadChat {
 
   let pendingProposals = 0;
   const messages: LeadChat["messages"] = displayLeadMessages(input.messages).map(m => {
-    const cards: LeadChatCard[] = m.role === "operator" || m.turn === null
+    const cards: LeadChatCard[] = m.role === "operator" || (m.turn === null && !m.carried)
       ? []
-      : cardsFirst(input.proposals.filter(p => p.turn === m.turn)).map(p => {
+      : cardsFirst(proposalsFor(m, input.proposals)).map(p => {
           const decision = typeof p.payload["decision"] === "number" ? input.decisions.get(p.payload["decision"]) ?? null : null;
           const card = projectLeadCard(p, inert, decision);
           if (!card.data && card.state === "pending" && card.primary?.kind === "confirm") {
@@ -432,6 +432,8 @@ export function leadChatOf(input: LeadChatReadInput): LeadChat {
       role: m.role,
       text,
       ...(m.automatic ? { automatic: true } : {}),
+      ...(m.updateTitle ? { updateTitle: m.updateTitle } : {}),
+      ...(m.earlierUpdate ? { earlierUpdate: true } : {}),
       activity: m.activity,
       createdAt: m.createdAt,
       cards,

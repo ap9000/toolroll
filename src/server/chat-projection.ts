@@ -2,7 +2,7 @@
  * Pure non-HTML chat projections, state types, and constants shared across
  * server/chat, server/live, companion/chat, and engine-api.
  */
-import { displayLeadMessages } from "../lead-display.js";
+import { displayLeadMessages, proposalsFor } from "../lead-display.js";
 import { createHash } from "node:crypto";
 import type { TaskOrigin } from "../task-source.js";
 import type { AssignmentSnapshot } from "../assignment.js";
@@ -812,11 +812,13 @@ export function leadBrowserMessages(
           if (ask !== null) out.push(ask);
           return out;
         })();
-    const cards = message.turn === null || message.role === "operator" ? [] : cardsFirst(rows.proposals.filter(one => one.turn === message.turn))
+    const cards = (message.turn === null && !message.carried) || message.role === "operator" ? [] : cardsFirst(proposalsFor(message, rows.proposals))
       .map(one => leadProposalCardData(one, rows.pending !== null, rows.decisions.get(typeof one.payload["decision"] === "number" ? one.payload["decision"] : -1) ?? null));
     return {
       id: message.id, role: message.role, text: message.text, blocks,
       ...(message.automatic ? { automatic: true } : {}),
+      ...(message.updateTitle ? { updateTitle: message.updateTitle } : {}),
+      ...(message.earlierUpdate ? { earlierUpdate: true } : {}),
       activity: message.activity, createdAt: message.createdAt,
       cards,
     };

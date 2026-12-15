@@ -715,3 +715,22 @@ test.each(["agy", "gemini", "resumed"] as const)("only assistant text from %s st
     expect(await performSubscriptionLeadRequest(req, runner, locate)).toMatchObject({ ok: false });
   } finally { await session.close(); }
 });
+
+test("agy 1.5.23 streams a real answer and the child starts with no API key", async () => {
+  const fixture = readFileSync("test/fixtures/chat/agy-1.5.23.ndjson", "utf8");
+  const seen: string[] = [];
+  let witnessed = 0;
+  const req = { ...request("gemini-subscription"), onText: (text: string) => seen.push(text),
+    onKeyFreeGeminiDispatch: () => { witnessed++; return true; } };
+  const result = await performSubscriptionLeadRequest(req, async (_file, _argv, options) => {
+    expect(options?.beforeSpawn?.(["GEMINI_API_KEY"])).toBe(false);
+    expect(options?.beforeSpawn?.(["GOOGLE_API_KEY"])).toBe(false);
+    expect(options?.beforeSpawn?.()).toBe(false);
+    expect(witnessed).toBe(0);
+    return run(process.execPath, ["-e", `if(Object.keys(process.env).some(n => /API_KEY|GOOGLE_|GEMINI_/.test(n))) process.exit(1); process.stdout.write(${JSON.stringify(fixture)})`], options);
+  }, () => "/opt/agy");
+  expect(witnessed).toBe(1);
+  expect(seen.length).toBeGreaterThan(2);
+  expect(seen.at(-1)).toMatch(/^Tides are the regular rise/);
+  expect(result).toMatchObject({ ok: true, answer: { text: seen.at(-1) } });
+});

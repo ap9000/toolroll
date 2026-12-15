@@ -44,9 +44,25 @@ import { claudeBillingFrom } from "./spend.js";
 import { primaryResultEvent, topLevelEvent } from "./stream-scope.js";
 import { claudeResultReport, codexUsageReport, reportedModelOf, type ClaudeInitModel, type ProviderReport } from "./reported-usage.js";
 
+// Build from a short list, then verify the environment after exec's final
+// additions. No inherited keys, dotenv loaders, Vertex switches or SDK settings.
+// A missing witness never vouches for a launch, including on a resumed step.
+const GEMINI_ENV = ["PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "TERM", "SHELL", "SYSTEMROOT", "USERPROFILE", "APPDATA", "LOCALAPPDATA"];
+function geminiLaunch(request: SubscriptionLeadRequest) {
+  return {
+    envAllowlist: GEMINI_ENV,
+    beforeSpawn: (names?: readonly string[]) => {
+      if (!names || names.some(name => !GEMINI_ENV.includes(name) || ALL_CREDENTIAL_ENV.includes(name))) return false;
+      return !request.signal?.aborted && (request.onKeyFreeGeminiDispatch?.() ?? true);
+    },
+  };
+}
+
 export type SubscriptionLeadEffort = "low" | "medium" | "high";
 
 export type SubscriptionLeadRequest = {
+  /** The Lead step's durable dispatch witness, invoked only at the actual launch. */
+  onKeyFreeGeminiDispatch?: () => boolean;
   provider: SubscriptionChatProviderId;
   /** `default` lets the authenticated harness choose its current default. */
   model: string;
@@ -588,6 +604,7 @@ export async function performSubscriptionLeadRequest(
       maxBuffer: streaming ? RESPONSE_CAP_BYTES * 16 : RESPONSE_CAP_BYTES,
       omitEnv: ALL_CREDENTIAL_ENV,
       processGroup: true,
+      ...(request.provider === "gemini-subscription" ? geminiLaunch(request) : {}),
       ...(geminiPreview ? { onStdout: geminiStreamReader(command === "gemini" ? "gemini" : "agy", request.onText!, RESPONSE_CAP_BYTES) } : {}),
       ...(request.onText !== undefined && streaming ? { onStdout: claudeStreamReader(request.onText) } : {}),
     });
@@ -1289,6 +1306,7 @@ function createAgyConversationSession(
         ...(stepInput.request.signal === undefined ? {} : { signal: stepInput.request.signal }),
         maxBuffer: RESPONSE_CAP_BYTES * 8,
         omitEnv: ALL_CREDENTIAL_ENV,
+        ...geminiLaunch(stepInput.request),
         ...(stepInput.request.onText === undefined ? {} : { onStdout: geminiStreamReader("agy", stepInput.request.onText, RESPONSE_CAP_BYTES) }),
         processGroup: true,
       });

@@ -676,6 +676,8 @@ const leadAskSchema = z.object({
 });
 
 const leadMessageSchema = z.object({
+  updateTitle: z.string().optional(),
+  earlierUpdate: z.boolean().optional(),
   automatic: z.boolean().optional(),
   id: z.number().int(),
   role: z.enum(["operator", "assistant"]),

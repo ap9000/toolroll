@@ -30,7 +30,21 @@ struct ChatMessageRow: View {
     @State private var selecting = false
     @State private var detailsOpen = false
 
+    // Don't fold a reply out from under someone already reading it.
+    @State private var seenHere = false
+
     var body: some View {
+        if case .message(let message) = item, message.earlierUpdate == true, !seenHere {
+            DisclosureGroup("Earlier updates") { content }
+                .font(.callout)
+        } else {
+            content.onAppear {
+                if case .message(let message) = item, message.automatic == true { seenHere = true }
+            }
+        }
+    }
+
+    @ViewBuilder private var content: some View {
         Group {
             switch item {
             case .message(let message) where message.role == .operatorRole:
@@ -44,7 +58,7 @@ struct ChatMessageRow: View {
                 }
             case .message(let message):
                 VStack(alignment: .leading, spacing: 10) {
-                    ReplyHeader(leadName: message.automatic == true ? "Automatic update" : leadName,
+                    ReplyHeader(leadName: message.updateTitle ?? (message.automatic == true ? "Automatic update" : leadName),
                                 sentAt: RelativeTime.date(message.createdAt), activity: message.activity, details: message.details,
                                 askedAt: message.automatic == true ? nil : RelativeTime.date(askedAt), detailsOpen: $detailsOpen)
                     ReplyText(text: message.text)

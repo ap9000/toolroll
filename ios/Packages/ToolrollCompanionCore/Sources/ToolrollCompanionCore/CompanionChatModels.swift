@@ -381,6 +381,8 @@ public struct PhoneChatAttachment: Codable, Equatable, Hashable, Sendable, Ident
 }
 
 public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
+    public let updateTitle: String?
+    public let earlierUpdate: Bool?
     public let automatic: Bool?
     public let details: [String]?
 
@@ -410,7 +412,7 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
     public let attachments: [PhoneChatAttachment]
 
     public init(id: Int, role: ChatRole, text: String, truncated: Bool = false, createdAt: String, activity: String? = nil,
-                automatic: Bool? = nil, details: [String]? = nil, key: String? = nil, delivery: ChatDelivery? = nil, cards: [PhoneChatCard] = [], attachments: [PhoneChatAttachment] = []) {
+                automatic: Bool? = nil, updateTitle: String? = nil, earlierUpdate: Bool? = nil, details: [String]? = nil, key: String? = nil, delivery: ChatDelivery? = nil, cards: [PhoneChatCard] = [], attachments: [PhoneChatAttachment] = []) {
         self.id = id
         self.role = role
         self.text = text
@@ -419,13 +421,15 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
         self.activity = activity
         self.key = key
         self.automatic = automatic
+        self.updateTitle = updateTitle
+        self.earlierUpdate = earlierUpdate
         self.details = details
         self.delivery = delivery
         self.cards = cards
         self.attachments = attachments
     }
 
-    private enum CodingKeys: String, CodingKey { case id, role, text, truncated, createdAt, activity, automatic, details, key, delivery, cards, attachments }
+    private enum CodingKeys: String, CodingKey { case id, role, text, truncated, createdAt, activity, automatic, updateTitle, earlierUpdate, details, key, delivery, cards, attachments }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -435,6 +439,8 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
         truncated = (try? c.decodeIfPresent(Bool.self, forKey: .truncated)) ?? false
         createdAt = (try? c.decodeIfPresent(String.self, forKey: .createdAt)) ?? ""
         activity = try? c.decodeIfPresent(String.self, forKey: .activity)
+        updateTitle = try? c.decodeIfPresent(String.self, forKey: .updateTitle)
+        earlierUpdate = try? c.decodeIfPresent(Bool.self, forKey: .earlierUpdate)
         automatic = try? c.decodeIfPresent(Bool.self, forKey: .automatic)
         details = try? c.decodeIfPresent([String].self, forKey: .details)
         key = try? c.decodeIfPresent(String.self, forKey: .key)
@@ -447,6 +453,7 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
 
 /// `chat.read`'s answer.
 public struct PhoneChat: Codable, Equatable, Sendable {
+    public let costTurn: Int?
     public let waiting: [Int]?
     public let v: Int
     public let key: String
@@ -471,12 +478,13 @@ public struct PhoneChat: Codable, Equatable, Sendable {
         self.canSend = canSend
         self.problem = problem
         self.busy = busy
+        self.costTurn = nil
         self.waiting = waiting
         self.earlier = earlier
         self.messages = messages
     }
 
-    private enum CodingKeys: String, CodingKey { case v, key, thread, leadName, canSend, problem, busy, earlier, messages, waiting, conversations }
+    private enum CodingKeys: String, CodingKey { case v, key, thread, leadName, canSend, problem, busy, earlier, messages, waiting, conversations, costTurn }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -487,6 +495,7 @@ public struct PhoneChat: Codable, Equatable, Sendable {
         canSend = (try? c.decodeIfPresent(Bool.self, forKey: .canSend)) ?? false
         problem = try? c.decodeIfPresent(String.self, forKey: .problem)
         busy = (try? c.decodeIfPresent(Bool.self, forKey: .busy)) ?? false
+        costTurn = try? c.decodeIfPresent(Int.self, forKey: .costTurn)
         waiting = try? c.decodeIfPresent([Int].self, forKey: .waiting)
         earlier = (try? c.decodeIfPresent(Bool.self, forKey: .earlier)) ?? false
         messages = ((try? c.decodeIfPresent([Lenient<PhoneChatMessage>].self, forKey: .messages)) ?? nil)?.compactMap(\.value) ?? []
@@ -955,6 +964,11 @@ public enum ChatTimeline {
 // MARK: - Handoff to the Mac's chat
 
 public extension CompanionHandoff {
+    static func costURL(consoleUrl: String?, turn: Int) -> URL? {
+        guard turn > 0, let chat = chatURL(consoleUrl: consoleUrl, thread: .lead) else { return nil }
+        return chat.appendingPathComponent("ack").appendingPathComponent(String(turn))
+    }
+
     /// `consoleUrl` + `/chat` (or `/chat?task=<id>`), under the same origin rules as `taskURL`.
     static func chatURL(consoleUrl: String?, thread: ChatThread) -> URL? {
         guard let base = taskURL(consoleUrl: consoleUrl, taskId: "chat"),

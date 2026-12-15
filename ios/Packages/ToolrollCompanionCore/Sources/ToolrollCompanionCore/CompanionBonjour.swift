@@ -20,8 +20,7 @@ public enum CompanionBonjour {
         return (try? CompanionPathRules.validate(path)) != nil ? path : nil
     }
 
-    /// Browses for up to `timeout` and returns the addresses of services whose TXT names `machineId` (the first one
-    /// found ends the browse early).
+    /// Browses for up to `timeout` and returns the addresses of services whose TXT names `machineId`. A stale service can answer before the current listener.
     public static func discover(machineId: String, timeout: Duration = .milliseconds(1500)) async -> [CompanionPath] {
         let search = BonjourSearch(machineId: machineId)
         return await search.run(timeout: timeout)
@@ -36,6 +35,7 @@ private final class BonjourSearch: @unchecked Sendable {
     private var continuation: CheckedContinuation<[CompanionPath], Never>?
     private var found: [CompanionPath] = []
     private var browser: NWBrowser?
+    private var endpoints: Set<NWEndpoint> = []
     private var resolving: [NWConnection] = []
     private var done = false
 
@@ -78,8 +78,11 @@ private final class BonjourSearch: @unchecked Sendable {
         browser.stateUpdateHandler = { [weak self] state in
             if case .failed = state { self?.finish() }
         }
-        lock.withLock { self.browser = browser }
-        browser.start(queue: queue)
+        lock.withLock {
+            guard !done else { return }
+            self.browser = browser
+            browser.start(queue: queue)
+        }
     }
 
     private func resolve(_ endpoint: NWEndpoint) {
@@ -89,7 +92,7 @@ private final class BonjourSearch: @unchecked Sendable {
         }
         let connection = NWConnection(to: endpoint, using: parameters)
         let admitted = lock.withLock { () -> Bool in
-            guard !done else { return false }
+            guard !done, endpoints.insert(endpoint).inserted else { return false }
             resolving.append(connection)
             return true
         }
@@ -104,7 +107,7 @@ private final class BonjourSearch: @unchecked Sendable {
                     self.add(path)
                 }
                 connection.cancel()
-            case .failed, .waiting:
+            case .failed:
                 connection.cancel()
             default:
                 break
@@ -114,8 +117,7 @@ private final class BonjourSearch: @unchecked Sendable {
     }
 
     private func add(_ path: CompanionPath) {
-        lock.withLock { if !found.contains(path) { found.append(path) } }
-        finish()
+        lock.withLock { if !done && !found.contains(path) { found.append(path) } }
     }
 
     private func finish() {

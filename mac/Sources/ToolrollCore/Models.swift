@@ -1480,6 +1480,8 @@ public struct LeadChatCard: Codable, Sendable, Equatable, Identifiable {
 }
 
 public struct LeadMessage: Codable, Sendable, Equatable, Identifiable {
+    public let updateTitle: String?
+    public let earlierUpdate: Bool?
     public let automatic: Bool?
     public let id: Int
     public let role: String
@@ -1490,7 +1492,7 @@ public struct LeadMessage: Codable, Sendable, Equatable, Identifiable {
     public let ask: LeadChatAsk?
 
     enum CodingKeys: String, CodingKey {
-        case id, role, text, at, createdAt, activity, cards, ask, automatic
+        case id, role, text, at, createdAt, activity, cards, ask, automatic, updateTitle, earlierUpdate
     }
 
     public init(
@@ -1499,7 +1501,7 @@ public struct LeadMessage: Codable, Sendable, Equatable, Identifiable {
         text: String,
         at: String? = nil,
         activity: String? = nil,
-        automatic: Bool? = nil,
+        automatic: Bool? = nil, updateTitle: String? = nil, earlierUpdate: Bool? = nil,
         cards: [LeadChatCard] = [],
         ask: LeadChatAsk? = nil
     ) {
@@ -1509,6 +1511,8 @@ public struct LeadMessage: Codable, Sendable, Equatable, Identifiable {
         self.at = at
         self.activity = activity
         self.automatic = automatic
+        self.updateTitle = updateTitle
+        self.earlierUpdate = earlierUpdate
         self.cards = cards
         self.ask = ask
     }
@@ -1521,6 +1525,8 @@ public struct LeadMessage: Codable, Sendable, Equatable, Identifiable {
         at = (try? c.decodeIfPresent(String.self, forKey: .at))
             ?? (try? c.decodeIfPresent(String.self, forKey: .createdAt))
         activity = try? c.decodeIfPresent(String.self, forKey: .activity)
+        updateTitle = try? c.decodeIfPresent(String.self, forKey: .updateTitle)
+        earlierUpdate = try? c.decodeIfPresent(Bool.self, forKey: .earlierUpdate)
         automatic = try? c.decodeIfPresent(Bool.self, forKey: .automatic)
         cards = (try? c.decodeIfPresent([LeadChatCard].self, forKey: .cards)) ?? []
         ask = try? c.decodeIfPresent(LeadChatAsk.self, forKey: .ask)
@@ -1534,6 +1540,8 @@ public struct LeadMessage: Codable, Sendable, Equatable, Identifiable {
         try c.encodeIfPresent(at, forKey: .at)
         try c.encodeIfPresent(activity, forKey: .activity)
         try c.encodeIfPresent(automatic, forKey: .automatic)
+        try c.encodeIfPresent(updateTitle, forKey: .updateTitle)
+        try c.encodeIfPresent(earlierUpdate, forKey: .earlierUpdate)
         if !cards.isEmpty { try c.encode(cards, forKey: .cards) }
         try c.encodeIfPresent(ask, forKey: .ask)
     }

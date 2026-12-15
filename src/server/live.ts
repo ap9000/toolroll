@@ -120,8 +120,12 @@ export function chatSnapshot(turn: LiveTurn): ChatSnapshot {
   const steps = groupedCalls(turn.reply?.tools() ?? []).map(calls => ({ tools: calls.map(call => call.label), toolCalls: calls }));
   const stepStartedAt = turn.stepAt?.at(-1) ?? turn.startedAt;
   let status = turn.reply?.status() ?? LIVE_STATUS.thinking;
-  if (status === LIVE_STATUS.thinking && steps.some(step => step.toolCalls.some(call => call.state === "succeeded" && call.label.startsWith("Reading ")))) {
-    status = "Thinking about what it read";
+  // Silence tells us only that the provider hasn't sent the next answer.
+  // Name the step, and refer to a read only if the preceding step completed one.
+  if (status === LIVE_STATUS.thinking && steps.length) {
+    const read = steps.at(-2)?.toolCalls.some(call => call.state === "succeeded" && call.label.startsWith("Reading "));
+    status = read ? "Thinking about what it read" : "Waiting for a reply";
+    if (steps.length > 1) status += ` · Step ${steps.length}`;
   }
   if (turn.automatic) status = `Automatic update · ${status}`;
   return { ...(turn.turn === undefined ? {} : { turn: turn.turn }), ...(stepStartedAt === undefined ? {} : { stepStartedAt }),

@@ -1,3 +1,4 @@
+import SafariServices
 import PhotosUI
 import QuickLook
 import SwiftUI
@@ -112,6 +113,8 @@ struct LeadChatView: View {
     @State private var terminalUnavailable = false
     @State private var screenID = UUID()
     @State private var toolbarHandoff = false
+    @State private var reviewCost = false
+    @State private var handoffCost = false
     @State private var handoffTask: String?
     @State private var atBottom = true
     @State private var newReply = false
@@ -339,9 +342,12 @@ struct LeadChatView: View {
             showingFiles = false
             diffOptions = []
         }
-        .userActivity(Self.handoffActivity, isActive: chat.handoffURL != nil && chat.tab == .lead) { activity in
+        .sheet(isPresented: $reviewCost, onDismiss: { Task { await chat.refresh() } }) {
+            if let url = costURL, url.scheme == "https" { CostReview(url: url) }
+        }
+        .userActivity(Self.handoffActivity, isActive: (costURL ?? chat.handoffURL) != nil && chat.tab == .lead) { activity in
             activity.title = chat.threadTitle
-            activity.webpageURL = chat.handoffURL
+            activity.webpageURL = costURL ?? chat.handoffURL
             activity.isEligibleForHandoff = true
             activity.isEligibleForSearch = false
             activity.isEligibleForPublicIndexing = false
@@ -359,6 +365,11 @@ struct LeadChatView: View {
     private func handoffMessage(_ url: URL?) -> Text {
         Text(url == nil ? "Open Toolroll on your Mac to review this."
              : "Click the Handoff icon in your Mac’s Dock or copy the link.")
+    }
+
+    private var costURL: URL? {
+        guard !chat.stale, !chat.thread.isPast, let turn = chat.chat?.costTurn else { return nil }
+        return CompanionHandoff.costURL(consoleUrl: appState.consoleUrl, turn: turn)
     }
 
     private var handoffURL: URL? {
@@ -889,6 +900,16 @@ struct LeadChatView: View {
                         .foregroundStyle(ToolrollTheme.danger)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if let url = costURL {
+                    let here = url.scheme == "https"
+                    Button(here ? "Review cost" : "Review cost on Mac") {
+                        if here { reviewCost = true } else { handoffCost = true }
+                    }
+                    .frame(minHeight: 44)
+                    .confirmationDialog("Review cost on Mac", isPresented: $handoffCost) {
+                        handoffActions(url)
+                    } message: { handoffMessage(url) }
+                }
                 ChatComposer(
                     text: $chat.draft,
                     canSend: chat.canSendNow,
@@ -1223,4 +1244,11 @@ struct NewLeadSheet: View {
             working = false
         }
     }
+}
+
+// The Mac's normal signed-in page owns the terms, password and one-use confirmation.
+private struct CostReview: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> SFSafariViewController { SFSafariViewController(url: url) }
+    func updateUIViewController(_ controller: SFSafariViewController, context: Context) {}
 }

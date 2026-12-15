@@ -31,7 +31,7 @@ import { createHash } from "node:crypto";
 import { sipsThumbnail, ThumbnailPool } from "../canvas-reads.js";
 import { verifyResultImage } from "../chat-evidence.js";
 import { resolveChannelLead } from "../chat-channel.js";
-import { isDirectChatProvider } from "../converse.js";
+import { isDirectChatProvider, isSubscriptionChatProvider, subscriptionCredentialKey } from "../converse.js";
 import { leadChatOf } from "../engine-chat.js";
 import { scanForSecrets } from "../evidence.js";
 import { leadNameOf } from "../lead-identity.js";
@@ -225,7 +225,7 @@ type PhoneCard = { id: number; kind: string; label: string; state: string; lines
 /** An attachment as a read lists it: one of the person's files (`id` its attachment id) or one of the lead's result
  * images (`id` = `evidence:<turn>:<ordinal>`). */
 type PhoneFile = PhoneAttachment & { caption?: string };
-type PhoneMessage = { automatic?: true; details?: string[]; id: number; role: "operator" | "assistant"; text: string; truncated?: true; createdAt: string; activity: string | null; key?: string; delivery?: Delivery; cards: PhoneCard[];
+type PhoneMessage = { automatic?: true; updateTitle?: string; earlierUpdate?: true; details?: string[]; id: number; role: "operator" | "assistant"; text: string; truncated?: true; createdAt: string; activity: string | null; key?: string; delivery?: Delivery; cards: PhoneCard[];
   attachments?: PhoneFile[] };
 
 /** Every field a read keeps has a ceiling, so no single field can carry a response past its budget. */
@@ -269,6 +269,8 @@ function boundedMessage(message: PhoneMessage): PhoneMessage {
   return {
     id: message.id, role: message.role, text: message.text, ...(message.truncated === true ? { truncated: true as const } : {}),
     ...(message.automatic ? { automatic: true } : {}),
+    ...(message.updateTitle ? { updateTitle: clip(message.updateTitle, READ_LIMITS.label) } : {}),
+    ...(message.earlierUpdate ? { earlierUpdate: true } : {}),
     ...(message.details?.length ? { details: message.details.slice(-WATCH_STEPS * WATCH_TOOLS).map(line => clip(line, WATCH_LABEL_CHARS)) } : {}),
     createdAt: clip(message.createdAt, READ_LIMITS.createdAt), activity: message.activity === null ? null : clip(message.activity, READ_LIMITS.activity),
     ...(message.key === undefined ? {} : { key: clip(message.key, READ_LIMITS.key) }),
@@ -403,14 +405,20 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     if (config === null) return "Chat isn't set up yet. Choose a chat provider in Toolroll settings on your Mac.";
     if (isDirectChatProvider(config.provider)) return "Chat from the iPhone uses your membership login. Direct API chat stays on your Mac.";
     const enabled = runtime.chatEnablement(repo);
-    return enabled.ok ? null : enabled.why;
+    if (!enabled.ok) return enabled.why;
+    return store.latchedChatTurns(enabled.credentialKey).length ? "Chat is paused until the cost is confirmed." : null;
   }
 
   // ---- read --------------------------------------------------------------------------------------------------------
 
   function threadHead(resolved: ThreadResolved, who: VerifiedApprover, busy: boolean): Record<string, unknown> {
     const problem = sendProblem(resolved.scope);
+    // No approval token, price or other account's turn crosses this boundary.
+    // Only the existing browser ceremony may acknowledge the exact step.
+    const enabled = problem && !store.isDemo() ? runtime.chatEnablement(resolved.scope.kind === "project" ? resolved.scope.key : null) : null;
+    const costTurn = enabled?.ok ? store.latchedChatTurns(enabled.credentialKey).find(turn => turn.approver === who.name)?.id : undefined;
     return {
+      ...(costTurn === undefined ? {} : { costTurn }),
       v: 1, key: resolved.key,
       thread: resolved.project ? { kind: "project", project: resolved.project.id, title: resolved.project.name }
         : resolved.family === null ? { kind: "lead" } : { kind: "task", task: resolved.family.root.id, title: resolved.family.root.title },
@@ -494,6 +502,8 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
       const [summary, ...details] = message.activity?.split("\n") ?? [];
       return {
         id: message.id, role: message.role, text: message.text, createdAt: message.createdAt, activity: summary ?? null,
+        ...(message.updateTitle ? { updateTitle: message.updateTitle } : {}),
+        ...(message.earlierUpdate ? { earlierUpdate: true as const } : {}),
         ...(message.automatic ? { automatic: true as const } : {}), ...(details.length ? { details } : {}),
         ...(key === undefined ? {} : { key }),
         ...(row === undefined ? {} : { delivery: deliveryOf(row, ahead) }),
@@ -521,6 +531,22 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
         }),
       };
     });
+    // Keep the phone's existing per-message limit. When several unread
+    // replies carry more cards than fit, leave overflow with its original
+    // reply under Earlier updates instead of silently slicing it away.
+    const original = new Map(messages.flatMap(m => m.role === "assistant" && m.turn !== null ? [[m.turn, m.id] as const] : []));
+    for (const message of phoneMessages) {
+      if (!message.automatic || message.cards.length <= READ_LIMITS.cards) continue;
+      for (const card of [...message.cards]) {
+        if (message.cards.length <= READ_LIMITS.cards) break;
+        const proposal = proposalById.get(card.id);
+        if (proposal?.state !== "pending") continue;
+        const source = phoneMessages.find(row => row.id === original.get(proposal.turn));
+        if (!source?.earlierUpdate || source.cards.length >= READ_LIMITS.cards) continue;
+        source.cards.push(card);
+        message.cards.splice(message.cards.indexOf(card), 1);
+      }
+    }
     const waiting = queueRows.filter(row => row.status === "queued").map(row => row.message);
     return boundedRead({ ...head, ...(waiting.length ? { waiting } : {}) }, phoneMessages, earlier);
   }
@@ -747,7 +773,10 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
       const thread = found !== null && found.ceilingDigest === who.ceilingDigest ? found : null;
       // A settings change can enable or disable sending without adding a message, even in an empty conversation.
       const lead = leadConfigFor(store, resolved.scope.kind === "project" ? resolved.scope.key : null);
-      const now = JSON.stringify([thread === null ? null : threadFingerprint(thread.id, who.name), lead?.provider, lead?.model]);
+      const now = JSON.stringify([thread === null ? null : threadFingerprint(thread.id, who.name), lead?.provider, lead?.model,
+        lead && isSubscriptionChatProvider(lead.provider)
+          ? store.handle.prepare("SELECT max(id) AS id, count(*) AS n FROM chat_turn WHERE credential_key=? AND unknown_spend=1 AND acknowledged_at IS NULL")
+            .get(subscriptionCredentialKey(lead.provider)) : null]);
       // The first tick closes the gap between chat.read and attaching this watch.
       // A write in that gap would otherwise become the silent baseline forever.
       if (now !== fingerprint) send({ k: "changed", thread: resolved.key, seq: ++seq });

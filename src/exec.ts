@@ -140,7 +140,7 @@ export type RunOptions = ProcessTreeObserver & {
    */
   owner?: string;
   /** Rechecked at each actual spawn, including transient spawn retries. */
-  beforeSpawn?: () => boolean;
+  beforeSpawn?: (names?: readonly string[]) => boolean;
   /**
    * Live stdout for a process-group run, chunk by chunk as it arrives (the
    * full buffer is still returned). A listener error never affects the run.
@@ -372,7 +372,7 @@ function spawnContained(
   args: readonly string[],
   spawnOptions: { cwd?: string | undefined; env?: Record<string, string | undefined> | undefined; stdio: ("pipe" | "ignore")[]; detached: boolean },
   label: string,
-  bag: { owner?: string | undefined; beforeSpawn?: (() => boolean) | undefined; onSpawn?: ((pid: number) => void) | undefined; onSpawnFailed?: (() => void) | undefined; onContainer?: RunOptions["onContainer"]; onContainerEmpty?: RunOptions["onContainerEmpty"]; onUnknown?: RunOptions["onUnknown"]; fence?: readonly string[] | undefined; fenceGrants?: FenceGrants | undefined; confinement?: "required" | undefined },
+  bag: { owner?: string | undefined; beforeSpawn?: RunOptions["beforeSpawn"]; onSpawn?: ((pid: number) => void) | undefined; onSpawnFailed?: (() => void) | undefined; onContainer?: RunOptions["onContainer"]; onContainerEmpty?: RunOptions["onContainerEmpty"]; onUnknown?: RunOptions["onUnknown"]; fence?: readonly string[] | undefined; fenceGrants?: FenceGrants | undefined; confinement?: "required" | undefined },
   contain = true,
 ): ContainedSpawn {
   // The agent fence wraps the target itself (sandbox-exec then execs it, same pid).
@@ -383,7 +383,7 @@ function spawnContained(
   // spawned for a spawn that cannot be contained as required.
   const effective = contain ? currentContainment() : null;
   if (effective !== null && effective.refusal !== null) throw new ContainmentRefusal(effective.refusal);
-  if (bag.beforeSpawn?.() === false) throw new Error("the attempt stopped before this process could spawn");
+  if (bag.beforeSpawn?.(spawnOptions.env && Object.keys(spawnOptions.env)) === false) throw new Error("the attempt stopped before this process could spawn");
   // From here a witness may be reserved: every road that makes no process
   // says so through onSpawnFailed before it returns or throws.
   const neverStarted = (): void => { try { bag.onSpawnFailed?.(); } catch { /* the reservation stays unproven */ } };
@@ -970,7 +970,7 @@ export { drainPipesAfterExit, PIPES_AFTER_EXIT_MS, PIPES_HELD_NOTE } from "./pip
 function runBufferedGroup(
   file: string,
   args: readonly string[],
-  bag: ProcessTreeObserver & { cwd?: string; stdin?: string; timeoutMs?: number; idleTimeoutMs?: number; signal?: AbortSignal; maxBuffer: number; childEnv?: Record<string, string | undefined>; onSpawn?: (pid: number) => void; onSpawnFailed?: () => void; owner?: string; beforeSpawn?: () => boolean; onContainer?: RunOptions["onContainer"]; onContainerEmpty?: RunOptions["onContainerEmpty"]; onStdout?: (chunk: string) => void; onStderr?: (chunk: string) => void; fence?: readonly string[]; fenceGrants?: FenceGrants; confinement?: "required" },
+  bag: ProcessTreeObserver & { cwd?: string; stdin?: string; timeoutMs?: number; idleTimeoutMs?: number; signal?: AbortSignal; maxBuffer: number; childEnv?: Record<string, string | undefined>; onSpawn?: (pid: number) => void; onSpawnFailed?: () => void; owner?: string; beforeSpawn?: (names?: readonly string[]) => boolean; onContainer?: RunOptions["onContainer"]; onContainerEmpty?: RunOptions["onContainerEmpty"]; onStdout?: (chunk: string) => void; onStderr?: (chunk: string) => void; fence?: readonly string[]; fenceGrants?: FenceGrants; confinement?: "required" },
 ): Promise<SpawnAttempt> {
   return new Promise(resolve => {
     let child!: ReturnType<typeof spawn>;

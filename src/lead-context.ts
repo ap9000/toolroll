@@ -78,6 +78,7 @@ const CHANNEL_WORDS: Record<LeadChannel, string> = {
 };
 
 export type LeadContextOptions = {
+  updateTasks?: readonly string[];
   evidenceRoot?: string;
   /** The person this turn talks to (their account name). */
   owner?: string;
@@ -208,6 +209,8 @@ export function leadContextData(store: Store, repos: readonly string[], now: Dat
   const name = options.projectName ?? ((_path: string, index: number) => `Project ${index + 1}`);
   // The owner's view: a task their own lead is on waits on nobody; one it let lapse is back with them.
   const brief = assignmentCatchUp(store, now, { principal: 'operator', repos, ...(options.owner === undefined ? {} : { viewer: options.owner }) }, { limit: LEAD_CONTEXT_COUNTS.tasks }, options.evidenceRoot);
+  const tasks = options.updateTasks === undefined ? brief.assignments
+    : brief.assignments.filter(one => options.updateTasks!.includes(one.rootId));
   const repoId = (repo: string | null) => `r${repos.indexOf(repo ?? '') + 1}`;
   const task = (one: AssignmentCatchUp['assignments'][number]) => ({
     repo: repoId(one.repo), id: one.rootId, currentExecution: one.taskId,
@@ -265,10 +268,10 @@ export function leadContextData(store: Store, repos: readonly string[], now: Dat
     aboutYou,
     people: { people: [] as string[], subagents: [] as string[], teams: [] as string[] },
     channel: options.channel === undefined ? null : { id: options.channel, fit: CHANNEL_WORDS[options.channel], replyLimit: LEAD_REPLY_LIMITS[options.channel] },
-    needsYou: brief.assignments.filter(needs).map(task),
+    needsYou: tasks.filter(needs).map(task),
     ...(options.owner === undefined || options.thread === undefined ? {} : followThrough(store, options.owner, options.thread)),
     projects,
-    rest: { tasks: brief.assignments.filter(one => !needs(one)).map(task), knowledge },
+    rest: { tasks: tasks.filter(one => !needs(one)).map(task), knowledge },
     capabilities,
     ...(memoryHits.length === 0 ? {} : { memoryHits }),
     omissions: { ...omissions, people: 0 },

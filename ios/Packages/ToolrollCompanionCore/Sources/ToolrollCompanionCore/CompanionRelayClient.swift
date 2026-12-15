@@ -627,33 +627,37 @@ public actor CompanionRelayClient {
         }
 
         let hosted = paths.last { $0.kind == .hosted }
-        var probed = await firstHealthyDirect(paths, machineId: record.machineId)
-        guard epoch == dialEpoch else { throw CompanionConnectionError.closed }
-        if probed.path == nil, paths.contains(where: { $0.kind == .direct }), let discover {
-            // The stored addresses are stale: look for this Mac on the local network, for this dial only.
-            let found = await discover(record.machineId).filter { !paths.contains($0) }
+        var remaining = paths.filter { $0.kind == .direct }
+        var browse = !remaining.isEmpty
+        var other = false
+        var attempted = false
+        while true {
+            let probed = await firstHealthyDirect(remaining, machineId: record.machineId)
             guard epoch == dialEpoch else { throw CompanionConnectionError.closed }
-            if !found.isEmpty {
-                let again = await firstHealthyDirect(found, machineId: record.machineId)
-                guard epoch == dialEpoch else { throw CompanionConnectionError.closed }
-                probed = (again.path, probed.sawOtherMachine || again.sawOtherMachine)
+            other = other || probed.sawOtherMachine
+            if let direct = probed.path {
+                attempted = true
+                remaining.removeAll { $0 == direct }
+                do {
+                    return try await attempt(direct, record: record, keys: keys, epoch: epoch)
+                } catch CompanionConnectionError.unreachable {
+                    // Health can succeed on a stale service. Only transport
+                    // failures fall through. A refusal remains terminal.
+                    guard epoch == dialEpoch else { throw CompanionConnectionError.closed }
+                    continue
+                }
             }
-        }
-        let fallbackHint: CompanionUnreachableHint = probed.sawOtherMachine ? .differentMachine : .generic
-
-        if let direct = probed.path {
-            do {
-                return try await attempt(direct, record: record, keys: keys, epoch: epoch)
-            } catch CompanionConnectionError.unreachable {
-                guard let hosted else { throw CompanionConnectionError.unreachable(.generic) }
-                guard epoch == dialEpoch else { throw CompanionConnectionError.closed }
-                return try await attemptHosted(hosted, record: record, keys: keys, epoch: epoch, fallbackHint: .generic)
+            guard browse, let discover else { break }
+            browse = false
+            remaining = await discover(record.machineId).filter {
+                $0.kind == .direct && !paths.contains($0) && (try? CompanionPathRules.validate($0)) != nil
             }
+            guard epoch == dialEpoch else { throw CompanionConnectionError.closed }
         }
         if let hosted {
-            return try await attemptHosted(hosted, record: record, keys: keys, epoch: epoch, fallbackHint: fallbackHint)
+            return try await attemptHosted(hosted, record: record, keys: keys, epoch: epoch, fallbackHint: other ? .differentMachine : .generic)
         }
-        throw CompanionConnectionError.unreachable(probed.sawOtherMachine ? .differentMachine : .noPath)
+        throw CompanionConnectionError.unreachable(other ? .differentMachine : attempted ? .generic : .noPath)
     }
 
     /// The hosted attempt, with one retry after learning the relay's clock (contract §2.7 `clockSkew`).
