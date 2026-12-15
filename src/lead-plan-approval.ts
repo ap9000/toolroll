@@ -16,7 +16,8 @@
 import { chatControlHref } from "./chat-controls.js";
 import { isCheckAccess, widerThan } from "./check-access.js";
 import { ownerModeSetting } from "./owner-mode.js";
-import type { Store } from "./store.js";
+import { historyIncludesProject } from "./principal.js";
+import type { LeadThread, Store } from "./store.js";
 
 /** Ledger action for toggling "The lead approves build plans" per project (`outcome`: `'on'` | `'off'`). */
 export const LEAD_PLAN_APPROVAL_ACTION = "lead plan approval changed";
@@ -221,17 +222,8 @@ export function noteLeadPlanApproved(
   now: Date,
 ): boolean {
   try {
-    const thread =
-      store.liveLeadThreadFor(owner) ??
-      store.liveLeadThreadFor(owner, { kind: "task", key: taskId });
-    if (thread === null) return false;
-    const tag = `lead-approved:${taskId}:${digest}`;
-    const existing = store.handle
-      .prepare("SELECT id FROM lead_message WHERE thread = ? AND activity = ? LIMIT 1")
-      .get(thread.id, tag);
-    if (existing !== undefined) return false;
-    store.appendLeadMessage({ thread: thread.id, turn: null, role: "assistant", text: leadPlanNoteText(store, taskId), activity: tag }, now);
-    return true;
+    const thread = store.liveLeadThreadFor(owner) ?? store.liveLeadThreadFor(owner, { kind: "task", key: taskId });
+    return store.appendLeadNote(thread, store.lookupRef(taskId)?.repo ?? null, leadPlanNoteText(store, taskId), now, `lead-approved:${taskId}:${digest}`);
   } catch {
     return false;
   }
@@ -243,58 +235,32 @@ function leadPlanNoteText(store: Store, taskId: string): string {
   return `I approved the plan for ${title} for you.`;
 }
 
-/** How far back and how many recent lead approvals a newly opened lead thread catches up on. */
-const LEAD_PLAN_NOTE_WINDOW_MS = 14 * 24 * 60 * 60_000;
-const LEAD_PLAN_NOTE_LIMIT = 20;
-
-/**
- * Durable delivery of lead-thread notes: the `lead plan approval` / `lead-for-owner` ledger row is the outbox.
- * Called when one of `owner`'s lead threads opens (the general thread, or a task's thread with `taskId` set);
- * appends one line to `threadId` for each approval in the last 14 days whose `lead-approved:<task>:<digest>` note
- * is in none of that owner's lead threads — the newest 20 still undelivered, so earlier deliveries never hide an
- * older one. Bounded, deduped, and never throws. Returns how many notes it appended.
- */
-export function deliverPendingLeadPlanNotes(store: Store, owner: string, threadId: number, now: Date, taskId?: string): number {
+/** Catch up once on the newest 20 undelivered approvals from the last 14 days, oldest first. */
+export function deliverPendingLeadPlanNotes(store: Store, thread: LeadThread, now: Date): void {
   try {
-    const since = new Date(now.getTime() - LEAD_PLAN_NOTE_WINDOW_MS).toISOString();
-    const rows = store.handle
-      .prepare(
-        `SELECT task_id, detail FROM action_ledger
-          WHERE action = ? AND outcome = 'lead-for-owner' AND actor = ? AND task_id IS NOT NULL AND at >= ?
-            AND (? IS NULL OR task_id = ?)
-          ORDER BY id DESC`,
-      )
-      .all(LEAD_PLAN_APPROVED_ACTION, owner, since, taskId ?? null, taskId ?? null);
-    const seen = store.handle.prepare(
-      `SELECT 1 AS hit FROM lead_message JOIN lead_thread ON lead_thread.id = lead_message.thread
-        WHERE lead_thread.approver = ? AND lead_message.activity = ? LIMIT 1`,
-    );
-    // Newest first, skipping notes already delivered, until 20 are pending.
-    const pending: Array<{ taskId: string; tag: string }> = [];
-    for (const row of rows) {
-      let digest: unknown;
-      try {
-        const detail = JSON.parse(String(row["detail"])) as Record<string, unknown> | null;
-        if (detail === null || detail["owner"] !== owner || detail["via"] !== "lead") continue;
-        digest = detail["digest"];
-      } catch {
-        continue;
-      }
-      if (typeof digest !== "string" || digest === "") continue;
-      const rowTask = String(row["task_id"]);
-      const tag = `lead-approved:${rowTask}:${digest}`;
-      if (pending.some(one => one.tag === tag) || seen.get(owner, tag) !== undefined) continue;
-      pending.push({ taskId: rowTask, tag });
-      if (pending.length >= LEAD_PLAN_NOTE_LIMIT) break;
+    const owner = thread.approver, taskId = thread.scope.kind === "task" ? thread.scope.key : null;
+    const account = store.accountOf(owner);
+    if (!account) return;
+    const since = new Date(now.getTime() - 14 * 24 * 60 * 60_000).toISOString();
+    const rows = store.handle.prepare(`
+      SELECT task_id, repo, json_extract(detail, '$.digest') AS digest FROM action_ledger
+      WHERE action=? AND outcome='lead-for-owner' AND actor=? AND at>=? AND (? IS NULL OR task_id=?)
+        AND json_valid(detail) AND json_extract(detail, '$.owner')=? AND json_extract(detail, '$.via')='lead'
+      ORDER BY id DESC`).all(LEAD_PLAN_APPROVED_ACTION, owner, since, taskId, taskId, owner);
+    const seen = store.handle.prepare(`SELECT 1 FROM lead_message m JOIN lead_thread t ON t.id=m.thread
+      WHERE t.approver=? AND m.activity=? LIMIT 1`);
+    const pending = new Map<string, { task: string; repo: string }>();
+    for (const { task_id: task, repo, digest } of rows) {
+      if (typeof task !== "string" || typeof repo !== "string" || typeof digest !== "string" || !digest) continue;
+      const tag = `lead-approved:${task}:${digest}`;
+      if (seen.get(owner, tag) || store.lookupRef(task)?.repo !== repo || !historyIncludesProject(thread.ceilingDigest, account, repo)) continue;
+      pending.set(tag, { task, repo });
+      if (pending.size === 20) break;
     }
-    // Oldest first, so the thread reads in the order the approvals happened.
-    for (const one of pending.reverse()) {
-      store.appendLeadMessage({ thread: threadId, turn: null, role: "assistant", text: leadPlanNoteText(store, one.taskId), activity: one.tag }, now);
+    for (const [tag, one] of [...pending].reverse()) {
+      store.appendLeadNote(thread, one.repo, leadPlanNoteText(store, one.task), now, tag);
     }
-    return pending.length;
-  } catch {
-    return 0;
-  }
+  } catch { /* Missing notes must not block opening chat. */ }
 }
 
 /**

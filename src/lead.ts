@@ -555,7 +555,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   // Ruling 3 + 10: a minted, intact principal, re-proved against the current row.
   if (!isVerifiedApprover(who) || !reproveApprover(store, who).ok || who.generation !== session.approverGeneration) return refuse("standing");
   // Ruling 9: the session and the thread are bound to the ceiling this surface holds.
-  if (session.ceilingDigest !== who.ceilingDigest || thread.ceilingDigest !== who.ceilingDigest) return refuse("ceiling-changed");
+  if (!who.acceptsCeiling(session.ceilingDigest) || !who.acceptsHistory(thread.ceilingDigest)) return refuse("ceiling-changed");
   // Sprint 8: the lead and project chats run on a provider and model the organisation policy allows, or not at all.
   const disallowed = store.agentPolicyRefusal(config.provider, config.model);
   if (disallowed !== null) return refuse("policy", disallowed);
@@ -579,7 +579,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   const liveSession = store.getLeadSession(session.id);
   const liveThread = store.getLeadThread(thread.id);
   const sharedThread = liveThread !== null && store.canUseTeamMateThread(who.name, who.generation, liveThread.id);
-  if (liveSession?.approver !== who.name || (liveThread?.approver !== who.name && !sharedThread) || liveSession.credentialKey !== credentialKey) return refuse("not-yours");
+  if ((sharedThread && who.allProjects) || liveSession?.approver !== who.name || (liveThread?.approver !== who.name && !sharedThread) || liveSession.credentialKey !== credentialKey) return refuse("not-yours");
   // A queued message binds only from a shared team thread, or as the exact personal queue claim of this person's own
   // thread (its row is this approver's, in this thread, claimed under that runner and generation).
   const personalQueued = input.queueClaim !== undefined && input.queueClaim.message === input.queuedMessageId && (
@@ -592,7 +592,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   if (input.queuedMessageId !== undefined && ((!sharedThread && !personalQueued) || !Number.isSafeInteger(input.queuedMessageId) || input.onAdmitted === undefined)) return refuse('invalid-request');
   if (liveSession.endedAt !== null) return refuse("session-ended");
   if (liveThread.closedAt !== null) return refuse("thread-closed");
-  if (liveSession.ceilingDigest !== who.ceilingDigest || liveThread.ceilingDigest !== who.ceilingDigest) return refuse("ceiling-changed");
+  if (!who.acceptsCeiling(liveSession.ceilingDigest) || !who.acceptsHistory(liveThread.ceilingDigest)) return refuse("ceiling-changed");
   const digest = createHash("sha256").update(JSON.stringify([thread.id, message, input.context ?? null, ...(input.replyImage === undefined ? [] : [input.replyImage]),
     ...(input.attachmentFiles === undefined ? [] : [{ attachments: createHash("sha256").update(JSON.stringify(input.attachmentFiles)).digest("hex") }])])).digest("hex");
   const receipt = handoff !== undefined || request === undefined ? null : store.leadRequestReceipt(session.id, request);
@@ -636,6 +636,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   const view = leadViewContextFor(store, who);
   const buildContextSnapshot = (at: Date, excludeMemoryMessageId?: number) => leadContextData(store, who.repos, at, {
     owner: who.name,
+    projectOnly: who.scope === "restricted",
     thread: thread.id,
     ...(input.updateTasks ? { updateTasks: input.updateTasks } : { query: message }),
     ...(excludeMemoryMessageId === undefined ? {} : { excludeMemoryMessageId }),
@@ -809,7 +810,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       : { ok: false as const, reason: "request-changed" as const };
     const opened = store.openLeadTurn(
       {
-        approver: who.name,
+        approver: who.name, principal: who,
         session: session.id,
         thread: thread.id,
         credentialKey,

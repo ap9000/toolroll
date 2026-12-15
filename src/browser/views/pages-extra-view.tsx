@@ -9,6 +9,7 @@ import {
   KGroup, KIcon, KInfoLine, KInput, KLinkButton, KLinkSeg, KNote, KNotice, KNotFound, KPageHeader,
   KPhoneHeader, KRadios, KRow, KSelect, KSlots, KTextarea,
 } from "../ui/kit/index.js";
+import { Command } from "../first-run.js";
 import { ActionCards } from "../chat-cards.js";
 import { CoordinatorProposalCard, FormToken, PostForm, ReauthProof, StepUpField } from "../ui/index.js";
 import { threadWhen, whenTitle } from "./when.js";
@@ -2240,20 +2241,16 @@ export function ChatFallbackView({ view }: { view: BrowserChatFallbackView }) {
           d.code === "demo" ? (
             <div className="card" id="latest">
               <p><strong>Chat isn’t available in demo mode</strong></p>
-              <p className="meta">Demo data never contacts an external model. Start Toolroll with a real project to use chat: <code>{view.startCommand}</code> in your repository.</p>
+              <p>Run this in your project folder to start Toolroll.</p>
+              <Command command={view.startCommand} />
             </div>
-          ) : d.code === "unconfigured" ? (
+          ) : d.code === "unconfigured" || d.code === "unpriced" || d.code === "no-key" ? (
             <div className="card" id="latest" data-lead-off="">
-              <p><strong>The lead is off.</strong></p>
-              <p className="meta">{d.canManage ? <>Turn it on in <a href="/settings/lead">Settings → Lead</a>.</> : "An approver can turn it on."}</p>
-            </div>
-          ) : d.code === "unpriced" || d.code === "no-key" ? (
-            <div className="card" id="latest">
-              <p><strong>The lead can’t run yet.</strong></p>
-              <p className="meta">{d.why}{d.canManage && <> · <a href="/settings/lead">Settings → Lead</a></>}</p>
+              <p>{d.why}</p>
+              {d.canManage && <KLinkButton href="/settings/lead" label="Lead settings" />}
             </div>
           ) : (
-            <div className="card" id="latest"><p><strong>Chat is off.</strong></p><p className="meta">{d.why}</p></div>
+            <div className="card" id="latest"><p>{d.why}</p>{d.canManage && <a className="button-link" href="/projects">Open projects</a>}</div>
           )
         )}
       </div>
@@ -2266,7 +2263,8 @@ export function ChatFallbackView({ view }: { view: BrowserChatFallbackView }) {
       {!view.canManage && (
         <div className="card chat-readonly">
           <strong>Read-only view</strong>
-          <p className="meta">An approver can start the unified conversation and confirm its proposed actions. You can still open every live card and project board here.</p>
+          <p>Only approvers can send messages.</p>
+          <KLinkButton href="/people" label="Find an approver" />
         </div>
       )}
       {view.canManage && view.mint !== null && (

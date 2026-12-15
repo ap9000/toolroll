@@ -7,6 +7,7 @@
  * person may read, scoped per project and audience. Nothing here calls a
  * model; the backward pass that proposes edits lives in memory-pass.ts.
  */
+import { ALL_PROJECTS_HISTORY, personalHistory } from './principal.js';
 import { createHash } from 'node:crypto';
 import type { z } from 'zod';
 import { currentActor } from './actor.js';
@@ -294,12 +295,17 @@ function runMemoryQuery(store: Store, args: { actor: string; repos: readonly str
     scopes = ['project', `approver:${args.actor}`, ...conversations];
   }
   const limit = Math.min(50, Math.max(1, args.limit));
+  const account = store.accountOf(args.actor);
+  const history = account?.revokedAt === null ? personalHistory(account.generation, account.projects === null ? null : repos) : null;
   const rows = store.handle.prepare(`SELECT kind, ref, repo, scope, title, snippet(memory_search, 5, '[', ']', '…', 24) AS snippet FROM memory_search
     WHERE memory_search MATCH ? AND scope IN (SELECT value FROM json_each(?)) AND (repo='' OR repo IN (SELECT value FROM json_each(?)))
-      AND (kind<>'conversation' OR EXISTS (SELECT 1 FROM lead_message m WHERE m.id=CAST(substr(memory_search.ref, 9) AS INTEGER) AND m.pending=0
+      AND (kind<>'conversation' OR EXISTS (SELECT 1 FROM lead_message m JOIN lead_thread t ON t.id=m.thread
+        WHERE m.id=CAST(substr(memory_search.ref, 9) AS INTEGER) AND m.pending=0
+        AND (memory_search.scope<>? OR (t.approver=? AND (? OR t.ceiling_digest=?)))
         AND (m.text = memory_search.body OR trim(m.text, ' '||char(9)||char(10)||char(13)) = memory_search.body)))
     ORDER BY bm25(memory_search) LIMIT ?`)
-    .all(args.match, JSON.stringify(scopes), JSON.stringify(repos), limit * 2);
+    .all(args.match, JSON.stringify(scopes), JSON.stringify(repos),
+      `approver:${args.actor}`, args.actor, Number(history === ALL_PROJECTS_HISTORY), history, limit * 2);
   // One hit per entry and place: a message indexed before it waited and again when its turn took it counts once.
   const seen = new Set<string>();
   return rows.filter(row => { const key = `${row['kind']}\u0000${row['ref']}\u0000${row['repo']}\u0000${row['scope']}`; return !seen.has(key) && seen.add(key) !== undefined; }).slice(0, limit)

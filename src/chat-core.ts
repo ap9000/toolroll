@@ -343,6 +343,18 @@ export class ChatCore {
 
   // ---- small facts ------------------------------------------------------------------------------------------------
 
+  // A personal session can outlive its project set. Pin each delayed reply to the turn that
+  // produced it, including after restart. Older events used their session's exact digest.
+  pinReplyCeiling(installation: string, event: string | number, session: string, current: string, now: Date): void {
+    const key = `reply-projects:${event}`;
+    if (current !== session) this.setMeta(installation, key, current, now);
+    else if (this.meta(installation, key) !== null) this.deleteMeta(installation, key);
+  }
+
+  replyCeiling(installation: string, event: string | number, fallback: string): string {
+    return this.meta(installation, `reply-projects:${event}`) ?? fallback;
+  }
+
   /** Small transport facts an app must remember per chat (a Teams service URL). Never credentials. */
   meta(installation: string, key: string): string | null {
     return str(this.prepare("SELECT value FROM chat_meta WHERE provider = :provider AND installation = ? AND key = ?").get(installation, key)?.["value"]);

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "ac36a00466e79a86f7c0e4e81af77de40719257ba366f106730b31f5bb39f84e";
+    "e8d0c08385c265c2caeaa2c09e79ef7afa4c3f4e37fa86c2e02843927eb7979a";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -1403,6 +1403,8 @@ pub struct LeadChat {
     pub session: Option<i64>,
     pub lead_name: String,
     pub can_send: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery: Option<String>,
     pub problem: Option<String>,
     pub project: Option<String>,
     pub busy: bool,

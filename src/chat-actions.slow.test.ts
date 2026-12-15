@@ -714,6 +714,13 @@ describe("shared chat action lifecycle", () => {
     expect(store.getTask(id)?.state).toBe("cancelled");
     expect(confirm(action)).toMatchObject({ ok: false, reason: "not-pending" });
   });
+  test("a project token cannot mint a review from a legacy personal thread with the same projects", () => {
+    const id = proposal("task_cancel", { task: task() });
+    const limited = verifyApproverStanding(store, who.name, who.generation, who.repos, "restricted");
+    if (!limited.ok) throw Error(limited.reason);
+    expect(() => mintSharedActionReview(store, limited.who, id, root, now)).toThrow();
+  });
+
   test("review receipts cannot be reused for another proposal", () => {
     const one = proposal("task_cancel", { task: task() }),
       two = proposal("task_cancel", { task: task() }),

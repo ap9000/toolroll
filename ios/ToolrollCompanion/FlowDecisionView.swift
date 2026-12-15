@@ -157,7 +157,6 @@ struct FlowDecisionView: View {
         .padding(.top, 12)
         .padding(.bottom, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(ToolrollTheme.isSystemTheme ? AnyShapeStyle(.bar) : AnyShapeStyle(ToolrollTheme.paper))
     }
 
     private func noteField(_ placeholder: String) -> some View {

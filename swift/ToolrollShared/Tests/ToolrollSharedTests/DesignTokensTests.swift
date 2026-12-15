@@ -45,6 +45,8 @@ import SwiftUI
                 let primary = NSColor(DesignTokens.textPrimary).usingColorSpace(.sRGB)!
                 let tint = NSColor(colors.tint).usingColorSpace(.sRGB)!
                 if theme != .system {
+                    let composer = NSColor(colors.composerFill(appearance == .aqua ? .light : .dark)).usingColorSpace(.sRGB)!
+                    #expect(contrast(composer, window) >= 1.08, "\(theme) \(appearance) composer and attach circle")
                     #expect(window != cell)
                     #expect(cell != raised)
                     for surface in [window, cell, raised, field] {
@@ -84,3 +86,30 @@ import ToolrollShared
     model.later()
     #expect(!model.customizing && model.value == AppearancePreference())
 }
+
+#if os(iOS)
+import UIKit
+import SwiftUI
+
+@Test @MainActor func composerSurfaces() {
+    for theme in Theme.allCases {
+        let colors = theme.colors
+        for scheme in [ColorScheme.light, .dark] {
+            let traits = UITraitCollection(userInterfaceStyle: scheme == .light ? .light : .dark)
+            traits.performAsCurrent {
+                func rgb(_ color: Color) -> (Double, Double, Double, Double) {
+                    var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+                    #expect(UIColor(color).resolvedColor(with: traits).getRed(&r, green: &g, blue: &b, alpha: &a))
+                    return (r, g, b, a)
+                }
+                let (wr, wg, wb, _) = rgb(colors.surfaceWindow)
+                let (cr, cg, cb, _) = rgb(colors.surfaceCell)
+                let (r, g, b, a) = rgb(colors.composerFill(scheme))
+                let window = ToolrollColor.relativeLuminance(r: wr, g: wg, b: wb)
+                let fill = ToolrollColor.relativeLuminance(r: a*r + (1-a)*cr, g: a*g + (1-a)*cg, b: a*b + (1-a)*cb)
+                #expect((max(fill, window) + 0.05) / (min(fill, window) + 0.05) >= 1.08)
+            }
+        }
+    }
+}
+#endif

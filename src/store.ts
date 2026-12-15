@@ -1,3 +1,4 @@
+import { ALL_PROJECTS_HISTORY, historyIncludesProject, reproveApprover, type VerifiedApprover } from "./principal.js";
 import { resultRowsOf } from "./sqlite-telemetry.js";
 import { queueSlot } from "./lead-queue-order.js";
 import { hostedLeaseHeld, isEngineOwnedHost, openRunAttempts, runOccupancyProblem } from "./host-custody.js";
@@ -551,6 +552,8 @@ export type LeadSession = {
  * project, one project, or one task (keyed by its root id). */
 export type LeadThreadScope = { kind: "lead" } | { kind: "project"; key: string } | { kind: "task"; key: string };
 export const LEAD_THREAD: LeadThreadScope = { kind: "lead" };
+
+export class LeadAccessChanged extends Error {}
 export type LeadThread = { id: number; approver: string; ceilingDigest: string; openedAt: string; lastTurnAt: string | null; closedAt: string | null; scope: LeadThreadScope };
 /** A thread as the chat list shows it: its scope and its latest message. */
 export type LeadThreadSummary = LeadThread & { lastMessageAt: string | null; lastMessage: string | null; messages: number };
@@ -11811,27 +11814,33 @@ export class Store {
     });
   }
 
-  /** The live thread for this approver and scope under THIS ceiling; a
-   * thread under another ceiling is closed first (ruling 9) — the surface
-   * says why. The lead conversation is the default scope. */
-  openLeadThread(approver: string, ceilingDigest: string, now: Date, scope: LeadThreadScope = LEAD_THREAD): { thread: LeadThread; ceilingChanged: boolean } {
+  /** Only a change to a limited principal's ceiling replaces a personal thread. */
+  openLeadThread(approver: string, ceiling: string | VerifiedApprover, now: Date, scope: LeadThreadScope = LEAD_THREAD): { thread: LeadThread; ceilingChanged: boolean } {
     const key = scope.kind === "lead" ? null : scope.key;
     return this.transact(() => {
-      const live = this.getOne("SELECT * FROM lead_thread WHERE approver = ? AND scope_kind = ? AND scope_key IS ? AND closed_at IS NULL AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread=lead_thread.id) ORDER BY id DESC LIMIT 1", approver, scope.kind, key);
-      let ceilingChanged = false;
-      if (live !== undefined && String(live["ceiling_digest"]) !== ceilingDigest) {
-        this.runSql("UPDATE lead_thread SET closed_at = ? WHERE id = ?", now.toISOString(), Number(live["id"]));
-        this.runSql("UPDATE lead_proposal SET state = 'expired', resolved_at = ? WHERE thread = ? AND state IN ('drafting','pending')", now.toISOString(), Number(live["id"]));
-        ceilingChanged = true;
-      } else if (live !== undefined) return { thread: readLeadThread(live), ceilingChanged: false };
+      const thread = this.liveLeadThreadFor(approver, scope);
+      const person = typeof ceiling === "string" ? null : ceiling;
+      if (person && (person.name !== approver || !reproveApprover(this, person).ok)) throw new LeadAccessChanged("Chat access changed.");
+      const ceilingDigest = typeof ceiling === "string" ? ceiling : ceiling.history;
+      // Legacy fixtures may create ordinary set hashes, never protected histories.
+      if (!person && (ceilingDigest === ALL_PROJECTS_HISTORY || ceilingDigest.includes(":"))) throw new LeadAccessChanged("Chat access changed.");
+      if (thread) {
+        if (person ? person.acceptsHistory(thread.ceilingDigest) : thread.ceilingDigest === ceilingDigest) {
+          if (person?.allProjects && thread.ceilingDigest !== ceilingDigest) {
+            this.runSql("UPDATE lead_thread SET ceiling_digest=? WHERE id=?", ceilingDigest, thread.id);
+            thread.ceilingDigest = ceilingDigest;
+          }
+          return { thread, ceilingChanged: false };
+        }
+        // Only a limited account whose registry changed can replace its own history.
+        if (person ? person.scope !== "personal" : thread.ceilingDigest === ALL_PROJECTS_HISTORY || thread.ceilingDigest.includes(":")) throw new LeadAccessChanged("Chat access changed.");
+        this.runSql("UPDATE lead_thread SET closed_at = ? WHERE id = ?", now.toISOString(), thread.id);
+        this.runSql("UPDATE lead_proposal SET state = 'expired', resolved_at = ? WHERE thread = ? AND state IN ('drafting','pending')", now.toISOString(), thread.id);
+      }
       const inserted = this.runSql("INSERT INTO lead_thread (approver, ceiling_digest, opened_at, scope_kind, scope_key) VALUES (?, ?, ?, ?, ?)", approver, ceilingDigest, now.toISOString(), scope.kind, key);
-      const row = this.getOne("SELECT * FROM lead_thread WHERE id = ?", Number(inserted.lastInsertRowid));
-      const thread = readLeadThread(row as Record<string, unknown>);
-      // Lead plan approvals made while no lead thread was open: their one-line notes, once (lead-plan-approval.ts).
-      // A task's own thread catches up on that task's approval only.
-      if (scope.kind === "lead") deliverPendingLeadPlanNotes(this, approver, thread.id, now);
-      else if (scope.kind === "task") deliverPendingLeadPlanNotes(this, approver, thread.id, now, scope.key);
-      return { thread, ceilingChanged };
+      const opened = this.getLeadThread(Number(inserted.lastInsertRowid))!;
+      if (scope.kind !== "project") deliverPendingLeadPlanNotes(this, opened, now);
+      return { thread: opened, ceilingChanged: thread !== null };
     });
   }
 
@@ -11847,7 +11856,9 @@ export class Store {
   replacedLeadThread(current: LeadThread): LeadThread | null {
     if (current.scope.kind !== "lead") return null;
     const row = this.getOne(`SELECT * FROM lead_thread WHERE approver = ? AND scope_kind = 'lead' AND scope_key IS NULL AND id < ? AND closed_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread=lead_thread.id) ORDER BY id DESC LIMIT 1`, current.approver, current.id);
-    if (row === undefined || String(row["ceiling_digest"]) === current.ceilingDigest) return null;
+    // An all-projects history never ends because the registry changed. A deliberate
+    // New conversation keeps its words under Earlier only.
+    if (row === undefined || row["ceiling_digest"] === ALL_PROJECTS_HISTORY || row["ceiling_digest"] === current.ceilingDigest) return null;
     const previous = readLeadThread(row);
     return !this.exists("SELECT 1 FROM lead_message WHERE thread = ? LIMIT 1", previous.id) ? null : previous;
   }
@@ -12689,6 +12700,21 @@ export class Store {
     });
   }
 
+  /** A background note is optional. Recheck its exact personal destination and project under the write lock. */
+  appendLeadNote(thread: LeadThread | null, repo: string | null, text: string, now: Date, activity: string | null = null): boolean {
+    if (!thread || !repo) return false;
+    try {
+      return this.transact(() => {
+        const live = this.liveLeadThreadFor(thread.approver, thread.scope), owner = this.accountOf(thread.approver);
+        if (live?.id !== thread.id || owner?.role !== "approver" || owner.revokedAt !== null
+          || !historyIncludesProject(live.ceilingDigest, owner, repo)) return false;
+        if (activity && this.exists("SELECT 1 FROM lead_message WHERE thread=? AND activity=?", live.id, activity)) return false;
+        this.appendLeadMessage({ thread: live.id, turn: null, role: "assistant", text, activity }, now);
+        return true;
+      });
+    } catch { return false; }
+  }
+
   /** `pending`: a queued message (personal or team) that waits for its turn — out of the model's history until the
    * admission that binds it clears the flag in the same statement (v128). */
   appendLeadMessage(message: { thread: number; turn: number | null; role: "operator" | "assistant"; text: string; activity?: string | null; pending?: boolean }, now: Date): number {
@@ -12873,6 +12899,7 @@ export class Store {
    */
   openLeadTurn(
     args: { approver: string; session: number; thread: number; credentialKey: string; reservedMicrousd: number | ((remaining: number) => number); dailyTurns: number; weeklyCeilingMicrousd: number; deadlineMs: number; provider?: string;
+      principal?: VerifiedApprover;
       /** The personal queue claim this turn runs (lead-queue.ts): the only admission the backlog lets through. */
       queueClaim?: { message: number; runner: string; generation: number };
       /** A running quick reply in the same session/thread atomically handing off this operator message to main as a new reply. */
@@ -12890,7 +12917,11 @@ export class Store {
       if (session.approver !== args.approver || (teamBinding ? !this.teamMateThreadAllows(args.thread,args.approver,session.approverGeneration) : thread.approver !== args.approver || this.exists("SELECT 1 FROM team_conversation WHERE thread=?", args.thread)) || session.credentialKey !== args.credentialKey) {
         return { ok: false as const, reason: "not-yours" as const };
       }
-      if (thread.closedAt !== null || (!teamBinding && thread.ceilingDigest !== session.ceilingDigest)) return { ok: false as const, reason: "thread-closed" as const };
+      const who = args.principal;
+      if (who && (who.name !== args.approver || who.generation !== session.approverGeneration ||
+          (teamBinding && who.allProjects) || !reproveApprover(this, who).ok)) return { ok: false as const, reason: "not-yours" as const };
+      if (thread.closedAt !== null || (who ? !who.acceptsHistory(thread.ceilingDigest) || !who.acceptsCeiling(session.ceilingDigest)
+          : !teamBinding && thread.ceilingDigest !== session.ceilingDigest)) return { ok: false as const, reason: "thread-closed" as const };
       this.spendCache = null; // Read other connections’ reservations under this write lock.
       // v105: a monthly budget this turn counts toward (the person's, the thread's project's or task's project's,
       // everything), used up; a subscription chat costs nothing extra.

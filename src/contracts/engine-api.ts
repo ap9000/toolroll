@@ -704,6 +704,7 @@ export const leadChatSchema = z.object({
   session: z.number().int().nullable(),
   leadName: z.string(),
   canSend: z.boolean(),
+  recovery: z.enum(["demo", "lead", "projects", "people", "chat"]).optional(),
   problem: z.string().nullable(),
   project: z.string().nullable(),
   busy: z.boolean(),

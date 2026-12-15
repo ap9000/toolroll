@@ -13398,6 +13398,7 @@ async function chatCommand(flags: Map<string, string | true>, context: Context):
     json,
     credentials,
     repos,
+    explicitRepos: !!context.repoList?.length,
     say: text(flags, "say"),
     end: flags.has("end"),
     ...(flags.has("follow") || flags.has("no-follow") ? { follow: flags.has("follow") && !flags.has("no-follow") } : {}),

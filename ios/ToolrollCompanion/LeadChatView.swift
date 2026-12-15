@@ -136,18 +136,15 @@ struct LeadChatView: View {
     /// The files Files may offer: PDFs, text, Markdown, JSON and logs.
     private static let fileTypes: [UTType] = [.pdf, .plainText, .json, .text] + [UTType(filenameExtension: "md"), UTType(filenameExtension: "log")].compactMap { $0 }
 
-    var body: some View {
+    private var navigation: some View {
         NavigationStack(path: $path) {
-            let leadSurface = ToolrollTheme.isSystemTheme ? ToolrollTheme.content : ToolrollTheme.paper
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(leadSurface)
-                .softTopScrollEdge(leadSurface)
+                .softTopScrollEdge()
                 // A tap anywhere on the conversation (or its empty, loading or offline state) puts the keyboard away,
                 // as in Messages. Simultaneous, so links, cards and buttons still get the same tap.
                 .contentShape(Rectangle())
                 .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
-            .background(ToolrollTheme.paper.ignoresSafeArea())
             .environment(\.showsStaleData, chat.stale)
             .navigationTitle(navigationTitleText)
             .navigationBarTitleDisplayMode(.inline)
@@ -201,6 +198,11 @@ struct LeadChatView: View {
                 }
                 }
             }
+            .navigationDestination(isPresented: $configureLead) {
+                AgentsModelsView(appState: appState, project: modelProject, leadOnly: true, focus: "lead")
+                    .onDisappear { Task { await chat.refresh() } }
+                    .id(appState.chatScope)
+            }
             .navigationDestination(isPresented: $showThreads) {
                 AgentsModelsView(appState: appState, chat: chat)
                     .id(appState.chatScope)
@@ -227,6 +229,10 @@ struct LeadChatView: View {
                 }
             }
         }
+    }
+
+    private var conversationSheets: some View {
+        navigation
         .environment(\.openRoute, { route in
             if case .diff = path.last { path.removeLast() }
             path.append(route)
@@ -311,6 +317,10 @@ struct LeadChatView: View {
                 try await chat.addLead(name: name, projects: projects)
             }
         }
+    }
+
+    var body: some View {
+        conversationSheets
         .task(id: appState.macFeatures) { await chat.loadTeamLeads() }
         .sheet(isPresented: $showNewShell) {
             let store = appState.phoneTerminals
@@ -333,6 +343,8 @@ struct LeadChatView: View {
                 showThreads = false
             }
         }
+        .onChange(of: appState.chatScope) { _, _ in configureLead = false }
+        .onChange(of: showOpenOnMac) { _, showing in if !showing { macDestination = nil } }
         .onChange(of: chat.thread) { _, _ in
             if !path.isEmpty { path = [] }
             editingQueue = false
@@ -347,8 +359,15 @@ struct LeadChatView: View {
             activity.isEligibleForPublicIndexing = false
         }
         .confirmationDialog("Open on your Mac", isPresented: $showOpenOnMac, titleVisibility: .visible) {
+            if macDestination != nil { Button("Check again") { Task { await chat.refresh() } } }
             handoffActions(handoffURL)
-        } message: { handoffMessage(handoffURL) }
+        } message: { macDestination.map { Text("Open Toolroll → \($0.name).") } ?? handoffMessage(handoffURL) }
+    }
+
+    private func openOnMac(_ name: String, _ path: String) {
+        dismissKeyboard()
+        macDestination = (name, path)
+        showOpenOnMac = true
     }
 
     @ViewBuilder private func handoffActions(_ url: URL?) -> some View {
@@ -362,6 +381,10 @@ struct LeadChatView: View {
     }
 
     private var handoffURL: URL? {
+        if let destination = macDestination {
+            guard let base = CompanionHandoff.chatURL(consoleUrl: appState.consoleUrl, thread: .lead) else { return nil }
+            return URL(string: destination.path, relativeTo: base)?.absoluteURL
+        }
         if let task = handoffTask { return appState.handoffURL(task: task) }
         return chat.handoffURL
     }
@@ -657,7 +680,6 @@ struct LeadChatView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 12)
-        .background(ToolrollTheme.isSystemTheme ? AnyShapeStyle(.bar) : AnyShapeStyle(ToolrollTheme.paper))
     }
 
     private var endedText: String? {
@@ -675,10 +697,17 @@ struct LeadChatView: View {
         switch chat.phase {
         case .notApprover:
             EmptyChatState(symbol: "person.crop.circle.badge.questionmark", title: "Only approvers chat with the lead",
-                           message: "The lead talks with approvers. Ask an approver to change your role.")
+                           message: "Ask an operator to change your role.") {
+                Button("People on Mac") { openOnMac("People", "/people") }.buttonStyle(RecoveryButtonStyle())
+            }
         case .unsupported:
             EmptyChatState(symbol: "arrow.down.circle", title: "Update Toolroll on your Mac",
-                           message: "Update Toolroll on your Mac to talk to the lead from this \(CompanionDeviceName.current).")
+                           message: "This Mac doesn’t support phone chat yet.") {
+                Button("Check for updates") {
+                    if appState.supportsUpdates { appState.updateSheetMac = appState.activeMacID }
+                    else { openOnMac("Settings → Updates", "/settings/updates") }
+                }.buttonStyle(RecoveryButtonStyle())
+            }
         case .failed(let message) where chat.chat == nil:
             EmptyChatState(symbol: "exclamationmark.bubble", title: "Couldn't open this conversation", message: message) {
                 Button("Try again") { Task { await chat.refresh() } }
@@ -879,6 +908,49 @@ struct LeadChatView: View {
 
     // MARK: Composer
 
+    private struct RecoveryButtonStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.foregroundStyle(Color.accentColor)
+                .frame(minHeight: 44).contentShape(Rectangle())
+                .opacity(configuration.isPressed ? 0.6 : 1)
+        }
+    }
+
+    private var modelProject: String {
+        if case .project(let id) = chat.thread { return id }
+        return "all"
+    }
+
+    @State private var configureLead = false
+    @State private var macDestination: (name: String, path: String)?
+
+    @ViewBuilder private var recoveryButton: some View {
+        Group {
+            if !appState.canRunActions {
+                Button("Reconnect") {
+                    Task {
+                        _ = await appState.reconnect(quiet: false)
+                        await chat.refresh()
+                    }
+                }
+            } else if chat.chat?.recovery == "lead", appState.supportsModels {
+                Button("Choose model") { dismissKeyboard(); configureLead = true }
+            } else if chat.chat?.recovery == "demo" {
+                if appState.isDemoMode { Button("Exit demo") { appState.exitDemoMode() } }
+                else { Button("Start on Mac") { openOnMac("Chat", "/chat") } }
+            } else if chat.chat?.recovery == "projects" {
+                Button("Projects on Mac") { openOnMac("Projects", "/projects") }
+            } else if chat.chat?.recovery == "lead" {
+                Button("Settings on Mac") { openOnMac("Settings → Chat", "/settings/lead") }
+            } else if chat.chat?.problem == nil {
+                Button("Refresh") { Task { await chat.refresh() } }
+            }
+        }
+        .font(.callout.weight(.medium))
+        .fixedSize(horizontal: false, vertical: true)
+        .buttonStyle(RecoveryButtonStyle())
+    }
+
     @ViewBuilder
     private var composerArea: some View {
         if chat.phase != .notApprover && chat.phase != .unsupported {
@@ -892,7 +964,6 @@ struct LeadChatView: View {
                 ChatComposer(
                     text: $chat.draft,
                     canSend: chat.canSendNow,
-                    caption: chat.composerCaption,
                     placeholder: chat.thread == .lead ? "Message the lead" : "Ask about this task",
                     attachments: chat.attachments,
                     canAttach: chat.canAttach,
@@ -903,11 +974,22 @@ struct LeadChatView: View {
                     onRetryAttachment: { chat.retryAttachment($0) },
                     onSend: { chat.send() }
                 )
+                if let caption = chat.composerCaption {
+                    ViewThatFits(in: .horizontal) {
+                        HStack {
+                            Text(caption).foregroundStyle(ToolrollTheme.muted).fixedSize()
+                            Spacer(minLength: 8)
+                            recoveryButton
+                        }
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(caption).foregroundStyle(ToolrollTheme.muted).fixedSize(horizontal: false, vertical: true)
+                            recoveryButton
+                        }
+                    }
+                    .font(.footnote)
+                }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
-            .padding(.bottom, 8)
-            .background(ToolrollTheme.paper)
+            .composerDock()
         }
     }
 }

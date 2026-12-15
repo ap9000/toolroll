@@ -40,12 +40,14 @@ struct ChatCardView: View {
                     .foregroundStyle(ToolrollTheme.ink)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier(stateWord?.tone == .needs ? "chat.card.waiting" : "chat.card.title")
                 if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
-                if let word = stateWord {
+                // A waiting card already shows its button; only a changed state needs a word.
+                if let word = stateWord, word.tone != .needs {
                     Text(word.text)
                         .font(.caption)
                         .foregroundStyle(ToolrollTheme.muted)
-                        .accessibilityIdentifier(word.tone == .needs ? "chat.card.waiting" : "chat.card.state")
+                        .accessibilityIdentifier("chat.card.state")
                 }
             }
             if card.truncated {
@@ -71,7 +73,9 @@ struct ChatCardView: View {
             outcomeLine
             controls
         }
-        .padding(14)
+        // The buttons' tap height already leaves room under the last row.
+        .padding([.top, .horizontal], 14)
+        .padding(.bottom, card.truncated || (pending && !outcomeIsDone && canAct) ? 4 : 14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(ToolrollTheme.isSystemTheme ? ToolrollTheme.raised : ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .discardingLinks()
@@ -82,7 +86,7 @@ struct ChatCardView: View {
             Button("Stop task", role: .destructive) { onConfirm?() }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Pauses this task once the run acknowledges the stop. Saved work stays on your Mac and other tasks keep running.")
+            Text("Stops when the agent confirms. Its work is kept, and other tasks keep running.")
         }
     }
 

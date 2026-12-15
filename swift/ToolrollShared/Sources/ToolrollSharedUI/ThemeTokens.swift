@@ -87,6 +87,13 @@ public enum ToolrollColor {
     }
 }
 
+public extension ThemeColors {
+    /// The attach circle uses the window again inside the field.
+    func composerFill(_ scheme: ColorScheme) -> Color {
+        scheme == .light ? surfaceCell : surfaceField
+    }
+}
+
 #if os(macOS)
 public extension ThemeColors {
     /// Local workspace overrides leave the terminal, syntax and action palettes intact.

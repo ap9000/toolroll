@@ -200,9 +200,9 @@ export function useWorkspace(initial: BrowserWorkspace) {
     page.view?.kind === "library" || page.view?.kind === "library-item") && !page.sensitive;
   // On a sensitive page no room opens at all (live.ts setLiveQuiet, set by WorkspaceApp), whatever this follows.
   const followsWorkspace = Boolean(page.conversation || page.refreshSeconds || livePage);
-  const check = useCallback(async (force = true, retry = false): Promise<void> => {
+  const check = useCallback(async (force = true, retry = false, manual = false): Promise<void> => {
     clearRefreshRetry();
-    if (!mounted.current || state.current.stale || provisional.current || !(followsWorkspace || liveTask) || !canRefreshWorkspace()) return;
+    if (!mounted.current || state.current.stale || provisional.current || !(followsWorkspace || liveTask) || (!manual && !canRefreshWorkspace())) return;
     // A send, a nudge or an explicit refresh during a read runs immediately afterward,
     // rather than lose its receipt check or start an overlapping request.
     if (polling.current) { refreshQueued.current = true; return; }
@@ -213,6 +213,7 @@ export function useWorkspace(initial: BrowserWorkspace) {
     try {
       const read = await readWorkspace(state.current.workspace, asked, fetch, { etag: refreshTag.current, force });
       if (!mounted.current || gen !== generation.current) return;
+      if (manual) setOffline(false);
       // A receipt query is a different representation from the ordinary view.
       refreshTag.current = asked ? null : read.etag;
       if (read.kind === "unchanged") {
@@ -236,7 +237,7 @@ export function useWorkspace(initial: BrowserWorkspace) {
         if (state.current.workspace.conversation?.sessionId === 0 && sendLatch.current) return;
         state.current.stale = true;
         setStale(true);
-        setNotice("This conversation changed or ended. Reconnect to continue with your draft.");
+        setNotice("This conversation changed or ended.");
         return;
       }
       const received = receiveDraft(state.current.draft, asked, next.receipt);
@@ -314,7 +315,7 @@ export function useWorkspace(initial: BrowserWorkspace) {
     event.preventDefault();
     const current = state.current;
     // A reply in progress no longer blocks a send: the server queues it (docs/plans/lead-message-queue.md).
-    if (sendLatch.current || current.stale || provisional.current || navigator.onLine === false || current.draft.pending || (!current.draft.text.trim() && (current.draft.attachments?.length ?? 0) === 0)) return "skipped";
+    if (sendLatch.current || current.stale || provisional.current || offline || current.draft.pending || (!current.draft.text.trim() && (current.draft.attachments?.length ?? 0) === 0)) return "skipped";
     const next = submitDraft(current.draft);
     if (!next.pending) return "skipped";
     sendLatch.current = true;
@@ -697,7 +698,7 @@ function useTaskThreadChat(controller: ReturnType<typeof useWorkspace>): ThreadC
   if (!active || chat === null) return null;
   // A reply in progress doesn't disable sending: the next message waits in the lead queue.
   const disabled = sending || stale || offline || draft.pending !== null || !draft.text.trim();
-  const delivery = offline ? "Offline. Your draft stays in this tab." : sending ? "Sending…" : (busy && stopError) || notice;
+  const delivery = offline ? "Offline. Your draft stays in this tab." : sending ? "Sending…" : stale ? notice || "Conversation changed." : (busy && stopError) || notice || (draft.pending ? "Checking delivery…" : "");
   const hint = TASK_MODES.find(one => one.id === mode)!.hint;
   return {
     entries: chat.messages.map(message => ({ key: `message-${message.id}`, at: message.createdAt,
@@ -720,7 +721,7 @@ function useTaskThreadChat(controller: ReturnType<typeof useWorkspace>): ThreadC
       {(busy || live !== null) && <LiveReplyBubble live={live} leadName={workspace.leadName ?? "Toolroll"} />}
       {!busy && live === null && chat.failure && <p className="so-live-failed" role="alert" data-lead-failed>{chat.failure}</p>}
       {delivery && <div className="so-connection" role={stale ? "alert" : "status"}><span>{delivery}</span>
-        {stale ? <ViewButton variant="secondary" size="sm" onClick={controller.reconnect}>Reconnect</ViewButton> : !sending && !offline && <ViewButton variant="ghost" size="sm" onClick={() => { void controller.check(); }}>Check again</ViewButton>}
+        {stale ? <ViewButton variant="secondary" size="sm" onClick={controller.reconnect}>Reconnect</ViewButton> : !sending && <ViewButton variant="ghost" size="sm" onClick={() => { void controller.check(true, false, true); }}>Check again</ViewButton>}
       </div>}
       <PostForm onSubmit={event => { void controller.send(event, mode); }} action="/chat" data-workspace-composer data-task-composer aria-busy={sending}
         className="so-task-composer-box rounded-[28px] border border-transparent bg-composer px-4 pb-2.5 pt-3 transition-[border-color] duration-100 phone:px-3">
@@ -1029,7 +1030,7 @@ export function WorkspaceApp({ initial }: { initial: BrowserWorkspace }) {
       {!desk && isChat && !hasWork && !workspace.team && workspace.sharedThreadsHref &&
         <KLinkButton variant="ghost" className="min-h-11 shrink-0 self-start" lead="chat" href={workspace.sharedThreadsHref} label="Shared threads" />}
       <main id="workspace-main" className="so-main-content" tabIndex={-1}><ViewBoundary key={epoch} name={workspace.navigation.find(item => item.active)?.label ?? "This view"}>
-        {workspace.team ? <TeamChat initial={workspace.team} user={workspace.user} csrf={workspace.csrf} onSnapshot={setTeamSnapshot} /> : workspace.conversation && !docked && taskView === null ? <LeadChat controller={controller} /> : <div className="so-page-content" data-workspace-page><DemoNotice demo={demo} />{isChat && workspace.firstRun && <FirstRun firstRun={workspace.firstRun} />}{workspace.view ? <ViewHost view={workspace.view} csrf={workspace.csrf} taskChat={taskChat} taskDetails={false} workspace={workspace} onBoard={setBoard} /> : null}</div>}
+        {workspace.team ? <TeamChat canConfigure={!!workspace.canConfigureLead} initial={workspace.team} user={workspace.user} csrf={workspace.csrf} onSnapshot={setTeamSnapshot} /> : workspace.conversation && !docked && taskView === null ? <LeadChat controller={controller} /> : <div className="so-page-content" data-workspace-page><DemoNotice demo={demo} />{isChat && workspace.firstRun && <FirstRun firstRun={workspace.firstRun} />}{workspace.view ? <ViewHost view={workspace.view} csrf={workspace.csrf} taskChat={taskChat} taskDetails={false} workspace={workspace} onBoard={setBoard} /> : null}</div>}
       </ViewBoundary></main>
     </div>
     {docked && <aside key={`ask-${epoch}`} className="so-supporting-panel so-ask-panel" data-workspace-detail aria-label="Ask">

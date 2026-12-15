@@ -28,7 +28,7 @@ import { PlanSheet } from "./plan-sheet.js";
 import { PostForm, ReauthProof } from "./post-form.js";
 
 const sentenceCase = (words: string): string => words === "" ? "" : words.charAt(0).toUpperCase() + words.slice(1);
-const CHAT_STOP_DETAIL = "Pauses this task once the run acknowledges the stop. Saved work remains; other tasks continue.";
+const CHAT_STOP_DETAIL = "Stops when the agent confirms. Its work is kept, and other tasks keep running.";
 const safeWebUrl = (url: string | null): string | null => url !== null && /^https?:\/\//i.test(url) ? url : null;
 
 const MILESTONE_STATE_WORDS: Record<MilestoneProgressView["state"], string> = {

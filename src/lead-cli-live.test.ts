@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
 import { addApprover } from "./scope.js";
+import { verifyApproverStanding } from "./principal.js";
+import { fileTaskProposal } from "./proposal.js";
 import { runLeadCli } from "./lead-cli.js";
 import type { SubscriptionLeadRequest, SubscriptionLeadRunner } from "./subscription-chat.js";
 import { displayWidth, LIVE_TERMINAL_ROWS, startTerminalLive, wrapRows, type TerminalLiveOutput } from "./lead-cli-live.js";
@@ -69,6 +71,66 @@ describe("toolroll chat in a terminal (responsive chat slice 4)", () => {
     requests.push(request);
     return { ok: true, answer: { text, calls: [], tokensIn: 10, tokensOut: 5, reportedCostMicrousd: null } };
   };
+  test.each(["full", "limited"])("--repo confirm commits without reading or creating a task chat (%s)", async access => {
+    if (access === "limited") {
+      store.saveApprover("admin", "h".repeat(64), T0);
+      expect(store.setAccountProjects("alex", [repo, "/other"], "admin", T0).ok).toBe(true);
+    }
+    const actor = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [repo], "personal");
+    if (!actor.ok) throw Error(actor.reason);
+    expect(fileTaskProposal(store, { id: "t-1", title: "Review totals", repo, filedVia: "cli" }, T0).ok).toBe(true);
+    const task = { kind: "task", key: "t-1" } as const;
+    const prior = access === "full" ? store.openLeadThread("alex", actor.who, T0, task).thread : null;
+    if (prior) store.appendLeadMessage({ thread: prior.id, turn: null, role: "assistant", text: "Private task details" }, T0);
+    const lines: string[] = [];
+    let step = 0;
+    const subscriptionRunner: SubscriptionLeadRunner = async () => ({ ok: true, answer: {
+      text: "Pause this task?", calls: step++ ? [] : [{ id: "h1", name: "propose_hold", args: { task: "t-1", reason: "wait" } }],
+      tokensIn: 1, tokensOut: 1, reportedCostMicrousd: null } });
+    const result = await runLeadCli({ store, databaseFile: file, write: line => lines.push(line), json: false, credentials: { name: "alex", token },
+      repos: [repo], explicitRepos: true, say: undefined, end: false, ceilingUsd: undefined,
+      seams: { lines: ["Hold t-1", "confirm 1", "quit"], subscriptionRunner, clock: () => T0 } });
+    expect(result.code).toBe(0);
+    expect(store.activeHolds(store.lookupRef("t-1")!.id, T0)).toHaveLength(1);
+    expect(lines.join(" ")).not.toContain("Private task details");
+    expect.soft(store.liveLeadThreadFor("alex", task)?.id).toBe(prior?.id);
+    if (prior) expect(store.listLeadMessages(prior.id, 10)).toMatchObject([{}, { role: "assistant", turn: null, text: expect.stringContaining("wait") }]);
+    const scoped = store.liveLeadThreadFor("alex")!;
+    store.appendLeadMessage({ thread: scoped.id, turn: null, role: "assistant", text: "Same project" }, T0);
+    expect.soft(store.getLeadThread(scoped.id)?.ceilingDigest).toBe(scoped.ceilingDigest);
+    expect(store.openLeadThread("alex", actor.who, T0).thread.id).toBe(scoped.id);
+  });
+
+  test("--repo cannot use or end an unrestricted conversation, even for a matching set", async () => {
+    await chat(false, answering("Private history"));
+    const id = store.liveLeadThreadFor("alex")!.id;
+    const lines: string[] = [];
+    for (const end of [false, true]) {
+      const result = await runLeadCli({ store, databaseFile: file, write: line => lines.push(line), json: false, credentials: { name: "alex", token },
+        repos: [repo], explicitRepos: true, say: undefined, end, ceilingUsd: undefined, seams: { lines: ["proposals", "dismiss 1", "quit"], clock: () => T0 } });
+      expect(result.code).not.toBe(0);
+      expect(store.liveLeadThreadFor("alex")?.id).toBe(id);
+    }
+    expect(lines.join(" ")).not.toContain("Private history");
+  });
+
+  test("--repo refuses cleanly if a full conversation opens during startup", async () => {
+    const full = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [repo], "personal");
+    if (!full.ok) throw Error(full.reason);
+    const result = await runLeadCli({ store, databaseFile: file, json: false, credentials: { name: "alex", token },
+      repos: [repo], explicitRepos: true, say: undefined, end: false, ceilingUsd: undefined, seams: { lines: ["quit"], clock: () => T0 },
+      write: () => { store.openLeadThread("alex", full.who, T0); } });
+    expect(result.reason).toBe("projects");
+    expect(store.liveLeadThreadFor("alex")?.ceilingDigest).toBe(full.who.history);
+  });
+
+  test("interactive end retains its JSON acknowledgement", async () => {
+    const lines: string[] = [];
+    await runLeadCli({ store, databaseFile: file, write: line => lines.push(line), json: true, credentials: { name: "alex", token },
+      repos: [repo], say: undefined, end: false, ceilingUsd: undefined, seams: { lines: ["end"], clock: () => T0 } });
+    expect(JSON.parse(lines.at(-1)!)).toMatchObject({ ok: true, ended: true });
+  });
+
   const chat = async (json: boolean, runner: SubscriptionLeadRunner): Promise<string[]> => {
     const lines: string[] = [];
     await runLeadCli({ store, databaseFile: file, write: line => lines.push(line), json, credentials: { name: "alex", token }, repos: [repo], say: "How is the payout guard going?", end: false, ceilingUsd: undefined, seams: { subscriptionRunner: runner, clock: () => T0 } });

@@ -748,6 +748,7 @@ impl Loop {
                         session: None,
                         lead_name: "Lead".into(),
                         can_send: false,
+                        recovery: None,
                         problem: Some("Lead chat is unavailable for this remote account.".into()),
                         project: None,
                         busy: false,

@@ -4,7 +4,7 @@ import XCTest
 /// Terminals, Settings, and sheets in dark and light mode for every built-in theme (demo mode).
 @MainActor
 final class ThemeSurfacesUITests: JourneyCase {
-    private static let darkThemes = [
+    private static let themes = [
         "system",
         "night-ferry",
         "apricot-press",
@@ -12,10 +12,6 @@ final class ThemeSurfacesUITests: JourneyCase {
         "orchard-blush",
         "salt-air",
         "violet-index",
-    ]
-    private static let lightThemes = [
-        "night-ferry",
-        "system",
     ]
 
     private func captureCoreScreens(theme: String, mode: String, extras: Bool = false) {
@@ -72,7 +68,7 @@ final class ThemeSurfacesUITests: JourneyCase {
         let composer = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
         let field = composer.waitForExistence(timeout: 15) ? composer : app.descendants(matching: .any)["Message"].firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 10), "\(theme) \(mode): Lead composer missing")
-        let newestCard = app.buttons.matching(NSPredicate(format: "label == %@", "More: Plan change")).firstMatch
+        let newestCard = app.buttons.matching(NSPredicate(format: "label == %@", "More: Stop task")).firstMatch
         _ = newestCard.waitForExistence(timeout: 10)
         shot("\(theme)-lead-\(mode)")
 
@@ -101,6 +97,22 @@ final class ThemeSurfacesUITests: JourneyCase {
         }
     }
 
+    func testLeadKeyboardApricotDark() {
+        launch(["--demo", "--theme", "apricot-press", "--scheme", "dark"])
+        let prompt = app.descendants(matching: .any)["work.prompt"].firstMatch
+        XCTAssertTrue(prompt.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        prompt.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        shot("apricot-press-work-keyboard-dark")
+
+        launch(["--demo", "--theme", "apricot-press", "--scheme", "dark", "--lead-tab"])
+        let field = app.descendants(matching: .any)["Message"].firstMatch
+        XCTAssertTrue(field.wait(for: \.isHittable, toEqual: true, timeout: 15))
+        field.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        shot("apricot-press-lead-keyboard-dark")
+    }
+
     func testAllThemesDark() throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone theming") }
         let device = XCUIDevice.shared
@@ -108,7 +120,7 @@ final class ThemeSurfacesUITests: JourneyCase {
         defer { device.appearance = saved }
         device.appearance = .dark
 
-        for theme in Self.darkThemes {
+        for theme in Self.themes {
             captureCoreScreens(theme: theme, mode: "dark", extras: theme == "night-ferry" || theme == "system")
         }
     }
@@ -120,7 +132,7 @@ final class ThemeSurfacesUITests: JourneyCase {
         defer { device.appearance = saved }
         device.appearance = .light
 
-        for theme in Self.lightThemes {
+        for theme in Self.themes {
             captureCoreScreens(theme: theme, mode: "light", extras: theme == "night-ferry" || theme == "system")
         }
     }
@@ -163,7 +175,7 @@ final class ThemeSurfacesUITests: JourneyCase {
         shot("live-switch-work-dark")
 
         app.tabBars.buttons["Lead"].tap()
-        let newestCard = app.buttons.matching(NSPredicate(format: "label == %@", "More: Plan change")).firstMatch
+        let newestCard = app.buttons.matching(NSPredicate(format: "label == %@", "More: Stop task")).firstMatch
         XCTAssertTrue(newestCard.waitForExistence(timeout: 15))
         shot("live-switch-lead-dark")
     }

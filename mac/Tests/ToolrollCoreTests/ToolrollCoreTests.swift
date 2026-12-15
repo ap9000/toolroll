@@ -1324,6 +1324,8 @@ struct ToolrollCoreTests {
         let earlier = try JSONDecoder().decode(LeadChatResponse.self, from: Data(past.utf8))
         #expect(earlier.past?.id == 41)
         #expect(earlier.canSend == false)
+        let setup = Data(#"{"version":1,"room":"chat","messages":[],"canSend":false,"recovery":"projects"}"#.utf8)
+        #expect(try JSONDecoder().decode(LeadChatResponse.self, from: setup).recovery == "projects")
         let older = try JSONDecoder().decode(LeadChatResponse.self, from: Data(#"{"version":1,"room":"chat","messages":[]}"#.utf8))
         #expect(older.earlier.isEmpty && older.past == nil)
         #expect(ToolrollClient.leadChatPath(project: "/r/a b", past: nil) == "/engine/chat?project=/r/a%20b")

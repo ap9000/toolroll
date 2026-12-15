@@ -361,7 +361,7 @@ final class SmokeUITests: XCTestCase {
                 XCTAssertTrue(hint.frame.maxY > top && hint.frame.minY < field.frame.minY, "empty: start hint hidden with the keyboard up")
             } else {
                 // The newest message stays in view above the composer (the conversation is never a blank pane).
-                let last = app.buttons.matching(NSPredicate(format: "label == %@", "More: Plan change")).firstMatch
+                let last = app.buttons.matching(NSPredicate(format: "label == %@", "More: Stop task")).firstMatch
                 XCTAssertTrue(last.frame.minY > app.navigationBars.firstMatch.frame.maxY && last.frame.maxY <= field.frame.minY,
                               "messages: the newest message isn't in view above the composer")
             }

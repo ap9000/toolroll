@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { LeadLiveStep } from "../lead-progress.js";
 import { HIDDEN_KEY_BLOCK, HIDDEN_LINE } from "../live-records.js";
-import type { VerifiedApprover } from "../principal.js";
+import { ceilingDigestOf, verifyApproverStanding } from "../principal.js";
 import { addApprover } from "../scope.js";
 import { openStore, type LeadThreadScope, type Store, type TaskFamily } from "../store.js";
 import { LEAD_LINES, leadLines, leadsStillAdmitted, leadTilesFor } from "./agents-live-lead.js";
@@ -92,15 +92,19 @@ describe("the lead redactor", () => {
 describe("lead tiles: the owner's own turns only", () => {
   let store: Store;
   let liveTurns: Map<number, LiveTurn>;
-  let digest: string | null;
+  let projects: string[] | null;
   const who = (name: string, role: "approver" | "viewer" = "approver"): Who => ({ name, via: "cookie", role, authority: "full", session: {} as Session });
   const families = new Map<string, TaskFamily>();
   const deps = () => ({
     store, liveTurns, managedRepos: () => [REPO, OTHER], visible: (repo: string | null) => repo === REPO || repo === OTHER,
     familyOf: (id: string) => families.get(id) ?? null,
-    leadPrincipal: (one: Who & { via: "cookie" }) => digest === null || one.role !== "approver" ? null : ({ ceilingDigest: digest } as VerifiedApprover),
+    leadPrincipal: (one: Who) => {
+      if (projects === null || one.role !== "approver") return null;
+      const checked = verifyApproverStanding(store, one.name, store.accountOf(one.name)!.generation, projects);
+      return checked.ok ? checked.who : null;
+    },
   });
-  const open = (approver: string, scope?: LeadThreadScope) => store.openLeadThread(approver, "D1", T0, scope).thread.id;
+  const open = (approver: string, scope?: LeadThreadScope) => store.openLeadThread(approver, ceilingDigestOf([REPO, OTHER]), T0, scope).thread.id;
 
   beforeEach(() => {
     store = openStore(":memory:");
@@ -108,7 +112,7 @@ describe("lead tiles: the owner's own turns only", () => {
     if (!alex.ok) throw new Error("bootstrap");
     if (!addApprover(store, "robin", T0, { name: "alex", token: alex.token }).ok) throw new Error("robin");
     liveTurns = new Map();
-    digest = "D1";
+    projects = [REPO, OTHER];
     families.clear();
     families.set("t-1", { root: { id: "t-1", repo: REPO, title: "Fix the login" }, problem: null } as unknown as TaskFamily);
   });
@@ -136,11 +140,11 @@ describe("lead tiles: the owner's own turns only", () => {
   test("no lead standing, another ceiling, a closed or replaced thread: no tile", () => {
     const thread = open("alex");
     liveTurns.set(thread, turnOf([step("hi")]));
-    digest = null;
+    projects = null;
     expect(leadTilesFor(deps(), who("alex"))).toEqual([]);
-    digest = "D2";
+    projects = [OTHER];
     expect(leadTilesFor(deps(), who("alex"))).toEqual([]);
-    digest = "D1";
+    projects = [REPO, OTHER];
     store.handle.prepare("UPDATE lead_thread SET closed_at = ? WHERE id = ?").run(T0.toISOString(), thread);
     expect(leadTilesFor(deps(), who("alex"))).toEqual([]);
     const next = open("alex");
@@ -189,7 +193,7 @@ describe("lead tiles: the owner's own turns only", () => {
     store.handle.prepare("UPDATE approver SET projects_json = ? WHERE name = 'alex'").run(JSON.stringify([OTHER]));
     expect(leadsStillAdmitted(deps(), who("alex"), projected)).toEqual([]);
     store.handle.prepare("UPDATE approver SET projects_json = NULL WHERE name = 'alex'").run();
-    digest = null;
+    projects = null;
     expect(leadsStillAdmitted(deps(), who("alex"), projected)).toEqual([]);
   });
 });

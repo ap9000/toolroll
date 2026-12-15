@@ -764,6 +764,8 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     expect(carryLeadFollow(store, who, store.getLeadSession(session)!, store.getLeadThread(thread)!, true, t0)).toBe(true);
     expect(leadFollowStatus(store, who.name).enabled).toBe(true);
 
+    expect(leadFollowStatus(store, who.name, []).enabled).toBe(false);
+
     // New conversation -> enabled grant carries over even when defaultOn is false.
     store.endLeadSessionsFor(who.name, who.name, at(1));
     store.closeLeadThreadsFor(who.name, at(1));

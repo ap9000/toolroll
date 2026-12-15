@@ -94,11 +94,11 @@ try {
       if (await page.locator('#chat-new-update').isVisible()) await page.locator('#chat-new-update').click();
       await stopCard.evaluate(el => scrollTo(0, el.getBoundingClientRect().top + scrollY - 85));
       const stopWords = await stopCard.innerText();
-      check(name+' confirmation names exact task, run and saved-work consequence', stopWords.includes('Run #'+run.id) && stopWords.includes(task) && stopWords.includes('Saved work remains'));
+      check(name+' confirmation names exact task, run and saved-work consequence', stopWords.includes('Run #'+run.id) && stopWords.includes(task) && stopWords.includes('work is kept'));
       // Build #1604 feedback: at most two short sentences that still say
       // saved work remains, other tasks continue, and the pause waits.
-      const consequence = (await stopCard.locator('p').filter({ hasText: 'acknowledges the stop' }).innerText()).trim();
-      check(name+' confirmation consequence is two short sentences naming other tasks and acknowledgement', consequence.includes('other tasks continue') && consequence.length <= 110 && consequence.split(/(?<=\.)\s+/).length <= 2);
+      const consequence = (await stopCard.locator('p').filter({ hasText: 'agent confirms' }).innerText()).trim();
+      check(name+' confirmation consequence is two short sentences naming other tasks and acknowledgement', consequence.includes('other tasks keep running') && consequence.length <= 110 && consequence.split(/(?<=\.)\s+/).length <= 2);
       check(name+' confirmation buttons have tap targets and single-line labels', await stopCard.locator('button').evaluateAll(buttons => buttons.every(button => {
         const rect = button.getBoundingClientRect(), range = document.createRange(); range.selectNodeContents(button);
         return rect.height >= 44 && rect.width >= 44 && range.getBoundingClientRect().height < 30;

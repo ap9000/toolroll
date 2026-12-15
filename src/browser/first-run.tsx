@@ -15,7 +15,7 @@ import { KButton, KIcon } from "./ui/kit/index.js";
 import { keyed } from "./mutation-key.js";
 import { refreshInPlace } from "./navigate.js";
 
-function Command({ command }: { command: string }) {
+export function Command({ command }: { command: string }) {
   const [copied, setCopied] = useState(false);
   const copy = () => { void navigator.clipboard?.writeText(command).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1500); }, () => {}); };
   return <span className="so-first-run-command"><code>{command}</code>

@@ -84,7 +84,7 @@ export function deviceActors(runtime: DeviceRuntime, { sameWorkspace = false } =
       const account = store.accountOf(p.accountName);
       if (account === null || account.revokedAt !== null) return refuse("standing_revoked", NOT_PAIRED);
       if (account.role !== "approver") return refuse("not_approver", words);
-      const verified = verifyApproverStanding(store, p.accountName, account.generation, as(p, () => runtime.managedRepos()));
+      const verified = verifyApproverStanding(store, p.accountName, account.generation, as(p, () => runtime.managedRepos()), "personal");
       return verified.ok ? verified.who : refuse("not_approver", words);
     },
     /** A project the account may see now: the console's guard for the account, and the account's own projects. */

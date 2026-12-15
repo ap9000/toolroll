@@ -460,6 +460,7 @@ public struct PhoneChat: Codable, Equatable, Sendable {
     public let thread: PhoneChatThreadInfo
     public let leadName: String
     public let canSend: Bool
+    public let recovery: String?
     public let problem: String?
     public let busy: Bool
     public let earlier: Bool
@@ -476,6 +477,7 @@ public struct PhoneChat: Codable, Equatable, Sendable {
         self.thread = thread
         self.leadName = leadName
         self.canSend = canSend
+        self.recovery = nil
         self.problem = problem
         self.busy = busy
         self.costTurn = nil
@@ -484,7 +486,7 @@ public struct PhoneChat: Codable, Equatable, Sendable {
         self.messages = messages
     }
 
-    private enum CodingKeys: String, CodingKey { case v, key, thread, leadName, canSend, problem, busy, earlier, messages, waiting, conversations, costTurn }
+    private enum CodingKeys: String, CodingKey { case v, key, thread, leadName, canSend, recovery, problem, busy, earlier, messages, waiting, conversations, costTurn }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -492,6 +494,7 @@ public struct PhoneChat: Codable, Equatable, Sendable {
         key = try c.decode(String.self, forKey: .key)
         thread = try c.decode(PhoneChatThreadInfo.self, forKey: .thread)
         leadName = (try? c.decodeIfPresent(String.self, forKey: .leadName)) ?? "Lead"
+        recovery = try? c.decodeIfPresent(String.self, forKey: .recovery)
         canSend = (try? c.decodeIfPresent(Bool.self, forKey: .canSend)) ?? false
         problem = try? c.decodeIfPresent(String.self, forKey: .problem)
         busy = (try? c.decodeIfPresent(Bool.self, forKey: .busy)) ?? false

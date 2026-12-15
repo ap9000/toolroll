@@ -160,9 +160,7 @@ const CARD_WORDS: Partial<Record<ProposalKind, string>> = {
   agents: "Agents change", task_action: "Task update", action: "Action",
 };
 
-/** A card about a task, confirmed anywhere but that task's own chat (the
- * lead chat, a project chat, a phone), is recorded in the task's chat too,
- * so each task keeps the whole story of what was asked of it. */
+/** Copy the outcome to an existing task conversation only when it belongs there. */
 function recordInTaskChat(store: Store, who: VerifiedApprover, proposal: NonNullable<ReturnType<Store["getLeadProposal"]>>, outcome: Extract<DoorOutcome, { ok: true }>, via: DoorOptions["via"], now: Date): void {
   const target = typeof proposal.payload["task"] === "string" ? proposal.payload["task"] : proposal.kind === "task" ? outcome.taskId : null;
   if (target === null) return;
@@ -172,8 +170,7 @@ function recordInTaskChat(store: Store, who: VerifiedApprover, proposal: NonNull
   const where = via !== "web" ? VIA_WORDS[via] : source.scope.kind === "project" ? "From the project chat" : VIA_WORDS.web;
   const label = proposal.kind === "review" ? (proposal.payload["operation"] === "revise" ? "Changes to make" : "Note for later") : CARD_WORDS[proposal.kind] ?? "Action";
   const said = outcome.said.charAt(0).toUpperCase() + outcome.said.slice(1);
-  const thread = store.openLeadThread(who.name, who.ceilingDigest, now, { kind: "task", key: root }).thread;
-  store.appendLeadMessage({ thread: thread.id, turn: null, role: "assistant", text: `${where} — ${label}: ${said}` }, now);
+  store.appendLeadNote(store.liveLeadThreadFor(who.name, { kind: "task", key: root }), store.lookupRef(target)?.repo ?? null, `${where} — ${label}: ${said}`, now);
 }
 
 /** The plain reasons a card shows instead of its controls; the door refuses with the same words. */
@@ -223,7 +220,7 @@ function ownedLeadProposal(store: Store, who: VerifiedApprover, proposalId: numb
   if (proposal === null) return null;
   const thread = store.getLeadThread(proposal.thread);
   const shared = thread === null ? undefined : store.handle.prepare("SELECT id,lead FROM team_conversation WHERE thread=?").get(thread.id);
-  if (thread === null || (shared ? !store.canUseTeamMateThread(who.name, who.generation, thread.id) : thread.approver !== who.name)) return null;
+  if (thread === null || (shared ? who.allProjects || !store.canUseTeamMateThread(who.name, who.generation, thread.id) : thread.approver !== who.name)) return null;
   return { proposal, thread, shared };
 }
 
@@ -270,7 +267,7 @@ export function confirmLeadProposal(store: Store, who: VerifiedApprover, proposa
       const gate = proposalActGate(store, who, thread.id, now, options.chatProvider);
       if (!gate.ok) return { ok: false, kind: proposal.kind, reason: gate.reason, said: gate.said } as const;
       const session = (shared ? store.teamMateSession(who.name, thread.id) : store.activeLeadSession(who.name))!;
-      if (proposal.ceilingDigest !== who.ceilingDigest || session.ceilingDigest !== who.ceilingDigest) {
+      if (!who.acceptsHistory(thread.ceilingDigest) || !who.acceptsCeiling(proposal.ceilingDigest) || !who.acceptsCeiling(session.ceilingDigest)) {
         return { ok: false, kind: proposal.kind, reason: "ceiling-changed", said: "Your projects changed since this was drafted, so it can't be confirmed. Ask for it again." } as const;
       }
       const turn = store.getLeadTurn(proposal.turn);
@@ -389,7 +386,7 @@ export function executeLocalInstantProposal(
     const thread = store.getLeadThread(proposal.thread);
     const shared = thread !== null && store.handle.prepare("SELECT id FROM team_conversation WHERE thread=?").get(thread.id);
     if (thread === null || shared || thread.approver !== who.name) return { ok: false, kind: proposal.kind, reason: "not-yours", said: "Instant actions are only for your own local conversation." } as const;
-    if (proposal.ceilingDigest !== who.ceilingDigest) return { ok: false, kind: proposal.kind, reason: "ceiling-changed", said: "Your projects changed." } as const;
+    if (!who.acceptsHistory(thread.ceilingDigest) || !who.acceptsCeiling(proposal.ceilingDigest)) return { ok: false, kind: proposal.kind, reason: "ceiling-changed", said: "Your projects changed." } as const;
     if (!isSafeInstantLocalProposal(proposal.kind, proposal.payload)) {
       return { ok: false, kind: proposal.kind, reason: "needs-confirm", said: "This action still requires your confirmation." } as const;
     }
@@ -416,7 +413,7 @@ export function dismissLeadProposal(store: Store, who: VerifiedApprover, proposa
   return store.transact(() => {
     if (!reproveApprover(store, who).ok) return false;
     const own = ownedLeadProposal(store, who, proposalId);
-    if (own === null) return false;
+    if (own === null || !who.acceptsHistory(own.thread.ceilingDigest) || !who.acceptsCeiling(own.proposal.ceilingDigest)) return false;
     const changed = store.casLeadProposal(proposalId, "pending", "dismissed", who.name, null, now);
     // A dismissed Start card's preview can't be used again (one-step-chat.md C1): consumed in the same transaction.
     const start = changed && own.proposal.kind === "action" ? sharedActionPayload(own.proposal.payload) : null;
@@ -780,7 +777,7 @@ function executeProposal(
     const solo = soloChatSeatRefusal(store, { provider: options.via, binding: options.binding, deviceId: options.deviceId, approver: actor.name });
     if (solo !== null) return { ok: false, kind, reason: "standing", said: solo };
   }
-  const admitted = (repo: string | null): boolean => repo !== null && actor.repos.includes(repo);
+  const admitted = (repo: string | null): boolean => repo !== null && actor.repos.includes(repo) && store.accountCanAccess(actor.name, repo);
   const refuse = (reason: DoorRefusal, said: string): DoorOutcome => ({ ok: false, kind, reason, said });
   const base: ExecBase = { store, actor, kind, payload, now, options, admitted, refuse };
   const direct = DIRECT_EXECUTORS[kind];
@@ -1006,6 +1003,8 @@ export function settleProvedCard(store: Store, who: VerifiedApprover, proposalId
     const act = phoneCardActOf(proposal);
     if (act === null) return { ok: false, kind: proposal.kind, reason: "not-pending", said: "This proposal was already acted on." };
     if (act.kind !== "approve" && act.kind !== "accept" && act.kind !== "resume") return { ok: false, kind: proposal.kind, reason: "not-confirmable", said: PHONE_NOT_CONFIRMABLE };
+    const repo = store.lookupRef(act.task)?.repo;
+    if (!repo || !who.repos.includes(repo) || !store.accountCanAccess(who.name, repo) || !who.acceptsHistory(thread.ceilingDigest)) return { ok: false, kind: null, reason: "not-yours", said: "no such proposal" };
     if (phoneCardSuperseded(store, act)) return { ok: false, kind: proposal.kind, reason: "stale", said: CARD_SUPERSEDED };
     const said = provedCardOf(store, act);
     if (said === null) return { ok: false, kind: proposal.kind, reason: "needs-confirm", said: "Confirm this with your passkey first." };

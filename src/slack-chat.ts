@@ -299,7 +299,8 @@ export async function deliverSlackPart(
   try {
     const session =
       event.session === null ? null : store.getLeadSession(event.session);
-    const repos = await access(options, binding, session?.ceilingDigest);
+    const ceiling = session ? state.replyCeiling(identity.installation, event.id, session.ceilingDigest) : undefined;
+    const repos = await access(options, binding, ceiling);
     if (event.kind === "notice" && options.canNotify?.() === false)
       return false;
     const content = partContent(row.payload);
@@ -357,7 +358,7 @@ export async function deliverSlackPart(
             throw new SlackError("Slack did not identify the upload");
           file = allocated.file_id;
           state.setPartFile(row.id, file);
-          await access(options, binding, session?.ceilingDigest);
+          await access(options, binding, ceiling);
           const fresh = verifyResultImage(
             store,
             options.evidenceRoot,
@@ -372,7 +373,7 @@ export async function deliverSlackPart(
           );
           state.setPartFile(row.id, null, true);
         }
-        await access(options, binding, session?.ceilingDigest);
+        await access(options, binding, ceiling);
         if (
           !verifyResultImage(store, options.evidenceRoot, repos, content.image)
             .ok
