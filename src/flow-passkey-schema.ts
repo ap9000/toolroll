@@ -3,7 +3,6 @@ import { catalogOf, occurrences, rebuildPreserving, tableSql } from "./acp-provi
 import type { Database } from "./store.js";
 import { V215_PASSKEY_CHALLENGES_KIND_CHECK, V227_PASSKEY_CHALLENGES_KIND_CHECK, V229_PASSKEY_CHALLENGES_KIND_CHECK } from "./update-passkey-schema.js";
 
-export { V227_PASSKEY_CHALLENGES_KIND_CHECK };
 export const V227_STEPS = Object.freeze(["passkey-flow-verb"] as const);
 
 /** The one widened CHECK in v227: passkey_challenges.kind adds 'flow'. */
