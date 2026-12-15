@@ -63,6 +63,17 @@ function lockHolder(db: string, sql: string, params: readonly string[]): { child
   };
 }
 
+/** Leave room for finally to release the writer and stop the watch on a missed condition. */
+function watchWait(output: () => string[]) {
+  return async (check: () => boolean): Promise<void> => {
+    const deadline = Date.now() + 30_000;
+    while (!check()) {
+      if (Date.now() >= deadline) throw new Error(`Watch did not reach ${check}. Last output:\n${output().slice(-25).join("\n") || "(none)"}`);
+      await new Promise(resolve => setTimeout(resolve, 20)); // guard: bound poll the condition until the diagnostic deadline
+    }
+  };
+}
+
 describe("self-healing: the watch survives a busy storm", () => {
   let base: string;
   let repo: string;
@@ -88,10 +99,7 @@ describe("self-healing: the watch survives a busy storm", () => {
     return JSON.parse(said.slice(from).join("\n"));
   };
 
-  /** Resolves when `check` holds, polled every 20 ms; the test's own timeout is the ceiling, never a fixed window. */
-  const until = async (check: () => boolean): Promise<void> => {
-    while (!check()) await new Promise(resolve => setTimeout(resolve, 20)); // guard: bound poll interval; the wait is on the fact, the test timeout is the ceiling
-  };
+  const until = watchWait(() => lines);
 
   beforeEach(async () => {
     base = realpathSync(await mkdtemp(join(tmpdir(), "so-watch-heal-")));
@@ -1072,14 +1080,22 @@ describe("self-healing: the watch survives a busy storm", () => {
     const observer = openStore(db);
     let stopNow = false;
     let storm: ReturnType<typeof lockHolder> | null = null;
-    const running = watch(runnerToken, () => stopNow);
+    let exited = false;
+    const running = watch(runnerToken, () => stopNow).finally(() => { exited = true; });
     try {
-      await until(() => observer.liveWatchLeaseOf("builder-1", new Date()) !== null);
+      // Acquisition precedes startup writes. Take the lock only after a real renewal,
+      // then keep it until this watch has actually missed a beat.
+      const renewed = observer.handle.prepare("SELECT 1 FROM watch_lease WHERE runner = ? AND repo = ? AND heartbeat_at > started_at");
+      await until(() => exited || !!renewed.get("builder-1", repo));
+      expect(exited, lines.join("\n")).toBe(false);
       const winnerUntil = new Date(Date.now() + 60_000).toISOString();
       storm = lockHolder(db, "UPDATE watch_lease SET owner = 'the-winner', generation = generation + 1, expires_at = ? WHERE runner = ?", [winnerUntil, "builder-1"]);
       await storm.locked;
+      await until(() => exited || lines.some(line => line.includes("can't prove it still holds the project")));
+      expect(exited, lines.join("\n")).toBe(false);
       await storm.release();
       storm = null;
+      await until(() => exited);
       const code = await running;
       expect(code).not.toBe(EXIT.ok);
       expect(lines.join("\n")).toMatch(/another watch took this project over — stopping without admitting more work/);
@@ -1374,9 +1390,7 @@ describe("self-healing: up restarts a project loop that stopped", () => {
     await rm(base, { recursive: true, force: true });
   });
 
-  const until = async (check: () => boolean): Promise<void> => {
-    while (!check()) await new Promise(resolve => setTimeout(resolve, 20)); // guard: bound poll interval; the wait is on the fact, the test timeout is the ceiling
-  };
+  const until = watchWait(() => lines);
   const said = (pattern: RegExp): boolean => lines.some(line => pattern.test(line));
   const up = async (extra: Partial<Parameters<typeof runOperate>[3]> = {}) => runOperate("up", ["--repo", repo, "--port", String(await freePort()), "--for", "120000"], line => lines.push(line), {
     databaseFile: db, upSeams: { terminal: false, env: {} }, watchHeartbeatMs: 100, loopRelaunchMs: 50, ...extra,
@@ -1387,7 +1401,11 @@ describe("self-healing: up restarts a project loop that stopped", () => {
     const running = up().finally(() => { done = true; });
     let observer = null as ReturnType<typeof openStore> | null;
     try {
-      await until(() => { try { observer ??= openStore(db); return live(observer) !== null; } catch { return false; } });
+      await until(() => {
+        if (done) return true;
+        try { observer ??= openStore(db); return live(observer) !== null; } catch { return false; }
+      });
+      expect(done, lines.join("\n")).toBe(false);
       await body(observer!, live(observer!)!, () => done);
     } finally {
       if (!done) process.emit("SIGINT");
@@ -1460,7 +1478,11 @@ describe("self-healing: up restarts a project loop that stopped", () => {
     let observer = null as ReturnType<typeof openStore> | null;
     let storm: ReturnType<typeof lockHolder> | null = null;
     try {
-      await until(() => { try { observer ??= openStore(db); return live(observer) !== null; } catch { return false; } });
+      await until(() => {
+        if (done) return true;
+        try { observer ??= openStore(db); return live(observer) !== null; } catch { return false; }
+      });
+      expect(done, lines.join("\n")).toBe(false);
       const held = live(observer!)!;
       // Lock SQLite so the worker's watch cannot commit its episode end or lease release during shutdown.
       storm = lockHolder(db, "UPDATE watch_lease SET heartbeat_at = heartbeat_at WHERE runner = ?", [held.runner]);
@@ -1492,7 +1514,11 @@ describe("self-healing: up restarts a project loop that stopped", () => {
     let observer = null as ReturnType<typeof openStore> | null;
     let storm: ReturnType<typeof lockHolder> | null = null;
     try {
-      await until(() => { try { observer ??= openStore(db); return live(observer) !== null; } catch { return false; } });
+      await until(() => {
+        if (done) return true;
+        try { observer ??= openStore(db); return live(observer) !== null; } catch { return false; }
+      });
+      expect(done, lines.join("\n")).toBe(false);
       const held = live(observer!)!;
       // Keep SQLite write-locked through both the worker's shutdown deadline and up's runner retirement until after
       // `up` returns and closes its shared store: the console must already be closed so its timers never touch it.
@@ -1539,12 +1565,14 @@ describe("self-healing: up restarts a project loop that stopped", () => {
     let storm: ReturnType<typeof lockHolder> | null = null;
     try {
       await until(() => {
+        if (done) return true;
         try {
           observer ??= openStore(db);
-          const rows = observer.handle.prepare("SELECT repo FROM watch_lease WHERE expires_at > ?").all(new Date().toISOString());
+          const rows = observer.handle.prepare("SELECT repo FROM watch_lease WHERE heartbeat_at > started_at AND expires_at > ?").all(new Date().toISOString());
           return rows.length >= repos.length;
         } catch { return false; }
       });
+      expect(done, lines.join("\n")).toBe(false);
       const runnerRow = observer!.handle.prepare("SELECT runner FROM watch_lease LIMIT 1").get() as { runner: string };
       // Hold SQLite's write lock until all 7 project loops report busy on their lease heartbeat beat.
       storm = lockHolder(db, "UPDATE watch_lease SET heartbeat_at = heartbeat_at WHERE runner = ?", [runnerRow.runner]);
