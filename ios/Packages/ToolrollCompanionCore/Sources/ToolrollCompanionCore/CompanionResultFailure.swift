@@ -9,7 +9,7 @@ public struct ResultFailure: Equatable, Sendable {
     public let test: String?
     /// What it said ("Expected '$1,204.04' to be '$1,204.05'").
     public let reason: String?
-    /// The last failing test ran out of time, which a busy computer can cause on its own.
+    /// The only failing test ran out of time, which a busy computer can cause on its own.
     public let timedOut: Bool
 
     public init?(_ checks: ResultCheckOutput?) {
@@ -25,14 +25,15 @@ public struct ResultFailure: Equatable, Sendable {
         }
         test = lines[last].components(separatedBy: " > ").last.flatMap { $0.isEmpty ? nil : $0 }
         let told = lines[(last + 1)...].prefix(4).first { $0.range(of: #"^\w*Error: "#, options: .regularExpression) != nil }
-        timedOut = told?.range(of: "timed out", options: .caseInsensitive) != nil
-        reason = timedOut ? Self.ranOut(told ?? "") : told.flatMap(Self.said)
         // The runner's own count; without it, the names listed, unless earlier lines were left out.
         let counted = lines.lazy.compactMap { line -> Int? in
             guard let match = line.range(of: #"Failed Tests \d+"#, options: .regularExpression) else { return nil }
             return Int(line[match].split(separator: " ").last ?? "")
-        }.first
-        switch counted ?? (checks.cut ? nil : Set(failures.map { lines[$0] }).count) {
+        }.first ?? (checks.cut ? nil : Set(failures.map { lines[$0] }).count)
+        // Only the runner's own words, and only when nothing else failed: an assertion about a timeout is a real failure.
+        timedOut = counted == 1 && told?.range(of: #"^Error: (Test|Hook) timed out in \d+ms"#, options: .regularExpression) != nil
+        reason = timedOut ? Self.ranOut(told ?? "") : told.flatMap(Self.said)
+        switch counted {
         case 1?: headline = timedOut ? "1 test timed out" : "1 test failed"
         case let many?: headline = "\(many) tests failed"
         case nil: headline = "Some tests failed"
@@ -59,7 +60,8 @@ extension StepReview {
     /// with a reason can (an open requirement); a failed check can't.
     public var cannotAccept: Bool {
         guard let accept else { return false }
-        return !accept.blockers.isEmpty && accept.owed != "exception"
+        // A high-severity finding refuses even an exception (task-status.ts completionBlockersOf).
+        return !accept.blockers.isEmpty && (accept.owed != "exception" || accept.blockers.contains { $0.hasPrefix("The automatic review found") })
     }
 
     /// Its checks failed (task-status.ts completionBlockersOf's own words), rather than are missing or still running.

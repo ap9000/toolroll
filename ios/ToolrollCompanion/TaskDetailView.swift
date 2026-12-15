@@ -2077,7 +2077,7 @@ struct TaskDetailView: View {
         }
         .fixedSize(horizontal: false, vertical: true)
         let prOffer: (String, FinishRequest)? = {
-            guard !isDemoDone, !appState.isOffline, !setupFirst,
+            guard !isDemoDone, !appState.isOffline, !setupFirst, !cannotAccept,
                   case .act(let label, let request, _, _)? = finishOffer, case .openPullRequest = request else { return nil }
             return (label, request)
         }()

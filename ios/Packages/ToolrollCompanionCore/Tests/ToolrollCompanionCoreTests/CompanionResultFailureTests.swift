@@ -58,3 +58,28 @@ func screenshotTitles() {
     #expect(bare.title == "Phone dark")
     #expect(ResultScreenshot(artifact: 1, caption: "Every row lines up", path: "evidence/a.png", mime: "image/png", size: 1).title == "Every row lines up")
 }
+
+@Test("An assertion about a timeout, or a timeout among other failures, is not excused as a busy computer")
+func failureNeverExcusesMore() {
+    let assertion = ResultFailure(output([" FAIL  a.test.ts > connects", "AssertionError: expected 'timed out' to equal 'connected'"]))
+    #expect(assertion?.timedOut == false)
+    #expect(assertion?.reason == "Expected 'timed out' to equal 'connected'")
+    let among = ResultFailure(output([" FAIL  a.test.ts > one", "AssertionError: no", " FAIL  a.test.ts > two", "Error: Test timed out in 5000ms."]))
+    #expect(among?.headline == "2 tests failed")
+    #expect(among?.timedOut == false)
+}
+
+@Test("Accept is offered only when it could succeed")
+func acceptOnlyWhenItCould() {
+    func review(_ owed: String?, _ blockers: [String]) -> StepReview {
+        StepReview(run: 1, receipt: "r", source: "s", accept: .init(owed: owed, blockers: blockers, needs: nil))
+    }
+    #expect(!review(nil, []).cannotAccept)
+    #expect(!review("person-check", []).cannotAccept)
+    #expect(!review("exception", ["1 requirement isn't met yet."]).cannotAccept)
+    #expect(review("exception", ["1 requirement isn't met yet.", "The automatic review found a high-severity problem. Send it back before accepting it."]).cannotAccept)
+    let failed = review(nil, ["Checks failed (exit 1). Fix them and run checks again, or send it back."])
+    #expect(failed.cannotAccept && failed.checksFailed)
+    let waiting = review("person-check", ["Its project check hasn't finished yet. Accept it once it passes."])
+    #expect(waiting.cannotAccept && !waiting.checksFailed)
+}

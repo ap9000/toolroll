@@ -573,8 +573,8 @@ final class CompanionJourneyUITests: JourneyCase {
     func test17ResultEvidenceAndDraftSurvivesRestart() throws {
         launchLocked()
         openTask("Show totals in the payouts list")
-        let first = waitFor("Screenshot: evidence/payouts-before.png", timeout: 30)
-        XCTAssertTrue(element(containing: "Screenshot: evidence/payouts-after.png").exists, "both screenshots are listed")
+        let first = waitFor("Screenshot: Payouts before", timeout: 30)
+        XCTAssertTrue(element(containing: "Screenshot: Payouts after").exists, "both screenshots are listed")
         // Why it failed is said once, in words, with the act that fits: Accept would only be refused.
         waitFor("1 test failed")
         XCTAssertTrue(element(containing: "the total rounds half up").exists, "the failing test is named")
