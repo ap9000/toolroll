@@ -7,7 +7,7 @@ import ToolrollSharedUI
 ///
 /// The primary act is what the Mac says the card does here: an allowlisted card confirmed as this iPhone's own tap
 /// (a Stop too: its work is kept and it can be resumed); an approval card (approve, accept, resume) opens the Mac's own bound
-/// terms before anything is sent; anything else is "Open task" or "Open on your Mac". A card whose terms didn't fit is
+/// terms before anything is sent; anything else opens its task here, or is "Open on your Mac" when it has none. A card whose terms didn't fit is
 /// never shown in part next to an action: it says so and offers only "Open on your Mac".
 struct ChatCardView: View {
     let card: PhoneChatCard
@@ -19,6 +19,7 @@ struct ChatCardView: View {
     var approvalAsksPasskey = true
     let onOpenTask: (String) -> Void
     let onOpenOnMac: (String?) -> Void
+    var taskLink: (String) -> URL? = { _ in nil }
     var onConfirm: (() -> Void)? = nil
     var onDismiss: (() -> Void)? = nil
     var onApprove: (() -> Void)? = nil
@@ -27,6 +28,8 @@ struct ChatCardView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var pending: Bool { card.state == "pending" }
+    /// Nothing to confirm or approve here, but the card names a task, which opens on this phone.
+    private var opensTaskOnly: Bool { card.task != nil && !card.canConfirm && !(card.approval != nil && onApprove != nil) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -119,7 +122,7 @@ struct ChatCardView: View {
                 HStack(spacing: 14) {
                     actions {
                         primary
-                        if let task = card.task {
+                        if let task = card.task, !opensTaskOnly {
                             Button { onOpenTask(task) } label: {
                                 Text("Open task").frame(minHeight: 44).contentShape(Rectangle())
                             }
@@ -130,9 +133,7 @@ struct ChatCardView: View {
                     Spacer(minLength: 0)
                     if let onDismiss {
                         Menu {
-                            if card.canConfirm, let task = card.task {
-                                Button("Open on Mac", systemImage: "laptopcomputer") { onOpenOnMac(task) }
-                            }
+                            if let url = card.task.flatMap(taskLink) { CopyLinkButton(url: url) }
                             Button("Dismiss", systemImage: "xmark") { onDismiss() }
                                 .disabled(!canAct || inFlight)
                         } label: {
@@ -208,8 +209,14 @@ struct ChatCardView: View {
             .disabled(!canAct)
             .accessibilityLabel("\(card.actionLabel ?? "Confirm"): \(card.label)")
             .accessibilityHint("Your Mac confirms it as your tap from this \(CompanionDeviceName.current).")
+        } else if opensTaskOnly, let task = card.task {
+            Button { onOpenTask(task) } label: {
+                Text("Open task").frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .font(.subheadline.weight(.semibold))
         } else {
-            Button { onOpenOnMac(card.task) } label: { Label("Open on Mac", systemImage: "arrow.up.right") }
+            Button { onOpenOnMac(nil) } label: { Label("Open on Mac", systemImage: "arrow.up.right") }
                 .buttonStyle(.borderless).frame(minHeight: 44)
                 .font(.subheadline.weight(.semibold)).modifier(ActionLabelFit(wraps: typeSize.isAccessibilitySize))
                 .accessibilityHint("This card can't be confirmed from this \(CompanionDeviceName.current).")
@@ -230,6 +237,61 @@ struct ChatCardView: View {
         case "expired": return (ChatReplyWords.cardState("expired"), .neutral)
         default: return nil
         }
+    }
+}
+
+/// The tasks the lead pointed at in one reply, as one list: tap a row to open it here.
+struct ChatTaskList: View {
+    let cards: [PhoneChatCard]
+    let taskLink: (String) -> URL?
+    let onOpenTask: (String) -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ForEach(cards) { card in
+                if let task = card.task {
+                    if card.id != cards.first?.id { Divider().padding(.leading, 14) }
+                    HStack(spacing: 0) {
+                        Button { onOpenTask(task) } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(card.label)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(ToolrollTheme.ink)
+                                    .multilineTextAlignment(.leading)
+                                Text(card.actionLabel ?? "Open task")
+                                    .font(.subheadline)
+                                    .foregroundStyle(.tint)
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                            .padding(.vertical, 12)
+                            .padding(.leading, 14)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(card.actionLabel ?? "Open task"): \(card.label)")
+                        if let url = taskLink(task) {
+                            Menu { CopyLinkButton(url: url) } label: {
+                                Image(systemName: "ellipsis")
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(ToolrollTheme.muted)
+                            .accessibilityLabel("More: \(card.label)")
+                        }
+                    }
+                }
+            }
+        }
+        .background(ToolrollTheme.isSystemTheme ? ToolrollTheme.raised : ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .accessibilityElement(children: .contain)
+    }
+}
+
+private struct CopyLinkButton: View {
+    let url: URL
+    var body: some View {
+        Button("Copy link", systemImage: "link") { UIPasteboard.general.url = url }
     }
 }
 

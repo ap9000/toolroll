@@ -289,7 +289,7 @@ export function projectLeadCard(proposal: LeadProposal, inert: boolean, decision
         label: title === "" ? label : title,
         state: "pending",
         data: false,
-        lines: title === "" ? [] : [title],
+        lines: [],
         card: null,
         said: null,
         note: null,

@@ -154,6 +154,8 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
     public let approval: PhoneApprovalAct?
     /// A tap card that also needs this iPhone's approvals unlocked (a steer Resume).
     public let needsUnlock: Bool
+    /// The lead pointing at a task (its result, plan or page): nothing to confirm, so it only opens here.
+    public var opensTask: Bool { kind == "control" && state == "pending" && task != nil && !truncated }
 
     public init(id: Int, kind: String, label: String, state: String, lines: [String] = [], said: String? = nil,
                 note: String? = nil, task: String? = nil, truncated: Bool = false, canConfirm: Bool = false, actionLabel: String? = nil,

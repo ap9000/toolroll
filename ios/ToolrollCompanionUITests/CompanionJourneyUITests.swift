@@ -199,6 +199,26 @@ final class CompanionJourneyUITests: JourneyCase {
         shot("23-stop-card-done")
     }
 
+    /// Tasks the lead points at are one list whose rows open on this phone; the link is in the row's menu.
+    func test08bLeadShortcutsOpenHere() throws {
+        launchLocked()
+        openLeadTab()
+        reveal("Two builds need a look", timeout: 30)
+        let result = button("Open result: Show totals in the payouts list")
+        XCTAssertTrue(result.waitForExistence(timeout: 10))
+        XCTAssertTrue(button("Open task: Rotate the payment API keys").exists)
+        XCTAssertFalse(app.buttons["Open on Mac"].exists)
+        app.swipeDown()
+        shot("23b-lead-shortcuts")
+        tap("More: Show totals in the payouts list")
+        XCTAssertTrue(button("Copy link").waitForExistence(timeout: 5))
+        shot("23c-lead-shortcut-menu")
+        tap("Copy link")
+        tap("Open result: Show totals in the payouts list")
+        waitFor("Checks failed")
+        shot("23d-lead-shortcut-opened")
+    }
+
     func test09ApproveCardWithPasskey() throws {
         launchLocked()
         openLeadTab()

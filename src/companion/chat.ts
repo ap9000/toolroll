@@ -522,7 +522,8 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
             return { id: card.id, kind: card.kind, label: card.label, state: card.state, lines: card.lines, said: card.said, note: card.note, task, ...(pending === null && !readOnly ? { act } : {}) };
           }
           const canConfirm = !readOnly && card.state === "pending" && proposal !== undefined && phoneConfirmable(proposal.kind, proposal.payload);
-          const actionLabel = card.primary?.kind === "confirm" ? card.primary.label : undefined;
+          // A control only opens a page: its words ("Open result") name the row the phone opens the task from.
+          const actionLabel = card.primary?.kind === "confirm" || (card.kind === "control" && task !== null) ? card.primary?.label : undefined;
           return {
             id: card.id, kind: card.kind, label: card.label, state: card.state, lines: card.lines, said: card.said, note: card.note, task,
             ...(canConfirm ? { canConfirm: true } : {}),

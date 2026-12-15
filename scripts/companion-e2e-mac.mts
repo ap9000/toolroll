@@ -220,6 +220,11 @@ function cards(text: string, drafts: { kind: LeadProposal["kind"]; payload: Reco
   return ids;
 }
 const action = (operation: ChatAction, input: Record<string, unknown>) => ({ kind: "action" as const, payload: { ...prepareSharedAction(store, who, operation, input, undefined, ago(9)) } });
+// Two shortcuts in one reply: the phone lists them together and opens each here.
+cards("Two builds need a look. Start with the payouts list: its checks failed.", [
+  { kind: "control", payload: { control: "result", task: "payout-totals", taskTitle: "Show totals in the payouts list", run: reviewed.run } },
+  { kind: "control", payload: { control: "task", task: "rotate-api-keys", taskTitle: "Rotate the payment API keys" } },
+], ago(9.5));
 store.appendLeadMessage({ thread, turn: null, role: "operator", text: "What should I look at first?" }, ago(9));
 const shown = cards("A few things are ready for you. The footer task is finished with: archive it? Speed up CSV exports is running; I can stop it. The payouts plan needs your approval, and the key rotation was stopped and can resume.", [
   action("task_archive", { task: "tidy-footer" }),

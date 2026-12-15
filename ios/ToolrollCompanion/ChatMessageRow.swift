@@ -12,6 +12,7 @@ struct ChatMessageRow: View {
     let leadName: String
     let onOpenTask: (String) -> Void
     let onOpenOnMac: (String?) -> Void
+    var taskLink: (String) -> URL? = { _ in nil }
     let onRetry: (String) -> Void
     let onEdit: (String) -> Void
     let onRemove: (String) -> Void
@@ -70,7 +71,7 @@ struct ChatMessageRow: View {
                     if !message.attachments.isEmpty {
                         ChatAttachmentGroup(attachments: message.attachments, loader: loader, alignment: .leading, onOpen: onOpenAttachment)
                     }
-                    ForEach(message.visibleCards) { card in
+                    ForEach(message.visibleCards.filter { !$0.opensTask }) { card in
                         ChatCardView(
                             card: card,
                             canAct: canActOnCards,
@@ -79,10 +80,15 @@ struct ChatMessageRow: View {
                             approvalAsksPasskey: approvalAsksPasskey,
                             onOpenTask: onOpenTask,
                             onOpenOnMac: onOpenOnMac,
+                            taskLink: taskLink,
                             onConfirm: { onConfirmCard(card.id) },
                             onDismiss: { onDismissCard(card.id) },
                             onApprove: { onApproveCard(card) }
                         )
+                    }
+                    let shortcuts = message.visibleCards.filter(\.opensTask)
+                    if !shortcuts.isEmpty {
+                        ChatTaskList(cards: shortcuts, taskLink: taskLink, onOpenTask: onOpenTask)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
