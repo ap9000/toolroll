@@ -7,7 +7,7 @@ import { inject, test } from "vitest";
 declare module "vitest" { interface ProvidedContext { custodySeed: string } }
 import { briefly, openStore, rebindAdoptedRunClaim, handBackRunForSwitch } from "./store.js";
 import { hostedLeaseHeld, hostIdentityKey, reserveHostedLaunch } from "./host-custody.js";
-import { launchWitnessedRunHost, runHostCustodyCallbacks } from "./process-custody.js";
+import { legacyRunHostCustodyCallbacks, launchWitnessedRunHost, runHostCustodyCallbacks } from "./process-custody.js";
 import { register } from "./runner.js";
 import { acquire, reap, release } from "./claim.js";
 import { fakePid } from "../test/fake-pid.js";
@@ -179,5 +179,39 @@ test("pre-spawn failure clears host-reserved while post-spawn failure preserves 
   } finally {
     store.close();
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+function lostWorker() {
+  const store = openStore(":memory:");
+  const now = new Date("2026-12-10");
+  const at = now.toISOString();
+  const task = store.refFor("built-in", "lost").id;
+  store.placeTask(task, "/repo");
+  register(store, { name: "worker", host: "here", repos: ["/repo"], now, newToken: () => "token" });
+  store.handle.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,incarnation,acquired_at,heartbeat_at,expires_at) VALUES('l',?,1,'worker','old',?,?,?)").run(task, at, at, at);
+  const runId = Number(store.handle.prepare("INSERT INTO run(task_ref,role,lease_id,runner,provider,branch,worktree,started_at) VALUES(?,'builder','l','worker','claude','topic','/pool/lost',?)").run(task, at).lastInsertRowid);
+  const launch = { runId, pid: fakePid(3), started: "proc:00000000-0000-0000-0000-000000000000:31", specDigest: "a".repeat(64) };
+  store.handle.prepare("INSERT INTO housekeeping_cursor(key,value,updated_at) VALUES(?,?,?)")
+    .run(`run_launch:${runId}`, JSON.stringify({ ...launch, phase: "host-launch-started" }), at);
+  return { store, now, at, runId, launch };
+}
+
+test("crash replay saves the first session with its cursor even without an invocation listener", () => {
+  for (const legacy of [false, true]) {
+    const { store, runId, launch, at, now } = lostWorker();
+    try {
+      const replay = legacy ? legacyRunHostCustodyCallbacks(store, runId, () => now, launch, 0)
+        : runHostCustodyCallbacks(store, runId, () => now, launch);
+      const apply = "applyEvent" in replay ? replay.applyEvent : replay.applyLegacyEvent;
+      const event = { v: 1, seq: 1, kind: "session", at, sessionId: "first" } as const;
+      assert.throws(() => apply(event, () => { throw Error("lost write"); }), /lost write/);
+      assert.equal(replay.appliedThrough(), 0);
+      assert.equal(store.getRun(runId)?.sessionId, null);
+      apply(event, () => {});
+      assert.equal(store.getRun(runId)?.sessionId, "first");
+      apply({ ...event, seq: 2, sessionId: "second" }, () => {});
+      assert.equal(store.getRun(runId)?.sessionId, "first");
+    } finally { store.close(); }
   }
 });

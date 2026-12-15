@@ -10,7 +10,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runOperate, EXIT } from "./operate.js";
-import { run as exec } from "./exec.js";
+import { run as exec, runClaudeStreamJsonl } from "./exec.js";
 import { openStore, Store } from "./store.js";
 import { register } from "./runner.js";
 import type { Runner } from "./builder.js";
@@ -110,6 +110,8 @@ describe("parallel builds from the service's builder", () => {
     let observer = null as ReturnType<typeof openStore> | null;
     const stop = done.length === 0 ? undefined : () => {
       observer ??= openStore(db);
+      // Surface a launch refusal immediately instead of waiting for an impossible completion.
+      if (done.length === 1 && observer.handle.prepare("SELECT 1 FROM run WHERE outcome = 'refused'").get()) return true;
       return done.every(id => observer!.getTask(id)?.state === "done");
     };
     try {
@@ -339,14 +341,19 @@ describe("parallel builds from the service's builder", () => {
   test("stopping the service mid-run saves the work, hands the task back with no strike, and the next start resumes it", async () => {
     const { runnerToken } = await setup(2, ["t-stop"]);
     let first = true;
+    const session = "70000000-0000-4000-8000-000000000001";
     const stoppedMidRun: Runner = async (_file, _args, options) => {
       const cwd = options?.cwd ?? "";
       // Half the work, then the service is told to stop (as Ctrl-C or a
       // service manager would), and the agent's process ends before handing off.
       await writeFile(join(cwd, "half.ts"), "export const half = true;\n");
+      // Give recovery an actual process exit and an id from the stream, before any result.
+      const child = await runClaudeStreamJsonl(process.execPath, ["-e",
+        `console.log(JSON.stringify({type:"system",subtype:"init",session_id:"${session}"})); process.exitCode = 143;`], options);
+      expect(child.code).toBe(143);
       first = false;
       process.emit("SIGINT");
-      return { ...OK, code: 143, stdout: JSON.stringify({ type: "system", subtype: "init" }) };
+      return child;
     };
 
     expect(await watch(runnerToken, 20_000, stoppedMidRun), lines.join("\n")).toBe(EXIT.ok);
@@ -358,6 +365,8 @@ describe("parallel builds from the service's builder", () => {
       const ref = store.refFor("built-in", "t-stop").id;
       const [attempt] = store.runsFor(ref);
       expect(attempt).toMatchObject({ outcome: "failed", reason: "interrupted" });
+      expect(attempt?.sessionId).toBe(session);
+      expect(store.stopQuiescenceProblem(attempt!.id)).toBeNull();
       worktree = attempt!.worktree ?? "";
       // Its work is still in its checkout, and saved as a patch beside its evidence.
       expect(readFileSync(join(worktree, "half.ts"), "utf8")).toContain("half");
@@ -378,20 +387,24 @@ describe("parallel builds from the service's builder", () => {
 
     // The service starts again: the task resumes in the same checkout, from the kept work.
     let resumedFrom: string | null = null;
+    let resumedSession: string | undefined;
     const resumes: Runner = async (_file, args, options) => {
       const cwd = options?.cwd ?? "";
+      resumedSession = args.includes("--resume") ? args[args.indexOf("--resume") + 1] : undefined;
       resumedFrom = existsSync(join(cwd, "half.ts")) ? cwd : null;
       await writeFile(join(cwd, "guard.ts"), "export const guarded = true;\n");
       await concludeDone(cwd, args);
-      return { ...OK, stdout: AGENT_SAID };
+      return { ...OK, stdout: JSON.stringify({ result: "Added the guard.", session_id: session }) };
     };
     expect(await watch(runnerToken, 60_000, resumes, ["t-stop"]), lines.join("\n")).toBe(EXIT.ok);
-    expect(resumedFrom).toBe(worktree);
-    expect(await stateOf("t-stop")).toBe("done");
     const after = openStore(db);
     try {
       const ref = after.refFor("built-in", "t-stop").id;
       const runs = after.runsFor(ref).sort((a, b) => a.id - b.id);
+      expect(runs[1]).toMatchObject({ sessionId: session, parentRun: runs[0]!.id, worktree });
+      expect(resumedFrom, runs[1]?.reason ?? "").toBe(worktree);
+      expect(resumedSession).toBe(session);
+      expect(await stateOf("t-stop")).toBe("done");
       expect(runs.map(one => one.outcome)).toEqual(["failed", "built"]);
       const committed = await git(["show", "--stat", "--format=", `refs/heads/${runs[1]!.branch}`]);
       expect(committed.stdout).toContain("half.ts");

@@ -18721,11 +18721,30 @@ export function settleProcesslessClaims(
   return { releasedClaims, settledRuns, settledStops };
 }
 
-/**
- * Latest builder run handed back by a service stop / quick update whose session may resume on the next attempt.
- * Only providers in RELIABLE_RESTART_RESUME_PROVIDERS (Claude, Codex) qualify; ACP agents and Pi go cold from the
- * kept worktree and progress notes. Appended to keep reviewed function ordinals stable.
- */
+/** Only the latest attempt whose agent started can supply a lost conversation. An attempt cut off while still preparing
+ * changed nothing and spent no resume, so it's passed over. Never reach past a newer failure, a missing session, an
+ * agent ending or a person's stop to find an older id. */
+export function lostBuilder(store: Store, taskRef: number, currentRunId?: number): Run | "tried" | null {
+  const rows = store.handle.prepare(
+    `SELECT r.*, c.released_by FROM run r LEFT JOIN claim c ON c.lease_id = r.lease_id
+       AND c.task_ref = r.task_ref AND c.released_at IS NOT NULL
+     WHERE r.task_ref = ? AND r.role = 'builder' AND r.id <> ? ORDER BY r.id DESC`,
+  ).all(taskRef, currentRunId ?? -1);
+  for (const row of rows) {
+    const run = readRun(row);
+    if (store.applicableStopFor(run.id) !== null) return null;
+    const lost = endedInterrupted(run) && ["interrupted", "recovered", "reaped"].includes(String(row["released_by"]));
+    if (lost && run.providerStartedAt === null) continue;
+    if (lost) return run;
+    if (run.outcome === "failed" && run.parentRun !== null && run.sessionId !== null) {
+      const parent = store.getRun(run.parentRun);
+      if (parent && parent.taskRef === taskRef && endedInterrupted(parent) && parent.sessionId === run.sessionId) return "tried";
+    }
+    return null;
+  }
+  return null;
+}
+
 export function handBackResumeCandidate(
   store: Store,
   taskRef: number,
@@ -18734,26 +18753,13 @@ export function handBackResumeCandidate(
   currentRunId?: number,
 ): { run: Run; tried: boolean } | null {
   if (!RELIABLE_RESTART_RESUME_PROVIDERS.has(provider)) return null;
-  const db = store.handle;
-  const row = db.prepare(
-    `SELECT r.* FROM run r
-     JOIN claim c ON c.lease_id = r.lease_id
-     WHERE r.task_ref = ? AND r.role = 'builder' AND r.outcome = 'failed' AND r.reason = 'interrupted'
-       AND r.session_id IS NOT NULL AND r.provider = ? AND r.branch = ?
-       AND c.released_by = 'interrupted'
-     ORDER BY r.id DESC LIMIT 1`,
-  ).get(taskRef, provider, branch) as Record<string, unknown> | undefined;
-  if (row === undefined) return null;
-  const interrupted = readRun(row);
-  if (store.applicableStopFor(interrupted.id) !== null) return null;
-  const superseded = db.prepare(
-    `SELECT 1 AS hit FROM run WHERE task_ref = ? AND id > ? AND role = 'builder' AND outcome IN ('built','no-change','parked') LIMIT 1`,
-  ).get(taskRef, interrupted.id);
-  if (superseded !== undefined) return null;
-  const child = currentRunId === undefined
-    ? db.prepare("SELECT 1 AS hit FROM run WHERE parent_run = ? AND role = 'builder' LIMIT 1").get(interrupted.id)
-    : db.prepare("SELECT 1 AS hit FROM run WHERE parent_run = ? AND role = 'builder' AND id <> ? LIMIT 1").get(interrupted.id, currentRunId);
-  return { run: interrupted, tried: child !== undefined };
+  const run = lostBuilder(store, taskRef, currentRunId);
+  if (!run || run === "tried" || run.provider !== provider || run.branch !== branch || !run.sessionId || !BUILDER_SESSION_ID.test(run.sessionId)
+      || store.stopQuiescenceProblem(run.id) !== null) return null;
+  const child = store.handle.prepare(
+    "SELECT 1 FROM run WHERE parent_run = ? AND role = 'builder' AND id <> ? AND (provider_started_at IS NOT NULL OR outcome IS NULL) LIMIT 1",
+  ).get(run.id, currentRunId ?? -1);
+  return { run, tried: child !== undefined };
 }
 
 /**
@@ -18770,41 +18776,20 @@ export function bindHandBackResume(
 ): { ok: true } | { ok: false; problem: string } {
   return store.transact(() => {
     const attempt = store.getRun(runId);
-    const source = store.getRun(sourceRunId);
-    if (attempt === null || attempt.outcome !== null || attempt.role !== "builder") {
-      return { ok: false as const, problem: `run #${runId} is not an open builder attempt` };
+    if (!attempt || attempt.outcome !== null || attempt.role !== "builder" || attempt.branch === null ||
+        attempt.sessionId !== null || attempt.providerStartedAt !== null || store.applicableStopFor(runId) !== null ||
+        (attempt.parentRun !== null && attempt.parentRun !== sourceRunId)) {
+      return { ok: false as const, problem: `run #${runId} is not available for resume` };
     }
-    if (attempt.sessionId !== null) {
-      return { ok: false as const, problem: `run #${runId} already carries session ${attempt.sessionId}` };
-    }
-    if (attempt.parentRun !== null && attempt.parentRun !== sourceRunId) {
-      return { ok: false as const, problem: `run #${runId} already continues run #${attempt.parentRun}` };
-    }
-    if (
-      source === null || source.taskRef !== attempt.taskRef || source.role !== "builder" ||
-      source.outcome !== "failed" || source.reason !== "interrupted" ||
-      source.provider !== attempt.provider || source.branch !== attempt.branch ||
-      !RELIABLE_RESTART_RESUME_PROVIDERS.has(source.provider)
-    ) {
-      return { ok: false as const, problem: `run #${sourceRunId} is not a resumable handed-back builder attempt` };
-    }
-    if (store.applicableStopFor(sourceRunId) !== null) {
-      return { ok: false as const, problem: `run #${sourceRunId} was stopped by an operator` };
-    }
-    if (!BUILDER_SESSION_ID.test(sessionId) || source.sessionId === null || source.sessionId !== sessionId) {
-      return { ok: false as const, problem: `run #${sourceRunId} does not carry session ${sessionId}` };
-    }
-    if (source.scopeDigest !== null && attempt.scopeDigest !== null && source.scopeDigest !== attempt.scopeDigest) {
-      return { ok: false as const, problem: `run #${runId} scope digest drifted from run #${sourceRunId}` };
-    }
-    if (source.profileDigest !== null && attempt.profileDigest !== null && source.profileDigest !== attempt.profileDigest) {
-      return { ok: false as const, problem: `run #${runId} profile digest drifted from run #${sourceRunId}` };
-    }
-    const tried = store.handle.prepare(
-      "SELECT 1 AS hit FROM run WHERE task_ref = ? AND parent_run = ? AND role = 'builder' AND id <> ? LIMIT 1",
-    ).get(attempt.taskRef, sourceRunId, runId);
-    if (tried !== undefined) {
-      return { ok: false as const, problem: `run #${sourceRunId} was already resumed once — the next attempt goes cold` };
+    const ref = store.refForId(attempt.taskRef);
+    if (!ref || store.getScope(ref.externalId)?.computerUse) return { ok: false as const, problem: "This task cannot resume a builder session." };
+    const candidate = handBackResumeCandidate(store, attempt.taskRef, attempt.provider, attempt.branch, runId);
+    const source = candidate?.run;
+    if (!source || candidate?.tried || source.id !== sourceRunId || source.id >= runId || source.sessionId !== sessionId ||
+        source.worktree === null || source.worktree !== attempt.worktree || source.baseRevision === null || source.baseRevision !== attempt.baseRevision ||
+        source.scopeDigest === null || source.scopeDigest !== attempt.scopeDigest ||
+        source.profileDigest === null || source.profileDigest !== attempt.profileDigest) {
+      return { ok: false as const, problem: `run #${sourceRunId} cannot resume on run #${runId}` };
     }
     const bound = store.handle.prepare(
       "UPDATE run SET parent_run = COALESCE(parent_run, ?), session_id = ? WHERE id = ? AND outcome IS NULL AND session_id IS NULL AND (parent_run IS NULL OR parent_run = ?)",

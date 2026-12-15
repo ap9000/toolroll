@@ -20,7 +20,7 @@ import {
   bindSendBackResume,
   BUILDER_SESSION_ID,
   clearUnstartedResume,
-  handBackResumeCandidate,
+  lostBuilder,
   RELIABLE_RESTART_RESUME_PROVIDERS,
   runAcpCapabilities,
   supportsCrossWorktreeResume,
@@ -344,7 +344,16 @@ function newCheckoutNote(worktree: string, branch: string, fromWorktree: string 
  * cross-worktree file carry runs ONLY AFTER transactional proof, and any carry failure rolls back the unstarted
  * binding via `clearUnstartedResume` so the attempt starts fresh cleanly.
  */
-export function selectBuilderResume(args: {
+export function selectBuilderResume(args: SelectBuilderResumeArgs): BuilderResumeSelection {
+  // A lost attempt holds the newest conversation, so it's tried before older parks and revision sources.
+  const lost = resumeLostBuilder(args);
+  if (lost !== null && typeof lost !== "string") return lost;
+  const other = selectOtherResume(args);
+  if (lost === null || other.kind === "resumed" || other.note !== null) return other;
+  return { ...other, note: `Using a fresh session because ${lost}.` };
+}
+
+type SelectBuilderResumeArgs = {
   store: Store;
   taskId: string;
   taskRef: number;
@@ -358,8 +367,29 @@ export function selectBuilderResume(args: {
   answersCount: number;
   recoveredDraftRun?: number | undefined;
   claudeHome?: string;
-}): BuilderResumeSelection {
-  const { store, taskId, taskRef, runId, provider, branch, worktree, baseRevision, scopeDigest, profileDigest, answersCount, recoveredDraftRun, claudeHome } = args;
+};
+
+/** Continue the conversation of an attempt Toolroll lost (a restart, a crash, a lapsed claim): the resume, why it can't
+ * be resumed, or null when nothing was lost. Binding proves the same facts again under the write lock. */
+function resumeLostBuilder(args: SelectBuilderResumeArgs): BuilderResumeSelection | string | null {
+  const { store, taskId, taskRef, runId, provider, branch, worktree, baseRevision, scopeDigest, profileDigest, recoveredDraftRun } = args;
+  const lost = lostBuilder(store, taskRef, runId);
+  if (lost === null) return null;
+  if (lost === "tried") return "the last attempt to resume failed";
+  if (store.getScope(taskId)?.computerUse) return "computer use needs a new session";
+  if (lost.provider !== provider) return "the agent changed";
+  if (!RELIABLE_RESTART_RESUME_PROVIDERS.has(provider)) return "this agent cannot safely resume after a restart";
+  if (!lost.sessionId || !SESSION_ID.test(lost.sessionId)) return "the previous run saved no usable session ID";
+  if (lost.branch !== branch || lost.worktree !== worktree || lost.baseRevision !== baseRevision ||
+      (recoveredDraftRun !== undefined && lost.id !== recoveredDraftRun)) return "the checkout changed";
+  if (lost.scopeDigest !== scopeDigest || lost.profileDigest !== profileDigest) return "the task or build settings changed";
+  if (!bindHandBackResume(store, runId, lost.id, lost.sessionId).ok) return "the previous session is no longer available";
+  return { kind: "resumed", cause: "hand-back", sourceRun: lost, sessionId: lost.sessionId, folderNote: "" };
+}
+
+/** Every other conversation an attempt may continue: an answered park, a failed-check repair, a send-back, a revision. */
+function selectOtherResume(args: SelectBuilderResumeArgs): BuilderResumeSelection {
+  const { store, taskId, taskRef, runId, provider, branch, worktree, baseRevision, scopeDigest, profileDigest, answersCount, claudeHome } = args;
 
   // Decide before copying a single session file or recording a resume.
   if (store.getScope(taskId)?.computerUse) return { kind: "cold", repairTranscriptFallbackRun: null, note: null };
@@ -399,26 +429,6 @@ export function selectBuilderResume(args: {
       const bound = store.bindWarmResume(runId, candidate.run.id, candidate.run.sessionId);
       if (bound.ok) {
         return { kind: "resumed", cause: "park", sourceRun: candidate.run, sessionId: candidate.run.sessionId, folderNote: "" };
-      }
-    }
-  }
-
-  // 2. Quick-update / service-stop hand-back resume (same task, same branch, reliable restart provider, one try).
-  if (RELIABLE_RESTART_RESUME_PROVIDERS.has(provider)) {
-    const candidate = handBackResumeCandidate(store, taskRef, provider, branch, runId);
-    if (
-      candidate !== null &&
-      !candidate.tried &&
-      candidate.run.sessionId !== null &&
-      SESSION_ID.test(candidate.run.sessionId) &&
-      candidate.run.baseRevision === baseRevision &&
-      candidate.run.scopeDigest === scopeDigest &&
-      candidate.run.profileDigest === profileDigest &&
-      (recoveredDraftRun === undefined || candidate.run.id === recoveredDraftRun)
-    ) {
-      const bound = bindHandBackResume(store, runId, candidate.run.id, candidate.run.sessionId);
-      if (bound.ok) {
-        return { kind: "resumed", cause: "hand-back", sourceRun: candidate.run, sessionId: candidate.run.sessionId, folderNote: "" };
       }
     }
   }

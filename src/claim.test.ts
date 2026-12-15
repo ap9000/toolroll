@@ -1,5 +1,5 @@
 import { describe, test, expect, beforeEach, afterEach } from "vitest";
-import { isLifecycleNotification, openStore, type Store } from "./store.js";
+import { bindHandBackResume, handBackResumeCandidate, isLifecycleNotification, openStore, type Store } from "./store.js";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,7 @@ import { authorizePlanUnderMode } from "./plan-auto.js";
 import { presetTerms, modeDigestOf, modeTermsJson } from "./modes.js";
 import { register } from "./runner.js";
 import { addApprover, approve, propose } from "./scope.js";
+import { selectBuilderResume } from "./send-back-resume.js";
 import { disposeBuildOutcome } from "./dispose.js";
 import { QUOTA_HOLD_PREFIX } from "./fallback.js";
 import {
@@ -1800,6 +1801,87 @@ describe("service-stop hand-back and person stop fence across builder, planner, 
   });
 
   afterEach(() => store.close());
+
+  test("lost builders require a released claim, a session, proven exit and no personal stop", () => {
+    const reasons = ["interrupted", "recovered", "reaped", "released", "completed", "disowned", "failed", "parked", "unknown", null];
+    const flags = [false, true];
+    let n = 0;
+    for (const by of reasons) for (const session of flags) for (const gone of flags) for (const stop of flags) {
+      const taskId = `lost-${++n}`;
+      const label = JSON.stringify({ by, session, gone, stop });
+      store.createTask({ id: taskId, title: taskId }, T0);
+      placeAll(store, taskId);
+      const taskRef = store.refFor("built-in", taskId).id;
+      const leaseId = `l-${n}`;
+      const stamp = T0.toISOString();
+      const db = store.handle;
+      db.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,heartbeat_at,expires_at,released_at,released_by) VALUES(?,?,1,'runner-a',?,?,?,?,?)")
+        .run(leaseId, taskRef, stamp, stamp, stamp, by === null ? null : stamp, by);
+      const insert = db.prepare("INSERT INTO run(task_ref,role,provider,lease_id,runner,branch,worktree,started_at,base_revision,scope_digest,profile_digest) VALUES(?,'builder','claude',?,'runner-a','topic','/pool/lost',?,'base','scope','profile')");
+      const source = Number(insert.run(taskRef, leaseId, stamp).lastInsertRowid);
+      store.stampProviderStart(source, T0);
+      if (session) store.stampRun(source, { sessionId: "same" });
+      if (gone) store.finishUnspawnedProcess(store.reserveRunProcess(source, T0, true), T0);
+      if (stop) db.prepare("INSERT INTO run_stop(run,task_ref,requested_by,requested_via,requested_at) VALUES(?,?,'alex','cli',?)").run(source, taskRef, stamp);
+      store.finishRun(source, { outcome: "failed", reason: "interrupted", now: T0 });
+      const lost = ["interrupted", "recovered", "reaped"].includes(by ?? "");
+      const eligible = lost && !stop && gone && session;
+      expect.soft(handBackResumeCandidate(store, taskRef, "claude", "topic") !== null, label).toBe(eligible);
+      const runId = Number(insert.run(taskRef, `next-${n}`, stamp).lastInsertRowid);
+      const args = { store, taskId, taskRef, runId, provider: "claude", branch: "topic", worktree: "/pool/lost",
+        baseRevision: "base", scopeDigest: "scope", profileDigest: "profile", answersCount: 0 };
+      if (gone) {
+        const selected = selectBuilderResume(args);
+        expect.soft(selected.kind === "resumed", label).toBe(eligible);
+        if (lost && !stop && !session && selected.kind === "cold") expect.soft(selected.note, label).toBeTruthy();
+      }
+      if (!eligible) expect.soft(bindHandBackResume(store, runId, source, "same").ok, label).toBe(false);
+      else {
+        expect.soft(store.getRun(runId), label).toMatchObject({ sessionId: "same", parentRun: source });
+        store.finishRun(runId, { outcome: "failed", reason: "agent", now: T0 });
+        const third = Number(insert.run(taskRef, `third-${n}`, stamp).lastInsertRowid);
+        const cold = selectBuilderResume({ ...args, runId: third });
+        expect.soft(cold.kind, label).toBe("cold");
+        if (cold.kind === "cold") expect.soft(cold.note, label).toBeTruthy();
+      }
+    }
+  });
+
+  test("attempts cut off before their agent started neither hide nor use up the conversation to resume", () => {
+    store.createTask({ id: "twice", title: "twice" }, T0);
+    placeAll(store, "twice");
+    const taskRef = store.refFor("built-in", "twice").id;
+    const stamp = T0.toISOString();
+    let generation = 0;
+    const attempt = (): number => {
+      generation += 1;
+      store.handle.prepare("INSERT INTO claim(lease_id,task_ref,lease_generation,runner,acquired_at,heartbeat_at,expires_at,released_at,released_by) VALUES(?,?,?,'runner-a',?,?,?,?,'recovered')")
+        .run(`twice-${generation}`, taskRef, generation, stamp, stamp, stamp, stamp);
+      return Number(store.handle.prepare("INSERT INTO run(task_ref,role,provider,lease_id,runner,branch,worktree,started_at,base_revision,scope_digest,profile_digest) VALUES(?,'builder','claude',?,'runner-a','topic','/pool/twice',?,'base','scope','profile')")
+        .run(taskRef, `twice-${generation}`, stamp).lastInsertRowid);
+    };
+    const cutOff = (run: number): void => { store.finishRun(run, { outcome: "failed", reason: "interrupted", now: T0 }); };
+    const select = (runId: number) => selectBuilderResume({ store, taskId: "twice", taskRef, runId, provider: "claude", branch: "topic",
+      worktree: "/pool/twice", baseRevision: "base", scopeDigest: "scope", profileDigest: "profile", answersCount: 0 });
+
+    const worked = attempt();
+    store.stampProviderStart(worked, T0);
+    store.stampRun(worked, { sessionId: "same" });
+    store.finishUnspawnedProcess(store.reserveRunProcess(worked, T0, true), T0); // its process is proven gone
+    cutOff(worked);
+    cutOff(attempt()); // cut off while preparing, before it chose a conversation
+    const bound = attempt();
+    expect(select(bound)).toMatchObject({ kind: "resumed", sessionId: "same" });
+    cutOff(bound); // cut off after choosing it, still before its agent started
+    const last = attempt();
+    expect(select(last)).toMatchObject({ kind: "resumed", sessionId: "same" });
+    expect(store.getRun(last)).toMatchObject({ parentRun: worked, sessionId: "same" });
+
+    // Once an agent really continued it, that try is spent.
+    store.stampProviderStart(last, T0);
+    store.finishRun(last, { outcome: "failed", reason: "agent", now: T0 });
+    expect(select(attempt())).toMatchObject({ kind: "cold" });
+  });
 
   test("scout service-stop through disposeBuildOutcome hands back with no strike, no hold, and no run_stop", () => {
     store.createTask({ id: "t-scout", title: "research", deliverable: "report" }, T0);

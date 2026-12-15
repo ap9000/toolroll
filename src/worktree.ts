@@ -881,7 +881,9 @@ export class WorktreePool {
     // that lineage through an infrastructure/provider failure too. A warm
     // park resume also uses parentRun, but its parent is `parked`, never the
     // failed/interrupted source required here.
-    if (prior.parentRun !== null) {
+    // A later builder whose agent started owns its own conversation and draft, even if it inherited this checkout;
+    // one cut off while still preparing added nothing, so the draft stays its parent's.
+    if (prior.parentRun !== null && !(prior.role === "builder" && endedInterrupted(prior) && prior.providerStartedAt !== null)) {
       const source = this.store.getRun(prior.parentRun);
       if (source !== null && endedInterrupted(source)) {
         return { runId: source.id, kind: "partial" };

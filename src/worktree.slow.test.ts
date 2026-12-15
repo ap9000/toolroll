@@ -617,6 +617,32 @@ describe("the pool, against real git", () => {
     if (!third.ok) return;
     expect(existsSync(join(third.worktree.path, "new-file.ts"))).toBe(true);
     expect(existsSync(join(third.worktree.path, "review-note.ts"))).toBe(true);
+
+    // Losing the worker again after starting a new session must name that attempt, not its grandparent.
+    const again = store.admitRecoveredBuilder({
+      taskRef: ref, leaseId: "again", runner: "builder-1", branch: "feat/resume", worktree: third.worktree.path,
+      provider: "claude", recoveredFrom: runId, ...bareLegacy("build", "claude", null), now: later(4_100),
+    });
+    if (!again.ok) throw new Error(again.problem);
+    store.stampProviderStart(again.runId, later(4_150));
+    store.stampRun(again.runId, { sessionId: "new-session" });
+    store.finishRun(again.runId, { outcome: "failed", reason: "interrupted", now: later(4_200) });
+    expect(await pool.release(third.worktree.path, later(4_300))).toMatchObject({ ok: false, reason: "dirty" });
+    const fourth = await pool.lease({ repo, branch: "feat/resume", runner: "builder-1", taskRef: ref,
+      now: later(5_000), reclaim: { evidenceRoot: evidence } });
+    expect(fourth).toMatchObject({ ok: true, resumedFromRun: again.runId, recoveryKind: "partial", worktree: { path: first.worktree.path } });
+
+    // Cut off a third time, before its agent started: the work and its conversation still belong to the last one that ran.
+    const preparing = store.admitRecoveredBuilder({
+      taskRef: ref, leaseId: "preparing", runner: "builder-1", branch: "feat/resume", worktree: first.worktree.path,
+      provider: "claude", recoveredFrom: again.runId, ...bareLegacy("build", "claude", null), now: later(5_100),
+    });
+    if (!preparing.ok) throw new Error(preparing.problem);
+    store.finishRun(preparing.runId, { outcome: "failed", reason: "interrupted", now: later(5_200) });
+    expect(await pool.release(first.worktree.path, later(5_300))).toMatchObject({ ok: false, reason: "dirty" });
+    expect(await pool.lease({ repo, branch: "feat/resume", runner: "builder-1", taskRef: ref,
+      now: later(6_000), reclaim: { evidenceRoot: evidence } })).toMatchObject({ ok: true, resumedFromRun: again.runId });
+    expect(existsSync(join(first.worktree.path, "review-note.ts"))).toBe(true);
   });
 
   test("an open partial draft left by a vanished runner is preserved for continuation, not erased", async () => {

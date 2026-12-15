@@ -232,6 +232,7 @@ export function runHostCustodyCallbacks(
       if (store.serviceCursor(`${prefixKey}:exit`)) throw Error("Event follows the host exit");
       if (event.kind === "exited") store.setServiceCursor(`${prefixKey}:exit`, event.seq, clock());
       apply();
+      saveReplayedSession(store, runId, event);
       store.handle.prepare("INSERT INTO housekeeping_cursor(key,value,updated_at) VALUES(?,?,?)").run(key, digest, clock().toISOString());
       store.setServiceCursor(prefixKey, event.seq, clock());
     }),
@@ -280,6 +281,7 @@ export function legacyRunHostCustodyCallbacks(
       const current = Math.max(initialCursor, store.serviceCursor(cursorKey));
       if (event.seq <= current) return;
       apply();
+      saveReplayedSession(store, runId, event);
       store.setServiceCursor(cursorKey, event.seq, clock());
     }),
     onAgentSpawn: (pid: number, group: boolean) => {
@@ -381,4 +383,14 @@ export function confirmLegacyHandoff(
     );
     return true;
   });
+}
+
+/** Crash and update replay can consume the session event without an invocation listener.
+ * Never advance either cursor past the first identity without saving it in that same transaction. */
+function saveReplayedSession(store: Store, runId: number, event: RunHostEvent): void {
+  if (event.kind !== "session" || typeof event.sessionId !== "string" || !event.sessionId.trim()) return;
+  const run = store.getRun(runId);
+  if (run && run.sessionId === null && (run.role === "builder" || run.role === "planner")) {
+    store.stampRun(runId, { sessionId: event.sessionId.trim() });
+  }
 }

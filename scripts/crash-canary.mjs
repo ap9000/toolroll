@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 /** Kill actual CLI workers at real process barriers; no clock injection or model calls.
  * Recovery retains the original work, then exposes Ready for explicit lead completion. */
+import { isolatedEnvironment } from "./isolated-env.mjs";
+import { checkedEnv, ownRoot } from "./e2e-kit.mjs";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -18,6 +20,7 @@ const stages = ["planning", "setup", "building", "after-commit", "verification"]
 let selected = stages;
 let rounds = 1;
 let concurrency = 6;
+let term = false;
 let stopBeforeCrash = false;
 let autoApprove = false;
 let output = resolve("output/certification/crash.json");
@@ -26,21 +29,25 @@ for (let i = 2; i < process.argv.length; i++) {
   if (arg === "--stage") selected = [process.argv[++i]];
   else if (arg === "--rounds") rounds = Number(process.argv[++i]);
   else if (arg === "--concurrency") concurrency = Number(process.argv[++i]);
+  else if (arg === "--term") term = true;
   else if (arg === "--stop-before-crash") stopBeforeCrash = true;
   else if (arg === "--auto-approve") autoApprove = true;
   else if (arg === "--output") output = resolve(process.argv[++i]);
-  else if (arg === "--help") { console.log("npm run certify:crash -- [--stage planning|setup|building|after-commit|verification] [--auto-approve (planning only)] [--stop-before-crash (building only)] [--rounds 1] [--concurrency 6] [--output file]"); process.exit(0); }
+  else if (arg === "--help") { console.log("npm run certify:crash -- [--stage planning|setup|building|after-commit|verification] [--auto-approve (planning only)] [--stop-before-crash | --term (building only)] [--rounds 1] [--concurrency 6] [--output file]"); process.exit(0); }
   else throw new Error(`unknown argument ${arg}`);
 }
 assert(process.platform !== "win32", "SIGKILL fixture requires macOS or Linux; physical Windows remains a separate gate");
 assert(selected.every(stage => stages.includes(stage)) && Number.isInteger(rounds) && rounds >= 1 && rounds <= 20, "invalid stages/rounds");
 assert(Number.isInteger(concurrency) && concurrency >= 1 && concurrency <= 20, "concurrency is 1..20");
+assert(!term || (!stopBeforeCrash && selected.length === 1 && selected[0] === "building"), "--term requires --stage building");
 assert(!stopBeforeCrash || selected.length === 1 && selected[0] === "building", "--stop-before-crash requires --stage building");
 assert(!autoApprove || selected.length === 1 && selected[0] === "planning", "--auto-approve requires --stage planning");
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const base = realpathSync(mkdtempSync(join(tmpdir(), "standing-orders-crash-canary-")));
-const gitBinary = execFileSync("/bin/sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
-const revision = execFileSync(gitBinary, ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+ownRoot(base);
+const world = isolatedEnvironment({ root: base });
+const gitBinary = realpathSync(join(world.tools, "git"));
+const revision = execFileSync(gitBinary, ["rev-parse", "HEAD"], { cwd: root, env: checkedEnv(world.env), encoding: "utf8" }).trim();
 const hash = () => {
   const h = createHash("sha256");
   const visit = path => { for (const name of readdirSync(path, { withFileTypes: true }).sort((a,b) => a.name.localeCompare(b.name))) {
@@ -51,12 +58,13 @@ const hash = () => {
   return h.digest("hex");
 };
 const runtime = hash();
+const { checkoutBuildCacheFolder } = await import("../dist/agent-fence.js");
 const started = Date.now();
 const cases = [];
 const children = new Set();
-const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+const alive = pid => { try { process.kill(pid, 0); return true; } catch (error) { if (error.code !== "ESRCH") throw error; return false; } };
 function start(args, options) {
-  const child = spawn(process.execPath, [bin, ...args], { ...options, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(process.execPath, [bin, ...args], { ...options, env: checkedEnv(options.env), stdio: ["ignore", "pipe", "pipe"] });
   children.add(child);
   let stdout = "", stderr = "";
   child.stdout.on("data", c => { stdout += c; }); child.stderr.on("data", c => { stderr += c; });
@@ -72,7 +80,8 @@ async function one(stage, round) {
   const dir = join(base, `${stage}-${round}`); mkdirSync(dir);
   const repo = join(dir, "repo"), control = join(dir, "control"), tools = join(dir, "bin"), home = join(dir, "home");
   for (const path of [repo, control, tools, home]) mkdirSync(path);
-  const db = join(dir, "orders.db"), pool = join(dir, "pool");
+  mkdirSync(join(dir, "state"));
+  const db = join(dir, "state", "orders.db"), pool = join(dir, "pool");
   const quote = s => "'" + s.replaceAll("'", "'\\''") + "'";
   // The approved commands are short wrappers in the control directory: a
   // proof's check ref is capped at 300 bytes, and the literal node + fixture
@@ -92,21 +101,33 @@ async function one(stage, round) {
   writeFileSync(join(control, "config.json"), JSON.stringify({ stage, check, git: gitBinary, acceptance }));
   for (const kind of ["claude", "git"]) {
     const path = join(tools, kind);
-    writeFileSync(path, `#!${process.execPath}\nprocess.env.SO_CRASH_KIND=${JSON.stringify(kind)}; await import(${JSON.stringify(fixture)});\n`);
+    writeFileSync(path, `#!${process.execPath}\nprocess.env.SO_CRASH_CONTROL=${JSON.stringify(control)}; process.env.SO_CRASH_KIND=${JSON.stringify(kind)}; await import(${JSON.stringify(fixture)});\n`);
     chmodSync(path, 0o700);
   }
-  const env = { PATH: `${tools}:${process.env.PATH}`, HOME: home, XDG_CONFIG_HOME: join(home, ".config"), TMPDIR: dir, SO_CRASH_CONTROL: control, NO_COLOR: "1" };
+  const { env } = isolatedEnvironment({ root: dir, set: { NO_COLOR: "1" } });
   const opts = { cwd: repo, env };
-  const git = args => execFileSync(gitBinary, args, { cwd: repo, env, encoding: "utf8" }).trim();
+  const git = args => execFileSync(gitBinary, args, { cwd: repo, env: checkedEnv(env), encoding: "utf8" }).trim();
   git(["init", "-q", "-b", "main"]); git(["config", "user.email", "fixture@example.invalid"]); git(["config", "user.name", "Crash Fixture"]);
   writeFileSync(join(repo, "README.md"), "Disposable crash fixture.\n"); git(["add", "."]); git(["commit", "-qm", "seed"]);
+  const inspectGit = (cwd, args) => execFileSync(process.execPath, ["--input-type=module", "-e",
+    'import { checkoutGitSync } from "./dist/teardown-git.js"; const [repo, cwd, ...args] = process.argv.slice(1); process.stdout.write(checkoutGitSync(cwd, args, { binding: { repo } }));',
+    repo, cwd, ...args], { cwd: root, env: checkedEnv(env), encoding: "utf8" });
   const cli = async (args, accepted = [0]) => {
     const result = await start([...args, "--db", db, "--json"], opts).done;
     assert(accepted.includes(result.code), `${args.slice(0,2).join(" ")}: ${result.stdout} ${result.stderr}`);
     return JSON.parse(result.stdout);
   };
   const rows = sql => { const c = new DatabaseSync(db, { readOnly: true }); try { return c.prepare(sql).all(); } finally { c.close(); } };
-  const events = () => existsSync(join(control,"events.jsonl")) ? readFileSync(join(control,"events.jsonl"),"utf8").trim().split("\n").filter(Boolean).map(x => JSON.parse(x)) : [];
+  // Workspace-only providers write their journal inside their own isolated checkout cache.
+  const journals = new Set([control]);
+  const readJournal = name => {
+    for (const { worktree } of rows("SELECT DISTINCT worktree FROM run WHERE worktree IS NOT NULL")) {
+      journals.add(join(checkoutBuildCacheFolder(repo, worktree, home, process.platform, env), "crash-canary"));
+    }
+    return [...journals].map(folder => join(folder, name)).filter(path => existsSync(path)).map(path => readFileSync(path, "utf8"));
+  };
+  const events = () => readJournal("events.jsonl").flatMap(text => text.trim().split("\n").filter(Boolean).map(line => JSON.parse(line))).sort((a,b) => a.at - b.at);
+  const owner = () => rows("SELECT r.id,r.session_id,c.incarnation,c.released_at FROM run r JOIN claim c ON c.lease_id=r.lease_id WHERE r.role='builder' ORDER BY r.id")[0];
   const record = { stage, round, passed: false, checks: {}, retainedAt: dir };
   let worker, successor, checkpoint;
   try {
@@ -136,10 +157,26 @@ async function one(stage, round) {
     const workerArgs = ["watch", "--runner", "worker", "--token-file", join(control,"token"), "--repo", repo, "--pool", pool, "--tick-every", "200", "--reconcile-every", "500", "--bridge-every", "3600000", "--stop-grace", "1000", "--db", db, "--json"];
     worker = start([...workerArgs, "--for", "180000"], opts);
     worker.done.then(result => writeFileSync(join(control,"worker-result.json"), JSON.stringify(result)));
-    checkpoint = await until(() => existsSync(join(control,"checkpoint.json")) && JSON.parse(readFileSync(join(control,"checkpoint.json"),"utf8")), 25000, `${stage} checkpoint`);
+    checkpoint = await until(() => {
+      const refused = rows("SELECT reason, handoff FROM run WHERE outcome IN ('refused','failed') LIMIT 1")[0];
+      if (refused) throw Error(refused.handoff ?? `Launch failed (${refused.reason}). See control/worker-result.json.`);
+      const checkpoint = readJournal("checkpoint.json")[0];
+      if (!checkpoint) return false;
+      if (stage === "building") {
+        const first = events().find(e => e.name === "provider-start" && e.phase === "build");
+        const current = owner();
+        if (!first || !current?.session_id) return false;
+        assert.equal(first.resume, null);
+        assert(current.incarnation && current.released_at === null);
+        assert.equal(current.session_id, first.session);
+        assert.equal(first.pid, JSON.parse(checkpoint).pid);
+        record.checks.original = current;
+      }
+      return JSON.parse(checkpoint);
+    }, 25000, `${stage} checkpoint and session`);
     record.checks.checkpoint = checkpoint;
     record.checks.preCrashRuns = rows("SELECT id,role,phase,outcome FROM run");
-    if (["after-commit", "verification"].includes(stage)) record.checks.committedBeforeCrash = execFileSync(gitBinary, ["rev-parse", "HEAD"], { cwd: checkpoint.cwd, encoding: "utf8" }).trim();
+    if (["after-commit", "verification"].includes(stage)) record.checks.committedBeforeCrash = inspectGit(checkpoint.cwd, ["rev-parse", "HEAD"]).trim();
     if (stopBeforeCrash) {
       // Freeze only the known worker handle: the independent provider keeps
       // writing, while the public CLI can save stop intent in SQLite. The
@@ -151,23 +188,42 @@ async function one(stage, round) {
       await cli(["task", "stop", "work", "--run", String(target.id), ...auth]);
       assert.equal(rows("SELECT settled_at FROM run_stop")[0]?.settled_at, null, "an unobserved stop was already called settled");
     }
-    worker.child.kill("SIGKILL");
+    const first = events().find(e => e.name === "provider-start" && e.phase === "build");
+    worker.child.kill(term ? "SIGTERM" : "SIGKILL");
     const killed = await worker.done;
-    assert.equal(killed.signal, "SIGKILL");
-    record.checks.workerKilled = true;
+    if (term) assert.equal(killed.code, 0, killed.stderr);
+    else assert.equal(killed.signal, "SIGKILL");
+    record.checks.workerKilled = !term;
     record.checks.childSurvived = alive(checkpoint.pid);
     assert(record.checks.childSurvived, "external checkpoint process did not survive the worker");
     if (stage === "after-commit") writeFileSync(join(control,"released"), "commit subprocess already finished its write\n");
-    const lease = rows("SELECT expires_at FROM watch_lease")[0];
-    const busy = await start([...workerArgs, "--for", "100"], opts).done;
-    assert.equal(JSON.parse(busy.stdout).reason, "watch-busy");
-    record.checks.beforeExpiry = "refused";
-    console.log(`${stage}/${round}: worker killed; waiting for its real watch lease to expire`);
-    while (Date.now() <= Date.parse(lease.expires_at) + 100) await sleep(Math.min(1000, Date.parse(lease.expires_at) + 110 - Date.now()));
+    if (!term) {
+      const lease = rows("SELECT expires_at FROM watch_lease")[0];
+      const busy = await start([...workerArgs, "--for", "100"], opts).done;
+      assert.equal(JSON.parse(busy.stdout).reason, "watch-busy");
+      record.checks.beforeExpiry = "refused";
+      console.log(`${stage}/${round}: worker killed; waiting for its real watch lease to expire`);
+      while (Date.now() <= Date.parse(lease.expires_at) + 100) await sleep(Math.min(1000, Date.parse(lease.expires_at) + 110 - Date.now()));
+    }
     // Leave the external process alive during takeover: expiry must never
     // by itself grant a second writer access to that checkout.
     successor = start([...workerArgs, "--for", "800"], opts);
-    const probe = await Promise.race([successor.done, sleep(6000).then(() => null)]);
+    const probeEnd = Date.now() + 6000;
+    if (stage === "building" && !stopBeforeCrash) {
+      const prior = record.checks.original;
+      const observed = await until(() => {
+        const current = owner();
+        if (current.incarnation && current.incarnation !== prior.incarnation && !current.released_at) return current;
+        return events().find(e => e.name === "provider-start" && e.phase === "build" && e.pid !== first.pid);
+      }, probeEnd - Date.now(), "adoption or resumed builder");
+      if (observed.id === prior.id) {
+        assert(alive(first.pid), "original agent died before adoption");
+        assert.equal(observed.session_id, first.session);
+        record.checks.adopted = observed;
+      }
+      writeFileSync(join(control,"released"), "finish after takeover\n");
+    }
+    const probe = await Promise.race([successor.done, sleep(Math.max(0, probeEnd - Date.now())).then(() => null)]);
     if (probe === null) { successor.child.kill("SIGTERM"); await successor.done; }
     writeFileSync(join(control,"takeover-result.json"), JSON.stringify(await successor.done));
     record.checks.overlappingWriters = events().filter(e => e.name === "overlapping-writer");
@@ -209,6 +265,17 @@ async function one(stage, round) {
     record.checks.final = { state: after.task.state, scope: !!after.scope, proof: after.proofVerdict, dispatch: after.dispatch,
       runs: after.runs.map(r => ({ id:r.id, role:r.role, outcome:r.outcome, reason:r.reason, parent:r.parentRun, head:r.headRevision })) };
     record.checks.events = events();
+    if (stage === "building" && !stopBeforeCrash) {
+      const starts = events().filter(e => e.name === "provider-start" && e.phase === "build");
+      assert.equal(starts.length, record.checks.adopted ? 1 : 2);
+      if (!record.checks.adopted) {
+        assert.equal(starts[1].resume, first.session);
+        assert.equal(starts[1].previousGone, true);
+        assert.equal(starts[1].cwd, first.cwd);
+        assert.equal(starts[1].draft, "recovered\n");
+      }
+      assert(!events().some(e => e.name === "overlapping-writer"), "concurrent agents");
+    }
     record.checks.openRuns = rows("SELECT id,role FROM run WHERE outcome IS NULL");
     const failures = [];
     if (record.checks.overlappingWriters.length) failures.push("a successor provider started while an earlier writer still lived");
@@ -216,8 +283,8 @@ async function one(stage, round) {
     if (stage === "planning" && !after.scope) failures.push("the interrupted planning request did not resume");
     if (stage !== "planning" && after.task.state !== "done") failures.push("the preserved draft/commit did not finish");
     if (stage !== "planning" || autoApprove) {
-      const finalHead = execFileSync(gitBinary, ["rev-parse", "standing-orders/work"], { cwd: repo, encoding: "utf8" }).trim();
-      assert.equal(execFileSync(gitBinary, ["show", `${finalHead}:result.txt`], { cwd: repo, encoding: "utf8" }), "recovered\n");
+      const finalHead = inspectGit(repo, ["rev-parse", "toolroll/work"]).trim();
+      assert.equal(inspectGit(repo, ["show", `${finalHead}:result.txt`]), "recovered\n");
       assert.equal(events().filter(e => e.name === "commit").length, 1, "recovery must not create a duplicate commit");
       if (record.checks.committedBeforeCrash) assert.equal(finalHead, record.checks.committedBeforeCrash, "recovery must retain the original commit");
       record.checks.finalHead = finalHead;
@@ -233,7 +300,7 @@ async function one(stage, round) {
   finally {
     writeFileSync(join(control,"released"), "fixture cleanup\n");
     for (const handle of [worker,successor]) if (handle && handle.child.exitCode === null && handle.child.signalCode === null) { handle.child.kill("SIGKILL"); await handle.done; }
-    if (checkpoint && alive(checkpoint.pid)) { try { process.kill(checkpoint.pid,"SIGKILL"); } catch {} }
+
     writeFileSync(join(dir,"result.json"), JSON.stringify(record,null,2));
   }
   cases.push(record);
@@ -244,9 +311,9 @@ await Promise.all(Array.from({ length: Math.min(concurrency, pending.length) }, 
   while (pending.length) { const next = pending.shift(); await one(next.stage, next.round); }
 }));
 const certificate = { version:1, passed: cases.every(c=>c.passed) && hash()===runtime, sourceCommit:revision, runtimeSha256:runtime, runtimeUnchanged:hash()===runtime,
-  stopBeforeCrash, autoApprove,
+  term, stopBeforeCrash, autoApprove,
   platform:process.platform, node:process.versions.node, durationSeconds:(Date.now()-started)/1000, cases, retainedAt:base,
-  scope:"Actual public-CLI watch processes killed with SIGKILL at deterministic planning, setup, build, commit and verification checkpoints; normal 90-second lease expiry; real git, SQLite, subprocesses and successor watch. Ready work is explicitly inspected and marked Complete without another provider run or rewriting checks. Provider responses are fixtures, not model calls.",
+  scope:term ? "SIGTERM of a watch at the live builder checkpoint." : "Actual public-CLI watch processes killed with SIGKILL at deterministic planning, setup, build, commit and verification checkpoints; normal 90-second lease expiry; real git, SQLite, subprocesses and successor watch. Ready work is explicitly inspected and marked Complete without another provider run or rewriting checks. Provider responses are fixtures, not model calls.",
   exclusions:["real-provider recovery", "Windows", "reboot", "detached descendants", "power-loss filesystem durability"] };
 mkdirSync(dirname(output), { recursive:true }); writeFileSync(output, JSON.stringify(certificate,null,2)+"\n");
 console.log(`Certificate: ${output}`);

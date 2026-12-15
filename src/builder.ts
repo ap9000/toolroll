@@ -1334,7 +1334,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   // Shared builder resume selector (plan-v2 §2.5): deduplicates park, service-stop hand-back, repair draft,
   // automatic review send-back, and same-scope person revision behind cause-specific transactional proofs and
   // per-attempt isolated single-file session carry (copied only after transactional proof).
-  const resumeSelection = selectBuilderResume({
+  const resumeSelection = adopting ? { kind: "cold", repairTranscriptFallbackRun: null, note: null } as const : selectBuilderResume({
     store,
     taskId,
     taskRef,
