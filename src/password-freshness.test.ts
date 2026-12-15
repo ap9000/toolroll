@@ -419,11 +419,10 @@ describe("where freshness may be honoured", () => {
       // suggestions on) are an instance operator's step-up; the rule door re-proves the session in the write.
       // server/engine-api.ts: starting a Flexible thread (pre-enable) is a person's yes to its terms card, proved as an
       // approval's is (a password typed now, or where the existing rules let it stand in, a session or the local owner's act).
-      "src/release-cli.ts": 3, "src/scope.ts": 2, "src/server/chat.ts": 5, "src/server/engine-api.ts": 4, "src/server/flows.ts": 9, "src/server/pages.ts": 2,
+      "src/release-cli.ts": 3, "src/scope.ts": 2, "src/server/chat.ts": 4, "src/server/engine-api.ts": 4, "src/server/flows.ts": 9, "src/server/pages.ts": 2,
       // Settings → General: your own Claude sign-in for threads, checked again or removed with the ordinary step-up.
-      // Spend: accepting a Direct Chat charge whose cost wasn't seen; Settings → Lead: choosing which of two saved
-      // OpenRouter keys to keep. Each an instance operator's step-up (docs/every-agent-plan.md step 5).
-      "src/server/settings.ts": 17,
+      // Settings → Lead: choosing which of two saved OpenRouter keys to keep.
+      "src/server/settings.ts": 16,
       "src/server/tasks.ts": 4, "src/server/terminals.ts": 2, "src/task-outcome-cli.ts": 1 });
     expect(using(/freshFacts\.run\(/)).toEqual(["src/device-pair.ts", "src/serve.ts", "src/server/chat.ts", "src/server/remote.ts"]);
     // chat.ts only ever CLEARS the facts, for the lead's detached turn (Passwordless: background work carries no session).
@@ -604,7 +603,6 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     // The handler runtime names it once (a plain property of the container, no longer a getter).
     "src/serve.ts#buildDecisionServer@1": 4,
     "src/server/chat.ts#createChatHandlers@1": 2,
-    "src/server/chat.ts#createChatHandlers@1>chatAckSend@1": 1,
     "src/server/chat.ts#createChatHandlers@1>chatConfig@1": 1,
     "src/server/chat.ts#createChatHandlers@1>chatFile@1": 1,
     "src/server/chat.ts#createChatHandlers@1>sendLeadMessage@1>opened:spendingOnlyOnSuccess(_,_)@1>withFreshness(chat-send,_)@1": 1,
@@ -654,7 +652,6 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/server/settings.ts#createSettingsHandlers@1>modelsRuleAct@1><anonymous>@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>pullRequestsSave@1": 1,
     "src/server/settings.ts#createSettingsHandlers@1>spendBudget@1": 1,
-    "src/server/settings.ts#createSettingsHandlers@1>spendChatCharge@1": 1,
     // Settings → General: task sizing, an instance operator's step-up proved and written in one transaction.
     "src/server/settings.ts#createSettingsHandlers@1>taskSizingAct@1>saved:store.transact(_)@1": 1,
     // Settings → General: interactive agent threads, an instance operator's step-up proved and written in one transaction.

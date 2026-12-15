@@ -2,6 +2,7 @@
  * Pure non-HTML chat projections, state types, and constants shared across
  * server/chat, server/live, companion/chat, and engine-api.
  */
+import { projectName } from "../project.js";
 import { displayLeadMessages, proposalsFor } from "../lead-display.js";
 import { createHash } from "node:crypto";
 import type { TaskOrigin } from "../task-source.js";
@@ -136,6 +137,18 @@ export type ChatEnablement =
   | { ok: true; billing: "metered"; config: ChatConfig & { provider: DirectChatProviderId }; key: string; keySource: "environment" | "stored"; price: ModelPrice; credentialKey: string }
   | { ok: true; billing: "subscription"; config: ChatConfig & { provider: SubscriptionChatProviderId }; key: null; keySource: null; price: null; credentialKey: string }
   | { ok: false; code: "demo" | "unscoped" | "roots" | "unresolved" | "empty" | "unconfigured" | "unpriced" | "no-key"; why: string };
+
+/** Fixed destinations only. Native clients supply the navigation, never a server-provided URL. */
+export function chatRecovery(code: Extract<ChatEnablement, { ok: false }>["code"], why: string, operator: boolean):
+  { problem: string; recovery?: "lead" | "projects" | "demo" } {
+  switch (code) {
+    case "demo": return { problem: why, recovery: "demo" };
+    case "unconfigured": case "no-key": case "unpriced":
+      return operator ? { problem: why, recovery: "lead" } : { problem: "Ask a workspace operator to set up the Lead." };
+    case "empty": case "roots": case "unscoped": case "unresolved":
+      return operator ? { problem: why, recovery: "projects" } : { problem: "Ask a workspace operator to check your project access." };
+  }
+}
 
 /** The lead thread a change in reachable projects closed (mate arc ruling 9): its saved words and card outcomes, never continued. */
 export type ReplacedThread = { messages: LeadMessage[]; proposals: LeadProposal[]; decisions: Map<number, Decision> };
@@ -404,7 +417,7 @@ function proposalCardData(view: ProposalCardView, inert: boolean, decision: Deci
   const payload = view.payload;
   const text = (key: string): string => (typeof payload[key] === "string" ? (payload[key] as string) : "");
   const task = text("task");
-  const repoId = text("repoId");
+  const project = projectName(text("repo"));
   if (view.kind === "answer" && decision?.supersededReason != null) {
     const closedBody: BrowserCardBlock[] = [
       { kind: "p", parts: [{ kind: "link", label: decision.question, href: `/d/${decision.id}` }] },
@@ -468,7 +481,7 @@ function proposalCardData(view: ProposalCardView, inert: boolean, decision: Deci
       { kind: "heading", parts: [text("title")] },
       { kind: "p", parts: [text("goal")], className: "proposal-summary" },
       ...factSpans(
-        ["project", [{ kind: "mono", text: repoId }]],
+        ["project", [{ kind: "mono", text: project }]],
         ["deliverable", [payload["report"] === true ? "report only" : "branch"]],
         ["planning", [planningWords]],
         ["checks", checksWords === "" ? [] : [checksWords]],
@@ -519,37 +532,37 @@ function proposalCardData(view: ProposalCardView, inert: boolean, decision: Deci
     const position = `${String(payload["position"] ?? "?")} of ${String(payload["of"] ?? "?")}`;
     bodyBlocks = [
       { kind: "heading", parts: ["Move ", { kind: "link", label: task, href: taskHref(task) }, " to the front"] },
-      ...factSpans(["current position", [position]], ["project", [{ kind: "mono", text: repoId }]]),
+      ...factSpans(["current position", [position]], ["project", [{ kind: "mono", text: project }]]),
     ];
   } else if (view.kind === "reserve") {
     const destination = payload["worker"] === null ? "shared queue" : text("worker");
     bodyBlocks = [
       { kind: "heading", parts: [payload["worker"] === null ? "Release " : "Reserve ", { kind: "link", label: task, href: taskHref(task) }] },
-      ...factSpans(["destination", [destination]], ["project", [{ kind: "mono", text: repoId }]]),
+      ...factSpans(["destination", [destination]], ["project", [{ kind: "mono", text: project }]]),
     ];
   } else if (view.kind === "hold") {
     bodyBlocks = [
       { kind: "heading", parts: ["Hold ", { kind: "link", label: task, href: taskHref(task) }] },
       { kind: "p", parts: [text("reason")], className: "proposal-summary" },
-      ...factSpans(["project", [{ kind: "mono", text: repoId }]]),
+      ...factSpans(["project", [{ kind: "mono", text: project }]]),
     ];
   } else if (view.kind === "unhold") {
     bodyBlocks = [
       { kind: "heading", parts: ["Release ", { kind: "link", label: task, href: taskHref(task) }, " from its hold"] },
-      ...factSpans(["project", [{ kind: "mono", text: repoId }]]),
+      ...factSpans(["project", [{ kind: "mono", text: project }]]),
     ];
   } else if (view.kind === "steer" && payload["mode"] === "pause") {
     const taskTitle = text("taskTitle") || task;
     bodyBlocks = [
       { kind: "heading", parts: ["Pause ", { kind: "link", label: taskTitle, href: taskHref(task) }] },
-      ...factSpans(["project", [{ kind: "mono", text: repoId }]]),
+      ...factSpans(["project", [{ kind: "mono", text: project }]]),
       { kind: "p", parts: ["Its current turn stops and the build keeps running; its next note continues it."], className: "meta proposal-disclosure" },
     ];
   } else if (view.kind === "steer" && payload["mode"] === "resume") {
     const taskTitle = text("taskTitle") || task;
     bodyBlocks = [
       { kind: "heading", parts: ["Resume ", { kind: "link", label: taskTitle, href: taskHref(task) }] },
-      ...factSpans(["project", [{ kind: "mono", text: repoId }]]),
+      ...factSpans(["project", [{ kind: "mono", text: project }]]),
       { kind: "p", parts: ["It goes on where it stopped. No note is sent."], className: "meta proposal-disclosure" },
     ];
   } else if (view.kind === "steer" && payload["mode"] === "pause-and-steer") {
@@ -557,7 +570,7 @@ function proposalCardData(view: ProposalCardView, inert: boolean, decision: Deci
     bodyBlocks = [
       { kind: "heading", parts: ["Pause ", { kind: "link", label: taskTitle, href: taskHref(task) }, " and send a note"] },
       { kind: "p", parts: [text("note")], className: "proposal-summary" },
-      ...factSpans(["project", [{ kind: "mono", text: repoId }]]),
+      ...factSpans(["project", [{ kind: "mono", text: project }]]),
       { kind: "p", parts: ["Its current turn stops first. The task’s scope doesn’t change."], className: "meta proposal-disclosure" },
     ];
   } else if (view.kind === "steer") {
@@ -565,7 +578,7 @@ function proposalCardData(view: ProposalCardView, inert: boolean, decision: Deci
     bodyBlocks = [
       { kind: "heading", parts: ["Guidance for ", { kind: "link", label: taskTitle, href: taskHref(task) }] },
       { kind: "p", parts: [text("note")], className: "proposal-summary" },
-      ...factSpans(["project", [{ kind: "mono", text: repoId }]]),
+      ...factSpans(["project", [{ kind: "mono", text: project }]]),
       { kind: "p", parts: ["A running agent reads it when it next checks for notes; otherwise the next attempt does. The task’s scope doesn’t change."], className: "meta proposal-disclosure" },
     ];
   } else if (view.kind === "agents") {
@@ -589,7 +602,7 @@ function proposalCardData(view: ProposalCardView, inert: boolean, decision: Deci
         ["agents now", text("before") === "" ? [] : [text("before")]],
         ["size", size === "" ? [] : [sizeConsequence(size, payload["risky"] === true)]],
         ["role", role === "" ? [] : [`${role} → `, clear ? "the recommendation" : { kind: "mono", text: agentWords }]],
-        ["project", [{ kind: "mono", text: repoId }]],
+        ["project", [{ kind: "mono", text: project }]],
       ),
       { kind: "p", parts: [disclosure], className: "meta proposal-disclosure" },
     ];
@@ -600,7 +613,7 @@ function proposalCardData(view: ProposalCardView, inert: boolean, decision: Deci
       ...factSpans(
         ["out of scope", text("not") === "" ? [] : [text("not")]],
         ["may touch", monoSpanLines(payload["touches"])],
-        ["project", [{ kind: "mono", text: repoId }]],
+        ["project", [{ kind: "mono", text: project }]],
       ),
     ];
   } else if (view.kind === "repair") {
@@ -626,7 +639,7 @@ function proposalCardData(view: ProposalCardView, inert: boolean, decision: Deci
         ["task that is waiting", [taskSpan]],
         ["work it needed", [blockerSpan, ` · ${text("sawBlockerState")}`]],
         ["wait for instead", replacementSpan],
-        ["project", [{ kind: "mono", text: repoId }]],
+        ["project", [{ kind: "mono", text: project }]],
       ),
     ];
   } else if (view.kind === "answer") {
@@ -656,7 +669,7 @@ function proposalCardData(view: ProposalCardView, inert: boolean, decision: Deci
     bodyBlocks = [
       { kind: "heading", parts: ["Cancel ", { kind: "link", label: task, href: taskHref(task) }] },
       { kind: "p", parts: [text("reason")], className: "proposal-summary" },
-      ...factSpans(["project", [{ kind: "mono", text: repoId }]]),
+      ...factSpans(["project", [{ kind: "mono", text: project }]]),
     ];
   }
   const outcome = view.outcome as { said?: unknown; taskId?: unknown; href?: unknown } | null;

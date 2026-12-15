@@ -9,6 +9,7 @@ import {
   KGroup, KIcon, KInfoLine, KInput, KLinkButton, KLinkSeg, KNote, KNotice, KNotFound, KPageHeader,
   KPhoneHeader, KRadios, KRow, KSelect, KSlots, KTextarea,
 } from "../ui/kit/index.js";
+import { Command } from "../first-run.js";
 import { ActionCards } from "../chat-cards.js";
 import { CoordinatorProposalCard, FormToken, PostForm, ReauthProof, StepUpField } from "../ui/index.js";
 import { threadWhen, whenTitle } from "./when.js";
@@ -2240,20 +2241,16 @@ export function ChatFallbackView({ view }: { view: BrowserChatFallbackView }) {
           d.code === "demo" ? (
             <div className="card" id="latest">
               <p><strong>Chat isn’t available in demo mode</strong></p>
-              <p className="meta">Demo data never contacts an external model. Start Toolroll with a real project to use chat: <code>{view.startCommand}</code> in your repository.</p>
+              <p>Run this in your project folder to start Toolroll.</p>
+              <Command command={view.startCommand} />
             </div>
-          ) : d.code === "unconfigured" ? (
+          ) : d.code === "unconfigured" || d.code === "unpriced" || d.code === "no-key" ? (
             <div className="card" id="latest" data-lead-off="">
-              <p><strong>The lead is off.</strong></p>
-              <p className="meta">{d.canManage ? <>Turn it on in <a href="/settings/lead">Settings → Lead</a>.</> : "An approver can turn it on."}</p>
-            </div>
-          ) : d.code === "unpriced" || d.code === "no-key" ? (
-            <div className="card" id="latest">
-              <p><strong>The lead can’t run yet.</strong></p>
-              <p className="meta">{d.why}{d.canManage && <> · <a href="/settings/lead">Settings → Lead</a></>}</p>
+              <p>{d.why}</p>
+              {d.canManage && <KLinkButton href="/settings/lead" label="Lead settings" />}
             </div>
           ) : (
-            <div className="card" id="latest"><p><strong>Chat is off.</strong></p><p className="meta">{d.why}</p></div>
+            <div className="card" id="latest"><p>{d.why}</p>{d.canManage && <a className="button-link" href="/projects">Open projects</a>}</div>
           )
         )}
       </div>
@@ -2266,7 +2263,8 @@ export function ChatFallbackView({ view }: { view: BrowserChatFallbackView }) {
       {!view.canManage && (
         <div className="card chat-readonly">
           <strong>Read-only view</strong>
-          <p className="meta">An approver can start the unified conversation and confirm its proposed actions. You can still open every live card and project board here.</p>
+          <p>Only approvers can send messages.</p>
+          <KLinkButton href="/people" label="Find an approver" />
         </div>
       )}
       {view.canManage && view.mint !== null && (
@@ -2298,12 +2296,6 @@ export function ChatFallbackView({ view }: { view: BrowserChatFallbackView }) {
           {view.subscription ? <span>membership login · no dollar limit</span> : <span>this week {view.weeklySpentWords} of {view.weeklyCeilingWords}</span>}
         </div>
       </details>
-      {view.latched.map(t => (
-        <div key={t.id} className="problem">
-          <strong>Chat is paused.</strong> An earlier reply stopped before its cost was known; it may have cost up to {t.reservedWords}.{" "}
-          <a href={`/chat/ack/${t.id}`}>Confirm that cost</a> to turn chat back on.
-        </div>
-      ))}
       {view.pending !== null ? (
         <>
           <div className="card"><p><strong>Thinking…</strong> {view.pending.details}</p></div>
@@ -2381,27 +2373,6 @@ export function ActionReviewView({ view }: { view: BrowserActionReviewView }) {
       <div data-kit-page="">
         <p><a href={view.backHref}>Back to conversation</a></p>
         <ActionCards cards={[view.card]} csrf={csrf} onChanged={() => window.location.reload()} />
-      </div>
-    );
-  }
-  if (view.mode === "chat-ack") {
-    return (
-      <div data-kit-page="">
-        <h1>Unknown spend</h1>
-        <div className="card">
-          <p>Turn <span className="mono">#{view.turnId}</span> on <span className="mono">{view.provider} · {view.model}</span> may have started before it failed ({view.failureReason}), and its cost could not be measured.</p>
-          {view.replyChargeWords === null ? (
-            <p><strong>Acknowledging charges the reserved worst case, {view.reservedWords}, to the ledger and re-enables chat on this credential.</strong></p>
-          ) : (
-            <p><strong>This lead reply's worst case, {view.replyChargeWords}, has already been counted against its conversation. Acknowledging adds nothing more and re-enables chat on this credential.</strong></p>
-          )}
-          <p className="meta">Check the provider's own usage dashboard if you want the exact figure first; the ledger keeps whichever is known.</p>
-          <PostForm action={`/chat/ack/${view.turnId}`}>
-            <input type="hidden" name="nonce" value={view.nonce} />
-            <StepUpField proof="mode-sign" value={token} onChange={setToken} label="Your password" />
-            <KButton variant="primary" type="submit" label="Accept the charge — re-enable chat" />
-          </PostForm>
-        </div>
       </div>
     );
   }

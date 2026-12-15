@@ -24,10 +24,10 @@ import type { Store } from "../store.js";
 import { buildHandoffBrief, HandoffBriefBudgetError, normalizeRelayChain, renderHandoffBrief, summarizeHandoffBrief, type HandoffBrief, type HandoffBriefSummary } from "../agent-handoff.js";
 import { captureNewWorkspaceArtifacts, extractBase64ImagesFromLine, getDirectChatArtifact, listArtifactsForThread, saveDirectChatArtifact, snapshotWorkspaceImages, type WorkspaceImageSnapshot } from "./artifacts.js";
 import { assessProcessCustody, defaultCustodyIO, lookupProcessSpawn, type CustodyIO } from "./custody.js";
-import { admitDirectChatTurn, directChatBillingOf, directChatCapArgs, directChatLaunchSource, endDirectChatCharge, hasOpenDirectChatCharge, directChatLaunchModel, directChatPiPin, directChatPiPinHolds, settleDirectChatCharge, sweepDirectChatCharges, type DirectChatBilling, type DirectChatSource } from "./chat-spend.js";
+import { admitDirectChatTurn, directChatBillingOf, directChatCapArgs, directChatLaunchSource, endDirectChatCharge, hasOpenDirectChatCharge, directChatLaunchModel, directChatPiPin, directChatPiPinHolds, recordDirectChatUsage, sweepDirectChatCharges, type DirectChatBilling, type DirectChatSource } from "./chat-spend.js";
 import { acpChatDefaultModel, admitAcpChat, removeAcpTurnOwned, type AcpTurnSpec } from "./acp-chat.js";
 import { admitOpenRouterChat, openRouterChatDefaultModel } from "./openrouter-chat.js";
-import { openRouterCredentialKey, readOpenRouterKey } from "../openrouter-key.js";
+import { readOpenRouterKey } from "../openrouter-key.js";
 import { livePlanLogin } from "../plan-login.js";
 import { directChatCredentialHolds, directChatCredentialOf, type DirectChatCredential, type PlanLoginProof } from "./chat-credential.js";
 import { OPENROUTER_ENV_KEY } from "../provider.js";
@@ -357,8 +357,8 @@ export class DirectChatHost {
   private notifyOwnerLeadThread(thread: DirectChatThreadRow, turnId: string, finalStatus: DirectChatTurnStatus, assistantText: string, errorText: string | null, diff: DirectChatDiffSummary | null, now: Date): void {
     if ((finalStatus !== "completed" && finalStatus !== "failed" && finalStatus !== "interrupted") || this.leadNotifiedTurnIds.has(turnId)) return;
     this.leadNotifiedTurnIds.add(turnId);
-    const openLead = this.qGet("SELECT id FROM lead_thread WHERE approver = ? AND closed_at IS NULL ORDER BY id DESC LIMIT 1", thread.owner);
-    const leadThreadId = openLead === undefined ? 0 : Number(openLead["id"]); if (!Number.isInteger(leadThreadId) || leadThreadId <= 0) return;
+    const openLead = this.store.liveLeadThreadFor(thread.owner);
+    if (!openLead) return;
     const providerLabel = directChatProviderLabel(thread.provider), proj = projectName(thread.repo), title = sanitizeLine(thread.title).slice(0, 80) || "Direct Chat";
     let text: string;
     if (finalStatus === "completed") {
@@ -366,7 +366,7 @@ export class DirectChatHost {
       const diffPart = changed > 0 ? `${changed} ${changed === 1 ? "file" : "files"} changed. [Review it](/direct-chats/${thread.id})` : `no file changes yet. [Open it](/direct-chats/${thread.id})`;
       text = snippet ? `Direct Chat finished — "${title}" (${providerLabel}, ${proj}): ${diffPart}\n${snippet}${assistantText.trim().length > 160 ? "…" : ""}` : `Direct Chat finished — "${title}" (${providerLabel}, ${proj}): ${diffPart}`;
     } else text = `Direct Chat ${finalStatus} — "${title}" (${providerLabel}, ${proj}): ${sanitizeLine(errorText ?? "Ended without completing.").slice(0, 180)} [Open it](/direct-chats/${thread.id})`;
-    this.store.appendLeadMessage({ thread: leadThreadId, turn: null, role: "assistant", text, activity: null }, now);
+    this.store.appendLeadNote(openLead, thread.repo, text, now);
   }
   private turnDiffPath = (threadId: string, turnId: string) => join(this.stateRoot, "direct-chat", "turns", threadId, `${turnId}.diff.json`);
   private captureTurnDiff(thread: DirectChatThreadRow, turnId: string): DirectChatDiffSummary | null {
@@ -717,13 +717,12 @@ export class DirectChatHost {
     const now = this.now(), stamp = now.toISOString(), beforeImages = snapshotWorkspaceImages(thread.clonePath), binding = this.bindingOf(thread), beforeTree = binding ? snapshotCloneTree(binding) : null;
     // Spend (chat-spend.ts): a paid or untrusted turn is admitted with its charge in the same write as its row, before
     // its agent starts; a refused one writes nothing. A subscription turn is written as it always was.
-    // An OpenRouter turn's charge is on its key's identity, the lead's for the same key: one hold for both. An ACP agent
+    // An ACP agent
     // bills as the operator declared for its admitted check's exact agent, runner and model (as an ACP build does,
     // store.ts acpBillingFor), read inside the admission's own transaction, so the declaration admitted is the one used.
     // A Claude or Codex turn bills as its established credential: its plan, or its API key on that key's identity.
     const source = this.billingSourceFn?.(thread) ?? credential?.source ?? directChatLaunchSource(thread.provider);
-    const credentialKey = openRouterKey !== null ? openRouterCredentialKey(openRouterKey) : credential?.source === "api-key" ? credential.credentialKey : null;
-    const billing = (): DirectChatBilling => directChatBillingOf(this.store, { agent: thread.provider, model: launchModel, source, credentialKey, ...(piPin === null ? {} : { pi: piPin }),
+    const billing = (): DirectChatBilling => directChatBillingOf(this.store, { agent: thread.provider, model: launchModel, source, ...(piPin === null ? {} : { pi: piPin }),
       ...(acp !== null && admitted !== null && admitted.ok ? { declared: this.store.acpBillingFor(acp, admitted.attestation.runner, launchModel).kind } : {}) });
     const resumedSession = directChatHistoryOf(thread.provider) === "resume" ? thread.providerSessionId : null;
     const charged = admitDirectChatTurn(this.store, { turnId, threadId: thread.id, person: thread.owner, repo: thread.repo, billing, now, resumedSession,
@@ -1020,15 +1019,19 @@ export class DirectChatHost {
     if (!running) return { ok: true, stopped: false, stopping: false };
     const turn = this.mapTurn(running), stamp = this.now().toISOString();
     if (turn.stopRequestedAt === null) this.qRun("UPDATE direct_chat_turn SET stop_requested_at = ? WHERE id = ?", stamp, turn.id);
-    const updated = this.reloadTurn(turn.id) ?? { ...turn, stopRequestedAt: turn.stopRequestedAt ?? stamp }, before = this.assessTurnCustody(updated.id);
-    // An ACP turn's own process takes the stop (acp-turn.ts cancels the prompt, then settles the agent's processes); the
-    // grace below still ends everything left of it.
-    const ownProcess = isAcpChatProvider(found.thread.provider) || existsSync(join(this.stateRoot, "direct-chat", "turns", found.thread.id, `${updated.id}.owned.json`));
-    const leader = ownProcess ? before.members.filter(m => m.pid === updated.pid) : [];
-    if (before.state === "alive" && before.members.length > 0) this.custody.signal(leader.length > 0 ? leader : before.members, "SIGTERM");
+    const updated = this.reloadTurn(turn.id) ?? { ...turn, stopRequestedAt: turn.stopRequestedAt ?? stamp };
+    this.signalStop(found.thread, updated);
     this.reconcileSingleTurn(found.thread, updated);
     const finished = !this.isTurnRunning(threadId);
     return { ok: true, stopped: finished, stopping: !finished };
+  }
+  private signalStop(thread: DirectChatThreadRow, updated: DirectChatTurnRow): void {
+    const before = this.assessTurnCustody(updated.id);
+    // An ACP turn's own process takes the stop (acp-turn.ts cancels the prompt, then settles the agent's processes); the
+    // grace below still ends everything left of it.
+    const ownProcess = isAcpChatProvider(thread.provider) || existsSync(join(this.stateRoot, "direct-chat", "turns", thread.id, `${updated.id}.owned.json`));
+    const leader = ownProcess ? before.members.filter(m => m.pid === updated.pid) : [];
+    if (before.state === "alive" && before.members.length > 0) this.custody.signal(leader.length > 0 ? leader : before.members, "SIGTERM");
   }
   deleteThread(input: { owner: string; threadId: string; discardChanges?: boolean; keepClone?: boolean }): { ok: true; removedClone: boolean } | { ok: false; status: number; error: string; code?: string } {
     const found = this.lookupOwned(input.owner, input.threadId); if ("error" in found) return { ok: false, ...found };
@@ -1054,7 +1057,7 @@ export class DirectChatHost {
     return { ok: true, removedClone };
   }
   private finalizeSettledTurn(thread: DirectChatThreadRow, turn: DirectChatTurnRow, settled: DirectChatTurnRow, captureArtifacts: boolean, notifyLead: boolean, diffOverride?: DirectChatDiffSummary | null): void {
-    // A charge its agent's final usage didn't settle (stopped, crashed, interrupted, failed without usage) is unknown spend.
+    // Without final usage, keep the reservation or a higher reading already saved.
     if (settled.status !== "running") endDirectChatCharge(this.store, turn.id, "unknown", settled.status === "stopped" ? "Stopped before the agent said what it used." : "Ended before the agent said what it used.", this.now());
     if (captureArtifacts) { const preImages = this.preTurnImages.get(turn.id), sinceMs = Date.parse(turn.createdAt); captureNewWorkspaceArtifacts(this.store, { stateRoot: this.stateRoot, threadId: thread.id, turnId: turn.id, clonePath: thread.clonePath, ...(preImages !== undefined ? { before: preImages } : Number.isFinite(sinceMs) ? { sinceMs } : {}), now: this.now() }); }
     this.captureTurnDiff(thread, turn.id); const diff = diffOverride !== undefined ? diffOverride : this.refreshDiffCache(thread);
@@ -1226,18 +1229,40 @@ export class DirectChatHost {
     if (consumed === 0) return false;
     const nextOffset = turn.byteOffset + consumed, stamp = this.now().toISOString();
     let changed = nextOffset !== turn.byteOffset, assistantText = turn.assistantText, turnUsage = turn.usage ? { ...turn.usage } : null;
+    const cumulative = thread.provider === "codex" || thread.provider === "openrouter";
+    const readings: DirectChatUsage[] = [];
+    let stopForBudget = false;
     let usageUpdated = false, terminalNow = false, nextStatus = turn.status, errorText = turn.errorText, finishedAt = turn.finishedAt, nextSessionId: string | null = null, ordCounter = turn.tools.length;
     for (const line of slice.subarray(0, consumed).toString("utf8").split("\n")) {
       if (line.trim() === "") continue;
       for (const img of extractBase64ImagesFromLine(line, thread.provider)) { saveDirectChatArtifact(this.store, { stateRoot: this.stateRoot, threadId: thread.id, turnId: turn.id, kind: "output", filename: img.filename, bytes: img.bytes, now: this.now() }); changed = true; }
-      for (const ev of parseDirectChatLine(line, thread.provider)) {
+      const events = parseDirectChatLine(line, thread.provider);
+      // A bare completion can follow token_count. Only a bill on the completion itself is final.
+      if (cumulative && turnUsage && events.some(e => e.kind === "completed")) turnUsage.costUsd = null;
+      for (const ev of events) {
         changed = true;
         switch (ev.kind) {
           case "session_id": nextSessionId = ev.sessionId; break;
           case "message_start": if (assistantText !== "") this.resetOnNextTextDelta.add(turn.id); break;
           case "text_delta": if (this.resetOnNextTextDelta.has(turn.id)) { assistantText = ""; this.resetOnNextTextDelta.delete(turn.id); } assistantText = sanitizeDisplay(assistantText + ev.delta); break;
           case "text_replace": this.resetOnNextTextDelta.delete(turn.id); assistantText = sanitizeDisplay(ev.text); break;
-          case "usage": turnUsage = accumulateUsage(turnUsage ?? emptyUsage(defaultContextWindowFor(thread.provider, thread.modelId)), ev.usage, ev.cumulative === true, defaultContextWindowFor(thread.provider, thread.modelId)); usageUpdated = true; break;
+          case "usage": {
+            const window = defaultContextWindowFor(thread.provider, thread.modelId);
+            if (cumulative && turnUsage) {
+              // Cost-only and reset events must not erase the running counters saved for resume.
+              for (const key of ["inputTokens", "outputTokens", "cacheReadTokens"] as const)
+                ev.usage[key] = Math.max(turnUsage[key], ev.usage[key] ?? 0);
+            }
+            turnUsage = accumulateUsage(turnUsage ?? emptyUsage(window), ev.usage, ev.cumulative === true, window);
+            if (cumulative) {
+              // A session-wide dollar total is this turn's bill only on a fresh session.
+              const resumed = ev.sessionCost && this.qGet("SELECT resumed_session FROM direct_chat_spend WHERE turn_id=?", turn.id)?.["resumed_session"];
+              turnUsage.costUsd = resumed ? null : ev.usage.costUsd ?? null;
+              readings.push({ ...turnUsage });
+            }
+            usageUpdated = true;
+            break;
+          }
           case "tool": { const ex = this.qGet("SELECT ordinal FROM direct_chat_tool WHERE turn_id = ? AND id = ?", turn.id, ev.id); this.qRun("INSERT INTO direct_chat_tool (id, turn_id, ordinal, name, detail, status, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(turn_id, id) DO UPDATE SET name = excluded.name, detail = excluded.detail, status = excluded.status, updated_at = excluded.updated_at", ev.id, turn.id, typeof ex?.["ordinal"] === "number" ? ex["ordinal"] : ++ordCounter, sanitizeLine(ev.name), sanitizeLine(ev.detail), ev.status, stamp); break; }
           case "tool_status": this.qRun("UPDATE direct_chat_tool SET status = ?, updated_at = ? WHERE turn_id = ? AND id = ?", ev.status, stamp, turn.id, ev.id); break;
           case "completed": this.sawTerminalByTurn.add(turn.id); terminalNow = true; nextStatus = "completed"; finishedAt = stamp; this.qRun("UPDATE direct_chat_tool SET status = 'done', updated_at = ? WHERE turn_id = ? AND status = 'running'", stamp, turn.id); break;
@@ -1250,14 +1275,25 @@ export class DirectChatHost {
         this.qRun("UPDATE direct_chat_turn SET byte_offset = ?, assistant_text = ?, status = ?, error_text = ?, finished_at = ?, usage_json = ? WHERE id = ?", nextOffset, assistantText, nextStatus, errorText, finishedAt, turnUsage ? JSON.stringify(turnUsage) : null, turn.id);
         // The agent's terminal line carries its final usage: the charge settles in the same write that moves the log
         // offset past it, so a replay of the log or a restart can't settle it twice.
-        if (terminalNow) settleDirectChatCharge(this.store, turn.id, turnUsage, this.now(), nextSessionId ?? thread.providerSessionId);
+        if (terminalNow || usageUpdated) {
+          const session = nextSessionId ?? thread.providerSessionId;
+          // A drain can contain several totals, including a reset or failure after a higher reading.
+          for (const reading of readings.slice(0, -1)) recordDirectChatUsage(this.store, turn.id, reading, this.now(), session, "progress");
+          const mode = !terminalNow ? "progress" : cumulative && nextStatus !== "completed" ? "interrupted" : "final";
+          stopForBudget = recordDirectChatUsage(this.store, turn.id, turnUsage, this.now(), session, mode);
+        }
         const threadUsageJson = usageUpdated || terminalNow ? this.recomputeThreadUsageJson(thread) : null, sets: string[] = [], vals: unknown[] = [];
         // A replay agent's session is fresh every turn: its id is never kept (nothing resumes it).
         if (nextSessionId !== null && directChatHistoryOf(thread.provider) === "resume") { sets.push("provider_session_id = ?"); vals.push(nextSessionId); }
         if (threadUsageJson !== null) { sets.push("usage_json = ?"); vals.push(threadUsageJson); }
         this.qRun(`UPDATE direct_chat_thread SET ${[...sets, "updated_at = ?"].join(", ")} WHERE id = ?`, ...vals, stamp, thread.id);
       };
-      if (terminalNow && hasOpenDirectChatCharge(this.store, turn.id)) this.store.transact(write); else write();
+      if ((terminalNow || usageUpdated) && hasOpenDirectChatCharge(this.store, turn.id)) this.store.transact(write); else write();
+      if (stopForBudget && turn.stopRequestedAt === null) {
+        const stopped = this.qRun("UPDATE direct_chat_turn SET error_text=?, stop_requested_at=? WHERE id=? AND status='running' AND stop_requested_at IS NULL",
+          "This turn reached its spending allowance. Check the monthly budget in Spend.", stamp, turn.id);
+        if (Number(stopped.changes)) this.signalStop(thread, turn);
+      }
     }
     return changed;
   }

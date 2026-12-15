@@ -254,7 +254,7 @@ function draft(
   const opened = store.openLeadTurn(
     {
       approver: "alex",
-      session: resolved.session.id,
+      principal: resolved.who, session: resolved.session.id,
       thread: resolved.thread.id,
       credentialKey: resolved.session.credentialKey,
       reservedMicrousd: 0,
@@ -1041,7 +1041,7 @@ test("teammates pair their own Discord accounts, and status, task and help answe
 test("a Start card confirms behind its yes in Discord: one small task filed, approved and marked, and the builder woken", async () => {
   const dropSizer = installFilingSizer(async () => ({ size: "small", risky: false, reason: "one word" })); sizingOn(store);
   try {
-    const who = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, projects);
+    const who = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, projects, "personal");
     if (!who.ok) throw Error("who");
     const prepared = await prepareChatStart(store, { actor: "alex", repo, title: "Fix the typo in the footer", turn: 1 }, now);
     if (!prepared.eligible) throw Error(prepared.reason);
@@ -1069,7 +1069,7 @@ test("a Start card confirms behind its yes in Discord: one small task filed, app
 
 test("mark complete confirms behind a second tap in Discord and records the assignment check for the exact result", async () => {
   const { run } = ready();
-  const who = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, projects);
+  const who = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, projects, "personal");
   if (!who.ok) throw Error("who");
   const payload = prepareSharedAction(store, who.who, "result_accept", { task: "sample", run }, join(dir, "evidence"), now);
   draft({ ...payload });

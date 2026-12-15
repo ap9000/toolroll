@@ -632,7 +632,7 @@ fn provider_check_is_available_without_an_error_and_never_steals_a_new_draft() {
     assert_eq!(app.mode, Mode::ChatCompose("H".into()));
     let mut data = app.chat.data.clone().unwrap();
     data.busy = false;
-    data.problem = Some("Confirm the cost on the Chat page.".into());
+    data.problem = Some("The weekly chat limit is reached.".into());
     assert!(!app
         .update(Msg::LeadChat(Ok(data)))
         .contains(&Effect::CheckLeadProviders));

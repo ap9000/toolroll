@@ -7,6 +7,7 @@ import { WorkIndexCursorError } from "../work-index.js";
 import { SNAPSHOT_MAX_AGE_MS, type SnapshotJob, type WorkSnapshot } from "../work-snapshots.js";
 import type { HandlerContext } from "./handler-context.js";
 import { blockedProjectAsks } from "./home-asks.js";
+import { html } from "../html.js";
 import { respond } from "./http.js";
 import { requestContext } from "./request-context.js";
 import type { ServerRuntime } from "./runtime.js";
@@ -20,18 +21,27 @@ export function askInputs(runtime: ServerRuntime, name: string, project: string 
   };
 }
 
-export function snapshotStands(runtime: Pick<ServerRuntime, "clock"> & Partial<Pick<ServerRuntime, "workRevision">>, value: WorkSnapshot): boolean {
+/** `overtaken`: other changes may have landed while this fresh read ran. Its clock limits and its projects must still stand. */
+export function snapshotStands(runtime: Pick<ServerRuntime, "clock"> & Partial<Pick<ServerRuntime, "workRevision">>, value: WorkSnapshot, overtaken = false): boolean {
   if (!runtime.workRevision) return false;
   const at = runtime.clock().getTime(), read = Date.parse(value.now);
   // A runner is alive through the exact millisecond of its liveness endpoint. A direct, uncached read
   // AT that instant can answer only at the very same instant. Never reuse an earlier read at its expiry.
   const exactEndpoint = read === value.expiresAt && at === read;
   return at >= read && at - read <= SNAPSHOT_MAX_AGE_MS && (at < value.expiresAt || exactEndpoint)
-    && runtime.workRevision.placement() === value.placement && runtime.workRevision.current() === value.revision;
+    && runtime.workRevision.placement() === value.placement && (overtaken || runtime.workRevision.current() === value.revision);
+}
+
+/** A person opening a page, not the app reading for itself. Browsers leave Sec-Fetch-Dest out over plain HTTP to another
+ * machine; Accept then tells the two apart. */
+function opensPage(ctx: HandlerContext): boolean {
+  const { "sec-fetch-dest": dest, accept } = ctx.request.headers;
+  return dest === "document" || (dest === undefined && accept?.includes("text/html") === true);
 }
 
 /** Retry a moved read or a full queue. The last attempt is still uncached, on the same bounded pool. Rows and Deck have
- * never opted into chrome's one-revision lag. A rejected job is not a request to try another execution path. */
+ * never opted into chrome's one-revision lag; a page a person opens may be overtaken only on its last attempt, so a
+ * busy workspace still opens. A rejected job is not a request to try another execution path. */
 export async function workVisit<T>(runtime: Pick<ServerRuntime, "store" | "clock" | "liveCeiling" | "workAccess" | "managedRepos">
     & Partial<Pick<ServerRuntime, "workReader" | "workRevision" | "workSnapshots" | "identities">>, ctx: HandlerContext | null, make: (now: Date) => WorkRead,
   deliver: (result: WorkResult) => T, preview?: BuildDecideDeckInput["planAuthPreview"], deviceProof?: () => void): Promise<T | null> {
@@ -99,7 +109,8 @@ export async function workVisit<T>(runtime: Pick<ServerRuntime, "store" | "clock
           if ("error" in answer) throw answer.error;
           // Non-authority inputs (e.g. the first-run checklist) can change independently of the SQL revision.
           if (answer.now !== (list?.hit?.now ?? job.now) || JSON.stringify(current) !== JSON.stringify(work)) return "moved";
-          if (!snapshotStands(runtime, answer)) return "moved";
+          // A page a person opens only: the app's own reads try again by themselves, and the phone stamps its rows from the live store to guard Archive, so its rows must be current.
+          if (!snapshotStands(runtime, answer, attempt === 2 && work.kind !== "deck" && ctx?.who.via === "cookie" && opensPage(ctx))) return "moved";
           // A fresh read is one consistent transaction: serve it even if unrelated commits landed while it ran, as an
           // in-process read always did. Only an answer kept from an earlier visit must still be current (keep() refuses
           // to keep a read that a commit overtook, so a possibly older answer is served once, never reused).
@@ -140,7 +151,16 @@ export async function workVisit<T>(runtime: Pick<ServerRuntime, "store" | "clock
     const denied = error instanceof EngineError;
     const message = cursor ? "This task page has expired. Open the first page." : denied ? error.message : "Work is unavailable. Try again shortly.";
     if (!response) throw denied ? error : new EngineError(cursor ? "invalid_cursor" : "unavailable", message);
-    if (!cursor && !denied) response.setHeader("Retry-After", "1");
+    if (!cursor && !denied) {
+      console.error(`work: couldn't be read: ${error instanceof Error ? error.message : String(error)}`);
+      response.setHeader("Retry-After", "1");
+      // A person opening the page gets words and another try, never the app's JSON.
+      if (ctx && opensPage(ctx)) {
+        response.setHeader("Refresh", "2");
+        respond(response, 503, "text/html; charset=utf-8", html`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Work is busy</title><h1>Work is busy</h1><p>Trying again in a moment.</p></html>`);
+        return null;
+      }
+    }
     respond(response, cursor ? 400 : denied ? 403 : 503, "application/json", JSON.stringify({ error: message }));
     return null;
   } finally {

@@ -1,5 +1,7 @@
+import { ALL_PROJECTS_HISTORY, historyIncludesProject, reproveApprover, type VerifiedApprover } from "./principal.js";
+import { resultRowsOf } from "./sqlite-telemetry.js";
 import { queueSlot } from "./lead-queue-order.js";
-import { hostedLeaseHeld, isEngineOwnedHost, runOccupancyProblem } from "./host-custody.js";
+import { hostedLeaseHeld, isEngineOwnedHost, openRunAttempts, runOccupancyProblem } from "./host-custody.js";
 import { CHECK_RECOVERY_HELD, readCheckRecoveryHoldsForTaskRef } from "./check-recovery-hold.js";
 import { verifyResultImage } from "./chat-evidence.js";
 import { parseFeedbackImage, type FeedbackImage } from "./result-review.js";
@@ -167,14 +169,14 @@ import { flowChanged } from "./flow-changed.js";
 import type { LimitReading, LimitWindow } from "./provider-limits.js";
 import { agentRefusal, approvalRefusal, policyParts, readPolicy, underCeiling, sessionCeilingRefusal, type OrgPolicy, type SavedPolicy } from "./policy.js";
 import { reviewSwitchWords, type ReviewSwitch } from "./review-switch.js";
-import { billingOf, budgetStates, canPrice, claudeMachineBilling, countsToward, filersOf, monthOf, priceWork, seenBilling as seenBillingOf, spendItems, subagentFilers, usd, type Billing, type Budget, type BudgetAgent, type BudgetHold, type BudgetScope, type BudgetState, type SpendItem } from "./spend.js";
+import { billingOf, budgetStates, canPrice, chatProjects, claudeMachineBilling, countsToward, filersOf, monthOf, priceWork, seenBilling as seenBillingOf, spendItems, subagentFilers, usd, type Billing, type Budget, type BudgetAgent, type BudgetHold, type BudgetScope, type BudgetState, type SpendItem } from "./spend.js";
 import { DEFAULT_PERIODS, periodWords, type RetentionKind, type RetentionPeriods } from "./retention.js";
 import { DEFAULT_CLEANUP, DEFAULT_IDLE, DEFAULT_LOW_DISK_GB, cleanupWords, idleWords, lowDiskWords, type CheckoutCleanup, type CheckoutIdle } from "./storage.js";
 import { inReadOnlyRequest } from "./read-only-request.js";
 import { IN_RANGE, safeWhole, sealLedger, verifyLedgerChain, type LedgerChainReport, type VerifiedHead } from "./ledger-chain.js";
 import { NO_RULES, filerFor, isProtectedWork, protectedChanges, rulesWords, type ApprovalGate, type ApprovalRules, type ApproverKind, type Filer, type FilerKind } from "./approval-policy.js";
 import { configBase, envValue, namedPath, headWithin, withoutLeadTokenEnv } from "./names.js";
-import { chatTurnAmountOf, combineReportedModels, providerTurnsOf, reportedCostUsdOf, reportedModelOf, runAmountOf, type ReportedAmount } from "./reported-usage.js";
+import { chatMicrousd, chatTurnAmountOf, combineReportedModels, providerTurnsOf, reportedCostUsdOf, reportedModelOf, runAmountOf, type ReportedAmount } from "./reported-usage.js";
 import { usageOf } from "./run-efficiency.js";
 import { endedInterrupted, wasInterrupted } from "./run-ending.js";
 import { YOUIYOUX_FILED_VIA } from "./contracts/youiyoux-request.js";
@@ -232,14 +234,8 @@ const SEALED_MONEY_METHODS: Record<string, unknown> = Object.create(null) as Rec
 /** A budget's scope in words, for the ledger. */
 function budgetName(scope: BudgetScope, key: string): string { return scope === "installation" ? "everything" : `${scope} ${key}`; }
 
-/** A lead reply stopped at its deadline, in the thread as plain words: what happened, what it means, one next step. The
- * proposals it made before then are kept; the cost line only when an unknown cost paused chat. */
-export function leadTimeoutNotice(keptProposals: boolean, unknownCost = false): string {
-  return [
-    unknownCost ? "The reply took too long and was stopped, and its cost isn't known yet, so chat is paused." : "The reply took too long and was stopped.",
-    keptProposals ? "What it proposed is below." : null,
-    unknownCost ? "Confirm the cost on the Chat page to turn chat back on." : "Send your message again, or ask for less at once.",
-  ].filter(part => part !== null).join(" ");
+export function leadTimeoutNotice(keptProposals: boolean): string {
+  return "The reply took too long and was stopped. " + (keptProposals ? "Review the proposals below." : "Send your message again.");
 }
 
 /** Whether a turn's proposals stand: it answered, or it stopped at its deadline after its completed tool calls proposed them. */
@@ -519,8 +515,7 @@ export type ChatFailureReason =
   | "malformed-reply"
   | "secret-refused"
   | "crashed"
-  | "over-cap"
-  | "unknown-spend";
+  | "over-cap";
 
 export type ChatTurn = {
   id: number;
@@ -540,8 +535,7 @@ export type ChatTurn = {
   settledMicrousd: number | null;
   failureReason: ChatFailureReason | null;
   unknownSpend: boolean;
-  acknowledgedAt: string | null;
-  acknowledgedBy: string | null;
+  estimated: boolean;
   replyBytes: number | null;
   candidateCount: number | null;
   /** 'chat' = fleet chat v13, one request; 'mate-step' = one request of a lead turn. */
@@ -558,6 +552,8 @@ export type LeadSession = {
  * project, one project, or one task (keyed by its root id). */
 export type LeadThreadScope = { kind: "lead" } | { kind: "project"; key: string } | { kind: "task"; key: string };
 export const LEAD_THREAD: LeadThreadScope = { kind: "lead" };
+
+export class LeadAccessChanged extends Error {}
 export type LeadThread = { id: number; approver: string; ceilingDigest: string; openedAt: string; lastTurnAt: string | null; closedAt: string | null; scope: LeadThreadScope };
 /** A thread as the chat list shows it: its scope and its latest message. */
 export type LeadThreadSummary = LeadThread & { lastMessageAt: string | null; lastMessage: string | null; messages: number };
@@ -2084,12 +2080,15 @@ export class Store {
   // PR #263: the money methods eval accounting pins are sealed on the prototype the moment the class is defined, before
   // any other code can reach it (the class's first static element; pinned with sealStoreMoneyMethods).
   static { sealStoreMoneyMethods(Store.prototype); }
+  // Local to this worker's connection. Its dispatch thread has its own connection and receives the same stops.
+  workerShutdown?: { handoff: boolean; hardAt?: number };
   readonly telemetry: ServerTelemetry;
   private readonly db: Database;
   private readonly cachedDatabaseFile: string | null;
   readonly openedFileIdentity: string | null;
   constructor(db: Database) {
     this.telemetry = new ServerTelemetry();
+    if ("function" in db && typeof db.function === "function") db.function("chat_microusd", chatMicrousd);
     // Every connection's settings (db-tuning.ts), before anything runs on it.
     tuneConnection(db);
     // The main database's file path is fixed for the connection's life; reading it once here avoids re-running
@@ -2224,7 +2223,7 @@ export class Store {
     );
   }
 
-  getTask(id: string): Task | null { return this.mapOne("SELECT * FROM task WHERE id = ?", readTask, id); }
+  getTask(id: string): Task | null { return decodeRow(resultRowsOf(this)?.tasks.get(id), () => this.getOne("SELECT * FROM task WHERE id = ?", id), readTask); }
 
   /** Oldest first, so a list reads in the order the work was thought of. */
   listTasks(state?: TaskState): Task[] {
@@ -2829,7 +2828,7 @@ export class Store {
   }
 
   /** The reference if it exists — a read that never creates, for surfaces that only look. */
-  lookupRef(taskId: string): TaskRef | null { return this.mapOne("SELECT * FROM task_ref WHERE backend = ? AND external_id = ?", readTaskRef, BUILT_IN, taskId); }
+  lookupRef(taskId: string): TaskRef | null { return decodeRow(resultRowsOf(this)?.byTask.get(taskId), () => this.getOne("SELECT * FROM task_ref WHERE backend = ? AND external_id = ?", BUILT_IN, taskId), readTaskRef); }
 
   /** Whether this task is one we created, as recorded — not as asserted. */
   originOf(backend: string, externalId: string): TaskOrigin {
@@ -3797,7 +3796,7 @@ export class Store {
    * coordinator quarantine's one question (MCP spec v6). */
   scopeSealed(taskId: string): boolean { const row = this.getOne("SELECT 1 AS hit FROM task_scope WHERE task_id = ? AND approved_at IS NOT NULL AND approved_digest = digest", taskId); return row !== undefined; }
 
-  getScope(taskId: string): Scope | null { return this.mapOne("SELECT * FROM task_scope WHERE task_id = ?", (row) => sealedAs(this, readScope(row)), taskId); }
+  getScope(taskId: string): Scope | null { return decodeRow(resultRowsOf(this)?.scopes.get(taskId), () => this.getOne("SELECT * FROM task_scope WHERE task_id = ?", taskId), (row) => sealedAs(this, readScope(row))); }
 
   /**
    * The mode-approval belt, as ONE question every consumer asks the same
@@ -5374,7 +5373,7 @@ export class Store {
     });
   }
 
-  liveVerifyCommand(repo: string): VerifyCommand | null { return this.mapOne("SELECT * FROM verify_command WHERE repo = ? AND revoked_at IS NULL", readVerifyCommand, repo); }
+  liveVerifyCommand(repo: string): VerifyCommand | null { return decodeRow(resultRowsOf(this)?.commands.get(repo), () => this.getOne("SELECT * FROM verify_command WHERE repo = ? AND revoked_at IS NULL", repo), readVerifyCommand); }
 
   clearVerifyCommand(repo: string, by: string, now: Date): boolean {
     const done = this.runSql("UPDATE verify_command SET revoked_at = ?, revoked_by = ? WHERE repo = ? AND revoked_at IS NULL", now.toISOString(), by, repo);
@@ -5395,7 +5394,7 @@ export class Store {
                   reasons_json = excluded.reasons_json, decided_at = excluded.decided_at, matrix_json = excluded.matrix_json, machine_verdict = COALESCE(excluded.machine_verdict, proof_verdict.machine_verdict)`, runId, verdict, JSON.stringify(reasons), now.toISOString(), matrix.length === 0 ? null : JSON.stringify(matrix), machineVerdict ?? null);
   }
 
-  proofVerdictFor(runId: number): ProofVerdictRow | null { return this.mapOne("SELECT * FROM proof_verdict WHERE run = ?", (row) => readProofVerdict(row as Record<string, unknown>), runId); }
+  proofVerdictFor(runId: number): ProofVerdictRow | null { return decodeRow(resultRowsOf(this)?.verdicts.get(runId), () => this.getOne("SELECT * FROM proof_verdict WHERE run = ?", runId), (row) => readProofVerdict(row as Record<string, unknown>)); }
 
   /** Every verdict for a batch of runs, keyed by run id — the board and
    * `/done` read many rows at once and must not pay an N+1 for this. */
@@ -5418,7 +5417,8 @@ export class Store {
   }
 
   proofAcceptance(runId: number): ProofAcceptanceRow | null {
-    const row = this.getOne("SELECT * FROM proof_acceptance WHERE run = ?", runId);
+    const saved = resultRowsOf(this)?.acceptances.get(runId);
+    const row = saved ? saved[0] : this.getOne("SELECT * FROM proof_acceptance WHERE run = ?", runId);
     if (row === undefined) return null;
     const r = row as Record<string, unknown>;
     return { run: Number(r["run"]), approver: String(r["approver"]), note: r["note"] === null ? null : String(r["note"]), acceptedAt: String(r["accepted_at"]) };
@@ -5844,14 +5844,14 @@ export class Store {
   reviewRetryStateOf(sourceRunId: number): ReviewRetryState | null {
     const source = this.getRun(sourceRunId);
     if (source === null || source.role === "reviewer") return null;
-    const attempts = this.mapAll(`SELECT run.id, run.review_attempt AS attempt, run.outcome, run.reason, run.runner, run.provider, run.model, run.started_at, run.finished_at, (SELECT rr.id FROM review_request rr WHERE
-                                   rr.reviewer_run = run.id ORDER BY rr.id LIMIT 1) AS request FROM run WHERE run.parent_run = ? AND run.role = 'reviewer' AND run.review_attempt IS NOT NULL ORDER BY run.review_attempt, run.id`, row => ({
+    const attempts = (resultRowsOf(this)?.attempts.get(sourceRunId) ?? this.getAll(reviewAttemptsSql(false), sourceRunId)).map(row => ({
                                                           runId: Number(row["id"]), attempt: Number(row["attempt"]), outcome: (optStr(row["outcome"])) as Run["outcome"],
                                                           reason: optStr(row["reason"]), runner: String(row["runner"]), provider: String(row["provider"]),
                                                           model: optStr(row["model"]), startedAt: String(row["started_at"]), finishedAt: optStr(row["finished_at"]),
                                                           requestId: optNum(row["request"]),
-                                                        }), sourceRunId);
-    const openRow = this.getOne("SELECT id, requested_by, basis, origin, requested_at FROM review_request WHERE run = ? AND consumed_at IS NULL ORDER BY id LIMIT 1", sourceRunId) as Record<string, unknown> | undefined;
+                                                        }));
+    const requests = resultRowsOf(this)?.requests.get(sourceRunId);
+    const openRow = requests ? requests[0] : this.getOne("SELECT id, requested_by, basis, origin, requested_at FROM review_request WHERE run = ? AND consumed_at IS NULL ORDER BY id LIMIT 1", sourceRunId) as Record<string, unknown> | undefined;
     const openRequest =
       openRow === undefined
         ? null
@@ -6518,7 +6518,8 @@ export class Store {
     const text = (value: unknown) => typeof value === "string" && value !== "" ? value : null;
     let id: string | null = taskId;
     for (let hop = 0; id !== null && hop < 20; hop++) {
-      const row = this.getOne("SELECT request, kind, route, component, source_at FROM youiyoux_request WHERE task_id = ?", id);
+      const origins = resultRowsOf(this)?.origins.get(id);
+      const row = origins ? origins[0] : this.getOne("SELECT request, kind, route, component, source_at FROM youiyoux_request WHERE task_id = ?", id);
       if (row !== undefined) return { request: String(row["request"]), kind: row["kind"] === "options" ? "options" : "change", route: text(row["route"]), component: text(row["component"]), at: text(row["source_at"]) };
       id = this.lookupRef(id)?.revisionOf ?? null;
     }
@@ -6807,16 +6808,15 @@ export class Store {
    * one descendant query rooted at its proven ancestor. No fleet listing,
    * no per-card materialization of unrelated tasks, no historical writes. */
   taskFamilyOf(taskId: string, admitted: readonly string[] | null, includeUnplaced: boolean): TaskFamily | null {
-    const point = this.db.prepare(`SELECT task.*, child.id AS ref_id, child.repo, child.revision_of, parent.id AS parent_ref, source_run.task_ref AS source_ref FROM task_ref child JOIN task ON task.id = child.external_id LEFT
-                                    JOIN task_ref parent ON parent.backend = child.backend AND parent.external_id = child.revision_of AND parent.repo IS child.repo LEFT JOIN artifact brief ON brief.id =
-                                    child.revision_brief_artifact AND brief.kind = 'revision-brief' LEFT JOIN run source_run ON source_run.id = brief.run WHERE child.backend = ? AND child.external_id = ? AND ((child.repo IS NULL
-                                    AND ? = 1) OR (child.repo IS NOT NULL AND (? = 1 OR child.repo IN (${(admitted ?? []).map(() => "?").join(",")}))))`);
+    const members = resultRowsOf(this)?.ancestry.find(one => one.unplaced === includeUnplaced &&
+      (admitted === null ? one.repos === null : one.repos?.length === admitted.length && admitted.every((repo, i) => repo === one.repos?.[i])))?.rows;
+    const point = this.db.prepare(familyMemberSql(admitted));
     const seen = new Set<string>();
     let cursor = taskId;
     let first: Record<string, unknown> | undefined;
     let root: Record<string, unknown> | undefined;
     while (seen.size < 64 && !seen.has(cursor)) {
-      const row = point.get(BUILT_IN, cursor, includeUnplaced ? 1 : 0, admitted === null ? 1 : 0, ...(admitted ?? []));
+      const row = members?.has(cursor) ? members.get(cursor)?.[0] : point.get(BUILT_IN, cursor, includeUnplaced ? 1 : 0, admitted === null ? 1 : 0, ...(admitted ?? []));
       if (row === undefined) break;
       first ??= row;
       seen.add(cursor);
@@ -7014,7 +7014,7 @@ export class Store {
   /** The chain-attempt row that drafted a given task, if it IS a repair
    * draft — the trigger's own way to find "what chain, and what attempt
    * number, does this task continue" without walking task_ref.revision_of. */
-  repairChainForDraft(draftTaskId: string): RepairChainRow | null { return this.mapOne("SELECT * FROM repair_chain WHERE draft_task = ?", (row) => readRepairChain(row as Record<string, unknown>), draftTaskId); }
+  repairChainForDraft(draftTaskId: string): RepairChainRow | null { return decodeRow(resultRowsOf(this)?.drafts.get(draftTaskId), () => this.getOne("SELECT * FROM repair_chain WHERE draft_task = ?", draftTaskId), (row) => readRepairChain(row as Record<string, unknown>)); }
 
   /**
    * Record a chain stop that never produced a draft — the one edge case
@@ -7029,7 +7029,7 @@ export class Store {
   /** Every attempt in a chain rooted at one original task, in attempt order
    * — the attempt-cap count, the no-progress comparison, and the one
    * inbox item's trajectory all read this. */
-  repairChainForRoot(rootTask: string): RepairChainRow[] { return this.mapAll("SELECT * FROM repair_chain WHERE root_task = ? ORDER BY attempt ASC", row => readRepairChain(row as Record<string, unknown>), rootTask); }
+  repairChainForRoot(rootTask: string): RepairChainRow[] { return (resultRowsOf(this)?.repairs.get(rootTask) ?? this.getAll("SELECT * FROM repair_chain WHERE root_task = ? ORDER BY attempt ASC", rootTask)).map(row => readRepairChain(row as Record<string, unknown>)); }
 
   /** Settle a chain attempt exactly once — the four stops (attempts-spent,
    * no-progress, integrity-refused) and the happy path (resolved) all
@@ -7193,6 +7193,8 @@ export class Store {
   }
 
   currentLiveLease(taskRef: number, now: Date): string | null {
+    const page = resultRowsOf(this);
+    if (page?.at === now.toISOString() && page.leases.has(taskRef)) return optStr(page.leases.get(taskRef)?.[0]?.["lease_id"]);
     return this.mapOne(`SELECT lease_id FROM claim WHERE task_ref = ? AND released_at IS NULL AND expires_at > ? AND lease_generation = ( SELECT MAX(newest.lease_generation) FROM claim AS newest WHERE newest.task_ref = claim.task_ref )`, (live) => String(live["lease_id"]), taskRef, now.toISOString());
   }
 
@@ -7705,7 +7707,7 @@ export class Store {
 
   /** One phase's configured agent at one scope, or null. */
   phaseConfig(scope: string, phase: string): { provider: string; model: string | null; updatedAt: string; updatedBy: string } | null {
-    return this.mapOne("SELECT * FROM phase_config WHERE scope = ? AND phase = ?", (row) => ({ provider: String(row["provider"]), model: optStr(row["model"]), updatedAt: String(row["updated_at"]), updatedBy: String(row["updated_by"]) }), scope, phase);
+    return decodeRow(resultRowsOf(this)?.phases.get(scope)?.filter(row => row["phase"] === phase), () => this.getOne("SELECT * FROM phase_config WHERE scope = ? AND phase = ?", scope, phase), (row) => ({ provider: String(row["provider"]), model: optStr(row["model"]), updatedAt: String(row["updated_at"]), updatedBy: String(row["updated_by"]) }));
   }
 
   listPhaseConfig(scope: string): { phase: string; provider: string; model: string | null; updatedAt: string; updatedBy: string }[] {
@@ -7744,7 +7746,7 @@ export class Store {
    * Read by the routing policy only — a phase_config row stays the routine
    * tier, so every pre-v47 resolution is untouched. */
   phaseTierConfig(scope: string, phase: string, tier: "light" | "strong"): { provider: string; model: string | null; updatedAt: string; updatedBy: string } | null {
-    return this.mapOne("SELECT * FROM phase_tier_config WHERE scope = ? AND phase = ? AND tier = ?", (row) => ({ provider: String(row["provider"]), model: optStr(row["model"]), updatedAt: String(row["updated_at"]), updatedBy: String(row["updated_by"]) }), scope, phase, tier);
+    return decodeRow(resultRowsOf(this)?.tiers.get(scope)?.filter(row => row["phase"] === phase && row["tier"] === tier), () => this.getOne("SELECT * FROM phase_tier_config WHERE scope = ? AND phase = ? AND tier = ?", scope, phase, tier), (row) => ({ provider: String(row["provider"]), model: optStr(row["model"]), updatedAt: String(row["updated_at"]), updatedBy: String(row["updated_by"]) }));
   }
 
   listPhaseTierConfig(scope: string): { phase: string; tier: "light" | "strong"; provider: string; model: string | null; updatedAt: string; updatedBy: string }[] {
@@ -7778,7 +7780,7 @@ export class Store {
 
   /** A tier's candidates on other providers at a scope, in provider order (sized routing). */
   phaseTierAlternates(scope: string, phase: string, tier: CandidateTier): { provider: string; model: string; updatedAt: string; updatedBy: string }[] {
-    return this.mapAll("SELECT * FROM phase_tier_alternate WHERE scope = ? AND phase = ? AND tier = ?", row => ({ provider: String(row["provider"]), model: String(row["model"]), updatedAt: String(row["updated_at"]), updatedBy: String(row["updated_by"]) }), scope, phase, tier)
+    return (resultRowsOf(this)?.alternates.get(scope)?.filter(row => row["phase"] === phase && row["tier"] === tier) ?? this.getAll("SELECT * FROM phase_tier_alternate WHERE scope = ? AND phase = ? AND tier = ?", scope, phase, tier)).map(row => ({ provider: String(row["provider"]), model: String(row["model"]), updatedAt: String(row["updated_at"]), updatedBy: String(row["updated_by"]) }))
       .sort((a, b) => PROVIDER_ID_LIST.indexOf(a.provider as ProviderId) - PROVIDER_ID_LIST.indexOf(b.provider as ProviderId));
   }
 
@@ -8412,8 +8414,7 @@ export class Store {
   clearChatConfig(): void { this.runSql("DELETE FROM chat_config WHERE id = 1"); }
 
   /**
-   * Admit one turn, transactionally: the unknown-spend latch, the
-   * one-live-turn-per-approver rule, the daily turn cap, and the rolling
+   * Admit one turn transactionally. The one-live-turn-per-approver rule, the daily turn cap, and the rolling
    * 7-day ceiling (reservations count until settled — change 4) are all
    * proved inside the same write, so two concurrent posts cannot both
    * slip under a cap.
@@ -8430,18 +8431,19 @@ export class Store {
       deadlineMs: number;
     },
     now: Date,
-  ): { ok: true; id: number } | { ok: false; reason: "latched" | "concurrent" | "daily-cap" | "over-budget" | "monthly-budget" } {
+  ): { ok: true; id: number } | { ok: false; reason: "concurrent" | "daily-cap" | "over-budget" | "monthly-budget" } {
     return this.transact(() => {
-      const latched = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL UNION ALL SELECT 1 AS hit FROM direct_chat_spend WHERE credential_key = ? AND state = 'unknown' AND acknowledged_at IS NULL LIMIT 1", args.credentialKey, args.credentialKey);
-      if (latched !== undefined) return { ok: false as const, reason: "latched" as const };
+      this.spendCache = null; // Read other connections’ reservations under this write lock.
       // v105: a monthly budget this person's spend counts toward, used up (a subscription chat costs nothing extra).
-      if (this.budgetGate(now)({ project: null, person: args.approver, subagent: null, agents: this.agentsFor([args.provider]) }).over !== null) return { ok: false as const, reason: "monthly-budget" as const };
+      const month = this.budgetGate(now)({ project: null, person: args.approver, subagent: null, agents: this.agentsFor([args.provider]) });
+      if (month.over !== null || args.reservedMicrousd > (month.remainingMicrousd ?? Infinity)) return { ok: false as const, reason: "monthly-budget" as const };
       const live = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE approver = ? AND state IN ('queued','running') LIMIT 1", args.approver);
       const liveLead = this.getOne("SELECT 1 AS hit FROM mate_turn WHERE approver = ? AND state IN ('queued','running') LIMIT 1", args.approver);
       if (live !== undefined || liveLead !== undefined) return { ok: false as const, reason: "concurrent" as const };
       // A direct API provider never runs uncapped: a 0 (or invalid) cap passed here still means its 50-turn default.
       if (chatDailyCapReached(this.chatTurnsToday(args.approver, now), resolveChatDailyTurns(args.provider, args.dailyTurns))) return { ok: false as const, reason: "daily-cap" as const };
       if (this.chatWeeklySpendMicrousd(args.credentialKey, now) + args.reservedMicrousd > args.weeklyCeilingMicrousd) return { ok: false as const, reason: "over-budget" as const };
+      this.spendCache = null;
       const inserted = this.runSql(`INSERT INTO chat_turn (approver, credential_key, provider, model, state, created_at, deadline_at, reserved_microusd) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)`, args.approver, args.credentialKey, args.provider, args.model, now.toISOString(), new Date(now.getTime() + args.deadlineMs).toISOString(), args.reservedMicrousd);
       return { ok: true as const, id: Number(inserted.lastInsertRowid) };
     });
@@ -8520,7 +8522,7 @@ export class Store {
   }
 
   /** Only the Gemini launch hook with the final key-free environment can
-   * supply this evidence. A late spawn cannot repair a swept or latched step. */
+   * supply this evidence. A late spawn cannot repair a swept step. */
   recordGeminiDispatch(id: number, generation: number): boolean {
     return this.changedOne(`UPDATE chat_turn SET billing_reported = 'subscription'
       WHERE id = ? AND generation = ? AND provider = 'gemini-subscription' AND kind = 'mate-step'
@@ -8530,8 +8532,7 @@ export class Store {
   /**
    * The crash sweep: turns past their deadline become failed('crashed'),
    * generation-bumped so a late finalize loses. A turn that STARTED may
-   * have billed — it latches unknown spend and blocks its credential —
-   * unless the turn's own recorded billing proves it was a subscription
+   * have billed. Keep its cost unresolved unless the turn's own recorded billing proves it was a subscription
    * (billing_reported). A subscription-labelled route is not that proof:
    * the CLI may bill an API key it found itself. A queued turn never
    * dispatched and settles at zero.
@@ -8540,6 +8541,7 @@ export class Store {
     const swept = this.runSql(`UPDATE chat_turn SET state = 'failed', failure_reason = 'crashed', generation = generation + 1, unknown_spend = CASE WHEN started_at IS NOT NULL AND billing_reported IS NOT 'subscription' THEN 1
                                 ELSE 0 END, settled_microusd = CASE WHEN started_at IS NOT NULL AND billing_reported IS NOT 'subscription' THEN settled_microusd ELSE 0 END, finished_at = ? WHERE state IN ('queued','running')
                                 AND deadline_at < ?`, now.toISOString(), now.toISOString());
+    if (swept.changes) this.spendCache = null;
     return Number(swept.changes);
   }
 
@@ -8571,18 +8573,6 @@ export class Store {
     const chat = this.getOne("SELECT COUNT(*) AS n FROM chat_turn WHERE approver = ? AND created_at >= ? AND kind = 'chat'", approver, dayStart);
     const mate = this.getOne("SELECT COUNT(*) AS n FROM mate_turn WHERE approver = ? AND created_at >= ?", approver, dayStart);
     return Number(chat?.["n"] ?? 0) + Number(mate?.["n"] ?? 0);
-  }
-
-  /** Turns blocking this credential until somebody owns the worst case. */
-  latchedChatTurns(credentialKey: string): ChatTurn[] { return this.mapAll("SELECT * FROM chat_turn WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL ORDER BY id", readChatTurn, credentialKey); }
-
-  /**
-   * The acknowledgement (change 6): append-only, names who accepted, and
-   * charges the reserved worst case unless an authoritative settled cost
-   * already exists — the ledger never shows unknown spend as free.
-   */
-  acknowledgeChatTurn(id: number, by: string, now: Date): boolean {
-    return this.changedOne(`UPDATE chat_turn SET acknowledged_at = ?, acknowledged_by = ?, settled_microusd = COALESCE(settled_microusd, reserved_microusd) WHERE id = ? AND unknown_spend = 1 AND acknowledged_at IS NULL`, now.toISOString(), by, id);
   }
 
   /** Provenance for filing paths that create their ref outside
@@ -9566,9 +9556,8 @@ export class Store {
   latestBranchBaseMovesForRefs(taskRefs: readonly number[]): Map<string, { from: string; to: string; afterRun: number; movedAt: string }> {
     const out = new Map<string, { from: string; to: string; afterRun: number; movedAt: string }>();
     if (taskRefs.length === 0) return out;
-    const placeholders = taskRefs.map(() => "?").join(", ");
     const rows = this.mapAll(
-      `SELECT task_ref, branch, from_rev, to_rev, after_run, moved_at FROM branch_base_move WHERE task_ref IN (${placeholders}) ORDER BY id DESC`,
+      `SELECT task_ref, branch, from_rev, to_rev, after_run, moved_at FROM branch_base_move WHERE task_ref IN (SELECT value FROM json_each(?)) ORDER BY id DESC`,
       (row) => ({
         taskRef: Number(row["task_ref"]),
         branch: String(row["branch"]),
@@ -9577,7 +9566,7 @@ export class Store {
         afterRun: Number(row["after_run"]),
         movedAt: String(row["moved_at"]),
       }),
-      ...taskRefs,
+      JSON.stringify(taskRefs),
     );
     for (const row of rows) {
       const key = `${row.taskRef}\0${row.branch}`;
@@ -9638,7 +9627,7 @@ export class Store {
    * id and title — what `peek` watches. An orphaned null-outcome run (a
    * crashed worker's) is the reconciler's, not a pane. */
   liveRuns(now: Date): (Run & { taskId: string; title: string; repo: string | null })[] {
-    return this.mapAll(`SELECT run.*, task_ref.external_id AS task_id, task_ref.repo AS task_repo, task.title AS task_title FROM run JOIN task_ref ON task_ref.id = run.task_ref LEFT JOIN task ON task_ref.backend = ?
+    return this.mapAll(`SELECT run.*, task_ref.external_id AS task_id, task_ref.repo AS task_repo, task.title AS task_title FROM run INDEXED BY work_unfinished JOIN task_ref ON task_ref.id = run.task_ref LEFT JOIN task ON task_ref.backend = ?
                          AND task.id = task_ref.external_id WHERE run.outcome IS NULL AND EXISTS (SELECT 1 FROM claim WHERE claim.lease_id = run.lease_id AND claim.released_at IS NULL AND claim.expires_at > ?) ORDER BY
                          run.id`, row => ({
                                       ...readRun(row as Record<string, unknown>), taskId: String(row["task_id"]),
@@ -9647,7 +9636,7 @@ export class Store {
                                     }), BUILT_IN, now.toISOString());
   }
 
-  getRun(id: number): Run | null { return this.mapOne("SELECT * FROM run WHERE id = ?", readRun, id); }
+  getRun(id: number): Run | null { return decodeRow(resultRowsOf(this)?.byRun.get(id), () => this.getOne("SELECT * FROM run WHERE id = ?", id), readRun); }
 
   /**
    * The instant before the provider process spawns, stamped by the gateway
@@ -10184,7 +10173,7 @@ export class Store {
    * it runs on, billed how), the hard-stop budget that holds it, or none. Budgets are dollars: work that runs only on
    * plans passes; API work waits when a covering budget is used up, or when it can't be priced at all (never free).
    * Built once and asked many times; the month's spend behind it is cached for a few seconds. */
-  budgetGate(now: Date): (work: { project: string | null; person: string | null; subagent: number | null; agents?: readonly BudgetAgent[] }) => BudgetHold {
+  budgetGate(now: Date): (work: Pick<SpendItem, "project" | "teamProjects" | "person" | "subagent"> & { agents?: readonly BudgetAgent[] }) => BudgetHold {
     const none: BudgetHold = { over: null, why: null, unpricedProvider: null, remainingMicrousd: null };
     const hard = this.budgets().filter(one => one.hardStop);
     if (hard.length === 0) return () => none;
@@ -10193,8 +10182,7 @@ export class Store {
     return work => {
       const keyed = work.agents?.filter(agent => agent.billing === "api-key");
       if (keyed !== undefined && keyed.length === 0) return none;
-      const item: SpendItem = { project: work.project, person: work.person, subagent: work.subagent, kind: "run", at: "", microusd: 0, source: "reported", provider: "", model: null, tokensIn: null, tokensOut: null, taskId: null, runId: null, authMode: null };
-      const mine = states.filter(budget => countsToward(item, budget));
+      const mine = states.filter(budget => countsToward(work, budget));
       if (mine.length === 0) return none;
       const remaining = Math.min(...mine.map(budget => budget.limitMicrousd - budget.spentMicrousd));
       const over = mine.find(budget => budget.spentMicrousd >= budget.limitMicrousd) ?? null;
@@ -10295,7 +10283,7 @@ export class Store {
 
   /** A run's recorded check summary, or null for a run recorded before summaries existed. */
   runCheckFor(id: number): RunCheck | null {
-    return this.mapOne("SELECT status, exit_code, suites_json FROM run_check WHERE run = ? AND status IS NOT NULL", (row) => ({ status: String(row["status"]) as RunCheck["status"], exitCode: wholeNumber(row["exit_code"]), suites: checkSuitesOf(row["suites_json"]) }), id);
+    return decodeRow(resultRowsOf(this)?.checks.get(id), () => this.getOne("SELECT status, exit_code, suites_json FROM run_check WHERE run = ? AND status IS NOT NULL", id), (row) => ({ status: String(row["status"]) as RunCheck["status"], exitCode: wholeNumber(row["exit_code"]), suites: checkSuitesOf(row["suites_json"]) }));
   }
 
   /** Every attempt since a moment, task ids attached — the overnight, as data. */
@@ -10318,7 +10306,7 @@ export class Store {
 
   /** Newest first, because the question is almost always "what just happened". */
   runsFor(taskRef: number): Run[] {
-    return this.mapAll("SELECT run.*, s.billing AS spend_billing, s.microusd AS spend_microusd FROM run LEFT JOIN run_spend s ON s.run = run.id WHERE run.task_ref = ? ORDER BY run.id DESC", readRun, taskRef);
+    return (resultRowsOf(this)?.runs.get(taskRef) ?? this.getAll("SELECT run.*, s.billing AS spend_billing, s.microusd AS spend_microusd FROM run LEFT JOIN run_spend s ON s.run = run.id WHERE run.task_ref = ? ORDER BY run.id DESC", taskRef)).map(readRun);
   }
 
   /** One page of runs, newest first, strictly before the cursor — id order. */
@@ -10553,7 +10541,7 @@ export class Store {
   }
 
   /** Every decision this task's runs ever raised, newest first — one task page's worth. */
-  decisionsForTask(taskRef: number): Decision[] { return this.mapAll("SELECT decision.* FROM decision JOIN run ON run.id = decision.run WHERE run.task_ref = ? ORDER BY decision.id DESC", readDecision, taskRef); }
+  decisionsForTask(taskRef: number): Decision[] { return (resultRowsOf(this)?.decisions.get(taskRef) ?? this.getAll("SELECT decision.* FROM decision JOIN run ON run.id = decision.run WHERE run.task_ref = ? ORDER BY decision.id DESC", taskRef)).map(readDecision); }
 
   countUnansweredScoped(repo: string | null): number {
     const scope = repoAdmissionSql(repo);
@@ -11116,7 +11104,7 @@ export class Store {
    */
   artifactForRun(runId: number, artifactId: number): Artifact | null { return this.mapOne("SELECT * FROM artifact WHERE run = ? AND id = ?", readArtifact, runId, artifactId); }
 
-  artifactsFor(run: number): Artifact[] { return this.mapAll("SELECT * FROM artifact WHERE run = ? ORDER BY id", readArtifact, run); }
+  artifactsFor(run: number): Artifact[] { return (resultRowsOf(this)?.artifacts.get(run) ?? this.getAll("SELECT * FROM artifact WHERE run = ? ORDER BY id", run)).map(readArtifact); }
 
   /**
    * Attach evidence to a decision — refused unless both belong to the same
@@ -11665,7 +11653,7 @@ export class Store {
   /** Work the publisher still owes, oldest first — crash-retryable by construction. */
   pendingPublications(): Publication[] { return this.mapAll("SELECT * FROM publication WHERE state IN ('intended','pushed') ORDER BY id", readPublication); }
 
-  publicationForRun(run: number): Publication | null { return this.mapOne("SELECT * FROM publication WHERE run = ?", readPublication, run); }
+  publicationForRun(run: number): Publication | null { return decodeRow(resultRowsOf(this)?.publications.get(run), () => this.getOne("SELECT * FROM publication WHERE run = ?", run), readPublication); }
 
   markPublicationPushed(id: number, now: Date): void { this.runSql("UPDATE publication SET state = 'pushed', updated_at = ? WHERE id = ? AND state = 'intended'", now.toISOString(), id); }
 
@@ -11826,27 +11814,33 @@ export class Store {
     });
   }
 
-  /** The live thread for this approver and scope under THIS ceiling; a
-   * thread under another ceiling is closed first (ruling 9) — the surface
-   * says why. The lead conversation is the default scope. */
-  openLeadThread(approver: string, ceilingDigest: string, now: Date, scope: LeadThreadScope = LEAD_THREAD): { thread: LeadThread; ceilingChanged: boolean } {
+  /** Only a change to a limited principal's ceiling replaces a personal thread. */
+  openLeadThread(approver: string, ceiling: string | VerifiedApprover, now: Date, scope: LeadThreadScope = LEAD_THREAD): { thread: LeadThread; ceilingChanged: boolean } {
     const key = scope.kind === "lead" ? null : scope.key;
     return this.transact(() => {
-      const live = this.getOne("SELECT * FROM lead_thread WHERE approver = ? AND scope_kind = ? AND scope_key IS ? AND closed_at IS NULL AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread=lead_thread.id) ORDER BY id DESC LIMIT 1", approver, scope.kind, key);
-      let ceilingChanged = false;
-      if (live !== undefined && String(live["ceiling_digest"]) !== ceilingDigest) {
-        this.runSql("UPDATE lead_thread SET closed_at = ? WHERE id = ?", now.toISOString(), Number(live["id"]));
-        this.runSql("UPDATE lead_proposal SET state = 'expired', resolved_at = ? WHERE thread = ? AND state IN ('drafting','pending')", now.toISOString(), Number(live["id"]));
-        ceilingChanged = true;
-      } else if (live !== undefined) return { thread: readLeadThread(live), ceilingChanged: false };
+      const thread = this.liveLeadThreadFor(approver, scope);
+      const person = typeof ceiling === "string" ? null : ceiling;
+      if (person && (person.name !== approver || !reproveApprover(this, person).ok)) throw new LeadAccessChanged("Chat access changed.");
+      const ceilingDigest = typeof ceiling === "string" ? ceiling : ceiling.history;
+      // Legacy fixtures may create ordinary set hashes, never protected histories.
+      if (!person && (ceilingDigest === ALL_PROJECTS_HISTORY || ceilingDigest.includes(":"))) throw new LeadAccessChanged("Chat access changed.");
+      if (thread) {
+        if (person ? person.acceptsHistory(thread.ceilingDigest) : thread.ceilingDigest === ceilingDigest) {
+          if (person?.allProjects && thread.ceilingDigest !== ceilingDigest) {
+            this.runSql("UPDATE lead_thread SET ceiling_digest=? WHERE id=?", ceilingDigest, thread.id);
+            thread.ceilingDigest = ceilingDigest;
+          }
+          return { thread, ceilingChanged: false };
+        }
+        // Only a limited account whose registry changed can replace its own history.
+        if (person ? person.scope !== "personal" : thread.ceilingDigest === ALL_PROJECTS_HISTORY || thread.ceilingDigest.includes(":")) throw new LeadAccessChanged("Chat access changed.");
+        this.runSql("UPDATE lead_thread SET closed_at = ? WHERE id = ?", now.toISOString(), thread.id);
+        this.runSql("UPDATE lead_proposal SET state = 'expired', resolved_at = ? WHERE thread = ? AND state IN ('drafting','pending')", now.toISOString(), thread.id);
+      }
       const inserted = this.runSql("INSERT INTO lead_thread (approver, ceiling_digest, opened_at, scope_kind, scope_key) VALUES (?, ?, ?, ?, ?)", approver, ceilingDigest, now.toISOString(), scope.kind, key);
-      const row = this.getOne("SELECT * FROM lead_thread WHERE id = ?", Number(inserted.lastInsertRowid));
-      const thread = readLeadThread(row as Record<string, unknown>);
-      // Lead plan approvals made while no lead thread was open: their one-line notes, once (lead-plan-approval.ts).
-      // A task's own thread catches up on that task's approval only.
-      if (scope.kind === "lead") deliverPendingLeadPlanNotes(this, approver, thread.id, now);
-      else if (scope.kind === "task") deliverPendingLeadPlanNotes(this, approver, thread.id, now, scope.key);
-      return { thread, ceilingChanged };
+      const opened = this.getLeadThread(Number(inserted.lastInsertRowid))!;
+      if (scope.kind !== "project") deliverPendingLeadPlanNotes(this, opened, now);
+      return { thread: opened, ceilingChanged: thread !== null };
     });
   }
 
@@ -11862,7 +11856,9 @@ export class Store {
   replacedLeadThread(current: LeadThread): LeadThread | null {
     if (current.scope.kind !== "lead") return null;
     const row = this.getOne(`SELECT * FROM lead_thread WHERE approver = ? AND scope_kind = 'lead' AND scope_key IS NULL AND id < ? AND closed_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread=lead_thread.id) ORDER BY id DESC LIMIT 1`, current.approver, current.id);
-    if (row === undefined || String(row["ceiling_digest"]) === current.ceilingDigest) return null;
+    // An all-projects history never ends because the registry changed. A deliberate
+    // New conversation keeps its words under Earlier only.
+    if (row === undefined || row["ceiling_digest"] === ALL_PROJECTS_HISTORY || row["ceiling_digest"] === current.ceilingDigest) return null;
     const previous = readLeadThread(row);
     return !this.exists("SELECT 1 FROM lead_message WHERE thread = ? LIMIT 1", previous.id) ? null : previous;
   }
@@ -12704,6 +12700,21 @@ export class Store {
     });
   }
 
+  /** A background note is optional. Recheck its exact personal destination and project under the write lock. */
+  appendLeadNote(thread: LeadThread | null, repo: string | null, text: string, now: Date, activity: string | null = null): boolean {
+    if (!thread || !repo) return false;
+    try {
+      return this.transact(() => {
+        const live = this.liveLeadThreadFor(thread.approver, thread.scope), owner = this.accountOf(thread.approver);
+        if (live?.id !== thread.id || owner?.role !== "approver" || owner.revokedAt !== null
+          || !historyIncludesProject(live.ceilingDigest, owner, repo)) return false;
+        if (activity && this.exists("SELECT 1 FROM lead_message WHERE thread=? AND activity=?", live.id, activity)) return false;
+        this.appendLeadMessage({ thread: live.id, turn: null, role: "assistant", text, activity }, now);
+        return true;
+      });
+    } catch { return false; }
+  }
+
   /** `pending`: a queued message (personal or team) that waits for its turn — out of the model's history until the
    * admission that binds it clears the flag in the same statement (v128). */
   appendLeadMessage(message: { thread: number; turn: number | null; role: "operator" | "assistant"; text: string; activity?: string | null; pending?: boolean }, now: Date): number {
@@ -12887,13 +12898,14 @@ export class Store {
    * approver serializes the console and the CLI.
    */
   openLeadTurn(
-    args: { approver: string; session: number; thread: number; credentialKey: string; reservedMicrousd: number; dailyTurns: number; weeklyCeilingMicrousd: number; deadlineMs: number; provider?: string;
+    args: { approver: string; session: number; thread: number; credentialKey: string; reservedMicrousd: number | ((remaining: number) => number); dailyTurns: number; weeklyCeilingMicrousd: number; deadlineMs: number; provider?: string;
+      principal?: VerifiedApprover;
       /** The personal queue claim this turn runs (lead-queue.ts): the only admission the backlog lets through. */
       queueClaim?: { message: number; runner: string; generation: number };
       /** A running quick reply in the same session/thread atomically handing off this operator message to main as a new reply. */
       escalatedFrom?: { turn: number; generation: number; settledMicrousd: number; tokensIn: number; tokensOut: number } },
     now: Date,
-  ): { ok: true; id: number } | { ok: false; reason: "latched" | "concurrent" | "backlog" | "daily-cap" | "session-exhausted" | "session-ended" | "not-yours" | "thread-closed" | "over-budget" | "monthly-budget" | "superseded" } {
+  ): { ok: true; id: number } | { ok: false; reason: "concurrent" | "backlog" | "daily-cap" | "session-exhausted" | "session-ended" | "not-yours" | "thread-closed" | "over-budget" | "monthly-budget" | "superseded" } {
     return this.transact(() => {
       // The binding (slice-1 review, finding 2): the session and the thread
       // are THIS approver's, under THIS credential, under one ceiling, and
@@ -12905,15 +12917,18 @@ export class Store {
       if (session.approver !== args.approver || (teamBinding ? !this.teamMateThreadAllows(args.thread,args.approver,session.approverGeneration) : thread.approver !== args.approver || this.exists("SELECT 1 FROM team_conversation WHERE thread=?", args.thread)) || session.credentialKey !== args.credentialKey) {
         return { ok: false as const, reason: "not-yours" as const };
       }
-      if (thread.closedAt !== null || (!teamBinding && thread.ceilingDigest !== session.ceilingDigest)) return { ok: false as const, reason: "thread-closed" as const };
+      const who = args.principal;
+      if (who && (who.name !== args.approver || who.generation !== session.approverGeneration ||
+          (teamBinding && who.allProjects) || !reproveApprover(this, who).ok)) return { ok: false as const, reason: "not-yours" as const };
+      if (thread.closedAt !== null || (who ? !who.acceptsHistory(thread.ceilingDigest) || !who.acceptsCeiling(session.ceilingDigest)
+          : !teamBinding && thread.ceilingDigest !== session.ceilingDigest)) return { ok: false as const, reason: "thread-closed" as const };
+      this.spendCache = null; // Read other connections’ reservations under this write lock.
       // v105: a monthly budget this turn counts toward (the person's, the thread's project's or task's project's,
       // everything), used up; a subscription chat costs nothing extra.
-      const threadScope = this.getOne(`SELECT CASE th.scope_kind WHEN 'project' THEN th.scope_key WHEN 'task' THEN (SELECT r.repo FROM task_ref r WHERE r.external_id = th.scope_key ORDER BY r.id DESC LIMIT 1) END AS project FROM lead_thread th WHERE th.id = ?`, args.thread);
-      if (this.budgetGate(now)({ project: threadScope?.["project"] == null ? null : String(threadScope["project"]), person: args.approver, subagent: null, ...(args.provider === undefined ? {} : { agents: this.agentsFor([args.provider]) }) }).over !== null) {
-        return { ok: false as const, reason: "monthly-budget" as const };
-      }
-      const latched = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL UNION ALL SELECT 1 AS hit FROM direct_chat_spend WHERE credential_key = ? AND state = 'unknown' AND acknowledged_at IS NULL LIMIT 1", args.credentialKey, args.credentialKey);
-      if (latched !== undefined) return { ok: false as const, reason: "latched" as const };
+      const threadScope = this.getOne(`SELECT CASE th.scope_kind WHEN 'project' THEN th.scope_key WHEN 'task' THEN (SELECT r.repo FROM task_ref r WHERE r.external_id = th.scope_key ORDER BY r.id DESC LIMIT 1) END AS project,
+        tc.projects_json FROM lead_thread th LEFT JOIN team_conversation tc ON tc.thread=th.id WHERE th.id = ?`, args.thread);
+      const month = this.budgetGate(now)({ ...chatProjects(threadScope), person: args.approver, subagent: null, ...(args.provider === undefined ? {} : { agents: this.agentsFor([args.provider]) }) });
+      if (month.over !== null) return { ok: false as const, reason: "monthly-budget" as const };
       let handoffTurnId: number | null = null;
       let handoffReservedInWindow = 0;
       let handoffInWindow = false;
@@ -12948,9 +12963,14 @@ export class Store {
       if (!validHandoff && chatDailyCapReached(this.chatTurnsToday(args.approver, now), args.dailyTurns)) return { ok: false as const, reason: "daily-cap" as const };
       if (session.endedAt !== null) return { ok: false as const, reason: "session-ended" as const };
       const handoffSettled = args.escalatedFrom?.settledMicrousd ?? 0;
-      if (session.spentMicrousd + handoffSettled + args.reservedMicrousd > session.ceilingMicrousd) return { ok: false as const, reason: "session-exhausted" as const };
-      const effectiveWeekly = this.chatWeeklySpendMicrousd(args.credentialKey, now) - handoffReservedInWindow + (handoffInWindow ? handoffSettled : 0);
-      if (effectiveWeekly + args.reservedMicrousd > args.weeklyCeilingMicrousd) return { ok: false as const, reason: "over-budget" as const };
+      const sessionLeft = session.ceilingMicrousd - session.spentMicrousd - handoffSettled;
+      const weeklyLeft = args.weeklyCeilingMicrousd - this.chatWeeklySpendMicrousd(args.credentialKey, now) + handoffReservedInWindow - (handoffInWindow ? handoffSettled : 0);
+      const monthlyLeft = month.remainingMicrousd ?? Infinity;
+      // Fit the step count against the same snapshot that records the reservation.
+      const reserved = typeof args.reservedMicrousd === "number" ? args.reservedMicrousd : args.reservedMicrousd(Math.min(sessionLeft, weeklyLeft, monthlyLeft));
+      if (reserved > sessionLeft) return { ok: false as const, reason: "session-exhausted" as const };
+      if (reserved > weeklyLeft) return { ok: false as const, reason: "over-budget" as const };
+      if (reserved > monthlyLeft) return { ok: false as const, reason: "monthly-budget" as const };
       // Atomic handoff: finalize the quick reply as answered ONLY inside the same transaction that admits main.
       if (args.escalatedFrom !== undefined) {
         const finalizedQuick = this.finalizeLeadTurn(
@@ -12966,7 +12986,8 @@ export class Store {
         );
         if (!finalizedQuick) return { ok: false as const, reason: "superseded" as const };
       }
-      const inserted = this.runSql(`INSERT INTO mate_turn (approver, session, thread, credential_key, state, created_at, deadline_at, reserved_microusd) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)`, args.approver, args.session, args.thread, args.credentialKey, now.toISOString(), new Date(now.getTime() + args.deadlineMs).toISOString(), args.reservedMicrousd);
+      this.spendCache = null;
+      const inserted = this.runSql(`INSERT INTO mate_turn (approver, session, thread, credential_key, state, created_at, deadline_at, reserved_microusd) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)`, args.approver, args.session, args.thread, args.credentialKey, now.toISOString(), new Date(now.getTime() + args.deadlineMs).toISOString(), reserved);
       return { ok: true as const, id: Number(inserted.lastInsertRowid) };
     });
   }
@@ -12981,14 +13002,9 @@ export class Store {
 
   /** One provider request of a lead turn: a chat_turn row of kind
    * 'mate-step', reserved at zero (the turn holds the reservation), with
-   * the same dispatch CAS, terminal CAS, and crash latch as fleet chat. */
-  openLeadStep(args: { leadTurn: number; generation: number; approver: string; credentialKey: string; provider: ChatProviderId; model: string; deadlineMs: number }, now: Date,): { ok: true; id: number } | { ok: false; reason: "latched" | "gone" } {
+   * the same dispatch CAS, terminal CAS, and crash sweep as fleet chat. */
+  openLeadStep(args: { leadTurn: number; generation: number; approver: string; credentialKey: string; provider: ChatProviderId; model: string; deadlineMs: number }, now: Date,): { ok: true; id: number } | { ok: false; reason: "gone" } {
     return this.transact(() => {
-      // The latch is re-checked before EVERY dispatch (finding 11): another
-      // approver's unknown-cost turn on the shared credential stops this
-      // loop between steps, exactly as it would stop a fresh turn.
-      const latched = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL UNION ALL SELECT 1 AS hit FROM direct_chat_spend WHERE credential_key = ? AND state = 'unknown' AND acknowledged_at IS NULL LIMIT 1", args.credentialKey, args.credentialKey);
-      if (latched !== undefined) return { ok: false as const, reason: "latched" as const };
       const parent = this.getOne("SELECT 1 AS hit FROM mate_turn WHERE id = ? AND generation = ? AND state = 'running'", args.leadTurn, args.generation);
       if (parent === undefined) return { ok: false as const, reason: "gone" as const };
       const inserted = this.runSql(`INSERT INTO chat_turn (approver, credential_key, provider, model, state, created_at, deadline_at, reserved_microusd, kind, mate_turn) VALUES (?, ?, ?, ?, 'queued', ?, ?, 0, 'mate-step', ?)`, args.approver, args.credentialKey, args.provider, args.model, now.toISOString(), new Date(now.getTime() + args.deadlineMs).toISOString(), args.leadTurn);
@@ -13002,8 +13018,7 @@ export class Store {
    * session, promotes the drafts, and appends the assistant text (review
    * finding 12) — a crash leaves all of it or none. A step whose cost is
    * unknown charges the WHOLE reservation (finding 1): the ledger never
-   * releases money it cannot prove was not spent; acknowledging the step
-   * later does not refund it.
+   * releases money it cannot prove was not spent.
    */
   finalizeLeadTurn(
     id: number,
@@ -13072,7 +13087,7 @@ export class Store {
 
   /** The crash sweep for turns: past the deadline, failed. The session is
    * charged the settled sum of the steps that answered — unless any step
-   * is unproven (dispatched and never settled, or latched), in which case
+   * is unproven (dispatched and never settled, or missing usage), in which case
    * the WHOLE reservation is charged (finding 1). Like a turn that stopped
    * at its own deadline, it keeps the proposals its completed tool calls
    * drafted and says, in the thread, that the reply took too long. */
@@ -13082,6 +13097,7 @@ export class Store {
       const rows = this.getAll("SELECT id, session, thread, reserved_microusd AS reserved FROM mate_turn WHERE state IN ('queued','running') AND deadline_at < ?", now.toISOString());
       for (const row of rows) {
         const id = Number(row["id"]);
+        this.spendCache = null;
         const settled = this.getOne("SELECT COALESCE(SUM(settled_microusd), 0) AS n FROM chat_turn WHERE mate_turn = ? AND settled_microusd IS NOT NULL", id);
         const unproven = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE mate_turn = ? AND (state IN ('queued','running') OR unknown_spend = 1 OR settled_microusd IS NULL) LIMIT 1", id);
         const spent = unproven === undefined ? Number(settled?.["n"] ?? 0) : Math.max(Number(row["reserved"]), Number(settled?.["n"] ?? 0));
@@ -13089,12 +13105,11 @@ export class Store {
         this.runSql("UPDATE lead_session SET spent_microusd = spent_microusd + ? WHERE id = ?", spent, Number(row["session"]));
         const kept = this.keepTimedOutLeadProposals(id);
         this.discardLeadTurnEvidence(id);
-        const latched = this.exists("SELECT 1 AS hit FROM chat_turn WHERE mate_turn = ? AND unknown_spend = 1 AND acknowledged_at IS NULL LIMIT 1", id);
         const open = this.exists("SELECT 1 AS hit FROM lead_thread WHERE id = ? AND closed_at IS NULL", Number(row["thread"]));
         if (open) {
           const automatic = this.exists("SELECT 1 FROM lead_message WHERE turn=? AND role='operator' AND activity='Automatic update'", id);
-          if (!automatic || kept || latched) this.appendLeadMessage({ thread: Number(row["thread"]), turn: id, role: "assistant",
-            text: leadTimeoutNotice(kept > 0, latched), activity: automatic ? "Automatic update" : null }, now);
+          if (!automatic || kept) this.appendLeadMessage({ thread: Number(row["thread"]), turn: id, role: "assistant",
+            text: leadTimeoutNotice(kept > 0), activity: automatic ? "Automatic update" : null }, now);
         }
       }
       return rows.length;
@@ -13103,7 +13118,7 @@ export class Store {
 
   /** A task_ref by its row id: the external id and repo — for decisions, which hang off runs. */
   refById(id: number): { id: number; externalId: string; repo: string | null } | null {
-    return this.mapOne("SELECT id, external_id, repo FROM task_ref WHERE id = ? AND backend = ?", (row) => ({ id: Number(row["id"]), externalId: String(row["external_id"]), repo: optStr(row["repo"]) }), id, BUILT_IN);
+    return decodeRow(resultRowsOf(this)?.references.get(id), () => this.getOne("SELECT id, external_id, repo FROM task_ref WHERE id = ? AND backend = ?", id, BUILT_IN), (row) => ({ id: Number(row["id"]), externalId: String(row["external_id"]), repo: optStr(row["repo"]) }));
   }
 
   // ---- coordinator proposals (mate arc v3) --------------------------------
@@ -13618,7 +13633,7 @@ export class Store {
   // ---- safe task stop and resume (v52) -------------------------------------
 
   /** The stop recorded against exactly this run, if any. */
-  stopOf(runId: number): RunStop | null { return this.mapOne("SELECT * FROM run_stop WHERE run = ?", readRunStop, runId); }
+  stopOf(runId: number): RunStop | null { return decodeRow(resultRowsOf(this)?.stop.get(runId), () => this.getOne("SELECT * FROM run_stop WHERE run = ?", runId), readRunStop); }
 
   /**
    * The run ids one exact attempt OWNS (v52): the run itself plus every
@@ -13629,7 +13644,7 @@ export class Store {
    * own attempt and inherits nothing.
    */
   ownedRunsOf(runId: number): number[] {
-    return this.mapAll(`WITH RECURSIVE owned(id, lease_id) AS ( SELECT id, lease_id FROM run WHERE id = ? UNION ALL SELECT r.id, r.lease_id FROM run r JOIN owned o ON r.parent_run = o.id WHERE r.lease_id = o.lease_id ) SELECT id FROM owned ORDER BY id`, row => Number(row["id"]), runId);
+    return (resultRowsOf(this)?.owned.get(runId) ?? this.getAll(ownedRunsSql(false), runId)).map(row => Number(row["id"]));
   }
 
   /**
@@ -13749,7 +13764,7 @@ export class Store {
       const run = this.getRun(id)!;
       if (run.outcome === null) return fact(id, "open", `run #${id} is still open`);
       if (ownedProcessCount(runOwnerTag(this, id)) > 0) return fact(id, "alive", `run #${id} still has an owned subprocess`);
-      const witnesses = this.getAll("SELECT * FROM run_process WHERE run = ? ORDER BY id", id);
+      const witnesses = resultRowsOf(this)?.processes.get(id)?.slice() ?? this.getAll("SELECT * FROM run_process WHERE run = ? ORDER BY id", id);
       const here = storeMachine(this.db);
       let incompleteSpawn = false;
       if (run.providerStartedAt !== null && witnesses.length === 0 && !this.processesSummarized(id)) {
@@ -14242,7 +14257,7 @@ export class Store {
   }
 
   /** Every stop recorded on a task, newest request first. */
-  stopsForTask(taskRef: number): RunStop[] { return this.mapAll("SELECT * FROM run_stop WHERE task_ref = ? ORDER BY requested_at DESC, run DESC", readRunStop, taskRef); }
+  stopsForTask(taskRef: number): RunStop[] { return (resultRowsOf(this)?.stops.get(taskRef) ?? this.getAll("SELECT * FROM run_stop WHERE task_ref = ? ORDER BY requested_at DESC, run DESC", taskRef)).map(readRunStop); }
 
   // ---- quota ---------------------------------------------------------------
 
@@ -15164,13 +15179,6 @@ export class Store {
     return Number(row?.["n"] ?? 0);
   }
 
-  /** Whether a request of this lead turn ended with its cost unknown and that cost is still unconfirmed — the turn is
-   * what keeps chat paused on its credential. Once confirmed, it no longer is. */
-  leadTurnCostUnconfirmed(leadTurn: number): boolean { return this.exists("SELECT 1 AS hit FROM chat_turn WHERE mate_turn = ? AND unknown_spend = 1 AND acknowledged_at IS NULL LIMIT 1", leadTurn); }
-
-  /** The lead turn a chat step belongs to (a lead reply's request), or null for a standalone chat turn. */
-  leadTurnOfStep(step: number): LeadTurn | null { const row = this.getOne("SELECT mate_turn FROM chat_turn WHERE id = ?", step); return row === undefined || row["mate_turn"] === null ? null : this.getLeadTurn(Number(row["mate_turn"])); }
-
   /** A waiting message that will never run keeps nothing of what it said (v128 lead queue): its words, the context it was
    * sent with, and any copy the memory search made of it. Only while it is still pending — a message a turn took stays. */
   /** Whether a send of this session reached the plane: the engine took it, or the lead queue holds it (waiting, run,
@@ -15546,8 +15554,9 @@ function readChatTurn(row: Record<string, unknown>): ChatTurn {
            model: String(row["model"]), state: String(row["state"]) as ChatTurn["state"], generation: Number(row["generation"]), createdAt: String(row["created_at"]),
            startedAt: optStr(row["started_at"]), deadlineAt: optStr(row["deadline_at"]), finishedAt: optStr(row["finished_at"]), tokensIn: optNum(row["tokens_in"]),
            tokensOut: optNum(row["tokens_out"]), reservedMicrousd: Number(row["reserved_microusd"]), settledMicrousd: optNum(row["settled_microusd"]),
-           failureReason: optStr(row["failure_reason"]) as ChatFailureReason | null, unknownSpend: bool(row["unknown_spend"]), acknowledgedAt: optStr(row["acknowledged_at"]),
-           acknowledgedBy: optStr(row["acknowledged_by"]), replyBytes: optNum(row["reply_bytes"]), candidateCount: optNum(row["candidate_count"]),
+           failureReason: optStr(row["failure_reason"]) as ChatFailureReason | null, unknownSpend: bool(row["unknown_spend"]),
+           estimated: bool(row["unknown_spend"]) || Number(row["settled_microusd"] ?? row["reserved_microusd"]) > (chatMicrousd(row["reported_cost_usd"]) ?? 0),
+           replyBytes: optNum(row["reply_bytes"]), candidateCount: optNum(row["candidate_count"]),
            kind: (optStr(row["kind"]) ?? "chat") as ChatTurn["kind"], leadTurn: optNum(row["mate_turn"]),
          };
 }
@@ -18433,18 +18442,6 @@ export function directChatTools(store: Pick<Store, "handle">, turnId: string): {
   }
 }
 
-/** Moves the unknown-spend holds on a key (the lead's chat turns and Direct Chat's charges whose cost wasn't seen, not
- * yet accepted) from one key identity to another (openrouter-key.ts: when the lead's OpenRouter key becomes the shared
- * one, or a person keeps the other), in one transaction, so a held charge keeps holding the key in use now for the lead
- * and Direct Chat alike. Returns how many moved. Appended, so the reviewed functions above keep their ordinals. */
-export function carryLeadChatHolds(store: Store, fromCredentialKey: string, toCredentialKey: string): number {
-  if (fromCredentialKey === toCredentialKey) return 0;
-  return store.transact(() => Number(store.handle.prepare("UPDATE chat_turn SET credential_key = ? WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL")
-    .run(toCredentialKey, fromCredentialKey).changes)
-    + Number(store.handle.prepare("UPDATE direct_chat_spend SET credential_key = ? WHERE credential_key = ? AND state = 'unknown' AND acknowledged_at IS NULL")
-      .run(toCredentialKey, fromCredentialKey).changes));
-}
-
 /**
  * Bind an open builder run on a repair draft task to its source build run's session, in one transaction: the attempt
  * is open, a builder, and unparented; the task is genuinely a repair draft for `sourceRunId`; `sourceRunId` is a
@@ -18718,11 +18715,30 @@ export function settleProcesslessClaims(
   return { releasedClaims, settledRuns, settledStops };
 }
 
-/**
- * Latest builder run handed back by a service stop / quick update whose session may resume on the next attempt.
- * Only providers in RELIABLE_RESTART_RESUME_PROVIDERS (Claude, Codex) qualify; ACP agents and Pi go cold from the
- * kept worktree and progress notes. Appended to keep reviewed function ordinals stable.
- */
+/** Only the latest attempt whose agent started can supply a lost conversation. An attempt cut off while still preparing
+ * changed nothing and spent no resume, so it's passed over. Never reach past a newer failure, a missing session, an
+ * agent ending or a person's stop to find an older id. */
+export function lostBuilder(store: Store, taskRef: number, currentRunId?: number): Run | "tried" | null {
+  const rows = store.handle.prepare(
+    `SELECT r.*, c.released_by FROM run r LEFT JOIN claim c ON c.lease_id = r.lease_id
+       AND c.task_ref = r.task_ref AND c.released_at IS NOT NULL
+     WHERE r.task_ref = ? AND r.role = 'builder' AND r.id <> ? ORDER BY r.id DESC`,
+  ).all(taskRef, currentRunId ?? -1);
+  for (const row of rows) {
+    const run = readRun(row);
+    if (store.applicableStopFor(run.id) !== null) return null;
+    const lost = endedInterrupted(run) && ["interrupted", "recovered", "reaped"].includes(String(row["released_by"]));
+    if (lost && run.providerStartedAt === null) continue;
+    if (lost) return run;
+    if (run.outcome === "failed" && run.parentRun !== null && run.sessionId !== null) {
+      const parent = store.getRun(run.parentRun);
+      if (parent && parent.taskRef === taskRef && endedInterrupted(parent) && parent.sessionId === run.sessionId) return "tried";
+    }
+    return null;
+  }
+  return null;
+}
+
 export function handBackResumeCandidate(
   store: Store,
   taskRef: number,
@@ -18731,26 +18747,13 @@ export function handBackResumeCandidate(
   currentRunId?: number,
 ): { run: Run; tried: boolean } | null {
   if (!RELIABLE_RESTART_RESUME_PROVIDERS.has(provider)) return null;
-  const db = store.handle;
-  const row = db.prepare(
-    `SELECT r.* FROM run r
-     JOIN claim c ON c.lease_id = r.lease_id
-     WHERE r.task_ref = ? AND r.role = 'builder' AND r.outcome = 'failed' AND r.reason = 'interrupted'
-       AND r.session_id IS NOT NULL AND r.provider = ? AND r.branch = ?
-       AND c.released_by = 'interrupted'
-     ORDER BY r.id DESC LIMIT 1`,
-  ).get(taskRef, provider, branch) as Record<string, unknown> | undefined;
-  if (row === undefined) return null;
-  const interrupted = readRun(row);
-  if (store.applicableStopFor(interrupted.id) !== null) return null;
-  const superseded = db.prepare(
-    `SELECT 1 AS hit FROM run WHERE task_ref = ? AND id > ? AND role = 'builder' AND outcome IN ('built','no-change','parked') LIMIT 1`,
-  ).get(taskRef, interrupted.id);
-  if (superseded !== undefined) return null;
-  const child = currentRunId === undefined
-    ? db.prepare("SELECT 1 AS hit FROM run WHERE parent_run = ? AND role = 'builder' LIMIT 1").get(interrupted.id)
-    : db.prepare("SELECT 1 AS hit FROM run WHERE parent_run = ? AND role = 'builder' AND id <> ? LIMIT 1").get(interrupted.id, currentRunId);
-  return { run: interrupted, tried: child !== undefined };
+  const run = lostBuilder(store, taskRef, currentRunId);
+  if (!run || run === "tried" || run.provider !== provider || run.branch !== branch || !run.sessionId || !BUILDER_SESSION_ID.test(run.sessionId)
+      || store.stopQuiescenceProblem(run.id) !== null) return null;
+  const child = store.handle.prepare(
+    "SELECT 1 FROM run WHERE parent_run = ? AND role = 'builder' AND id <> ? AND (provider_started_at IS NOT NULL OR outcome IS NULL) LIMIT 1",
+  ).get(run.id, currentRunId ?? -1);
+  return { run, tried: child !== undefined };
 }
 
 /**
@@ -18767,41 +18770,20 @@ export function bindHandBackResume(
 ): { ok: true } | { ok: false; problem: string } {
   return store.transact(() => {
     const attempt = store.getRun(runId);
-    const source = store.getRun(sourceRunId);
-    if (attempt === null || attempt.outcome !== null || attempt.role !== "builder") {
-      return { ok: false as const, problem: `run #${runId} is not an open builder attempt` };
+    if (!attempt || attempt.outcome !== null || attempt.role !== "builder" || attempt.branch === null ||
+        attempt.sessionId !== null || attempt.providerStartedAt !== null || store.applicableStopFor(runId) !== null ||
+        (attempt.parentRun !== null && attempt.parentRun !== sourceRunId)) {
+      return { ok: false as const, problem: `run #${runId} is not available for resume` };
     }
-    if (attempt.sessionId !== null) {
-      return { ok: false as const, problem: `run #${runId} already carries session ${attempt.sessionId}` };
-    }
-    if (attempt.parentRun !== null && attempt.parentRun !== sourceRunId) {
-      return { ok: false as const, problem: `run #${runId} already continues run #${attempt.parentRun}` };
-    }
-    if (
-      source === null || source.taskRef !== attempt.taskRef || source.role !== "builder" ||
-      source.outcome !== "failed" || source.reason !== "interrupted" ||
-      source.provider !== attempt.provider || source.branch !== attempt.branch ||
-      !RELIABLE_RESTART_RESUME_PROVIDERS.has(source.provider)
-    ) {
-      return { ok: false as const, problem: `run #${sourceRunId} is not a resumable handed-back builder attempt` };
-    }
-    if (store.applicableStopFor(sourceRunId) !== null) {
-      return { ok: false as const, problem: `run #${sourceRunId} was stopped by an operator` };
-    }
-    if (!BUILDER_SESSION_ID.test(sessionId) || source.sessionId === null || source.sessionId !== sessionId) {
-      return { ok: false as const, problem: `run #${sourceRunId} does not carry session ${sessionId}` };
-    }
-    if (source.scopeDigest !== null && attempt.scopeDigest !== null && source.scopeDigest !== attempt.scopeDigest) {
-      return { ok: false as const, problem: `run #${runId} scope digest drifted from run #${sourceRunId}` };
-    }
-    if (source.profileDigest !== null && attempt.profileDigest !== null && source.profileDigest !== attempt.profileDigest) {
-      return { ok: false as const, problem: `run #${runId} profile digest drifted from run #${sourceRunId}` };
-    }
-    const tried = store.handle.prepare(
-      "SELECT 1 AS hit FROM run WHERE task_ref = ? AND parent_run = ? AND role = 'builder' AND id <> ? LIMIT 1",
-    ).get(attempt.taskRef, sourceRunId, runId);
-    if (tried !== undefined) {
-      return { ok: false as const, problem: `run #${sourceRunId} was already resumed once — the next attempt goes cold` };
+    const ref = store.refForId(attempt.taskRef);
+    if (!ref || store.getScope(ref.externalId)?.computerUse) return { ok: false as const, problem: "This task cannot resume a builder session." };
+    const candidate = handBackResumeCandidate(store, attempt.taskRef, attempt.provider, attempt.branch, runId);
+    const source = candidate?.run;
+    if (!source || candidate?.tried || source.id !== sourceRunId || source.id >= runId || source.sessionId !== sessionId ||
+        source.worktree === null || source.worktree !== attempt.worktree || source.baseRevision === null || source.baseRevision !== attempt.baseRevision ||
+        source.scopeDigest === null || source.scopeDigest !== attempt.scopeDigest ||
+        source.profileDigest === null || source.profileDigest !== attempt.profileDigest) {
+      return { ok: false as const, problem: `run #${sourceRunId} cannot resume on run #${runId}` };
     }
     const bound = store.handle.prepare(
       "UPDATE run SET parent_run = COALESCE(parent_run, ?), session_id = ? WHERE id = ? AND outcome IS NULL AND session_id IS NULL AND (parent_run IS NULL OR parent_run = ?)",
@@ -18906,10 +18888,16 @@ export function adoptableRunsOfRunner(
   const open = store.handle.prepare("SELECT id, lease_id, worktree, task_ref FROM run WHERE runner = ? AND outcome IS NULL").all(runner) as {
     id: number; lease_id: string; worktree: string | null; task_ref: number;
   }[];
+  // A committee parent has no host of its own. Preserve the whole attempt
+  // through takeover so startup can settle its stop and release its checkout.
+  for (const [root, children] of openRunAttempts(store, open.map(row => row.id))) {
+    const attempt = [root, ...children];
+    if (store.ownedRunsOf(root).some(id => hasPointerOrError(id) || isEngineOwnedHost(store, id))) {
+      for (const id of attempt) runIds.add(id);
+    }
+  }
   for (const row of open) {
-    const runId = Number(row.id);
-    if (hasPointerOrError(runId) || isEngineOwnedHost(store, runId)) {
-      runIds.add(runId);
+    if (runIds.has(row.id)) {
       leases.add(String(row.lease_id));
       taskRefs.add(Number(row.task_ref));
       if (row.worktree !== null) worktrees.add(String(row.worktree));
@@ -19136,7 +19124,7 @@ function recoveryOwnershipOf(store: Store, run: Run): { kind: "claimed" | "claim
   return claim ? { kind: "claimed" } : { kind: "lost" };
 }
 
-/** Transfer an adopted open run's claim and watch incarnation to the newly started worker so heartbeats and finalize succeed. */
+/** A closed root can still own live descendants. Only a fenced adoption may transfer such an attempt. */
 export function rebindAdoptedRunClaim(
   store: Store,
   runId: number,
@@ -19148,43 +19136,32 @@ export function rebindAdoptedRunClaim(
 ): boolean {
   return store.transact(() => {
     const run = store.getRun(runId);
-    if (run === null || run.outcome !== null) return false;
+    if (run === null || (run.outcome !== null && expectedIncarnation === undefined)) return false;
     const priorRunner = run.runner;
     const db = store.handle;
     const hasClaim = db.prepare("SELECT 1 FROM claim WHERE lease_id = ?").get(run.leaseId) !== undefined;
-    if (run.role === "reviewer" && run.leaseId.startsWith("review:") && !hasClaim) {
-      // Reviewer runs admitted via review_request carry no claim row; CAS on watch_incarnation (or own incarnation).
+    if (!hasClaim && (run.leaseId === "unclaimed" || (run.role === "reviewer" && run.leaseId.startsWith("review:")))) {
       const changed = db.prepare(`UPDATE run SET runner = ?, watch_incarnation = ?
-        WHERE id = ? AND outcome IS NULL AND (? = 0 OR watch_incarnation IS ? OR (runner = ? AND watch_incarnation = ?))`)
-        .run(runner, incarnation, runId, expectedIncarnation === undefined ? 0 : 1, expectedIncarnation ?? null, runner, incarnation);
-      return Number(changed.changes) === 1;
-    }
-    if (run.leaseId === "unclaimed" && !hasClaim) {
-      const changed = db.prepare(`UPDATE run SET runner = ?, watch_incarnation = ?
-        WHERE id = ? AND outcome IS NULL AND (? = 0 OR watch_incarnation IS ? OR (runner = ? AND watch_incarnation = ?))`)
+        WHERE id = ? AND (? = 0 OR watch_incarnation IS ? OR (runner = ? AND watch_incarnation = ?))`)
         .run(runner, incarnation, runId, expectedIncarnation === undefined ? 0 : 1, expectedIncarnation ?? null, runner, incarnation);
       if (Number(changed.changes) !== 1) return false;
-      if (run.worktree !== null) {
-        db.prepare("UPDATE worktree SET runner = ? WHERE path = ? AND task_ref = ? AND runner = ? AND released_at IS NULL")
-          .run(runner, run.worktree, run.taskRef, priorRunner);
-      }
-      return true;
-    }
-    const expires = new Date(now.getTime() + leaseMs).toISOString();
-    // Allow sibling open runs sharing the same lease (e.g. parent build + child repair) to both rebind once
-    // THIS worker's `(runner, incarnation)` already acquired the shared claim, while still fencing foreign owners.
-    const changed = db.prepare(`UPDATE claim SET runner = ?, incarnation = ?, expires_at = ?, heartbeat_at = ?
-      WHERE lease_id = ? AND released_at IS NULL
-        AND (? = 0 OR incarnation IS ? OR (runner = ? AND incarnation = ?))
-        AND NOT EXISTS (SELECT 1 FROM claim successor WHERE successor.task_ref = claim.task_ref AND successor.lease_generation > claim.lease_generation)`)
-      .run(runner, incarnation, expires, now.toISOString(), run.leaseId, expectedIncarnation === undefined ? 0 : 1, expectedIncarnation ?? null, runner, incarnation);
-    if (Number(changed.changes) !== 1) return false;
-    if (run.role === "reviewer") {
-      db.prepare("UPDATE run SET runner = ?, watch_incarnation = ? WHERE id = ? AND outcome IS NULL")
-        .run(runner, incarnation, runId);
     } else {
-      db.prepare("UPDATE run SET runner = ? WHERE id = ? AND outcome IS NULL")
-        .run(runner, runId);
+      const expires = new Date(now.getTime() + leaseMs).toISOString();
+      // Allow sibling open runs sharing the same lease (e.g. parent build + child repair) to both rebind once
+      // THIS worker's `(runner, incarnation)` already acquired the shared claim, while still fencing foreign owners.
+      const changed = db.prepare(`UPDATE claim SET runner = ?, incarnation = ?, expires_at = ?, heartbeat_at = ?
+        WHERE lease_id = ? AND released_at IS NULL
+          AND (? = 0 OR incarnation IS ? OR (runner = ? AND incarnation = ?))
+          AND NOT EXISTS (SELECT 1 FROM claim successor WHERE successor.task_ref = claim.task_ref AND successor.lease_generation > claim.lease_generation)`)
+        .run(runner, incarnation, expires, now.toISOString(), run.leaseId, expectedIncarnation === undefined ? 0 : 1, expectedIncarnation ?? null, runner, incarnation);
+      if (Number(changed.changes) !== 1) return false;
+      if (run.role === "reviewer") {
+        db.prepare("UPDATE run SET runner = ?, watch_incarnation = ? WHERE id = ? AND outcome IS NULL")
+          .run(runner, incarnation, runId);
+      } else {
+        db.prepare("UPDATE run SET runner = ? WHERE id = ?")
+          .run(runner, runId);
+      }
     }
     if (run.worktree !== null) {
       db.prepare("UPDATE worktree SET runner = ? WHERE path = ? AND task_ref = ? AND runner = ? AND released_at IS NULL")
@@ -19574,4 +19551,38 @@ export function waitUntilLandedReason(
     case "cycle":
       return `${subject} names "${blocker}", which already waits on this task — that would be a cycle`;
   }
+}
+
+/** Point and family reads use identical placement and revision evidence. */
+export function familyMemberSql(admitted: readonly string[] | null, many = false): string {
+  return `SELECT task.*, child.id AS ref_id, child.repo, child.revision_of, parent.id AS parent_ref, source_run.task_ref AS source_ref
+    FROM task_ref child JOIN task ON task.id = child.external_id
+    LEFT JOIN task_ref parent ON parent.backend = child.backend AND parent.external_id = child.revision_of AND parent.repo IS child.repo
+    LEFT JOIN artifact brief ON brief.id = child.revision_brief_artifact AND brief.kind = 'revision-brief'
+    LEFT JOIN run source_run ON source_run.id = brief.run
+    WHERE child.backend = ? AND child.external_id ${many ? "IN (SELECT value FROM json_each(?))" : "= ?"}
+      AND ((child.repo IS NULL AND ? = 1) OR (child.repo IS NOT NULL AND (? = 1 OR child.repo IN (${(admitted ?? []).map(() => "?").join(",")}))))`;
+}
+
+export function reviewAttemptsSql(many: boolean): string {
+  return `SELECT run.parent_run, run.id, run.review_attempt AS attempt, run.outcome, run.reason, run.runner, run.provider,
+      run.model, run.started_at, run.finished_at,
+      (SELECT rr.id FROM review_request rr WHERE rr.reviewer_run = run.id ORDER BY rr.id LIMIT 1) AS request
+    FROM run WHERE run.parent_run ${many ? "IN (SELECT value FROM json_each(?))" : "= ?"}
+      AND run.role = 'reviewer' AND run.review_attempt IS NOT NULL ORDER BY run.review_attempt, run.id`;
+}
+
+export function ownedRunsSql(many: boolean): string {
+  return `WITH RECURSIVE owned(root, id, lease_id) AS (
+    SELECT id, id, lease_id FROM run WHERE id ${many ? "IN (SELECT value FROM json_each(?))" : "= ?"}
+    UNION ALL
+    SELECT o.root, r.id, r.lease_id FROM run r JOIN owned o ON r.parent_run = o.id WHERE r.lease_id = o.lease_id
+  ) SELECT root, id FROM owned ORDER BY id`;
+}
+
+
+function decodeRow<T>(rows: readonly Record<string, unknown>[] | undefined, read: () => Record<string, unknown> | undefined,
+  decode: (row: Record<string, unknown>) => T): T | null {
+  const row = rows === undefined ? read() : rows[0];
+  return row === undefined ? null : decode(row);
 }

@@ -1,3 +1,4 @@
+import { resultRowsOf } from "./sqlite-telemetry.js";
 /**
  * A build that vanished: its process died with its runner, so no one settled it (docs/plans/plain-toolroll.md P2.1).
  *
@@ -216,7 +217,8 @@ export function clearRetryEpisode(store: Store, taskRef: number): void {
 
 /** Why Toolroll stopped retrying this task, or null: it reads as a need until a person acts. */
 export function vanishedStopOf(store: Store, taskRef: number): { why: RetryStop; run: number } | null {
-  const row = store.handle.prepare("SELECT stopped, stopped_run FROM retry_episode WHERE task_ref = ? AND stopped IS NOT NULL").get(taskRef);
+  const retries = resultRowsOf(store)?.retries.get(taskRef);
+  const row = retries ? retries[0] : store.handle.prepare("SELECT stopped, stopped_run FROM retry_episode WHERE task_ref = ? AND stopped IS NOT NULL").get(taskRef);
   return row === undefined ? null : { why: String(row["stopped"]) as RetryStop, run: Number(row["stopped_run"]) };
 }
 

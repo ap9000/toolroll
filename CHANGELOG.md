@@ -4,6 +4,31 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.185 — 2026-12-15
+
+Chat no longer stops to confirm a cost, results open faster, and builds survive a crash or restart.
+
+### New
+- **Builds pick up where they left off.** After a crash, restart or quit, a build continues the same agent conversation
+  instead of starting over. Planning and scouting still start again.
+- **`toolroll spend --project <path>`** shows what one project cost this month.
+
+### Changed
+- **Results open much faster** in large workspaces.
+- **Shorter Stop and Resume cards in Lead chat.** They say plainly what will happen, and Stop on iPhone
+  takes one tap.
+
+### Fixed
+- **Chat never pauses to confirm a cost.** An unknown cost counts as an estimate against your limits, is labelled
+  **Estimated**, and is replaced by the final bill when there is one.
+- **A failed result says why on iPhone.** It names the test that failed in plain words, says when it only ran out of time, and offers Send back to fix instead of an Accept that would be refused. What changed and the screenshots come before the output.
+- **A result's screenshots and failed check output show on iPhone.** They loaded only when every check had passed.
+- **Work opens while agents are busy.** It no longer shows "Work is unavailable" when tasks change as the page loads.
+- **Your Lead conversation stays** when you add, remove or reorder projects.
+- **Themes fill the whole Lead chat on iPhone,** including behind the keyboard, and light themes show the message box clearly.
+- **Two Toolroll processes can't run agents in one checkout,** and a task restarts only once its checkout is free.
+- **Quitting Toolroll stops its agents** and keeps their work for next time.
+
 ## 0.9.184 — 2026-12-14
 
 Lead chat updates live, says what it is doing, and groups automatic updates.

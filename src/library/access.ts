@@ -1,3 +1,4 @@
+import { admitsHistory } from "../principal.js";
 import type { LibraryKind } from "../contracts/library-types.js";
 import { acceptedIdentities, learningIdentity, learningSha } from "../project-learning.js";
 import { asReadOnlyRequest } from "../read-only-request.js";
@@ -82,13 +83,13 @@ function sourceStands(actor: LibraryActor, item: Item): boolean {
     }
     case "file": {
       if (item.owner !== actor.name || item.audience !== "private" || !actor.ceiling) return false;
-      const file = db.prepare(`SELECT t.scope_kind,t.scope_key FROM chat_attachment f
+      const file = db.prepare(`SELECT t.scope_kind,t.scope_key,t.ceiling_digest FROM chat_attachment f
         JOIN lead_thread t ON t.id=f.thread AND t.approver=f.account AND t.closed_at IS NULL
         JOIN lead_message m ON m.thread=t.id AND m.id=f.message
         WHERE f.id=? AND f.account=? AND f.sha256=? AND f.state='attached' AND f.kind!='page'
-        AND t.id=? AND t.ceiling_digest=? AND f.message=? AND NOT EXISTS
-        (SELECT 1 FROM team_conversation WHERE thread=t.id)`).get(item.native_id,actor.name,item.digest,item.policy_ref,actor.ceiling,item.version);
-      if (!file) return false;
+        AND t.id=? AND f.message=? AND NOT EXISTS
+        (SELECT 1 FROM team_conversation WHERE thread=t.id)`).get(item.native_id,actor.name,item.digest,item.policy_ref,item.version);
+      if (!file || !admitsHistory(actor.ceiling, file["ceiling_digest"])) return false;
       switch (file["scope_kind"]) {
         case "lead": return file["scope_key"] === null && item.scope === "general";
         case "project": return item.repo !== null && file["scope_key"] === item.repo;

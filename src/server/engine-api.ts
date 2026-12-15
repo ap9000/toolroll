@@ -58,10 +58,9 @@ import { agentsReadOf, resultDiffContextOf, resultDiffFileOf, resultDiffOf, runD
 import { liveWindowOf, resultRunOf } from "../engine-service.js";
 import { leadChatOf } from "../engine-chat.js";
 import { remoteAllows } from "../operate-remote.js";
-import { verifyApproverStanding } from "../principal.js";
 import { admitRemoteTerminalRequest, isRemoteTerminalRequest, sendTerminalConnectionRefusal } from "../terminal-connection.js";
 import { leadNameOf } from "../lead-identity.js";
-import { NOT_STARTED_SESSION } from "./chat-projection.js";
+import { chatRecovery, NOT_STARTED_SESSION } from "./chat-projection.js";
 import type { EdgeContext, HandlerContext } from "./handler-context.js";
 import { handlersOf } from "./handler-registry.js";
 import type { PlanContractView, RevisionView } from "../task-projection.js";
@@ -860,46 +859,27 @@ export function createEngineHandlers(runtime: ServerRuntime) {
     const room = chatProject === null ? "chat" : `chat?project=${encodeURIComponent(chatProject)}`;
     const leadName = leadNameOf(store, who.name);
     const enabled = runtime.chatEnablement(chatProject);
-    const resolvePrincipal = () => {
-      if (who.via === "cookie") return who.role === "approver" ? runtime.leadPrincipal(who) : null;
-      if (who.principal === undefined) return null;
-      const account = store.accountOf(who.name);
-      if (account === null || account.role !== "approver") return null;
-      const allowedRepos = runtime.managedRepos().filter(repo => remoteAllows(store, who.principal!, repo));
-      const verified = verifyApproverStanding(store, who.name, who.generation, allowedRepos);
-      return verified.ok ? verified.who : null;
-    };
-    const principal = resolvePrincipal();
-    if (!enabled.ok || principal === null) {
-      const problem = !enabled.ok ? enabled.why : "Sign in as an approver to chat with the Lead.";
+    const principal = runtime.leadPrincipal(who, "read");
+    if (principal === null) {
       return sendChecked(response, 200, "leadChat", {
-        version: ENGINE_API_VERSION,
-        room,
-        session: null,
-        leadName,
-        canSend: false,
-        problem,
-        project: chatProject,
-        busy: false,
-        pendingProposals: 0,
-        queued: [],
-        messages: [],
+        version: ENGINE_API_VERSION, room, session: null, leadName, canSend: false,
+        problem: "Only approvers can chat with the Lead.", recovery: "people",
+        project: chatProject, busy: false, pendingProposals: 0, queued: [], messages: [],
       });
     }
-    const found = store.activeLeadSession(who.name, enabled.credentialKey);
-    const notStarted = enabled.billing === "subscription" && (found === null || found.ceilingDigest !== principal.ceilingDigest);
-    const ceilingStale = !notStarted && found !== null && found.ceilingDigest !== principal.ceilingDigest;
-    const session = notStarted
-      ? NOT_STARTED_SESSION
-      : found !== null && !ceilingStale && found.approverGeneration === principal.generation
-        ? found.id
-        : null;
+    const found = enabled.ok ? store.activeLeadSession(who.name, enabled.credentialKey) : null;
+    const notStarted = enabled.ok && enabled.billing === "subscription" && (found === null || !principal.acceptsCeiling(found.ceilingDigest));
+    const ceilingStale = !notStarted && found !== null && !principal.acceptsCeiling(found.ceilingDigest);
+    const session = notStarted ? NOT_STARTED_SESSION
+      : found !== null && !ceilingStale && found.approverGeneration === principal.generation ? found.id : null;
     const canSend = !remote && session !== null && past === null;
     const rows = runtime.leadConversationRows(who, principal, null, now, chatProject, past?.thread ?? null);
     // Re-proved after reading: a revoked session/token or changed standing receives nothing read.
-    if (!proveCaller() || resolvePrincipal() === null) return remoteStands(ctx) ? refusal(response, 403, "session") : undefined;
-    const problem = remote
-      ? "Remote Lead chat is read-only here — press w to open Lead in the browser."
+    const current = runtime.leadPrincipal(who, "read");
+    if (!proveCaller() || current?.history !== principal.history || current.ceilingDigest !== principal.ceilingDigest) return remoteStands(ctx) ? refusal(response, 403, "session") : undefined;
+    const setup = enabled.ok ? null : chatRecovery(enabled.code, enabled.why, principal.allProjects);
+    const problem = setup ? setup.problem : remote
+      ? "Remote chat is read-only. Send messages in the browser."
       : ceilingStale
         ? "Project access changed. Start a new conversation in the browser to continue."
         : !canSend
@@ -921,7 +901,8 @@ export function createEngineHandlers(runtime: ServerRuntime) {
       staleAsk: rows.staleAsk,
       asks: rows.asks,
       queue: rows.queue,
-    }), earlier, past: past === null ? null : { id: past.thread.id, title: past.thread.scope.kind === "lead" ? "Earlier conversation" : `Earlier conversation · ${past.place ?? ""}`, endedAt: past.thread.closedAt ?? "" } });
+    }), ...(!canSend && !past ? setup ?? { recovery: "chat" } : {}),
+      earlier, past: past === null ? null : { id: past.thread.id, title: past.thread.scope.kind === "lead" ? "Earlier conversation" : `Earlier conversation · ${past.place ?? ""}`, endedAt: past.thread.closedAt ?? "" } });
   }
 
   /**

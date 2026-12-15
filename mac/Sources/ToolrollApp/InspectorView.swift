@@ -1129,7 +1129,8 @@ private struct LeadThreadView: View {
             HairlineDivider()
 
             VStack(alignment: .leading, spacing: 8) {
-                if let problem = draft.problem {
+                LeadSendRecovery(store: store)
+                if store.leadChat.canSend || store.activeProfile.isDemo, let problem = draft.problem {
                     Text(verbatim: problem).font(.callout).foregroundStyle(ToolrollPalette.danger)
                 }
                 if !draft.attachments.isEmpty {

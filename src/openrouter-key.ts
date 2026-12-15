@@ -15,9 +15,6 @@
  * - both, the same key: the lead's file is removed;
  * - both, different keys: nothing is overwritten or removed. The stored key is used, and Settings says so in one line
  *   until a person with authority picks which to keep (keepOpenRouterKey).
- * Unknown-spend holds are on the key's identity (converse.ts credentialKeyOf), one hold for the lead and Direct Chat: a
- * lead turn's (chat_turn) and a Direct Chat turn's (direct_chat_spend) each hold both. When the fold changes which key
- * is used, the holds of both move to the identity used now (store.ts carryLeadChatHolds), so a held charge still holds.
  *
  * Every change to the key's copies (save, forget, the fold, a person's pick) runs under one lock beside the stored key,
  * across processes (the server and the CLI), so a fold never re-saves a key a forget is removing, nor removes one a
@@ -32,7 +29,7 @@ import { join } from "node:path";
 import { credentialKeyOf } from "./converse.js";
 import { clearProviderKey, keyFileFor, keysDir, keyStatus, plausibleKey, readProviderKey, saveProviderKey } from "./keys.js";
 import { acquireDeploymentLock } from "./deploy-lock.js";
-import { carryLeadChatHolds, type Store } from "./store.js";
+import type { Store } from "./store.js";
 
 const OPENROUTER_KEY_ENV = "OPENROUTER_API_KEY";
 /** The lead's old key file, beside the database. */
@@ -137,7 +134,7 @@ function forgetUnlocked(home: string, configDir: string | undefined): { removed:
   return { removed: stored || lead, warning };
 }
 
-/** The key's accounting identity: what the lead's spend, sessions and unknown-spend holds are keyed on. Never secret. */
+/** The key's accounting identity: what the lead's spend and sessions are keyed on. Never secret. */
 export function openRouterCredentialKey(key: string): string {
   return credentialKeyOf("openrouter-api", key);
 }
@@ -193,13 +190,6 @@ function removeLeadFile(configDir: string): void {
   try { rmSync(leadKeyFile(configDir), { force: true }); } catch { /* tried again on the next fold */ }
 }
 
-/** Moves the lead's holds from each identity it may have used to the one it uses now. */
-function carryHolds(store: Store | null, from: readonly (string | null)[], to: string | null): void {
-  if (store === null || to === null) return;
-  const target = openRouterCredentialKey(to);
-  for (const key of new Set(from.filter((one): one is string => one !== null && one !== to))) carryLeadChatHolds(store, openRouterCredentialKey(key), target);
-}
-
 /**
  * Folds the lead's old key file into the shared key (the cases are in this file's header). Idempotent and safe to run
  * at every start: a fold that already happened finds nothing to do. Never overwrites a stored key. Returns whether two
@@ -210,27 +200,25 @@ export function adoptLeadOpenRouterKey(store: Store | null, input: { configDir?:
   return underKeyLock(home, () => adoptUnlocked(store, home, input));
 }
 function adoptUnlocked(store: Store | null, home: string, input: { configDir?: string; env?: Env }): { conflict: boolean } {
-  const envKey = (input.env ?? process.env)[OPENROUTER_KEY_ENV]?.trim() || null;
   const lead = existsSync(legacyForgottenFile(home)) ? null : readLeadFile(input.configDir);
-  // The key the lead used before: the environment first, then its own file (its old order).
-  const leadUsed = envKey ?? lead;
-  let stored = storedState(home);
+  const stored = storedState(home);
   if (lead !== null && input.configDir !== undefined) {
     if (stored.kind === "absent" && plausibleKey(lead)) {
-      if (createOnly(lead, home)) { removeLeadFile(input.configDir); stored = { kind: "key", key: lead }; }
+      if (createOnly(lead, home)) { removeLeadFile(input.configDir); }
     } else if (stored.kind === "key" && stored.key === lead) {
       removeLeadFile(input.configDir);
     }
   }
-  const now = readOpenRouterKey({ home, env: input.env ?? process.env });
-  carryHolds(store, [leadUsed, lead], now?.key ?? null);
+  const env = input.env ?? process.env;
+  const target = readOpenRouterKey({ home, env });
+  if (store && target) carryStandaloneSpend(store, [lead, env[OPENROUTER_KEY_ENV]?.trim()], target.key);
   return { conflict: openRouterKeyConflict({ ...(input.configDir === undefined ? {} : { configDir: input.configDir }), home }) };
 }
 
 /**
  * A person with authority picks which of two saved keys to keep (the caller proves who they are). Re-reads both files
  * now: when they no longer differ there is nothing to pick. "stored" keeps the stored key and removes the lead's old
- * file; "lead" makes the lead's old key the stored one (its holds follow it) and removes the old file.
+ * file; "lead" makes the lead's old key the stored one and removes the old file.
  */
 export function keepOpenRouterKey(store: Store, which: "stored" | "lead", input: { configDir?: string; home?: string }): { ok: true } | { ok: false; problem: string } {
   const home = input.home ?? homedir();
@@ -243,8 +231,8 @@ function keepUnlocked(store: Store, which: "stored" | "lead", home: string, conf
   const stored = storedState(home);
   if (which === "lead") {
     if (!saveUnlocked(lead, home, input.configDir).ok) return { ok: false, problem: "The lead's key doesn't look like an API key, so it can't be kept. Nothing changed." };
-    carryHolds(store, [stored.kind === "key" ? stored.key : null], lead);
   }
+  if (stored.kind === "key") carryStandaloneSpend(store, [which === "lead" ? stored.key : lead], which === "lead" ? lead : stored.key);
   removeLeadFile(input.configDir);
   return { ok: true };
 }
@@ -252,4 +240,13 @@ function keepUnlocked(store: Store, which: "stored" | "lead", home: string, conf
 /** After the lead's form removes or replaces the key: its old file goes too, so it can't come back on the next fold. */
 function dropLeadOpenRouterKeyFile(configDir: string | undefined): void {
   if (configDir !== undefined && existsSync(leadKeyFile(configDir))) removeLeadFile(configDir);
+}
+
+/** Preserve the old weekly debit when the lead adopts a different key. A step is counted by its parent. */
+function carryStandaloneSpend(store: Store, sources: (string | null | undefined)[], target: string): void {
+  store.transact(() => {
+    for (const key of new Set(sources)) if (key && key !== target)
+      store.handle.prepare("UPDATE chat_turn SET credential_key=? WHERE credential_key=? AND kind='chat' AND unknown_spend=1 AND acknowledged_at IS NULL")
+        .run(openRouterCredentialKey(target), openRouterCredentialKey(key));
+  });
 }

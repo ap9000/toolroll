@@ -1,3 +1,4 @@
+import { resultRowsOf } from "./sqlite-telemetry.js";
 // The rubric's vocabulary loads before anything that reaches the plan contract (see contracts/acceptance-terms.ts).
 export { ACCEPTANCE_LIMITS, EVIDENCE_KINDS, type EvidenceKind } from "./contracts/acceptance-terms.js";
 import { termDigest, type ComputerUseTerm } from "./computer-use/term.js";
@@ -2064,8 +2065,11 @@ export function personApprovalOf(store: Store, taskId: string): { ok: true; by: 
  */
 export function sealOriginOf(store: Store, taskId: string, by: string, digest: string, at: string):
   { origin: "machine"; lead: boolean } | { origin: "person"; method: string } | { origin: "automation" } | { origin: "unproven" } {
-  const rows = store.handle.prepare("SELECT outcome, detail FROM action_ledger WHERE task_id = ? AND action = ? AND actor = ? AND at = ? ORDER BY id DESC").all(taskId, APPROVAL_PROOF, by, at);
-  const leadAct = store.handle.prepare(`SELECT 1 AS hit FROM task_act a JOIN task_ref r ON r.id = a.task_ref AND r.backend = 'built-in'
+  const page = resultRowsOf(store);
+  const scope = page?.scopes.get(taskId)?.[0];
+  const loaded = scope?.["approved_by"] === by && scope["approved_at"] === at ? page : undefined;
+  const rows = loaded ? loaded.proofs.filter(row => row["task_id"] === taskId) : store.handle.prepare("SELECT outcome, detail FROM action_ledger WHERE task_id = ? AND action = ? AND actor = ? AND at = ? ORDER BY id DESC").all(taskId, APPROVAL_PROOF, by, at);
+  const leadAct = loaded ? loaded.lead.has(taskId) : store.handle.prepare(`SELECT 1 AS hit FROM task_act a JOIN task_ref r ON r.id = a.task_ref AND r.backend = 'built-in'
       WHERE r.external_id = ? AND a.act = 'approved' AND a.lead = 1 AND a.account = ? AND a.at = ?`).get(taskId, by, at) !== undefined;
   const machine = rows.filter(row => !personProof(String(row["outcome"])));
   if (leadAct || machine.length > 0) return { origin: "machine", lead: leadAct || machine.some(row => row["outcome"] === "lead-token") };

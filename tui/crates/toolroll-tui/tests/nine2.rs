@@ -195,6 +195,11 @@ fn narrow_list_and_task_screens_share_one_top_bar() {
     app.narrow_list = true;
     let list = top_row(&mut app, 60);
     assert!(list.contains("$0.00 today"), "{list}");
+    app.spend = Some(parse(
+        json!({ "todayUsd": 0.0016, "planPercent": null, "estimated": true }),
+    ));
+    let line = top_row(&mut app, 100);
+    assert!(line.contains("Estimated <$0.01 today"), "{line}");
 }
 
 // ---- 3. jump back is in qol3.rs (jump_back_remembers_needs_you_jumps_and_goes_further_back) -----------------------

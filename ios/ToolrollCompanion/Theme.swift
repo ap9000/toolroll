@@ -359,6 +359,7 @@ func dismissKeyboard() {
 
 // Measure the unconstrained content, never the keyboard-constrained viewport.
 struct FittedSheet<Content: View>: View {
+    @Environment(\.toolrollThemeColors) private var colors
     @ViewBuilder let content: () -> Content
     @State private var height: CGFloat = 280
 
@@ -375,7 +376,7 @@ struct FittedSheet<Content: View>: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .scrollDismissesKeyboard(.interactively)
-        .background { if !ToolrollTheme.isSystemTheme { ToolrollTheme.paper.ignoresSafeArea() } }
+        .background(colors.surfaceWindow.ignoresSafeArea())
         .themedSheetBackground()
         .presentationDetents([.height(height)])
         .presentationDragIndicator(.visible)

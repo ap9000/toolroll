@@ -881,7 +881,9 @@ export class WorktreePool {
     // that lineage through an infrastructure/provider failure too. A warm
     // park resume also uses parentRun, but its parent is `parked`, never the
     // failed/interrupted source required here.
-    if (prior.parentRun !== null) {
+    // A later builder whose agent started owns its own conversation and draft, even if it inherited this checkout;
+    // one cut off while still preparing added nothing, so the draft stays its parent's.
+    if (prior.parentRun !== null && !(prior.role === "builder" && endedInterrupted(prior) && prior.providerStartedAt !== null)) {
       const source = this.store.getRun(prior.parentRun);
       if (source !== null && endedInterrupted(source)) {
         return { runId: source.id, kind: "partial" };
@@ -1094,7 +1096,7 @@ export class WorktreePool {
 
   async orphans(
     repo: string,
-  ): Promise<{ ok: true; untracked: string[]; missing: string[] } | { ok: false; message: string }> {
+  ): Promise<{ ok: true; untracked: string[]; missing: string[] } | { ok: false; message: string; signal?: NodeJS.Signals }> {
     const listed = await this.teardown(repo, ["worktree", "list", "--porcelain"]);
     // A listing that failed is not a listing that came back empty. Treating
     // it as empty would report every stored row as missing — and anything
@@ -1102,6 +1104,7 @@ export class WorktreePool {
     if (listed.code !== 0) {
       return {
         ok: false,
+        ...(!listed.timedOut && listed.signal && { signal: listed.signal }),
         message: `git could not list ${repo}'s worktrees — ${listed.stderr.trim() || `exit ${listed.code}`}`,
       };
     }
@@ -1141,7 +1144,7 @@ export class WorktreePool {
   async adopt(
     repo: string,
     now: Date,
-  ): Promise<{ ok: true; adopted: string[]; forgotten: string[] } | { ok: false; message: string }> {
+  ): Promise<{ ok: true; adopted: string[]; forgotten: string[] } | { ok: false; message: string; signal?: NodeJS.Signals }> {
     const found = await this.orphans(repo);
     // Fail closed, before anything is written or forgotten: an answer built
     // on a failed listing would adopt nothing and erase everything.

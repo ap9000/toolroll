@@ -58,6 +58,7 @@ export const RETIRED_ROUTES: Readonly<Record<string, (url: URL) => string>> = {
     const all = url.searchParams.get("all") === "1";
     return tasksHref({ view, scope: all ? "all" : null, project: all ? null : projectOf(url), state: board ? null : url.searchParams.get("state"), cursor: board ? null : url.searchParams.get("cursor") });
   },
+  "chat.legacy-cost": () => "/chat",
   // The old inbox and its triage flow: Home holds what needs you.
   inbox: url => { const project = projectOf(url); return project === null ? "/" : `/?project=${encodeURIComponent(project)}`; },
   next: url => { const project = projectOf(url); return project === null ? "/" : `/?project=${encodeURIComponent(project)}`; },

@@ -811,10 +811,10 @@ final class LeadChatModel {
     /// The line under the composer when Send is off, or nil.
     var composerCaption: String? {
         guard let app else { return nil }
-        if app.isOffline || (!app.isDemoMode && app.connection != .connected) {
-            return draft.isEmpty ? "Your Mac can't be reached. You can write a draft." : "Draft — tap Send when your Mac is back"
+        if !app.canRunActions {
+            return draft.isEmpty ? "Offline" : "Offline. Draft not sent."
         }
-        if let problem = chat?.problem, chat?.canSend == false { return problem }
+        if let chat, !chat.canSend { return chat.problem ?? "Chat is unavailable." }
         return nil
     }
 

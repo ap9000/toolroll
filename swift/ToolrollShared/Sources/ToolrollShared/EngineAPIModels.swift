@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "ae7c5b3cd8976f600f5c16166b79ec9e930a9f5174c27525e9ed9575608c63bc"
+    public static let engineContractDigest = "e8d0c08385c265c2caeaa2c09e79ef7afa4c3f4e37fa86c2e02843927eb7979a"
     public static let engineAPIVersion = 1
 }
 
@@ -1012,10 +1012,12 @@ public struct NeedGroup: Codable, Equatable, Sendable {
 
 public struct SpendSummary: Codable, Equatable, Sendable {
     public let todayUsd: Double
+    public let estimated: Bool?
     public let planPercent: Int?
 
-    public init(todayUsd: Double, planPercent: Int? = nil) {
+    public init(todayUsd: Double, estimated: Bool? = nil, planPercent: Int? = nil) {
         self.todayUsd = todayUsd
+        self.estimated = estimated
         self.planPercent = planPercent
     }
 }
@@ -2488,6 +2490,7 @@ public struct LeadChatResponse: Codable, Equatable, Sendable {
     public let session: Int?
     public let leadName: String
     public let canSend: Bool
+    public let recovery: String?
     public let problem: String?
     public let project: String?
     public let busy: Bool
@@ -2497,12 +2500,13 @@ public struct LeadChatResponse: Codable, Equatable, Sendable {
     public let earlier: [LeadEarlierConversation]?
     public let past: LeadPastConversation?
 
-    public init(version: Int = 1, room: String, session: Int? = nil, leadName: String, canSend: Bool, problem: String? = nil, project: String? = nil, busy: Bool, pendingProposals: Int, queued: [LeadQueuedMessage] = [], messages: [LeadMessage] = [], earlier: [LeadEarlierConversation]? = nil, past: LeadPastConversation? = nil) {
+    public init(version: Int = 1, room: String, session: Int? = nil, leadName: String, canSend: Bool, recovery: String? = nil, problem: String? = nil, project: String? = nil, busy: Bool, pendingProposals: Int, queued: [LeadQueuedMessage] = [], messages: [LeadMessage] = [], earlier: [LeadEarlierConversation]? = nil, past: LeadPastConversation? = nil) {
         self.version = version
         self.room = room
         self.session = session
         self.leadName = leadName
         self.canSend = canSend
+        self.recovery = recovery
         self.problem = problem
         self.project = project
         self.busy = busy

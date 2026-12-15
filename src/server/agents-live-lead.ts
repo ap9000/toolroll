@@ -107,7 +107,7 @@ function admitLead(deps: LeadDeps, who: Who, id: number): Admitted | null {
   const thread = store.getLeadThread(id);
   if (thread === null || thread.approver !== who.name || thread.closedAt !== null) return null;
   // The owner's current thread for its scope (never a team conversation's), under the ceiling it opened with.
-  if (store.liveLeadThreadFor(who.name, thread.scope)?.id !== id || thread.ceilingDigest !== principal.ceilingDigest) return null;
+  if (store.liveLeadThreadFor(who.name, thread.scope)?.id !== id || !principal.acceptsHistory(thread.ceilingDigest)) return null;
   if (thread.scope.kind === "project") {
     const repo = thread.scope.key;
     if (!visible(repo) || !managedRepos().includes(repo) || !store.accountCanAccess(who.name, repo)) return null;

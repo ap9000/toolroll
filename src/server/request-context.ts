@@ -50,6 +50,7 @@ export type RequestFacts = {
   workCrew?: ReturnType<typeof import("../browser-workspace.js").browserCrewOf>;
   workSummary?: import("../browser-workspace.js").BrowserProjectState[];
   /** The chrome this request already read (console-chrome.ts keys): one snapshot per request, however often it asks. */
+  resultChrome?: { revision: string; expiresAt: number };
   chromeReads?: Map<string, unknown>;
   lens?: string | null;
   workspaceValidator?: { key: string; revision: string; expiresAt: number; etag: string };

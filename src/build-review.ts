@@ -1,3 +1,4 @@
+import { endedInterrupted } from "./run-ending.js";
 import { cleanupTemporaryCheckout, HANDOFF_HOLD } from "./checkout-hold.js";
 import { TEXT_LIMITS } from "./text-limits.js";
 import { formatAgentLimits, type AgentBudgetLimits } from "./agent-limits.js";
@@ -43,6 +44,7 @@ import { fence } from "./brief-fence.js";
 import { run as execRun } from "./exec.js";
 import { legOf, makesNoPlan } from "./phase-routing.js";
 import { defaultEffortFor, type EffortLevel, type ProviderId } from "./provider.js";
+import { isEngineOwnedHost } from "./host-custody.js";
 import { invokeAgent, RunHostHandedOff } from "./invoke.js";
 import type { RunAdoptionContext, RunHostRecord } from "./run-host.js";
 import type { ProcessProbe } from "./runner-process.js";
@@ -1658,6 +1660,10 @@ async function ownReviewDiff(
   }
 }
 
+function reviewHostPending(store: Store, id: number) {
+  return isEngineOwnedHost(store, id) && !store.serviceCursor(`host-quiescent:${id}`);
+}
+
 async function runReviewer(store: Store, options: {
   reviewerRunId: number; sourceRunId: number; requestId: number; taskId: string; provider: string; model: string | null; effort?: EffortLevel; root: string;
   runner: string; token: string; clock: () => Date; remotes: Pick<RemoteMains, "read">; agent?: Runner; gitRunner?: WorktreeRunner; idleTimeoutMs?: number; timeoutMs?: number; maxTurns?: number;
@@ -2200,8 +2206,21 @@ async function runReviewer(store: Store, options: {
           },
         });
       } catch (error) {
-        if (error instanceof RunHostHandedOff) handedOff = true;
-        throw error;
+        handedOff = error instanceof RunHostHandedOff || reviewHostPending(store, options.reviewerRunId);
+        // Keep the broker and checkout until recovery proves exit. An adopted
+        // reviewer already has an owner waiting above this call.
+        if (!handedOff || error instanceof RunHostHandedOff || options.adoptRunHost || !repo) throw error;
+        const { adoptStartupRunsForRepo } = await import("./operate.js");
+        const recovery = await adoptStartupRunsForRepo(store, {
+          ...options, interruptedRun: options.reviewerRunId, repo,
+          incarnation: reviewerRun?.watchIncarnation ?? randomBytes(16).toString("hex"),
+          stateDir: dirname(store.databaseFile() ?? options.root), evidenceRoot: options.root, pool: options.root,
+          shouldStop: () => store.workerShutdown !== undefined, shouldHandoff: options.shouldHandoff ?? (() => false),
+          progress: () => {},
+        });
+        await Promise.all(recovery.tasks);
+        handedOff = reviewHostPending(store, options.reviewerRunId);
+        return fail("interrupted", "Review interrupted during recovery");
       } finally {
         if (!handedOff) {
           try { partBrokerTools?.cleanup(); } catch { /* best effort */ }
@@ -2336,7 +2355,7 @@ async function runReviewer(store: Store, options: {
       protectedPaths,
     };
   } catch (error) {
-    if (error instanceof RunHostHandedOff) {
+    if (handedOff || error instanceof RunHostHandedOff) {
       handedOff = true;
       throw error;
     }
@@ -2510,6 +2529,7 @@ function settleUnexpectedError(store: Store, request: OpenReviewRequest, clock: 
     const row = store.handle.prepare("SELECT reviewer_run FROM build_review WHERE run = ? AND state = 'pending'").get(request.run);
     if (row === undefined) return;
     const reviewerRun = row["reviewer_run"] === null ? null : store.getRun(Number(row["reviewer_run"]));
+    if (reviewerRun && reviewHostPending(store, reviewerRun.id)) return;
     if (reviewerRun !== null && reviewerRun.outcome === null) store.finishRun(reviewerRun.id, { outcome: "failed", reason: "reviewer-error", now: clock() });
     store.consumeReviewRequest(request.id, "not-reviewed", clock());
     settle(store, request.run, "not-reviewed", { reason: words, passKind: request.passKind, requestId: request.id }, clock());
@@ -2822,6 +2842,7 @@ async function runAdmittedReview(
       ...(options.maxTurns === undefined ? {} : { maxTurns: options.maxTurns }),
     });
     if (!reviewed.ok) {
+      if (endedInterrupted(reviewed)) return { run: request.run, outcome: "not-reviewed", detail: reviewed.words };
       if (options.shouldStop?.() === true && store.applicableStopFor(admitted.reviewerRunId) === null) {
         handBackServiceStoppedReview(store, admitted.reviewerRunId, request.id, request.run, clock());
         return { run: request.run, outcome: "not-reviewed", detail: "Toolroll stopped during review; it will rerun after restart" };
@@ -2911,6 +2932,10 @@ export async function adoptReviewHost(
       adoptRunHost: adopt,
     });
     if (!reviewed.ok) {
+      if ((reviewed.reason === "stopped" || options.shouldStop?.() === true) && store.applicableStopFor(run.id) === null) {
+        handBackServiceStoppedReview(store, run.id, rev.requestId, rev.sourceRunId, clock());
+        return { run: rev.sourceRunId, outcome: "not-reviewed", detail: "Toolroll stopped during review; it will rerun after restart" };
+      }
       store.transact(() => {
         store.finishRun(run.id, { outcome: reviewed.outcome, reason: `reviewer-${reviewed.reason}`, now: clock() });
         settle(store, rev.sourceRunId, "not-reviewed", { reason: reviewed.words, passKind, requestId: rev.requestId }, clock());
@@ -2938,6 +2963,7 @@ export async function adoptReviewHost(
     if (error instanceof RunHostHandedOff) {
       return { run: rev.sourceRunId, outcome: "not-reviewed", detail: "handed off to detached run host for worker restart" };
     }
+    if (reviewHostPending(store, run.id)) throw error; // The adopting worker already owns recovery.
     return settleUnexpectedError(store, request, clock, error);
   } finally {
     try { await ownedRemotes?.close(); } catch { /* ignore */ }

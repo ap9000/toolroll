@@ -4,6 +4,7 @@
  * raw HTML. Every internal task link is parsed from Toolroll's own fixed routes so a terminal client can jump its Peek
  * inspector straight to that task and tab without ever guessing from model prose.
  */
+import { projectName } from "./project.js";
 import { displayLeadMessages, proposalsFor } from "./lead-display.js";
 import { CHAT_ACTIONS, sharedActionNeedsReview, sharedActionPayload, sharedActionReviewPath } from "./chat-actions.js";
 import { cardOfProposal, cardPlainOf, cardsFirst, isCardProposal } from "./chat-card.js";
@@ -65,7 +66,7 @@ function proposalLinesOf(
   const payload = proposal.payload;
   const text = (key: string): string => (typeof payload[key] === "string" ? (payload[key] as string) : "");
   const task = text("task");
-  const repoId = text("repoId");
+  const project = projectName(text("repo"));
   const lines: string[] = [];
   const push = (value: string): void => {
     const trimmed = value.trim();
@@ -104,7 +105,7 @@ function proposalLinesOf(
   if (proposal.kind === "task") {
     push(text("title"));
     push(text("goal"));
-    fact("project", repoId);
+    fact("project", project);
     fact("deliverable", payload["report"] === true ? "report only" : "branch");
     const checks = payload["checks"];
     if (isCheckLevel(checks)) {
@@ -154,18 +155,18 @@ function proposalLinesOf(
   } else if (proposal.kind === "next") {
     push(`Move ${task} to the front`);
     fact("position", `${String(payload["position"] ?? "?")} of ${String(payload["of"] ?? "?")}`);
-    fact("project", repoId);
+    fact("project", project);
   } else if (proposal.kind === "reserve") {
     push(`${payload["worker"] === null ? "Release" : "Reserve"} ${task}`);
     fact("destination", payload["worker"] === null ? "shared queue" : text("worker"));
-    fact("project", repoId);
+    fact("project", project);
   } else if (proposal.kind === "hold") {
     push(`Hold ${task}`);
     push(text("reason"));
-    fact("project", repoId);
+    fact("project", project);
   } else if (proposal.kind === "unhold") {
     push(`Release ${task} from its hold`);
-    fact("project", repoId);
+    fact("project", project);
   } else if (proposal.kind === "steer") {
     const title = text("taskTitle") || task;
     const mode = payload["mode"];
@@ -178,7 +179,7 @@ function proposalLinesOf(
       push(`Guidance for ${title}`);
       push(text("note"));
     }
-    fact("project", repoId);
+    fact("project", project);
   } else if (proposal.kind === "agents") {
     const title = text("taskTitle") || task;
     const role = text("role");
@@ -187,7 +188,7 @@ function proposalLinesOf(
     push(role !== "" && !clear ? `Run ${title}'s ${role} on ${agentWords}` : `Change agents for ${title}`);
     push(text("why"));
     fact("agents now", text("before"));
-    fact("project", repoId);
+    fact("project", project);
   } else if (proposal.kind === "scope") {
     push(`Rewrite ${task}`);
     push(text("goal"));
@@ -195,7 +196,7 @@ function proposalLinesOf(
     if (Array.isArray(payload["touches"]) && payload["touches"].length > 0) {
       fact("may touch", (payload["touches"] as unknown[]).map(String).join(", "));
     }
-    fact("project", repoId);
+    fact("project", project);
   } else if (proposal.kind === "repair") {
     const op = text("operation");
     const title = text("taskTitle") || task;
@@ -204,7 +205,7 @@ function proposalLinesOf(
     if (op === "retry") push(`Try ${blocker} again`);
     else if (op === "replace") push(`Have ${title} wait for ${replacement} instead`);
     else push(`Let ${title} continue without ${blocker}`);
-    fact("project", repoId);
+    fact("project", project);
   } else if (proposal.kind === "answer") {
     irreversible = payload["reversible"] === false;
     const decisionId = typeof payload["decision"] === "number" ? payload["decision"] : 0;
@@ -228,7 +229,7 @@ function proposalLinesOf(
   } else {
     push(`Cancel ${task}`);
     push(text("reason"));
-    fact("project", repoId);
+    fact("project", project);
   }
 
   return { label: presentation.label, action: presentation.action, lines, irreversible };

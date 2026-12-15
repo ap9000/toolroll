@@ -6,6 +6,7 @@
  *    approval can never be saved for later, a proposal or decision id is no question, and no flush route exists;
  *  - a watch-only account saves nothing and answers nothing.
  */
+import { verifyApproverStanding } from "../../src/principal.js";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { jsonPost, trayWorld, type TrayWorld } from "../chat-tray-world.js";
 
@@ -86,7 +87,9 @@ test("a settled question refuses a second answer, and a question from an earlier
   expect(messages()).toBe(after);
   // A new question in a thread that then closes (a ceiling change) belongs to an earlier conversation.
   const session = w.store.activeLeadSession("alex")!;
-  const opened = w.store.openLeadTurn({ approver: "alex", session: session.id, thread: w.thread, credentialKey: session.credentialKey, provider: "anthropic-api", reservedMicrousd: 500, dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, deadlineMs: 60_000 }, w.clock.now);
+  const alex = verifyApproverStanding(w.store, "alex", session.approverGeneration, [w.repo], "personal");
+  if (!alex.ok) throw new Error("verify");
+  const opened = w.store.openLeadTurn({ approver: "alex", principal: alex.who, session: session.id, thread: w.thread, credentialKey: session.credentialKey, provider: "anthropic-api", reservedMicrousd: 500, dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, deadlineMs: 60_000 }, w.clock.now);
   if (!opened.ok) throw new Error(opened.reason);
   const begun = w.store.startLeadTurn(opened.id, w.clock.now);
   if (!begun.ok) throw new Error("start");

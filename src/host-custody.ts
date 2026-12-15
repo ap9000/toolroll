@@ -18,6 +18,22 @@ export function isEngineOwnedHost(store: Store, runId: number): boolean {
   return hasBinding || store.serviceCursor(`host-reserved:${runId}`) !== 0;
 }
 
+/** A completed parent still owns its follow-up turns. A fresh lease starts a new attempt. */
+export function openRunAttempts(store: Store, ids: number[]): Map<number, number[]> {
+  const attempts = new Map<number, number[]>();
+  for (const id of ids) {
+    let root = store.getRun(id)!;
+    while (root.parentRun !== null) {
+      const parent = store.getRun(root.parentRun);
+      if (!parent || parent.leaseId !== root.leaseId) break;
+      root = parent;
+    }
+    if (!attempts.has(root.id)) attempts.set(root.id, []);
+    if (id !== root.id) attempts.get(root.id)!.push(id);
+  }
+  return attempts;
+}
+
 export function runOccupancyProblem(store: Store, runId: number, now: Date): string | null {
   const processes = store.openRunProcessCount(runId, now);
   if (processes) return `${processes} witnessed process(es) still unsettled`;
@@ -75,6 +91,11 @@ export function reserveHostedLaunch(store: Store, runId: number, now: Date): num
         WHERE r.id = ? AND r.outcome IS NULL AND c.released_at IS NULL AND c.expires_at > ?
         AND NOT EXISTS (SELECT 1 FROM claim newer WHERE newer.task_ref = c.task_ref AND newer.lease_generation > c.lease_generation)`).get(runId, now.toISOString());
       if (!owner) throw Error("Host launch no longer owns this claim");
+    }
+    // The reservation and the check share this writer lock. Changing run ids
+    // for a follow-up turn must not evade the prior launch's exit proof.
+    if (!isUnclaimedStandalone && hostedLeaseHeld(store, run.leaseId, now)) {
+      throw Error("Another host still holds this claim");
     }
     if (store.serviceCursor(`host-reserved:${runId}`) !== 0) {
       // Allow a sequential re-launch on the same runId (e.g. ACP resume-unsupported fallback) ONLY once

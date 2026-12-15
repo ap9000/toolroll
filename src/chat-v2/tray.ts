@@ -11,6 +11,7 @@
  *
  * Asks a runtime holds (a terminal waiting on a person, a shared-browser takeover, a Mac permission) join in V2-G/H.
  */
+import { admitsHistory, personalHistory } from "../principal.js";
 import type { DecideCard, DecideDeckRead } from "../decide-deck-types.js";
 import { projectAccessAllows, type ProjectAccess } from "../project-access.js";
 import { LEAD_ASK_OTHER, type Store } from "../store.js";
@@ -79,7 +80,9 @@ export type Tray = {
  * unscoped items are theirs to see, and the console's own visibility (a project it does not manage is invisible). */
 export type TrayViewer = { name: string; role: "approver" | "viewer"; access: ProjectAccess; repos: readonly string[] | null; includeUnscoped: boolean; visible: (repo: string | null) => boolean };
 
-/** Whether an item of `project` (null: unscoped) is in this viewer's view, exactly as the deck filters its rows. */
+type ChatScope = { project: string | null; threadKey: string | null; history: string | null };
+
+/** Whether a project is in this viewer’s view, as the deck filters its rows. */
 function inView(viewer: TrayViewer, project: string | null): boolean {
   if (project === null) return viewer.includeUnscoped;
   return viewer.visible(project) && (viewer.repos === null || viewer.repos.includes(project)) && projectAccessAllows(viewer.access, project);
@@ -138,9 +141,9 @@ function threadProjectOf(store: Store, thread: Row): string | null {
 }
 
 /** The lead's open questions to this person, in their own threads (a shared thread's are answered in that thread). */
-function leadAskItems(store: Store, viewer: TrayViewer, now: Date, scope: { project: string | null; threadKey: string | null }): TrayItem[] {
+function leadAskItems(store: Store, viewer: TrayViewer, now: Date, scope: ChatScope): TrayItem[] {
   if (viewer.role !== "approver") return [];
-  const rows = store.handle.prepare(`SELECT la.turn, la.thread, lt.scope_kind, lt.scope_key, lt.closed_at FROM lead_ask la
+  const rows = store.handle.prepare(`SELECT la.turn, la.thread, lt.ceiling_digest, lt.scope_kind, lt.scope_key, lt.closed_at FROM lead_ask la
       JOIN mate_turn mt ON mt.id = la.turn JOIN lead_thread lt ON lt.id = la.thread
       WHERE mt.approver = ? AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread = la.thread)
       AND NOT EXISTS (SELECT 1 FROM decision_anchor da WHERE da.kind = 'lead_ask' AND da.ref = CAST(la.turn AS TEXT) AND da.dismissed_at IS NOT NULL)
@@ -151,7 +154,7 @@ function leadAskItems(store: Store, viewer: TrayViewer, now: Date, scope: { proj
     const found = store.leadAskState(turn, now);
     if (found.state !== "open") continue;
     const project = threadProjectOf(store, row);
-    if (!inView(viewer, project)) continue;
+    if (!scope.history || !admitsHistory(scope.history, row["ceiling_digest"]) || !inView(viewer, project)) continue;
     if (scope.project !== null && project !== scope.project) continue;
     const threadKey = threadKeyOf(store, Number(row["thread"]));
     if (scope.threadKey !== null && threadKey !== scope.threadKey) continue;
@@ -165,9 +168,9 @@ function leadAskItems(store: Store, viewer: TrayViewer, now: Date, scope: { proj
 }
 
 /** The lead's proposals waiting on this person's yes: approvals, through their own door. */
-function proposalItems(store: Store, viewer: TrayViewer, now: Date, scope: { project: string | null; threadKey: string | null }): TrayItem[] {
+function proposalItems(store: Store, viewer: TrayViewer, now: Date, scope: ChatScope): TrayItem[] {
   if (viewer.role !== "approver") return [];
-  const rows = store.handle.prepare(`SELECT p.id, p.kind, p.payload_json, p.created_at, p.thread, lt.scope_kind, lt.scope_key FROM lead_proposal p
+  const rows = store.handle.prepare(`SELECT p.id, p.kind, p.payload_json, p.created_at, p.thread, lt.ceiling_digest, lt.scope_kind, lt.scope_key FROM lead_proposal p
       JOIN lead_thread lt ON lt.id = p.thread WHERE p.state = 'pending' AND lt.approver = ? AND lt.closed_at IS NULL
       AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread = p.thread) ORDER BY p.created_at, p.id`).all(viewer.name) as Row[];
   void now;
@@ -176,7 +179,7 @@ function proposalItems(store: Store, viewer: TrayViewer, now: Date, scope: { pro
     let payload: Row = {};
     try { const parsed: unknown = JSON.parse(text(row["payload_json"])); if (typeof parsed === "object" && parsed !== null) payload = parsed as Row; } catch { /* an unreadable payload names nothing */ }
     const project = typeof payload["repo"] === "string" ? payload["repo"] : threadProjectOf(store, row);
-    if (!inView(viewer, project)) continue;
+    if (!scope.history || !admitsHistory(scope.history, row["ceiling_digest"]) || !inView(viewer, project)) continue;
     if (scope.project !== null && project !== scope.project) continue;
     const threadKey = threadKeyOf(store, Number(row["thread"]));
     if (scope.threadKey !== null && threadKey !== scope.threadKey) continue;
@@ -191,7 +194,7 @@ function proposalItems(store: Store, viewer: TrayViewer, now: Date, scope: { pro
 }
 
 /** A helper's open question asked of this person (answered on its own Settings route). */
-function helperQuestionItems(store: Store, viewer: TrayViewer, scope: { project: string | null; threadKey: string | null }): TrayItem[] {
+function helperQuestionItems(store: Store, viewer: TrayViewer, scope: ChatScope): TrayItem[] {
   if (viewer.role !== "approver" || scope.threadKey !== null || !viewer.includeUnscoped) return [];
   const rows = store.handle.prepare("SELECT id, question, options_json, created_at FROM subagent_question WHERE state = 'open' AND asked_of = ? AND suggestion IS NULL ORDER BY created_at, id").all(viewer.name) as Row[];
   return rows.map(row => ({
@@ -202,9 +205,12 @@ function helperQuestionItems(store: Store, viewer: TrayViewer, scope: { project:
 }
 
 /** One person's tray: the deck's items as the deck decided them, plus the chat-native asks, with saved answers attached. */
-export function trayOf(input: { store: Store; now: Date; viewer: TrayViewer; deck: DecideDeckRead; project: string | null; threadKey?: string | null }): Tray {
+export function trayOf(input: { store: Store; now: Date; viewer: TrayViewer; deck: Pick<DecideDeckRead, "cards" | "needsYouCount">; project: string | null; threadKey?: string | null }): Tray {
   const { store, now, viewer, deck, project } = input;
-  const scope = { project, threadKey: input.threadKey ?? null };
+  const account = store.accountOf(viewer.name);
+  const repos = (viewer.repos ?? account?.projects ?? []).filter(repo => inView(viewer, repo));
+  const history = account?.revokedAt === null ? personalHistory(account.generation, viewer.includeUnscoped && account.projects === null ? null : repos) : null;
+  const scope = { project, threadKey: input.threadKey ?? null, history };
   const cards = scope.threadKey === null ? deck.cards.filter(card => card.source === "needs-you").map(fromCard) : [];
   const chat = [...leadAskItems(store, viewer, now, scope), ...proposalItems(store, viewer, now, scope), ...helperQuestionItems(store, viewer, scope)];
   const items = [...cards, ...chat];
@@ -213,6 +219,7 @@ export function trayOf(input: { store: Store; now: Date; viewer: TrayViewer; dec
   const byId = new Map(items.map(one => [one.id, one] as const));
   for (const draft of drafts) {
     const item = byId.get(text(draft["need_id"]));
+    if (!item && !viewer.includeUnscoped) continue;
     if (item === undefined || !item.saveable || text(draft["expires_at"]) <= now.toISOString()) { staleDrafts.push(text(draft["need_id"])); continue; }
     let payload: TrayAnswer | null = null;
     try { payload = parseTrayAnswer(JSON.parse(text(draft["payload_json"]))); } catch { payload = null; }

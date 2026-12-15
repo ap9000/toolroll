@@ -290,7 +290,7 @@ describe("Slack shared chat", () => {
     const opened = store.openLeadTurn(
       {
         approver: "alex",
-        session: resolved.session.id,
+        principal: resolved.who, session: resolved.session.id,
         thread: resolved.thread.id,
         credentialKey: resolved.session.credentialKey,
         reservedMicrousd: 0,
@@ -999,7 +999,7 @@ describe("Slack shared chat", () => {
   test("a Start card confirms behind its yes in Slack: one small task filed, approved and marked, and the builder woken", async () => {
     const dropSizer = installFilingSizer(async () => ({ size: "small", risky: false, reason: "one word" })); sizingOn(store);
     try {
-      const who = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, projects);
+      const who = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, projects, "personal");
       if (!who.ok) throw Error("who");
       const prepared = await prepareChatStart(store, { actor: "alex", repo, title: "Fix the typo in the footer", turn: 1 }, now);
       if (!prepared.eligible) throw Error(prepared.reason);
@@ -1028,7 +1028,7 @@ describe("Slack shared chat", () => {
   test("a Start card whose words Slack would turn into an emoji is never a tap in Slack: it opens the review page, and its hidden tokens start nothing", async () => {
     const dropSizer = installFilingSizer(async () => ({ size: "small", risky: false, reason: "one word" })); sizingOn(store);
     try {
-      const who = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, projects);
+      const who = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, projects, "personal");
       if (!who.ok) throw Error("who");
       const prepared = await prepareChatStart(store, { actor: "alex", repo, title: "Fix the :tada: in the footer", turn: 1 }, now);
       if (!prepared.eligible) throw Error(prepared.reason);
@@ -1055,7 +1055,7 @@ describe("Slack shared chat", () => {
 
   test("mark complete confirms behind a second tap in Slack and records the assignment check for the exact result", async () => {
     const { run } = ready();
-    const who = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, projects);
+    const who = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, projects, "personal");
     if (!who.ok) throw Error("who");
     const payload = prepareSharedAction(store, who.who, "result_accept", { task: "sample", run }, join(dir, "evidence"), now);
     draft({ ...payload });

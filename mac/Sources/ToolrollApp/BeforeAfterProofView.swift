@@ -661,7 +661,7 @@ struct TaskBeforeAfterProofLoader: View {
     }
 
     var body: some View {
-        Group {
+        VStack(spacing: 0) {
             if let beforeImage, let afterImage {
                 BeforeAfterProofView(
                     title: proofTitle.isEmpty ? (row.project ?? "Visual proof") : proofTitle,

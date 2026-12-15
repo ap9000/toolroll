@@ -13,6 +13,7 @@ struct ToolrollCompanionApp: App {
     var body: some Scene {
         WindowGroup {
             RootView(appState: appState)
+                .background(appearance.model.value.palette.colors.surfaceWindow.ignoresSafeArea())
                 .environment(\.toolrollAppearance, appearance)
                 .environment(\.toolrollInterface, appearance.model.value.style(reduced: reduced))
                 .environment(\.toolrollThemeColors, appearance.model.value.palette.colors)

@@ -210,8 +210,9 @@ export class ChatState extends ChatMessages {
     this.store.transact(() => {
       this.prepare(`UPDATE chat_part SET state = 'sent', message = COALESCE(?, message), attempts = attempts + ?, problem = NULL, next_at = NULL, sent = ?
         WHERE provider = :provider AND id = ?`).run(message, attempt ? 1 : 0, now.toISOString(), id);
-      const row = this.prepare(`SELECT p.payload, p.message, b.channel AS own FROM chat_part p JOIN chat_event e ON e.provider = p.provider AND e.id = p.event
+      const row = this.prepare(`SELECT p.event, p.payload, p.message, b.channel AS own FROM chat_part p JOIN chat_event e ON e.provider = p.provider AND e.id = p.event
         LEFT JOIN chat_binding b ON b.provider = e.provider AND b.id = e.binding WHERE p.provider = :provider AND p.id = ?`).get(id);
+      if (row) this.clearDeliveredCeiling(String(row["event"]));
       const read = row === undefined ? null : readChatPart(String(row["payload"]));
       const placed = row?.["message"] == null ? null : String(row["message"]);
       if (read?.ok !== true || placed === null) return;

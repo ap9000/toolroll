@@ -87,7 +87,7 @@ describe("leadChatOf", () => {
         thread: 1,
         turn: 10,
         kind: "task",
-        payload: { title: "Add retry tests", goal: "Cover backoff behavior.", repoId: "shop", checks: "quick" },
+        payload: { title: "Add retry tests", goal: "Cover backoff behavior.", repoId: "r1", repo: "/path/shop", checks: "quick" },
         state: "pending",
         outcome: null,
         ceilingDigest: "c".repeat(64),
@@ -121,6 +121,7 @@ describe("leadChatOf", () => {
     expect(assistant.cards).toHaveLength(2);
     expect(assistant.cards[0]!.data).toBe(true);
     expect(assistant.cards[0]!.links[0]).toMatchObject({ task: "t-done", tab: "diff" });
+    expect(assistant.cards[1]!.lines.join(" ")).toContain("shop");
     expect(assistant.cards[1]!.data).toBe(false);
     expect(assistant.cards[1]!.primary).toMatchObject({ kind: "confirm", label: "File task", irreversible: false });
     expect(assistant.cards[1]!.lines).toContain("Add retry tests");

@@ -442,7 +442,7 @@ export type DirectChatThreadRow = {
 };
 export type DirectChatStreamEvent =
   | { kind: "session_id"; sessionId: string } | { kind: "message_start" } | { kind: "text_delta"; delta: string }
-  | { kind: "text_replace"; text: string } | { kind: "usage"; usage: Partial<DirectChatUsage>; cumulative?: boolean }
+  | { kind: "text_replace"; text: string } | { kind: "usage"; usage: Partial<DirectChatUsage>; cumulative?: boolean; sessionCost?: boolean }
   | { kind: "tool"; id: string; name: string; detail: string; status: DirectChatToolStatus } | { kind: "tool_status"; id: string; status: DirectChatToolStatus }
   | { kind: "completed" } | { kind: "failed"; message: string };
 export type DirectChatNotification = { threadId: string; turnId: string | null; event: "turn" | "change" };
@@ -558,11 +558,20 @@ function parseCodexJson(json: Record<string, unknown>): DirectChatStreamEvent[] 
     else if (it === "command_execution") events.push({ kind: "tool", id, name: "Run", detail: sanitizeLine((typeof item["command"] === "string" ? item["command"] : "shell").slice(0, 120)), status: type === "item.completed" ? (typeof item["exit_code"] === "number" && item["exit_code"] !== 0 ? "error" : "done") : "running" });
     else if (it === "file_change") { const paths = (Array.isArray(item["changes"]) ? item["changes"] : []).map(c => typeof objOrNull(c)?.["path"] === "string" ? String(objOrNull(c)!["path"]) : "").filter(Boolean).slice(0, 3).join(", "); events.push({ kind: "tool", id, name: "Edit", detail: paths ? sanitizeLine(paths) : "Updated files", status: "done" }); }
     else if (it === "mcp_tool_call") events.push({ kind: "tool", id, name: typeof item["tool"] === "string" ? item["tool"] : "Tool", detail: sanitizeLine(typeof item["server"] === "string" ? item["server"] : ""), status: type === "item.completed" ? "done" : "running" });
-  } else if (type === "turn.completed") {
-    const u = objOrNull(json["usage"]);
-    if (u) { const inputTokens = finiteNonNeg(u["input_tokens"]), cacheReadTokens = finiteNonNeg(u["cached_input_tokens"]), outputTokens = finiteNonNeg(u["output_tokens"]); if (inputTokens > 0 || outputTokens > 0) events.push({ kind: "usage", usage: { inputTokens, outputTokens, cacheReadTokens, contextTokens: inputTokens }, cumulative: true }); }
-    events.push({ kind: "completed" });
-  } else if (type === "turn.failed" || type === "error") events.push({ kind: "failed", message: nonEmptyStr(objOrNull(json["error"])?.["message"]) ?? nonEmptyStr(json["message"]) ?? "Codex turn failed." });
+  }
+  // Both harnesses normally report cumulative usage with turn.completed. Keep earlier totals when supplied too.
+  const payload = type === "event_msg" ? objOrNull(json["payload"]) : json;
+  const u = payload?.["type"] === "token_count" ? objOrNull(objOrNull(payload["info"])?.["total_token_usage"]) : objOrNull(json["usage"]);
+  const turnCost = nonNegNum(u?.["cost"] ?? u?.["cost_usd"]);
+  const costUsd = turnCost ?? nonNegNum(json["total_cost_usd"]);
+  if (u || costUsd !== null) {
+    const inputTokens = finiteNonNeg(u?.["input_tokens"]), outputTokens = finiteNonNeg(u?.["output_tokens"]);
+    if (inputTokens || outputTokens || costUsd !== null) events.push({ kind: "usage", usage: {
+      inputTokens, outputTokens, cacheReadTokens: finiteNonNeg(u?.["cached_input_tokens"]), contextTokens: inputTokens, costUsd,
+    }, cumulative: true, sessionCost: type === "turn.completed" && turnCost === null && costUsd !== null });
+  }
+  if (type === "turn.completed") events.push({ kind: "completed" });
+  else if (type === "turn.failed" || type === "error") events.push({ kind: "failed", message: nonEmptyStr(objOrNull(json["error"])?.["message"]) ?? nonEmptyStr(json["message"]) ?? "Codex turn failed." });
   return events;
 }
 function parseGeminiJson(json: Record<string, unknown>): DirectChatStreamEvent[] {

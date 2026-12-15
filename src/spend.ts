@@ -13,6 +13,7 @@
  * month (UTC).
  */
 import { realpathSync } from "node:fs";
+import { readProjectAccess } from "./project-access.js";
 import type { Database } from "./store.js";
 import { SUBSCRIPTION_CAPABLE, readAuthMode, readAuthModeStrict, type AuthMode } from "./keys.js";
 import type { ProviderId } from "./provider.js";
@@ -118,7 +119,7 @@ export type Budget = { id: number; scope: BudgetScope; key: string; limitMicrous
 /** One piece of spend, whatever made it, with what it counts toward. */
 export type SpendItem = {
   at: string; kind: "run" | "subagent" | "chat" | "sort" | "draft" | "flexible" | "eval"; microusd: number | null; source: PriceSource;
-  project: string | null; person: string | null; subagent: number | null; provider: string; model: string | null;
+  project: string | null; teamProjects?: readonly string[]; person: string | null; subagent: number | null; provider: string; model: string | null;
   tokensIn: number | null; tokensOut: number | null; taskId: string | null; runId: number | null; authMode: string | null;
 };
 
@@ -177,6 +178,33 @@ export function filersOf(db: Database): (taskRef: number) => { repo: string | nu
     memo.set(taskRef, found);
     return found;
   };
+}
+
+// Count only dollars reported by the provider as confirmed. The excess over that sum
+// includes a held reservation even when cancellation left no step or unknown_spend flag.
+const reportedChat = "CASE WHEN c.unknown_spend=0 THEN chat_microusd(c.reported_cost_usd) END";
+const leadCharges = `SELECT t.id,t.session,t.approver,t.credential_key,t.thread,t.created_at,t.tokens_in,t.tokens_out,
+    t.settled_microusd,t.reserved_microusd, MIN(c.id) AS first_step,c.provider,c.model,
+    SUM(${reportedChat}) AS reported,
+    SUM(c.billing_reported='api-key') AS keyed, SUM(c.billing_reported='subscription') AS plan,
+    SUM(CASE WHEN c.billing_reported='api-key' THEN chat_microusd(c.reported_cost_usd) END) AS key_cost
+    FROM mate_turn t LEFT JOIN chat_turn c ON c.mate_turn=t.id`;
+
+/** Which displayed chat totals include an estimate, including older turns outside recent activity. */
+export function chatEstimates(db: Database, credential: string, session: number | null, person: string, now: Date) {
+  const since = new Date(now.getTime() - 7 * 86_400_000).toISOString();
+  const turns = new Set<number>();
+  let weekly = !!db.prepare(`SELECT 1 FROM chat_turn c WHERE kind='chat' AND credential_key=? AND created_at>=?
+    AND COALESCE(settled_microusd,reserved_microusd)>COALESCE(${reportedChat},0) LIMIT 1`).get(credential, since);
+  let conversation = false;
+  for (const r of db.prepare(`${leadCharges} WHERE (t.credential_key=? AND t.created_at>=?) OR t.session=?
+    OR t.id IN (SELECT id FROM mate_turn WHERE approver=? ORDER BY id DESC LIMIT 5)
+    GROUP BY t.id HAVING COALESCE(t.settled_microusd,t.reserved_microusd)>COALESCE(reported,0)`).all(credential, since, session, person)) {
+    if (r["approver"] === person) turns.add(Number(r["id"]));
+    if (r["session"] === session && r["settled_microusd"] != null) conversation = true;
+    if (r["credential_key"] === credential && String(r["created_at"]) >= since) weekly = true;
+  }
+  return { turns, weekly, conversation };
 }
 
 /** Every piece of spend in [from, to): runs (by when they started), subagent turns and chat turns. `modeOf` says how
@@ -245,17 +273,23 @@ export function spendItems(db: Database, from: string, to: string, readMode: (pr
   }
   // A chat turn that mirrors a project chat's turn is that turn: counted once, as the project chat's. A task's chat
   // counts toward the task's project.
-  for (const row of !any("chat") ? [] : db.prepare(`SELECT created_at AS at, approver, provider, model, settled_microusd, tokens_in, tokens_out, NULL AS project
-      FROM chat_turn WHERE mate_turn IS NULL AND created_at >= ? AND created_at < ?
-    UNION ALL SELECT t.created_at, t.approver, COALESCE((SELECT c.provider FROM chat_turn c WHERE c.mate_turn = t.id ORDER BY c.id LIMIT 1), 'lead'),
-        (SELECT c.model FROM chat_turn c WHERE c.mate_turn = t.id ORDER BY c.id LIMIT 1), t.settled_microusd, t.tokens_in, t.tokens_out,
-        CASE th.scope_kind WHEN 'project' THEN th.scope_key WHEN 'task' THEN (SELECT r.repo FROM task_ref r WHERE r.external_id = th.scope_key ORDER BY r.id DESC LIMIT 1) END
-      FROM mate_turn t LEFT JOIN lead_thread th ON th.id = t.thread WHERE t.created_at >= ? AND t.created_at < ?`).all(from, to, from, to)) {
+  for (const row of !any("chat") ? [] : db.prepare(`SELECT created_at AS at, approver, provider, model, settled_microusd, tokens_in, tokens_out, NULL AS project, NULL AS projects_json,
+        reserved_microusd, ${reportedChat} AS reported, billing_reported='api-key' AS keyed, billing_reported='subscription' AS plan,
+        CASE WHEN billing_reported='api-key' THEN chat_microusd(reported_cost_usd) END AS key_cost
+      FROM chat_turn c WHERE mate_turn IS NULL AND created_at >= ? AND created_at < ?
+    UNION ALL SELECT t.created_at, t.approver, COALESCE(t.provider,'lead'), t.model, t.settled_microusd, t.tokens_in, t.tokens_out,
+        CASE th.scope_kind WHEN 'project' THEN th.scope_key WHEN 'task' THEN (SELECT r.repo FROM task_ref r WHERE r.external_id = th.scope_key ORDER BY r.id DESC LIMIT 1) END,
+        tc.projects_json, t.reserved_microusd, t.reported, t.keyed, t.plan, t.key_cost
+      FROM (${leadCharges} WHERE t.created_at >= ? AND t.created_at < ? GROUP BY t.id) t LEFT JOIN lead_thread th ON th.id = t.thread
+      LEFT JOIN team_conversation tc ON tc.thread=t.thread`).all(from, to, from, to)) {
     const provider = String(row["provider"]);
-    const subscription = provider.endsWith("-subscription") && modeOf(provider) === "subscription";
-    const settled = count(row["settled_microusd"]);
-    items.push({ at: String(row["at"]), kind: "chat", microusd: subscription ? 0 : settled, source: subscription ? "subscription" : settled === null ? "unpriced" : "reported",
-      project: text(row["project"]), person: text(row["approver"]), subagent: null, provider, model: text(row["model"]),
+    const harness = provider.endsWith("-subscription");
+    const subscription = harness && !row["keyed"] && (Boolean(row["plan"]) || modeOf(provider) === "subscription");
+    const debit = count(row["settled_microusd"]) ?? Number(row["reserved_microusd"]);
+    const microusd = subscription ? 0 : harness ? count(row["key_cost"]) : debit;
+    items.push({ at: String(row["at"]), kind: "chat", microusd,
+      source: subscription ? "subscription" : microusd === null ? "unpriced" : microusd > Number(row["reported"] ?? 0) ? "estimated" : "reported",
+      ...chatProjects(row), person: text(row["approver"]), subagent: null, provider, model: text(row["model"]),
       tokensIn: count(row["tokens_in"]), tokensOut: count(row["tokens_out"]), taskId: null, runId: null, authMode: subscription ? "subscription" : "api-key" });
   }
   // A flow's Claude drafts: like a subagent's turns, billed as the sign-in was.
@@ -300,7 +334,7 @@ export function spendItems(db: Database, from: string, to: string, readMode: (pr
         FROM direct_chat_spend WHERE state <> 'released' AND admitted_at >= ? AND admitted_at < ? ORDER BY admitted_at, turn_id`).all(from, to)) {
       const untrusted = row["trust"] === "untrusted";
       const settled = row["state"] === "settled";
-      const microusd = untrusted || (settled && row["cost_basis"] === "unpriced") ? null : settled ? Number(row["settled_microusd"]) : count(row["settled_microusd"]) ?? Number(row["reserved_microusd"]);
+      const microusd = untrusted || (settled && row["cost_basis"] === "unpriced") ? null : settled ? Number(row["settled_microusd"]) : Math.max(Number(row["settled_microusd"] ?? 0), Number(row["reserved_microusd"]));
       const source: PriceSource = microusd === null ? "unpriced" : settled && row["cost_basis"] === "reported" ? "reported" : "estimated";
       items.push({ at: String(row["admitted_at"]), kind: "chat", microusd, source, project: String(row["repo"]), person: String(row["person"]), subagent: null,
         provider: String(row["ledger_provider"]), model: text(row["model"]), tokensIn: count(row["tokens_in"]), tokensOut: count(row["tokens_out"]), taskId: null, runId: null,
@@ -330,15 +364,25 @@ export function spendItems(db: Database, from: string, to: string, readMode: (pr
 
 const canonicalRepoPath = (value: string): string => { try { return realpathSync(value); } catch { return value; } };
 
+/** One debit per team turn. Each project in its fixed scope has a say in admission. */
+export function chatProjects(row: Record<string, unknown> | undefined): Pick<SpendItem, "project" | "teamProjects"> {
+  const projects = readProjectAccess(row?.["projects_json"] ?? null);
+  if (projects?.length) return projects.length === 1 ? { project: projects[0]! } : { project: null, teamProjects: projects };
+  return { project: row?.["project"] == null ? null : String(row["project"]) };
+}
+
 /** Whether a piece of spend counts toward a budget. */
-export function countsToward(item: SpendItem, budget: Pick<Budget, "scope" | "key">): boolean {
+export function countsToward(item: Pick<SpendItem, "project" | "teamProjects" | "person" | "subagent">, budget: Pick<Budget, "scope" | "key">): boolean {
   if (budget.scope === "installation") return true;
-  if (budget.scope === "project") return item.project !== null && (item.project === budget.key || canonicalRepoPath(item.project) === canonicalRepoPath(budget.key));
+  if (budget.scope === "project") {
+    const matches = (project: string) => project === budget.key || canonicalRepoPath(project) === canonicalRepoPath(budget.key);
+    return item.project !== null ? matches(item.project) : item.teamProjects?.some(matches) ?? false;
+  }
   if (budget.scope === "person") return item.person === budget.key;
   return item.subagent !== null && String(item.subagent) === budget.key;
 }
 
-export type BudgetState = Budget & { spentMicrousd: number; unpriced: number; percent: number };
+export type BudgetState = Budget & { spentMicrousd: number; estimated?: boolean; unpriced: number; percent: number };
 
 /** A piece of work's agents as a budget sees them: which provider, billed how. */
 export type BudgetAgent = { provider: string; billing: Billing };
@@ -361,7 +405,8 @@ export function budgetStates(budgets: readonly Budget[], items: readonly SpendIt
   return budgets.map(budget => {
     const mine = items.filter(item => countsToward(item, budget));
     const spent = mine.reduce((sum, item) => sum + (item.microusd ?? 0), 0);
-    return { ...budget, spentMicrousd: spent, unpriced: mine.filter(item => item.microusd === null && item.source === "unpriced" && (item.tokensIn !== null || item.kind !== "run")).length,
+    return { ...budget, spentMicrousd: spent, ...(mine.some(item => item.source === "estimated" && item.microusd) ? { estimated: true } : {}),
+      unpriced: mine.filter(item => item.microusd === null && item.source === "unpriced" && (item.tokensIn !== null || item.kind !== "run")).length,
       percent: Math.floor((spent / budget.limitMicrousd) * 100) };
   });
 }
@@ -374,7 +419,7 @@ export function budgetLabel(budget: Pick<Budget, "scope" | "key">, subagentName?
   return `${subagentName ?? `Subagent ${budget.key}`}'s`;
 }
 
-export const usd = (microusd: number | null): string => microusd === null ? "unpriced" : `$${(microusd / 1_000_000).toFixed(microusd !== 0 && Math.abs(microusd) < 10_000_000 ? 2 : 0)}`;
+export const usd = (microusd: number | null): string => microusd === null ? "unpriced" : microusd > 0 && microusd < 10_000 ? "<$0.01" : `$${(microusd / 1_000_000).toFixed(microusd !== 0 && Math.abs(microusd) < 10_000_000 ? 2 : 0)}`;
 
 /** Live billing for a provider at the moment of use (fail-closed if auth settings cannot be read cleanly). */
 export function resolveLiveBilling(
@@ -554,6 +599,6 @@ export function spendCsv(items: readonly SpendItem[], subagentNames: Map<number,
   };
   const head = ["time_utc", "kind", "project", "person", "subagent", "task", "run", "provider", "model", "tokens_in", "tokens_out", "cost_usd", "priced_by", "billing"];
   const rows = items.map(item => [item.at, item.kind, item.project, item.person, item.subagent === null ? null : subagentNames.get(item.subagent) ?? item.subagent,
-    item.taskId, item.runId, item.provider, item.model, item.tokensIn, item.tokensOut, item.microusd === null ? null : (item.microusd / 1_000_000).toFixed(6), item.source, item.authMode].map(cell).join(","));
+    item.taskId, item.runId, item.provider, item.model, item.tokensIn, item.tokensOut, item.microusd === null ? null : (item.microusd / 1_000_000).toFixed(6), item.source === "estimated" ? "Estimated" : item.source, item.authMode].map(cell).join(","));
   return `\uFEFF${head.join(",")}\r\n${rows.map(row => `${row}\r\n`).join("")}`;
 }

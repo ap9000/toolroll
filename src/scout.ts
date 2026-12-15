@@ -54,7 +54,8 @@ import { projectToolsOf, toolLaunchFor } from "./project-tools.js";
 import { grantOf, researchToolsOf, type ResearchTools } from "./mcp-connect.js";
 import { startScoutProxy } from "./scout-net.js";
 import * as browserCheck from "./scout-browser.js";
-import { invokeAgent } from "./invoke.js";
+import { hostedLeaseHeld } from "./host-custody.js";
+import { invokeAgent, RunHostHandedOff } from "./invoke.js";
 import { topLevelEvent } from "./stream-scope.js";
 import { stopRequestedFor, stopWords } from "./task-control.js";
 
@@ -144,6 +145,7 @@ export type ScoutRequest = {
   git?: Runner;
   /** The watch/service stop signal: a service stop hands the research attempt back without a strike. */
   shouldStop?: () => boolean;
+  shouldHandoff?: () => boolean;
   /** Answered questions from earlier scouting rounds, for the brief. */
   answers?: readonly { question: string; choice: string; note: string | null }[];
   /** Where the scout may save screenshots: outside the checkout, so the clean-tree proof still holds. Left out, a
@@ -349,6 +351,10 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
   // a frozen view of the repository's config and info (teardown-git.ts checkoutGit); an injected runner is used as given.
   const git = givenGit === run ? checkoutGit(run, "build", { repo: store.getWorktree(worktree)?.repo ?? null }) : givenGit;
 
+  const controls = {
+    ...(request.shouldHandoff && { shouldHandoff: request.shouldHandoff }),
+    ...(request.shouldStop && { shouldStop: request.shouldStop }),
+  };
   const claim = currentClaim(store, taskRef, now);
   if (claim === null || claim.runner !== runner || claim.leaseId !== request.leaseId) {
     return { ok: false, kind: "failure", reason: "not-yours", message: `${taskId} is not held under ${request.leaseId}` };
@@ -514,6 +520,7 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
       },
       {
         cwd: worktree,
+        ...controls,
         idleTimeoutMs: timeoutMs,
         omitEnv: [...AGENT_ENV_DENYLIST, ...(proxy === null ? [] : PROXY_BYPASS_ENV.filter(name => !(name in proxyEnv)))],
         ...(proxy === null ? {} : { env: proxyEnv }),
@@ -672,14 +679,12 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
     const over = parsed.problems.filter(one => one.reason.endsWith("-too-long"));
     if (written !== null && over.length > 0 && over.length === parsed.problems.length) {
       const shortened = await shortenReport(over);
+      if (stopRequestedFor(store, request.runId, request.shouldStop)) return stoppedOutcome();
       const again = shortened === null ? null : parseReport(shortened);
       if (again !== null && again.ok) return deliver(again.report);
       const longOnly = again !== null && !again.ok && again.problems.every(one => one.reason.endsWith("-too-long"));
       const whole = parseReport(longOnly ? shortened! : written, { stored: true });
       if (whole.ok) return deliver(whole.report);
-      if (stopRequestedFor(store, request.runId, request.shouldStop)) {
-        return stoppedOutcome();
-      }
     }
     return {
       ok: false,
@@ -713,7 +718,7 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
           effort: "low",
           ...(structured ? { jsonSchema: SCOUT_OUTPUT_JSON_SCHEMA } : {}),
         },
-        { cwd: worktree, timeoutMs: SHORTEN_TIMEOUT_MS, omitEnv: AGENT_ENV_DENYLIST, skills: projectSkills, evidenceRoot: root, ...(agent === undefined ? {} : { runner: agent }), clock },
+        { ...controls, cwd: worktree, timeoutMs: SHORTEN_TIMEOUT_MS, omitEnv: AGENT_ENV_DENYLIST, skills: projectSkills, evidenceRoot: root, ...(agent === undefined ? {} : { runner: agent }), clock },
       );
       if (spoken.kind === "refused" || spoken.outcome.timedOut || spoken.outcome.code !== 0 || !heartbeat(store, request.leaseId, clock()).ok) return null;
       const head = await git(GIT, ["--no-optional-locks", "rev-parse", "HEAD"], { cwd: worktree });
@@ -723,7 +728,8 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
       if (again?.kind === "report") return again.raw;
       const file = readReportFile(worktree, reportFile);
       return file === null ? null : file.raw;
-    } catch {
+    } catch (error) {
+      if (error instanceof RunHostHandedOff || hostedLeaseHeld(store, request.leaseId, clock())) throw error;
       return null;
     } finally {
       cleanup(worktree, [mailbox, reportFile]);

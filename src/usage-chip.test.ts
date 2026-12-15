@@ -8,6 +8,12 @@ const at = (minutes: number) => new Date(now.getTime() + minutes * 60_000).toISO
 const window = (over: Partial<Parameters<typeof usageChipOf>[0][number]>) => ({ provider: "claude", window: "five_hour", usedPercent: 40, windowMinutes: 300,
   resetsAt: at(180), reached: false, plan: null, observedAt: at(-5), ...over });
 
+test("today’s terminal total carries the estimate only for charges in the window", () => {
+  const item = { at: at(-1), microusd: 1_600, source: "estimated" };
+  expect(spendLineOf([item], [], now)).toMatchObject({ estimated: true, todayUsd: 0.0016 });
+  expect(spendLineOf([{ ...item, at: at(1) }], [], now)).toEqual({ todayUsd: 0, planPercent: null });
+});
+
 test("the most-used window leads, with its reset", () => {
   expect(usageChipOf([window({ usedPercent: 40 }), window({ provider: "codex", window: "seven_day", usedPercent: 82, windowMinutes: 10_080, resetsAt: at(180) })], now))
     .toMatchObject({ text: "Codex Weekly · 82% · resets 3h", tone: "warning", stale: false, href: "/" });

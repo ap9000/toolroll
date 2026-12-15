@@ -1025,7 +1025,8 @@ struct CardOverlayView: View {
 
             VoiceListeningPill(controller: VoiceDictationController.shared)
 
-            if let problem = store.workDraft.problem {
+            LeadSendRecovery(store: store)
+            if store.leadChat.canSend || store.activeProfile.isDemo, let problem = store.workDraft.problem {
                 Text(verbatim: problem)
                     .font(.callout)
                     .foregroundStyle(ToolrollPalette.danger)

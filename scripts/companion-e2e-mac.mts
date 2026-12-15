@@ -12,6 +12,7 @@ import { mkdirSync, realpathSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import { join } from "node:path";
+import { crc32, deflateSync } from "node:zlib";
 
 function refuse(why: string): never {
   process.stderr.write(`refused: ${why}\n`);
@@ -155,18 +156,24 @@ const reviewed = building("payout-totals", "Show totals in the payouts list", 25
   store.finishRun(reviewed.run, { outcome: "built", committed: true, now: ago(10) });
   release(store, reviewed.lease, ago(10));
   store.setTaskState("payout-totals", "done", ago(10));
-  store.saveProofVerdict(reviewed.run, "verified", [], ago(10), [{ id: "c1", statement: "Tests pass", requiredEvidence: ["manual-review"], state: "pass", detail: [], answered: [], review: null }] as never, "verified");
+  store.saveProofVerdict(reviewed.run, "refuted", ["the repository's approved verification command exited 1"], ago(10), [{ id: "c1", statement: "Tests pass", requiredEvidence: ["manual-review"], state: "fail", detail: [], answered: [], review: null }] as never, "refuted");
   store.setVerifyCommand({ repo, command: "npm test", timeoutMs: 300_000, approvedBy: name }, ago(600));
   const log = ["$ npm test", "--- stdout ---", " ✓ src/payouts/list.test.ts (12 tests)", " ✓ src/payouts/format.test.ts (6 tests)", "--- stderr ---",
     " FAIL src/payouts/totals.test.ts > the total rounds half up", "AssertionError: expected '$1,204.04' to be '$1,204.05'", "(exit 1)", ""].join("\n");
-  storeEvidence(store, evidenceRoot, reviewed.run, "check-log", "checks.txt", Buffer.from(log), "npm test (exit 1)", ago(10), { captureStatus: "failed" });
+  storeEvidence(store, evidenceRoot, reviewed.run, "check-log", "checks.txt", Buffer.from(log), "npm test (exit 1)", ago(10), { captureStatus: "ok" });
   sealVerificationReceipt(store, evidenceRoot, reviewed.run, head, store.liveVerifyCommand(repo)!, { configured: true, ran: true, exitCode: 1 }, ago(10));
-  // Plain sample images (the journey checks they are listed and load, not what they show).
+  // Real sample images, one plain gray each, so the phone can draw them.
   const png = (fill: number): Buffer => {
-    const header = Buffer.alloc(33);
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(header, 0);
-    header.writeUInt32BE(13, 8); header.write("IHDR", 12, "ascii"); header.writeUInt32BE(390, 16); header.writeUInt32BE(844, 20);
-    return Buffer.concat([header, Buffer.alloc(400, fill)]);
+    const chunk = (type: string, data: Buffer): Buffer => {
+      const body = Buffer.concat([Buffer.from(type, "ascii"), data]), out = Buffer.alloc(body.length + 8);
+      out.writeUInt32BE(data.length, 0); body.copy(out, 4); out.writeUInt32BE(crc32(body), body.length + 4);
+      return out;
+    };
+    const header = Buffer.alloc(13);
+    header.writeUInt32BE(390, 0); header.writeUInt32BE(844, 4); header[8] = 8; // 8-bit gray, no filter
+    const row = Buffer.alloc(391, 120 + fill * 40); row[0] = 0;
+    return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header),
+      chunk("IDAT", deflateSync(Buffer.concat(Array.from({ length: 844 }, () => row)))), chunk("IEND", Buffer.alloc(0))]);
   };
   for (const [index, shot] of ["evidence/payouts-before.png", "evidence/payouts-after.png"].entries()) {
     storeEvidence(store, evidenceRoot, reviewed.run, "screenshot", `shot-${index}.png`, png(index + 1), `agent-claimed screenshot at ${shot} (validated png)`, ago(10));
@@ -198,13 +205,13 @@ store.moveFlowCard(refundCard, { to: "check", outcome: "ok", actor: "flow" }, ag
 store.updateFlowCard(refundCard, { waiting: `Waiting for ${name} to approve or send it back` }, ago(28));
 
 // The lead's cards, in the account's central thread, as a finished lead turn leaves them.
-const standing = verifyApproverStanding(store, name, store.accountOf(name)!.generation, [repo]);
+const standing = verifyApproverStanding(store, name, store.accountOf(name)!.generation, [repo], "personal");
 if (!standing.ok) throw new Error("standing");
 const who: VerifiedApprover = standing.who;
 const session = store.mintLeadSession({ approver: name, approverGeneration: who.generation, credentialKey: "e2e", ceilingMicrousd: 10_000_000, ceilingDigest: who.ceilingDigest, termsDigest: "e2e" }, ago(10));
-const thread = store.openLeadThread(name, who.ceilingDigest, ago(10)).thread.id;
+const thread = store.openLeadThread(name, who, ago(10)).thread.id;
 function cards(text: string, drafts: { kind: LeadProposal["kind"]; payload: Record<string, unknown> }[], at: Date): number[] {
-  const turn = store.openLeadTurn({ approver: name, session, thread, credentialKey: "e2e", reservedMicrousd: 0, dailyTurns: 200, weeklyCeilingMicrousd: 10_000_000, deadlineMs: 60_000 }, at);
+  const turn = store.openLeadTurn({ approver: name, principal: who, session, thread, credentialKey: "e2e", reservedMicrousd: 0, dailyTurns: 200, weeklyCeilingMicrousd: 10_000_000, deadlineMs: 60_000 }, at);
   if (!turn.ok) throw new Error(turn.reason);
   const started = store.startLeadTurn(turn.id, at);
   if (!started.ok) throw new Error("turn");
@@ -259,7 +266,7 @@ async function slowLead(request: Parameters<NonNullable<Parameters<typeof create
   const words = "Every link in the footer now opens the right page, ready for your review.";
   for (let at = 12; at < words.length; at += 12) { request.onText?.(words.slice(0, at)); await pause(2_500); }
   setTimeout(() => {
-    const current = store.openLeadThread(name, who.ceilingDigest, new Date()).thread.id;
+    const current = store.openLeadThread(name, who, new Date()).thread.id;
     store.appendLeadMessage({ thread: current, turn: null, role: "assistant", text: "Another device added this while you watched.", activity: null }, new Date());
   }, 12_000);
   return answer(words);

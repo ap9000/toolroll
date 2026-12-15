@@ -202,9 +202,6 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
         try c.encodeIfPresent(actionLabel, forKey: .actionLabel); try c.encodeIfPresent(approval, forKey: .act)
         if needsUnlock { try c.encode(true, forKey: .unlock) }
     }
-
-    /// Whether confirming this card is a Stop (a deliberate act: it asks before it's sent).
-    public var isStop: Bool { kind == "task_action" && (actionLabel ?? "").localizedCaseInsensitiveContains("stop") }
 }
 
 /// An approval card's act (lead-doors.ts phoneCardActOf): the passkey verb and exactly what the Mac bound on the card.
@@ -460,6 +457,7 @@ public struct PhoneChat: Codable, Equatable, Sendable {
     public let thread: PhoneChatThreadInfo
     public let leadName: String
     public let canSend: Bool
+    public let recovery: String?
     public let problem: String?
     public let busy: Bool
     public let earlier: Bool
@@ -476,6 +474,7 @@ public struct PhoneChat: Codable, Equatable, Sendable {
         self.thread = thread
         self.leadName = leadName
         self.canSend = canSend
+        self.recovery = nil
         self.problem = problem
         self.busy = busy
         self.costTurn = nil
@@ -484,7 +483,7 @@ public struct PhoneChat: Codable, Equatable, Sendable {
         self.messages = messages
     }
 
-    private enum CodingKeys: String, CodingKey { case v, key, thread, leadName, canSend, problem, busy, earlier, messages, waiting, conversations, costTurn }
+    private enum CodingKeys: String, CodingKey { case v, key, thread, leadName, canSend, recovery, problem, busy, earlier, messages, waiting, conversations, costTurn }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -492,10 +491,11 @@ public struct PhoneChat: Codable, Equatable, Sendable {
         key = try c.decode(String.self, forKey: .key)
         thread = try c.decode(PhoneChatThreadInfo.self, forKey: .thread)
         leadName = (try? c.decodeIfPresent(String.self, forKey: .leadName)) ?? "Lead"
+        recovery = try? c.decodeIfPresent(String.self, forKey: .recovery)
         canSend = (try? c.decodeIfPresent(Bool.self, forKey: .canSend)) ?? false
         problem = try? c.decodeIfPresent(String.self, forKey: .problem)
         busy = (try? c.decodeIfPresent(Bool.self, forKey: .busy)) ?? false
-        costTurn = try? c.decodeIfPresent(Int.self, forKey: .costTurn)
+        costTurn = nil // Ignore obsolete review links in cached conversations.
         waiting = try? c.decodeIfPresent([Int].self, forKey: .waiting)
         earlier = (try? c.decodeIfPresent(Bool.self, forKey: .earlier)) ?? false
         messages = ((try? c.decodeIfPresent([Lenient<PhoneChatMessage>].self, forKey: .messages)) ?? nil)?.compactMap(\.value) ?? []
@@ -964,11 +964,6 @@ public enum ChatTimeline {
 // MARK: - Handoff to the Mac's chat
 
 public extension CompanionHandoff {
-    static func costURL(consoleUrl: String?, turn: Int) -> URL? {
-        guard turn > 0, let chat = chatURL(consoleUrl: consoleUrl, thread: .lead) else { return nil }
-        return chat.appendingPathComponent("ack").appendingPathComponent(String(turn))
-    }
-
     /// `consoleUrl` + `/chat` (or `/chat?task=<id>`), under the same origin rules as `taskURL`.
     static func chatURL(consoleUrl: String?, thread: ChatThread) -> URL? {
         guard let base = taskURL(consoleUrl: consoleUrl, taskId: "chat"),

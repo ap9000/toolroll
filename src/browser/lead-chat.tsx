@@ -134,7 +134,7 @@ function LeadMessage({ message, workspace, onChanged, took, retry, readOnly = tr
 }
 
 function CatchUpBrief({ catchUp }: { catchUp: BrowserCatchUpBrief }) {
-  const hasAny = catchUp.brief !== null || catchUp.coordinatorProposals.length > 0 || catchUp.latchedTurns.length > 0;
+  const hasAny = catchUp.brief !== null || catchUp.coordinatorProposals.length > 0;
   if (!hasAny) return null;
   return <div className="so-catch-up lc-brief">
     {catchUp.brief !== null && <section className="lead-brief" aria-label="Project catch-up" data-brief="">
@@ -188,7 +188,6 @@ function CatchUpBrief({ catchUp }: { catchUp: BrowserCatchUpBrief }) {
         })}
       </div>
     </>}
-    {catchUp.latchedTurns.map(turnId => <p key={turnId} className="problem">Chat is paused because usage is unconfirmed. <a href={`/chat/ack/${turnId}`}>Inspect turn #{turnId}</a>.</p>)}
   </div>;
 }
 
@@ -229,7 +228,6 @@ function ChatControls({ controls }: { controls: BrowserChatControls }) {
         {index > 0 && " · "}
         <span className="mono">#{turn.id}</span> {turn.state}{turn.failureReason === null ? "" : ` · ${turn.failureReason}`} · {turn.costWords}
       </Fragment>)}</p>}
-      <p className="meta"><a href="/settings/lead">Chat settings</a> · provider, model and limits</p>
     </details>
   </div>;
 }
@@ -365,7 +363,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   };
   // A reply in progress doesn't block sending: the next message waits in the lead queue.
   const sendBlocked = sending || stale || offline || draft.pending !== null || uploading.length > 0;
-  const delivery = offline ? "Offline. Your draft stays in this tab." : sending ? "Sending…" : refused ? "" : notice;
+  const delivery = offline ? "Offline. Your draft stays in this tab." : sending ? "Sending…" : stale ? notice || "Conversation changed." : draft.pending ? notice || "Checking delivery…" : refused ? "" : notice;
   // A desk opens ready to type; a phone waits for a tap (no keyboard over the thread), and nothing steals focus later.
   useEffect(() => {
     if (dock || window.location.hash !== "" || !matchMedia("(pointer: fine) and (min-width: 761px)").matches) return;
@@ -434,6 +432,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   // New conversation (/chat/mate/new): this place's conversation moves to Earlier with its words kept. An earlier
   // conversation is read only: no composer, and a way back to the current one.
   const past = chat.past ?? null;
+  const readOnly = past !== null || !!chat.blocked;
   const earlierConversations = chat.earlier ?? [];
   const openMenu = useKMenu();
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -452,13 +451,13 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
     {!dock && <KPageHeader title={past === null ? "Chat" : past.title} right={<>
       {earlierConversations.length > 0 && <KButton variant="ghost" sm label="Earlier" title="Earlier conversations" onClick={event => openMenu(event.currentTarget, "Earlier conversations",
         earlierConversations.map(one => ({ label: one.place === null ? one.title : `${one.title} · ${one.place}`, current: past !== null && one.href === `/chat?past=${past.id}`, act: () => window.location.assign(one.href) })))} />}
-      {past === null && (chat.messages.length === 0 && previous.length === 0
+      {!readOnly && (chat.messages.length === 0 && previous.length === 0
         ? <KButton variant="ghost" sm lead="plus" label="New conversation" onClick={focusBox} />
         : <PostForm action="/chat/mate/new" className="lc-tb-form"><input type="hidden" name="return" value={chat.taskId ? `/chat?task=${encodeURIComponent(chat.taskId)}` : chat.project ? `/chat?project=${encodeURIComponent(chat.project)}` : "/chat"} />
           {chat.taskId && <input type="hidden" name="task" value={chat.taskId} />}
           {!chat.taskId && chat.project && <input type="hidden" name="project" value={chat.project} />}
           <KButton type="submit" variant="ghost" sm lead="plus" label="New conversation" disabled={busy} title={busy ? "Wait for the reply to finish, or stop it, first" : undefined} /></PostForm>)}
-      <KLinkButton variant="ghost" sm href="/settings/lead" label="Chat settings" />
+      {workspace.canConfigureLead && !chat.blocked && <KLinkButton variant="ghost" sm href="/settings/lead" label="Chat settings" />}
     </>} />}
     <Conversation className="so-conversation lc-scroll"><ConversationContent className="lc-thread">
       {!dock && workspace.firstRun && <FirstRun firstRun={workspace.firstRun} />}
@@ -472,7 +471,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
         </section>
         <p className="lc-divider" role="separator" data-thread-divider><span>{REPLACED_THREAD_DIVIDER}</span></p>
       </>}
-      {empty && (dock
+      {!readOnly && empty && (dock
         ? <ChatEmpty title={dock.title} text={dock.hint}>{starters(dock.suggestions)}</ChatEmpty>
         : workspace.firstRun
           // The first run: how it works in one sentence and first tasks to try, until the first request.
@@ -495,11 +494,11 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
                 onTakeBack: () => { void performTakeBack(message.id); },
               }
             : null;
-          return <YourMessage message={message} arrived={!opened.current.has(message.id)} takeBack={past === null ? takeBack : null} onEdit={past === null ? () => { edit(message.text); focusBox(); } : null} />;
+          return <YourMessage message={message} arrived={!opened.current.has(message.id)} takeBack={!readOnly ? takeBack : null} onEdit={!readOnly ? () => { edit(message.text); focusBox(); } : null} />;
         }
         const asked = questionBefore(chat.messages, index);
-        return <LeadMessage readOnly={past !== null || (!message.automatic && asked === null)} message={message} workspace={workspace} arrived={!opened.current.has(message.id)} took={message.automatic ? null : replyTook(message, chat.messages[index - 1])} onChanged={() => { void controller.check(); }}
-          retry={message.automatic || asked === null || past !== null ? null : () => controller.steer(asked)} />;
+        return <LeadMessage readOnly={readOnly || (!message.automatic && asked === null)} message={message} workspace={workspace} arrived={!opened.current.has(message.id)} took={message.automatic ? null : replyTook(message, chat.messages[index - 1])} onChanged={() => { void controller.check(); }}
+          retry={message.automatic || asked === null || readOnly ? null : () => controller.steer(asked)} />;
       }}>
         {(busy || live !== null) && <LiveReplyBubble look="lead" live={live} leadName={leadName} />}
         {!busy && live === null && chat.failure && <p className="so-live-failed" role="alert" data-lead-failed>{chat.failure}</p>}
@@ -508,9 +507,12 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
     {past !== null ? <div className="so-composer-area lc-dock lc-past" data-past-conversation>
       <p className="meta">Ended {shortWhen(past.endedAt, renderNow(), renderZone())}</p>
       <KLinkButton sm href={past.current} label="Back to current conversation" />
+    </div> : chat.blocked ? <div className="so-composer-area lc-dock lc-past">
+      <p role="status">{chat.blocked.reason}</p>
+      {chat.blocked.href && chat.blocked.label && <KLinkButton sm href={chat.blocked.href} label={chat.blocked.label} />}
     </div> : <div className="so-composer-area lc-dock">
       {delivery && <div className="lc-connection" role={stale ? "alert" : "status"}><span>{delivery}</span>
-        {stale ? <KButton sm onClick={controller.reconnect} label="Reconnect" /> : !sending && !offline && <KButton variant="ghost" sm onClick={() => { void controller.check(); }} label="Check again" />}
+        {stale ? <KButton sm onClick={controller.reconnect} label="Reconnect" /> : !sending && <KButton variant="ghost" sm onClick={() => { void controller.check(true, false, true); }} label="Check again" />}
       </div>}
       {stopping !== "idle" && stopping !== "busy" && <p className="lc-said k-err" role="alert">{stopping}</p>}
       <PostForm ref={form} onSubmit={event => { void submit(event); }} action="/chat" data-workspace-composer data-chat-task={chat.taskId ?? ""} data-chat-user={chat.user} data-chat-version={chat.version} aria-busy={sending} className="lc-form">

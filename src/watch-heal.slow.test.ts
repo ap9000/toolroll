@@ -29,6 +29,8 @@ import { registerRunnerIfIdle } from "./runner.js";
 import { recordDeferredProjectBlocked, requestDeferredProjectRetry } from "./deferred-project-access.js";
 import { workerAdoptedIfApplicable, type RuntimeUpdateJournal } from "./toolroll-update.js";
 import type { Runner } from "./builder.js";
+import * as builders from "./builder.js";
+import { childHosts, insertRepair } from "../test/child-host.js";
 import { OK, AGENT_SAID, registerRunner, concludeDone } from "../test/tick-kit.js";
 import { termsArgs } from "../test/approval-terms.js";
 import { freePort } from "../test/free-port.js";
@@ -140,6 +142,58 @@ describe("self-healing: the watch survives a busy storm", () => {
     "--for", "120000", "--tick-every", "3600000", "--bridge-every", "3600000", "--reconcile-every", "3600000",
     ...extraArgs,
   ], line => lines.push(line), { databaseFile: db, agentRunner: agent, shouldStop: stop, watchHeartbeatMs: 200, ...extra });
+
+  test("standalone build stops during a repair and returns nonzero", async () => {
+    const { runnerToken, approverToken } = await setup();
+    await approve("solo", approverToken);
+    const store = openStore(db);
+    try {
+      const ref = store.refFor("built-in", "solo").id;
+      expect(acquire(store, ref, "builder-1", { token: runnerToken, now: new Date() }).ok).toBe(true);
+      const attempt = vi.spyOn(builders, "build").mockImplementationOnce(async (s, req) => {
+        insertRepair(s, req.runId);
+        return req.shouldStop?.() ? { ok: false, reason: "stopped", message: "Stopped" } : { ok: true, committed: true, branch: req.branch, summary: "Finished" };
+      });
+      const code = await runOperate("build", ["solo", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool, "--branch", "toolroll/solo", "--base", "HEAD", "--model", "sonnet"], line => lines.push(line),
+        { databaseFile: db, shouldStop: () => true });
+      expect(attempt, lines.join(" ")).toHaveBeenCalledOnce();
+      expect(code).not.toBe(EXIT.ok);
+      expect(store.runsFor(ref).map(r => r.reason)).toEqual(["interrupted", "interrupted"]);
+    } finally { store.close(); vi.restoreAllMocks(); }
+  });
+
+  test("tick takes back a live repair after an unexpected agent error", async () => {
+    const { runnerToken, approverToken } = await setup();
+    await approve("lost", approverToken);
+    let hosts: ReturnType<typeof childHosts> | undefined;
+    vi.spyOn(builders, "build").mockImplementationOnce(async (store, req) => {
+      const id = insertRepair(store, req.runId);
+      hosts = childHosts(store, req.runId, base, req.now);
+      await hosts.restart(id, "alive", false, true);
+      throw Error("unreachable");
+    });
+    try {
+      await cli(["tick", "--runner", "builder-1", "--token", runnerToken, "--repo", repo, "--pool", pool, "--json"]);
+      expect(hosts?.live.size).toBe(0);
+      const saved = openStore(db);
+      try { expect(saved.runsFor(saved.refFor("built-in", "lost").id).map(r => r.reason)).toEqual(["interrupted", "interrupted"]); }
+      finally { saved.close(); }
+    } finally { vi.restoreAllMocks(); }
+  });
+
+  test.each([true, false])("a signalled git read is cancelled only during shutdown (%s)", async stopping => {
+    const { runnerToken } = await setup();
+    let killed = false;
+    const gitRunner: Runner = async (file, args, options) => {
+      if (!args.includes("config")) return exec(file, args, options);
+      killed = true;
+      return { ...OK, code: 1, signal: "SIGINT" };
+    };
+    const code = await watch(runnerToken, () => killed && (stopping || lines.some(line => line.includes("reconciliation failed"))), { gitRunner }, ["--for", "3000"]);
+    expect(killed).toBe(true);
+    expect(code).toBe(stopping ? EXIT.ok : EXIT.failed);
+    expect(lines.some(line => line.includes("reconciliation failed"))).toBe(!stopping);
+  });
 
   test("a worker adopts a saved project's live host while its checkout is still offline and denies claims until verified", async () => {
     const offline = join(base, "unmounted");

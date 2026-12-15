@@ -416,8 +416,8 @@ describe("real child processes never receive lead-token env variables", () => {
       { platform: "darwin" },
     );
     expect(started).toBe(true);
-    await vi.waitFor(() => expect(existsSync(openFile)).toBe(true), { timeout: 10_000 });
-    expect(JSON.parse(readFileSync(openFile, "utf8"))).toEqual([]);
+    // The file exists a moment before its contents do.
+    await vi.waitFor(() => expect(JSON.parse(readFileSync(openFile, "utf8"))).toEqual([]), { timeout: 10_000 });
 
     // controller-supervisor.superviseController without args.env
     const ctrlFile = join(root, "ctrl-env.json");

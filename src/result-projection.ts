@@ -1,3 +1,4 @@
+import { resultRowsOf } from "./sqlite-telemetry.js";
 /**
  * Pure non-HTML result, proof-bundle, diff, and completion-receipt projections shared
  * by the console, engine API, and SSR views. Zero HTML/kit/chrome/when-html dependencies.
@@ -768,7 +769,9 @@ export type ResultFollowUps = { repo: string | null; checks: FollowUpCheck[]; te
 export function followUpsFor(store: Store, evidenceRoot: string, run: Run, now: Date): ResultFollowUps | null {
   if (run.role !== "builder" || run.finishedAt === null || run.headRevision === null) return null;
   const repo = store.refById(run.taskRef)?.repo ?? null;
-  const tests = store.handle.prepare("SELECT outcome FROM action_ledger WHERE run_id = ? AND action = ? ORDER BY id DESC LIMIT 1").get(run.id, ADD_TESTS_ACTION);
+  const ledger = resultRowsOf(store)?.ledger.get(run.id);
+  const tests = ledger ? ledger.filter(one => one["action"] === ADD_TESTS_ACTION).at(-1)
+    : store.handle.prepare("SELECT outcome FROM action_ledger WHERE run_id = ? AND action = ? ORDER BY id DESC LIMIT 1").get(run.id, ADD_TESTS_ACTION);
   return { repo, checks: followUpChecksOf(store, run.id, now, evidenceRoot), testsTask: tests === undefined ? null : String(tests["outcome"]),
     quick: repo !== null && liveQuickCommand(store, repo) !== null, full: repo !== null && store.liveVerifyCommand(repo) !== null };
 }

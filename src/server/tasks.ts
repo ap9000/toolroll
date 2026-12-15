@@ -110,6 +110,7 @@ import {
 verifiedAuthor,
 type Artifact,
 type CheckProgress,
+type TaskVersion,
 type Run,
 type Store
 } from "../store.js";
@@ -123,6 +124,8 @@ import { WorkIndexCursorError,workIndexPage,type WorkIndexPage } from "../work-i
 
 import type { HandlerContext } from './handler-context.js';
 import type { ServerRuntime } from './runtime.js';
+import { loadResultFamily } from "./result-page.js";
+import { pageReaderOf, pageReadsOf, providePages, withPageSnapshot } from "../work-reads.js";
 import { requestContext } from "./request-context.js";
 import { oneLineOf } from "../plain-words.js";
 import { QUEUE_VIEW,sentenceCase,viewScreen,whenTime } from "./screen.js";
@@ -221,6 +224,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
   /** A completed (or attempted) row as the review list ranks it: its proof reasons, CI standing, and the assignment
    * when that assignment's receipt is this very row. */
   function reviewRowOf(row: CompletedWorkRow, now: Date) {
+    const store = pageReaderOf(runtime.store);
     const assignment = assignmentOf(store, row.taskId, now, workAccess(), evidenceRoot);
     return { ...row, proofReasons: row.runId === null ? [] : store.proofVerdictFor(row.runId)?.reasons ?? [], ciFailing: ciFailingFor(row.runId, row.prNumber),
       assignment: assignment?.activeTaskId === row.taskId && (assignment.receipt?.runId ?? null) === row.runId ? assignment : null };
@@ -231,6 +235,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
    * build has a result page too), with what went wrong and Retry / Accept anyway as the review page offers them.
    * Shared by /review and the task page's Result tab (docs/plans/one-page-task-and-agent.md). */
   function selectResultFor(wantedId: string, namedRun: number | null, project: string | null, who: Who, now: Date, inQueue: (RankedReviewRow | null) = null) {
+    const store = pageReaderOf(runtime.store);
     const csrf = who.via === "cookie" ? who.session.csrf : "";
     const beyond = inQueue !== null ? null : completedRowFor(wantedId, project);
     const beyondRow = beyond === null ? null : reviewRowOf(beyond, now);
@@ -266,15 +271,15 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     return { chosen, attemptRow, beyond, selected };
   }
 
-  /** Whether `run` is a result selectResultFor shows for version `taskId`: a finished attempt that didn't deliver (failed,
-   * stopped, refused…), or the delivered one that is the version's own result — its completed row's, or, for a failed
-   * version, its latest finished attempt. An older delivered build is not (its version's result is the newer one). */
-  function resultRunAdmissible(taskId: string, run: Run, project: string | null): boolean {
-    if ((run.role !== "builder" && run.role !== "scout") || (run.finishedAt === null && run.outcome === null) || runIsLive(run)) return false;
-    if (run.outcome !== "built" && run.outcome !== "no-change") return true;
-    const task = store.getTask(taskId);
-    if (task?.state === "failed") return latestFinishedAttempt(store.runsFor(run.taskRef).filter(one => (one.role === "builder" || one.role === "scout") && (one.finishedAt !== null || one.outcome !== null)))?.id === run.id;
-    return completedRowFor(taskId, project)?.runId === run.id;
+  /** The picker follows the same selection rule as a direct link. Only one
+   * delivered result per version can be current. Other ended attempts remain visible. */
+  function resultAttempts(version: TaskVersion, runs: readonly Run[], project: string | null): number[] {
+    const attempts = runs.filter(one => (one.role === "builder" || one.role === "scout") && (one.finishedAt !== null || one.outcome !== null));
+    const delivered = (run: Run) => run.outcome === "built" || run.outcome === "no-change";
+    const current = version.state === "failed" ? latestFinishedAttempt(attempts)
+      : version.state === "done" && (project === null || version.repo === null || version.repo === project) && visible(version.repo)
+        ? attempts.find(one => delivered(one) && one.finishedAt !== null) : null;
+    return attempts.filter(one => !runIsLive(one) && (!delivered(one) || one.id === current?.id)).map(one => one.id);
   }
 
   /** A run's own task and its family's root: the task pages a result form may return to. */
@@ -409,6 +414,23 @@ export function createTasksHandlers(runtime: ServerRuntime) {
   }
 
   async function showTask(ctx: HandlerContext): Promise<void> {
+    if (ctx.url.searchParams.get("tab") === "result") {
+      // Authentication, session bookkeeping and the worker wait have all finished.
+      return withPageSnapshot(store, () => {
+        const facts = requestContext.getStore(), chrome = facts?.resultChrome;
+        if (chrome && (runtime.workRevision.current() !== chrome.revision || clock().getTime() >= chrome.expiresAt)) {
+          // A commit or a clock boundary raced delivery. Fall back to the pinned database.
+          facts?.chromeReads?.clear();
+          providePages(store, new Map());
+        }
+        showTaskPage({ ...ctx, now: clock() });
+      });
+    }
+    showTaskPage(ctx);
+  }
+
+  function showTaskPage(ctx: HandlerContext): void {
+    const store = pageReaderOf(runtime.store);
     const { url, who, response } = ctx;
     const task = matchTaskPath(url.pathname, "");
     if (task === null) return noPage(who, response);
@@ -431,9 +453,11 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     const runWord = url.searchParams.get("run");
     const named = runWord === null ? null : /^[1-9][0-9]{0,14}$/.test(runWord) ? Number(runWord) : -1;
     if (named === -1) return refuse(response, who, 404, "No such result for this task.", taskHref(family.root.id));
+    const loaded = loadResultFamily(store, family, ctx.now, workAccess());
     // A run named without a version is shown with the version it belongs to: a saved link to a result outlives a newer
     // revision becoming current. A run of no version of this family is no result of it.
-    const owner = named === null || version !== null ? null : (() => { const ref = store.getRun(named)?.taskRef; const id = ref === undefined ? null : store.externalIdFor(ref); return id !== null && family.versions.some(one => one.id === id) ? id : null; })();
+    const owner = named === null || version !== null ? null
+      : loaded.versions.find(one => one.runs.some(run => run.id === named))?.task.id ?? null;
     const shown = version ?? owner ?? family.current.id;
     // A task's results are read in the task's own project (as its old result page read them, serve.ts): the task was
     // admitted above, and viewing it never changes the session's project.
@@ -477,15 +501,12 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       return evidencePack(store, family.root.id, access, who.name, ctx.now, evidenceRoot);
     })() : null;
     // The attempts the picker offers: exactly the runs this page would show for their version (the same rule as above).
-    const admissible = new Set(family.versions.flatMap(one => {
-      const ref = store.lookupRef(one.id);
-      return ref === null ? [] : store.runsFor(ref.id).filter(run => resultRunAdmissible(one.id, run, readProject)).map(run => run.id);
-    }));
+    const admissible = new Set(loaded.versions.flatMap(one => resultAttempts(one.task, one.runs, readProject)));
     // The decision card is the page's default for a waiting plan (taskScreen still asks for an approver, a sheet approval
     // and decision data); `?decide=0` or editing the plan shows the approval box instead.
     const editPlan = url.searchParams.get("edit") === "plan";
     const decide = !editPlan && url.searchParams.get("decide") !== "0" && url.searchParams.get("decide") !== "false";
-    return taskScreen(response, who, shown, null, 200, undefined, undefined, editPlan, { tab, result, admissible, recordPack, decide });
+    return taskScreen(response, who, shown, null, 200, undefined, undefined, editPlan, { tab, result, admissible, recordPack, decide, loaded });
   }
 
   // v103: a task's evidence pack, as a printable page or JSON (the whole family, sealed ledger entries included).
@@ -2878,6 +2899,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
    * null, and null reads exactly like a task that never existed.
    */
   function completedRowFor(taskId: string, project: string | null): CompletedWorkRow | null {
+    const store = pageReaderOf(runtime.store);
     const family = familyOf(taskId);
     if (family === null) return null;
     const task = store.getTask(taskId);
@@ -2904,6 +2926,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
    * the ceiling. Null otherwise, which reads like a task that never existed.
    */
   function attemptRowFor(taskId: string, runId: number | null, project: string | null): CompletedWorkRow | null {
+    const store = pageReaderOf(runtime.store);
     const family = familyOf(taskId);
     const task = store.getTask(taskId);
     const ref = store.lookupRef(taskId);
@@ -2918,6 +2941,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
   }
 
   function resultRowOf(task: NonNullable<ReturnType<Store["getTask"]>>, repo: string | null, historyProblem: string | null, run: Run | null): CompletedWorkRow {
+    const store = pageReaderOf(runtime.store);
     const ref = { repo };
     const family = { problem: historyProblem };
     const publication = run === null ? null : store.publicationForRun(run.id);
@@ -2948,6 +2972,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
   }
 
   function reviewCockpitViewOf(row: RankedReviewRow, who: Who, now: Date): ReviewCockpitView {
+    const store = pageReaderOf(runtime.store);
     const ref = store.lookupRef(row.taskId);
     const scope = store.getScope(row.taskId);
     // The result run, read once: the shared result detail below hangs off
@@ -3010,7 +3035,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       detail,
       // How it ran: derived from the run's own records once it has finished, display only. A read ahead of the page's
       // link (x-toolroll-read: prefetch) derives it and saves nothing.
-      efficiency: (() => { try { return runEfficiencyOf(store, evidenceRoot, run.id, now, requestContext.getStore()?.readPurpose !== "prefetch"); } catch { return null; } })(),
+      efficiency: (() => { try { return runEfficiencyOf(store, evidenceRoot, run.id, now, pageReadsOf(store) === null && requestContext.getStore()?.readPurpose !== "prefetch"); } catch { return null; } })(),
       // What its network was and what its proxy saw (egress.ts), display only.
       network: store.runNetwork(run.id),
       // Where the time went: its release check's parts and the task's deploys (latency-timeline.ts), display only.

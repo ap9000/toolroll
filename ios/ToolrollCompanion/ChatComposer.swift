@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import ToolrollCompanionCore
+import ToolrollSharedUI
 
 /// Where an attachment comes from (the composer's + menu).
 enum ChatAttachSource {
@@ -16,8 +17,6 @@ enum ChatAttachSource {
 struct ChatComposer: View {
     @Binding var text: String
     let canSend: Bool
-    /// Shown under the field when Send is off (offline drafts, chat off on the Mac).
-    let caption: String?
     let placeholder: String
     var attachments: [ComposerAttachment] = []
     /// The Mac takes attachments (chat.attach.v1).
@@ -30,7 +29,7 @@ struct ChatComposer: View {
     let onSend: () -> Void
     @State private var voice = VoiceInputController()
     @FocusState private var focused: Bool
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.toolrollThemeColors) private var colors
     @ScaledMetric(relativeTo: .body) private var arrowSize: CGFloat = 32
 
     private var count: Int { text.trimmingCharacters(in: .whitespacesAndNewlines).count }
@@ -48,6 +47,7 @@ struct ChatComposer: View {
                 HStack(alignment: .bottom, spacing: 4) {
                     if canAttach { attachMenu }
                     TextField(placeholder, text: $text, axis: .vertical)
+                        .textFieldStyle(.plain)
                         .lineLimit(1...6)
                         .font(.body)
                         .foregroundStyle(ToolrollTheme.ink)
@@ -55,7 +55,6 @@ struct ChatComposer: View {
                         .padding(.leading, canAttach ? 0 : 16)
                         .padding(.vertical, 11)
                         .accessibilityLabel("Message")
-                        .accessibilityHint(caption ?? "")
                     VoiceInputButton(controller: voice, text: $text)
                     Button(action: send) {
                         Group {
@@ -68,7 +67,7 @@ struct ChatComposer: View {
                             }
                         }
                         .frame(width: min(arrowSize, 56), height: min(arrowSize, 56))
-                        .background(Circle().fill(sendable ? ToolrollTheme.ink : ToolrollTheme.disabledFill))
+                        .background(Circle().fill(sendable ? ToolrollTheme.ink : colors.surfaceRaised))
                         .frame(minWidth: 44, minHeight: 44)
                         .contentShape(Rectangle())
                     }
@@ -85,25 +84,14 @@ struct ChatComposer: View {
             .composerFill()
             .animation(interactionSpring, value: attachments.isEmpty)
 
-            if count > ChatLimits.counterFrom || caption != nil {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    if let caption {
-                        Text(caption)
-                            .font(.footnote)
-                            .foregroundStyle(ToolrollTheme.muted)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 0)
-                    if count > ChatLimits.counterFrom {
-                        Text("\(count.formatted()) / \(ChatLimits.maxCharacters.formatted())")
-                            .font(.footnote.monospacedDigit())
-                            .foregroundStyle(over ? ToolrollTheme.danger : ToolrollTheme.muted)
-                            .accessibilityLabel(over
-                                ? "\(count - ChatLimits.maxCharacters) characters over the limit"
-                                : "\(ChatLimits.maxCharacters - count) characters left")
-                    }
-                }
-                .padding(.horizontal, 6)
+            if count > ChatLimits.counterFrom {
+                let amount = abs(count - ChatLimits.maxCharacters)
+                let characters = amount == 1 ? "1 character" : "\(amount) characters"
+                Text(over ? "Remove \(characters)" : "\(characters) left")
+                    .accessibilityLabel(over ? "\(characters) over the limit" : "\(characters) left")
+                    .font(.footnote.monospacedDigit())
+                    .foregroundStyle(over ? ToolrollTheme.danger : ToolrollTheme.muted)
+                    .padding(.horizontal, 6)
             }
         }
         .onDisappear {
@@ -130,9 +118,7 @@ struct ChatComposer: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(ToolrollTheme.ink)
                 .frame(width: 32, height: 32)
-                .background(Circle().fill(colorScheme == .dark
-                    ? (ToolrollTheme.isSystemTheme ? ToolrollTheme.surface : ToolrollTheme.paper)
-                    : ToolrollTheme.raised))
+                .background(Circle().fill(colors.surfaceWindow))
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
@@ -157,8 +143,8 @@ extension View {
         modifier(ComposerBar(surface: surface, bar: bar))
     }
 
-    func softTopScrollEdge(_ surface: Color? = nil) -> some View {
-        modifier(SoftTopScrollEdge(surface: surface))
+    func softTopScrollEdge() -> some View {
+        modifier(SoftTopScrollEdge())
     }
 
     func composerDock() -> some View {
@@ -166,7 +152,6 @@ extension View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
             .frame(maxWidth: .infinity)
-            .background(ToolrollTheme.paper)
     }
 }
 
@@ -242,62 +227,33 @@ struct InlineComposer: View {
     }
 }
 
+// The window supplies one palette through the environment. A paired Mac may supply
+// it after these views have appeared, including while a field has keyboard focus.
 private struct ComposerFill: ViewModifier {
-    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.toolrollThemeColors) private var colors
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
-        if colorScheme == .dark {
-            if ToolrollTheme.isSystemTheme {
-                // System fills are translucent. Composite on a grouped cell, never the moving rows.
-                content
-                    .background(ToolrollTheme.raised, in: shape)
-                    .background(ToolrollTheme.surface, in: shape)
-            } else {
-                content
-                    .background(ToolrollTheme.subtleFill, in: shape)
-            }
-        } else {
-            // Light mode: pure grouped cell fill with a subtle floating shadow reads clearly on grouped paper.
-            content
-                .background(ToolrollTheme.surface, in: shape)
-                .shadow(color: .black.opacity(0.08), radius: 12, y: 3)
-        }
+        // The system fill is translucent. Composite it on a cell, never on scrolling text.
+        content.background(colors.composerFill(scheme), in: shape)
+            .background(colors.surfaceCell, in: shape)
     }
 }
 
 private struct ComposerBar<Bar: View>: ViewModifier {
     let surface: Color?
     @ViewBuilder let bar: () -> Bar
-    @Environment(\.accessibilityReduceTransparency) private var opaque
-    @State private var barHeight: CGFloat = 0
+    @Environment(\.toolrollThemeColors) private var colors
 
     func body(content: Content) -> some View {
-        let surface = self.surface ?? ToolrollTheme.paper
         content.safeAreaInset(edge: .bottom, spacing: 0) {
             bar()
-                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
-                .background(alignment: .bottom) {
-                    if barHeight > 1 {
-                        if opaque {
-                            surface.ignoresSafeArea(edges: .bottom)
-                        } else {
-                            VStack(spacing: 0) {
-                                LinearGradient(
-                                    stops: [
-                                        .init(color: surface.opacity(0), location: 0),
-                                        .init(color: surface.opacity(0.72), location: 0.5),
-                                        .init(color: surface, location: 1),
-                                    ],
-                                    startPoint: .top,
-                                    endPoint: .bottom
-                                )
-                                .frame(height: 24)
-                                surface
-                            }
-                            .padding(.top, -14)
-                            .ignoresSafeArea(edges: .bottom)
-                            .allowsHitTesting(false)
+                .frame(maxWidth: .infinity)
+                .background {
+                    GeometryReader { bounds in
+                        if bounds.size.height > 1 {
+                            (surface ?? colors.surfaceWindow).ignoresSafeArea(edges: .bottom)
                         }
                     }
                 }
@@ -306,30 +262,16 @@ private struct ComposerBar<Bar: View>: ViewModifier {
 }
 
 private struct SoftTopScrollEdge: ViewModifier {
-    let surface: Color?
-    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.toolrollThemeColors) private var colors
 
     func body(content: Content) -> some View {
-        let surface = self.surface ?? ToolrollTheme.paper
-        content.overlay(alignment: .top) {
-            VStack(spacing: 0) {
-                Color.clear
-                    .frame(height: 1)
-                    .background(surface.ignoresSafeArea(edges: .top))
-                if !opaque {
-                    LinearGradient(
-                        stops: [
-                            .init(color: surface, location: 0),
-                            .init(color: surface.opacity(0.72), location: 0.45),
-                            .init(color: surface.opacity(0), location: 1),
-                        ],
-                        startPoint: .top,
-                        endPoint: .bottom
-                    )
-                    .frame(height: 20)
-                }
+        content
+            .background(colors.surfaceWindow.ignoresSafeArea())
+            .overlay(alignment: .top) {
+                colors.surfaceWindow.frame(height: 1)
+                    .background(colors.surfaceWindow.ignoresSafeArea(.container, edges: .top))
+                    .allowsHitTesting(false)
             }
-            .allowsHitTesting(false)
-        }
+            .toolbarBackground(.hidden, for: .navigationBar)
     }
 }

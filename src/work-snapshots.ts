@@ -77,13 +77,12 @@ export type WorkSnapshot = {
   pages: (WorkIndexPage | WorkStateRow[])[];
 };
 
-/** Additional list boundaries, evaluated only in the worker transaction. The Work projection uses a
- * three-minute runner window in addition to the workspace heartbeat. Lead activity and recently done
+/** Additional list boundaries, evaluated only in the worker transaction. The workspace deadline includes
+ * both runner windows. Lead activity and recently done
  * counts can lapse without a write. A flow or harness ask can depend on folder access outside SQLite. */
 function listDeadline(store: Store, now: Date, job: Extract<WorkRead, { kind: 'list' }>, expiresAt: number): number {
   const iso = now.toISOString();
   const bounds = store.handle.prepare(`SELECT
-    (SELECT MIN(heartbeat_at) FROM runner WHERE retired_at IS NULL AND heartbeat_at > ?) AS beat,
     (SELECT MIN(at) FROM action_ledger WHERE actor = ? AND at > ?) AS lead,
     (SELECT MIN(updated_at) FROM task WHERE state = 'done' AND updated_at >= ?) AS done,
     (SELECT MIN(fast_start_until) FROM task_ref WHERE fast_start_until > ?) AS fast,
@@ -92,7 +91,7 @@ function listDeadline(store: Store, now: Date, job: Extract<WorkRead, { kind: 'l
     (SELECT MIN(resets_at) FROM provider_limit WHERE resets_at > ?) AS reset,
     EXISTS(SELECT 1 FROM flow WHERE state = 'active') OR
       EXISTS(SELECT 1 FROM notification WHERE kind = 'harness-problem' AND resolved_at IS NULL) AS externalAsks`)
-    .get(new Date(now.getTime() - 180_000).toISOString(), `lead for ${job.access.viewer}`,
+    .get(`lead for ${job.access.viewer}`,
       new Date(now.getTime() - LEAD_IDLE_MS).toISOString(), new Date(now.getTime() - 86_400_000).toISOString(),
       iso, iso, iso, iso);
   if (!bounds) throw new Error('List boundaries are unavailable');
@@ -100,7 +99,7 @@ function listDeadline(store: Store, now: Date, job: Extract<WorkRead, { kind: 'l
   const at = (field: string) => bounds[field] == null ? Infinity : Date.parse(String(bounds[field]));
   const tomorrow = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1);
   // doneRecently includes the millisecond exactly one day ago.
-  return Math.min(expiresAt, tomorrow, at('beat') + 180_000,
+  return Math.min(expiresAt, tomorrow,
     at('lead') + LEAD_IDLE_MS, at('done') + 86_400_000 + 1, at('fast'), at('grantEnd'), at('releaseEnd'), at('reset'));
 }
 
@@ -110,7 +109,9 @@ export function readSnapshot(store: Store, job: SnapshotJob): WorkSnapshot {
   const db = store.handle, now = new Date(job.now);
   db.exec('BEGIN');
   try {
-    const revision = workspaceRevisionOf(db);
+    // Chrome uses strict runner cutoffs. A full Work read also renders
+    // inclusive heartbeat facts, valid only at that exact endpoint.
+    const revision = workspaceRevisionOf(db, job.work === undefined ? "chrome" : "validator");
     const current = revision.current(), boundary = revision.expiresAt(now), placement = revision.placement();
     return withWorkReads(() => {
       const chrome = job.chrome;
@@ -216,7 +217,7 @@ export class WorkSnapshots {
 
   /** A snapshot this request may take for `job` (its `now` is the request's): a kept one, the running job's, or a new
    * job's; null when none can be taken (the request reads what it needs itself). */
-  async take(job: SnapshotJob): Promise<WorkSnapshot | null> {
+  async take(job: SnapshotJob, exact = false): Promise<WorkSnapshot | null> {
     if (this.#closed || job.work !== undefined) return null;
     // One job per reader and address (the address's pages): jobs for several open pages run side by side on the
     // workers, each over its own one projection, rather than one longer job holding every page's visit back.
@@ -232,7 +233,7 @@ export class WorkSnapshots {
     this.#arm();
     const wanted = this.#current();
     if (wanted === null) return null;
-    if (this.#takes(kept.latest, wanted)) {
+    if (this.#takes(kept.latest, wanted, exact)) {
       // Taken one behind: read the current one now, for the next visit.
       if (revisionNumber(kept.latest!.revision) < wanted) this.#refresh(kept, wanted);
       return kept.latest;
@@ -243,22 +244,22 @@ export class WorkSnapshots {
     for (let wait = 0; wait < 2; wait++) {
       const at = wait === 0 ? wanted : this.#current();
       if (at === null) return null;
-      const running = [...kept.flights].reverse().find(flight => flight.started >= at - 1);
+      const running = [...kept.flights].reverse().find(flight => flight.started >= at - (exact ? 0 : 1));
       const flight = running ?? this.#start(kept, at);
       if (flight === null) return null;
       const snapshot = await flight.promise;
       if (snapshot === null) return null; // the worker could not read it: the page reads for itself
       const now = this.#current();
-      if (now !== null && this.#takes(snapshot, now)) return snapshot;
+      if (now !== null && this.#takes(snapshot, now, exact)) return snapshot;
     }
     return null;
   }
 
   /** Whether a request at revision `wanted` (and now) may take `snapshot`. */
-  #takes(snapshot: WorkSnapshot | null, wanted: number): boolean {
+  #takes(snapshot: WorkSnapshot | null, wanted: number, exact: boolean): boolean {
     if (snapshot === null) return false;
     const now = this.#clock().getTime(), read = Date.parse(snapshot.now), behind = wanted - revisionNumber(snapshot.revision);
-    if (!(behind >= 0 && behind <= 1) || now >= snapshot.expiresAt || now < read || now - read > SNAPSHOT_MAX_AGE_MS) return false;
+    if (!(behind >= 0 && behind <= (exact ? 0 : 1)) || now >= snapshot.expiresAt || now < read || now - read > SNAPSHOT_MAX_AGE_MS) return false;
     if (behind === 0) return true;
     // One behind: only briefly, and only while no task moved between projects (or a project changed) since: a reader
     // limited to some projects must never be shown a task that has left them.

@@ -31,7 +31,7 @@ import {
   confirmTypedStart,
   dismissLeadProposal,
 } from "./lead-doors.js";
-import { ceilingDigestOf, verifyApproverStanding } from "./principal.js";
+import { ceilingDigestOf, matchesCeiling, verifyApproverStanding } from "./principal.js";
 import {
   ChatState,
   ChatDeliveryError,
@@ -227,7 +227,7 @@ export async function channelAccess(
     binding.approver,
     await options.readProjects(),
   );
-  if (ceiling !== undefined && ceilingDigestOf(repos) !== ceiling)
+  if (ceiling !== undefined && !matchesCeiling(repos, ceiling))
     throw new ChatDeliveryError("Connected projects changed");
   if (!(await options.member(binding.member, binding.channel))) {
     state.revoke(options.identity.installation, nowOf(options));
@@ -266,7 +266,7 @@ const decideSeat = (state: ChatState, binding: ChatBinding, chat = binding.chann
  * current ceiling; null keeps its link. Reads only. */
 function decideOfferFor(options: ChatDeliveryOptions, binding: ChatBinding, target: DecideTarget | null | undefined, repos: readonly string[], now: Date): DecideOffer | null {
   if (target == null) return null;
-  const principal = verifyApproverStanding(options.store, binding.approver, binding.generation, repos);
+  const principal = verifyApproverStanding(options.store, binding.approver, binding.generation, repos, "personal");
   return principal.ok ? decideOffer(options.store, target, principal.who, now, options.state.provider, options.evidenceRoot) : null;
 }
 
@@ -679,6 +679,7 @@ export async function processChatEvent(
       const channel = leadChannelOf(options.label);
       // Only ever the owner's own message in their own chat: never the bot's, never a room.
       const warm = warmTurn(options.warm !== undefined && ownMessage ? options.warm(event, binding) : {});
+      state.pinReplyCeiling(identity.installation, event.id, resolved.session.ceilingDigest, resolved.who.ceilingDigest, nowOf(options));
       const turnLive = openLive(resolved.who.ceilingDigest);
       const outcome = await runLeadTurn({
         store,
@@ -774,7 +775,7 @@ export async function processChatEvent(
       plan(
         [
           {
-            text: leadFailureText(turn?.failureReason ?? null, turn != null && store.leadTurnCostUnconfirmed(turn.id), turn?.failureDetail ?? null),
+            text: leadFailureText(turn?.failureReason ?? null, turn?.failureDetail ?? null),
           },
         ],
         nowOf(options),
@@ -786,7 +787,7 @@ export async function processChatEvent(
       state.finish(event.id, true);
       return true;
     }
-    await channelAccess(options, binding, session.ceilingDigest);
+    await channelAccess(options, binding, state.replyCeiling(identity.installation, event.id, session.ceilingDigest));
     const reply =
       store
         .listLeadMessages(turn.thread, 200)
@@ -893,7 +894,7 @@ async function processTelegramChatEvent(options: ChatDeliveryOptions): Promise<b
     tg.bindTurn(row.id, session, turnId);
     if (turn.state === "queued" || turn.state === "running") { await requeue("replayed:running"); return; }
     if (turn.state !== "answered") {
-      await tg.notify(row, leadFailureText(turn.failureReason, store.leadTurnCostUnconfirmed(turn.id), turn.failureDetail ?? null));
+      await tg.notify(row, leadFailureText(turn.failureReason, turn.failureDetail ?? null));
       finish({ state: "failed", outcome: chatOutcome.replayedFailed(turn.failureReason) });
       tg.report.refused++;
       return;
@@ -926,7 +927,7 @@ async function processTelegramChatEvent(options: ChatDeliveryOptions): Promise<b
   const repos = channelRepos(store, binding.approver, registry);
   const typed = options.handleTypedStart && state.provider === "telegram" ? typedStartOf(store, "telegram", `m${row.id}`) : null;
   if (typed !== null) {
-    const verified = verifyApproverStanding(store, binding.approver, binding.generation, repos);
+    const verified = verifyApproverStanding(store, binding.approver, binding.generation, repos, "personal");
     const unanchored: { said: string | null } = { said: null };
     let aborted = false;
     class TypedStartAbort extends Error {}
@@ -938,6 +939,8 @@ async function processTelegramChatEvent(options: ChatDeliveryOptions): Promise<b
         const turn = card === null ? null : store.getLeadTurn(card.turn);
         if (turn === null) { if (answered.ok) throw new TypedStartAbort(); unanchored.said = answered.said; return; }
         if (answered.ok) state.consumeProposalActions(typed.proposal, at);
+        const session = store.getLeadSession(turn.session);
+        if (session && verified.ok) state.pinReplyCeiling(identity.installation, row.id, session.ceilingDigest, verified.who.ceilingDigest, at);
         if (!tg.planTypedStartReply(row, { session: turn.session, turn: turn.id }, answered.said, at)) throw new TypedStartAbort();
       });
     } catch (err) {
@@ -982,6 +985,7 @@ async function processTelegramChatEvent(options: ChatDeliveryOptions): Promise<b
     return ceilingDigestOf(latest) === who.ceilingDigest ? { ok: true } : { ok: false, reason: "projects-changed" };
   };
   if (!tg.bindSession(row.id, session.id)) return true;
+  state.pinReplyCeiling(identity.installation, row.id, session.ceilingDigest, who.ceilingDigest, now());
   const heartbeat = setInterval(() => { tg.renew(row.id); }, 30_000);
   heartbeat.unref?.();
   const live = tg.liveTurn(row, binding, session.id, thread.id, who.repos);
@@ -1273,7 +1277,7 @@ export function runChatAction(
       }
       return;
     }
-    const verified = verifyApproverStanding(store, binding.approver, binding.generation, actionRepos);
+    const verified = verifyApproverStanding(store, binding.approver, binding.generation, actionRepos, shared ? "fixed" : "personal");
     if (!verified.ok) {
       if (options.onActionEffect) {
         options.onActionOutcome?.({ confirmed: false, ignored: true });

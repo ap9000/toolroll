@@ -1,3 +1,4 @@
+import { resultRowsOf } from "./sqlite-telemetry.js";
 /** The per-project automatic review switch and the one review each finished
  * build gets (build-review.ts runs it): tables, and the read-only views every
  * surface shows. No schema version bump. Kept free of heavy imports so the
@@ -46,12 +47,16 @@ export const REVIEW_FOLLOW_UP_FOLDED_ACTION = "review-follow-up-folded";
 
 /** Whether a review's findings were folded into its follow-up chain instead of filing a new task. */
 export function reviewFollowUpFolded(store: Pick<Store, "handle">, runId: number): boolean {
+  const lines = resultRowsOf(store)?.ledger.get(runId);
+  if (lines) return lines.some(line => line["action"] === REVIEW_FOLLOW_UP_FOLDED_ACTION);
   return store.handle.prepare("SELECT 1 FROM action_ledger WHERE run_id = ? AND action = ? LIMIT 1").get(runId, REVIEW_FOLLOW_UP_FOLDED_ACTION) !== undefined;
 }
 
 /** The follow-up task a review filed for its run, or null. */
 export function reviewFollowUpOf(store: Pick<Store, "handle">, runId: number): string | null {
-  const row = store.handle.prepare("SELECT outcome FROM action_ledger WHERE run_id = ? AND action = ? ORDER BY id LIMIT 1").get(runId, REVIEW_FOLLOW_UP_ACTION);
+  const lines = resultRowsOf(store)?.ledger.get(runId);
+  const row = lines ? lines.find(line => line["action"] === REVIEW_FOLLOW_UP_ACTION)
+    : store.handle.prepare("SELECT outcome FROM action_ledger WHERE run_id = ? AND action = ? ORDER BY id LIMIT 1").get(runId, REVIEW_FOLLOW_UP_ACTION);
   return row === undefined ? null : String(row["outcome"]);
 }
 
@@ -59,7 +64,8 @@ export function buildReviewOf(store: Pick<Store, "handle">, runId: number): Buil
   let row: Record<string, unknown> | undefined;
   // A deploy reads this with the candidate's code over the INSTALLED runtime's file, before this version's migration
   // made the table: no table reads as no review.
-  try { row = store.handle.prepare("SELECT * FROM build_review WHERE run = ?").get(runId); }
+  const reviews = resultRowsOf(store)?.reviews.get(runId);
+  try { row = reviews ? reviews[0] : store.handle.prepare("SELECT * FROM build_review WHERE run = ?").get(runId); }
   catch (error) { if (/no such table: build_review/.test(String(error))) return null; throw error; }
   if (row === undefined) return null;
   // The row was validated when it was written (parseBuildFindings).

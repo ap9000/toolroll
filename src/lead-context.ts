@@ -85,6 +85,7 @@ export type LeadContextOptions = {
   channel?: LeadChannel;
   /** A shared team conversation's own lead, in place of the person's own name for it. */
   leadName?: string;
+  projectOnly?: boolean;
   /** This conversation: its open promises and the corrections confirmed since the lead's last reply. */
   thread?: number;
   /** Their time zone; this computer's when absent. */
@@ -243,7 +244,7 @@ export function leadContextData(store: Store, repos: readonly string[], now: Dat
   const capabilities = compactCapabilitiesOf(store, { repos: shown, admitted: repos, actor: options.owner ?? '', integrations, ...(options.authMode === undefined ? {} : { authMode: options.authMode }), now });
   const memoryScope = room !== null
     ? { kind: 'room' as const, id: room }
-    : options.leadName !== undefined
+    : options.leadName !== undefined || options.projectOnly
       ? { kind: 'project-only' as const }
       : { kind: 'personal' as const };
   const memoryHits = options.owner !== undefined && options.query !== undefined

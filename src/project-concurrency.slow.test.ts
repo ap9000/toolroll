@@ -9,8 +9,16 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { runOperate, EXIT } from "./operate.js";
-import { run as exec } from "./exec.js";
+import * as gateway from "./invoke.js";
+import * as hosts from "./run-host.js";
+import * as custody from "./host-custody.js";
+import * as updates from "./update-primitives.js";
+import type { EngineChannel } from "./engine-launch.js";
+import { fakePid } from "../test/fake-pid.js";
+import { bareLegacy } from "../test/route-fixture.js";
+import { acquire } from "./claim.js";
+import { adoptStartupRunsForRepo, runOperate, EXIT } from "./operate.js";
+import { run as exec, runClaudeStreamJsonl } from "./exec.js";
 import { openStore, Store } from "./store.js";
 import { register } from "./runner.js";
 import type { Runner } from "./builder.js";
@@ -110,6 +118,8 @@ describe("parallel builds from the service's builder", () => {
     let observer = null as ReturnType<typeof openStore> | null;
     const stop = done.length === 0 ? undefined : () => {
       observer ??= openStore(db);
+      // Surface a launch refusal immediately instead of waiting for an impossible completion.
+      if (done.length === 1 && observer.handle.prepare("SELECT 1 FROM run WHERE outcome = 'refused'").get()) return true;
       return done.every(id => observer!.getTask(id)?.state === "done");
     };
     try {
@@ -336,17 +346,196 @@ describe("parallel builds from the service's builder", () => {
     expect(await run(["project", "concurrency", "0", "--repo", repo, "--as", "alex", "--token", "x", "--json"], idle)).toBe(EXIT.usage);
   });
 
+  // Use the real watch signal handlers, invocation, engine control loop and settlement.
+  // Stand in for an already launched host and its engine replies. No provider runs.
+  test.each(["grace", "second signal", "update", "person", "no proof"] as const)("host shutdown: %s", async mode => {
+    const { runnerToken } = await setup(1, ["hosted"]);
+    const session = "70000000-0000-4000-8000-000000000002";
+    const stops: string[] = [];
+    const stopTimes: number[] = [];
+    const settled: string[] = [];
+    const before: (string | null)[] = [];
+    const resumes: (string | null)[] = [];
+    const invoke = gateway.invokeAgent;
+    const supervise = hosts.superviseRunHost;
+    let updating = false;
+    let handoffs = 0;
+    let finish = false;
+    vi.spyOn(updates, "updateHostHandoffActive").mockImplementation(() => updating);
+    vi.spyOn(custody, "isEngineOwnedHost").mockReturnValue(true);
+    vi.spyOn(gateway, "invokeAgent").mockImplementation(async (store, runId, spec, invocation, options) => {
+      const run = store.getRun(runId)!;
+      resumes.push(invocation.resumeSession);
+      const record: hosts.RunHostRecord = {
+        v: 1, runId, pid: fakePid(runId), started: "fixture", specDigest: "a".repeat(64), lastSeq: 0,
+        hostDir: base, runtimeDist: base, specPath: join(base, "spec.json"), taskId: "hosted", createdAt: run.startedAt,
+        role: run.role, provider: run.provider, model: run.model, leaseId: run.leaseId, taskRef: run.taskRef,
+        branch: run.branch, worktree: run.worktree, phase: invocation.phase,
+      };
+      store.stampProviderStart(runId, new Date());
+      store.recordRunProcess(runId, record.pid, new Date());
+      const draft = join(run.worktree!, "half.ts");
+      if (finish) {
+        expect(readFileSync(draft, "utf8")).toBe("export const half = true;\n");
+        await concludeDone(run.worktree!, ["-p", invocation.brief]);
+      } else await writeFile(draft, "export const half = true;\n");
+      if (mode === "person") store.requestRunStop({ runId, taskRef: run.taskRef, by: "alex", via: "cli" }, new Date());
+      vi.useFakeTimers();
+      try {
+        return await invoke(store, runId, spec, invocation, { ...options, adoptHost: { record, context: null } });
+      } finally { vi.useRealTimers(); }
+    });
+    vi.spyOn(hosts, "superviseRunHost").mockImplementation(async (stateDir, record, controls) => {
+      const { runId } = record;
+      controls!.onSessionId!(session);
+      updating = mode === "update";
+      const engine: EngineChannel = {
+        onEvent: () => () => {},
+        async request<T>(_method: string, path: string, body?: unknown) {
+          if (path.endsWith("/stop")) {
+            stops.push((body as { reason: string }).reason);
+            stopTimes.push(performance.now());
+            return { status: mode === "no proof" ? 503 : 200, body: {} as T };
+          }
+          if (path.endsWith("/handoff")) {
+            handoffs++;
+            return { status: mode === "no proof" ? 503 : 200, body: { handedOff: [runId] } as T };
+          }
+          // The launch is registered even if replay has not answered yet. Exit proof can take over 5s.
+          if (mode === "second signal" && performance.now() < 6_000) return { status: 503, body: {} as T };
+          const exited = finish || (stops.length > 0 && mode !== "no proof");
+          if (path.endsWith("/exit")) return { status: 200, body: {
+            ...OK, v: 1, runId, hostPid: record.pid, hostStarted: record.started, specDigest: record.specDigest,
+            lastSeq: 0, stopped: !finish, code: finish ? 0 : 137, egressCounts: null,
+            stdout: [JSON.stringify({ type: "system", subtype: "init", session_id: session }),
+              ...(finish ? [JSON.stringify({ type: "result", subtype: "success", is_error: false, result: "Added the guard.", session_id: session })] : [])].join("\n"),
+          } as T };
+          return { status: 200, body: { events: [], summary: { status: exited ? "exited" : "alive", lastSeq: 0 } } as T };
+        },
+      };
+      before.push(controls!.shouldStopRun!());
+      process.emit("SIGTERM");
+      if (!finish && mode !== "grace") process.emit("SIGINT");
+      const pending = supervise(stateDir, record, {
+        ...controls, engine, sealExit: () => {},
+        deadlineMs: 20_000,
+      }).then(result => { settled.push(result.kind); return result; }).catch(error => error);
+      if (!finish && mode === "grace") {
+        await vi.advanceTimersByTimeAsync(999);
+        expect(stops).toEqual([]);
+      }
+      if (mode === "no proof") {
+        await vi.advanceTimersByTimeAsync(7_999);
+        expect(settled).toEqual([]);
+        expect(stopTimes.at(-1)).toBeGreaterThan(5_000);
+        await vi.advanceTimersByTimeAsync(251);
+      } else await vi.advanceTimersByTimeAsync(finish ? 500 : mode === "second signal" ? 7_999 : 3_000);
+      const result = await Promise.race([pending, Promise.resolve(null)]);
+      if (!result || result instanceof Error) throw Error("host supervision did not finish");
+      return result;
+    });
+    const store = openStore(db);
+    vi.spyOn(store, "close").mockImplementation(() => {});
+    const start = () => runOperate("watch", ["--runner", "builder-1", "--token", runnerToken, "--repo", repo,
+      "--pool", pool, "--for", "10000", "--stop-grace", mode === "grace" && !finish ? "1000" : "30000"],
+      line => lines.push(line), { databaseFile: db, agentRunner: idle, openDatabase: () => store });
+    try {
+      expect(await start(), lines.join("\n")).toBe(EXIT.ok);
+      const ref = store.refFor("built-in", "hosted").id;
+      const [first] = store.runsFor(ref);
+      expect(settled, lines.join("\n")).toEqual([mode === "update" || mode === "no proof" ? "handed-off" : "exited"]);
+      expect(before).toEqual([mode === "person" ? "stopped by alex" : null]);
+      if (mode === "update") {
+        expect(stops).toEqual([]);
+        expect(handoffs).toBe(1);
+      } else {
+        expect(stops.length).toBeGreaterThan(0);
+        expect(handoffs).toBe(0);
+        if (mode === "second signal") expect(stopTimes[0]).toBeLessThan(1_000);
+        if (mode === "person") expect(stops).toEqual(["stopped by alex"]);
+      }
+      expect(store.refForId(ref)?.strikes).toBe(0);
+      if (mode === "update" || mode === "no proof") {
+        expect(first?.outcome).toBeNull();
+        expect(store.handle.prepare("SELECT released_at FROM claim WHERE lease_id=?").get(first!.leaseId)?.released_at).toBeNull();
+      } else if (mode === "person") {
+        expect(store.stopOf(first!.id)).toMatchObject({ requestedBy: "alex", settlement: "interrupted" });
+      } else {
+        expect(first).toMatchObject({ outcome: "failed", reason: "interrupted", sessionId: session });
+        expect(readFileSync(join(base, "evidence", String(first!.id), "service-stop-work.patch"), "utf8")).toContain("half.ts");
+        expect(store.stopOf(first!.id)).toBeNull();
+        expect(store.getTask("hosted")?.state).toBe("queued");
+        if (mode === "grace") {
+          finish = true;
+          expect(await start(), lines.join("\n")).toBe(EXIT.ok);
+          expect(before).toEqual([null, null]);
+          expect(resumes).toEqual([null, session]);
+          expect(stops).toHaveLength(1);
+          expect(settled).toEqual(["exited", "exited"]);
+          expect(store.runsFor(ref).find(r => r.id !== first!.id)).toMatchObject({
+            outcome: "failed", reason: "interrupted", headRevision: null,
+          });
+          expect(store.getTask("hosted")?.state, lines.join("\n")).toBe("queued");
+          expect(readFileSync(join(first!.worktree!, "half.ts"), "utf8")).toContain("half");
+        }
+      }
+    } finally { vi.restoreAllMocks(); store.close(); }
+  });
+
+  test("host shutdown: an adopted scout waits for host exit and settles the person's Stop", async () => {
+    const store = openStore(db);
+    const now = new Date(), runner = "builder-1", taskId = "research", leaseId = "scout-lease";
+    try {
+      const { token } = register(store, { name: runner, host: "test", capacity: 1, repos: [repo], now });
+      store.createTask({ id: taskId, title: "Trace a report" }, now);
+      const taskRef = store.refFor("built-in", taskId).id;
+      store.placeTask(taskRef, repo);
+      expect(acquire(store, taskRef, runner, { token, now, newLeaseId: () => leaseId }).ok).toBe(true);
+      const run = { runner, taskRef, leaseId, role: "scout", branch: "research", worktree: repo, provider: "claude", model: "sonnet" } as const;
+      const runId = store.startRun({ ...run, now, ...bareLegacy("build", run.provider, run.model) });
+      const record: hosts.RunHostRecord = { ...run, runId, taskId, v: 1, phase: "build", pid: fakePid(runId),
+        started: "fixture", specDigest: "a".repeat(64), lastSeq: 0, hostDir: base, runtimeDist: base,
+        specPath: join(base, "spec.json"), createdAt: now.toISOString() };
+      store.handle.prepare("INSERT INTO housekeeping_cursor(key,value,updated_at) VALUES(?,?,?)")
+        .run(`run_launch:${runId}`, JSON.stringify({ ...record, phase: "host-launch-started" }), now.toISOString());
+      vi.spyOn(hosts, "inspectRunHostAsync").mockResolvedValue({ status: "alive", record,
+        spec: { ...record, file: process.execPath, args: [], env: {}, secretEnv: [], owner: runner, transport: "plain" } });
+      vi.spyOn(hosts, "superviseRunHost").mockImplementation(async () => {
+        store.requestRunStop({ runId, taskRef, by: "alex", via: "cli" }, now);
+        store.workerShutdown = { handoff: false };
+        store.setServiceCursor(`host-sealed:${runId}:${custody.hostIdentityKey(record)}`, 1, now);
+        return { kind: "exited", lastSeq: 0, exit: { ...OK, v: 1, runId, hostPid: record.pid, hostStarted: record.started,
+          specDigest: record.specDigest, stopped: true, stoppedByPlane: true, sessionId: null, lastSeq: 0,
+          egressCounts: null, finishedAt: now.toISOString(), error: null } };
+      });
+      let probes = 0;
+      const adopted = await adoptStartupRunsForRepo(store, {
+        runner, token, repo, pool, incarnation: "next", stateDir: base, evidenceRoot: join(base, "evidence"),
+        clock: () => now, shouldStop: () => !!store.workerShutdown, shouldHandoff: () => false, progress: () => {},
+        hostProbe: { exists: () => ++probes === 1 ? "present" : "absent", start: () => record.started },
+      });
+      await Promise.all(adopted.tasks);
+      expect(store.getRun(runId)).toMatchObject({ outcome: "failed", reason: "interrupted" });
+      expect(store.stopOf(runId)).toMatchObject({ requestedBy: "alex", settlement: "interrupted" });
+    } finally { vi.restoreAllMocks(); store.close(); }
+  });
+
   test("stopping the service mid-run saves the work, hands the task back with no strike, and the next start resumes it", async () => {
     const { runnerToken } = await setup(2, ["t-stop"]);
     let first = true;
+    const session = "70000000-0000-4000-8000-000000000001";
     const stoppedMidRun: Runner = async (_file, _args, options) => {
       const cwd = options?.cwd ?? "";
       // Half the work, then the service is told to stop (as Ctrl-C or a
       // service manager would), and the agent's process ends before handing off.
       await writeFile(join(cwd, "half.ts"), "export const half = true;\n");
+      // Give recovery an actual process exit and an id from the stream, before any result.
+      const child = await runClaudeStreamJsonl(process.execPath, ["-e",
+        `console.log(JSON.stringify({type:"system",subtype:"init",session_id:"${session}"})); process.exitCode = 143;`], options);
+      expect(child.code).toBe(143);
       first = false;
       process.emit("SIGINT");
-      return { ...OK, code: 143, stdout: JSON.stringify({ type: "system", subtype: "init" }) };
+      return child;
     };
 
     expect(await watch(runnerToken, 20_000, stoppedMidRun), lines.join("\n")).toBe(EXIT.ok);
@@ -358,6 +547,8 @@ describe("parallel builds from the service's builder", () => {
       const ref = store.refFor("built-in", "t-stop").id;
       const [attempt] = store.runsFor(ref);
       expect(attempt).toMatchObject({ outcome: "failed", reason: "interrupted" });
+      expect(attempt?.sessionId).toBe(session);
+      expect(store.stopQuiescenceProblem(attempt!.id)).toBeNull();
       worktree = attempt!.worktree ?? "";
       // Its work is still in its checkout, and saved as a patch beside its evidence.
       expect(readFileSync(join(worktree, "half.ts"), "utf8")).toContain("half");
@@ -378,20 +569,24 @@ describe("parallel builds from the service's builder", () => {
 
     // The service starts again: the task resumes in the same checkout, from the kept work.
     let resumedFrom: string | null = null;
+    let resumedSession: string | undefined;
     const resumes: Runner = async (_file, args, options) => {
       const cwd = options?.cwd ?? "";
+      resumedSession = args.includes("--resume") ? args[args.indexOf("--resume") + 1] : undefined;
       resumedFrom = existsSync(join(cwd, "half.ts")) ? cwd : null;
       await writeFile(join(cwd, "guard.ts"), "export const guarded = true;\n");
       await concludeDone(cwd, args);
-      return { ...OK, stdout: AGENT_SAID };
+      return { ...OK, stdout: JSON.stringify({ result: "Added the guard.", session_id: session }) };
     };
     expect(await watch(runnerToken, 60_000, resumes, ["t-stop"]), lines.join("\n")).toBe(EXIT.ok);
-    expect(resumedFrom).toBe(worktree);
-    expect(await stateOf("t-stop")).toBe("done");
     const after = openStore(db);
     try {
       const ref = after.refFor("built-in", "t-stop").id;
       const runs = after.runsFor(ref).sort((a, b) => a.id - b.id);
+      expect(runs[1]).toMatchObject({ sessionId: session, parentRun: runs[0]!.id, worktree });
+      expect(resumedFrom, runs[1]?.reason ?? "").toBe(worktree);
+      expect(resumedSession).toBe(session);
+      expect(await stateOf("t-stop")).toBe("done");
       expect(runs.map(one => one.outcome)).toEqual(["failed", "built"]);
       const committed = await git(["show", "--stat", "--format=", `refs/heads/${runs[1]!.branch}`]);
       expect(committed.stdout).toContain("half.ts");

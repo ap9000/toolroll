@@ -246,3 +246,16 @@ test("one revision behind is never taken once a task moved between projects (the
   revision = 3;
   expect(tag(await snapshots.take(job("pat", ["/a"])))).toBe("pat:2");
 });
+
+test("Result waits for the exact revision even when the sidebar could take one behind", async () => {
+  const { snapshots, pending, answer } = world();
+  const first = snapshots.take(job(), true);
+  revision++;
+  answer(pending[0]!);
+  await settle();
+  expect(pending).toHaveLength(2);
+  answer(pending[1]!);
+  expect(tag(await first)).toBe("alex:2");
+  expect(tag(await snapshots.take(job(), true))).toBe("alex:2");
+  expect(pending).toHaveLength(2);
+});

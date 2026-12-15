@@ -20,7 +20,7 @@ import { carryLeadFollow } from "./lead-follow.js";
 import type { DoorOutcome } from "./lead-doors.js";
 import { LEAD_TOOL_SCHEMAS } from "./lead-tools.js";
 import { cardPlainOf, isCardProposal } from "./chat-card.js";
-import { verifyApproverStanding, type VerifiedApprover } from "./principal.js";
+import { ceilingDigestOf, verifyApproverStanding, type VerifiedApprover } from "./principal.js";
 import { canonicalProject } from "./project.js";
 import type {
   ChatConfig,
@@ -126,7 +126,7 @@ function resolveLocked(store: Store, binding: { approver: string; approverGenera
     store,
     binding.approver,
     binding.approverGeneration,
-    repos,
+    repos, "personal",
   );
   if (!verified.ok) return { ok: false, reason: "unpaired", said: null };
   const who = verified.who;
@@ -137,9 +137,9 @@ function resolveLocked(store: Store, binding: { approver: string; approverGenera
     session !== null &&
     (session.approverGeneration !== who.generation ||
       session.credentialKey !== credentialKey ||
-      session.ceilingDigest !== who.ceilingDigest);
+      !who.acceptsCeiling(session.ceilingDigest));
   const threadMismatch =
-    liveThread !== null && liveThread.ceilingDigest !== who.ceilingDigest;
+    liveThread !== null && !who.acceptsHistory(liveThread.ceilingDigest);
   // Replacing either would end a turn still running on the computer.
   if ((session === null || sessionMismatch || threadMismatch) && store.personalLeadBusy(who.name))
     return { ok: false, reason: "busy", said: null };
@@ -164,11 +164,7 @@ function resolveLocked(store: Store, binding: { approver: string; approverGenera
       return { ok: false, reason: "no-session", said: couldNotAnswerText("a new chat session couldn't be started") };
     startedSession = true;
   }
-  // openLeadThread closes a thread kept under another ceiling.
-  const thread =
-    threadMismatch || liveThread === null
-      ? store.openLeadThread(who.name, who.ceilingDigest, now, scope).thread
-      : liveThread;
+  const thread = store.openLeadThread(who.name, who, now, scope).thread;
   if (startedSession || threadMismatch) carryLeadFollow(store, who, session, thread, startedSession, now);
   return {
     ok: true,
@@ -187,7 +183,7 @@ export function mirrorToTaskChat(store: Store, who: VerifiedApprover, taskId: st
   try {
     const root = store.taskFamilyOf(taskId, who.repos, false)?.root.id ?? taskId;
     if (!taskInCeiling(store, root, who.repos)) return;
-    const thread = store.openLeadThread(who.name, who.ceilingDigest, now, { kind: "task", key: root }).thread;
+    const thread = store.openLeadThread(who.name, who, now, { kind: "task", key: root }).thread;
     store.appendLeadMessage({ thread: thread.id, turn: null, role: "operator", text: `From ${surface}: ${message}` }, now);
     store.appendLeadMessage({ thread: thread.id, turn: null, role: "assistant", text: reply }, now);
   } catch {
@@ -449,11 +445,9 @@ export function proposalPreview(
   const task = t("task", 64);
   const taskName = t("taskTitle", 120) || task;
   const repoLabel = (() => {
-    const id = t("repoId", 8);
-    const path = /^r[0-9]+$/.test(id)
-      ? repos[Number(id.slice(1)) - 1]
-      : undefined;
-    return path === undefined ? id : projectLabel(path);
+    // Legacy cards without a path are unambiguous only for a proven singleton.
+    const path = payload["repo"] ?? (payload["repoId"] === "r1" && repos.length === 1 && proposal.ceilingDigest === ceilingDigestOf(repos) ? repos[0] : null);
+    return typeof path === "string" && repos.includes(path) ? projectLabel(path) : "unavailable project";
   })();
   // Telegram's card leads with the action and what confirming does, then the exact terms; its buttons say the rest.
   const phone = channel === "telegram";

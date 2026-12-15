@@ -119,7 +119,7 @@ describe("Teams shared chat", () => {
     const binding = state.bindingFor(credentials.installation, ALEX)!;
     const resolved = resolveChannelLead(store, { approver: binding.approver, approverGeneration: binding.generation }, projects, now);
     if (!resolved.ok) throw Error("session");
-    const opened = store.openLeadTurn({ approver: "alex", session: resolved.session.id, thread: resolved.thread.id, credentialKey: resolved.session.credentialKey, reservedMicrousd: 0, dailyTurns: 50, weeklyCeilingMicrousd: 0, deadlineMs: 60000 }, now);
+    const opened = store.openLeadTurn({ approver: "alex", principal: resolved.who, session: resolved.session.id, thread: resolved.thread.id, credentialKey: resolved.session.credentialKey, reservedMicrousd: 0, dailyTurns: 50, weeklyCeilingMicrousd: 0, deadlineMs: 60000 }, now);
     if (!opened.ok) throw Error("turn");
     const started = store.startLeadTurn(opened.id, now); if (!started.ok) throw Error("start");
     const payload = typeof given === "function" ? given(opened.id) : given;
@@ -246,7 +246,7 @@ describe("Teams shared chat", () => {
     store.recordOutcomeFacts(run, { headRevision: "a".repeat(40), handoff: "Done." });
     store.finishRun(run, { outcome: "built", committed: true, now });
     store.setTaskState("sample", "done", now);
-    const who = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, projects); if (!who.ok) throw Error("who");
+    const who = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, projects, "personal"); if (!who.ok) throw Error("who");
     const payload = prepareSharedAction(store, who.who, "result_accept", { task: "sample", run }, join(dir, "evidence"), now);
     const proposal = draft({ ...payload });
     await drain();
@@ -355,7 +355,7 @@ describe("Teams shared chat", () => {
         expect(store.getLeadProposal(proposal)?.state).toBe("pending");
       }
       // A yes that reaches the door through Teams anyway (a forged or replayed callback) is refused there too.
-      const who = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, projects); if (!who.ok) throw Error("who");
+      const who = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, projects, "personal"); if (!who.ok) throw Error("who");
       expect(confirmLeadProposal(store, who.who, proposal, now, { authority: "full", via: "teams", confirm: true, evidenceRoot: join(dir, "evidence") })).toMatchObject({ ok: false, reason: "needs-confirm" });
       expect(store.getLeadProposal(proposal)?.state).toBe("pending");
       expect(store.handle.prepare("SELECT COUNT(*) AS n FROM task").get()?.["n"]).toBe(0);

@@ -783,7 +783,6 @@ func cardApprovalActDecodes() throws {
     #expect(try decode(#"{"id":1,"act":{"kind":"ship","task":"t-1"}}"#).approval == nil)
     #expect(try decode(#"{"id":1,"truncated":true,"act":{"kind":"approve","task":"t-1","digest":"7a4e"},"unlock":true}"#).approval == nil)
     #expect(try decode(#"{"id":1,"canConfirm":true,"actionLabel":"Resume","unlock":true}"#).needsUnlock)
-    #expect(try decode(#"{"id":1,"kind":"task_action","canConfirm":true,"actionLabel":"Stop task"}"#).isStop)
 }
 
 private final class ScriptedFallbackMac: CompanionDataSource, @unchecked Sendable {

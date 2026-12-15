@@ -144,7 +144,6 @@ const ABSENT: Record<string, { status: number; why: string }> = {
   "sweep.page": { status: 404, why: "no lead sweep" },
   "release.locate": { status: 404, why: "no release waiting (it redirects to /t/<task>/release when one is)" },
   "task.release": { status: 404, why: "no release waiting" },
-  "chat.ack": { status: 404, why: "no chat turn with an unknown charge" },
   "chat.action": { status: 409, why: "no chat proposal" },
   // Direct Chat is for a solo install's own browser on this computer (server/direct-chat.ts admit): both consoles refuse.
   "direct-chat.page-list": { status: 403, why: "Direct Chat is only on a solo install, from this computer" },
@@ -184,16 +183,7 @@ beforeAll(async () => {
   await listen(opServer);
   operator = { ...(await signIn(opServer, "operator")), close: async () => { await closeServer(opServer); store.close(); rmSync(folder, { recursive: true, force: true }); } };
   await openProject(operator, project);
-  // One ceremony with its object present: a chat turn whose charge is unknown, waiting for its acknowledgement.
-  const now = new Date();
-  const turn = store.openChatTurn({ approver: "operator", credentialKey: "destinations", provider: "openrouter-api", model: "synthetic", reservedMicrousd: 50_000,
-    dailyTurns: 10, weeklyCeilingMicrousd: 10_000_000, deadlineMs: 60_000 }, now);
-  if (!turn.ok) throw Error(`chat turn: ${turn.reason}`);
-  const started = store.startChatTurn(turn.id, now);
-  if (!started.ok || !store.finalizeChatTurn(turn.id, started.generation, { state: "failed", settledMicrousd: null, unknownSpend: true }, now)) throw Error("chat turn");
-  acknowledgement = `/chat/ack/${turn.id}`;
 });
-let acknowledgement = "";
 afterAll(async () => { await demo?.close(); await operator?.close(); });
 
 function expectKind(id: string, kind: "page" | "alias" | "ceremony" | "data", answer: Answer, to?: string): void {
@@ -237,14 +227,6 @@ describe("each entry answers as its kind", () => {
       checked.push(id);
     }
     expect(checked.length).toBe(entries.length - count("mixed"));
-  });
-
-  test("a ceremony with its object present is its own document carrying the proof, never changed in place", async () => {
-    const answer = await get(operator, acknowledgement);
-    expect(isDocument(answer) && answer.status === 200, `chat.ack: ${answer.status}`).toBe(true);
-    expect(answer.body).toContain('"sensitive":true');
-    expect(answer.body).toContain('"inPlace":false');
-    expect(answer.body).toMatch(/type="password"/);
   });
 
   test("a mixed row is a page in one condition and an alias in the other", async () => {

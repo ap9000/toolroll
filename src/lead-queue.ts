@@ -1,3 +1,5 @@
+import { reproveApprover, type VerifiedApprover } from "./principal.js";
+import { leadFailureText } from "./lead.js";
 import { queueSlot } from "./lead-queue-order.js";
 /**
  * The personal lead queue (docs/plans/lead-message-queue.md): a message sent while one of its author's personal lead
@@ -9,6 +11,7 @@ import { queueSlot } from "./lead-queue-order.js";
  * decides queue-or-run at send, claims the backlog's oldest row, binds, finishes, defers, removes and expires.
  */
 import { createHash } from "node:crypto";
+import type { LeadFailureDetail } from "./lead-latency-schema.js";
 import type { Store } from "./store.js";
 import { chatReceiptOf, insertChatOrigin, type ChatOrigin } from "./companion/chat-origin.js";
 import { attachConsoleImages, attachConsoleReady, consoleImagesFit, imageHashes, readyConsoleAttachments, type AttachmentFiles } from "./companion/attachments.js";
@@ -80,14 +83,15 @@ export class PersonalQueue {
   }
 
   /** Compare the complete waiting list under the same write lock used by claimNext. */
-  reorder(who: { name: string; generation: number; ceilingDigest: string }, thread: number, expected: unknown, order: unknown): boolean {
+  reorder(who: VerifiedApprover, thread: number, expected: unknown, order: unknown): boolean {
     if (!Array.isArray(expected) || !Array.isArray(order) || order.length < 2 || order.length > LEAD_QUEUE_MAX_MESSAGES ||
         expected.length !== order.length || new Set(order).size !== order.length) return false;
     return this.store.transact(() => {
+      if (!reproveApprover(this.store, who).ok) return false;
       const rows = this.db.prepare(`SELECT q.*, ${queueSlot("q")} AS slot FROM lead_queue q
         WHERE thread = ? AND approver = ? AND status = 'queued' ORDER BY slot`).all(thread, who.name);
       if (rows.length !== expected.length || rows.some((row, i) => row["message"] !== expected[i] ||
-          row["approver_generation"] !== who.generation || row["ceiling_digest"] !== who.ceilingDigest) ||
+          row["approver_generation"] !== who.generation || !who.acceptsCeiling(String(row["ceiling_digest"]))) ||
           order.some(id => !expected.includes(id))) return false;
       const update = this.db.prepare("UPDATE lead_queue SET context_json = ?, revision = revision + 1 WHERE message = ? AND status = 'queued'");
       for (const [i, message] of order.entries()) {
@@ -150,8 +154,6 @@ export class PersonalQueue {
   claimNext(runner: string, now: Date, eligible: (row: LeadQueueRow) => boolean = () => true): LeadQueueClaim | null {
     if (this.db.prepare("SELECT 1 FROM lead_queue WHERE status = 'queued' LIMIT 1").get() === undefined) return null;
     return this.store.transact(() => {
-      // An uncertain row does not hold the person's later messages (unlike a team room): its outcome is shown on it, and
-      // an unknown cost already pauses chat through its own latch.
       const heads = this.db.prepare(`${SELECT} WHERE q.status = 'queued'
         AND NOT EXISTS (SELECT 1 FROM lead_queue r WHERE r.approver = q.approver AND r.status = 'running')
         AND NOT EXISTS (SELECT 1 FROM lead_queue e WHERE e.approver = q.approver AND e.status = 'queued' AND ${queueSlot("e")} < ${queueSlot("q")})
@@ -250,7 +252,7 @@ export class PersonalQueue {
     });
   }
 
-  /** A refusal before admission (a cap, a budget, a latch, another turn): back to waiting with the words to show. */
+  /** A refusal before admission (a cap, a budget, another turn): back to waiting with the words to show. */
   defer(claim: LeadQueueClaim, error: string): boolean {
     return Number(this.db.prepare(`UPDATE lead_queue SET status = 'queued', generation = generation + 1, revision = revision + 1, runner = NULL, claimed_at = NULL, error = ?
       WHERE message = ? AND status = 'running' AND turn_id IS NULL AND runner = ? AND generation = ?`).run(error, claim.message, claim.runner, claim.generation).changes) === 1;
@@ -274,12 +276,11 @@ export class PersonalQueue {
     if (this.db.prepare("SELECT 1 FROM lead_queue WHERE status IN ('running','queued') LIMIT 1").get() === undefined) return 0;
     return this.store.transact(() => {
       let changed = 0;
-      for (const row of this.db.prepare(`SELECT q.message, q.origin, t.state, t.failure_reason FROM lead_queue q JOIN mate_turn t ON t.id = q.turn_id
+      for (const row of this.db.prepare(`SELECT q.message, q.origin, t.state, t.failure_reason, t.failure_detail FROM lead_queue q JOIN mate_turn t ON t.id = q.turn_id
         WHERE q.status = 'running' AND t.state IN ('answered','failed')`).all()) {
-        const uncertain = this.store.leadTurnCostUnconfirmed(Number(this.db.prepare("SELECT turn_id FROM lead_queue WHERE message = ?").get(Number(row["message"]))!["turn_id"]));
-        const status = row["state"] === "answered" ? "answered" : uncertain ? "uncertain" : "failed";
+        const status = row["state"] === "answered" ? "answered" : "failed";
         changed += Number(this.db.prepare("UPDATE lead_queue SET status = ?, error = ?, revision = revision + 1, settled_at = ? WHERE message = ? AND status = 'running'")
-          .run(status, status === "answered" ? null : String(row["failure_reason"] ?? "failed"), now.toISOString(), Number(row["message"])).changes);
+          .run(status, status === "answered" ? null : leadFailureText(String(row["failure_reason"] ?? "failed"), row["failure_detail"] as LeadFailureDetail | null), now.toISOString(), Number(row["message"])).changes);
         if (status === "answered" && row["origin"] === "phone") this.notifyPhoneAnswer(Number(row["message"]), now);
       }
       const stale = new Date(now.getTime() - turnDeadlineMs).toISOString();

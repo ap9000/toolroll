@@ -656,6 +656,20 @@ describe("lead-for-owner plan auto-approval", () => {
     }
   });
 
+  test("pending notes from a removed project stay out of a narrowed account's new conversation", async () => {
+    const { store } = setupStore("fast");
+    try {
+      finalizePlannedTask(store, evidenceRoot, { taskId: "t-private" });
+      store.saveApprover("admin", "h".repeat(64), T0);
+      expect(store.setAccountProjects("alex", ["/another"], "admin", later(1)).ok).toBe(true);
+      const { verifyApproverStanding } = await import("./principal.js");
+      const me = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, ["/another"], "personal");
+      if (!me.ok) throw Error(me.reason);
+      const { thread } = store.openLeadThread("alex", me.who, later(5000));
+      expect(store.listLeadMessages(thread.id, 10)).toEqual([]);
+    } finally { store.close(); }
+  });
+
   test("a plan approved before any lead thread existed shows its note once, on the owner's lead thread", () => {
     const { store, token } = setupStore("fast");
     try {

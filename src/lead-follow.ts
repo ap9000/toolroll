@@ -7,7 +7,7 @@
 import { automaticTitle } from './lead-display.js';
 import { createHash } from 'node:crypto';
 import { LEAD_FOLLOW_MESSAGE, type Store, type LeadSession, type LeadThread, type ChatConfig } from './store.js';
-import { isVerifiedApprover, reproveApprover, verifyApproverStanding, type VerifiedApprover } from './principal.js';
+import { ceilingDigestOf, isVerifiedApprover, reproveApprover, verifyApproverStanding, type VerifiedApprover } from './principal.js';
 import { assignmentOf, type AssignmentSnapshot } from './assignment.js';
 import { ASSIGNMENT_STATUS_ACTION, ASSIGNMENT_STATUS_BASELINE, followActor, followStatusCurrent, LEAD_WAKE_STATES, noteFollowStatus, type FollowStatusOverride } from './assignment-status.js';
 import { acknowledgeLeadFollowDelivery, leadFollowInbox, type AssignmentDeliveryEvent } from './assignment-delivery.js';
@@ -57,14 +57,14 @@ type Grant = { id: number; at: string; actor: string; session: number; thread: n
 
 export function configureLeadFollow(store: Store, who: VerifiedApprover, session: LeadSession, thread: LeadThread, enabled: boolean, now: Date): boolean {
   if (!isVerifiedApprover(who) || !reproveApprover(store, who).ok || session.approver !== who.name || thread.approver !== who.name ||
-    session.approverGeneration !== who.generation || session.ceilingDigest !== who.ceilingDigest || thread.ceilingDigest !== who.ceilingDigest ||
+    session.approverGeneration !== who.generation || !who.acceptsCeiling(session.ceilingDigest) || !who.acceptsHistory(thread.ceilingDigest) ||
     !liveBinding(store, who, session.id, thread.id) ||
     who.repos.some(repo => !store.accountCanAccess(who.name, repo))) return false;
   // A grant owns its inbox, baseline and delivery receipts. Reapplying the
   // same setting must not make every outstanding stall a first sighting.
   const previous = grantFor(store, who.name);
   if (enabled && previous?.enabled && previous.generation === who.generation && previous.session === session.id &&
-      previous.thread === thread.id && JSON.stringify(previous.repos) === JSON.stringify(who.repos)) return true;
+      previous.thread === thread.id && ceilingDigestOf(previous.repos) === who.ceilingDigest) return true;
   store.recordAction({ at: now.toISOString(), actor: who.name, repo: null, taskId: null, runId: null,
     action: CONFIG, source: 'work', outcome: JSON.stringify({ version: 1, session: session.id, thread: thread.id, generation: who.generation, repos: who.repos, enabled }) });
   return true;
@@ -95,7 +95,7 @@ export function leadFollowStartDefault(store: Store, actor: string): boolean {
 function liveBinding(store: Store, who: VerifiedApprover, sessionId: number, threadId: number) {
   const session = store.getLeadSession(sessionId), thread = store.getLeadThread(threadId);
   return session && thread && session.approver === who.name && thread.approver === who.name &&
-    session.approverGeneration === who.generation && session.ceilingDigest === who.ceilingDigest && thread.ceilingDigest === who.ceilingDigest &&
+    session.approverGeneration === who.generation && who.acceptsCeiling(session.ceilingDigest) && who.acceptsHistory(thread.ceilingDigest) &&
     session.endedAt === null && thread.closedAt === null ? { session, thread } : null;
 }
 
@@ -110,9 +110,9 @@ function readGrant(row: Record<string, unknown> | undefined): Grant | null {
 }
 const grantFor = (store: Store, actor: string) => readGrant(store.handle.prepare("SELECT * FROM action_ledger WHERE actor=? AND action=? AND source='work' ORDER BY id DESC LIMIT 1").get(actor, CONFIG));
 
-export function leadFollowStatus(store: Store, actor: string) {
+export function leadFollowStatus(store: Store, actor: string, admitted?: readonly string[]) {
   const grant = grantFor(store, actor);
-  if (!grant?.enabled || !authorized(store, grant, grant.repos)) return { enabled: false, detail: 'Automatic crew updates are off.' };
+  if (!grant?.enabled || !authorized(store, grant, admitted ?? grant.repos)) return { enabled: false, detail: 'Automatic crew updates are off.' };
   const row = store.handle.prepare("SELECT outcome FROM action_ledger WHERE actor=? AND action=? AND source='work' ORDER BY id DESC LIMIT 1").get(actor, `lead delivery status:${grant.id}`);
   return { enabled: true, detail: row ? String(row['outcome']) : FOLLOW_READY };
 }
@@ -121,7 +121,7 @@ function authorized(store: Store, grant: Grant, admitted: readonly string[]) {
   const latest = grantFor(store, grant.actor);
   if (latest?.id !== grant.id || !latest.enabled ||
     grant.repos.some(repo => !admitted.includes(repo) || !store.accountCanAccess(grant.actor, repo))) return null;
-  const proved = verifyApproverStanding(store, grant.actor, grant.generation, grant.repos);
+  const proved = verifyApproverStanding(store, grant.actor, grant.generation, grant.repos, "personal");
   if (!proved.ok) return null;
   const binding = liveBinding(store, proved.who, grant.session, grant.thread);
   return binding ? { who: proved.who, ...binding } : null;

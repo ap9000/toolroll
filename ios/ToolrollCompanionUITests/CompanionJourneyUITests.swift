@@ -191,11 +191,10 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("Dismiss")
         waitForWaitingCards(3)
         shot("21-card-dismissed")
-        // A Stop card asks before it is sent.
+        // Stop takes one tap: the card has already said what happens.
+        waitFor("Stops when the agent confirms")
+        shot("22-stop-card")
         tap("Stop task: Stop task?")
-        waitFor("Pauses this task once the run acknowledges the stop")
-        shot("22-stop-card-confirm")
-        app.sheets.buttons["Stop task"].exists ? app.sheets.buttons["Stop task"].tap() : app.buttons.matching(NSPredicate(format: "label == %@", "Stop task")).firstMatch.tap()
         waitForWaitingCards(2)
         shot("23-stop-card-done")
     }
@@ -460,18 +459,15 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("Needs you", timeout: 30)
         waitForMac("Studio B")
         shot("33-second-mac-paired")
-        openTitleMenu()
-        tap("All Macs")
-        let macs = app.navigationBars["All Macs"]
-        XCTAssertTrue(macs.waitForExistence(timeout: 10))
-        shot("33b-all-macs")
-        macs.buttons.firstMatch.tap()
-        XCTAssertTrue(macs.waitForNonExistence(timeout: 10))
+        // The first Mac is still paired, one tap away, and so is the way back.
+        switchToMac("Studio A")
+        switchToMac("Studio B")
+        shot("33b-both-macs")
     }
 
     func switchToMac(_ name: String) {
         app.navigationBars.buttons["Back"].firstMatch.exists ? app.navigationBars.buttons["Back"].firstMatch.tap() : ()
-        openTitleMenu()
+        openTitleMenu(expect: name)
         let begins = NSPredicate(format: "label BEGINSWITH %@", name)
         let menuItem = app.menuItems.matching(begins).firstMatch
         let item = menuItem.waitForExistence(timeout: 5) ? menuItem : app.buttons.matching(begins).firstMatch
@@ -513,7 +509,7 @@ final class CompanionJourneyUITests: JourneyCase {
         let other = onScreen.label.hasPrefix("Studio A") ? "Studio B" : "Studio A"
         app.buttons[other].tap()
         // The Lead header names the Mac the conversation (and this draft) belongs to.
-        waitFor("\(other) · Your conversation with the lead", timeout: 20)
+        waitForMac(other)
         let composer = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
         XCTAssertTrue(composer.waitForExistence(timeout: 20))
         XCTAssertEqual(composer.value as? String, "Check the deploy notes before Friday.")
@@ -545,7 +541,7 @@ final class CompanionJourneyUITests: JourneyCase {
         let composer = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
         XCTAssertTrue(composer.waitForExistence(timeout: 20))
         XCTAssertEqual(composer.value as? String, "Also check the payout retries.")
-        waitFor("\(mac) · Your conversation with the lead")
+        waitForMac(mac)
         shot("37c-siri-overflow-replaced-on-its-mac")
     }
 
@@ -577,10 +573,16 @@ final class CompanionJourneyUITests: JourneyCase {
     func test17ResultEvidenceAndDraftSurvivesRestart() throws {
         launchLocked()
         openTask("Show totals in the payouts list")
-        let first = waitFor("Screenshot: evidence/payouts-before.png", timeout: 30)
-        XCTAssertTrue(element(containing: "Screenshot: evidence/payouts-after.png").exists, "both screenshots are listed")
-        let check = waitFor("Check failed · exit 1")
+        let first = waitFor("Screenshot: Payouts before", timeout: 30)
+        XCTAssertTrue(element(containing: "Screenshot: Payouts after").exists, "both screenshots are listed")
+        // Why it failed is said once, in words, with the act that fits: Accept would only be refused.
+        waitFor("1 test failed")
+        XCTAssertTrue(element(containing: "the total rounds half up").exists, "the failing test is named")
+        XCTAssertTrue(button("Send back to fix").exists)
+        XCTAssertFalse(button("Accept result").exists, "a failed check can't be accepted")
+        let check = waitFor("Check output")
         shot("42-result-evidence")
+        check.scrollIntoViewIfNeeded(in: app)
         check.tap()
         waitFor("$ npm test")
         waitFor("Exit 1")
@@ -610,6 +612,9 @@ final class CompanionJourneyUITests: JourneyCase {
         app.terminate()
         launchLocked()
         openTask("Show totals in the payouts list")
+        // The evidence loads above the files and moves them down, under the dock.
+        waitFor("Screenshot: Payouts before")
+        app.swipeUp()
         let again = element(containing: "totals.ts")
         again.scrollIntoViewIfNeeded(in: app)
         again.tap()
@@ -672,7 +677,9 @@ final class CompanionJourneyUITests: JourneyCase {
         XCTAssertTrue(countButton.waitForExistence(timeout: 15))
         countButton.tap()
         let roadmapOption = button("Show elapsed timer in Deck undo bar") // the count menu lists its cards as menu items
-        XCTAssertTrue(roadmapOption.waitForExistence(timeout: 10))
+        // A long deck's menu scrolls.
+        for _ in 0..<4 where !roadmapOption.waitForExistence(timeout: 3) { app.swipeUp() }
+        XCTAssertTrue(roadmapOption.exists)
         roadmapOption.tap()
         waitFor("Show elapsed timer in Deck undo bar", timeout: 10)
 

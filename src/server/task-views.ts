@@ -22,6 +22,7 @@ import { fastChangeProblem, fastStarted } from "../fast-start.js";
 import { routeChangeOf } from "../route-change.js";
 import { liveAttemptOf, steerControlsFor } from "../steer-controls.js";
 import { originOf } from "../task-source.js";
+import { pageReadsOf } from "../work-reads.js";
 import { recentGitReads, taskBaseOf } from "../task-base.js";
 import { landedNowOf } from "../merge-checklist.js";
 import { assignmentPresentationOf, assignmentStatusOf, assignmentWithEvidence, historicalAssessmentReason } from '../assignment-presentation.js';
@@ -255,7 +256,9 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
   /** The first task's way to Ready shows until the first Ready result, and stays on the installation's first task. */
   function guided(rootId: string, now: Date): boolean {
     if (runtime.store.isDemo()) return false;
-    if (runtime.store.firstSuccessAt(now) === null) return true;
+    const store = runtime.store;
+    const firstSuccess = pageReadsOf(store) === null ? store.firstSuccessAt(now) : store.installationFact("first-success-at") ?? store.firstBuiltAt();
+    if (firstSuccess === null) return true;
     const first = runtime.store.handle.prepare("SELECT id FROM task ORDER BY created_at, rowid LIMIT 1").get();
     return first !== undefined && String(first["id"]) === rootId;
   }
@@ -755,7 +758,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
 
   /** Resolve a task-scoped chat lens without trusting its query string.
    * Only an admitted task becomes model context or visible page copy. */
-  function taskChatFocus(taskId: string | null, now: Date, who?: Who, options: { mintNonce?: boolean } = {}): TaskChatFocus | null {
+  function taskChatFocus(taskId: string | null, now: Date, who?: Who, options: { mintNonce?: boolean; current?: TaskViewInput } = {}): TaskChatFocus | null {
     if (taskId === null || taskId.length === 0 || taskId.length > 64 || hasForbiddenControls(taskId)) return null;
     const family = runtime.familyOf(taskId);
     if (family === null) return null;
@@ -767,7 +770,8 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
     // Reusing that projection keeps approval nonces, joint approval digests,
     // revision verification, decisions, and result evidence on one source
     // of truth instead of growing a chat-only lifecycle.
-    const view = who === undefined || family.problem !== null ? null : taskViewData(taskId, who, null, options);
+    const view = who === undefined || family.problem !== null ? null
+      : options.current?.task.id === taskId ? options.current : taskViewData(taskId, who, null, options);
     const runs = view?.runs ?? runtime.store.runsFor(ref.id);
     const latest = runs.find(runIsTaskResult) ?? null;
     const approval = approvalOf(scope);
@@ -927,10 +931,12 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
     const selected = extras.result?.selected ?? null;
     // Each result named as its attempt: the Nth build of this task, its revisions' included (the workbench counts the same).
     const builds = runs.filter(run => run.role === "builder" || run.role === "scout" || run.role === "repair").map(run => run.id).sort((a, b) => a - b);
+    const byId = new Map(runs.map(run => [run.id, run]));
+    const ordinal = new Map(builds.map((id, index) => [id, index]));
     const attempts = [...results.entries()].sort((a, b) => b[0] - a[0]).map(([id, taskId]) => {
-      const run = runs.find(one => one.id === id)!;
+      const run = byId.get(id)!;
       const outcome = run.outcome === "built" ? "result" : run.outcome === "no-change" ? "no change" : run.outcome === null ? "never finished" : run.outcome;
-      const at = builds.indexOf(id);
+      const at = ordinal.get(id) ?? -1;
       return { label: `${at < 0 ? `Build #${id}` : `Attempt ${at + 1}`} · ${outcome}`, href: tabHref(taskId, id, null, ""), current: selected?.build === id };
     });
     return {
@@ -979,9 +985,15 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
         },
       });
     }
+    const page = loadTaskPage(who, taskId, admittedFamily, problem, scopeDraft, cancelDraft, editPlan, extras);
+    if (page === null) return refuse(response, who, 404, "no such task", "/");
+    runtime.sendScreen(response, status, renderTaskPage(page));
+  }
+
+  function loadTaskPage(who: Who, taskId: string, family: TaskFamily | null, problem: string | null,
+    scopeDraft: URLSearchParams | undefined, cancelDraft: string | undefined, editPlan: boolean, extras: TaskPageExtras) {
     const data = taskViewData(taskId, who, problem, { mintNonce: requestContext.getStore()?.readPurpose !== "prefetch" });
-    if (data === null) return refuse(response, who, 404, "no such task", "/");
-    const family = runtime.familyOf(taskId);
+    if (data === null) return null;
     const taskRefId = runtime.store.lookupRef(taskId)?.id ?? null;
     const roadmapArchive = taskRoadmapArchiveStateOf(runtime.store, taskRefId, family?.root.id ?? taskId, runtime.visible);
     const presentedData: TaskViewInput = {
@@ -1005,7 +1017,8 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
       presentedData.family = {
         root: { id: family.root.id, title: family.root.title, createdAt: family.root.createdAt, goal: runtime.store.getScope(family.root.id)?.goal ?? null },
         versions: family.versions.map(one => ({ id: one.id, title: one.title, state: one.state })),
-        runs: family.versions.flatMap(version => version.id === data.task.id ? data.runs.map(run => ({ ...run, taskId: version.id })) : runtime.store.runsFor(version.refId).map(run => ({ ...run, taskId: version.id }))),
+        runs: (extras.loaded?.versions ?? family.versions.map(task => ({ task, runs: runtime.store.runsFor(task.refId) })))
+          .flatMap(({ task, runs }) => (task.id === data.task.id ? data.runs : runs).map(run => ({ ...run, taskId: task.id }))),
       };
     }
     presentedData.failure = failureOf(presentedData.family?.runs ?? data.runs, data.assignment ?? null);
@@ -1014,19 +1027,43 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
     if (liveRun !== undefined) presentedData.activity = runActivityOf(runtime.store, liveRun, runtime.clock());
     const paneProject = runtime.restricted() ? runtime.store.lookupRef(taskId)?.repo ?? null : who.via === "cookie" ? who.session.project : null;
     const chrome = runtime.chromeFor(paneProject, "tasks");
-    const firstView = buildTaskView(presentedData);
     const mergeReady = mergeReadyViewOf(runtime.store, taskId, data.assignment ?? null, who, presentedData.runChecks ?? null, taskHref(taskId), landedOf(presentedData), data.base ?? null);
+    // A conversation about an older version still follows the current task. Its
+    // approval is always read without a nonce, even alongside an open form.
+    const focus = taskChatFocus(family?.root.id ?? taskId, runtime.clock(), who, {
+      mintNonce: false, ...(problem === null && data.nonce === "" && pageReadsOf(runtime.store) !== null ? { current: data } : {}),
+    });
+    const docked = focus === null ? null : runtime.dockedConversation(who, focus, null, runtime.clock(), taskHref(focus.id));
+    const rootId = family?.root.id ?? taskId;
+    const live = who.via === "cookie" ? {
+      room: `task:${encodeURIComponent(rootId)}`,
+      at: (() => { try { return taskFingerprint(runtime.store, rootId, runtime.clock()); } catch { return null; } })(),
+    } : null;
+    const ship = shipViewOf(shipChecksForTask(runtime.store, rootId), runtime.clock());
+    const release = releaseStepsViewOf(releaseProgressFor(runtime.store, rootId), runtime.clock());
+    const machine = machineChecked(runtime.store, taskId);
+    const words = machine ? machineCheckWords(runtime.store, taskId, data.liveRunId ?? null, release ?? null, runtime.clock()) : null;
+    return {
+      data: presentedData, rootId, family, extras, chrome, docked, live, mergeReady, ship, release, machine, words,
+      browser: who.via === "cookie", approver: who.role === "approver", localOwner: who.via === "cookie" && who.authority === "local-owner",
+      refreshSeconds: runtime.liveRefreshSeconds(),
+    } as const;
+  }
+
+  type TaskPage = NonNullable<ReturnType<typeof loadTaskPage>>;
+
+  function renderTaskPage(page: TaskPage): Screen {
+    const { data, rootId, family, extras, chrome, docked, live, mergeReady, ship, release, machine, words, refreshSeconds } = page;
+    const firstView = buildTaskView(data);
     const sensitive =
-      (presentedData.pullRequest?.view?.canMerge === true && !(who.via === "cookie" && who.authority === "local-owner")) ||
+      (data.pullRequest?.view?.canMerge === true && !page.localOwner) ||
       (firstView.approve != null && !firstView.approve.facts.passwordless) ||
       firstView.lead.some(b =>
         (b.key === "plan-revisions" && b.ledger.pending?.requiresPassword === true) ||
         (b.key === "mirror" && b.reopenAction !== null),
       );
-    const builtView = sensitive ? buildTaskView({ ...presentedData, degraded: "sensitive" }) : firstView;
-    const focus = taskChatFocus(family?.root.id ?? taskId, runtime.clock(), who, { mintNonce: false });
-    const docked = focus === null ? null : runtime.dockedConversation(who, focus, null, runtime.clock(), taskHref(focus.id));
-    const decide = extras.decide === true && who.via === "cookie" && who.role === "approver"
+    const builtView = sensitive ? buildTaskView({ ...data, degraded: "sensitive" }) : firstView;
+    const decide = extras.decide === true && page.browser && page.approver
       && builtView.approval?.kind === "sheet" && builtView.approval.decision != null && builtView.approve != null
       ? {
           decision: builtView.approval.decision,
@@ -1040,20 +1077,13 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
       ...builtView,
       ...(decide === null ? {} : { decide }),
       ...(docked === null ? {} : { tabs: [] }),
-      ...(who.role === "approver" ? {} : { chatHref: null }),
-      ...(who.via === "cookie" ? { live: { room: `task:${encodeURIComponent(family?.root.id ?? taskId)}`, at: (() => { try { return taskFingerprint(runtime.store, family?.root.id ?? taskId, runtime.clock()); } catch { return null; } })() } } : {}),
+      ...(page.approver ? {} : { chatHref: null }),
+      ...(live === null ? {} : { live }),
     };
-    const tab = extras.tab ?? "plan";
-    taskView = onePageView(taskView, family, presentedData.family?.runs ?? data.runs.map(run => ({ ...run, taskId: data.task.id })), { ...extras, tab });
-    const rootId = family?.root.id ?? taskId;
-    taskView = {
-      ...taskView,
-      ship: shipViewOf(shipChecksForTask(runtime.store, rootId), runtime.clock()),
-      release: releaseStepsViewOf(releaseProgressFor(runtime.store, rootId), runtime.clock()),
-      mergeReady,
-    };
-    if (machineChecked(runtime.store, taskId)) {
-      const words = machineCheckWords(runtime.store, taskId, data.liveRunId ?? null, taskView.release ?? null, runtime.clock());
+    const runs = data.family?.runs ?? data.runs.map(run => ({ ...run, taskId: data.task.id }));
+    taskView = onePageView(taskView, family, runs, { ...extras, tab: extras.tab ?? "plan" });
+    taskView = { ...taskView, ship, release, mergeReady };
+    if (machine) {
       const card = taskView.status;
       if (words !== null && card !== null && card.status.headline === "Building") taskView.status = { ...card, status: { ...card.status, sentence: words } };
       taskView.activity = null;
@@ -1069,12 +1099,12 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
         version: taskView.version, status: null, approval: null, lead: [], facts: [], sections: [], manage: [], cancel: null, thread: [],
         tab: "result", result: taskView.result ?? null, historical, more: [{ group: "share", label: "Copy link", kind: "copy" }],
       };
-      return runtime.sendScreen(response, status, {
+      return {
         title: `task · ${data.task.id}`,
         chrome,
-        ...(sensitive ? { sensitive: true } : { refreshSeconds: runtime.liveRefreshSeconds(), functional: { script: "", app: [{ kind: "result" }] } }),
+        ...(sensitive ? { sensitive: true } : { refreshSeconds, functional: { script: "", app: [{ kind: "result" }] } }),
         workspace: { view },
-      });
+      };
     }
     if (extras.recordPack != null) {
       taskView.sections = [
@@ -1082,10 +1112,10 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
         { id: "record", title: "Record", content: { kind: "record", pack: extras.recordPack }, open: true, count: null },
       ];
     }
-    return runtime.sendScreen(response, status, {
+    return {
       title: `task · ${data.task.id}`,
       chrome,
-      ...(sensitive ? { sensitive: true } : { refreshSeconds: runtime.liveRefreshSeconds() }),
+      ...(sensitive ? { sensitive: true } : { refreshSeconds }),
       ...(() => {
         if (sensitive) return {};
         const liveRunId = data.liveRunId ?? null;
@@ -1102,7 +1132,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
         view: taskView,
         ...(docked === null ? {} : { conversation: docked }),
       },
-    });
+    };
   }
 
   /** Shared by task controls and chat proposals; both callers authorize the task first. */

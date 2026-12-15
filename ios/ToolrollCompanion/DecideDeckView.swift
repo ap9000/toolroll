@@ -347,6 +347,8 @@ struct DecideDeckView: View {
         }
         .padding(12)
         .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        // A container, so Undo keeps its own name inside the bar.
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("deck.undoBar")
     }
 

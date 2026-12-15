@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { spendRows } from "./spend-report.js";
 import { openStore, type Store } from "./store.js";
 import { fileTaskProposal } from "./proposal.js";
 import { prepareSharedAction } from "./chat-actions.js";
@@ -419,10 +420,10 @@ describe("Lead instant solo actions and Direct Chat tools", () => {
     }
   });
 
-  test("sweepStaleLeadTurns clears unknown spend only for a turn whose recorded billing proves a subscription", () => {
+  test("a swept lead step preserves billing evidence and admits another message within the limits", () => {
     let clock = new Date(T0.getTime() + 120_000);
     /** One started lead step on this route, its deadline passed by the next sweep. */
-    const startedStep = (credentialKey: string, provider: "codex-subscription" | "claude-subscription" | "anthropic-api", metered: boolean) => {
+    const startedStep = (credentialKey: string, provider: "gemini-subscription" | "claude-subscription" | "anthropic-api", metered: boolean) => {
       const session = store.mintLeadSession({ approver: who.name, approverGeneration: who.generation, credentialKey, ceilingMicrousd: metered ? 5_000_000 : 0, ceilingDigest: who.ceilingDigest, termsDigest: "t".repeat(64) }, clock);
       const thread = store.openLeadThread(who.name, who.ceilingDigest, clock).thread;
       const turnInput = { approver: who.name, session, thread: thread.id, credentialKey, reservedMicrousd: metered ? 500_000 : 0, dailyTurns: 100, weeklyCeilingMicrousd: metered ? 5_000_000 : 0, deadlineMs: 30_000, provider };
@@ -433,41 +434,45 @@ describe("Lead instant solo actions and Direct Chat tools", () => {
       const step = store.openLeadStep({ leadTurn: turn.id, generation: started.generation, approver: who.name, credentialKey, provider, model: metered ? "claude-sonnet-4-6" : "gpt-6-astra", deadlineMs: 30_000 }, clock);
       if (!step.ok) throw new Error(step.reason);
       expect(store.startChatTurn(step.id, clock).ok).toBe(true);
-      return { step: step.id, thread: thread.id, again: () => store.openLeadTurn(turnInput, clock) };
+      return { step: step.id, session, again: (weeklyCeilingMicrousd = turnInput.weeklyCeilingMicrousd) => store.openLeadTurn({ ...turnInput, weeklyCeilingMicrousd }, clock) };
     };
     const sweep = () => { clock = new Date(clock.getTime() + 120_000); return store.sweepStaleLeadTurns(clock); };
-    const lastWords = (thread: number) => { const said = store.listLeadMessages(thread, 20); return said[said.length - 1]!.text; };
-
-    // 1. A subscription-labelled route whose turn recorded no billing: the CLI may have billed an API key it found
-    //    itself, so the crash keeps its unknown spend for a person to acknowledge.
-    const unproved = startedStep("sub:codex-subscription", "codex-subscription", false);
+    const unproved = startedStep("sub:gemini-subscription", "gemini-subscription", false);
     expect(sweep()).toBe(1);
-    expect(store.getChatTurn(unproved.step)).toMatchObject({ state: "failed", unknownSpend: true });
-    expect(store.latchedChatTurns("sub:codex-subscription")).toHaveLength(1);
-    expect(lastWords(unproved.thread)).toContain("cost isn't known");
-    expect(unproved.again()).toEqual({ ok: false, reason: "latched" });
+    expect(store.getChatTurn(unproved.step)).toMatchObject({ state: "failed", unknownSpend: true, reservedMicrousd: 0, settledMicrousd: null });
+    expect(store.getLeadSession(unproved.session)?.spentMicrousd).toBe(0);
+    expect(unproved.again().ok).toBe(true);
+    sweep();
 
-    // 2. A turn whose own recorded billing says subscription settles at zero without latching.
     const proved = startedStep("sub:claude-subscription", "claude-subscription", false);
     store.handle.prepare("UPDATE chat_turn SET billing_reported = 'subscription' WHERE id = ?").run(proved.step);
     expect(sweep()).toBe(1);
     expect(store.getChatTurn(proved.step)).toMatchObject({ state: "failed", unknownSpend: false, settledMicrousd: 0 });
-    expect(store.latchedChatTurns("sub:claude-subscription")).toHaveLength(0);
-    expect(lastWords(proved.thread)).not.toContain("cost isn't known");
     expect(proved.again().ok).toBe(true);
+    sweep();
 
-    // 3. A subscription-labelled turn whose recorded billing says an API key latches like a metered one.
     const keyed = startedStep("sub:claude-key", "claude-subscription", false);
     store.handle.prepare("UPDATE chat_turn SET billing_reported = 'api-key' WHERE id = ?").run(keyed.step);
     sweep();
     expect(store.getChatTurn(keyed.step)!.unknownSpend).toBe(true);
 
-    // 4. A metered API turn still latches.
     const api = startedStep("api:anthropic-test", "anthropic-api", true);
-    sweep();
-    expect(store.getChatTurn(api.step)!.unknownSpend).toBe(true);
-    expect(store.latchedChatTurns("api:anthropic-test")).toHaveLength(1);
-    expect(api.again()).toEqual({ ok: false, reason: "latched" });
+    expect(sweep()).toBe(1);
+    expect(store.getChatTurn(api.step)).toMatchObject({ unknownSpend: true, reservedMicrousd: 0 });
+    expect(store.getLeadSession(api.session)?.spentMicrousd).toBe(500_000);
+    expect(store.chatWeeklySpendMicrousd("api:anthropic-test", clock)).toBe(500_000);
+    expect(store.monthSpend(clock).items.filter(i => i.microusd)).toMatchObject([{ microusd: 500_000, source: "estimated" }]);
+    const rows = spendRows(store.handle, T0.toISOString(), clock.toISOString());
+    expect(rows.filter(r => r.charge).map(r => r.charge)).toEqual([{ microusd: 500_000, basis: "estimated" }]);
+    expect(rows.find(r => r.ref === `chat_turn:${unproved.step}`)).toMatchObject({ billing: "unproved", amount: null, charge: null });
+    expect(rows.find(r => r.ref === `chat_turn:${keyed.step}`)?.billing).toBe("api-key");
+    expect(api.again(500_000)).toEqual({ ok: false, reason: "over-budget" });
+    store.setBudget({ scope: "installation", key: "", limitMicrousd: 999_999, hardStop: true }, "alex", clock);
+    expect(api.again(1_000_000)).toEqual({ ok: false, reason: "monthly-budget" });
+    store.setBudget({ scope: "installation", key: "", limitMicrousd: 1_000_001, hardStop: true }, "alex", clock);
+    expect(api.again(1_000_000).ok).toBe(true);
+    expect(store.openChatTurn({ approver: "bea", credentialKey: "api:anthropic-test", provider: "anthropic-api", model: "m",
+      reservedMicrousd: 1, dailyTurns: 10, weeklyCeilingMicrousd: 1_000_000, deadlineMs: 30_000 }, clock)).toMatchObject({ reason: "over-budget" });
   });
 
   test("get_direct_chat_diff inspects clone changes and Ship readiness, and propose_direct_chat ship drafts a 1-click Ship handoff card", () => {

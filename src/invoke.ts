@@ -48,7 +48,7 @@ import {
 } from "./run-host.js";
 import { activeEngineClient, OwnEngine, registerRunHostLaunch } from "./engine-launch.js";
 import { processStart, type ProcessProbe } from "./runner-process.js";
-import { underStopWatch } from "./task-control.js";
+import { stopWords, underStopWatch } from "./task-control.js";
 import { childDatabaseEnv, isolatedChildDatabase, removeChildDatabase as removeAgentDatabase } from "./child-database.js";
 import { checkoutResourceEnv, readVerifiedCheckoutResources, trustedCheckoutDbDir } from "./checkout-resources.js";
 import { RunSignInError, noToolsArgs, prepareRunTools, relayToolAddresses, type ToolContainment, type ToolLaunchArgs } from "./project-tools.js";
@@ -196,7 +196,7 @@ export type InvokeResult =
  */
 export type LaunchNetwork = { policy: NetworkProfile } | { via: number[] };
 
-/** Thrown by `invokeAgent` ONLY when the worker stops to hand off live run hosts during an update. Callers exit
+/** Thrown when a worker leaves a host for adoption, including when shutdown cannot prove exit. Callers exit
  * cleanly without finishing the run, releasing the claim, or removing the worktree. */
 export class RunHostHandedOff extends Error {
   readonly runId: number;
@@ -224,6 +224,8 @@ const PI_RENEWAL_ENV = "TOOLROLL_RUN_HOST_PI_RENEWAL_SECRET";
 function currentRuntimeDist(): string {
   return dirname(fileURLToPath(import.meta.url));
 }
+
+export const HOST_EXIT_GRACE_MS = 2_000;
 
 /**
  * When a detached run host crashes while its agent or another witnessed/owned process still survives,
@@ -256,7 +258,7 @@ async function waitForHostCustody(
     if (options.shouldHandoff?.() === true) {
       throw new RunHostHandedOff(runId, hostDir);
     }
-    if (options.shouldStop?.() === true) {
+    if (options.shouldStop?.() === true || store.workerShutdown) {
       if (stopSeenAt === null) stopSeenAt = Date.now();
       if (Date.now() - stopSeenAt >= stopGraceMs) {
         throw new RunHostHandedOff(runId, hostDir);
@@ -423,10 +425,6 @@ export async function invokeAgent(
       observeClaudeBilling(adoptBillingSeen, event);
       options.onStreamEvent?.(event);
     };
-    const shouldStopAdoptRun = () => {
-      const stop = store.applicableStopFor(runId);
-      return stop === null ? null : `stopped by ${stop.requestedBy}`;
-    };
     const engineOwned = isEngineOwnedHost(store, runId);
     const tailed = engineOwned
       ? await superviseRunHost(stateDir, adoptRecord, {
@@ -434,16 +432,14 @@ export async function invokeAgent(
         ...(store.databaseFile() === null ? {} : { databaseFile: store.databaseFile()! }),
         alreadyRegistered: true,
         resumeFromCursor: true,
-        ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
-        shouldStopRun: shouldStopAdoptRun,
+        ...hostStopControls(store, runId, options.shouldHandoff),
         onSessionId: onAdoptSessionId,
         onStreamEvent: onAdoptStreamEvent,
       }, adoptRecord.lastSeq)
       : await tailLegacyRunHost(stateDir, adoptRecord, {
         ...legacyRunHostCustodyCallbacks(store, runId, clock, adoptRecord, adoptRecord.lastSeq),
-        ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
+        ...hostStopControls(store, runId, options.shouldHandoff),
         confirmHandoff: info => confirmLegacyHandoff(store, stateDir, adoptRecord, info.lastSeq, clock()),
-        shouldStopRun: shouldStopAdoptRun,
         ...(options.hostProbe === undefined ? {} : { probe: options.hostProbe }),
         onSessionId: onAdoptSessionId,
         onStreamEvent: onAdoptStreamEvent,
@@ -477,7 +473,7 @@ export async function invokeAgent(
     await waitForHostCustody(store, runId, adoptRecord.hostDir, clock, {
       ...(options.shouldHandoff === undefined ? {} : { shouldHandoff: options.shouldHandoff }),
       ...(options.shouldStop === undefined ? {} : { shouldStop: options.shouldStop }),
-      stopGraceMs: 2_000,
+      stopGraceMs: HOST_EXIT_GRACE_MS,
     });
     // Behind an update's activation gate the record stays until the update commits: if it rolls back, the restored
     // database still has this run open and the old worker closes it out from the same exit record.
@@ -553,6 +549,8 @@ export async function invokeAgent(
       && adoptSessionProblem === null
       && !(adoptResult.code === 0 && adoptEnvelope.structuralTerminal?.failed === true);
     store.stampTerminalClass(runId, adoptAuthMode, adoptTerminalClass === "usage-exhausted" && !adoptProtocolClean ? "not-exhausted" : adoptTerminalClass);
+    // A stop may have taken effect after the previous worker gave up waiting for exit proof.
+    if (adoptExit.stopped) return { kind: "refused", reason: "stopped", diagnostic: stopWords(store, runId, run.worktree, "Toolroll stopped the agent."), providerVersion: adoptInv?.providerVersion ?? null };
     if (adoptEnvelope.protocolError !== null) {
       return { kind: "refused", reason: "provider-protocol", providerVersion: adoptInv?.providerVersion ?? null, diagnostic: adoptEnvelope.protocolError, finalMessage: adoptEnvelope.finalMessage };
     }
@@ -1554,11 +1552,7 @@ export async function invokeAgent(
           engine: runEngine,
           databaseFile: databaseFileForHost,
           alreadyRegistered: true,
-          ...(launchShouldHandoff === undefined ? {} : { shouldHandoff: launchShouldHandoff }),
-          shouldStopRun: () => {
-            const stop = store.applicableStopFor(runId);
-            return stop === null ? null : `stopped by ${stop.requestedBy}`;
-          },
+          ...hostStopControls(store, runId, options.shouldHandoff),
           onSessionId: id => {
             const normalized = transportSessionId(id);
             if (normalized === null) return;
@@ -1597,7 +1591,7 @@ export async function invokeAgent(
           await waitForHostCustody(store, runId, hostDir, clock, {
             ...(launchShouldHandoff === undefined ? {} : { shouldHandoff: launchShouldHandoff }),
             ...(launchShouldStop === undefined ? {} : { shouldStop: launchShouldStop }),
-            stopGraceMs: 2_000,
+            stopGraceMs: HOST_EXIT_GRACE_MS,
           });
         } catch (err) {
           if (err instanceof RunHostHandedOff) handedOff = true;
@@ -2856,4 +2850,22 @@ export async function canvasServerFence(store: Store, repo: string, own: string,
     readDeny: store.projectSandbox(repo).readDeny.map(one => readDenyPath(one, home)),
     network: { mode: "allowlist", loopback: "proxy-only", proxyPort: 0, brokerPorts: [], socketRoots: [], listenPort: port },
   });
+}
+
+/** Shared by new launches, adopted runs and hosts whose role requires immediate hand-back. */
+export function hostStopControls(store: Store, runId: number, handoff?: () => boolean, fallback: string | null = null) {
+  const startedAt = performance.now();
+  const shouldHandoff = () => store.workerShutdown?.handoff === true || handoff?.() === true;
+  return {
+    shouldHandoff,
+    shutdownDeadline: () => {
+      const at = store.workerShutdown?.hardAt;
+      return at === undefined ? undefined : Math.max(at, startedAt) + 8_000;
+    },
+    shouldStopRun: () => {
+      const stop = store.applicableStopFor(runId);
+      if (stop !== null) return `stopped by ${stop.requestedBy}`;
+      return store.workerShutdown?.hardAt === undefined ? fallback : "Toolroll is stopping";
+    },
+  };
 }

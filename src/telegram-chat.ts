@@ -48,7 +48,7 @@ import { LEAD_MESSAGE_MAX_CHARS } from "./lead.js";
 import { TYPED_START_STARTED } from "./lead-doors.js";
 import { LEAD_SAY_KIND, enqueueLeadLapses, leadSayEarlier, leadSayText, leadSubjectOf } from "./lead-voice.js";
 import { checkedChunks, guardTelegram, outboundPrivate, privateValue, safeWords, taskSubject, type OutboundSubject } from "./outbound-privacy.js";
-import { ceilingDigestOf, verifyApproverStanding } from "./principal.js";
+import { ceilingDigestOf, matchesCeiling, verifyApproverStanding } from "./principal.js";
 import { renderReply, shapeReplyParts, telegramReply, type TelegramEntity } from "./reply-shape.js";
 import { isShotsKind, resultShotsFor, type ResultShot } from "./result-shots.js";
 import {
@@ -160,8 +160,8 @@ async function telegramChannelProblem(
   if (store.accountOf(binding.approver)?.role !== "approver") return "the paired account is no longer an approver";
   const repos = telegramConversationRepos(store, binding.approver, registry);
   const same = "repos" in expected
-    ? repos.length === expected.repos.length && repos.every((one, index) => one === expected.repos[index])
-    : ceilingDigestOf(repos) === expected.ceilingDigest;
+    ? ceilingDigestOf(repos) === ceilingDigestOf(expected.repos)
+    : matchesCeiling(repos, expected.ceilingDigest);
   return same ? null : "the connected projects changed";
 }
 
@@ -217,7 +217,7 @@ function viewKeyboard(phoneOrigin: (() => string | null) | undefined, view: Quie
 
 function decideOfferFor(store: Store, binding: TelegramBinding, target: DecideTarget | null | undefined, projects: readonly string[], now: Date, root?: string): DecideOffer | null {
   if (target === null || target === undefined) return null;
-  const principal = verifyApproverStanding(store, binding.approver, binding.approverGeneration, telegramConversationRepos(store, binding.approver, projects));
+  const principal = verifyApproverStanding(store, binding.approver, binding.approverGeneration, telegramConversationRepos(store, binding.approver, projects), "personal");
   return principal.ok ? decideOffer(store, target, principal.who, now, "telegram", root) : null;
 }
 
@@ -353,7 +353,7 @@ async function deliverOne(
     let body = alreadyAccepted ? "This result already has recorded human acceptance. No further acceptance is needed." : notification.body;
     let current = true;
     if (notification.kind === "acceptance-ready" && !alreadyAccepted && notification.taskId !== null && notification.run !== null) {
-      const principal = verifyApproverStanding(store, binding.approver, binding.approverGeneration, telegramConversationRepos(store, binding.approver, projects));
+      const principal = verifyApproverStanding(store, binding.approver, binding.approverGeneration, telegramConversationRepos(store, binding.approver, projects), "personal");
       if (!principal.ok) return { ok: false, error: "Current acceptance evidence access could not be verified" };
       const packet = acceptanceEvidenceText(store, principal.who, evidenceRoot, notification.taskId, notification.run);
       if (!packet.ok) { body = `Acceptance evidence unavailable: ${packet.message}`; current = false; }
@@ -1019,7 +1019,7 @@ export async function processTelegramConversations(args: TurnArgs & { signal?: A
           if (limitedUntil > now.toISOString()) { defer(new Date(limitedUntil), "Telegram asked for a pause"); return false; }
           let registry: readonly string[] | null = null;
           try { registry = await readProjects(); } catch { registry = null; }
-          const problem = registry === null ? UNREADABLE_REGISTRY : await telegramChannelProblem(store, { botId, bindingId: binding.id, approverGeneration: binding.generation, ceilingDigest: session.ceilingDigest }, async () => registry!);
+          const problem = registry === null ? UNREADABLE_REGISTRY : await telegramChannelProblem(store, { botId, bindingId: binding.id, approverGeneration: binding.generation, ceilingDigest: state.replyCeiling(botId, row.id, session.ceilingDigest) }, async () => registry!);
           if (problem === UNREADABLE_REGISTRY) { defer(new Date(clock().getTime() + PART_RETRY_MS[0]), problem); return false; }
           if (problem !== null) {
             report.problems.push(`telegram chat reply for update ${row.updateId} was not sent: ${problem}`);

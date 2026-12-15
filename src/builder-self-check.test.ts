@@ -9,132 +9,14 @@
  *    is recorded explicitly as failed/conflict — never retried a second time, never silent.
  */
 import { openHarnessProblems } from "./harness-problems.js";
-import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { describe, expect, test } from "vitest";
 import { build, type Runner } from "./builder.js";
-import { quickVerifyKey, setProjectCheckLevel } from "./check-levels.js";
-import { acquire } from "./claim.js";
 import { readVerifiedArtifact } from "./evidence.js";
 import { parseHandoffResult } from "./result-evidence-readers.js";
-import { register } from "./runner.js";
-import { addApprover, approve, propose } from "./scope.js";
-import { openStore } from "./store.js";
 import { wholeChangeBaseOf } from "./task-base.js";
-import { allowWhereUnfenced } from "../test/unfenced-test-support.js";
-
-const OK = { code: 0, stdout: "", stderr: "", timedOut: false, notFound: false };
-const T0 = new Date("2026-12-11T05:00:00.000Z");
-
-const dirs: string[] = [];
-afterEach(() => {
-  for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
-});
-
-function gitIn(dir: string) {
-  return (...args: string[]): string =>
-    execFileSync("git", ["-C", dir, ...args], {
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        GIT_AUTHOR_NAME: "Test",
-        GIT_AUTHOR_EMAIL: "test@example.invalid",
-        GIT_COMMITTER_NAME: "Test",
-        GIT_COMMITTER_EMAIL: "test@example.invalid",
-      },
-    }).trim();
-}
-
-function makeFixture(taskId: string, opts: { quickCommand?: string; checkLevel?: "quick" | "full" | "off" } = {}) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "so-self-check-")));
-  dirs.push(dir);
-  const repo = join(dir, "repo");
-  const wt = join(dir, "wt");
-  const evidence = join(dir, "evidence");
-  execFileSync("git", ["init", "-q", "-b", "main", repo]);
-  const repoSh = gitIn(repo);
-  repoSh("config", "user.name", "Test");
-  repoSh("config", "user.email", "test@example.invalid");
-  writeFileSync(join(repo, "names.ts"), "export const name = \"old\";\n");
-  writeFileSync(join(repo, "names.test.ts"), "// names test\n");
-  repoSh("add", "-A");
-  repoSh("commit", "-q", "-m", "init");
-  repoSh("worktree", "add", "-q", "-b", "feat/a", wt, "main");
-  const sh = gitIn(wt);
-
-  const store = allowWhereUnfenced(openStore(":memory:"));
-  for (const phase of ["build", "plan", "review"] as const) {
-    store.setPhaseConfig("installation", phase, "claude", "sonnet", "test", T0);
-  }
-  const added = addApprover(store, "alex", T0);
-  if (!added.ok) throw new Error("approver bootstrap failed");
-  store.createTask({ id: taskId, title: "Update names module" }, T0);
-  const taskRef = store.refFor("built-in", taskId).id;
-  register(store, { name: "builder-1", host: "h", capacity: 4, repos: [repo], now: T0, newToken: () => "tok-b1" });
-  store.placeTask(taskRef, repo);
-  store.saveWorktree({
-    path: wt,
-    repo,
-    branch: "feat/a",
-    runner: "builder-1",
-    taskRef,
-    createdAt: T0.toISOString(),
-    leasedAt: T0.toISOString(),
-    releasedAt: null,
-    verified: true,
-  });
-  propose(store, {
-    taskId,
-    goal: "Update names module cleanly",
-    acceptance: [{ id: "c1", statement: "names.ts exports the new name", how: null, evidence: ["check"] }],
-    now: T0,
-  });
-  approve(store, taskId, "alex", T0, store.getScope(taskId)!.digest, added.token);
-  if (opts.quickCommand !== undefined) {
-    store.setVerifyCommand({ repo: quickVerifyKey(repo), command: opts.quickCommand, timeoutMs: 30_000, approvedBy: "alex" }, T0);
-  }
-  if (opts.checkLevel !== undefined) {
-    setProjectCheckLevel(store, repo, opts.checkLevel, "alex", T0);
-  }
-  acquire(store, taskRef, "builder-1", { token: "tok-b1", now: T0, ttlMs: 60 * 60_000, newLeaseId: () => "lease-sc" });
-  const authority = store.routeAuthorityFor(taskRef, "builder");
-  const runId = store.startRun({
-    taskRef,
-    leaseId: "lease-sc",
-    runner: "builder-1",
-    branch: "feat/a",
-    worktree: wt,
-    now: T0,
-    ...(authority !== null && authority.ok ? { route: authority.stamp } : {}),
-  });
-
-  const moveMain = (file: string, body: string): string => {
-    const blob = execFileSync("git", ["-C", wt, "hash-object", "-w", "--stdin"], { input: body, encoding: "utf8" }).trim();
-    const existing = sh("ls-tree", "main")
-      .split("\n")
-      .filter(line => !line.endsWith(`\t${file}`))
-      .join("\n");
-    const treeInput = existing === "" ? `100644 blob ${blob}\t${file}\n` : `${existing}\n100644 blob ${blob}\t${file}\n`;
-    const tree = execFileSync("git", ["-C", wt, "mktree"], { input: treeInput, encoding: "utf8" }).trim();
-    const commit = sh("commit-tree", tree, "-p", sh("rev-parse", "main"), "-m", `main updates ${file}`);
-    sh("update-ref", "refs/heads/main", commit);
-    return commit;
-  };
-
-  const handoffOf = (id: number) => {
-    const artifact = store.artifactsFor(id).find(one => one.kind === "handoff")!;
-    const read = readVerifiedArtifact(evidence, artifact);
-    if (!read.ok) throw new Error(read.problem);
-    return JSON.parse(read.content.toString("utf8")) as Record<string, unknown> & { selfCheck?: Record<string, unknown> };
-  };
-
-  return { store, taskRef, runId, wt, evidence, sh, moveMain, handoffOf };
-}
-
-const promptOf = (args: readonly string[]): string => args[args.indexOf("-p") + 1] ?? "";
-const doneFrom = (prompt: string): string => /STANDING-ORDERS-DONE-[0-9a-f]{16}\.json/.exec(prompt)![0];
+import { OK, T0, doneFrom, gitIn, makeFixture, promptOf } from "../test/build-checkout.js";
 
 describe("builder self-check on current main", () => {
   test("merges trusted current main (ignoring refs moved by the agent), runs the approved quick check, and records pass + main SHA on handoff", async () => {

@@ -37,8 +37,8 @@ function leadTurnContext(store: Store, context: LeadQueueContext | null, names: 
 }
 
 /** Refusals before admission that wait (with their words) rather than end the message: what wakes each one is in its
- * stamp (a turn ends, the day or week or month rolls, the cost is confirmed, a budget is raised). */
-const WAITS = new Set(["concurrent", "backlog", "daily-cap", "over-budget", "monthly-budget", "latched"]);
+ * stamp (a turn ends, the day or week or month rolls, a budget is raised). */
+const WAITS = new Set(["concurrent", "backlog", "daily-cap", "over-budget", "monthly-budget"]);
 const UPDATE_WAIT = "Waiting: Toolroll is updating. It runs once the update is done.";
 
 export type PersonalQueueRuntimeOptions = {
@@ -92,20 +92,19 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
     const live = store.handle.prepare("SELECT id, state FROM mate_turn WHERE approver = ? AND state IN ('queued','running') ORDER BY id").all(row.approver);
     const liveChat = store.handle.prepare("SELECT id, state FROM chat_turn WHERE approver = ? AND state IN ('queued','running') ORDER BY id").all(row.approver);
     const session = store.getLeadSession(row.session);
-    const latched = store.handle.prepare("SELECT COUNT(*) AS n FROM chat_turn WHERE approver = ? AND unknown_spend = 1 AND acknowledged_at IS NULL").get(row.approver);
     return createHash("sha256").update(JSON.stringify([live, liveChat, store.chatTurnsToday(row.approver, now), session?.spentMicrousd ?? null,
-      session?.ceilingMicrousd ?? null, latched?.["n"] ?? 0, updateAdmissionPaused(store.raw()), options.provider(row.context?.project ?? null)?.config ?? null, Math.floor(now.getTime() / 60_000)])).digest("hex");
+      session?.ceilingMicrousd ?? null, updateAdmissionPaused(store.raw()), options.provider(row.context?.project ?? null)?.config ?? null, Math.floor(now.getTime() / 60_000)])).digest("hex");
   }
 
   /** The person as the row was sent: same generation, same session (live, theirs), same projects. Null: it can't run. */
   function standing(row: LeadQueueRow): { ok: true; who: ReturnType<typeof verifiedWho> } | { ok: false; why: string } {
     const session = store.getLeadSession(row.session);
     if (session === null || session.endedAt !== null || session.approver !== row.approver) return { ok: false, why: "Not sent: this conversation ended before it ran." };
-    const verified = verifyApproverStanding(store, row.approver, row.approverGeneration, options.admittedReposFor(row.approver));
+    const verified = verifyApproverStanding(store, row.approver, row.approverGeneration, options.admittedReposFor(row.approver), "personal");
     if (!verified.ok) return { ok: false, why: "Not sent: your access changed before it ran." };
-    if (verified.who.ceilingDigest !== row.ceilingDigest || session.ceilingDigest !== row.ceilingDigest) return { ok: false, why: "Not sent: your projects changed before it ran." };
+    if (session.approverGeneration !== row.approverGeneration || !verified.who.acceptsCeiling(row.ceilingDigest) || !verified.who.acceptsCeiling(session.ceilingDigest)) return { ok: false, why: "Not sent: your projects changed before it ran." };
     const thread = store.getLeadThread(row.thread);
-    if (thread === null || thread.closedAt !== null) return { ok: false, why: "Not sent: this conversation was closed before it ran." };
+    if (thread === null || thread.approver !== row.approver || !verified.who.acceptsHistory(thread.ceilingDigest) || thread.closedAt !== null) return { ok: false, why: "Not sent: this conversation was closed before it ran." };
     // A phone message (ADR 0006) runs only while its iPhone still stands; a phone row without provenance fails closed.
     if (row.origin === "phone" && !phoneOriginStands(store, row.message)) return { ok: false, why: PHONE_ORIGIN_GONE };
     if (row.context !== null && !options.contextStands(row.approver, row.context)) return { ok: false, why: "Not sent: the task it was about is no longer available." };
@@ -150,7 +149,8 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
         // Before every step: still this claim, still this person at this generation and session, still the same projects.
         revalidate: async () => {
           if (holding()) { held = true; return { ok: false as const, reason: "access-changed" as const }; }
-          return queue.current(claim) && standing(claim).ok ? { ok: true as const } : { ok: false as const, reason: "access-changed" as const };
+          const current = standing(claim);
+          return queue.current(claim) && current.ok && current.who.ceilingDigest === proof.who.ceilingDigest ? { ok: true as const } : { ok: false as const, reason: "access-changed" as const };
         },
         ...(options.fetcher === undefined ? {} : { fetcher: options.fetcher }),
         ...(options.subscriptionRunner === undefined ? {} : { subscriptionRunner: options.subscriptionRunner }),
@@ -164,7 +164,7 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
         return;
       }
       // After admission: settled from the turn's record; an unknown outcome is never sent again.
-      queue.finish(claim, { status: "unknownSpend" in outcome && outcome.unknownSpend ? "uncertain" : "failed", error: outcome.message, ...("turn" in outcome ? { turnId: outcome.turn } : {}) }, clock());
+      queue.finish(claim, { status: "failed", error: outcome.message, ...("turn" in outcome ? { turnId: outcome.turn } : {}) }, clock());
     } catch {
       queue.finish(claim, { status: "uncertain", error: "Delivery could not be confirmed. Nothing was sent again." }, clock());
     } finally {

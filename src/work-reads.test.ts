@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
 import { prefetchResultRuns, workCountsByProject, workIndexPage, workStateRows } from "./work-index.js";
-import { WORK_READ_REUSE_MS, outsideWorkReads, readerOf, withWorkReads, workReadsOf } from "./work-reads.js";
+import { WORK_READ_REUSE_MS, outsideWorkReads, readerOf, withPageSnapshot, withWorkReads, workReadsOf } from "./work-reads.js";
 import { addApprover } from "./scope.js";
 import type { WorkSummaryAccess } from "./work-summary.js";
 import { LEAD_CLAIMED } from "./lead-voice.js";
@@ -42,6 +42,22 @@ const temps = (store: Store) => store.handle.prepare("SELECT name FROM sqlite_te
   .filter(name => store.handle.prepare(`SELECT 1 AS hit FROM temp."${name}" LIMIT 1`).get() !== undefined);
 const tempSchema = (store: Store) => Number(store.handle.prepare("PRAGMA temp.schema_version").get()?.["schema_version"]);
 const page = (store: Store, access: WorkSummaryAccess = operator, at: Date = now) => workIndexPage(store, at, access, { view: "all", limit: 40 });
+
+test("a page sees one committed version even for a row it first reads after another connection writes", () => {
+  const store = world();
+  const writer = openStore(join(dir!, "orders.db"));
+  stores.push(writer);
+  withPageSnapshot(store, () => {
+    const reader = readerOf(store);
+    expect(reader.getTask("a")?.state).toBe("queued");
+    writer.handle.prepare("UPDATE task SET state = 'cancelled' WHERE id IN ('a', 'b')").run();
+    expect(reader.getTask("b")?.state).toBe("queued");
+  });
+  withPageSnapshot(store, () => {
+    expect(readerOf(store).getTask("a")?.state).toBe("cancelled");
+    expect(readerOf(store).getTask("b")?.state).toBe("cancelled");
+  });
+});
 
 test("a read wrapper shares its database's process owner and keeps other databases separate", () => {
   const first = openStore(":memory:"), second = openStore(":memory:");
@@ -410,4 +426,11 @@ test("stopping retries reads as the workbench's On hold; other holds keep their 
   expect(page(store).items.find(item => item.rootId === "a")?.status).toMatchObject({ label: "On hold", detail: "you stopped retrying" });
   store.holdOwned({ taskRef: store.refFor("built-in", "b").id, ownerKind: "operator", ownerId: "alex", reason: "Waiting for the design review", until: null }, now);
   expect(page(store).items.find(item => item.rootId === "b")?.status.label).not.toBe("On hold");
+});
+
+test("a promise cannot escape a page transaction", () => {
+  const store = world();
+  const asynchronous = (() => Promise.resolve(1)) as unknown as () => number;
+  expect(() => withPageSnapshot(store, asynchronous)).toThrow(/synchronous/);
+  expect(withPageSnapshot(store, () => 1)).toBe(1);
 });

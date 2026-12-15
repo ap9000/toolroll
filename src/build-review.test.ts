@@ -1,3 +1,6 @@
+import { childHosts } from "../test/child-host.js";
+import * as gateway from "./invoke.js";
+import * as hosts from "./run-host.js";
 import { stubReviewRemote } from "../test/review-remotes.js";
 import { NO_RECORDED_REMOTE, RemoteMains } from "./remote-main.js";
 import { TEXT_LIMITS } from "./text-limits.js";
@@ -854,6 +857,32 @@ describe("MEDIUM and LOW never block (c3)", () => {
 });
 
 describe("a failed review never blocks (c4)", () => {
+  test("transport loss preserves the review checkout until the live reviewer stops", async () => {
+    fileTask("work");
+    const run = finishedBuild("work");
+    maybeRequestAutoReview(store, REPO, run, true, false, now(), root);
+    let live: ReturnType<typeof childHosts> | undefined;
+    let preserved = false;
+    let checkout = "";
+    vi.spyOn(gateway, "invokeAgent").mockImplementationOnce(async (_, id, _spec, _turn, options) => {
+      checkout = options.cwd!;
+      live = childHosts(store, id, dir, now());
+      live.install(id, "alive");
+      const supervise = vi.mocked(hosts.superviseRunHost).getMockImplementation()!;
+      vi.mocked(hosts.superviseRunHost).mockImplementationOnce((...params) => {
+        preserved = existsSync(checkout) && store.getRun(id)?.outcome === null;
+        return supervise(...params);
+      });
+      throw Error("review transport lost");
+    });
+    await buildReviewPass(store, { runner: "builder-1", token: "tok-builder-1", repos: [REPO], root, clock: now,
+      agent: reviewer([]), hostProbe: { exists: pid => live?.live.has(pid) ? "present" : "absent", start: () => "fixture" } });
+    expect(live?.live.size).toBe(0);
+    expect(preserved).toBe(true);
+    expect(existsSync(checkout)).toBe(false);
+    expect(reviewers("work")[0]?.reason).toBe("interrupted");
+  });
+
   const cases: [string, () => Partial<typeof OK>, RegExp][] = [
     ["the reviewer exits with an error", () => ({ code: 1, stdout: JSON.stringify({ result: "Rate limited.", is_error: true, session_id: "review-error" }) }), /exited with code 1/],
     ["the reviewer times out", () => ({ code: 143, timedOut: true }), /timed out/],

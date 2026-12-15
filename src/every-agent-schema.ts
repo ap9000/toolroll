@@ -90,7 +90,7 @@ export const V196_STEPS = Object.freeze(["direct-chat-spend", "every-agent", "pi
  * before its agent starts: its person and project, the billing it was admitted under, the prices pinned from the
  * catalogue then, the per-run cap it carries (when its agent can hold one) and what it reserved against the budgets.
  * It settles once: from the agent's own final usage ('settled'), as unknown spend when the turn ended without one
- * ('unknown': it counts at what it reserved and holds that key until a person accepts it), or released when the agent
+ * ('unknown': it counts at what it reserved), or released when the agent
  * never started. An untrusted turn (an agent signed in its own way, whose usage report Toolroll never prices) keeps a
  * row with no prices, reservation or tokens. Pinned columns never change; the state only moves forward.
  * An agent that reports a resumed session's usage as a running total (Codex, and OpenRouter on Codex) is charged only the
@@ -98,8 +98,7 @@ export const V196_STEPS = Object.freeze(["direct-chat-spend", "every-agent", "pi
  * `session_id` is the session it ran in and `session_in`/`session_out` the running total it reported, which the next turn
  * of that session subtracts. Unsure of the previous total, a turn is charged its whole total: never fewer tokens.
  * `credential_key` is the accounting identity of the key a priced turn ran on (the one the lead's chat_turn rows use for
- * the same key, converse.ts credentialKeyOf): an unknown charge holds that key for the lead and Direct Chat alike. It is
- * pinned, except that a hold not yet accepted moves with its key when the key's identity changes (openrouter-key.ts).
+ * the same key, converse.ts credentialKeyOf).
  * Kept apart from direct_chat_turn (no foreign key) so deleting a chat never deletes what it cost.
  */
 export const V196_DIRECT_CHAT_SPEND_DDL = `CREATE TABLE direct_chat_spend (

@@ -8,7 +8,6 @@ import { userInfo } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { fakePid } from "../../test/fake-pid.js";
-import { credentialKeyOf } from "../converse.js";
 import { saveProviderKey, setAuthMode } from "../keys.js";
 import { livePlanLogin } from "../plan-login.js";
 import { openStore, type Store } from "../store.js";
@@ -256,7 +255,7 @@ describe("an API-key mode chat runs on exactly the managed key, priced on its id
       expect(spawned[0]!.args).toEqual(expect.arrayContaining(["--max-budget-usd", "50.000000"]));
       expect(spawned[0]!.args).not.toContain(ANTHROPIC_KEY);
       expect(store.handle.prepare("SELECT source, trust, ledger_provider, credential_key FROM direct_chat_spend WHERE turn_id = ?").get(made.turn.id))
-        .toEqual({ source: "api-key", trust: "priced", ledger_provider: "claude", credential_key: credentialKeyOf("anthropic-api", ANTHROPIC_KEY) });
+        .toEqual({ source: "api-key", trust: "priced", ledger_provider: "claude", credential_key: null });
       // A sign-in helper beside the key would bill another account: refused.
       write(join(home, ".claude", "settings.json"), JSON.stringify({ apiKeyHelper: "/bin/echo" }));
       expect(await start(host, repo, "claude", "7")).toMatchObject({ ok: false, error: expect.stringMatching(/set to its API key in Settings → Agents, but your Claude settings set how Claude signs in/) });

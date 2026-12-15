@@ -172,7 +172,6 @@ export const CONSOLE_FORMS = {
   galleryUse: formContract("POST /flows/new/<template>", ["repo", "send-result", "name", "intent", "previewed", "password"], { dynamic: true }),
   flows: formContract("POST /flows/new, /flows/example, /flows/import, /flows/<id>/<act>, /flows/<id>/cards/<card>/<act>, /flows/<id>/triggers/<trigger>/<act>", ["repo", "document", "url", "confirm", "previewed", "template", "name", "answers", "password", "secret", "sender", "project", "team", "trigger", "approve", "remove", "about", "body", "timeoutMinutes", "language", "file", "address", "key", "definition", "owner", "revision", "value", "title", "description", "stage", "decision", "note", "draft", "choice", "entry", "label", "watching", "days", "budget", "runs", "include", "schedules", "digest", "version"], { prefixes: ["param."] }),
   spendBudget: formContract("POST /spend/budget", ["password", "target", "action", "usd", "stop"]),
-  spendChatCharge: formContract("POST /spend/chat-charge", ["password", "turn"]),
   openRouterKeyKeep: formContract("POST /settings/openrouter-key/keep", ["password", "keep"]),
   projectConcurrency: formContract("POST /settings/project/concurrency", ["repo", "concurrency"]),
   projectLiveView: formContract("POST /settings/project/live-view", ["repo", "act", "password", "nonce"]),
@@ -325,7 +324,6 @@ export const CONSOLE_FORMS = {
   chatThreadRead: formContract("POST /engine/chat/thread/<key>/read", ["key", "at"]),
   chatAttachment: formContract("POST /chat/attachments", ["filename", "mime", "dataBase64"]),
   chatFile: formContract("POST /chat/file/<id>", ["token"]),
-  chatAck: formContract("POST /chat/ack/<id>", ["token", "nonce"]),
   // A recipe's own answers and editor fields are read by recipes.ts from the whole form (`sent`; item 17).
   recipes: formContract("POST /recipes/prepare, /recipes/preview, /recipes/import, /recipes/launch, /recipes/save", ["repo", "projectRevision", "recipe", "recipeRevision", "document", "purpose", "source", "sourceRevision", "preview", "next"]),
   runNote: formContract("POST /r/<run>/note", ["note"]),

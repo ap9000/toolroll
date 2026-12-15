@@ -6,6 +6,15 @@ import Testing
 @Suite("ToolrollCore")
 struct ToolrollCoreTests {
 
+    @Test("Today's spend preserves estimates and positive amounts below one cent")
+    func todaySpend() throws {
+        let summary = try JSONDecoder().decode(SpendSummary.self, from: Data(#"{"todayUsd":0.0049,"estimated":true}"#.utf8))
+        #expect(summary.todayLabel == "Estimated <$0.01 today")
+        #expect(SpendSummary(todayUsd: 0.0001).todayLabel == "<$0.01 today")
+        #expect(SpendSummary(todayUsd: 0.60, estimated: true).todayLabel == "Estimated $0.60 today")
+        #expect(SpendSummary(todayUsd: 0).todayLabel == nil)
+    }
+
     @Test("Decodes snake_case and camelCase Toolroll Engine payloads")
     func decodesEnginePayloads() throws {
         let rowsJson = """
@@ -1315,6 +1324,8 @@ struct ToolrollCoreTests {
         let earlier = try JSONDecoder().decode(LeadChatResponse.self, from: Data(past.utf8))
         #expect(earlier.past?.id == 41)
         #expect(earlier.canSend == false)
+        let setup = Data(#"{"version":1,"room":"chat","messages":[],"canSend":false,"recovery":"projects"}"#.utf8)
+        #expect(try JSONDecoder().decode(LeadChatResponse.self, from: setup).recovery == "projects")
         let older = try JSONDecoder().decode(LeadChatResponse.self, from: Data(#"{"version":1,"room":"chat","messages":[]}"#.utf8))
         #expect(older.earlier.isEmpty && older.past == nil)
         #expect(ToolrollClient.leadChatPath(project: "/r/a b", past: nil) == "/engine/chat?project=/r/a%20b")

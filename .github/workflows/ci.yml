@@ -1087,6 +1087,9 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           CHECK: git 2.41 · debian trixie
         run: node .trusted-base/scripts/ci-reuse.mjs verify --event "$EVENT" --base-ref "$BASE_REF" --base "$BASE_SHA" --head "$TESTED_SHA" --repo "$GITHUB_REPOSITORY" --root "$GITHUB_WORKSPACE" --check "$CHECK" --workflow .github/workflows/ci.yml
+      # The base's script and its pinned hash still decide; only kernel.org's host differs (the edge mirror stopped serving git).
+      - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
+        run: sed -i 's#https://mirrors.edge.kernel.org/#https://cdn.kernel.org/#' .trusted-base/scripts/ci-git.sh
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         run: .trusted-base/scripts/ci-git.sh 2.41
       - name: The tests' git is git 2.41
@@ -1167,6 +1170,9 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           CHECK: git 2.47 · debian trixie
         run: node .trusted-base/scripts/ci-reuse.mjs verify --event "$EVENT" --base-ref "$BASE_REF" --base "$BASE_SHA" --head "$TESTED_SHA" --repo "$GITHUB_REPOSITORY" --root "$GITHUB_WORKSPACE" --check "$CHECK" --workflow .github/workflows/ci.yml
+      # The base's script and its pinned hash still decide; only kernel.org's host differs (the edge mirror stopped serving git).
+      - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
+        run: sed -i 's#https://mirrors.edge.kernel.org/#https://cdn.kernel.org/#' .trusted-base/scripts/ci-git.sh
       - if: ${{ !(needs.scope.result == 'success' && needs.scope.outputs.reuse == 'true') }}
         run: .trusted-base/scripts/ci-git.sh 2.47
       - name: The tests' git is git 2.47

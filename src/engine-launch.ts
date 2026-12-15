@@ -296,7 +296,9 @@ export async function spawnEngine(options: SpawnEngineOptions, startupSignal?: A
   if (withConsole) { consoleFd = stdio.length; stdio.push("pipe"); }
   if (withExecutor) { executorFd = stdio.length; stdio.push("pipe"); }
 
-  const child = spawn(binary, ["serve"], { stdio, env: withoutLeadTokenEnv(process.env) });
+  // Only the owner handles terminal signals. Its executor socket closes even on SIGKILL, ending the ephemeral engine.
+  const detached = withExecutor && options.ephemeral === true;
+  const child = spawn(binary, ["serve"], { stdio, detached, env: withoutLeadTokenEnv(process.env) });
   const configStream = child.stdio[3] as Duplex;
   const readyStream = child.stdio[4] as Duplex;
   const consoleStream = consoleFd !== null ? (child.stdio[consoleFd] as Duplex) : null;

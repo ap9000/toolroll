@@ -283,7 +283,7 @@ export const workRowsSchema = z.object({
   /** The terminal's cost line ("$1.84 today · plan 62%"): today's spend (the UTC day, from the Spend page's own items,
    * unpriced work counted as nothing) and the fullest current subscription window the providers last reported, rounded
    * (null: none reported). The Limits view's audience only (an instance operator); null for everyone else. */
-  spend: z.object({ todayUsd: z.number(), planPercent: z.number().int().nullable() }).nullable(),
+  spend: z.object({ todayUsd: z.number(), estimated: z.boolean().optional(), planPercent: z.number().int().nullable() }).nullable(),
   /** Each provider's subscription windows as last reported (provider_limit): used %, whether the limit is reached and
    * when it resets (null: not reported). The installation's own accounts, so the same audience as `spend`, plus this
    * computer's own local owner (it is their machine's subscriptions); null for everyone else. */
@@ -704,6 +704,7 @@ export const leadChatSchema = z.object({
   session: z.number().int().nullable(),
   leadName: z.string(),
   canSend: z.boolean(),
+  recovery: z.enum(["demo", "lead", "projects", "people", "chat"]).optional(),
   problem: z.string().nullable(),
   project: z.string().nullable(),
   busy: z.boolean(),

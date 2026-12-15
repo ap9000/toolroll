@@ -178,7 +178,6 @@ export type BrowserCatchUpBrief = {
     seeAll: boolean;
   } | null;
   coordinatorProposals: BrowserCoordinatorProposal[];
-  latchedTurns: number[];
 };
 
 export type BrowserChatControls = {
@@ -227,6 +226,7 @@ export type BrowserActionCard = {
   data?: true;
 };
 export type BrowserConversation = {
+  blocked?: { reason: string; href?: string; label?: string };
   sessionId: number; user: string; version: string; messages: BrowserMessage[];
   pendingTurnId: number | null; requestId: string; maxChars: number;
   taskId: string | null; resultRunId: number | null;
@@ -1850,6 +1850,7 @@ export type BrowserWorkspace = {
   /** The most-used subscription window, for an operator; absent for everyone else and on a sensitive page. */
   usage?: BrowserUsageChip;
   conversation: BrowserConversation | null;
+  canConfigureLead?: boolean;
   team?: TeamSnapshot;
   focus: BrowserFocusTask | null;
   result: { runId: number; panel: BrowserResultPanel; completion: BrowserCompletionForm | null } | null;
@@ -2020,7 +2021,7 @@ export type BrowserSignIn = { provider: string; title: string; command: string; 
 
 /** Safe inside a script[type=application/json] element. JSON escaping alone
  * does not stop the HTML parser from closing that element at </script>. */
-const BROWSER_CREW_LIMIT = 40;
+export const BROWSER_CREW_LIMIT = 40;
 export type BrowserCrewOptions = { evidenceRoot?: string; limit?: number; project?: string | null };
 
 /** A bounded recent family list. The caller supplies its already admitted

@@ -1,9 +1,12 @@
+import { resultRowsOf } from "./sqlite-telemetry.js";
 /** Put-away checks (v145, docs/plans/task-tidy.md), in a leaf module so every door can ask without loading the store. */
 import type { Store } from "./store.js";
 
 /** Whether this task version is put away. Every door that dispatches, claims or approves asks this (fail closed: a
  * row means no). */
 export function refArchived(store: Store, taskRef: number): boolean {
+  const archives = resultRowsOf(store)?.archives.get(taskRef);
+  if (archives) return archives.length > 0;
   return store.handle.prepare("SELECT 1 FROM task_archive WHERE task_ref = ?").get(taskRef) !== undefined;
 }
 

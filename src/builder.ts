@@ -1334,7 +1334,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   // Shared builder resume selector (plan-v2 §2.5): deduplicates park, service-stop hand-back, repair draft,
   // automatic review send-back, and same-scope person revision behind cause-specific transactional proofs and
   // per-attempt isolated single-file session carry (copied only after transactional proof).
-  const resumeSelection = selectBuilderResume({
+  const resumeSelection = adopting ? { kind: "cold", repairTranscriptFallbackRun: null, note: null } as const : selectBuilderResume({
     store,
     taskId,
     taskRef,
@@ -2103,7 +2103,6 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   } catch (error) {
     agentLive = false;
     if (error instanceof RunHostHandedOff) {
-      handedOff = true;
       if (pulseTimer !== undefined) clearInterval(pulseTimer);
       if (liveTimer !== undefined) clearInterval(liveTimer);
       liveLog?.close();
@@ -2135,6 +2134,11 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   // through the ordinary refusal road — worktree released, run recorded,
   // strikes per the road's existing budget (C1).
   if (invoked.kind === "refused") {
+    // A truncated stream at shutdown may also fail the provider's terminal contract.
+    if (invoked.reason === "stopped" || stopRequestedFor(store, request.runId, request.shouldStop)) {
+      quarantineMailboxes(worktree, root, request.runId);
+      return { ok: false, reason: "stopped", message: await stoppedWords({ store, request, git, worktree, root, clock }) };
+    }
     return {
       ok: false,
       reason: invoked.reason,
@@ -2171,6 +2175,9 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     if (pulseTimer !== undefined) clearInterval(pulseTimer);
     liveLog?.close();
   }
+  } catch (error) {
+    if (error instanceof RunHostHandedOff) handedOff = true;
+    throw error;
   } finally {
     if (!handedOff && projectSkills.attachments != null) rmSync(projectSkills.attachments.directory, { recursive: true, force: true });
   }
@@ -2721,6 +2728,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
     sessionId: result.sessionId ?? undefined,
     acpLoadSession,
   });
+  if (stopRequestedFor(store, request.runId, request.shouldStop)) return { ok: false, reason: "stopped", message: await stoppedWords(captured) };
   if (parked !== null && "exhausted" in parked) {
     const kept = captured.investigate === undefined ? await keepForNextAgent(captured) : null;
     return kept ?? { ok: false, reason: "agent", message: "The agent ran out of its plan while correcting its answer." };
@@ -3531,8 +3539,11 @@ async function settleProof(
       // The conditions it starts under (verified tree, command, access, inherited environment): advisory, never authority.
       const checkEnvAllowlist = setupEnvAllowlistFor(store);
       if (missing === null) checkConditions.last = captureCheckConditions({ repo, head: sealedHead, command: configured, access: checkLaunchOf(store, runId, captured.effective.profile).access, envNames: checkEnvAllowlist });
+      // A shutdown that lands before the check starts says nothing about the code; a person's stop settles the run itself.
+      let cutOff = false;
+      const stopNow = () => (cutOff = stopRequestedFor(store, runId, request.shouldStop));
       // The check runs under the stop watch (v52), owned by this run.
-      const result: ExecResult = missing !== null
+      const ended: ExecResult = missing !== null
         ? { code: 127, stdout: "", stderr: `Toolroll did not start the check: ${missing} wasn't found.`, timedOut: false, notFound: false }
         : await underStopWatch(store, runId, () => { loadWatch?.attemptStarted(); return launchInlineCheck({
           store,
@@ -3547,15 +3558,16 @@ async function settleProof(
           now,
           evidenceRoot: root,
           envAllowlist: checkEnvAllowlist,
-          beforeSpawn: () => !stopRequestedFor(store, runId, request.shouldStop),
+          beforeSpawn: () => !stopNow(),
           onSpawn: pid => {
             request.onProviderSpawn?.(pid);
-            if (stopRequestedFor(store, runId, request.shouldStop)) throw new Error("the attempt was stopped before spawn custody completed");
+            if (stopNow()) throw new Error("the attempt was stopped before spawn custody completed");
           },
           ...(checkAttempt === null ? {} : { stdin: checkAttempt.stdin }),
           onStdout: chunk => { streamed.stdout = true; checkProgress.feed(chunk, "stdout"); },
           onStderr: chunk => { streamed.stderr = true; checkProgress.feed(chunk, "stderr"); },
         }).finally(() => loadWatch?.attemptEnded()); });
+      const result: ExecResult = cutOff && store.applicableStopFor(runId) === null ? { ...ended, stoppedByPlane: true } : ended;
       if (missing !== null) unstartedChecks.set(result, missing);
       if (!streamed.stdout) checkProgress.feed(result.stdout, "stdout");
       if (!streamed.stderr) checkProgress.feed(result.stderr, "stderr");
@@ -3712,6 +3724,8 @@ async function settleProof(
                   verifyCommand = { configured: true, ran: false, attemptFailed: true, failure: "retry-timed-out" };
                 } else if (retried.notFound) {
                   verifyCommand = { configured: true, ran: false, attemptFailed: true, failure: "retry-spawn-failed" };
+                } else if (retried.stoppedByPlane === true) {
+                  verifyCommand = { configured: true, ran: false, attemptFailed: true, failure: "stopped-by-toolroll" };
                 } else if (verificationExecutableMissing(retried)) {
                   verifyCommand = { configured: true, ran: false, attemptFailed: true, failure: "dependency-still-missing" };
                 } else {
@@ -4051,10 +4065,13 @@ async function resumeUnhandedWork(captured: CapturedBuild, sessionId: string | u
         skills: captured.skills ?? null,
         evidenceRoot: request.evidenceRoot ?? evidenceRoot(homedir()),
         ...(agent === undefined ? {} : { runner: agent }),
+        ...(request.shouldHandoff === undefined ? {} : { shouldHandoff: request.shouldHandoff }),
+        ...(request.shouldStop === undefined ? {} : { shouldStop: request.shouldStop }),
         ...(request.onProviderSpawn === undefined ? {} : { onSpawn: request.onProviderSpawn }),
         clock,
       },
     );
+    if (stopRequestedFor(store, request.runId, request.shouldStop)) return { ok: false, reason: "stopped", message: await stoppedWords(captured) };
     const handedOff = !waiting();
     const ran = spoken.kind === "ran" && !spoken.outcome.timedOut && spoken.outcome.code === 0 && !spoken.outcome.initFailed;
     store.finishRun(admitted.runId, {
@@ -4306,10 +4323,13 @@ async function selfCheckBuild(
       skills: captured.skills ?? null,
       evidenceRoot: request.evidenceRoot ?? evidenceRoot(homedir()),
       ...(agent === undefined ? {} : { runner: agent }),
+      ...(request.shouldHandoff === undefined ? {} : { shouldHandoff: request.shouldHandoff }),
+      ...(request.shouldStop === undefined ? {} : { shouldStop: request.shouldStop }),
       ...(request.onProviderSpawn === undefined ? {} : { onSpawn: request.onProviderSpawn }),
       clock,
     },
   );
+  if (stopRequestedFor(store, request.runId, request.shouldStop)) return { ok: false, ending: { ok: false, reason: "stopped", message: await stoppedWords(captured) } };
   const ranTurn = spoken.kind === "ran" && !spoken.outcome.timedOut && spoken.outcome.code === 0 && !spoken.outcome.initFailed;
   const read = readMailbox(join(worktree, done));
   try { unlinkSync(join(worktree, done)); } catch { /* missing: nothing handed off */ }
@@ -4381,7 +4401,7 @@ async function selfCheckBuild(
  * changes stay uncommitted in the checkout, and the requeued task resumes
  * from them on the builder's next pass.
  */
-async function stoppedWords(captured: CapturedBuild): Promise<string> {
+async function stoppedWords(captured: Pick<CapturedBuild, "store" | "request" | "git" | "worktree" | "root" | "clock">): Promise<string> {
   const { store, request, git, worktree, root } = captured;
   if (store.applicableStopFor(request.runId) !== null) {
     return stopWords(store, request.runId, worktree, `stopped while the agent ran — the work is preserved uncommitted in ${worktree}`);
@@ -4764,11 +4784,14 @@ async function ingestPark(args: {
         skills: resumeTurn ? (args.skills ?? null) : null,
         evidenceRoot: request.evidenceRoot ?? evidenceRoot(homedir()),
         ...(agent === undefined ? {} : { runner: agent }),
+        ...(request.shouldHandoff === undefined ? {} : { shouldHandoff: request.shouldHandoff }),
+        ...(request.shouldStop === undefined ? {} : { shouldStop: request.shouldStop }),
         ...(request.onProviderSpawn === undefined ? {} : { onSpawn: request.onProviderSpawn }),
         clock,
       },
     );
     let spoken = await invokeRepair(resumableRepair);
+    if (stopRequestedFor(store, runId, request.shouldStop)) return null;
     if (
       resumableRepair
       && spoken.kind === "refused"
@@ -4784,6 +4807,7 @@ async function ingestPark(args: {
       if (clearUnstartedResume(store, repairRun, { consumedSourceRun: runId, now: clock() })) {
         noteNoResume();
         spoken = await invokeRepair(false);
+        if (stopRequestedFor(store, runId, request.shouldStop)) return null;
       }
     }
 

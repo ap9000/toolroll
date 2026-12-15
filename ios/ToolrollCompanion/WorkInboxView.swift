@@ -136,11 +136,10 @@ struct WorkInboxView: View {
                 }
                 .scrollDismissesKeyboard(.interactively)
             }
-            .softTopScrollEdge(ToolrollTheme.paper)
+            .softTopScrollEdge()
             .composerBar {
                 if !appState.isTerminal { homeComposer }
             }
-            .background(ToolrollTheme.paper.ignoresSafeArea())
             .toolbar(promptFocused ? .hidden : .automatic, for: .tabBar)
             .onDisappear { promptFocused = false }
             .onChange(of: appState.chatScope, initial: true) { _, _ in

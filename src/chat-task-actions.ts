@@ -9,8 +9,8 @@ import { soloChatSeatRefusal } from "./install-mode.js";
 export const CHAT_TASK_ACTIONS = {
   // Build #1604 feedback: one short consequence that still says saved work
   // remains, other tasks continue, and the pause waits for acknowledgement.
-  stop: { label: "Stop task", detail: "Pauses this task once the run acknowledges the stop. Saved work remains; other tasks continue." },
-  resume: { label: "Resume task", detail: "Lifts this stop’s hold and continues from saved work. Other holds and approval requirements still apply." },
+  stop: { label: "Stop task", detail: "Stops when the agent confirms. Its work is kept, and other tasks keep running." },
+  resume: { label: "Resume task", detail: "Continues from its saved work, unless something else is holding it." },
   retry: { label: "Try again", detail: "Queues another attempt. Existing approvals and holds still apply." },
   plan: { label: "Plan first", detail: "Requests a plan. Building still requires approval." },
   wait_for: { label: "Add dependency", detail: "Waits for the selected task to finish." },

@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "./store.js";
 import { addApprover } from "./scope.js";
+import { serverRequest } from "../test/server-request.js";
+import { verifyApproverStanding } from "./principal.js";
 import { mintApiToken } from "./api-tokens.js";
 import { createDecisionServer } from "./serve.js";
 import { handleTerminalConnection } from "./terminal-connection.js";
@@ -67,6 +69,24 @@ test("native HTTP admission preserves personal read/act scope, advertises live r
   const scopedHello = await get(port, read.token, [], "/engine/hello"); expect(scopedHello.status).toBe(303);
   const hello = await get(port, unrestricted.token, [], "/engine/hello"); expect(hello.status).toBe(200); expect(hello.body["contract"]).toBe(digest);
   expect(hello.body).not.toHaveProperty("workspace"); expect(store.workspaceIdentity()).toEqual(identity);
+});
+
+test("an ordinary terminal token sees its limited account's phone history on both reads", async () => {
+  people();
+  const repo = realpathSync(dir);
+  expect(store.setAccountProjects("bob", [repo], "alice", now()).ok).toBe(true);
+  const phone = verifyApproverStanding(store, "bob", store.accountOf("bob")!.generation, [repo], "personal");
+  if (!phone.ok) throw Error(phone.reason);
+  const { thread } = store.openLeadThread("bob", phone.who, now());
+  store.appendLeadMessage({ thread: thread.id, turn: null, role: "operator", text: "Check totals" }, now());
+  const token = mint("bob", "read", "api", null), identity = store.workspaceIdentity();
+  const handler = createDecisionServer({ store, configDir: dir, evidenceRoot: join(dir, "evidence"), repos: [repo], allowedHosts: ["localhost"] });
+  for (const path of ["/engine/chat", `/engine/chat/thread/lead:${thread.id}`]) {
+    const result = await serverRequest(handler, path, { host: "localhost", authorization: `Bearer ${token.token}`, "x-toolroll-client": "terminal-remote",
+      "x-toolroll-workspace": identity.id, "x-toolroll-recovery": identity.recoveryGeneration });
+    expect.soft(result.status).toBe(200);
+    expect.soft(result.body).toContain("Check totals");
+  }
 });
 
 test("terminal-remote scoped API tokens read work rows, task steps, lead chat, and /live strictly within pinned workspace and project limits", async () => {

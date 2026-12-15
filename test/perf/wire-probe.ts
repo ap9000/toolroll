@@ -12,7 +12,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createRequire } from "node:module";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 
-export type Tally = { statements: number; projections: Record<string, number> };
+export type Tally = { statements: number; observeSql?: (sql: string, args: unknown[]) => void; projections: Record<string, number> };
 export const newTally = (): Tally => ({ statements: 0, projections: {} });
 export const projectionTotal = (tally: Tally): number => Object.values(tally.projections).reduce((sum, n) => sum + n, 0);
 
@@ -31,7 +31,11 @@ export function installSqlCounter(): void {
     const original = proto[name] as (...args: unknown[]) => unknown;
     proto[name] = function (this: unknown, ...args: unknown[]) {
       const tally = context.getStore();
-      if (tally !== undefined) tally.statements++;
+      if (tally !== undefined) {
+        tally.statements++;
+        if (name === "exec") tally.observeSql?.(String(args[0]), []);
+        else tally.observeSql?.((this as { sourceSQL: string }).sourceSQL, args);
+      }
       return original.apply(this, args);
     };
   };

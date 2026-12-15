@@ -1,3 +1,4 @@
+import { resultRowsOf } from "./sqlite-telemetry.js";
 /**
  * Unified findings model and candidate-scoped review standing (plan-v2 §2.1–2.2, §2.6).
  *
@@ -45,19 +46,29 @@ export const BUILD_REVIEWS_BY_TASK_SQL = "SELECT run, task_id, state, findings_j
 export const FINDING_OCCURRENCES_BY_FINDING_SQL = "SELECT review_key, finding_id, source_run FROM finding_occurrence WHERE finding_id = ?";
 export const TASK_SCOPE_DIGEST_SQL = "SELECT digest FROM task_scope WHERE task_id = ?";
 export const REVISION_BRIEF_EDGE_SQL = "SELECT a.id, a.run, a.kind, r.task_ref AS run_task_ref FROM artifact a LEFT JOIN run r ON r.id = a.run WHERE a.id = ?";
-export const VERIFIED_CLOSURES_BY_FINDING_SQL = `SELECT fe.finding_id, fe.run_id AS reviewer_run, fe.sha, fe.receipt_id,
+export const VERIFIED_CLOSURES_BY_FINDING_SQL = verifiedClosuresSql(false);
+export function verifiedClosuresSql(many: boolean): string {
+  return `SELECT fe.finding_id, fe.run_id AS reviewer_run, fe.sha, fe.receipt_id,
     rp.source_run, rp.reviewed_head, rp.scope_digest, rp.state AS pass_state,
     rcr.head AS receipt_head, rcr.status AS receipt_status, rcr.exit_code AS receipt_exit_code,
     rcr.timed_out AS receipt_timed_out, rcr.approval_digest AS receipt_approval_digest
   FROM finding_event fe
   JOIN review_pass rp ON rp.reviewer_run = fe.run_id
   JOIN review_check_receipt rcr ON rcr.id = fe.receipt_id AND rcr.reviewer_run = fe.run_id AND rcr.source_run = rp.source_run
-  WHERE fe.finding_id = ? AND fe.actor_kind = 'reviewer' AND fe.kind = 'closed'`;
-export const PERSON_WAIVERS_BY_FINDING_SQL = `SELECT fe.finding_id, fe.run_id, fe.sha, fe.verdict AS scope_digest
+  WHERE fe.finding_id ${many ? "IN (SELECT value FROM json_each(?))" : "= ?"} AND fe.actor_kind = 'reviewer' AND fe.kind = 'closed'`;
+}
+export const PERSON_WAIVERS_BY_FINDING_SQL = personWaiversSql(false);
+export function personWaiversSql(many: boolean): string {
+  return `SELECT fe.finding_id, fe.run_id, fe.sha, fe.verdict AS scope_digest
   FROM finding_event fe
-  WHERE fe.finding_id = ? AND fe.actor_kind = 'person' AND fe.kind = 'closed'
+  WHERE fe.finding_id ${many ? "IN (SELECT value FROM json_each(?))" : "= ?"} AND fe.actor_kind = 'person' AND fe.kind = 'closed'
     AND fe.id > COALESCE((SELECT MAX(r.id) FROM finding_event r WHERE r.finding_id = fe.finding_id AND r.kind = 'reopened'), 0)`;
+}
 export const APPROVAL_POLICY_BY_REPO_SQL = "SELECT * FROM approval_policy WHERE repo = ?";
+function firstRow(rows: readonly Record<string, unknown>[] | undefined, store: Pick<Store, "handle">, sql: string, ...args: (string | number)[]) {
+  return rows === undefined ? store.handle.prepare(sql).get(...args) : rows[0];
+}
+
 const RUN_BY_ID_SQL = "SELECT * FROM run WHERE id = ?";
 const TASK_REF_BY_ID_SQL = "SELECT id, external_id, repo FROM task_ref WHERE id = ? AND backend = ?";
 const TASK_REF_BY_EXTERNAL_SQL = "SELECT * FROM task_ref WHERE backend = ? AND external_id = ?";
@@ -219,7 +230,7 @@ function classifyReviewFinding(input: {
 function readApprovalRulesFromHandle(store: Pick<Store, "handle">, repo: string | null): ApprovalRules | null {
   if (repo === null || repo === "") return null;
   try {
-    const row = store.handle.prepare(APPROVAL_POLICY_BY_REPO_SQL).get(repo);
+    const row = firstRow(resultRowsOf(store)?.policies.get(repo), store, APPROVAL_POLICY_BY_REPO_SQL, repo);
     if (row === undefined) return { notRequester: false, protectProject: false, protectedPaths: [] };
     let protectedPaths: string[] = [];
     if (typeof row["protected_paths"] === "string") {
@@ -263,8 +274,9 @@ const answerOf = (row: Record<string, unknown>): FindingAnswer => ({
 function findingOf(store: Pick<Store, "handle">, row: Record<string, unknown>, loadAnswer = true): Finding {
   const text = (key: string): string | null => optText(row[key]);
   const number = (key: string): number | null => optNumber(row[key]);
+  const answers = resultRowsOf(store)?.answers.get(Number(row["id"]));
   const newest = loadAnswer
-    ? store.handle.prepare("SELECT * FROM finding_answer WHERE finding = ? ORDER BY id DESC LIMIT 1").get(Number(row["id"]))
+    ? answers ? answers[0] : store.handle.prepare("SELECT * FROM finding_answer WHERE finding = ? ORDER BY id DESC LIMIT 1").get(Number(row["id"]))
     : undefined;
   const source = String(row["source"]) as FindingSource;
   const severity = text("severity") as Finding["severity"];
@@ -372,7 +384,7 @@ function reviewPassOf(row: Record<string, unknown>): ReviewPassView {
 /** All review passes recorded for a source run, newest first. Empty on pre-v212 databases. */
 function reviewPassesOf(store: Pick<Store, "handle">, sourceRunId: number): ReviewPassView[] {
   return readingFleet(
-    () => store.handle.prepare(REVIEW_PASS_BY_SOURCE_SQL).all(sourceRunId).map(reviewPassOf),
+    () => (resultRowsOf(store)?.passes.get(sourceRunId) ?? store.handle.prepare(REVIEW_PASS_BY_SOURCE_SQL).all(sourceRunId)).map(reviewPassOf),
     [],
   );
 }
@@ -1746,7 +1758,7 @@ function provenAncestryOf(
   let expectedRepo: string | null | undefined;
   let broken = false;
   try {
-    let row = store.handle.prepare(TASK_REF_BY_EXTERNAL_SQL).get(BUILT_IN_BACKEND, cursor);
+    let row = firstRow(resultRowsOf(store)?.byTask.get(cursor), store, TASK_REF_BY_EXTERNAL_SQL, BUILT_IN_BACKEND, cursor);
     while (cursor !== null && seen.size < 64 && !seen.has(cursor)) {
       if (row === undefined) { broken = true; break; }
       const refId = Number(row["id"]);
@@ -1765,7 +1777,7 @@ function provenAncestryOf(
         broken = true;
         break;
       }
-      const brief = store.handle.prepare(REVISION_BRIEF_EDGE_SQL).get(briefId);
+      const brief = firstRow(resultRowsOf(store)?.briefs.get(briefId), store, REVISION_BRIEF_EDGE_SQL, briefId);
       if (brief === undefined || String(brief["kind"]) !== "revision-brief") {
         steps.push({ taskId: cursor, refId, branchedFromRun: null });
         broken = true;
@@ -1773,7 +1785,7 @@ function provenAncestryOf(
       }
       const briefRunId = optNumber(brief["run"]);
       const briefRunTaskRef = optNumber(brief["run_task_ref"]);
-      const parentRow = store.handle.prepare(TASK_REF_BY_EXTERNAL_SQL).get(BUILT_IN_BACKEND, revOf);
+      const parentRow = firstRow(resultRowsOf(store)?.byTask.get(revOf), store, TASK_REF_BY_EXTERNAL_SQL, BUILT_IN_BACKEND, revOf);
       if (
         briefRunId === null ||
         briefRunTaskRef === null ||
@@ -1813,10 +1825,10 @@ export function findingAppliesToCandidate(
   let originTask = finding.taskId;
   if (finding.sourceRun !== null) {
     try {
-      const srcRun = store.handle.prepare(RUN_BY_ID_SQL).get(finding.sourceRun);
+      const srcRun = firstRow(resultRowsOf(store)?.byRun.get(finding.sourceRun), store, RUN_BY_ID_SQL, finding.sourceRun);
       const srcRef = srcRun === undefined ? null : optNumber(srcRun["task_ref"]);
       if (srcRef !== null) {
-        const refRow = store.handle.prepare(TASK_REF_BY_ID_SQL).get(srcRef, BUILT_IN_BACKEND);
+        const refRow = firstRow(resultRowsOf(store)?.references.get(srcRef), store, TASK_REF_BY_ID_SQL, srcRef, BUILT_IN_BACKEND);
         const ext = refRow === undefined ? null : optText(refRow["external_id"]);
         if (ext !== null) originTask = ext;
       }
@@ -1847,19 +1859,19 @@ export function candidateReviewStanding(
   scopeDigest: string | null,
 ): CandidateReviewStanding {
   let runRow: Record<string, unknown> | undefined;
-  try { runRow = store.handle.prepare(RUN_BY_ID_SQL).get(runId); } catch { runRow = undefined; }
+  try { runRow = firstRow(resultRowsOf(store)?.byRun.get(runId), store, RUN_BY_ID_SQL, runId); } catch { runRow = undefined; }
   const actualRunHead = runRow === undefined ? null : (optText(runRow["head_revision"]) ?? optText(runRow["base_revision"]));
   const runTaskRef = runRow === undefined ? null : optNumber(runRow["task_ref"]);
   let refRow: Record<string, unknown> | undefined;
   if (runTaskRef !== null) {
-    try { refRow = store.handle.prepare(TASK_REF_BY_ID_SQL).get(runTaskRef, BUILT_IN_BACKEND); } catch { refRow = undefined; }
+    try { refRow = firstRow(resultRowsOf(store)?.references.get(runTaskRef), store, TASK_REF_BY_ID_SQL, runTaskRef, BUILT_IN_BACKEND); } catch { refRow = undefined; }
   }
   const taskId = refRow === undefined ? null : String(refRow["external_id"]);
   const runScopeRaw = runRow === undefined ? null : optText(runRow["scope_digest"]);
   let actualRunScope = runScopeRaw;
   if (actualRunScope === null && taskId !== null) {
     try {
-      const scopeRow = store.handle.prepare(TASK_SCOPE_DIGEST_SQL).get(taskId);
+      const scopeRow = firstRow(resultRowsOf(store)?.scopes.get(taskId), store, TASK_SCOPE_DIGEST_SQL, taskId);
       actualRunScope = optText(scopeRow?.["digest"]);
     } catch { /* partial handle */ }
   }
@@ -1967,7 +1979,7 @@ export function candidateReviewStanding(
     const accountedKeys = new Set<string>();
     if (familyRoot !== null && taskId !== null && ancestry !== null) {
       const findingRows = readingFleet(
-        () => store.handle.prepare(BLOCKER_FINDINGS_BY_FAMILY_SQL).all(familyRoot),
+        () => (resultRowsOf(store)?.blockers.get(familyRoot) ?? store.handle.prepare(BLOCKER_FINDINGS_BY_FAMILY_SQL).all(familyRoot)),
         [],
       );
       for (const row of findingRows) {
@@ -1997,7 +2009,7 @@ export function candidateReviewStanding(
           });
           if (effectiveClass === "functional") {
             const verifiedRows = readingFleet(
-              () => store.handle.prepare(VERIFIED_CLOSURES_BY_FINDING_SQL).all(f.id),
+              () => (resultRowsOf(store)?.closures.get(f.id) ?? store.handle.prepare(VERIFIED_CLOSURES_BY_FINDING_SQL).all(f.id)),
               [],
             );
             verifiedForCandidate = verifiedRows.some(vr =>
@@ -2032,7 +2044,7 @@ export function candidateReviewStanding(
           cleanScope !== null
         ) {
           const personWaivers = readingFleet(
-            () => store.handle.prepare(PERSON_WAIVERS_BY_FINDING_SQL).all(f.id),
+            () => (resultRowsOf(store)?.waivers.get(f.id) ?? store.handle.prepare(PERSON_WAIVERS_BY_FINDING_SQL).all(f.id)),
             [],
           );
           waivedForCandidate = personWaivers.some(pw =>
@@ -2060,7 +2072,7 @@ export function candidateReviewStanding(
         // Being closed/waived for a different candidate alone never resolves it here.
         if (key !== null) accountedKeys.add(key);
         const occurrences = readingFleet(
-          () => store.handle.prepare(FINDING_OCCURRENCES_BY_FINDING_SQL).all(f.id),
+          () => (resultRowsOf(store)?.occurrences.get(f.id) ?? store.handle.prepare(FINDING_OCCURRENCES_BY_FINDING_SQL).all(f.id)),
           [],
         );
         for (const occ of occurrences) {
@@ -2078,7 +2090,7 @@ export function candidateReviewStanding(
         for (let i = 0; i < ancestry.steps.length; i++) {
           const step = ancestry.steps[i]!;
           const maxRunForStep = i === 0 ? runId : (ancestry.steps[i - 1]!.branchedFromRun ?? runId);
-          const rows = store.handle.prepare(BUILD_REVIEWS_BY_TASK_SQL).all(step.taskId);
+          const rows = (resultRowsOf(store)?.reviewsByTask.get(step.taskId) ?? store.handle.prepare(BUILD_REVIEWS_BY_TASK_SQL).all(step.taskId));
           for (const r of rows) {
             const rRun = Number(r["run"]);
             if (rRun <= maxRunForStep) reviewRowsByRun.set(rRun, r);
@@ -2086,7 +2098,7 @@ export function candidateReviewStanding(
         }
       }
       if (!reviewRowsByRun.has(runId)) {
-        const currentRow = store.handle.prepare(BUILD_REVIEW_BY_RUN_SQL).get(runId);
+        const currentRow = firstRow(resultRowsOf(store)?.reviews.get(runId), store, BUILD_REVIEW_BY_RUN_SQL, runId);
         if (currentRow !== undefined) reviewRowsByRun.set(runId, currentRow);
       }
     } catch (error) {

@@ -15,7 +15,7 @@ import type { Who } from "./session.js";
 export function libraryReader(runtime: ServerRuntime, who: Who, request: IncomingMessage) {
   if (who.via !== "cookie") return null;
   return libraryActor(runtime.store, who.name, who.session.generation, runtime.visible,
-    runtime.leadPrincipal(who)?.ceilingDigest, () => rereadBrowser(runtime, request, who) !== null);
+    runtime.leadPrincipal(who)?.history, () => rereadBrowser(runtime, request, who) !== null);
 }
 
 /** Only an admitted General item resolves to null. Hidden and missing resolve to undefined. */

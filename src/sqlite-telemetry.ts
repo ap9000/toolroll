@@ -16,7 +16,9 @@ export const writesSoFar = (): number => writes;
 /** The request's saved reads (work-reads.ts registers them here when it loads): a Store method asked many times per
  * request reads through them, and a saving store is unwrapped to its own connection, without store.ts or owner-mode.ts
  * importing work-reads.ts (that would close an import cycle through workspace-revision.ts and runner.ts). */
-type RequestReads = { reader: <T extends object>(store: T) => T; base: <T extends object>(store: T) => T };
+type ResultReader = (store: Pick<import("./store.js").Store, "handle">) => import("./server/result-page.js").ResultRows | undefined;
+export const resultRowsOf: ResultReader = store => requestReads?.result(store);
+type RequestReads = { result: ResultReader; reader: <T extends object>(store: T) => T; base: <T extends object>(store: T) => T };
 let requestReads: RequestReads | null = null;
 export const setRequestReads = (reads: RequestReads): void => { requestReads = reads; };
 /** `store` read through this request's saved reads (itself outside a request, or before work-reads.ts loaded). */

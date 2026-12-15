@@ -4065,6 +4065,25 @@ describe("the proof (Priority 2): a missing or malformed proof never destroys co
     expect(checkLogFor(stopped.runId as number)).toContain("stopped by Toolroll's own shutdown");
   });
 
+  test("a shutdown that lands before the check starts is recorded as stopped by Toolroll, never as a failed check", async () => {
+    claimIt();
+    approveScope();
+    bindRecoverySetup("sh -c true");
+    let stopping = false, started = false;
+    const verify: Runner = async (_file, _args, options) => {
+      stopping = true;
+      if (options?.beforeSpawn?.() === false) return { ...OK, code: 1, stderr: "Error: the attempt stopped before this process could spawn" };
+      started = true;
+      return OK;
+    };
+    const req = request({ agent: agentWithProof(soundProof), shouldStop: () => stopping, verify });
+    expect(await build(store, req)).toMatchObject({ ok: true, committed: true });
+    expect(started).toBe(false);
+    const receipt = store.artifactsFor(req.runId as number).find(isVerificationReceipt)!;
+    const saved = readVerifiedArtifact(join2(wt, ".evidence"), receipt);
+    expect(saved.ok && JSON.parse(saved.content.toString("utf8")).result).toEqual({ configured: true, ran: false, attemptFailed: true, failure: "stopped-by-toolroll" });
+  });
+
   test("setup that changes tracked files stops recovery short and never retries verification", async () => {
     claimIt();
     approveScope();
