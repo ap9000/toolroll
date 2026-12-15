@@ -234,14 +234,10 @@ public struct CustomizeLook: View {
         VStack(spacing: 0) {
             Text("Customize the look").font(.title2.bold()).padding()
             #if os(iOS)
-            if themed {
-                Form { AppearancePicker(model) }
-                    .formStyle(.grouped)
-                    .scrollContentBackground(.hidden)
-                    .background(surface)
-            } else {
-                Form { AppearancePicker(model) }.formStyle(.grouped)
-            }
+            Form { AppearancePicker(model) }
+                .formStyle(.grouped)
+                .scrollContentBackground(themed ? .hidden : .automatic)
+                .background { if themed { surface } }
             #else
             Form { AppearancePicker(model) }.formStyle(.grouped)
             #endif

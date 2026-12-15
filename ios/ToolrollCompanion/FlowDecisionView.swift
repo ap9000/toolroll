@@ -119,6 +119,7 @@ struct FlowDecisionView: View {
                         Label("Approve", systemImage: "faceid")
                             .fontWeight(.semibold)
                             .frame(maxWidth: .infinity)
+                            .themedProminentForeground()
                     }
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.capsule)

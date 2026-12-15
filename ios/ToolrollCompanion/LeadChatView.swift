@@ -637,10 +637,15 @@ struct LeadChatView: View {
                     .font(.footnote)
                     .foregroundStyle(ToolrollTheme.muted)
             }
-            Button("Back to Current Conversation") { chat.backToCurrent() }
-                .buttonStyle(.borderedProminent)
-                .frame(minHeight: 44)
-                .accessibilityIdentifier("lead.backToCurrent")
+            Button {
+                chat.backToCurrent()
+            } label: {
+                Text("Back to Current Conversation")
+                    .themedProminentForeground()
+            }
+            .buttonStyle(.borderedProminent)
+            .frame(minHeight: 44)
+            .accessibilityIdentifier("lead.backToCurrent")
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 12)

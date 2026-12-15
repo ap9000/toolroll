@@ -721,6 +721,7 @@ struct TaskDetailView: View {
                 } label: {
                     approveAndBuildLabel(recommended: decision.recommended == .approve, glyph: until == nil)
                         .frame(maxWidth: .infinity)
+                        .themedProminentForeground()
                 }
                 .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.capsule)
@@ -2025,6 +2026,7 @@ struct TaskDetailView: View {
                         actionLabel(alwaysAsks != nil ? "Accept with passkey" : "Accept result", glyph: until == nil)
                             .font(.body.weight(.semibold))
                             .frame(maxWidth: .infinity)
+                            .themedProminentForeground()
                     }
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.capsule)

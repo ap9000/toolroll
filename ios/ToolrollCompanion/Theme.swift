@@ -182,18 +182,25 @@ extension View {
     func themedRowSurface() -> some View {
         modifier(ThemedRowSurface())
     }
+
+    func themedProminentForeground() -> some View {
+        modifier(ThemedProminentForeground())
+    }
 }
 
 /// Applies the active theme's window surface to presented sheets; System keeps native sheet elevation.
+/// Emits the preference from a background child so switching themes never recreates a NavigationStack.
 private struct ThemedSheetBackground: ViewModifier {
     @Environment(\.toolrollAppearance) private var appearance
 
-    @ViewBuilder func body(content: Content) -> some View {
-        if appearance.model.value.palette == .system {
-            content
-        } else {
-            content.presentationBackground(ToolrollTheme.paper)
-        }
+    func body(content: Content) -> some View {
+        content
+            .tint(appearance.signalText)
+            .background {
+                if appearance.model.value.palette != .system {
+                    Color.clear.presentationBackground(ToolrollTheme.paper)
+                }
+            }
     }
 }
 
@@ -201,14 +208,13 @@ private struct ThemedSheetBackground: ViewModifier {
 private struct ThemedGroupedSurface: ViewModifier {
     @Environment(\.toolrollAppearance) private var appearance
 
-    @ViewBuilder func body(content: Content) -> some View {
-        if appearance.model.value.palette == .system {
-            content
-        } else {
-            content
-                .scrollContentBackground(.hidden)
-                .background(ToolrollTheme.paper.ignoresSafeArea())
-        }
+    func body(content: Content) -> some View {
+        let themed = appearance.model.value.palette != .system
+        content
+            .scrollContentBackground(themed ? .hidden : .automatic)
+            .background {
+                if themed { ToolrollTheme.paper.ignoresSafeArea() }
+            }
     }
 }
 
@@ -216,11 +222,22 @@ private struct ThemedGroupedSurface: ViewModifier {
 private struct ThemedRowSurface: ViewModifier {
     @Environment(\.toolrollAppearance) private var appearance
 
+    func body(content: Content) -> some View {
+        let themed = appearance.model.value.palette != .system
+        content.listRowBackground(themed ? ToolrollTheme.surface : nil)
+    }
+}
+
+/// Keeps prominent button labels at AA+ contrast on bright dark-mode theme accents; System keeps native white-on-blue.
+private struct ThemedProminentForeground: ViewModifier {
+    @Environment(\.toolrollAppearance) private var appearance
+    @Environment(\.isEnabled) private var isEnabled
+
     @ViewBuilder func body(content: Content) -> some View {
-        if appearance.model.value.palette == .system {
+        if !isEnabled || appearance.model.value.accentChoice == .system {
             content
         } else {
-            content.listRowBackground(ToolrollTheme.surface)
+            content.foregroundStyle(appearance.onSignal)
         }
     }
 }

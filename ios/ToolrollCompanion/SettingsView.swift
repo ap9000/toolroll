@@ -165,7 +165,7 @@ struct SettingsView: View {
                         Section {
                             ForEach(pages, id: \.self) { page in
                                 row(SettingsLink(page))
-                                    .themedRowSurface()
+                                    .listRowBackground(ToolrollTheme.surface)
                             }
                         }
                     }
@@ -177,7 +177,7 @@ struct SettingsView: View {
                     } else {
                         ForEach(results) {
                             row($0)
-                                .themedRowSurface()
+                                .listRowBackground(ToolrollTheme.surface)
                         }
                     }
                 }

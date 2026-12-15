@@ -70,7 +70,7 @@ struct ChatCardView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(ToolrollTheme.isSystemTheme ? ToolrollTheme.raised : ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .discardingLinks()
         .accessibilityElement(children: .contain)
         .animation(interactionSpring, value: outcome)
@@ -167,11 +167,14 @@ struct ChatCardView: View {
             .accessibilityElement(children: .combine)
         } else if let approval = card.approval, let onApprove {
             Button { onApprove() } label: {
-                if approvalAsksPasskey {
-                    Label(approval.label, systemImage: "person.badge.key")
-                } else {
-                    Text(approval.label)
+                Group {
+                    if approvalAsksPasskey {
+                        Label(approval.label, systemImage: "person.badge.key")
+                    } else {
+                        Text(approval.label)
+                    }
                 }
+                .themedProminentForeground()
             }
             .buttonStyle(.borderedProminent)
             .buttonBorderShape(.capsule)
@@ -184,11 +187,14 @@ struct ChatCardView: View {
             Button {
                 if card.isStop { confirmingStop = true } else { onConfirm() }
             } label: {
-                if card.needsUnlock && approvalAsksPasskey {
-                    Label(card.actionLabel ?? "Confirm", systemImage: "person.badge.key")
-                } else {
-                    Text(card.actionLabel ?? "Confirm")
+                Group {
+                    if card.needsUnlock && approvalAsksPasskey {
+                        Label(card.actionLabel ?? "Confirm", systemImage: "person.badge.key")
+                    } else {
+                        Text(card.actionLabel ?? "Confirm")
+                    }
                 }
+                .themedProminentForeground()
             }
             .buttonStyle(.borderedProminent)
             .buttonBorderShape(.capsule)
@@ -312,6 +318,7 @@ struct CardApprovalSheet: View {
                 }
             }
         }
+        .themedSheetBackground()
         .presentationDetents([.large])
     }
 }

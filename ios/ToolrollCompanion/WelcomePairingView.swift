@@ -111,6 +111,7 @@ struct WelcomePairingView: View {
                     Label("Pair with your Mac", systemImage: "qrcode.viewfinder")
                         .font(.body.weight(.semibold))
                         .frame(maxWidth: .infinity)
+                        .themedProminentForeground()
                 }
                 .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.capsule)
