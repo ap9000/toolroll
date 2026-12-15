@@ -6,7 +6,7 @@ import ToolrollSharedUI
 /// One of the lead's proposals: its terms in full, one primary act and Dismiss (ADR 0006 Slice 3).
 ///
 /// The primary act is what the Mac says the card does here: an allowlisted card confirmed as this iPhone's own tap
-/// (a Stop asks first, as Live output's Stop does); an approval card (approve, accept, resume) opens the Mac's own bound
+/// (a Stop too: its work is kept and it can be resumed); an approval card (approve, accept, resume) opens the Mac's own bound
 /// terms before anything is sent; anything else is "Open task" or "Open on your Mac". A card whose terms didn't fit is
 /// never shown in part next to an action: it says so and offers only "Open on your Mac".
 struct ChatCardView: View {
@@ -22,7 +22,6 @@ struct ChatCardView: View {
     var onConfirm: (() -> Void)? = nil
     var onDismiss: (() -> Void)? = nil
     var onApprove: (() -> Void)? = nil
-    @State private var confirmingStop = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -82,12 +81,6 @@ struct ChatCardView: View {
         .accessibilityElement(children: .contain)
         .animation(reduceMotion ? nil : interactionSpring, value: outcome)
         .animation(reduceMotion ? nil : interactionSpring, value: inFlight)
-        .confirmationDialog("Stop this task?", isPresented: $confirmingStop, titleVisibility: .visible) {
-            Button("Stop task", role: .destructive) { onConfirm?() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Stops when the agent confirms. Its work is kept, and other tasks keep running.")
-        }
     }
 
     private var outcomeIsDone: Bool { if case .done? = outcome { return true } else { return false } }
@@ -197,7 +190,7 @@ struct ChatCardView: View {
             .accessibilityHint("Shows what your Mac would \(approval.label.lowercased()) first.")
         } else if card.canConfirm, let onConfirm {
             Button {
-                if card.isStop { confirmingStop = true } else { onConfirm() }
+                onConfirm()
             } label: {
                 Group {
                     if card.needsUnlock && approvalAsksPasskey {
@@ -214,7 +207,7 @@ struct ChatCardView: View {
             .modifier(ActionLabelFit(wraps: typeSize.isAccessibilitySize))
             .disabled(!canAct)
             .accessibilityLabel("\(card.actionLabel ?? "Confirm"): \(card.label)")
-            .accessibilityHint(card.isStop ? "Asks before stopping." : "Your Mac confirms it as your tap from this \(CompanionDeviceName.current).")
+            .accessibilityHint("Your Mac confirms it as your tap from this \(CompanionDeviceName.current).")
         } else {
             Button { onOpenOnMac(card.task) } label: { Label("Open on Mac", systemImage: "arrow.up.right") }
                 .buttonStyle(.borderless).frame(minHeight: 44)

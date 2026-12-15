@@ -15,7 +15,8 @@ Chat no longer stops to confirm a cost, results open faster, and builds survive 
 
 ### Changed
 - **Results open much faster** in large workspaces.
-- **Shorter Stop and Resume cards in Lead chat.** They say plainly what will happen, without a "Needs you" on each one.
+- **Shorter Stop and Resume cards in Lead chat.** They say plainly what will happen, and Stop on iPhone
+  takes one tap.
 
 ### Fixed
 - **Chat never pauses to confirm a cost.** An unknown cost counts as an estimate against your limits, is labelled

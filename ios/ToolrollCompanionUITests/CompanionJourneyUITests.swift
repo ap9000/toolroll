@@ -191,11 +191,10 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("Dismiss")
         waitForWaitingCards(3)
         shot("21-card-dismissed")
-        // A Stop card asks before it is sent.
-        tap("Stop task: Stop task?")
+        // Stop takes one tap: the card has already said what happens.
         waitFor("Stops when the agent confirms")
-        shot("22-stop-card-confirm")
-        app.sheets.buttons["Stop task"].exists ? app.sheets.buttons["Stop task"].tap() : app.buttons.matching(NSPredicate(format: "label == %@", "Stop task")).firstMatch.tap()
+        shot("22-stop-card")
+        tap("Stop task: Stop task?")
         waitForWaitingCards(2)
         shot("23-stop-card-done")
     }

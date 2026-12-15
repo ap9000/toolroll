@@ -202,9 +202,6 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
         try c.encodeIfPresent(actionLabel, forKey: .actionLabel); try c.encodeIfPresent(approval, forKey: .act)
         if needsUnlock { try c.encode(true, forKey: .unlock) }
     }
-
-    /// Whether confirming this card is a Stop (a deliberate act: it asks before it's sent).
-    public var isStop: Bool { kind == "task_action" && (actionLabel ?? "").localizedCaseInsensitiveContains("stop") }
 }
 
 /// An approval card's act (lead-doors.ts phoneCardActOf): the passkey verb and exactly what the Mac bound on the card.
