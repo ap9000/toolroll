@@ -68,7 +68,7 @@ final class ThemeSurfacesUITests: JourneyCase {
         let composer = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
         let field = composer.waitForExistence(timeout: 15) ? composer : app.descendants(matching: .any)["Message"].firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 10), "\(theme) \(mode): Lead composer missing")
-        let newestCard = app.buttons.matching(NSPredicate(format: "label == %@", "More: Plan change")).firstMatch
+        let newestCard = app.buttons.matching(NSPredicate(format: "label == %@", "More: Stop task")).firstMatch
         _ = newestCard.waitForExistence(timeout: 10)
         shot("\(theme)-lead-\(mode)")
 
@@ -175,7 +175,7 @@ final class ThemeSurfacesUITests: JourneyCase {
         shot("live-switch-work-dark")
 
         app.tabBars.buttons["Lead"].tap()
-        let newestCard = app.buttons.matching(NSPredicate(format: "label == %@", "More: Plan change")).firstMatch
+        let newestCard = app.buttons.matching(NSPredicate(format: "label == %@", "More: Stop task")).firstMatch
         XCTAssertTrue(newestCard.waitForExistence(timeout: 15))
         shot("live-switch-lead-dark")
     }

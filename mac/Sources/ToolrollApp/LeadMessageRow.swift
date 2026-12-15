@@ -383,7 +383,7 @@ struct LeadMessageRow: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.ink)
                 Spacer(minLength: 6)
-                if !card.data && (!isPending || isConfirmPrimary) {
+                if !card.data && !isPending {
                     Text(cardStateLabel(card.state))
                         .font(.system(size: 10.5, weight: .medium))
                         .foregroundStyle(isConfirmed ? ToolrollPalette.success : (isRefused ? ToolrollPalette.danger : ToolrollPalette.muted))

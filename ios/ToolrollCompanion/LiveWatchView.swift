@@ -128,7 +128,7 @@ struct LiveWatchView: View {
                 }
                 Button("Cancel", role: .cancel) {}
             } message: {
-                Text("Pauses this task once the agent acknowledges the stop. Saved work stays on your Mac and other tasks keep running.")
+                Text("Stops when the agent confirms. Its work is kept, and other tasks keep running.")
             }
             .task(id: watchGeneration) {
                 isPaused = appState.liveTile(for: taskId)?.isPaused == true

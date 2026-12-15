@@ -229,13 +229,8 @@ actor DemoChatBook {
                 createdAt: later, activity: "Read 1 task",
                 cards: [
                     PhoneChatCard(id: 11, kind: "task_action", label: "Stop task", state: "pending",
-                                  lines: ["Show live output for a running build", "Pauses this task once the run acknowledges the stop. Saved work remains; other tasks continue."],
+                                  lines: ["Show live output for a running build", "Stops when the agent confirms. Its work is kept, and other tasks keep running."],
                                   task: "t-live-watch", canConfirm: true, actionLabel: "Stop task"),
-                    PhoneChatCard(id: 12, kind: "task_action", label: "Resume task", state: "pending",
-                                  lines: ["Cap message size and pace large replies", "Lifts this stop's hold and continues from saved work. Other holds and approval requirements still apply."],
-                                  task: "t-frame-limits", approval: .resume(task: "t-frame-limits", runId: 798)),
-                    PhoneChatCard(id: 13, kind: "scope", label: "Plan change", state: "pending",
-                                  lines: ["Show live output for a running build", "Also stream the check log while checks run."], task: "t-live-watch"),
                 ]
             ),
         ]

@@ -1550,7 +1550,7 @@ describe("Telegram conversation: the same chat, from the phone", () => {
       expect(store.stopOf(run)?.settledAt).not.toBeNull();
       origin = "https://console.example";
       const resume = card("task_action", { task: "t", taskTitle: "work t", operation: "resume", run, stamp: stamp("t") });
-      expect(resume.preview.text).toContain("Lifts this stop’s hold");
+      expect(resume.preview.text).toContain("Continues from its saved work");
       // The tap reaches the real resume, whose own guard holds here: this task's claim is still live.
       expect(await tapPass(resume.confirm, resume.messageId)).toMatchObject({ ok: true });
       expect(script.edits().at(-1)).toContain("nothing resumes over live work");
