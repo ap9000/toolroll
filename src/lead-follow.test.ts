@@ -181,6 +181,22 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     expect(JSON.parse(asked[1]!.context.split("\n")[1]!).map((item: { task: string }) => item.task)).toEqual(["next-a", "next-b"]);
   });
 
+  test("a change that lands before the reply is admitted is still reported", async () => {
+    follow(t0);
+    cancel("early", at(1));
+    await pass(at(1));
+    await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(3),
+      provider: () => ({ config: {} as ChatConfig, key: null }), runTurn: async input => {
+        // The page is issued but its request isn't saved yet: a second pass must not stretch it.
+        cancel("late", at(3));
+        await pass(at(3));
+        return runTurn(input);
+      } });
+    await pass(at(6));
+    await pass(at(9));
+    expect(asked.map(one => (JSON.parse(one.context.split("\n")[1]!) as { task: string }[]).map(item => item.task))).toEqual([["early"], ["late"]]);
+  });
+
   test("a stopped batch reopens once with changes received before the retry", async () => {
     follow(t0);
     cancel("before", at(1));

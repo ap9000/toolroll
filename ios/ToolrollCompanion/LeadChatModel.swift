@@ -1090,17 +1090,23 @@ final class LeadChatModel {
 
     private func watchLoop(gen: Int) async {
         guard !thread.isPast, !Task.isCancelled, readGate.admits(gen), visible else { return }
-        watchdog = Task { [weak self] in
+        let dog = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(1)) } catch { return }
                 self?.checkFreshness(gen: gen)
             }
         }
+        watchdog = dog
+        defer { dog.cancel() }
+        // Quick at first, then slower while the Mac keeps refusing; any record starts it over.
+        var retry = ChatWatchRetry()
         while !Task.isCancelled, readGate.admits(gen), visible {
             guard let app else { return }
             if phase == .unsupported || phase == .notApprover { return }
             guard app.canRunActions, phase == .loaded else {
-                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                var wait = 1
+                if app.canRunActions, case .failed = phase { wait = retry.next() }
+                do { try await Task.sleep(for: .seconds(wait)) } catch { return }
                 // A failed first read has no cached chat. The socket can still be
                 // connected, so there may never be a connectionChanged callback.
                 if app.canRunActions, readGate.admits(gen) { await refresh(gen: gen) }
@@ -1113,6 +1119,7 @@ final class LeadChatModel {
                 stream.newStream()
                 for try await record in records {
                     guard !Task.isCancelled, readGate.admits(gen) else { return }
+                    retry.reset()
                     handle(record, gen: gen)
                 }
             } catch let error as CompanionRPCError where ChatAccessRefusal.of(code: error.code) != nil {
@@ -1127,7 +1134,7 @@ final class LeadChatModel {
                 if Task.isCancelled || !readGate.admits(gen) { return }
             }
             // The stream ended (the Mac restarted it, the socket dropped): read again, then watch again.
-            try? await Task.sleep(for: .seconds(1))
+            try? await Task.sleep(for: .seconds(retry.next()))
             guard !Task.isCancelled, readGate.admits(gen) else { return }
             await refresh(gen: gen)
         }

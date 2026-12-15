@@ -48,12 +48,13 @@ import { claudeResultReport, codexUsageReport, reportedModelOf, type ClaudeInitM
 // additions. No inherited keys, dotenv loaders, Vertex switches or SDK settings.
 // A missing witness never vouches for a launch, including on a resumed step.
 const GEMINI_ENV = ["PATH", "HOME", "USER", "LOGNAME", "TMPDIR", "LANG", "LC_ALL", "TERM", "SHELL", "SYSTEMROOT", "USERPROFILE", "APPDATA", "LOCALAPPDATA"];
-function geminiLaunch(request: SubscriptionLeadRequest) {
+/** Gemini CLI can read a paid key from its own settings, so its launch never proves a key-free reply; agy only signs in. */
+function geminiLaunch(request: SubscriptionLeadRequest, ownKeys = false) {
   return {
     envAllowlist: GEMINI_ENV,
     beforeSpawn: (names?: readonly string[]) => {
       if (!names || names.some(name => !GEMINI_ENV.includes(name) || ALL_CREDENTIAL_ENV.includes(name))) return false;
-      return !request.signal?.aborted && (request.onKeyFreeGeminiDispatch?.() ?? true);
+      return !request.signal?.aborted && (ownKeys || (request.onKeyFreeGeminiDispatch?.() ?? true));
     },
   };
 }
@@ -455,19 +456,24 @@ function genericJsonOutputWithConversation(stdout: string, requireAgyResult = fa
 /** Unlike agy, Gemini CLI has no final response field in stream mode. Only
  * the completed transcript with a terminal success may supply an answer. */
 function geminiCliOutput(stdout: string): HarnessOutput {
-  let response = "", complete = false;
+  let response = "", complete = false, began = false;
   const invalid = { text: null, tokensIn: 0, tokensOut: 0, report: null };
   for (const line of stdout.split("\n")) {
     if (!line.trim()) continue;
     let event: Record<string, unknown>;
-    try { event = JSON.parse(line); } catch { return invalid; }
+    // It says "Loaded cached credentials." and the like before its first event.
+    try { event = JSON.parse(line); } catch { if (began) return invalid; continue; }
     if (!event || typeof event !== "object" || complete || !topLevelEvent(event)) return invalid;
+    began = true;
     if (event["type"] === "result") {
       if (event["status"] !== "success") return invalid;
       complete = true;
     } else if (event["type"] === "message" && event["role"] === "assistant") {
       if (event["delta"] !== true || typeof event["content"] !== "string") return invalid;
       response += event["content"];
+    } else if (event["type"] === "tool_use" || event["type"] === "tool_result") {
+      // A refused tool attempt: what it said before that is not the answer.
+      response = "";
     } else if (event["type"] !== "init" && !(event["type"] === "message" && event["role"] === "user")) return invalid;
   }
   return complete ? genericJsonOutput(JSON.stringify({ response })) : invalid;
@@ -601,10 +607,10 @@ export async function performSubscriptionLeadRequest(
       ...(request.signal === undefined ? {} : { signal: request.signal }),
       ...(extraEnv === undefined ? {} : { env: extraEnv }),
       // Events repeat the answer (deltas, the message, the result line).
-      maxBuffer: streaming ? RESPONSE_CAP_BYTES * 16 : RESPONSE_CAP_BYTES,
+      maxBuffer: streaming || args.includes("stream-json") ? RESPONSE_CAP_BYTES * 16 : RESPONSE_CAP_BYTES,
       omitEnv: ALL_CREDENTIAL_ENV,
       processGroup: true,
-      ...(request.provider === "gemini-subscription" ? geminiLaunch(request) : {}),
+      ...(request.provider === "gemini-subscription" ? geminiLaunch(request, command === "gemini") : {}),
       ...(geminiPreview ? { onStdout: geminiStreamReader(command === "gemini" ? "gemini" : "agy", request.onText!, RESPONSE_CAP_BYTES) } : {}),
       ...(request.onText !== undefined && streaming ? { onStdout: claudeStreamReader(request.onText) } : {}),
     });

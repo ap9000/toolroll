@@ -1058,6 +1058,17 @@ public struct ChatWatchLifetime: Sendable {
     public mutating func setForeground(_ value: Bool) { foreground = value }
 }
 
+/// Seconds before a chat watch is tried again: at once after a drop, then slower while the Mac keeps refusing.
+public struct ChatWatchRetry: Sendable {
+    private var wait = 1
+    public init() {}
+    public mutating func next() -> Int {
+        defer { wait = min(wait * 2, 15) }
+        return wait
+    }
+    public mutating func reset() { wait = 1 }
+}
+
 /// A silent model step needs at most one recovery read and reattach. The initial
 /// reconciliation and replay of the same snapshot do not rearm it.
 public struct ChatWatchFreshness: Sendable {

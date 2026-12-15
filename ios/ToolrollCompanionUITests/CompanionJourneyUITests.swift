@@ -275,6 +275,38 @@ final class CompanionJourneyUITests: JourneyCase {
         shot("29-lead-reply-card-confirmed")
     }
 
+    /// A slow reply shows its steps, its words and the next message on the same screen, through a dropped connection and a trip out of the app.
+    func test11cSlowReplyUpdatesWithoutLeavingTheScreen() throws {
+        launchLocked()
+        openLeadTab()
+        let composer = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 20))
+        composer.tap()
+        composer.typeText("Take your time and check the footer.")
+        tap("Send")
+        let label = { (text: String) in self.app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch }
+        XCTAssertTrue(label("is replying").waitForExistence(timeout: 5))
+        shot("40-slow-thinking")
+        XCTAssertTrue(label("×2").waitForExistence(timeout: 25), "two reads of one project are one row")
+        shot("41-slow-steps")
+        XCTAssertTrue(label("Reading the task: Tidy the footer links").waitForExistence(timeout: 15))
+        XCTAssertTrue(label("Take your time and check the footer.").exists)
+        shot("42-slow-task")
+        // Leave the app in the middle of the reply and come back.
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 3)
+        app.activate()
+        // Part of the sentence, seen before its end exists: the finished reply alone can't pass this.
+        let partial = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@ AND NOT (label CONTAINS %@)", "Every link", "your review.")).firstMatch
+        XCTAssertTrue(partial.waitForExistence(timeout: 15), "words arrive while the reply is written")
+        XCTAssertFalse(label("ready for your review.").exists, "the reply is still being written")
+        shot("43-slow-words")
+        XCTAssertTrue(label("ready for your review.").waitForExistence(timeout: 15))
+        shot("44-slow-finished")
+        XCTAssertTrue(label("Another device added this while you watched.").waitForExistence(timeout: 20), "an idle conversation still updates")
+        shot("45-slow-later-message")
+    }
+
     /// New Conversation keeps the earlier one: it moves to Earlier in the title menu at once, opens read only with its
     /// words (titled by its first message), and Back returns to the fresh conversation (runs after test11).
     func test11bNewConversationKeepsTheEarlierOne() throws {

@@ -734,3 +734,19 @@ test("agy 1.5.23 streams a real answer and the child starts with no API key", as
   expect(seen.at(-1)).toMatch(/^Tides are the regular rise/);
   expect(result).toMatchObject({ ok: true, answer: { text: seen.at(-1) } });
 });
+
+test("Gemini CLI never counts as key-free, and its startup words and refused tools don't lose a long reply", async () => {
+  let witnessed = 0;
+  const req = { ...request("gemini-subscription"), onText: () => {}, onKeyFreeGeminiDispatch: () => { witnessed++; return true; } };
+  const say = (content: string) => JSON.stringify({ type: "message", role: "assistant", delta: true, content });
+  const stdout = ["Loaded cached credentials.", JSON.stringify({ type: "init" }), say("Let me look."), JSON.stringify({ type: "tool_use" }),
+    JSON.stringify({ type: "tool_result" }), say('{"text":"Done","calls":[]}'), JSON.stringify({ type: "result", status: "success" })].join("\n");
+  const result = await performSubscriptionLeadRequest(req, async (_file, _args, options) => {
+    expect(options?.beforeSpawn?.(["PATH", "HOME"])).toBe(true);
+    // Every few words is its own event, so a short reply is many times its own size.
+    expect(options?.maxBuffer).toBeGreaterThanOrEqual(16 * 64 * 1024);
+    return { code: 0, stdout, stderr: "", timedOut: false, notFound: false };
+  }, () => null);
+  expect(witnessed).toBe(0);
+  expect(result).toMatchObject({ ok: true, answer: { text: "Done" } });
+});

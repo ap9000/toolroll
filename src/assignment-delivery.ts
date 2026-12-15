@@ -175,13 +175,13 @@ function followRange(store: Store, reader: Reader, after: number, through: numbe
  * pin it across restarts. Only an attempt with no saved request can take
  * newer events, keeping the same batch id and its single retry allowance. */
 export function leadFollowInbox(store: Store, grant: { id: number; repos: readonly string[] },
-  query: { consumer: string; canExtend: (id: string) => boolean }, now: Date): AssignmentInboxResult | null {
+  query: { consumer: string; canExtend: (id: string, through: number) => boolean }, now: Date): AssignmentInboxResult | null {
   const reader = followReader(grant), key = reader.key(query.consumer);
   const after = store.serviceCursor(`assignment-inbox:${key}:acked`);
   const pending = pendingBatch(store, reader, key);
   if (pending && "ok" in pending) return pending;
   if (pending && (pending.consumer !== query.consumer || pending.after !== after)) return fail("unavailable", "The saved delivery page does not match its cursor.");
-  if (pending?.id && !query.canExtend(pending.id)) return { ok: true, batch: exposedBatch(store, reader, [...grant.repos], pending), replayed: true };
+  if (pending?.id && !query.canExtend(pending.id, pending.nextCursor)) return { ok: true, batch: exposedBatch(store, reader, [...grant.repos], pending), replayed: true };
   const { nextCursor, due, digest, events, hasMore } = followRange(store, reader, after, Number.MAX_SAFE_INTEGER);
   // A full update has nothing to wait for.
   if (!pending && events.length && !hasMore && now.getTime() < due) return null;

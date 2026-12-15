@@ -483,6 +483,13 @@ func chatWatchLifetime() {
     #expect(life.active)
 }
 
+@Test func aRefusedChatWatchIsRetriedLessAndLessOften() {
+    var retry = ChatWatchRetry()
+    #expect((0..<6).map { _ in retry.next() } == [1, 2, 4, 8, 15, 15])
+    retry.reset()
+    #expect(retry.next() == 1)
+}
+
 @Test("Quiet replies recover once, even if reattachment replays the same snapshot")
 func quietChatWatch() {
     var check = ChatWatchFreshness()

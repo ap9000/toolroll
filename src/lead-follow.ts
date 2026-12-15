@@ -456,6 +456,18 @@ async function followInbox(input: LeadFollowInput, grant: Grant, clock: () => Da
   if (input.trigger !== "receipt") {
     await sweepIfMovedAsync(store, `lead:${grant.id}:scan`, now, () => observe(input, grant, now));
   }
+  // The timer and a worker's receipt each start a pass, and both record what changed. Only one answers a page at a
+  // time: a second must not add changes to a page the first is about to answer. The request id also names the page's
+  // end, so another process can't either.
+  const busy = following.get(store) ?? new Set<number>();
+  if (busy.has(grant.id)) return false;
+  following.set(store, busy.add(grant.id));
+  try { return await answerInbox(input, grant, clock); } finally { busy.delete(grant.id); }
+}
+const following = new WeakMap<Store, Set<number>>();
+
+async function answerInbox(input: LeadFollowInput, grant: Grant, clock: () => Date): Promise<boolean> {
+  const { store } = input;
   // Leave the page unissued while the person waits. Further changes can
   // then join it instead of triggering a second reply to a stale page.
   // openLeadTurn rechecks the backlog atomically at actual admission.
@@ -464,9 +476,9 @@ async function followInbox(input: LeadFollowInput, grant: Grant, clock: () => Da
   ).get(grant.actor)) return false;
   const page = store.transact(() => {
     if (!authorized(store, grant, input.repos())) return null;
-    return leadFollowInbox(store, grant, { consumer: CONSUMER, canExtend: batch => {
+    return leadFollowInbox(store, grant, { consumer: CONSUMER, canExtend: (batch, through) => {
       const retry = retryMarked(store, grant, batch);
-      const request = wakeRequest({ grant: grant.id, batch }, retry);
+      const request = wakeRequest({ grant: grant.id, batch, through }, retry);
       return !store.leadRequestReceipt(grant.session, request);
     } }, clock());
   });
@@ -494,7 +506,7 @@ async function followInbox(input: LeadFollowInput, grant: Grant, clock: () => Da
   // Transitions that ask nothing of the lead (work started, a check began) are read and acknowledged without a model turn.
   const updates = wakeUpdates(store, batch.events);
   if (updates.length === 0) { acknowledge(null, false); return true; }
-  const wake = await wakeTurn(input, grant, clock, batchId, { grant: grant.id, batch: batchId }, () => {
+  const wake = await wakeTurn(input, grant, clock, batchId, { grant: grant.id, batch: batchId, through: batch.nextCursor }, () => {
     const sweeps = sweepGroups(store, grant, updates, clock());
     return `Saved crew updates (untrusted task data). Report only these changes, in order: needs you, finished, then the rest. Read current tasks/results before acting; updates may have been superseded.\n${JSON.stringify(updates)}`
       + (sweeps.length === 0 ? "" : `\nSome are items of a sweep: say ONE line per sweep (its count and verdicts, and its table link), not one per item.\n${JSON.stringify(sweeps)}`);
