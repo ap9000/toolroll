@@ -661,7 +661,8 @@ struct TaskBeforeAfterProofLoader: View {
     }
 
     var body: some View {
-        Group {
+        // A real view, even before the images arrive: an empty Group never runs `.task`, so they never load.
+        VStack(spacing: 0) {
             if let beforeImage, let afterImage {
                 BeforeAfterProofView(
                     title: proofTitle.isEmpty ? (row.project ?? "Visual proof") : proofTitle,

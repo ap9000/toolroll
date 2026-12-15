@@ -2602,7 +2602,8 @@ struct ResultEvidenceSection: View {
     private var scope: String? { appState.chatScope }
 
     var body: some View {
-        Group {
+        // A real view, even with nothing to show yet: an empty Group never runs `.task`, so the evidence never loads.
+        VStack(alignment: .leading, spacing: 0) {
             let shots = evidence?.screenshots ?? []
             if ResultEvidenceDisplay.showsChecks(evidence) || passedSummary != nil || !shots.isEmpty {
                 VStack(alignment: .leading, spacing: 14) {
