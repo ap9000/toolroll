@@ -4,6 +4,21 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.183 — 2026-12-14
+
+Your chosen theme now colours every screen on iPhone, Mac and the terminal app.
+
+### Fixed
+- **Themes everywhere on iPhone.** Work, Lead (including the strip behind the message box), Roadmap, tasks, Terminals,
+  Settings and sheets use the theme's background and cards instead of plain black. Switching themes in Settings applies live.
+- **Themes everywhere on Mac.** The window, lists, cards, chat and its message box, Settings, sheets, Activity, Roadmap,
+  Decide and the area around terminals follow the theme; the toolbar and window controls stay native.
+- **Themes everywhere in the terminal app.** Panes, sheets, dialogs, input rows and the status bar use the theme's
+  colours instead of the terminal's default black, with fallbacks for 256- and 16-colour terminals.
+- **Readable buttons on themed dark mode.** Main buttons on iPhone use dark text on the bright theme colours.
+
+The System theme looks exactly as before.
+
 ## 0.9.182 — 2026-12-14
 
 Watch and control your Mac's terminals from iPhone with explicit access and passkey sign-in.
