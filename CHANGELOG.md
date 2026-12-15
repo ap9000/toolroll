@@ -4,6 +4,24 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.184 — 2026-12-14
+
+Lead chat updates live, says what it is doing, and groups automatic updates.
+
+### Changed
+- **Useful steps in Lead chat.** Each step names the project or task being read, repeated reads share one row, and the
+  status line says whether the lead is waiting, thinking or writing.
+- **Automatic updates arrive together.** Changes that land close together become one message, such as
+  "Automatic update · 4 tasks"; urgent ones come sooner, and your own messages go first.
+
+### Fixed
+- **Lead chat on iPhone updates by itself.** Steps, words and new messages appear without switching screens, including
+  after a dropped connection or a trip out of the app.
+- **Gemini replies appear as they are written**, and long ones are no longer cut off.
+- **A Gemini reply that times out no longer pauses chat** when Toolroll can show no paid key was used. If chat does
+  pause, iPhone has a **Review cost** button.
+- **iPhone finds your Mac more reliably.** Toolroll stops announcing an address once it quits, even after a crash.
+
 ## 0.9.183 — 2026-12-14
 
 Your chosen theme now colours every screen on iPhone, Mac and the terminal app.
