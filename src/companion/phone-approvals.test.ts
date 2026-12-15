@@ -7,7 +7,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { addApprover, approve, propose } from "../scope.js";
 import { openStore, type Store } from "../store.js";
 import { enrollAndUnlock, simulatedPasskey, assertionPayload } from "../../test/webauthn-test-support.js";
@@ -17,6 +17,11 @@ import { activePasskeyLease, deviceApprovalWindowMinutes, phoneApprovalPolicyOf,
 import type { CompanionReadRuntime } from "./reads.js";
 import { activatePendingDevice, loadOrCreateCompanionHostKeys, savePendingDevice } from "./store.js";
 import { derivePasskeyUserHandle } from "./webauthn.js";
+import { phoneTerminal } from "../../test/phone-terminal.js";
+import { TerminalConnection } from "./terminals.js";
+import { FrameType, TerminalTag, type CompanionFrame } from "./framing.js";
+import { declareNewInstallSolo } from "../install-mode.js";
+import { ownerModeSetting, setOwnerMode } from "../owner-mode.js";
 import { familyStamp } from "./list-actions.js";
 import { CompanionWorkError, createCompanionWork } from "./work.js";
 
@@ -302,4 +307,252 @@ test("task filing actions need the phone window, current family and a distinct r
   expect(await w.call(phone, "task.delete", fields(4))).toMatchObject({ ok: true });
   expect(store.handle.prepare("SELECT reason FROM task_archive").get()).toEqual({ reason: "Deleted from iPhone" });
   expect(store.getTask(task)?.title).toBe("Later");
+});
+
+describe("one terminal approval per writer", () => {
+  async function fixture() {
+    const f = phoneTerminal(store, clock);
+    const p = pairPhone("dev-terminal"), key = simulatedPasskey();
+    await enrollAndUnlock(actions(), p, key, handle());
+    f.enable();
+    const connection = new TerminalConnection(f.handlers, p, null, () => clockAt, () => true);
+    const call = async (method: string, args: Record<string, unknown>) =>
+      (await connection.call(`terminal.${method}.v1`, args, () => true)).result;
+    const sign = async (params: Record<string, unknown>) => {
+      const { binding, challenge } = await call("challenge", params) as { binding: { operation: string; scopeDigest: string }; challenge: string };
+      return { operation: binding.operation, scopeDigest: binding.scopeDigest, challenge, assertion: assertionPayload(key, challenge, handle()) };
+    };
+    const frames: CompanionFrame[] = [], errors: string[] = [];
+    const pacing = { allow: true };
+    const attach = (terminal: string, operation?: string, retainRevision?: number) => {
+      const stream = connection.attach({ terminal, ...(operation ? { operation } : {}), ...(retainRevision ? { retainRevision } : {}) }, {
+        now: () => clockAt, backlog: () => 0, abort: reason => errors.push(reason),
+        wake: () => stream.pump(3, () => pacing.allow, frame => { frames.push(frame); return true; }),
+      });
+      stream.attach();
+      return stream;
+    };
+    return { ...f, p, key, call, sign, connection, frames, errors, attach, pacing };
+  }
+
+  test("default off, project isolation, signed UV, duplicate receipt, resize then ordered input and replay refusal", async () => {
+    const f = await fixture();
+    try {
+      const owner = { name: f.p.accountName, generation: store.accountOf(f.p.accountName)!.generation };
+      const { id } = await f.host.start(owner, f.repo, "shell");
+      const other = await f.host.start(owner, f.other, "shell");
+      expect(await f.call("list", {})).toEqual({ projects: [], terminals: [] });
+      expect(() => f.change(f.p, "control", null, false)).toThrow();
+      f.change(f.p, "control");
+      expect(() => f.attach(other.id)).toThrow("Terminal unavailable");
+      expect(await f.call("list", {})).toMatchObject({ terminals: [{ terminal: id }] });
+      const stream = f.attach(id);
+      await vi.waitFor(() => expect(stream.liveEdge).toBe(true));
+      expect(f.frames.map(frame => frame.payload[0]).slice(0, 3)).toEqual([TerminalTag.meta, TerminalTag.ready, TerminalTag.control]);
+      const params = { action: "control", terminal: id, attachment: stream.attachment, epoch: 1 };
+      const signed = await f.sign(params);
+      await expect(f.call("commit", { ...signed, lease: true })).rejects.toThrow();
+      await expect(f.call("commit", { ...signed, scopeDigest: "other" })).rejects.toThrow();
+      await expect(f.call("commit", { ...signed, assertion: assertionPayload(f.key, signed.challenge, handle(), false) })).rejects.toMatchObject({ code: "passkey_failed" });
+      expect(f.host.controlState(id)?.controller).toBeNull();
+      const receipt = await f.call("commit", signed);
+      expect(receipt).toMatchObject({ outcome: "controlled", epoch: 2 });
+      const send = (seq: number, kind: number, bytes: Buffer) => {
+        const header = Buffer.alloc(25);
+        header[0] = kind;
+        Buffer.from(stream.attachment, "hex").copy(header, 1);
+        header.writeBigUInt64BE(2n, 17);
+        stream.input({ type: FrameType.TERM_IN, streamId: 3, seq, payload: Buffer.concat([header, bytes]) });
+      };
+      send(1, 2, Buffer.from([0, 92, 0, 24]));
+      send(2, 1, Buffer.from("one"));
+      send(2, 1, Buffer.from("duplicate"));
+      expect(f.input).toEqual(["one"]);
+      expect(f.errors).toEqual(["input_stopped"]);
+      expect(await f.call("commit", signed)).toEqual(receipt);
+      expect(f.host.controlState(id)?.controller).toBeNull();
+      expect(await f.call("operation", { operation: signed.operation })).toEqual(receipt);
+    } finally { await f.stop(); }
+  });
+
+  test("replay is one cut with geometry, held output and a concurrent exit", async () => {
+    const f = await fixture();
+    try {
+      f.change(f.p, "watch");
+      const { id } = await f.host.start({ name: f.p.accountName, generation: store.accountOf(f.p.accountName)!.generation }, f.repo, "shell");
+      f.output("before");
+      f.attach(id);
+      f.host.resize(id, 87, 27);
+      f.output("after");
+      f.exits.pop()!();
+      await vi.waitFor(() => expect(f.frames.at(-1)?.type).toBe(FrameType.END));
+      expect(f.frames.map(x => x.seq)).toEqual(f.frames.map((_, i) => i));
+      expect(f.frames.slice(0, -1).map(x => x.payload[0])).toEqual([1, 2, 3, 4, 6, 5, 9]);
+      expect(f.frames[1]!.payload.subarray(1).toString()).toContain("before");
+      expect(f.frames[5]!.payload.subarray(1).toString()).toBe("after");
+      expect(JSON.parse(f.frames[3]!.payload.subarray(1).toString()).role).toBe("observer");
+    } finally { await f.stop(); }
+  });
+
+  test("retained exit drops the PTY viewer and loses scrollback authority immediately on revocation", async () => {
+    const f = await fixture();
+    try {
+      f.change(f.p, "watch");
+      const { id } = await f.host.start({ name: f.p.accountName, generation: store.accountOf(f.p.accountName)!.generation }, f.repo, "shell");
+      expect(() => f.attach(id, undefined, 2)).toThrow();
+      const stream = f.attach(id, undefined, 1);
+      await vi.waitFor(() => expect(stream.liveEdge).toBe(true));
+      f.exits.pop()!();
+      expect(f.frames.at(-1)?.payload[0]).toBe(TerminalTag.exit);
+      expect(f.host.viewerCount(id)).toBe(0);
+      expect(f.errors).toEqual([]);
+      f.change(f.p, "off");
+      expect(f.errors).toEqual(["not_found"]);
+    } finally { await f.stop(); }
+  });
+
+  test("a stalled phone overflows alone and loss of access during pacing delivers no queued bytes", async () => {
+    const f = await fixture();
+    try {
+      f.change(f.p, "watch");
+      const { id } = await f.host.start({ name: f.p.accountName, generation: store.accountOf(f.p.accountName)!.generation }, f.repo, "shell");
+      let seen = 0;
+      const mac = { output: (b: Buffer) => { seen += b.length; }, control() {} };
+      f.host.attach(id, mac);
+      const stream = f.attach(id);
+      await vi.waitFor(() => expect(stream.liveEdge).toBe(true));
+      for (let i = 0; i < 32; i++) f.output("x".repeat(16384));
+      expect(f.errors).toEqual(["overflow"]);
+      expect(f.host.isController(id, mac)).toBe(true);
+      expect(f.host.paused(id)).toBe(false);
+      expect(seen).toBe(32 * 16384);
+      f.connection.stream = undefined;
+      f.pacing.allow = false;
+      f.frames.length = 0;
+      const held = f.attach(id);
+      await vi.waitFor(() => expect(held.pending).toBe(true));
+      f.change(f.p, "off", null, false);
+      held.pump(3, () => true, frame => { f.frames.push(frame); return true; });
+      expect(f.frames).toEqual([]);
+      expect(f.errors.at(-1)).toBe("not_found");
+      expect(f.host.viewerCount(id)).toBe(1);
+    } finally { await f.stop(); }
+  });
+
+  test("a displaced writer and an undrained PTY cannot pass a stale claim", async () => {
+    const f = await fixture();
+    try {
+      f.change(f.p, "control");
+      const { id } = await f.host.start({ name: f.p.accountName, generation: store.accountOf(f.p.accountName)!.generation }, f.repo, "shell");
+      const mac = { output() {}, control() {} };
+      f.host.attach(id, mac);
+      const stream = f.attach(id);
+      await vi.waitFor(() => expect(stream.liveEdge).toBe(true));
+      const request = () => f.sign({ action: "control", terminal: id, attachment: stream.attachment, epoch: f.host.writerState(id)!.epoch });
+      const stale = await request();
+      f.host.releaseControl(id, mac);
+      f.host.takeControl(id, mac);
+      await expect(f.call("commit", stale)).rejects.toMatchObject({ code: "control_changed" });
+      const held = await request();
+      f.hook.pending = 1;
+      f.hook.drop = false;
+      expect(await f.call("commit", held)).toMatchObject({ outcome: "failed" });
+      expect(f.host.isController(id, mac)).toBe(true);
+      expect(f.input).toEqual([]);
+      stream.close();
+    } finally { await f.stop(); }
+  });
+
+  test.each(["inherited Fast", "Fast LAN", "Fast approved relay", "Secure"] as const)(
+    "%s pairing and a registered passkey cannot substitute for shell start authority", async scenario => {
+      const f = await fixture();
+      try {
+        const route = scenario === "Fast approved relay" ? "wss://relay.example.test" : null;
+        if (scenario === "inherited Fast") declareNewInstallSolo(store, f.p.accountName, clock());
+        else setOwnerMode(store, scenario === "Secure" ? "secure" : "fast", f.p.accountName, clock());
+        expect(ownerModeSetting(store, clock())).toMatchObject({
+          mode: scenario === "Secure" ? "secure" : "fast", explicit: scenario !== "inherited Fast",
+        });
+        f.enable(route);
+        f.change(f.p, "control", route);
+        const connection = new TerminalConnection(f.handlers, f.p, route, () => clockAt, () => true);
+        expect((await connection.call("terminal.list.v1", {}, () => true)).result)
+          .toMatchObject({ projects: [{ control: true, start: false }] });
+        for (const extra of [{}, { task: "t", run: 1 }]) {
+          await expect(connection.call("terminal.challenge.v1", {
+            action: "start-and-control", project: f.project(), ...extra,
+          }, () => true)).rejects.toMatchObject({ code: "local_confirmation" });
+        }
+        expect(f.host.list(f.p.accountName)).toEqual([]);
+        expect(f.exits).toHaveLength(0);
+      } finally { await f.stop(); }
+    });
+
+  // Exercise the separate signed reservation protocol with a synthetic start
+  // authority. No paired transport currently supplies one.
+  function allowFixtureStart(f: Awaited<ReturnType<typeof fixture>>) {
+    const read = f.handlers.access.read;
+    vi.spyOn(f.handlers.access, "read").mockImplementation((...args) => ({ ...read(...args), mayStart: true }));
+  }
+
+  test("a preparation failure has a final receipt and replay never retries spawn", async () => {
+    const f = await fixture();
+    try {
+      allowFixtureStart(f);
+      f.change(f.p, "control");
+      const signed = await f.sign({ action: "start-and-control", project: f.project() });
+      let preparations = 0;
+      f.hook.prepared = () => { preparations++; throw Error("preparation failed"); };
+      const result = await f.call("commit", signed);
+      expect(result).toMatchObject({ outcome: "failed" });
+      expect(await f.call("operation", { operation: signed.operation })).toEqual(result);
+      expect(await f.call("commit", signed)).toEqual(result);
+      expect(preparations).toBe(1);
+      expect(f.exits).toHaveLength(0);
+    } finally { await f.stop(); }
+  });
+
+  test.each(["none", "prepared", "spawned"] as const)("start consumes once, redemption is exclusive, revocation at %s", async revoke => {
+    const f = await fixture();
+    try {
+      allowFixtureStart(f);
+      f.change(f.p, "control");
+      const signed = await f.sign({ action: "start-and-control", project: f.project() });
+      if (revoke !== "none") {
+        let spawns = 0;
+        f.hook[revoke] = () => {
+          f.change(f.p, "off", null, false);
+          spawns = f.exits.length;
+          if (revoke === "spawned") queueMicrotask(() => f.exits.pop()!());
+        };
+        await expect(f.call("commit", signed)).rejects.toThrow();
+        expect(spawns).toBe(revoke === "spawned" ? 1 : 0);
+        expect(store.handle.prepare("SELECT outcome FROM terminal_operation WHERE operation=?").get(signed.operation))
+          .toMatchObject({ outcome: revoke === "prepared" ? "failed" : "unknown" });
+        expect(f.host.list(f.p.accountName)).toEqual([]);
+        expect(f.frames).toEqual([]);
+        expect(f.input).toEqual([]);
+        return;
+      }
+      const result = await f.call("commit", signed) as { terminal: string };
+      expect(result).toMatchObject({ outcome: "started" });
+      expect(await f.call("commit", signed)).toEqual(result);
+      expect(f.exits).toHaveLength(1);
+      const reconnect = new TerminalConnection(f.handlers, f.p, null, () => clockAt, () => true);
+      expect((await reconnect.call("terminal.operation.v1", { operation: signed.operation }, () => true)).result).toEqual(result);
+      expect((await reconnect.call("terminal.commit.v1", signed, () => true)).result).toEqual(result);
+      expect(f.exits).toHaveLength(1);
+      const first = f.attach(result.terminal, signed.operation);
+      await vi.waitFor(() => expect(f.host.controlState(result.terminal)?.controller).toBe(f.p.accountName));
+      clockAt += 60_000;
+      first.check();
+      expect(f.host.controlState(result.terminal)?.controller).toBeNull();
+      first.close();
+      f.connection.stream = undefined;
+      const later = f.attach(result.terminal, signed.operation);
+      await vi.waitFor(() => expect(later.liveEdge).toBe(true));
+      expect(f.host.controlState(result.terminal)?.controller).toBeNull();
+      later.close();
+    } finally { await f.stop(); }
+  });
 });

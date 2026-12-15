@@ -7,6 +7,9 @@ struct LeadConversationMenu: View {
     var body: some View {
         Menu {
             Button("New Conversation", systemImage: "square.and.pencil") { Task { await store.newLeadConversation() } }
+            if !store.activeProfile.isDemo {
+                Button("Open phone settings", systemImage: "iphone") { store.showSettings(.phone) }
+            }
             if !store.earlierLeadConversations.isEmpty {
                 Section("Earlier") {
                     ForEach(store.earlierLeadConversations) { conversation in

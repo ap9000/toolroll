@@ -168,7 +168,7 @@ describe("React StepUpField enforces each proof row's contract", () => {
       "push-subscribe", "lead-config",
       "mode-sign-chat-approve", "mode-sign-repair",
       "project-network", "project-sandbox", "project-check-access", "project-check-access-widen", "project-lead-plans",
-      "phone-access-off", "phone-approvals", "phone-remove", "phone-pair", "phone-passkey-enable", "phone-passkey-revoke", "phone-passkey-window",
+      "phone-access-off", "phone-terminal", "phone-approvals", "phone-remove", "phone-pair", "phone-passkey-enable", "phone-passkey-revoke", "phone-passkey-window",
       "chat-approval-save", "people-close", "project-delete", "fast-approvals", "owner-mode-fast", "people-invite", "people-projects", "sessions-token", "phone-access", "release-approval"];
     for (const id of excludedIds) {
       const fastHtml = renderProofField(id, { passwordless: true, fastActs: allFastActs });

@@ -39,10 +39,10 @@ import { logEvent } from "../log.js";
 import { sessionStandsIn } from "../install-mode.js";
 import { fastOwnerMay, ownerMode } from "../owner-mode.js";
 import { localOwnerStandsNow } from "../local-owner.js";
-import { SHELL_NO_COMMIT, SHELL_NO_RESULT, takeOverRevisionOf, takeOverRunsOf } from "../engine-reads.js";
+import { terminalAdmission } from "./terminal-admission.js";
 import { failedAttemptSentence } from "../needs-you.js";
 import { checkEngineResponse, type EngineResponseName } from "../contracts/engine-api.js";
-import { projectName, rowVisible } from "../project.js";
+import { projectName } from "../project.js";
 import { effectiveSkillsForRepo } from "../project-skills.js";
 import { transportOf, type Transport } from "../public-access.js";
 import { agentSaidOf, type Run, type Store, type TaskFamily } from "../store.js";
@@ -102,7 +102,8 @@ export function terminalHostFor(store: Store, options: Pick<ServeOptions, "termi
 type Operator = Who & { via: "cookie" };
 
 export function createTerminalHandlers(runtime: ServerRuntime, deps: TerminalDeps) {
-  const { store, codingActorAllowed, codingProjectAllowed, liveCeiling } = runtime;
+  const { store, codingActorAllowed } = runtime;
+  const { startProof, fastStart, operatorAllowed, projectAllowed, ownedBy, takeOverOf } = terminalAdmission(runtime);
   const transportOfRequest = (request: IncomingMessage): Transport => transportOf({ peer: request.socket.remoteAddress, joinSource: deps.forwardedSourceOf(request),
     forwardedProto: request.headers["x-forwarded-proto"], forwarded: request.headers["forwarded"] });
   const sockets = new Set<WebSocket>();
@@ -122,18 +123,14 @@ export function createTerminalHandlers(runtime: ServerRuntime, deps: TerminalDep
   /** An operator signed in with a browser, of the generation they signed in with; else null. Easy-start C1 kept a local
    * owner's session out entirely; T4 admits one only while the install is solo and its local sign-in stands. */
   const operatorOf = (who: Who | null): Operator | null => {
-    if (who?.via !== "cookie" || who.role !== "approver" || store.isDemo() || !codingActorAllowed({ name: who.name, generation: who.session.generation })) return null;
+    if (who?.via !== "cookie" || who.role !== "approver" || !operatorAllowed(who.name, who.session.generation)) return null;
     if (who.authority === "full") return who;
     return who.authority === "local-owner" && localOwnerNow(who) ? who : null;
   };
-  /** The project a terminal works in is one the coding workspace admits for this person, now. */
-  const projectAllowed = (name: string, repo: string): boolean =>
-    rowVisible(liveCeiling(), repo) && store.accountCanAccess(name, repo) && codingProjectAllowed(repo);
   /** The terminal is this session's kind of owner's: the same account and generation, and the same local generation (a
    * full session's terminal has none), so a local owner and a full session never reach each other's. */
   const owned = (who: Operator, terminal: TerminalSummary | null): terminal is TerminalSummary =>
-    terminal !== null && terminal.owner === who.name && terminal.generation === who.session.generation
-    && terminal.localGeneration === (who.authority === "full" ? null : who.session.localGeneration);
+    ownedBy(who.name, who.session.generation, who.authority === "full" ? null : who.session.localGeneration, terminal);
   /** A terminal this person may reach now: theirs, and its project still admitted (an agent's own sign-in or install
    * has no project: being theirs is the whole rule). */
   const reachable = (who: Operator, terminal: TerminalSummary | null, request: IncomingMessage): terminal is TerminalSummary =>
@@ -208,23 +205,6 @@ export function createTerminalHandlers(runtime: ServerRuntime, deps: TerminalDep
     });
   }
 
-  /**
-   * A take-over's build (T4): any builder/scout run of this task still in view, with the commit Toolroll recorded for
-   * it (its saved head commit, or the base commit it started from if it failed or is still running), and the project
-   * Toolroll records for its task. Read from the store only; the caller named only the task and the build.
-   */
-  const takeOverOf = (taskId: string, runId: number): { repo: string; revision: string; run: Run; family: TaskFamily } | string => {
-    const family = runtime.familyOf(taskId);
-    if (family === null || family.problem !== null) return "No such task.";
-    const run = takeOverRunsOf(store, family).filter(one => runtime.runVisible(one)).find(one => one.id === runId) ?? null;
-    if (run === null) return SHELL_NO_RESULT;
-    const revision = takeOverRevisionOf(run);
-    if (revision === null) return SHELL_NO_COMMIT;
-    const repo = runtime.taskRepoOf(run.taskRef);
-    if (repo === null) return "This build's project isn't known here.";
-    return { repo, revision, run, family };
-  };
-
   async function start(ctx: HandlerContext): Promise<void> {
     const answer = (status: number, value: { ok: true; id: string } | { ok: false; error: string }) => checked(ctx, status, "termStarted", value);
     const refused = refusal(ctx);
@@ -256,13 +236,10 @@ export function createTerminalHandlers(runtime: ServerRuntime, deps: TerminalDep
       const stopped = store.sessionPolicyRefusal(program, null, "live terminals");
       if (stopped !== null) return answer(403, { ok: false, error: stopped });
     }
-    const fastOk = fastOwnerMay("take-over", runtime.fastPrincipalOf(who, ctx.request), runtime.clock());
-    const proved = fastOk
-      ? { ok: true as const, method: (who.authority === "full" ? "session" : "local-owner") as "session" | "local-owner", at: runtime.clock().getTime() }
-      : runtime.authenticateApprover(who, body.get("password") ?? "");
+    const admission = startProof({ kind: "browser", who, request: ctx.request });
+    if (!admission.ok && admission.error !== "password") return answer(403, { ok: false, error: "Start this shell on Mac" });
+    const proved = admission.ok ? admission : runtime.authenticateApprover(who, body.get("password") ?? "");
     if (!proved.ok) return answer(403, { ok: false, error: "Enter your Toolroll password to start a terminal." });
-    // A local owner's start is proved only by its own prover (never a typed password or Passwordless), and a full
-    // session's never by that one.
     if ((proved.method === "local-owner") !== (who.authority !== "full")) return answer(403, { ok: false, error: "Your access changed. Sign in again." });
     // The same session, still an operator of the same generation, and the project still theirs: asked right before the
     // program starts (after the slow worktree work) and again once it has. A start the session alone proved (solo or
@@ -271,7 +248,7 @@ export function createTerminalHandlers(runtime: ServerRuntime, deps: TerminalDep
     const stillAllowed = (): string | null => {
       const again = rereadBrowser(runtime, ctx.request, who);
       if (again === null || operatorOf(again) === null) return "Your access changed. Sign in again.";
-      if (proved.method === "session" && (!sessionStandsIn(store) || !fastOwnerMay("take-over", runtime.fastPrincipalOf(again, ctx.request), runtime.clock()))) return "This install's sign-in rules changed. Enter your Toolroll password to start a terminal.";
+      if (proved.method === "session" && (!sessionStandsIn(store) || !fastStart(again, ctx.request))) return "This install's sign-in rules changed. Enter your Toolroll password to start a terminal.";
       // A local owner's (operatorOf above read solo and the local sign-in again): its own proof, still standing.
       if (proved.method === "local-owner" && (again.authority !== "local-owner" || again.session.localGeneration !== who.session.localGeneration)) return "Your access changed. Sign in again.";
       if (!projectAllowed(who.name, repo) || !runtime.consoleProjects().includes(repo)) return "That project is no longer available to your account.";

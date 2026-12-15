@@ -1,9 +1,8 @@
 /** v227: widen passkey_challenges.kind CHECK to include 'flow' for workflow decisions from a paired iPhone. */
 import { catalogOf, occurrences, rebuildPreserving, tableSql } from "./acp-providers-schema.js";
 import type { Database } from "./store.js";
-import { V215_PASSKEY_CHALLENGES_KIND_CHECK, V227_PASSKEY_CHALLENGES_KIND_CHECK } from "./update-passkey-schema.js";
+import { V215_PASSKEY_CHALLENGES_KIND_CHECK, V227_PASSKEY_CHALLENGES_KIND_CHECK, V229_PASSKEY_CHALLENGES_KIND_CHECK } from "./update-passkey-schema.js";
 
-export { V227_PASSKEY_CHALLENGES_KIND_CHECK };
 export const V227_STEPS = Object.freeze(["passkey-flow-verb"] as const);
 
 /** The one widened CHECK in v227: passkey_challenges.kind adds 'flow'. */
@@ -15,7 +14,7 @@ export const V227_WIDENED: readonly (readonly [table: string, before: string, af
 export function passkeyFlowVerbShapeProblem(db: Database): string | null {
   const sql = tableSql(db, "passkey_challenges");
   if (sql === null) return "the passkey_challenges table is missing";
-  if (occurrences(sql, V227_PASSKEY_CHALLENGES_KIND_CHECK) !== 1 || occurrences(sql, V215_PASSKEY_CHALLENGES_KIND_CHECK) !== 0) {
+  if ((occurrences(sql, V227_PASSKEY_CHALLENGES_KIND_CHECK) + occurrences(sql, V229_PASSKEY_CHALLENGES_KIND_CHECK)) !== 1 || occurrences(sql, V215_PASSKEY_CHALLENGES_KIND_CHECK) !== 0) {
     return "the passkey_challenges table has an unknown shape (it can't record workflow decisions from an iPhone)";
   }
   return null;
@@ -25,8 +24,8 @@ export function passkeyFlowVerbShapeProblem(db: Database): string | null {
 export function adoptPasskeyFlowVerb(db: Database): void {
   const sql = tableSql(db, "passkey_challenges");
   if (sql === null) throw new Error("the passkey_challenges table is missing");
-  if (occurrences(sql, V227_PASSKEY_CHALLENGES_KIND_CHECK) === 1 && occurrences(sql, V215_PASSKEY_CHALLENGES_KIND_CHECK) === 0) return;
-  if (occurrences(sql, V215_PASSKEY_CHALLENGES_KIND_CHECK) !== 1 || occurrences(sql, V227_PASSKEY_CHALLENGES_KIND_CHECK) !== 0) {
+  if ((occurrences(sql, V227_PASSKEY_CHALLENGES_KIND_CHECK) + occurrences(sql, V229_PASSKEY_CHALLENGES_KIND_CHECK)) === 1 && occurrences(sql, V215_PASSKEY_CHALLENGES_KIND_CHECK) === 0) return;
+  if (occurrences(sql, V215_PASSKEY_CHALLENGES_KIND_CHECK) !== 1 || (occurrences(sql, V227_PASSKEY_CHALLENGES_KIND_CHECK) + occurrences(sql, V229_PASSKEY_CHALLENGES_KIND_CHECK)) !== 0) {
     throw new Error("the passkey_challenges table has an unknown shape; refusing to widen it");
   }
   const widened = sql.replace(V215_PASSKEY_CHALLENGES_KIND_CHECK, V227_PASSKEY_CHALLENGES_KIND_CHECK);

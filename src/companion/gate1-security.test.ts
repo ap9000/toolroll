@@ -475,7 +475,8 @@ describe("4. loopback isolation and the allowlist", () => {
     expect(await s.call("work.rows")).toMatchObject({ ok: true });
     expect(w.principals.length).toBeGreaterThan(0);
     expect(w.principals.every(p => p.kind === "paired-device" && p.requestFromThisComputer === false)).toBe(true);
-    for (const forbidden of ["/login/once", "/term/start", "GET /t/t-1/approval", "task.approve", "settings.update", "push.register"]) {
+    for (const forbidden of ["/login/once", "/term/start", "terminal.list.v1", "terminal.attach.v1", "terminal.challenge.v1",
+      "terminal.commit.v1", "terminal.operation.v1", "terminal.exec.v1", "GET /t/t-1/approval", "task.approve", "settings.update", "push.register"]) {
       expect(await s.call(forbidden)).toEqual({ ok: false, code: "route_not_allowed" });
     }
   });

@@ -391,6 +391,9 @@ struct TerminalSurfaceProtocolTests {
         )
         session.attach(request: req, terminalId: "query-iso", taskId: nil, program: "claude", branch: "main")
         session.applyControlFrame(text: #"{"t":"hello","cols":80,"rows":24,"program":"claude","ended":false}"#)
+        session.applyControlFrame(text: #"{"t":"control","role":"observer","controller":null,"viewers":["operator"],"epoch":1}"#)
+        #expect(session.role == .observer)
+        #expect(socket.sent.isEmpty)
         session.feedBytes(Data("prompt".utf8))
         session.feedBytes(Data("\u{1B}[6n\u{1B}[c".utf8))
         for _ in 0..<20 { await Task.yield() }
@@ -400,7 +403,7 @@ struct TerminalSurfaceProtocolTests {
         #expect(session.statusNote == nil)
         #expect(socket.sent.isEmpty)
 
-        session.applyControlFrame(text: #"{"t":"control","role":"observer","controller":"sam","viewers":["alex","sam"],"epoch":1}"#)
+        session.applyControlFrame(text: #"{"t":"control","role":"observer","controller":"peer","viewers":["operator","peer"],"epoch":2}"#)
         session.feedBytes(Data("\u{1B}[6n\u{1B}[c".utf8))
         for _ in 0..<20 { await Task.yield() }
 
@@ -409,7 +412,7 @@ struct TerminalSurfaceProtocolTests {
         #expect(session.statusNote == nil)
         #expect(socket.sent.isEmpty)
 
-        session.applyControlFrame(text: #"{"t":"control","role":"controller","controller":"alex","viewers":["alex"],"epoch":2}"#)
+        session.applyControlFrame(text: #"{"t":"control","role":"controller","controller":"operator","viewers":["operator"],"epoch":3}"#)
         let afterControl = await socket.waitForSentCount(1)
         #expect(afterControl.count == 1)
         #expect(afterControl[0].contains(#""t":"resize""#))

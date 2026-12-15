@@ -136,6 +136,122 @@ final class MacConsole: @unchecked Sendable {
         XCTAssertTrue(status == 303 || status == 200, "confirm answered \(status)")
     }
 
+    struct TerminalGrantRow: Decodable, Sendable {
+        let device: String
+        let deviceName: String
+        let account: String
+        let project: String
+        let name: String
+        let principal: String
+        let revision: Int
+        let before: String
+        let previousRelay: String?
+        let approvedRelay: String?
+    }
+
+    struct TerminalAccessResponse: Decodable, Sendable {
+        let enabled: Bool
+        let rows: [TerminalGrantRow]
+    }
+
+    struct TerminalStateResponse: Decodable, Sendable {
+        struct Project: Decodable, Sendable { let path: String; let name: String }
+        struct Session: Decodable, Sendable { let id: String; let program: String; let branch: String; let task: String?; let run: Int?; let endedAt: String? }
+        let available: Bool
+        let projects: [Project]
+        let sessions: [Session]
+    }
+
+    func terminalAccessRows() async throws -> TerminalAccessResponse {
+        let raw = try await get("/settings/phone?terminals=1")
+        return try JSONDecoder().decode(TerminalAccessResponse.self, from: Data(raw.utf8))
+    }
+
+    /// Updates Settings → Phone → Terminal access via the protected local POST, returning HTTP status.
+    @discardableResult
+    func setTerminalAccess(level: String, includePassword: Bool = true, projectName: String? = nil) async throws -> Int {
+        _ = try await get("/settings/phone")
+        let response = try await terminalAccessRows()
+        guard let row = response.rows.first(where: { projectName == nil || $0.name == projectName }) else {
+            throw NSError(domain: "MacConsole", code: 3, userInfo: [NSLocalizedDescriptionKey: "no terminal access row for paired phone"])
+        }
+        var request = URLRequest(url: URL(string: mac.url + "/settings/phone/terminals")!)
+        request.httpMethod = "POST"
+        request.setValue(mac.url, forHTTPHeaderField: "Origin")
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        var fields: [String: String] = [
+            "device": row.device,
+            "deviceName": row.deviceName,
+            "account": row.account,
+            "project": row.project,
+            "revision": String(row.revision),
+            "principal": row.principal,
+            "before": row.before,
+            "previousRelay": row.previousRelay ?? "",
+            "level": level,
+            "relay": "",
+            "csrf": csrf,
+        ]
+        if includePassword { fields["password"] = mac.password }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-._~"))
+        request.httpBody = fields.map { "\($0.key)=\($0.value.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")" }
+            .joined(separator: "&").data(using: .utf8)
+        let (status, _) = try await send(request)
+        return status
+    }
+
+    func terminalState() async throws -> TerminalStateResponse {
+        let raw = try await get("/term/state")
+        return try JSONDecoder().decode(TerminalStateResponse.self, from: Data(raw.utf8))
+    }
+
+    func startShell(task: String? = nil, run: Int? = nil) async throws -> String {
+        _ = try await get("/settings/phone")
+        let state = try await terminalState()
+        guard let project = state.projects.first else {
+            throw NSError(domain: "MacConsole", code: 4, userInfo: [NSLocalizedDescriptionKey: "no terminal project in /term/state"])
+        }
+        var fields: [String: String] = ["program": "shell", "password": mac.password]
+        if let task, let run {
+            fields["task"] = task
+            fields["run"] = String(run)
+        } else {
+            fields["repo"] = project.path
+        }
+        let (status, body) = try await post("/term/start", fields)
+        struct Started: Decodable { let ok: Bool; let id: String?; let error: String? }
+        let decoded = try JSONDecoder().decode(Started.self, from: Data(body.utf8))
+        guard status == 200, decoded.ok, let id = decoded.id else {
+            throw NSError(domain: "MacConsole", code: 5, userInfo: [NSLocalizedDescriptionKey: "startShell failed (\(status)): \(decoded.error ?? body)"])
+        }
+        return id
+    }
+
+    func closeTerminal(_ id: String) async throws {
+        _ = try await get("/settings/phone")
+        _ = try await post("/term/\(id)/close", [:])
+    }
+
+    /// Restarts the companion listener while keeping phone access enabled, simulating a transient transport drop.
+    func restartPhoneAccess() async throws {
+        _ = try await get("/settings/phone")
+        let (status, _) = try await post("/settings/phone/access", ["act": "on", "password": mac.password])
+        XCTAssertTrue(status == 303 || status == 200, "restartPhoneAccess answered \(status)")
+    }
+
+    func attachTerminalSocket(_ id: String) -> MacTerminalSocket {
+        let wsURLString = mac.url.replacingOccurrences(of: "http://", with: "ws://") + "/term/\(id)/socket"
+        var request = URLRequest(url: URL(string: wsURLString)!)
+        request.setValue(mac.url, forHTTPHeaderField: "Origin")
+        request.setValue("toolroll", forHTTPHeaderField: "Sec-WebSocket-Protocol")
+        if !cookies.isEmpty {
+            request.setValue(cookies.map { "\($0.key)=\($0.value)" }.joined(separator: "; "), forHTTPHeaderField: "Cookie")
+        }
+        let task = session.webSocketTask(with: request)
+        return MacTerminalSocket(task: task)
+    }
+
     static func first(_ pattern: String, in text: String) -> String? {
         guard let regex = try? NSRegularExpression(pattern: pattern),
               let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
@@ -149,5 +265,125 @@ final class MacConsole: @unchecked Sendable {
             out = out.replacingOccurrences(of: entity, with: char)
         }
         return out
+    }
+}
+
+/// Live Mac-side WebSocket viewer for a terminal session (`/term/<id>/socket`): observes PTY output and writer transfers,
+/// and can take or release control on the Mac side.
+final class MacTerminalSocket: @unchecked Sendable {
+    private let task: URLSessionWebSocketTask
+    private let lock = NSLock()
+    private var reader: Task<Void, Never>?
+    private var _transcript = ""
+    private var _role: String?
+    private var _controller: String?
+    private var _hasControlEvent = false
+    private var _epoch: Int = 0
+    private var _closed = false
+
+    init(task: URLSessionWebSocketTask) {
+        self.task = task
+        task.resume()
+        reader = Task { [weak self] in
+            await self?.readLoop()
+        }
+    }
+
+    private func readLoop() async {
+        while !Task.isCancelled {
+            do {
+                let message = try await task.receive()
+                switch message {
+                case .data(let data):
+                    let text = String(decoding: data, as: UTF8.self)
+                    lock.withLock { _transcript += text }
+                case .string(let text):
+                    if let data = text.data(using: .utf8),
+                       let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                       let t = obj["t"] as? String {
+                        if t == "control" {
+                            let role = obj["role"] as? String
+                            let controller = obj["controller"] as? String
+                            let epoch = obj["epoch"] as? Int ?? 0
+                            lock.withLock {
+                                _hasControlEvent = true
+                                _role = role
+                                _controller = controller
+                                _epoch = epoch
+                            }
+                        }
+                    }
+                @unknown default:
+                    break
+                }
+            } catch {
+                lock.withLock { _closed = true }
+                return
+            }
+        }
+    }
+
+    var transcript: String { lock.withLock { _transcript } }
+    var role: String? { lock.withLock { _role } }
+    var controller: String? { lock.withLock { _controller } }
+    var epoch: Int { lock.withLock { _epoch } }
+
+    func occurrences(of needle: String) -> Int {
+        guard !needle.isEmpty else { return 0 }
+        let text = transcript
+        var count = 0
+        var range = text.startIndex..<text.endIndex
+        while let found = text.range(of: needle, range: range) {
+            count += 1
+            range = found.upperBound..<text.endIndex
+        }
+        return count
+    }
+
+    func waitForRole(_ expected: String, timeout: TimeInterval = 15) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if role == expected { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        throw NSError(domain: "MacTerminalSocket", code: 1, userInfo: [NSLocalizedDescriptionKey: "Mac socket never reached role \(expected) (actual: \(role ?? "nil"))"])
+    }
+
+    func waitForNoController(timeout: TimeInterval = 15) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            let state = lock.withLock { (_hasControlEvent, _controller) }
+            if state.0 && state.1 == nil { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        throw NSError(domain: "MacTerminalSocket", code: 2, userInfo: [NSLocalizedDescriptionKey: "Mac socket still reports controller \(controller ?? "nil")"])
+    }
+
+    func waitForTranscript(containing needle: String, timeout: TimeInterval = 15) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if transcript.contains(needle) { return }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        throw NSError(domain: "MacTerminalSocket", code: 3, userInfo: [NSLocalizedDescriptionKey: "Mac transcript never contained “\(needle)” (tail: \(transcript.suffix(200)))"])
+    }
+
+    func takeControl() async throws {
+        try await task.send(.string("{\"t\":\"take-control\"}"))
+    }
+
+    func releaseControl() async throws {
+        try await task.send(.string("{\"t\":\"release-control\"}"))
+    }
+
+    func sendInput(_ text: String) async throws {
+        let payload = try JSONSerialization.data(withJSONObject: ["t": "in", "d": text])
+        try await task.send(.string(String(decoding: payload, as: UTF8.self)))
+    }
+
+    func close() {
+        reader?.cancel()
+        reader = nil
+        task.cancel(with: .goingAway, reason: nil)
     }
 }

@@ -39,7 +39,35 @@ export const FrameType = {
   END: 0x08,
   ERROR: 0x09,
   REQ_CHUNK: 0x0a,
+  TERM_IN: 0x0b,
 } as const;
+
+export const TerminalTag = {
+  meta: 1, snapshot: 2, ready: 3, control: 4, data: 5, grid: 6, ack: 7, inputFull: 8, exit: 9,
+} as const;
+
+export type TerminalInput = { kind: 1; text: string } | { kind: 2; cols: number; rows: number } | { kind: 3 };
+
+export function terminalInput(frame: CompanionFrame, nonce: Buffer, epoch: number, next: number): TerminalInput | null {
+  const { type, seq, payload } = frame;
+  if (type !== FrameType.TERM_IN || seq !== next || seq < 1 || seq >= 0xffff_ffff || payload.length < 25 ||
+      nonce.length !== 16 || !payload.subarray(1, 17).equals(nonce) || epoch <= 0 ||
+      payload.readBigUInt64BE(17) !== BigInt(epoch)) return null;
+  switch (payload.readUInt8(0)) {
+    case 1: {
+      if (payload.length <= 25 || payload.length > 25 + 16_384) return null;
+      try { return { kind: 1, text: new TextDecoder("utf8", { fatal: true, ignoreBOM: true }).decode(payload.subarray(25)) }; }
+      catch { return null; }
+    }
+    case 2: {
+      if (payload.length !== 29) return null;
+      const cols = payload.readUInt16BE(25), rows = payload.readUInt16BE(27);
+      return cols >= 2 && cols <= 500 && rows >= 1 && rows <= 200 ? { kind: 2, cols, rows } : null;
+    }
+    case 3: return payload.length === 25 ? { kind: 3 } : null;
+    default: return null;
+  }
+}
 
 type FrameTypeCode = (typeof FrameType)[keyof typeof FrameType];
 

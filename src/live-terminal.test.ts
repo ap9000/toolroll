@@ -30,6 +30,23 @@ describe("frames", () => {
 });
 
 describe("the screen a later page gets", () => {
+  test("phone replay shortens history without changing the mirror and separates blank from serialization failure", async () => {
+    const mirror = new ScreenMirror(500, 200, 300);
+    const snapshot = () => new Promise<[string | null, boolean]>(resolve =>
+      mirror.phoneSnapshot((screen, shortened) => resolve([screen, shortened])));
+    try {
+      expect(await snapshot()).toEqual(["", false]);
+      for (let i = 0; i < 460; i++) mirror.write("x".repeat(499) + "\r\n");
+      const [screen, shortened] = await snapshot();
+      expect(shortened).toBe(true);
+      expect(Buffer.byteLength(screen!)).toBeLessThanOrEqual(192 * 1024);
+      expect((await new Promise<string>(done => mirror.snapshot(done))).length).toBeGreaterThan(192 * 1024);
+      const serializer = (mirror as unknown as { serializer: { serialize(): string } }).serializer;
+      vi.spyOn(serializer, "serialize").mockImplementation(() => { throw new Error("bad screen"); });
+      expect((await snapshot())[0]).toBeNull();
+    } finally { mirror.dispose(); }
+  });
+
   test("is the screen and its kept lines, with an escape sequence written in pieces whole", async () => {
     const mirror = new ScreenMirror(20, 3, 10);
     for (let n = 0; n < 30; n += 1) mirror.write(`row-${n}\r\n`);
@@ -91,6 +108,43 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
     const end = Date.now() + ms;
     while (!check()) { if (Date.now() > end) throw new Error("timed out"); await new Promise(resolve => setTimeout(resolve, 20)); }
   };
+
+  test("passive replay precedes a concurrent grid change and only one same-account claim wins", async () => {
+    const { id } = await host.start(ALEX, repo, "claude");
+    const events: number[] = [];
+    const phone = () => ({ ...watcher().viewer, passive: {
+      replay: (g: { revision: number }) => events.push(g.revision),
+      grid: (g: { revision: number }) => events.push(g.revision),
+      failed: () => events.push(-1),
+    } });
+    const a = phone(), b = phone(), mac = watcher();
+    const detach = host.attach(id, a);
+    host.resize(id, 121, 25);
+    await until(() => events.length >= 2);
+    expect(events).toEqual([1, 2]);
+    expect(host.writerState(id)).toEqual({ epoch: 1, identity: null });
+    expect(host.takeControl(id, a)).toBe(false);
+    host.attach(id, mac.viewer);
+    expect(host.isController(id, mac.viewer)).toBe(true);
+    host.attach(id, b);
+    const expected = host.writerState(id)!;
+    expect(host.claim(id, a, { ...expected, identity: null })).toBe(false);
+    expect([a, b].map(v => host.claim(id, v, expected))).toEqual([true, false]);
+    expect(host.writerLive(id, a, expected.epoch)).toBe(false);
+    detach();
+    expect(host.controlState(id)?.controller).toBeNull();
+    expect(host.claim(id, b, expected)).toBe(false);
+  });
+
+  test("one-use reservations pin the commit and a revoked start never spawns", async () => {
+    const ticket = host.reserveStart(host.reviewedCommit(repo));
+    let checks = 0;
+    const attempt = () => host.start(ALEX, repo, "shell", undefined, () => ++checks === 2 ? "revoked" : null, null, ticket);
+    await expect(attempt()).rejects.toThrow("revoked");
+    await expect(attempt()).rejects.toThrow(/reservation/);
+    expect(events).toEqual([]);
+    expect(host.get(ticket.id)).toBeNull();
+  });
 
   test("runs in its own worktree on its own branch, and echoes what is typed", async () => {
     const started = await host.start(ALEX, repo, "claude");
@@ -480,7 +534,9 @@ describe.skipIf(process.platform === "win32")("a terminal host", () => {
   test("at most the cap run at once; a missing program or a non-root folder starts nothing", async () => {
     const small = new TerminalHost({ spawn: spawn!, worktreeRoot: join(dir, "small"), maxSessions: 1, closeGraceMs: 300, programs: { shell: { file: "/bin/sh", args: [] } }, env: () => ({ PATH: "" }) });
     try {
+      expect(small.startLimit()).toBeNull();
       await small.start(ALEX, repo, "shell");
+      expect(small.startLimit()).toBe("running_limit");
       await expect(small.start(ALEX, repo, "shell")).rejects.toThrow(/At most 1/);
       await expect(new TerminalHost({ spawn: spawn!, worktreeRoot: join(dir, "x"), env: () => ({ PATH: "" }) }).start(ALEX, repo, "codex")).rejects.toThrow(/isn't installed/);
       execFileSync("mkdir", ["-p", join(repo, "sub")]);

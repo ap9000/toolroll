@@ -135,9 +135,17 @@ describe.skipIf(spawn === null || process.platform === "win32")("live terminals 
     const id = await start(cookie);
     const live = await attach(id, cookie);
     await until(() => live.controls.some(one => one["t"] === "hello"));
+    const grids: number[] = [];
+    const detachPhone = host.attach(id, { output() {}, control() {}, passive: {
+      replay() {}, failed() { grids.push(-1); }, grid(g) { grids.push(g.cols); },
+    } });
     live.ws.send(JSON.stringify({ t: "resize", cols: 120, rows: 40 }));
     live.ws.send(JSON.stringify({ t: "in", d: "ping-from-the-phone\r" }));
     await until(() => live.out().includes("ping-from-the-phone"));
+    await until(() => grids.length > 0);
+    expect(grids).toEqual([120]);
+    expect(live.controls.some(one => one["t"] === "grid")).toBe(false);
+    detachPhone();
     // A late page gets the scrollback first.
     const late = await attach(id, cookie);
     await until(() => late.out().includes("ping-from-the-phone"));

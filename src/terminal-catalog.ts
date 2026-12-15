@@ -105,3 +105,11 @@ export function activeTerminalUpdateWork(orders: Database, alive: (pid: number) 
     return { terminals: rows.filter(row => alive(Number(row["console_pid"]))).length };
   });
 }
+
+/** Read-only reconciliation. An absent row never authorizes a second launch. */
+export function terminalLedgerState(orders: Database, id: string): string | null {
+  return withCatalog(orders, null, true, db => {
+    const row = db.prepare("SELECT state FROM live_terminal WHERE id=?").get(id);
+    return row ? String(row["state"]) : null;
+  });
+}

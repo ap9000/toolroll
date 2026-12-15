@@ -207,6 +207,21 @@ struct IPadRootView: View {
                         switch route {
                         case .task(let other): TaskDetailView(appState: appState, taskId: other)
                         case .diff(let diff): DiffFileView(appState: appState, route: diff)
+                        case .terminals(let project):
+                            TerminalsListView(store: appState.phoneTerminals, initialProjectName: project)
+                        case .taskTerminal(let target):
+                            TaskTerminalsView(
+                                store: appState.phoneTerminals,
+                                taskID: target.taskID,
+                                taskTitle: target.taskTitle,
+                                projectName: target.projectName,
+                                runNumber: target.runNumber,
+                                commitShort: target.commitShort,
+                                commitFull: target.commitFull,
+                                commitIsResult: target.commitIsResult
+                            )
+                        case .terminalSession(let id, let direction):
+                            InteractiveTerminalScreen(store: appState.phoneTerminals, sessionID: id, direction: direction)
                         }
                     }
             }

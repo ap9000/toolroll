@@ -6,7 +6,7 @@ import struct ToolrollShared.NotificationChannelSettings
 import enum ToolrollShared.WorkStatusKind
 
 enum SettingsPane: String, CaseIterable {
-    case general, appearance, agents, keyboard, notifications, connection
+    case general, appearance, agents, keyboard, notifications, phone, connection
 
     var title: String {
         switch self {
@@ -14,6 +14,7 @@ enum SettingsPane: String, CaseIterable {
         case .appearance: "Appearance"
         case .agents: "Agents & Lead"
         case .keyboard: "Keyboard"
+        case .phone: "Phone"
         case .notifications: "Notifications"
         case .connection: "Connection & Account"
         }
@@ -25,6 +26,7 @@ enum SettingsPane: String, CaseIterable {
         case .appearance: Vocabulary.Symbols.appearance
         case .agents: Vocabulary.Symbols.agents
         case .keyboard: "keyboard"
+        case .phone: "iphone"
         case .notifications: Vocabulary.Symbols.notifications
         case .connection: Vocabulary.Symbols.network
         }
@@ -112,6 +114,12 @@ struct WorkbenchSettings: View {
             .task(id: store.client.map(ObjectIdentifier.init)) { await store.refreshSetupState() }
         case .keyboard:
             KeyboardSettings(store: store)
+        case .phone:
+            if let client = store.client, !store.activeProfile.isDemo {
+                PhoneAccessSettings(client: client).id(ObjectIdentifier(client))
+            } else {
+                Text("Sign in on this Mac to manage phone access.")
+            }
         case .notifications:
             notificationsForm
         case .connection:
@@ -316,5 +324,118 @@ private struct FastApprovalSettings: View {
         } catch {
             problem = "Couldn’t load Fast approvals. Check your connection and sign-in."
         }
+    }
+}
+
+private struct PhoneAccessSettings: View {
+    let client: ToolrollClient
+    @State private var access: PhoneTerminalAccess?
+    @State private var failed = false
+    @State private var refresh = UUID()
+
+    var body: some View {
+        Form {
+            if failed {
+                Text("Couldn’t load phone settings.")
+                Button("Retry") { refresh = UUID() }
+            } else if let access {
+                if !access.enabled {
+                    Text("Terminal access is unavailable on this Mac.")
+                } else if access.rows.isEmpty {
+                    Text("Pair your iPhone in the web console under Settings → Phone.")
+                } else {
+                    let groups = Dictionary(grouping: access.rows, by: \.device)
+                    ForEach(groups.keys.sorted(), id: \.self) { device in
+                        if let rows = groups[device], let first = rows.first {
+                            Section("Terminal access · \(first.deviceName)") {
+                                ForEach(rows) { row in
+                                    PhoneProjectGrant(client: client, row: row) { refresh = UUID() }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else { ProgressView() }
+        }
+        .formStyle(.grouped)
+        .task(id: refresh) {
+            access = nil
+            failed = false
+            do { access = try await client.phoneTerminalAccess() }
+            catch { if !Task.isCancelled { failed = true } }
+        }
+    }
+}
+
+private struct PhoneProjectGrant: View {
+    let client: ToolrollClient
+    let row: PhoneTerminalAccess.Row
+    let reload: () -> Void
+    @State private var level: PhoneTerminalAccess.Level
+    @State private var relay: Bool
+    @State private var password = ""
+    @State private var saving = false
+    @State private var errorMessage: String?
+
+    init(client: ToolrollClient, row: PhoneTerminalAccess.Row, reload: @escaping () -> Void) {
+        self.client = client
+        self.row = row
+        self.reload = reload
+        _level = State(initialValue: row.before)
+        _relay = State(initialValue: row.previousRelay != nil && row.previousRelay == row.approvedRelay)
+    }
+
+    private var route: String? { level == .off || !relay ? nil : row.approvedRelay }
+    private var widening: Bool {
+        (row.before == .off && level != .off) || (row.before == .watch && level == .control) ||
+        (route != nil && route != row.previousRelay)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker(row.name, selection: $level) {
+                ForEach(PhoneTerminalAccess.Level.allCases, id: \.self) { Text($0.label).tag($0) }
+            }
+            .onChange(of: level) { _, value in
+                password = ""
+                if value == .off { relay = false }
+            }
+            if level != .off, row.approvedRelay != nil {
+                Toggle("Allow relay access", isOn: $relay).onChange(of: relay) { password = "" }
+            }
+            if level != row.before || route != row.previousRelay {
+                Text("\(row.deviceName) · \(row.account) · \(row.name)").font(.headline)
+                Text("\(row.before.label)\(row.previousRelay.map { " via " + $0 } ?? "") → \(level.label)")
+                if level != .off {
+                    Text(route.map { "Direct and " + $0 } ?? "Direct only")
+                    Text("Terminal output can include secrets.")
+                }
+                if level == .control {
+                    Text("This phone can run commands in existing terminals as your Mac user. Commands can reach files outside the project.")
+                }
+                if widening { SecureField("Your Toolroll password", text: $password) }
+                if let errorMessage { Text(errorMessage).foregroundStyle(.secondary) }
+                HStack {
+                    Button("Cancel") { password = ""; reload() }
+                    Spacer()
+                    Button("Save changes") {
+                        guard !saving else { return }
+                        saving = true
+                        let secret = password
+                        password = ""
+                        Task {
+                            defer { saving = false }
+                            do {
+                                try await client.changePhoneTerminalAccess(row, level: level, relay: relay, password: secret)
+                                reload()
+                            } catch { errorMessage = "Couldn’t save changes. Check your password or cancel to refresh." }
+                        }
+                    }
+                    .disabled(widening && password.isEmpty)
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .disabled(saving)
     }
 }

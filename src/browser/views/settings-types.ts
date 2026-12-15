@@ -542,6 +542,11 @@ type PhonePairingStatusData = {
   setsUpApprovals: boolean;
 };
 
+export type PhoneTerminalGrant = {
+  device: string; deviceName: string; account: string; project: string; name: string; principal: string;
+  revision: number; before: "off" | "watch" | "control"; previousRelay: string | null; approvedRelay: string | null;
+};
+
 export type PhoneViewData = {
   thisMac: string;
   ThisMac: string;
@@ -578,6 +583,7 @@ export type PhoneViewData = {
   devices: {
     showSection: boolean;
     current: ReadonlyArray<{
+      terminalGrants?: readonly PhoneTerminalGrant[];
       deviceId: string;
       name: string;
       sub: string;

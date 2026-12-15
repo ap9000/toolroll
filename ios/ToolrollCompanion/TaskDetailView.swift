@@ -322,6 +322,7 @@ struct TaskDetailView: View {
             reviewContent(cards)
             resultSection
             findingsSection(cards)
+            taskTerminalRow(cards)
             changesSection.id("changes")
             historySection(cards)
         } else if let cards = steps.value {
@@ -334,6 +335,7 @@ struct TaskDetailView: View {
             }
             resultSection
             findingsSection(cards)
+            taskTerminalRow(cards)
             changesSection.id("changes")
             historySection(cards)
         }
@@ -1534,6 +1536,65 @@ struct TaskDetailView: View {
             }
             if let review = cards.review { fact("Result", String(review.receipt.prefix(12))) }
             if let terms = cards.waitingTerms { fact("Terms", String(terms.key.prefix(12))) }
+        }
+    }
+
+    /// Plain Task → Terminal entry above the changes section, off the primary action dock (design.md §2).
+    @ViewBuilder
+    private func taskTerminalRow(_ cards: StepCards) -> some View {
+        if appState.supportsPhoneTerminals, let run = cards.liveRun ?? cards.latestRun {
+            let store = appState.phoneTerminals
+            let matching = store.sessions(forTask: taskId).filter { store.demoMode || $0.runNumber == run }
+            let projectTitle = (cards.task.project ?? row?.project).map(projectName) ?? ""
+            Button {
+                Task {
+                    await store.refresh()
+                    guard appState.phoneTerminals === store else { return }
+                    let resolved = store.sessions(forTask: taskId).filter { store.demoMode || $0.runNumber == run }
+                    if resolved.count == 1, let single = resolved.first {
+                        openRoute(.terminalSession(id: single.id, direction: .fullWidth))
+                    } else {
+                        openRoute(.taskTerminal(TaskTerminalRoute(
+                            taskID: taskId, taskTitle: title, projectName: projectTitle, runNumber: run,
+                            commitShort: store.demoMode ? "e2a07bd" : nil,
+                            commitFull: store.demoMode ? store.demoProject(named: projectTitle).commitFull : nil,
+                            commitIsResult: cards.liveRun == nil
+                        )))
+                    }
+                }
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "terminal")
+                        .font(.body)
+                        .foregroundStyle(ToolrollTheme.ink)
+                        .accessibilityHidden(true)
+                    Text("Terminal")
+                        .font(.body)
+                        .foregroundStyle(ToolrollTheme.ink)
+                    Spacer(minLength: 8)
+                    if matching.count == 1, let single = matching.first {
+                        Text(single.title)
+                            .font(.footnote)
+                            .foregroundStyle(ToolrollTheme.muted)
+                    } else if matching.count > 1 {
+                        Text("\(matching.count)")
+                            .font(.footnote.monospacedDigit())
+                            .foregroundStyle(ToolrollTheme.muted)
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(ToolrollTheme.subtle)
+                        .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 16)
+                .frame(minHeight: DesignTokens.targetTouch)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .card()
+            .accessibilityIdentifier("task.terminal.row")
+            .task(id: appState.refreshTick) { await store.refresh() }
         }
     }
 

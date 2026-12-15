@@ -24,6 +24,10 @@
 		AA00000C0000000000000001 /* DiffFileView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000C0000000000000001 /* DiffFileView.swift */; };
 		AA00000D0000000000000001 /* LiveWatchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000D0000000000000001 /* LiveWatchView.swift */; };
 		AA0D00010000000000000001 /* TerminalOutputView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0D00010000000000000001 /* TerminalOutputView.swift */; };
+		AA0D00110000000000000001 /* InteractiveTerminalModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0D00110000000000000001 /* InteractiveTerminalModel.swift */; };
+		AA0D00120000000000000001 /* InteractiveTerminalSurface.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0D00120000000000000001 /* InteractiveTerminalSurface.swift */; };
+		AA0D00130000000000000001 /* TerminalsListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0D00130000000000000001 /* TerminalsListView.swift */; };
+		AA0D00140000000000000001 /* InteractiveTerminalView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0D00140000000000000001 /* InteractiveTerminalView.swift */; };
 		AA0000F10000000000000001 /* FinishViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000F10000000000000001 /* FinishViews.swift */; };
 		AA00000F0000000000000001 /* PasskeyManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00000F0000000000000001 /* PasskeyManager.swift */; };
 		AA0000350000000000000001 /* ChatCardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000350000000000000001 /* ChatCardView.swift */; };
@@ -70,10 +74,14 @@
 		AASH00100000000000000001 /* ToolrollShareExtension.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = BBSH00200000000000000001 /* ToolrollShareExtension.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		AAUI00010000000000000001 /* SmokeUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00010000000000000001 /* SmokeUITests.swift */; };
 		AA0000E10000000000000001 /* DebugSoftPasskey.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000E10000000000000001 /* DebugSoftPasskey.swift */; };
+		AA0000E20000000000000001 /* DebugTerminalBench.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000E20000000000000001 /* DebugTerminalBench.swift */; };
 		AAUI000020000000000000001 /* MacConsole.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI000020000000000000001 /* MacConsole.swift */; };
 		AAUI000030000000000000001 /* JourneySupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI000030000000000000001 /* JourneySupport.swift */; };
 		AAUI000040000000000000001 /* CompanionJourneyUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI000040000000000000001 /* CompanionJourneyUITests.swift */; };
 		AAUI000050000000000000001 /* IPadJourneyUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI000050000000000000001 /* IPadJourneyUITests.swift */; };
+		AAUI00060000000000000001 /* TerminalDesignShots.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00060000000000000001 /* TerminalDesignShots.swift */; };
+		AAUI00070000000000000001 /* PhoneTerminalJourneyUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00070000000000000001 /* PhoneTerminalJourneyUITests.swift */; };
+		AAUI00080000000000000001 /* PhoneTerminalBenchUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00080000000000000001 /* PhoneTerminalBenchUITests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -133,6 +141,10 @@
 		BB00000C0000000000000001 /* DiffFileView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiffFileView.swift; sourceTree = "<group>"; };
 		BB00000D0000000000000001 /* LiveWatchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiveWatchView.swift; sourceTree = "<group>"; };
 		BB0D00010000000000000001 /* TerminalOutputView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalOutputView.swift; sourceTree = "<group>"; };
+		BB0D00110000000000000001 /* InteractiveTerminalModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InteractiveTerminalModel.swift; sourceTree = "<group>"; };
+		BB0D00120000000000000001 /* InteractiveTerminalSurface.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InteractiveTerminalSurface.swift; sourceTree = "<group>"; };
+		BB0D00130000000000000001 /* TerminalsListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalsListView.swift; sourceTree = "<group>"; };
+		BB0D00140000000000000001 /* InteractiveTerminalView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InteractiveTerminalView.swift; sourceTree = "<group>"; };
 		BB0000F10000000000000001 /* FinishViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FinishViews.swift; sourceTree = "<group>"; };
 		BB00000F0000000000000001 /* PasskeyManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PasskeyManager.swift; sourceTree = "<group>"; };
 		BB0000350000000000000001 /* ChatCardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatCardView.swift; sourceTree = "<group>"; };
@@ -178,10 +190,14 @@
 		BBUI00010000000000000001 /* SmokeUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmokeUITests.swift; sourceTree = "<group>"; };
 		BBUI00200000000000000001 /* ToolrollCompanionUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = ToolrollCompanionUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		BB0000E10000000000000001 /* DebugSoftPasskey.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugSoftPasskey.swift; sourceTree = "<group>"; };
+		BB0000E20000000000000001 /* DebugTerminalBench.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DebugTerminalBench.swift; sourceTree = "<group>"; };
 		BBUI000020000000000000001 /* MacConsole.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacConsole.swift; sourceTree = "<group>"; };
 		BBUI000030000000000000001 /* JourneySupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = JourneySupport.swift; sourceTree = "<group>"; };
 		BBUI000040000000000000001 /* CompanionJourneyUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanionJourneyUITests.swift; sourceTree = "<group>"; };
 		BBUI000050000000000000001 /* IPadJourneyUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IPadJourneyUITests.swift; sourceTree = "<group>"; };
+		BBUI00060000000000000001 /* TerminalDesignShots.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalDesignShots.swift; sourceTree = "<group>"; };
+		BBUI00070000000000000001 /* PhoneTerminalJourneyUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneTerminalJourneyUITests.swift; sourceTree = "<group>"; };
+		BBUI00080000000000000001 /* PhoneTerminalBenchUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneTerminalBenchUITests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -257,9 +273,14 @@
 				BB00000C0000000000000001 /* DiffFileView.swift */,
 				BB00000D0000000000000001 /* LiveWatchView.swift */,
 				BB0D00010000000000000001 /* TerminalOutputView.swift */,
+				BB0D00110000000000000001 /* InteractiveTerminalModel.swift */,
+				BB0D00120000000000000001 /* InteractiveTerminalSurface.swift */,
+				BB0D00130000000000000001 /* TerminalsListView.swift */,
+				BB0D00140000000000000001 /* InteractiveTerminalView.swift */,
 				BB0000F10000000000000001 /* FinishViews.swift */,
 				BB00000F0000000000000001 /* PasskeyManager.swift */,
 				BB0000E10000000000000001 /* DebugSoftPasskey.swift */,
+				BB0000E20000000000000001 /* DebugTerminalBench.swift */,
 				BB0000350000000000000001 /* ChatCardView.swift */,
 				BB0000340000000000000001 /* ChatMessageRow.swift */,
 				BB0000330000000000000001 /* ChatComposer.swift */,
@@ -336,6 +357,9 @@
 			isa = PBXGroup;
 			children = (
 				BBUI00010000000000000001 /* SmokeUITests.swift */,
+				BBUI00060000000000000001 /* TerminalDesignShots.swift */,
+				BBUI00070000000000000001 /* PhoneTerminalJourneyUITests.swift */,
+				BBUI00080000000000000001 /* PhoneTerminalBenchUITests.swift */,
 				BBUI000050000000000000001 /* IPadJourneyUITests.swift */,
 				BBUI000040000000000000001 /* CompanionJourneyUITests.swift */,
 				BBUI000030000000000000001 /* JourneySupport.swift */,
@@ -532,9 +556,14 @@
 				AA00000C0000000000000001 /* DiffFileView.swift in Sources */,
 				AA00000D0000000000000001 /* LiveWatchView.swift in Sources */,
 				AA0D00010000000000000001 /* TerminalOutputView.swift in Sources */,
+				AA0D00110000000000000001 /* InteractiveTerminalModel.swift in Sources */,
+				AA0D00120000000000000001 /* InteractiveTerminalSurface.swift in Sources */,
+				AA0D00130000000000000001 /* TerminalsListView.swift in Sources */,
+				AA0D00140000000000000001 /* InteractiveTerminalView.swift in Sources */,
 				AA0000F10000000000000001 /* FinishViews.swift in Sources */,
 				AA00000F0000000000000001 /* PasskeyManager.swift in Sources */,
 				AA0000E10000000000000001 /* DebugSoftPasskey.swift in Sources */,
+				AA0000E20000000000000001 /* DebugTerminalBench.swift in Sources */,
 				AA0000350000000000000001 /* ChatCardView.swift in Sources */,
 				AA0000340000000000000001 /* ChatMessageRow.swift in Sources */,
 				AA0000330000000000000001 /* ChatComposer.swift in Sources */,
@@ -586,6 +615,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				AAUI00010000000000000001 /* SmokeUITests.swift in Sources */,
+				AAUI00060000000000000001 /* TerminalDesignShots.swift in Sources */,
+				AAUI00070000000000000001 /* PhoneTerminalJourneyUITests.swift in Sources */,
+				AAUI00080000000000000001 /* PhoneTerminalBenchUITests.swift in Sources */,
 				AAUI000050000000000000001 /* IPadJourneyUITests.swift in Sources */,
 				AAUI000040000000000000001 /* CompanionJourneyUITests.swift in Sources */,
 				AAUI000030000000000000001 /* JourneySupport.swift in Sources */,

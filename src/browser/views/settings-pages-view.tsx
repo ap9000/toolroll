@@ -53,6 +53,7 @@ import type {
   NetworkRequestData,
   OpenRouterModelsData,
   PhoneViewData,
+  PhoneTerminalGrant,
   ProviderKeyRow,
   SettingsBrowserView,
   SettingsProjectChoice,
@@ -3789,6 +3790,53 @@ export function SkillsPageView({ state }: { state: Extract<SettingsBrowserView, 
   );
 }
 
+const terminalLevels = [["off", "Off"], ["watch", "Watch"], ["control", "Watch and control"]] as const;
+const terminalWords = (level: string) => terminalLevels.find(([id]) => id === level)?.[1];
+
+function TerminalPermission({ row }: { row: PhoneTerminalGrant }) {
+  const [level, setLevel] = useState(row.before);
+  const [relay, setRelay] = useState(row.previousRelay !== null && row.previousRelay === row.approvedRelay);
+  const [password, setPassword] = useState("");
+  const route = level !== "off" && relay ? row.approvedRelay : null;
+  const wider = (row.before === "off" && level !== "off") || (row.before === "watch" && level === "control") ||
+    (route !== null && route !== row.previousRelay);
+  const changed = level !== row.before || route !== row.previousRelay;
+  return (
+    <div>
+      <KFormRow label={row.name}>
+        <KSelect aria-label={row.name} items={terminalLevels} value={level} onChange={e => {
+          setLevel(e.target.value as PhoneTerminalGrant["before"]);
+          if (e.target.value === "off") setRelay(false);
+          setPassword("");
+        }} />
+      </KFormRow>
+      {level !== "off" && row.approvedRelay && (
+        <KFormRow label="Allow relay access">
+          <KSwitchInput label="Allow relay access" checked={relay} onChange={e => { setRelay(e.target.checked); setPassword(""); }} />
+        </KFormRow>
+      )}
+      {changed && (
+        <HiddenPostForm action="/settings/phone/terminals" hiddenFields={{
+          device: row.device, deviceName: row.deviceName, account: row.account, project: row.project,
+          revision: String(row.revision), principal: row.principal, before: row.before,
+          previousRelay: row.previousRelay ?? "", level, relay: route ?? "",
+        }}>
+          <KNote>{row.deviceName} · {row.account} · {row.name}</KNote>
+          <KNote>{terminalWords(row.before)}{row.previousRelay ? " via " + row.previousRelay : ""} → {terminalWords(level)}
+            {level !== "off" ? route ? " · Direct and " + route : " · Direct only" : ""}</KNote>
+          {level !== "off" && <KNote>Terminal output can include secrets.</KNote>}
+          {level === "control" && <KNote>This phone can run commands in existing terminals as your Mac user. Commands can reach files outside the project.</KNote>}
+          {wider && <StepUpField proof="phone-terminal" id={"terminal-" + row.device + row.project} value={password} onChange={setPassword} />}
+          <KActs>
+            <KButton type="button" label="Cancel" onClick={() => { setLevel(row.before); setRelay(row.previousRelay === row.approvedRelay && !!row.approvedRelay); setPassword(""); }} />
+            <KButton type="submit" label="Save changes" variant="tinted" />
+          </KActs>
+        </HiddenPostForm>
+      )}
+    </div>
+  );
+}
+
 export function PhonePageView({ data, said, problem }: { data: PhoneViewData; said: string | null; problem: string | null }): React.ReactElement {
   const [livePairing, setLivePairing] = useState(data.pair?.live ?? null);
 
@@ -4139,6 +4187,11 @@ export function PhonePageView({ data, said, problem }: { data: PhoneViewData; sa
             <div className="k-srecs">
               {data.devices.current.map((phone) => (
                 <KSettingsRecord key={phone.deviceId} data-phone={phone.deviceId} data-phone-state={phone.state} title={phone.name} sub={phone.sub}>
+                  {phone.terminalGrants?.length ? (
+                    <KDisclose summary="Terminal access">
+                      {phone.terminalGrants.map(row => <TerminalPermission key={row.project + row.revision} row={row} />)}
+                    </KDisclose>
+                  ) : null}
                   <KDisclose summary="Rename">
                     <HiddenPostForm action="/settings/phone/rename" hiddenFields={{ device: phone.deviceId }}>
                       <KFormRow label={`New name for ${phone.name}`}>

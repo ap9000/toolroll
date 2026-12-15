@@ -4,6 +4,18 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.182 — 2026-12-14
+
+Watch and control your Mac's terminals from iPhone with explicit access and passkey sign-in.
+
+### New
+- **iPhone terminal.** Watch your Mac's terminals from Work → **More** → **Terminals** (or a task's **Terminal** row),
+  take control with your passkey, and type with a key row (Esc/Tab/Ctrl/Alt/arrows), landscape, Find, text size, and copy/paste.
+- **Per-device, per-project access.** Access stays off until you turn it on per device and project in
+  Settings → **Phone** → **Terminal access** on your Mac; start new shells on the Mac.
+- **One writer at a time, no blind resend.** Only one device types in a terminal at once, and nothing is resent after a
+  dropped connection until you review the screen and take control again.
+
 ## 0.9.181 — 2026-12-14
 
 Quick actions on every iPhone list, a steadier chat bar, and a fixed model picker.

@@ -1,20 +1,18 @@
+import ToolrollShared
 import AppKit
 import GhosttyTerminal
 
 @MainActor
 func confirmTerminalLink(_ link: String, in window: NSWindow?, open: @escaping (URL) -> Void) {
     guard let window, window.isKeyWindow, window.attachedSheet == nil,
-          link.utf8.count <= 2048, !link.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains),
-          let url = URL(string: link, encodingInvalidCharacters: false),
-          ["https", "http"].contains(url.scheme?.lowercased()), url.host != nil,
-          url.user == nil, url.password == nil else { return }
+          let url = TerminalCodec.link(link) else { return }
     let alert = NSAlert()
     alert.messageText = "Open link in browser?"
     alert.informativeText = url.absoluteString
     alert.addButton(withTitle: "Cancel")
     alert.addButton(withTitle: "Open")
     alert.beginSheetModal(for: window) { response in
-        if response == .alertSecondButtonReturn { open(url) }
+        if response == .alertSecondButtonReturn, TerminalCodec.link(link) == url { open(url) }
     }
 }
 
@@ -194,49 +192,9 @@ final class GhosttyInputView: AppTerminalView, NSUserInterfaceValidations {
     private func encodedKey(_ event: NSEvent, applicationCursor: Bool) -> String? {
         let flags = event.modifierFlags
         let optionAsMeta = optionAsMeta().usesOptionAsMeta(flags)
-        let modifier = 1 + (flags.contains(.shift) ? 1 : 0) + (optionAsMeta ? 2 : 0)
-            + (flags.contains(.control) ? 4 : 0)
-        let meta = optionAsMeta ? "\u{1b}" : ""
-        switch event.keyCode {
-        case 36, 76: return meta + "\r"
-        case 48: return flags.contains(.shift) ? "\u{1b}[Z" : meta + "\t"
-        case 51: return meta + (flags.contains(.control) ? "\u{08}" : "\u{7f}")
-        case 53: return "\u{1b}"
-        default: break
-        }
-        let arrows: [UInt16: String] = [123: "D", 124: "C", 125: "B", 126: "A", 115: "H", 119: "F"]
-        let functions: [UInt16: String] = [122: "P", 120: "Q", 99: "R", 118: "S"]
-        if let final = arrows[event.keyCode] ?? functions[event.keyCode] {
-            if modifier > 1 { return "\u{1b}[1;\(modifier)\(final)" }
-            return (applicationCursor || functions[event.keyCode] != nil ? "\u{1b}O" : "\u{1b}[") + final
-        }
-        let numbered: [UInt16: Int] = [114: 2, 117: 3, 116: 5, 121: 6, 96: 15, 97: 17, 98: 18,
-                                      100: 19, 101: 20, 109: 21, 103: 23, 111: 24]
-        if let code = numbered[event.keyCode] {
-            return "\u{1b}[\(code)" + (modifier == 1 ? "~" : ";\(modifier)~")
-        }
-        if flags.contains(.control), let raw = event.charactersIgnoringModifiers?.utf8.first {
-            let key = (97...122).contains(raw) ? raw - 32 : raw
-            switch key {
-            case 32, 50: return meta + "\u{00}"
-            case 51: return meta + "\u{1b}"
-            case 52: return meta + "\u{1c}"
-            case 53: return meta + "\u{1d}"
-            case 54: return meta + "\u{1e}"
-            case 55, 45, 47: return meta + "\u{1f}"
-            case 56, 63: return meta + "\u{7f}"
-            case 64...95: return meta + String(UnicodeScalar(key & 31))
-            default: break
-            }
-        }
-        if optionAsMeta, !flags.contains(.control),
-           let chars = event.charactersIgnoringModifiers,
-           chars.unicodeScalars.count == 1,
-           let scalar = chars.unicodeScalars.first,
-           (0x20...0x7e).contains(scalar.value) {
-            return "\u{1b}" + chars
-        }
-        return nil
+        return TerminalCodec.key(event.keyCode, characters: event.charactersIgnoringModifiers,
+                                 applicationCursor: applicationCursor, shift: flags.contains(.shift),
+                                 control: flags.contains(.control), alt: optionAsMeta)
     }
 
     func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {

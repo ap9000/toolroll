@@ -59,8 +59,8 @@ export function registrationPayload(key: SimulatedPasskey, challenge: string): {
 }
 
 /** An assertion over `challenge` by `key` for `userHandle` (UP, UV, BE, BS; sign count 0, as Apple's synced passkeys). */
-export function assertionPayload(key: SimulatedPasskey, challenge: string, userHandle: Buffer): WebAuthnAssertionPayload {
-  const authData = Buffer.concat([createHash("sha256").update(PASSKEY_RP_ID).digest(), Buffer.from([0x01 | 0x04 | 0x08 | 0x10]), Buffer.alloc(4)]);
+export function assertionPayload(key: SimulatedPasskey, challenge: string, userHandle: Buffer, verified = true): WebAuthnAssertionPayload {
+  const authData = Buffer.concat([createHash("sha256").update(PASSKEY_RP_ID).digest(), Buffer.from([0x01 | (verified ? 0x04 : 0) | 0x08 | 0x10]), Buffer.alloc(4)]);
   const clientRaw = Buffer.from(JSON.stringify({ type: "webauthn.get", challenge, origin: PASSKEY_ORIGIN }), "utf8");
   const signature = cryptoSign("sha256", Buffer.concat([authData, createHash("sha256").update(clientRaw).digest()]), key.privateKey);
   return { credentialId: key.credentialId, clientDataJSON: clientRaw.toString("base64url"), authenticatorData: authData.toString("base64url"),
