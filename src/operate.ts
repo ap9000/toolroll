@@ -14051,9 +14051,14 @@ async function spendCommand(flags: Map<string, string | true>, context: Context)
   const project = text(flags, "project");
   if (flags.has("project") && !project) return fail(context.write, context.json, command, "usage", "Give --project a project path.", EXIT.usage);
   const lens = project ? [resolve(project)].filter(repo => allowed === null || allowed.includes(repo)) : allowed;
-  const visible = (repo: string) => lens === null || lens.includes(repo);
+  const permitted = (repo: string) => allowed === null || allowed.includes(repo);
+  const selected = (repo: string) => lens === null || lens.includes(repo);
   const allItems = spendItems(context.store.handle, month.from, month.to);
-  const items = lens === null ? allItems : allItems.filter(item => item.project !== null ? visible(item.project) : item.teamProjects?.some(visible));
+  // A team chat's cost needs access to every project it covers; --project then picks among those.
+  const items = lens === null ? allItems : allItems.filter(item => {
+    const projects = item.project !== null ? [item.project] : item.teamProjects ?? [];
+    return projects.every(permitted) && projects.some(selected);
+  });
   const names = subagentNames(context.store.handle);
   if (flags.has("csv")) { context.write(spendCsv(items, names).replace(/^\ufeff/, "").trimEnd()); return EXIT.ok; }
   const estimates = items.filter(item => item.source === "estimated");

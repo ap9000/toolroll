@@ -98,6 +98,18 @@ describe("a shared conversation's turn that never finishes", () => {
       await runOperate("spend", ["--json", "--project", project], line => lines.push(line), { databaseFile, now: T0 });
       expect.soft(JSON.parse(lines.join("")), lines.join("")).toMatchObject({ ok: true, totalMicrousd: projects.includes(project) ? 600_000 : 0 });
     }
+    // A Grok Bot that can see only one of the team's projects sees none of its cost, with or without --project.
+    const { withActor } = await import("./actor.js");
+    for (const [access, total] of [[[REPO], 0], [projects, 600_000]] as const) {
+      const limited = openStore(databaseFile);
+      limited.handle.prepare("UPDATE approver SET projects_json=? WHERE name=?").run(JSON.stringify(access), actor.name);
+      limited.close();
+      for (const filter of [[], ["--project", REPO]]) {
+        const lines: string[] = [];
+        await withActor({ account: actor.name, lead: false, grok: true }, () => runOperate("spend", ["--json", ...filter], line => lines.push(line), { databaseFile, now: T0 }));
+        expect.soft(JSON.parse(lines.join("")), `${access.length} ${filter.join(" ")}`).toMatchObject({ ok: true, totalMicrousd: total });
+      }
+    }
     await runtime.close();
   });
 
