@@ -516,10 +516,13 @@ describe("the direct path: a phone on this Mac's network, no relay", () => {
     await until(() => putStarted, 8_000);
     // While the reconcile PUT is still in flight, the relay does not have the removal yet: owesReconcile must stay true.
     expect(service.owesReconcile).toBe(true);
+    // The relay still accepts the socket, but the daemon already revoked the phone.
+    await expect(connectPhone(phone)).rejects.toThrow(/^refused: device_revoked$/);
     releasePut();
     await until(() => !service.owesReconcile, 8_000);
     expect(service.status().hosted.state).toBe("connected");
-    await expect(connectPhone(phone)).rejects.toThrow(/refused 40[134]/);
+    // After the PUT the relay itself must reject the upgrade using its tombstone.
+    await expect(connectPhone(phone)).rejects.toThrow(/^refused 403$/);
   });
 
   test("with no relay (direct only), the QR carries no relay token and pairing still works", async () => {
