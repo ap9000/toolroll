@@ -1,17 +1,31 @@
+import { writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 /**
  * Ports a test listens on, chosen by the system at run time: each is bound on 127.0.0.1 with port 0, its assigned
  * number read back, and released just before it is handed out, so no two test files share a fixed or pid-derived
  * number (a CI run failed with EADDRINUSE that way). 4180, a real console's port, is never handed out, and no number
- * is handed out twice in one test process. Where the computer has an IPv6 loopback the number must also be free on ::1.
+ * is handed out twice in one test run. Where the computer has an IPv6 loopback the number must also be free on ::1.
  *
- * The race this leaves, stated: between the release here and the test's own bind, another process can be given the
+ * The race this leaves, stated: between the release here and the test's own bind, a non-participating process can be given the
  * same number by the system (it hands ephemeral ports out at random from tens of thousands, so this is rare, not
  * impossible). Where the test only needs something to hold a port, it binds port 0 itself instead (listenedPort);
  * freePorts is for a number the test must pass to `up` or `serve` before they bind it.
  */
-const handedOut = new Set<number>();
+// test/temp-root.ts gives all forks one directory and removes it at teardown. Claim
+// while the sockets are still bound, and keep the claim across file and worker exits.
+const root = tmpdir();
+function claim(port: number): boolean {
+  try {
+    writeFileSync(join(root, `.toolroll-port-${port}`), "", { flag: "wx" });
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw error;
+  }
+}
 const REFUSED = new Set([4180]);
 
 const listen = (server: Server, port: number, host: string): Promise<number | NodeJS.ErrnoException> =>
@@ -35,18 +49,17 @@ export async function freePorts<N extends number>(count: N): Promise<Ports<N>> {
       held.push(v4);
       const port = await listen(v4, 0, "127.0.0.1");
       if (typeof port !== "number") throw port;
-      if (REFUSED.has(port) || handedOut.has(port)) continue;
+      if (REFUSED.has(port)) continue;
       const v6 = createServer();
       held.push(v6);
       const also = await listen(v6, port, "::1");
       // No IPv6 loopback here (some containers): only the IPv4 one matters. Taken on ::1: choose another.
       if (typeof also !== "number" && also.code !== "EADDRNOTAVAIL" && also.code !== "EAFNOSUPPORT") continue;
-      ports.push(port);
+      if (claim(port)) ports.push(port);
     }
   } finally {
     await Promise.all(held.map(close));
   }
-  for (const port of ports) handedOut.add(port);
   return ports as Ports<N>;
 }
 
