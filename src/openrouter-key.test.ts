@@ -30,7 +30,7 @@ function world() {
 const writeLead = (file: string, key: string) => writeFileSync(file, `${key}\n`, { mode: 0o600 });
 const mode = (file: string) => statSync(file).mode & 0o777;
 
-/** A held lead turn (its cost unseen, not yet accepted) on a key's identity. */
+/** A standalone chat with missing usage on a key's identity. */
 function unknownTurn(store: Store, key: string): number {
   return Number(store.handle.prepare(`INSERT INTO chat_turn (approver, credential_key, provider, model, state, created_at, reserved_microusd, unknown_spend, failure_reason)
     VALUES ('alex', ?, 'openrouter-api', 'openai/gpt-6', 'failed', '2026-12-01T00:00:00.000Z', 500000, 1, 'unknown-spend')`).run(openRouterCredentialKey(key)).lastInsertRowid);
@@ -124,7 +124,7 @@ describe("folding the lead's old key file in", () => {
   });
 });
 
-test("key adoption leaves past charges with the original credential", () => {
+test("key adoption and subsequent choice preserve the weekly standalone debit once", () => {
   const { home, configDir, leadFile } = world();
   const store = openStore(":memory:");
   try {
@@ -132,8 +132,11 @@ test("key adoption leaves past charges with the original credential", () => {
     writeLead(leadFile, LEAD);
     const id = unknownTurn(store, LEAD);
     adoptLeadOpenRouterKey(store, { configDir, home, env: {} });
-    expect(store.getChatTurn(id)?.credentialKey).toBe(openRouterCredentialKey(LEAD));
-    expect(store.chatWeeklySpendMicrousd(openRouterCredentialKey(LEAD), new Date("2026-12-02"))).toBe(500_000);
+    const total = (key: string) => store.chatWeeklySpendMicrousd(openRouterCredentialKey(key), new Date("2026-12-02"));
+    expect.soft(total(BUILDER)).toBe(500_000);
+    expect(keepOpenRouterKey(store, "lead", { configDir, home })).toEqual({ ok: true });
+    expect(total(LEAD)).toBe(500_000);
+    expect(store.getChatTurn(id)?.unknownSpend).toBe(true);
   } finally { store.close(); }
 });
 

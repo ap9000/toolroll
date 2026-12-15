@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { leadFailureText } from './lead.js';
+import type { LeadFailureDetail } from './lead-latency-schema.js';
 import type { Store } from './store.js';
 import { scanForSecrets } from './evidence.js';
 import { ceilingDigestOf } from './principal.js';
@@ -35,8 +36,8 @@ function role(value: unknown): TeamRole {
   return value;
 }
 /** A failed turn's words for its message: none when the turn said why in the thread itself (it stopped at its deadline). */
-function savedFailure(reason: unknown): string | null {
-  return reason === 'timeout' || reason === 'crashed' ? null : leadFailureText(String(reason));
+function savedFailure(reason: unknown, detail: unknown): string | null {
+  return reason === 'timeout' || reason === 'crashed' ? null : leadFailureText(String(reason), detail as LeadFailureDetail | null);
 }
 function hash(value: unknown): string { return createHash('sha256').update(JSON.stringify(value)).digest('hex'); }
 function stable(value: unknown): unknown {
@@ -313,10 +314,12 @@ export class TeamLeads {
     return this.store.transact(()=>{
       const row=this.claimed(claim);if(!row)return false;
       const allowed=this.authorStillAllowed(row),stopped=Number(row['stop_requested'])!==0;
-      const status=result.status==='uncertain'?'uncertain':allowed&&!stopped?result.status:'cancelled';
       if(result.turnId!==undefined&&row['turn_id']!==null&&Number(row['turn_id'])!==result.turnId)return false;
-      this.db.prepare('UPDATE team_message SET status=?,error=?,turn_id=COALESCE(turn_id,?),revision=revision+1 WHERE message=?').run(status,result.error??(!allowed?'Access changed while this message was running.':stopped?'Stopped.':null),result.turnId??null,claim.messageId);
-      if(allowed&&!stopped&&result.text)this.store.appendLeadMessage({thread:claim.threadId,turn:result.turnId??(row['turn_id']===null?null:Number(row['turn_id'])),role:'assistant',text:result.text},now);
+      const turn = row['turn_id'] ?? result.turnId;
+      const ending = this.ending(claim.messageId, turn);
+      const status = ending?.state ?? (turn != null || result.status==='uncertain' ? 'uncertain' : allowed&&!stopped ? result.status : 'cancelled');
+      this.db.prepare('UPDATE team_message SET status=?,error=?,turn_id=COALESCE(turn_id,?),revision=revision+1 WHERE message=?').run(status,ending ? ending.error : result.error??(!allowed?'Access changed while this message was running.':stopped?'Stopped.':null),result.turnId??null,claim.messageId);
+      if(status==='answered'&&allowed&&!stopped&&result.text)this.store.appendLeadMessage({thread:claim.threadId,turn:result.turnId??(row['turn_id']===null?null:Number(row['turn_id'])),role:'assistant',text:result.text},now);
       this.event(claim.leadId,claim.conversationId,'message-finished',claim.actor.name,now);return true;
     });
   }
@@ -332,27 +335,35 @@ export class TeamLeads {
     });
   }
 
-  /** Reconcile only recorded terminal receipts; never infer success from time or rerun a turn. */
+  /** Only this operator message's own terminal turn can resolve an interrupted delivery. */
+  private ending(message: number, turn: unknown) {
+    if (turn == null) return null;
+    const row = this.db.prepare(`SELECT t.state,t.failure_reason,t.failure_detail FROM team_message q
+      JOIN team_conversation c ON c.id=q.conversation
+      JOIN lead_message m ON m.id=q.message AND m.thread=c.thread AND m.role='operator'
+      JOIN mate_turn t ON t.id=m.turn AND t.thread=c.thread AND t.approver=q.author
+      WHERE q.message=? AND t.id=? AND t.state IN ('answered','failed')
+        AND NOT EXISTS(SELECT 1 FROM chat_turn step WHERE step.mate_turn=t.id AND step.state IN ('queued','running'))`).get(message,Number(turn));
+    if (!row) return null;
+    const state = row['state'] === 'answered' ? 'answered' : 'failed';
+    return { state, error: state === 'answered' ? null : savedFailure(row['failure_reason'],row['failure_detail']) };
+  }
+
   reconcileFinished(now=new Date()):number {
-    if(this.db.prepare("SELECT 1 FROM team_message WHERE status='running' OR (status='uncertain' AND turn_id IS NOT NULL) LIMIT 1").get()===undefined)return 0;
+    if(this.db.prepare("SELECT 1 FROM team_message WHERE status IN ('running','uncertain') AND turn_id IS NOT NULL LIMIT 1").get()===undefined)return 0;
     return this.store.transact(()=>{
-      const rows=this.db.prepare(`SELECT q.*,c.lead,c.thread,t.state AS turn_state,t.failure_reason FROM team_message q
-        JOIN team_conversation c ON c.id=q.conversation JOIN mate_turn t ON t.id=q.turn_id
-        WHERE q.status IN ('running','uncertain') AND t.state IN ('answered','failed')
-        AND NOT EXISTS(SELECT 1 FROM chat_turn step WHERE step.mate_turn=t.id AND step.state IN ('queued','running'))
-        ORDER BY q.message LIMIT 100`).all();
+      const rows=this.db.prepare(`SELECT q.*,c.lead FROM team_message q JOIN team_conversation c ON c.id=q.conversation
+        WHERE q.status IN ('running','uncertain') AND q.turn_id IS NOT NULL`).all();
       let changed=0;
       for(const row of rows){
-        const cancelled=Number(row['stop_requested'])===1||!this.authorStillAllowed(row);
-        const status=cancelled?'cancelled':row['turn_state']==='answered'?'answered':'failed';
-        const error=cancelled?'Stopped or thread access changed.':status==='failed'?savedFailure(row['failure_reason']):null;
-        const result=this.db.prepare("UPDATE team_message SET status=?,error=?,generation=generation+1,revision=revision+1 WHERE message=? AND status IN ('running','uncertain') AND generation=?").run(status,error,Number(row['message']),Number(row['generation']));
+        const ending=this.ending(Number(row['message']),row['turn_id']);
+        if(!ending)continue;
+        const result=this.db.prepare("UPDATE team_message SET status=?,error=?,generation=generation+1,revision=revision+1 WHERE message=? AND status IN ('running','uncertain') AND generation=?").run(ending.state,ending.error,Number(row['message']),Number(row['generation']));
         if(Number(result.changes)===1){changed++;this.event(String(row['lead']),String(row['conversation']),'message-reconciled',String(row['author']),now);}
       }return changed;
     });
   }
 
-  deliveryUncertain(turnId:number):boolean { return this.db.prepare("SELECT 1 FROM chat_turn WHERE mate_turn=? AND state IN ('queued','running') LIMIT 1").get(turnId)!==undefined; }
 
   activeRunners(): string[] { return this.db.prepare("SELECT DISTINCT runner FROM team_message WHERE status='running' AND runner IS NOT NULL").all().map(r => String(r['runner'])); }
 
@@ -361,9 +372,9 @@ export class TeamLeads {
     return this.store.transact(()=>{
       const rows=this.db.prepare("SELECT q.*,c.lead FROM team_message q JOIN team_conversation c ON c.id=q.conversation WHERE runner=? AND status='running'").all(runner);
       for(const row of rows){
-        const turn=row['turn_id']===null?null:this.store.getLeadTurn(Number(row['turn_id']));
-        const status=turn?.state==='answered'?'answered':turn?.state==='failed'&&!this.deliveryUncertain(turn.id)?'failed':'uncertain';
-        const error=status==='uncertain'?'Delivery unconfirmed after the previous worker stopped. Inspect activity before continuing.':status==='failed'?savedFailure(turn?.failureReason):null;
+        const ending=this.ending(Number(row['message']),row['turn_id']);
+        const status=ending?.state ?? 'uncertain';
+        const error=ending ? ending.error : 'Delivery is uncertain. Inspect activity before continuing.';
         this.db.prepare('UPDATE team_message SET status=?,generation=generation+1,revision=revision+1,error=? WHERE message=?').run(status,error,Number(row['message']));
         this.event(String(row['lead']),String(row['conversation']),status==='uncertain'?'delivery-unconfirmed':'message-reconciled',String(row['author']),now);
       }return rows.length;

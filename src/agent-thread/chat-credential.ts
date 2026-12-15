@@ -24,11 +24,9 @@
  * Gemini's Direct Chat (agy) signs in with its own Google login and takes no key; OpenRouter is its shared key; Pi and
  * the ACP agents sign in their own way (chat-spend.ts classes each).
  */
-import { createHash } from "node:crypto";
 import { closeSync, fstatSync, openSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { credentialKeyOf } from "../converse.js";
 import { PROVIDER_KEY_ENV, readProviderKey } from "../keys.js";
 import { claudeSettingsSignIn } from "../plan-login.js";
 import { claudeConfigDir, codexHomeDir } from "../provider-home.js";
@@ -36,7 +34,7 @@ import type { Billing } from "../spend.js";
 import { directChatAuthModeOf } from "./chat-spend.js";
 
 /** How a Claude or Codex turn signs in, as established for its launch. */
-export type DirectChatCredential = { source: "subscription" } | { source: "api-key"; envName: string; key: string; credentialKey: string };
+export type DirectChatCredential = { source: "subscription" } | { source: "api-key"; envName: string; key: string };
 
 /** The live plan proof (plan-login.ts livePlanLogin), or null where a caller's stand-in agent can't answer one. */
 export type PlanLoginProof = ((provider: string, binary: string, omitEnv: readonly string[], env: Record<string, string | undefined>, cwd?: string) => Promise<Billing | null>) | null;
@@ -45,11 +43,6 @@ const NAME: Record<"claude" | "codex", string> = { claude: "Claude", codex: "Cod
 /** The agents whose Direct Chat runs inside Toolroll's sandbox (fence.ts directChatCliFence), the only ones a key is handed to. */
 const KEY_CHAT_AGENTS: ReadonlySet<string> = new Set(["claude", "codex"]);
 const SIGN_IN: Record<"claude" | "codex", string> = { claude: "run `claude`, then /login", codex: "run `codex login`" };
-
-/** A key's accounting identity: the lead's own for an Anthropic key (converse.ts), a separate domain for an OpenAI one. */
-function keyIdentity(agent: "claude" | "codex", key: string): string {
-  return agent === "claude" ? credentialKeyOf("anthropic-api", key) : createHash("sha256").update(`toolroll/direct-chat/v1\u0000openai-api\u0000${key}`).digest("hex");
-}
 
 /** The most of a sign-in or configuration file Toolroll reads; a larger one is refused, never checked in part. */
 const CONFIG_MAX_BYTES = 2_000_000;
@@ -225,7 +218,7 @@ function configuredCredential(agent: "claude" | "codex", input: { env: NodeJS.Pr
     const envName = PROVIDER_KEY_ENV[agent];
     const key = readProviderKey(agent, home) ?? (process.env[envName]?.trim() || null);
     if (key === null) return { ok: false, problem: `${name} is set to its API key in Settings → Agents, and no key is saved. Save one there, or switch ${name} back to its plan. Nothing was started.` };
-    return { ok: true, credential: { source: "api-key", envName, key, credentialKey: keyIdentity(agent, key) } };
+    return { ok: true, credential: { source: "api-key", envName, key } };
   }
   if (config !== null) return { ok: false, problem: `${name} chats on your ${name} plan, but ${config}, so this chat could bill an account Toolroll can't see. Remove those settings, or set ${name} to its API key in Settings → Agents. Nothing was started.` };
   return { ok: true, credential: { source: "subscription" } };

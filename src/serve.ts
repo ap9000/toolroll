@@ -1694,7 +1694,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const chatFetcher = options.chatFetcher ?? fetch;
   const chatEnv = options.chatEnv ?? process.env;
   // One OpenRouter key (openrouter-key.ts): the lead's old key file is folded into the shared one as the console starts,
-  // never overwriting a different key (Settings asks a person to pick then), and its held charges follow the key.
+  // never overwriting a different key (Settings asks a person to pick then), and preserving the weekly debit for standalone chat.
   if (!store.isDemo()) {
     try { adoptLeadOpenRouterKey(store, { ...(options.configDir === undefined ? {} : { configDir: options.configDir }), home: providerHome, env: chatEnv }); }
     catch (error) { console.warn(`Toolroll couldn't fold the lead's OpenRouter key into the shared one: ${error instanceof Error ? error.message : String(error)}`); }

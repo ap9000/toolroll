@@ -168,14 +168,14 @@ import { flowChanged } from "./flow-changed.js";
 import type { LimitReading, LimitWindow } from "./provider-limits.js";
 import { agentRefusal, approvalRefusal, policyParts, readPolicy, underCeiling, sessionCeilingRefusal, type OrgPolicy, type SavedPolicy } from "./policy.js";
 import { reviewSwitchWords, type ReviewSwitch } from "./review-switch.js";
-import { billingOf, budgetStates, canPrice, claudeMachineBilling, countsToward, filersOf, monthOf, priceWork, seenBilling as seenBillingOf, spendItems, subagentFilers, usd, type Billing, type Budget, type BudgetAgent, type BudgetHold, type BudgetScope, type BudgetState, type SpendItem } from "./spend.js";
+import { billingOf, budgetStates, canPrice, chatProjects, claudeMachineBilling, countsToward, filersOf, monthOf, priceWork, seenBilling as seenBillingOf, spendItems, subagentFilers, usd, type Billing, type Budget, type BudgetAgent, type BudgetHold, type BudgetScope, type BudgetState, type SpendItem } from "./spend.js";
 import { DEFAULT_PERIODS, periodWords, type RetentionKind, type RetentionPeriods } from "./retention.js";
 import { DEFAULT_CLEANUP, DEFAULT_IDLE, DEFAULT_LOW_DISK_GB, cleanupWords, idleWords, lowDiskWords, type CheckoutCleanup, type CheckoutIdle } from "./storage.js";
 import { inReadOnlyRequest } from "./read-only-request.js";
 import { IN_RANGE, safeWhole, sealLedger, verifyLedgerChain, type LedgerChainReport, type VerifiedHead } from "./ledger-chain.js";
 import { NO_RULES, filerFor, isProtectedWork, protectedChanges, rulesWords, type ApprovalGate, type ApprovalRules, type ApproverKind, type Filer, type FilerKind } from "./approval-policy.js";
 import { configBase, envValue, namedPath, headWithin, withoutLeadTokenEnv } from "./names.js";
-import { chatTurnAmountOf, combineReportedModels, providerTurnsOf, reportedCostUsdOf, reportedModelOf, runAmountOf, type ReportedAmount } from "./reported-usage.js";
+import { chatMicrousd, chatTurnAmountOf, combineReportedModels, providerTurnsOf, reportedCostUsdOf, reportedModelOf, runAmountOf, type ReportedAmount } from "./reported-usage.js";
 import { usageOf } from "./run-efficiency.js";
 import { endedInterrupted, wasInterrupted } from "./run-ending.js";
 import { YOUIYOUX_FILED_VIA } from "./contracts/youiyoux-request.js";
@@ -514,8 +514,7 @@ export type ChatFailureReason =
   | "malformed-reply"
   | "secret-refused"
   | "crashed"
-  | "over-cap"
-  | "unknown-spend";
+  | "over-cap";
 
 export type ChatTurn = {
   id: number;
@@ -535,8 +534,7 @@ export type ChatTurn = {
   settledMicrousd: number | null;
   failureReason: ChatFailureReason | null;
   unknownSpend: boolean;
-  acknowledgedAt: string | null;
-  acknowledgedBy: string | null;
+  estimated: boolean;
   replyBytes: number | null;
   candidateCount: number | null;
   /** 'chat' = fleet chat v13, one request; 'mate-step' = one request of a lead turn. */
@@ -2085,6 +2083,7 @@ export class Store {
   readonly openedFileIdentity: string | null;
   constructor(db: Database) {
     this.telemetry = new ServerTelemetry();
+    if ("function" in db && typeof db.function === "function") db.function("chat_microusd", chatMicrousd);
     // Every connection's settings (db-tuning.ts), before anything runs on it.
     tuneConnection(db);
     // The main database's file path is fixed for the connection's life; reading it once here avoids re-running
@@ -8431,7 +8430,8 @@ export class Store {
     return this.transact(() => {
       this.spendCache = null; // Read other connections’ reservations under this write lock.
       // v105: a monthly budget this person's spend counts toward, used up (a subscription chat costs nothing extra).
-      if (this.budgetGate(now)({ project: null, person: args.approver, subagent: null, agents: this.agentsFor([args.provider]) }).over !== null) return { ok: false as const, reason: "monthly-budget" as const };
+      const month = this.budgetGate(now)({ project: null, person: args.approver, subagent: null, agents: this.agentsFor([args.provider]) });
+      if (month.over !== null || args.reservedMicrousd > (month.remainingMicrousd ?? Infinity)) return { ok: false as const, reason: "monthly-budget" as const };
       const live = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE approver = ? AND state IN ('queued','running') LIMIT 1", args.approver);
       const liveLead = this.getOne("SELECT 1 AS hit FROM mate_turn WHERE approver = ? AND state IN ('queued','running') LIMIT 1", args.approver);
       if (live !== undefined || liveLead !== undefined) return { ok: false as const, reason: "concurrent" as const };
@@ -10168,7 +10168,7 @@ export class Store {
    * it runs on, billed how), the hard-stop budget that holds it, or none. Budgets are dollars: work that runs only on
    * plans passes; API work waits when a covering budget is used up, or when it can't be priced at all (never free).
    * Built once and asked many times; the month's spend behind it is cached for a few seconds. */
-  budgetGate(now: Date): (work: { project: string | null; person: string | null; subagent: number | null; agents?: readonly BudgetAgent[] }) => BudgetHold {
+  budgetGate(now: Date): (work: Pick<SpendItem, "project" | "teamProjects" | "person" | "subagent"> & { agents?: readonly BudgetAgent[] }) => BudgetHold {
     const none: BudgetHold = { over: null, why: null, unpricedProvider: null, remainingMicrousd: null };
     const hard = this.budgets().filter(one => one.hardStop);
     if (hard.length === 0) return () => none;
@@ -10177,8 +10177,7 @@ export class Store {
     return work => {
       const keyed = work.agents?.filter(agent => agent.billing === "api-key");
       if (keyed !== undefined && keyed.length === 0) return none;
-      const item: SpendItem = { project: work.project, person: work.person, subagent: work.subagent, kind: "run", at: "", microusd: 0, source: "reported", provider: "", model: null, tokensIn: null, tokensOut: null, taskId: null, runId: null, authMode: null };
-      const mine = states.filter(budget => countsToward(item, budget));
+      const mine = states.filter(budget => countsToward(work, budget));
       if (mine.length === 0) return none;
       const remaining = Math.min(...mine.map(budget => budget.limitMicrousd - budget.spentMicrousd));
       const over = mine.find(budget => budget.spentMicrousd >= budget.limitMicrousd) ?? null;
@@ -12871,7 +12870,7 @@ export class Store {
    * approver serializes the console and the CLI.
    */
   openLeadTurn(
-    args: { approver: string; session: number; thread: number; credentialKey: string; reservedMicrousd: number; dailyTurns: number; weeklyCeilingMicrousd: number; deadlineMs: number; provider?: string;
+    args: { approver: string; session: number; thread: number; credentialKey: string; reservedMicrousd: number | ((remaining: number) => number); dailyTurns: number; weeklyCeilingMicrousd: number; deadlineMs: number; provider?: string;
       /** The personal queue claim this turn runs (lead-queue.ts): the only admission the backlog lets through. */
       queueClaim?: { message: number; runner: string; generation: number };
       /** A running quick reply in the same session/thread atomically handing off this operator message to main as a new reply. */
@@ -12893,10 +12892,10 @@ export class Store {
       this.spendCache = null; // Read other connections’ reservations under this write lock.
       // v105: a monthly budget this turn counts toward (the person's, the thread's project's or task's project's,
       // everything), used up; a subscription chat costs nothing extra.
-      const threadScope = this.getOne(`SELECT CASE th.scope_kind WHEN 'project' THEN th.scope_key WHEN 'task' THEN (SELECT r.repo FROM task_ref r WHERE r.external_id = th.scope_key ORDER BY r.id DESC LIMIT 1) END AS project FROM lead_thread th WHERE th.id = ?`, args.thread);
-      if (this.budgetGate(now)({ project: threadScope?.["project"] == null ? null : String(threadScope["project"]), person: args.approver, subagent: null, ...(args.provider === undefined ? {} : { agents: this.agentsFor([args.provider]) }) }).over !== null) {
-        return { ok: false as const, reason: "monthly-budget" as const };
-      }
+      const threadScope = this.getOne(`SELECT CASE th.scope_kind WHEN 'project' THEN th.scope_key WHEN 'task' THEN (SELECT r.repo FROM task_ref r WHERE r.external_id = th.scope_key ORDER BY r.id DESC LIMIT 1) END AS project,
+        tc.projects_json FROM lead_thread th LEFT JOIN team_conversation tc ON tc.thread=th.id WHERE th.id = ?`, args.thread);
+      const month = this.budgetGate(now)({ ...chatProjects(threadScope), person: args.approver, subagent: null, ...(args.provider === undefined ? {} : { agents: this.agentsFor([args.provider]) }) });
+      if (month.over !== null) return { ok: false as const, reason: "monthly-budget" as const };
       let handoffTurnId: number | null = null;
       let handoffReservedInWindow = 0;
       let handoffInWindow = false;
@@ -12931,9 +12930,14 @@ export class Store {
       if (!validHandoff && chatDailyCapReached(this.chatTurnsToday(args.approver, now), args.dailyTurns)) return { ok: false as const, reason: "daily-cap" as const };
       if (session.endedAt !== null) return { ok: false as const, reason: "session-ended" as const };
       const handoffSettled = args.escalatedFrom?.settledMicrousd ?? 0;
-      if (session.spentMicrousd + handoffSettled + args.reservedMicrousd > session.ceilingMicrousd) return { ok: false as const, reason: "session-exhausted" as const };
-      const effectiveWeekly = this.chatWeeklySpendMicrousd(args.credentialKey, now) - handoffReservedInWindow + (handoffInWindow ? handoffSettled : 0);
-      if (effectiveWeekly + args.reservedMicrousd > args.weeklyCeilingMicrousd) return { ok: false as const, reason: "over-budget" as const };
+      const sessionLeft = session.ceilingMicrousd - session.spentMicrousd - handoffSettled;
+      const weeklyLeft = args.weeklyCeilingMicrousd - this.chatWeeklySpendMicrousd(args.credentialKey, now) + handoffReservedInWindow - (handoffInWindow ? handoffSettled : 0);
+      const monthlyLeft = month.remainingMicrousd ?? Infinity;
+      // Fit the step count against the same snapshot that records the reservation.
+      const reserved = typeof args.reservedMicrousd === "number" ? args.reservedMicrousd : args.reservedMicrousd(Math.min(sessionLeft, weeklyLeft, monthlyLeft));
+      if (reserved > sessionLeft) return { ok: false as const, reason: "session-exhausted" as const };
+      if (reserved > weeklyLeft) return { ok: false as const, reason: "over-budget" as const };
+      if (reserved > monthlyLeft) return { ok: false as const, reason: "monthly-budget" as const };
       // Atomic handoff: finalize the quick reply as answered ONLY inside the same transaction that admits main.
       if (args.escalatedFrom !== undefined) {
         const finalizedQuick = this.finalizeLeadTurn(
@@ -12950,7 +12954,7 @@ export class Store {
         if (!finalizedQuick) return { ok: false as const, reason: "superseded" as const };
       }
       this.spendCache = null;
-      const inserted = this.runSql(`INSERT INTO mate_turn (approver, session, thread, credential_key, state, created_at, deadline_at, reserved_microusd) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)`, args.approver, args.session, args.thread, args.credentialKey, now.toISOString(), new Date(now.getTime() + args.deadlineMs).toISOString(), args.reservedMicrousd);
+      const inserted = this.runSql(`INSERT INTO mate_turn (approver, session, thread, credential_key, state, created_at, deadline_at, reserved_microusd) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)`, args.approver, args.session, args.thread, args.credentialKey, now.toISOString(), new Date(now.getTime() + args.deadlineMs).toISOString(), reserved);
       return { ok: true as const, id: Number(inserted.lastInsertRowid) };
     });
   }
@@ -15517,8 +15521,9 @@ function readChatTurn(row: Record<string, unknown>): ChatTurn {
            model: String(row["model"]), state: String(row["state"]) as ChatTurn["state"], generation: Number(row["generation"]), createdAt: String(row["created_at"]),
            startedAt: optStr(row["started_at"]), deadlineAt: optStr(row["deadline_at"]), finishedAt: optStr(row["finished_at"]), tokensIn: optNum(row["tokens_in"]),
            tokensOut: optNum(row["tokens_out"]), reservedMicrousd: Number(row["reserved_microusd"]), settledMicrousd: optNum(row["settled_microusd"]),
-           failureReason: optStr(row["failure_reason"]) as ChatFailureReason | null, unknownSpend: bool(row["unknown_spend"]), acknowledgedAt: optStr(row["acknowledged_at"]),
-           acknowledgedBy: optStr(row["acknowledged_by"]), replyBytes: optNum(row["reply_bytes"]), candidateCount: optNum(row["candidate_count"]),
+           failureReason: optStr(row["failure_reason"]) as ChatFailureReason | null, unknownSpend: bool(row["unknown_spend"]),
+           estimated: bool(row["unknown_spend"]) || Number(row["settled_microusd"] ?? row["reserved_microusd"]) > (chatMicrousd(row["reported_cost_usd"]) ?? 0),
+           replyBytes: optNum(row["reply_bytes"]), candidateCount: optNum(row["candidate_count"]),
            kind: (optStr(row["kind"]) ?? "chat") as ChatTurn["kind"], leadTurn: optNum(row["mate_turn"]),
          };
 }

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { credentialKeyOf, TURN_WALL_CLOCK_MS } from "./converse.js";
 import { proposalActGate, PROPOSAL_CHAT_REASON } from './lead-doors.js';
-import { LEAD_ABORT_GRACE_MS } from "./lead.js";
+import { LEAD_ABORT_GRACE_MS, LEAD_FAILURE_COPY } from "./lead.js";
 import { fileTaskProposal } from "./proposal.js";
 import { leadTimeoutNotice, openStore, type ChatConfig, type Store } from "./store.js";
 import type { SubscriptionLeadRunner } from "./subscription-chat.js";
@@ -14,6 +14,7 @@ import type { TeamActor } from "./team-contract.js";
 const T0 = new Date("2026-10-04T23:00:00.000Z");
 const REPO = "/repo/team-stall";
 const SUB: ChatConfig = { provider: "claude-subscription", model: "default", dailyTurns: 50, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0, updatedAt: T0.toISOString(), updatedBy: "alex" };
+const DIRECT = { ...SUB, provider: "anthropic-api", model: "claude-sonnet-5", weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 3, priceOutMicrousd: 15 } satisfies ChatConfig;
 const reply = (text: string, calls: { id: string; name: string; args: Record<string, unknown> }[] = []) =>
   ({ ok: true as const, answer: { text, calls, tokensIn: 1, tokensOut: 1, reportedCostMicrousd: null } });
 
@@ -37,7 +38,7 @@ describe("a shared conversation's turn that never finishes", () => {
 
   test.each(['ended', 'generation', 'credential', 'ceiling', 'terms', 'daily', 'model', 'weekly', 'price', 'rotated-key', 'missing-key', 'missing-provider'])(
     'runtime and door reject the same stale team grant: %s', async change => {
-      const granted = { config: { provider: 'anthropic-api', model: 'claude-sonnet-5', dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, priceInMicrousd: 3, priceOutMicrousd: 15, updatedAt: T0.toISOString(), updatedBy: 'alex' } satisfies ChatConfig, key: 'test-key' as string | null };
+      const granted = { config: { ...DIRECT }, key: 'test-key' as string | null };
       let live: typeof granted | null = granted;
       const provider = () => live;
       const runtime = createTeamRuntime({ store, repos: () => [REPO], evidenceRoot: dir, provider, clock: () => T0 });
@@ -70,6 +71,35 @@ describe("a shared conversation's turn that never finishes", () => {
       expect(proposalActGate(store, actor, conversation.threadId, T0, provider)).toEqual({ ok: false, reason: 'session-ended', said: PROPOSAL_CHAT_REASON });
       await runtime.close();
     });
+
+  test("a team thread counts once and must fit each project it covers", async () => {
+    const projects = [REPO, "/repo/second"];
+    const config = DIRECT;
+    const runtime = createTeamRuntime({ store, repos: () => projects, evidenceRoot: dir, provider: () => ({ config, key: "key" }), clock: () => T0 });
+    const actor = { name: "alex", generation: store.accountOf("alex")!.generation };
+    const lead = await runtime.execute(actor, { operation: "create-lead", args: { name: "Launch", projects } });
+    const leadId = (lead.result as { leadId: string }).leadId;
+    const created = await runtime.execute(actor, { operation: "create-conversation", args: { leadId, title: "Plans", visibility: "team", projects } });
+    const { id, threadId } = created.snapshot!.selected!;
+    await runtime.execute(actor, { operation: "authorize", args: { conversationId: id, termsDigest: created.snapshot!.chatAuthorization!.termsDigest } });
+    const session = store.teamMateSession(actor.name, threadId)!;
+    for (const key of projects) store.setBudget({ scope: "project", key, limitMicrousd: key === REPO ? 2_000_000 : 600_000, hardStop: true }, actor.name, T0);
+    const open = (reservedMicrousd: number) => store.openLeadTurn({ approver: actor.name, thread: threadId, session: session.id, credentialKey: session.credentialKey,
+      provider: config.provider, reservedMicrousd, dailyTurns: 50, weeklyCeilingMicrousd: config.weeklyCeilingMicrousd, deadlineMs: 60_000 }, T0);
+    expect.soft(open(600_001)).toMatchObject({ reason: "monthly-budget" });
+    expect.soft(open(600_000).ok).toBe(true);
+    expect(store.monthSpend(T0).items.filter(i => i.kind === "chat")).toHaveLength(1);
+    expect(store.monthSpend(T0).budgets.map(b => b.spentMicrousd)).toEqual([600_000, 600_000]);
+    const { runOperate } = await import("./operate.js");
+    const databaseFile = join(dir, "team.db");
+    store.handle.prepare("VACUUM INTO ?").run(databaseFile);
+    for (const project of [...projects, "/repo/unrelated"]) {
+      const lines: string[] = [];
+      await runOperate("spend", ["--json", "--project", project], line => lines.push(line), { databaseFile, now: T0 });
+      expect.soft(JSON.parse(lines.join("")), lines.join("")).toMatchObject({ ok: true, totalMicrousd: projects.includes(project) ? 600_000 : 0 });
+    }
+    await runtime.close();
+  });
 
   test("team admission treats dailyTurns 0 as no daily limit and still blocks at a positive cap", async () => {
     const uncapped: ChatConfig = { ...SUB, dailyTurns: 0 };
@@ -140,6 +170,26 @@ describe("a shared conversation's turn that never finishes", () => {
     expect(statuses()[0]).toEqual(["operator", "failed", null]);
     expect(statuses()[1]).toEqual(["operator", "answered", null]);
     expect(runtime.domain.snapshot(actor, conversationId).messages.at(-1)).toMatchObject({ role: "assistant", text: "Nothing else needs you." });
+    // Simulate recovery after a claim loses access, then a stale binding to another message's turn.
+    const [first, second] = runtime.domain.snapshot(actor, conversationId).messages;
+    store.handle.prepare("UPDATE team_message SET status='uncertain', author_generation=author_generation+1 WHERE turn_id=?").run(second!.turnId);
+    runtime.domain.reconcileFinished(T0);
+    expect.soft(statuses()[1]).toEqual(["operator", "answered", null]);
+    store.handle.prepare("UPDATE team_message SET status='uncertain', turn_id=? WHERE turn_id=?").run(second!.turnId, first!.turnId);
+    expect.soft(runtime.domain.reconcileFinished(T0)).toBe(0);
+    store.handle.prepare("UPDATE team_message SET status='running', turn_id=? WHERE request_id='first'").run(first!.turnId);
+    store.handle.prepare("UPDATE mate_turn SET failure_reason='provider-error', failure_detail='lost' WHERE id=?").run(first!.turnId);
+    runtime.domain.reconcileFinished(T0);
+    expect(statuses()[0]).toEqual(["operator", "failed", LEAD_FAILURE_COPY.lost]);
+    store.handle.prepare("UPDATE team_message SET status='uncertain' WHERE request_id='first'").run();
+    store.handle.prepare("UPDATE mate_turn SET failure_reason='stopped', failure_detail=NULL WHERE id=?").run(first!.turnId);
+    runtime.domain.reconcileFinished(T0);
+    expect(statuses()[0]).toEqual(["operator", "failed", LEAD_FAILURE_COPY.stopped]);
+    // A replayed receipt for another message cannot finish a new claim.
+    await send("check again", "third");
+    const claim = runtime.domain.claimNext("worker", T0)!;
+    runtime.domain.finish(claim, { status: "answered", turnId: second!.turnId! }, T0);
+    expect(statuses().at(-1)?.[1]).toBe("uncertain");
     await runtime.close();
   });
 });

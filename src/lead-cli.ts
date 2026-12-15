@@ -1,4 +1,5 @@
 import { cardPlainOf, isCardProposal } from "./chat-card.js";
+import { chatEstimates } from "./spend.js";
 import { currentLocalOwner } from "./local-owner.js";
 import { passwordFreeOwner } from "./task-outcome-cli.js";
 import { parseFeedbackImage } from "./result-review.js";
@@ -66,7 +67,7 @@ export type LeadCliResult = { code: number; reason?: string; message?: string };
 const LEAD_CLI_EXIT = { ok: 0, failed: 1, usage: 2, refused: 3 } as const;
 
 function money(microusd: number): string {
-  return `$${(microusd / 1_000_000).toFixed(2)}`;
+  return microusd > 0 && microusd < 10_000 ? "<$0.01" : `$${(microusd / 1_000_000).toFixed(2)}`;
 }
 
 function keyFor(config: ChatConfig & { provider: DirectChatProviderId }, databaseFile: string, env: Record<string, string | undefined>): string | null {
@@ -254,7 +255,8 @@ export async function runLeadCli(input: LeadCliInput): Promise<LeadCliResult> {
     say(`lead conversation started: ${direct ? `up to ${money(ceilingMicrousd)}` : "subscription usage (no dollar limit)"} over ${repos.map(one => projectName(one)).join(", ")} — live until you end it`);
     if (direct) say(`(the weekly chat limit, ${money(config.weeklyCeilingMicrousd)}, still applies)`);
   } else {
-    say(`lead conversation live: ${direct ? `${money(session.spentMicrousd)} of ${money(session.ceilingMicrousd)} spent` : "subscription usage (no dollar limit)"} — live until you end it`);
+    const estimated = direct && chatEstimates(store.handle, credentialKey, session.id, who.name, now).conversation;
+    say(`lead conversation live: ${direct ? `${estimated ? "Estimated " : ""}${money(session.spentMicrousd)} of ${money(session.ceilingMicrousd)} spent` : "subscription usage (no dollar limit)"} — live until you end it`);
   }
   const thread = store.openLeadThread(who.name, who.ceilingDigest, now).thread;
   if (input.follow !== undefined) {

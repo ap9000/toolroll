@@ -14,7 +14,7 @@ const REPO = "/repo/shop";
 let dir: string, store: Store, home: string | undefined;
 
 beforeEach(() => {
-  dir = mkdtempSync(join(tmpdir(), "so-chat-charge-"));
+  dir = mkdtempSync(join(tmpdir(), "so-openrouter-settings-"));
   home = process.env["HOME"];
   process.env["HOME"] = dir;
   store = openStore(join(dir, "orders.db"));

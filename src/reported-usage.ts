@@ -44,6 +44,14 @@ export function reportedCostUsdOf(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
 }
 
+/** Round a chat bill up once, using the same unit for settlement and its evidence. */
+export function chatMicrousd(value: unknown): number | null {
+  const usd = reportedCostUsdOf(value);
+  if (usd === null) return null;
+  const amount = Math.ceil(usd * 1_000_000);
+  return Number.isSafeInteger(amount) ? amount : null;
+}
+
 /** One provider call's own report. `tokensIn` is everything the model read (cached included) when the provider
  * reported every part of it (run-efficiency.ts usageOf), else null. */
 export type ProviderReport = {
@@ -161,8 +169,8 @@ const SUBSCRIPTION_CHAT =new Set(["claude-subscription", "codex-subscription", "
 export function chatTurnAmountOf(turn: { provider: string; settledMicrousd: number | null; unknownSpend: boolean; reportedCostUsd: number | null; billingReported?: "subscription" | "api-key" | null }): ReportedAmount {
   if (SUBSCRIPTION_CHAT.has(turn.provider)) {
     if (turn.billingReported === undefined || turn.billingReported === "subscription") return { kind: "subscription", reportedUsd: reportedCostUsdOf(turn.reportedCostUsd) };
-    const cost = reportedCostUsdOf(turn.reportedCostUsd);
-    return turn.billingReported === "api-key" && cost !== null ? { kind: "api", microusd: Math.round(cost * 1_000_000) } : { kind: "unknown" };
+    const cost = chatMicrousd(turn.reportedCostUsd);
+    return turn.billingReported === "api-key" && cost !== null ? { kind: "api", microusd: cost } : { kind: "unknown" };
   }
   if (turn.unknownSpend || turn.settledMicrousd === null || !Number.isSafeInteger(turn.settledMicrousd) || turn.settledMicrousd < 0) return { kind: "unknown" };
   return { kind: "api", microusd: turn.settledMicrousd };

@@ -4,8 +4,8 @@
  *
  * - `billing`: what the work's own records prove about how it was billed. A machine default, a login mode or a
  *   setting is never proof: an unproved login is `unproved`, never a confirmed subscription.
- * - `amount`: API dollars, subscription usage or unknown, exactly as the eval collector reads it (reported-usage.ts
- *   `runAmountOf` / `chatTurnAmountOf`, the same inputs `runAccounting` / `chatTurnAccounting` read).
+ * - `amount`: API dollars, subscription usage or unknown. A chat charge calculated from tokens alone
+ *   appears only in the estimate column.
  * - `charge`: the saved amount a limit could count, with its basis (reported, settled or estimated). It is what was
  *   saved when the work settled, never re-priced at today's catalogue, and a guessed-subscription zero is never one.
  *
@@ -14,8 +14,8 @@
  * limit. This module reads only; it changes nothing the budget gate counts.
  */
 import type { Database } from "./store.js";
-import { chatTurnAmountOf, reportedCostUsdOf, runAmountOf, type ReportedAmount } from "./reported-usage.js";
-import { filersOf, subagentFilers, type Billing } from "./spend.js";
+import { chatMicrousd, chatTurnAmountOf, reportedCostUsdOf, runAmountOf, type ReportedAmount } from "./reported-usage.js";
+import { chatProjects, filersOf, subagentFilers, type Billing } from "./spend.js";
 
 type SpendSource = "run" | "chat" | "lead" | "subagent" | "draft" | "sort" | "eval";
 export type SpendRole = "builder" | "repair" | "planner" | "reviewer" | "scout" | "lead" | "chat" | "subagent" | "flow" | "evals";
@@ -39,7 +39,7 @@ export type SpendRow = {
   modelChosen: string | null;
   modelReported: string | null;
   billing: BillingEvidence;
-  /** Null for a held reservation or an interrupted subscription request without a billing report. */
+  /** Null for estimates without reported dollars or an interrupted subscription with no report. */
   amount: ReportedAmount | null;
   charge: SpendCharge | null;
 };
@@ -118,11 +118,13 @@ export function spendRows(db: Database, from: string, to: string): SpendRow[] {
     const amount = chatTurnAmountOf({ provider, settledMicrousd: count(row["settled_microusd"]), unknownSpend, reportedCostUsd, billingReported });
     if (DIRECT_CHAT.has(provider)) {
       // Toolroll sent its own key: billed to it. The settlement is the charge (a held reservation when the cost is unknown).
-      return { amount, billing: "api-key", charge: chargeOf(amount, micro(row["settled_microusd"]) ?? micro(row["reserved_microusd"]), amount.kind === "unknown" ? "estimated" : "settled") };
+      const debit = micro(row["settled_microusd"]) ?? micro(row["reserved_microusd"]);
+      const estimate = amount.kind === "unknown" || (debit ?? 0) > (chatMicrousd(reportedCostUsd) ?? 0);
+      return { amount: estimate && amount.kind === "api" ? null : amount, billing: "api-key", charge: chargeOf(amount, debit, estimate ? "estimated" : "settled") };
     }
     // A subscription harness settles at zero whatever it billed; its own events are the evidence.
     const billing: BillingEvidence = billingReported ?? "unproved";
-    const reported = usdMicro(reportedCostUsd);
+    const reported = chatMicrousd(reportedCostUsd);
     if (unknownSpend && billing === "unproved" && reported === null) return { amount: null, billing, charge: null };
     return { amount, billing, charge: billing === "subscription" ? null : chargeOf(amount, reported, billing === "api-key" ? "reported" : "estimated") };
   };
@@ -141,8 +143,10 @@ export function spendRows(db: Database, from: string, to: string): SpendRow[] {
       FROM direct_chat_spend WHERE state <> 'released' AND admitted_at >= ? AND admitted_at < ? ORDER BY admitted_at, turn_id`).all(from, to)) {
     const priced = row["trust"] === "priced";
     const settled = row["state"] === "settled" && row["cost_basis"] !== "unpriced" ? micro(row["settled_microusd"]) : null;
-    const amount: ReportedAmount = priced && settled !== null ? { kind: "api", microusd: settled } : { kind: "unknown" };
-    const held = priced && row["state"] !== "settled" ? micro(row["settled_microusd"]) ?? micro(row["reserved_microusd"]) : null;
+    const amount: ReportedAmount | null = priced && settled !== null
+      ? row["cost_basis"] === "reported" ? { kind: "api", microusd: settled } : null
+      : { kind: "unknown" };
+    const held = priced && row["state"] !== "settled" ? Math.max(Number(row["settled_microusd"] ?? 0), Number(row["reserved_microusd"])) : null;
     rows.push({ ref: `direct_chat_spend:${String(row["turn_id"])}`, at: String(row["admitted_at"]), source: "chat", role: "chat", project: text(row["repo"]), person: text(row["person"]), subagent: null,
       taskId: null, runId: null, provider: String(row["ledger_provider"]), modelChosen: text(row["model"]), modelReported: null, billing: priced ? "api-key" : "unproved", amount,
       charge: settled !== null ? chargeOf(amount, settled, row["cost_basis"] === "reported" ? "reported" : "estimated") : held !== null && held > 0 ? { microusd: held, basis: "estimated" } : null });
@@ -153,10 +157,10 @@ export function spendRows(db: Database, from: string, to: string): SpendRow[] {
   const turns = new Map<number, { at: string; person: string | null; project: string | null; settled: number | null; provider: string | null; model: string | null; charged: number; unknown: boolean }>();
   // The month's turns (mate_turn_created), each thread by its key; a task thread's project resolved once per task.
   let until: string | null = null;
-  for (const row of db.prepare(`SELECT t.id, t.created_at, t.approver, COALESCE(t.settled_microusd, t.reserved_microusd) AS settled_microusd, th.scope_kind, th.scope_key,
+  for (const row of db.prepare(`SELECT t.id, t.created_at, t.approver, COALESCE(t.settled_microusd, t.reserved_microusd) AS settled_microusd, th.scope_kind, th.scope_key, tc.projects_json,
         MAX(t.deadline_at, COALESCE(t.finished_at, t.created_at), t.created_at) AS until
-      FROM mate_turn t LEFT JOIN lead_thread th ON th.id = t.thread WHERE t.created_at >= ? AND t.created_at < ? ORDER BY t.id`).all(from, to)) {
-    const project = row["scope_kind"] === "project" ? text(row["scope_key"]) : row["scope_kind"] === "task" && row["scope_key"] != null ? taskRepo(String(row["scope_key"])) : null;
+      FROM mate_turn t LEFT JOIN lead_thread th ON th.id = t.thread LEFT JOIN team_conversation tc ON tc.thread=t.thread WHERE t.created_at >= ? AND t.created_at < ? ORDER BY t.id`).all(from, to)) {
+    const project = row["scope_kind"] === "project" ? text(row["scope_key"]) : row["scope_kind"] === "task" && row["scope_key"] != null ? taskRepo(String(row["scope_key"])) : chatProjects(row).project;
     turns.set(Number(row["id"]), { at: String(row["created_at"]), person: text(row["approver"]), project, settled: micro(row["settled_microusd"]), provider: null, model: null, charged: 0, unknown: false });
     if (until === null || String(row["until"]) > until) until = String(row["until"]);
   }
@@ -345,10 +349,10 @@ export function spendReportCsv(rows: readonly SpendRow[], subagentNames: Map<num
   const head = ["time_utc", "source", "role", "project", "person", "subagent", "task", "run", "provider", "model", "model_reported", "billing", "amount_kind", "api_usd", "usage_usd", "charge_usd", "charge_basis"];
   const lines = rows.map(row => [
     row.at, row.source, row.role, row.project, row.person, row.subagent === null ? null : subagentNames.get(row.subagent) ?? row.subagent, row.taskId, row.runId,
-    row.provider, row.modelChosen, row.modelReported, row.billing, row.amount?.kind ?? (row.charge === null ? "unreported" : "held"),
+    row.provider, row.modelChosen, row.modelReported, row.billing, row.amount?.kind ?? (row.charge === null ? "unreported" : row.ref.startsWith("mate_turn:") ? "held" : "estimated"),
     row.amount?.kind === "api" ? dollars(row.amount.microusd) : null,
     row.amount?.kind === "subscription" && row.amount.reportedUsd !== null ? row.amount.reportedUsd.toFixed(6) : null,
-    dollars(row.charge?.microusd ?? null), row.charge?.basis ?? null,
+    dollars(row.charge?.microusd ?? null), row.charge?.basis === "estimated" ? "Estimated" : row.charge?.basis ?? null,
   ].map(cell).join(","));
   return `﻿${head.join(",")}\r\n${lines.map(line => `${line}\r\n`).join("")}`;
 }

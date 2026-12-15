@@ -10,6 +10,7 @@ import { queueSlot } from "./lead-queue-order.js";
  * decides queue-or-run at send, claims the backlog's oldest row, binds, finishes, defers, removes and expires.
  */
 import { createHash } from "node:crypto";
+import type { LeadFailureDetail } from "./lead-latency-schema.js";
 import type { Store } from "./store.js";
 import { chatReceiptOf, insertChatOrigin, type ChatOrigin } from "./companion/chat-origin.js";
 import { attachConsoleImages, attachConsoleReady, consoleImagesFit, imageHashes, readyConsoleAttachments, type AttachmentFiles } from "./companion/attachments.js";
@@ -273,11 +274,11 @@ export class PersonalQueue {
     if (this.db.prepare("SELECT 1 FROM lead_queue WHERE status IN ('running','queued') LIMIT 1").get() === undefined) return 0;
     return this.store.transact(() => {
       let changed = 0;
-      for (const row of this.db.prepare(`SELECT q.message, q.origin, t.state, t.failure_reason FROM lead_queue q JOIN mate_turn t ON t.id = q.turn_id
+      for (const row of this.db.prepare(`SELECT q.message, q.origin, t.state, t.failure_reason, t.failure_detail FROM lead_queue q JOIN mate_turn t ON t.id = q.turn_id
         WHERE q.status = 'running' AND t.state IN ('answered','failed')`).all()) {
         const status = row["state"] === "answered" ? "answered" : "failed";
         changed += Number(this.db.prepare("UPDATE lead_queue SET status = ?, error = ?, revision = revision + 1, settled_at = ? WHERE message = ? AND status = 'running'")
-          .run(status, status === "answered" ? null : leadFailureText(String(row["failure_reason"] ?? "failed")), now.toISOString(), Number(row["message"])).changes);
+          .run(status, status === "answered" ? null : leadFailureText(String(row["failure_reason"] ?? "failed"), row["failure_detail"] as LeadFailureDetail | null), now.toISOString(), Number(row["message"])).changes);
         if (status === "answered" && row["origin"] === "phone") this.notifyPhoneAnswer(Number(row["message"]), now);
       }
       const stale = new Date(now.getTime() - turnDeadlineMs).toISOString();

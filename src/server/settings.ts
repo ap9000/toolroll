@@ -266,10 +266,13 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     const canonicalRepoKey = (value: string): string => { try { return realpathSync(value); } catch { return value; } };
     const has = (scope: string, key: string) => saved.some(one => one.scope === scope && (scope === "project" ? canonicalRepoKey(one.key) === canonicalRepoKey(key) : one.key === key));
     // Everything and each project with no limit yet, with what it spent this month (counted as a limit would count it).
-    const spentFor = (scope: "installation" | "project", key: string) => budgetStates([{ id: 0, scope, key, limitMicrousd: 1, hardStop: false, updatedBy: "", updatedAt: "" }], items)[0]!.spentMicrousd;
+    const spentFor = (scope: "installation" | "project", key: string) => {
+      const { spentMicrousd, estimated } = budgetStates([{ id: 0, scope, key, limitMicrousd: 1, hardStop: false, updatedBy: "", updatedAt: "" }], items)[0]!;
+      return { spentMicrousd, ...(estimated ? { estimated } : {}) };
+    };
     const unlimited: LimitRowView[] = [
-      ...(has("installation", "*") ? [] : [{ target: "installation:*", label: "Everything", budget: null, spentMicrousd: spentFor("installation", "*") }]),
-      ...consoleProjects().filter(repo => !has("project", repo)).map(repo => ({ target: `project:${repo}`, label: projectName(repo), budget: null, spentMicrousd: spentFor("project", repo) })),
+      ...(has("installation", "*") ? [] : [{ target: "installation:*", label: "Everything", budget: null, ...spentFor("installation", "*") }]),
+      ...consoleProjects().filter(repo => !has("project", repo)).map(repo => ({ target: `project:${repo}`, label: projectName(repo), budget: null, ...spentFor("project", repo) })),
     ];
     const targets = [
       ...store.accountFacts().filter(one => one.revokedAt === null && !has("person", one.name)).map(one => ({ value: `person:${one.name}`, label: one.name, group: "People" as const })),

@@ -1,3 +1,4 @@
+import { chatMicrousd } from "./reported-usage.js";
 import { automaticTitle } from "./lead-display.js";
 import { preparePluginInstallAction } from "./chat-actions.js";
 /**
@@ -273,10 +274,10 @@ export const LEAD_REFUSAL_COPY: Record<LeadRefusal, string> = {
   concurrent: "The lead is still answering your last message. Wait for that reply, then send this one.",
   backlog: "Your earlier messages are still waiting for the lead. This one goes after them.",
   "daily-cap": "You've reached today's limit on chat replies, so this one wasn't sent. Try again tomorrow.",
-  "session-exhausted": "This chat has used its spending limit. Start a new chat to keep going.",
+  "session-exhausted": "This reply exceeds the chat’s remaining budget. Start a new chat to keep going.",
   "session-ended": "This chat has ended. Start a new chat to keep going.",
   "over-budget": "This reply would go over this week's chat spending limit, so it wasn't sent. Raise the weekly limit in chat settings to keep going.",
-  "monthly-budget": "A monthly budget this chat counts toward is used up, or its cost can't be worked out yet. Open the Spend page to see which.",
+  "monthly-budget": "This reply doesn’t fit the monthly budget. Check the limit and model prices in Spend.",
   policy: "Your organisation's policy doesn't allow this chat's provider or model. Open Settings → Policy to see what's allowed.",
   "invalid-request": "This message couldn't be matched to your conversation. Reload the conversation, then send it again.",
   "request-changed": "That send was already received with different text or task context. Reload the conversation before sending a new message.",
@@ -325,7 +326,7 @@ export function leadFailureText(reason: string | null, detail: LeadFailureDetail
     case "malformed-reply": return LEAD_FAILURE_COPY.unreadable;
     case "secret-refused": return LEAD_FAILURE_COPY.secretReply;
     case "revoked": return LEAD_FAILURE_COPY.ended;
-    case "superseded": return LEAD_FAILURE_COPY.stopped;
+    case "stopped": case "superseded": return LEAD_FAILURE_COPY.stopped;
     case "provider-error": return LEAD_FAILURE_COPY.refused;
     case "max-tokens": return LEAD_FAILURE_COPY.cutOff;
     case "refusal": return LEAD_FAILURE_COPY.declined;
@@ -496,7 +497,6 @@ type QuickEscalationHandoff = {
   fromTurn: number;
   fromGeneration: number;
   fromSettledMicrousd: number;
-  fromReservedMicrousd: number;
   fromTokensIn: number;
   fromTokensOut: number;
   operatorMessageId: number;
@@ -794,22 +794,14 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   // Each chosen step retains the same worst-case call/output accounting.
   let maxSteps = LEAD_MAX_STEPS;
   let startingRemainingMicrousd: number | null = null;
-  const baseBytes = Buffer.byteLength(base, "utf8");
+  // Scan only text for secrets, but pay for every image on every request.
+  const baseBytes = Buffer.byteLength(direct && turnImages ? composeDirect("", allToolsOrdered, true, worstCaseStepBudget).body : base, "utf8");
   const maxOutputTokens = maxOutputTokensForModel(config.model);
   const thinkingCap = directProvider === "anthropic-api" ? LEAD_THINKING_CAP_BYTES : 0;
   // With prompt caching on (Anthropic direct or via OpenRouter), the worst case reserves every input token at the cache-write rate (the dearest).
   const reservePrice = direct && anthropicCached ? cacheWorstPrice(price as NonNullable<typeof price>) : price;
   const reserveFor = (steps: number) => direct ? leadWorstCaseForPrice(reservePrice as NonNullable<typeof price>, baseBytes, { steps, maxOutputTokens, thinkingCap }) : 0;
-  if (direct) {
-    const sessionSpent = liveSession.spentMicrousd + (handoff?.fromSettledMicrousd ?? 0);
-    const weeklySpent = Math.max(0, store.chatWeeklySpendMicrousd(credentialKey, now) - (handoff?.fromReservedMicrousd ?? 0) + (handoff?.fromSettledMicrousd ?? 0));
-    const remaining = Math.min(liveSession.ceilingMicrousd - sessionSpent,
-      config.weeklyCeilingMicrousd - weeklySpent);
-    startingRemainingMicrousd = Math.max(0, remaining);
-    while (maxSteps > 1 && reserveFor(maxSteps) > remaining) maxSteps--;
-  }
-  const reserved = reserveFor(maxSteps);
-
+  let reserved = 0;
   const admitted = store.transact(() => {
     const existing = handoff !== undefined || request === undefined ? null : store.leadRequestReceipt(session.id, request);
     if (existing !== null) return existing.digest === digest
@@ -821,7 +813,12 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         session: session.id,
         thread: thread.id,
         credentialKey,
-        reservedMicrousd: reserved,
+        reservedMicrousd: direct ? remaining => {
+          startingRemainingMicrousd = remaining;
+          while (maxSteps > 1 && reserveFor(maxSteps) > remaining) maxSteps--;
+          reserved = reserveFor(maxSteps);
+          return reserved;
+        } : 0,
         dailyTurns: resolveChatDailyTurns(config.provider, config.dailyTurns),
         weeklyCeilingMicrousd: config.weeklyCeilingMicrousd,
         deadlineMs: TURN_WALL_CLOCK_MS + 10_000,
@@ -1257,6 +1254,16 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     }
     now = clock();
     const finishStep = (outcome: Parameters<Store["finalizeChatTurn"]>[2]): boolean => store.finalizeChatTurn(step.id, stepStarted.generation, outcome, now);
+    const malformed = (reportedCostUsd?: number | null) => store.transact(() => {
+      const cost = chatMicrousd(reportedCostUsd);
+      settled += cost ?? 0;
+      const over = settled > reserved;
+      finishStep({ state: "failed", failureReason: over ? "over-budget" : "malformed-reply",
+        settledMicrousd: cost, unknownSpend: cost === null, reportedCostUsd: reportedCostUsd ?? null });
+      queueStepLedger(null);
+      return over ? fail("over-reservation", LEAD_FAILURE_COPY.overReserved, false)
+        : fail("malformed-reply", LEAD_FAILURE_COPY.unreadable, cost === null);
+    });
     if (!result.ok) {
       if (!direct) {
         // The exact cause, saved (v158): what a later reader shows, and what the next timeout diagnosis reads.
@@ -1293,9 +1300,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         queueStepLedger(null);
         return fail("provider-error", LEAD_FAILURE_COPY.lost, true, "lost");
       }
-      finishStep({ state: "failed", failureReason: "malformed-reply", settledMicrousd: null, unknownSpend: true });
-      queueStepLedger(null);
-      return fail("malformed-reply", LEAD_FAILURE_COPY.unreadable, true);
+      return malformed("reportedCostUsd" in result ? result.reportedCostUsd : null);
     }
     const answer = result.answer;
     // The streamed reply's finished text, once, secret-checked whole: only now may its last word show live.
@@ -1303,48 +1308,38 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       if (scanForSecrets(answer.text).length === 0) progress({ kind: "text", turn: turnId, step: steps, text: answer.text, final: true });
       else blockPreview();
     }
-    // Usage that cannot be true — more input tokens than bytes sent — is a
-    // malformed reply with unknown cost, never a number to settle by.
-    if (direct && answer.tokensIn > requestBytes) {
-      finishStep({ state: "failed", failureReason: "malformed-reply", settledMicrousd: null, unknownSpend: true });
-      queueStepLedger(answer);
-      return fail("malformed-reply", LEAD_FAILURE_COPY.unreadable, true);
-    }
+    // Ignore impossible token counts but retain the provider's own bill.
+    if (direct && answer.tokensIn > requestBytes) return malformed(answer.reportedCostUsd);
     // The pinned math, or the provider's own reported charge when HIGHER.
     const stepSettled = direct
       ? Math.max(settleWithCache(price as NonNullable<typeof price>, answer, config.model), answer.reportedCostMicrousd ?? 0)
       : 0;
-    // The reservation is the bound: a step whose reported usage would settle past what this reply reserved (the
-    // estimate counts a token per three bytes; a provider may report more) ends the turn with its cost unknown, which
-    // settles the whole reservation — never a debit past the reservation
-    // or the session's ceiling.
-    if (direct && settled + stepSettled > reserved) {
-      finishStep({ state: "failed", failureReason: "over-budget", settledMicrousd: null, unknownSpend: true });
-      queueStepLedger(answer);
-      return fail("over-reservation", LEAD_FAILURE_COPY.overReserved, true);
-    }
-    if (answer.stopReason === "refusal" || answer.stopReason === "max_tokens") {
-      finishStep({
-        state: "failed",
-        failureReason: answer.stopReason === "max_tokens" ? "over-cap" : "provider-error",
-        ...(answer.stopReason === "refusal" ? { failureDetail: "refused" as const } : {}),
-        tokensIn: answer.tokensIn,
-        tokensOut: answer.tokensOut,
-        settledMicrousd: stepSettled,
-        cacheReadTokens: answer.cacheReadTokens ?? null,
-        cacheWriteTokens: answer.cacheWriteTokens ?? null,
-        modelReported: answer.modelReported ?? null,
-        providerTurns: answer.providerTurns ?? null,
-        reportedCostUsd: answer.reportedCostUsd ?? null,
-        billingReported: answer.billingReported ?? null,
+    const over = direct && settled + stepSettled > reserved;
+    if (over || answer.stopReason === "refusal" || answer.stopReason === "max_tokens") {
+      return store.transact(() => {
+        finishStep({
+          state: "failed",
+          failureReason: over ? "over-budget" : answer.stopReason === "max_tokens" ? "over-cap" : "provider-error",
+          ...(answer.stopReason === "refusal" ? { failureDetail: "refused" as const } : {}),
+          tokensIn: answer.tokensIn,
+          tokensOut: answer.tokensOut,
+          settledMicrousd: stepSettled,
+          cacheReadTokens: answer.cacheReadTokens ?? null,
+          cacheWriteTokens: answer.cacheWriteTokens ?? null,
+          modelReported: answer.modelReported ?? null,
+          providerTurns: answer.providerTurns ?? null,
+          reportedCostUsd: answer.reportedCostUsd ?? null,
+          billingReported: answer.billingReported ?? null,
+        });
+        queueStepLedger(answer);
+        tokensIn += answer.tokensIn;
+        tokensOut += answer.tokensOut;
+        settled += stepSettled;
+        if (over) return fail("over-reservation", LEAD_FAILURE_COPY.overReserved, false);
+        return answer.stopReason === "refusal"
+          ? fail("refusal", LEAD_FAILURE_COPY.declined, false)
+          : fail("max-tokens", LEAD_FAILURE_COPY.cutOff, false);
       });
-      queueStepLedger(answer);
-      tokensIn += answer.tokensIn;
-      tokensOut += answer.tokensOut;
-      settled += stepSettled;
-      return answer.stopReason === "refusal"
-        ? fail("refusal", LEAD_FAILURE_COPY.declined, false)
-        : fail("max-tokens", LEAD_FAILURE_COPY.cutOff, false);
     }
     finishStep({ state: "answered", tokensIn: answer.tokensIn, tokensOut: answer.tokensOut, settledMicrousd: stepSettled, replyBytes: Buffer.byteLength(answer.text, "utf8"),
       cacheReadTokens: answer.cacheReadTokens ?? null, cacheWriteTokens: answer.cacheWriteTokens ?? null,
@@ -1374,7 +1369,6 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         fromTurn: turnId,
         fromGeneration: started.generation,
         fromSettledMicrousd: settled,
-        fromReservedMicrousd: reserved,
         fromTokensIn: tokensIn,
         fromTokensOut: tokensOut,
         operatorMessageId: admitted.messageId,

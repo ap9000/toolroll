@@ -133,7 +133,7 @@ export function limitsView(
       key: `budget:${budget.id}`,
       name,
       window: "Budget",
-      value: usd(budget.spentMicrousd),
+      value: (budget.estimated ? "Estimated " : "") + usd(budget.spentMicrousd),
       unit: `of ${usd(budget.limitMicrousd)}`,
       percent: budget.percent,
       tone: over ? (budget.hardStop ? "danger" : "warning") : budget.percent >= 80 ? "warning" : "neutral",
@@ -165,19 +165,23 @@ export function usageChipOf(windows: Parameters<typeof limitsView>[0], now: Date
 }
 
 export function spendLineOf(
-  items: readonly { at: string; microusd: number | null }[],
+  items: readonly { at: string; microusd: number | null; source?: string }[],
   windows: readonly { provider: string; window: string; usedPercent: number; resetsAt: string | null; reached: boolean }[],
   now: Date,
-): { todayUsd: number; planPercent: number | null } {
+): { todayUsd: number; planPercent: number | null; estimated?: boolean } {
   const dayStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
-  const micro = items.reduce((sum, one) => {
+  let micro = 0, estimated = false;
+  for (const one of items) {
     const at = Date.parse(one.at);
-    return Number.isFinite(at) && at >= dayStart && at <= now.getTime() ? sum + (one.microusd ?? 0) : sum;
-  }, 0);
+    if (at >= dayStart && at <= now.getTime()) {
+      micro += one.microusd ?? 0;
+      if (one.source === "estimated" && one.microusd) estimated = true;
+    }
+  }
   // OpenRouter's credits and key limit are API money, not a plan's window: they never count as plan use.
   const current = windows.filter(one => one.provider !== "openrouter" && ((one.provider !== "gemini" && one.provider !== "antigravity") || one.window === "five_hour" || one.window === "seven_day") && (one.resetsAt === null || Date.parse(one.resetsAt) > now.getTime()));
   const top = current.reduce<number | null>((max, one) => Math.max(max ?? 0, one.reached ? 100 : one.usedPercent), null);
-  return { todayUsd: Math.round(micro / 10_000) / 100, planPercent: top === null ? null : Math.round(Math.min(100, Math.max(0, top))) };
+  return { todayUsd: micro / 1_000_000, ...(estimated ? { estimated } : {}), planPercent: top === null ? null : Math.round(Math.min(100, Math.max(0, top))) };
 }
 
 // ---- Settings groups / overview / mode / people -------------------------------------------------------------------
@@ -316,7 +320,7 @@ export type PeopleView = {
 // ---- Spend --------------------------------------------------------------------------------------------------------
 
 
-export type LimitRowView = { target: string; label: string; budget: BudgetState | null; spentMicrousd: number };
+export type LimitRowView = { target: string; label: string; budget: BudgetState | null; spentMicrousd: number; estimated?: boolean };
 export type LimitEdit = { target: string; usd?: string | null; stop?: boolean | null; fieldError?: string | null; problem?: string | null };
 
 export type SpendView = {

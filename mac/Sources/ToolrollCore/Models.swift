@@ -1,6 +1,14 @@
 import Foundation
 import ToolrollShared
 
+public extension SpendSummary {
+    var todayLabel: String? {
+        guard todayUsd > 0 else { return nil }
+        let amount = todayUsd < 0.01 ? "<$0.01" : String(format: "$%.2f", todayUsd)
+        return (estimated == true ? "Estimated " : "") + amount + " today"
+    }
+}
+
 public typealias TaskMovedToRoadmapInfo = ToolrollShared.StepMovedToRoadmap
 
 public struct ConnectionProfile: Codable, Sendable, Equatable, Identifiable {

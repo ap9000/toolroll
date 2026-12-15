@@ -7,7 +7,7 @@ import { propose } from "./scope.js";
 import { ceilingDigestOf, isVerifiedApprover, reproveApprover, verifyApproverStanding, type VerifiedApprover } from "./principal.js";
 import { LEAD_MAX_STEPS, LEAD_STEP_TEXT_CAP_BYTES, LEAD_THINKING_CAP_BYTES, TURN_WALL_CLOCK_MS, LEAD_TOOL_CALL_CAP_BYTES, LEAD_TOOL_RESULT_CAP_BYTES, MAX_OUTPUT_TOKENS, credentialKeyOf, leadWorstCaseForPrice, maxOutputTokensForModel, parseLeadProviderWrapper, subscriptionCredentialKey } from "./converse.js";
 import { leadToolLabel } from "./lead-progress.js";
-import { settleWithCache } from "./converse.js";
+import { cacheWorstPrice, settleWithCache } from "./converse.js";
 import { retentionPlan, sweepRetention } from "./retention.js";
 import { searchMemory } from "./project-memory.js";
 import { LEAD_QUEUE_EXPIRY_MS, LEAD_QUEUE_MAX_MESSAGES, PersonalQueue, type LeadQueueContext } from "./lead-queue.js";
@@ -1523,7 +1523,7 @@ describe("the lead's turn", () => {
       const bodies: string[] = [];
       const fetcher = (async (_url: unknown, init?: { body?: unknown }) => {
         const body = String(init?.body ?? ""); bodies.push(body);
-        return answer([{ type: "text", text: "hi" }], { input_tokens: 0, cache_creation_input_tokens: Buffer.byteLength(body, "utf8"), cache_read_input_tokens: 0, output_tokens: maxOutputTokensForModel(CONFIG.model) });
+        return answer([{ type: "text", text: "hi" }], { input_tokens: 0, cache_creation_input_tokens: Buffer.byteLength(body, "utf8"), cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: Buffer.byteLength(body, "utf8") }, cache_read_input_tokens: 0, output_tokens: maxOutputTokensForModel(CONFIG.model) });
       }) as unknown as typeof fetch;
       return { fetcher, bodies };
     };
@@ -1640,7 +1640,7 @@ describe("the lead's turn", () => {
       expect(orBody.messages.at(-1)!.content).toEqual([
         expect.objectContaining({ type: "text", text: "hello", cache_control: { type: "ephemeral" } }),
         expect.objectContaining({ type: "text", text: expect.stringContaining("DATA:\n"), cache_control: { type: "ephemeral" } }),
-        { type: "text", text: expect.stringMatching(/^\[Step 1\/8 · 0s elapsed · 240s left · \$10\.00 budget left · \d{2}:\d{2} [^\]]+\]$/) },
+        { type: "text", text: expect.stringMatching(/^\[Step 1\/7 \(budget-reduced\) · 0s elapsed · 240s left · \$10\.00 budget left · \d{2}:\d{2} [^\]]+\]$/) },
       ]);
     });
     test("cache usage is read and settled per category; the reservation (at the cache-write rate) covers the worst settlement", async () => {
@@ -1677,22 +1677,51 @@ describe("the lead's turn", () => {
       const bad = scripted([answer([{ type: "text", text: "hi" }], { ...cached, cache_read_input_tokens: "2000" })]);
       expect(await turn("hello", bad.fetcher, { session: session() })).toMatchObject({ ok: false, unknownSpend: true });
     });
-    test("a reply is never charged past its reservation: usage reported beyond it ends the turn with its cost unknown", async () => {
-      // Every byte reported as a token and as a cache write: more than the reservation's estimate allows.
-      // A tight ceiling leaves room for one step, so the reservation is one step's worst case (as in Codex's probe).
+    test("an overage stops the reply and debits the full usage", async () => {
       const live = session(700_000);
       const script = overReporting();
       const outcome = await turn("hello", script.fetcher, { session: live });
       expect(script.bodies).toHaveLength(1);
-      expect(outcome).toMatchObject({ ok: false, failed: "over-reservation", unknownSpend: true, message: LEAD_FAILURE_COPY.overReserved });
+      expect(outcome).toMatchObject({ ok: false, failed: "over-reservation", unknownSpend: false });
       if (outcome.ok || "refused" in outcome) throw new Error("unreachable");
       const row = store.getLeadTurn(outcome.turn)!;
-      // Unknown cost settles the reservation itself: never more than it, never past the session's ceiling.
-      expect(row.settledMicrousd).toBe(row.reservedMicrousd);
-      expect(store.getLeadSession(live.id)!.spentMicrousd).toBe(row.reservedMicrousd);
-      expect(store.getLeadSession(live.id)!.spentMicrousd).toBeLessThanOrEqual(live.ceilingMicrousd);
+      expect(row.settledMicrousd).toBeGreaterThan(row.reservedMicrousd);
+      expect(store.getLeadSession(live.id)!.spentMicrousd).toBe(row.settledMicrousd);
       expect(await turn("try again", scripted([]).fetcher, { session: live })).toMatchObject({ ok: false, refused: "session-exhausted" });
     });
+
+    test.each([100, 10_000_000, undefined])("an OpenRouter overage survives in every ledger with %s input tokens", async prompt_tokens => {
+      const key = "or-key", credential = credentialKeyOf("openrouter-api", key);
+      const live = session(1_000_000, "alex", credential);
+      const config: ChatConfig = { ...CONFIG, provider: "openrouter-api", model: "openai/gpt-5", weeklyCeilingMicrousd: 1_000_000 };
+      const script = scripted([json({ choices: [{ message: { content: "ok" } }], usage: { prompt_tokens, completion_tokens: 20, cost: 1.2 } })]);
+      expect(await turn("hello", script.fetcher, { session: live, config, key })).toMatchObject({ ok: false, failed: "over-reservation" });
+      const step = store.recentChatTurns("alex")[0]!;
+      expect.soft(chatTurnAccounting(store, step.id)).toMatchObject({ reportedCostUsd: 1.2, amount: { kind: "api", microusd: 1_200_000 } });
+      expect.soft(store.getLeadTurn(step.leadTurn!)?.settledMicrousd).toBe(1_200_000);
+      expect.soft(store.getLeadSession(live.id)?.spentMicrousd).toBe(1_200_000);
+      expect.soft(store.chatWeeklySpendMicrousd(credential, clock())).toBe(1_200_000);
+      expect.soft(store.monthSpend(clock()).items.filter(i => i.kind === "chat")).toMatchObject([{ microusd: 1_200_000, source: "reported" }]);
+    });
+
+    test("the reservation includes images and the highest cache write rate", async () => {
+      expect.soft(cacheWorstPrice(PRICE).inMicrousd).toBe(4);
+      const script = scripted([text("hi")]);
+      expect(await turn("check the image", script.fetcher, { session: session(700_000), images: [{ mediaType: "image/png", dataBase64: "A".repeat(1_200_000) }] }))
+        .toMatchObject({ ok: false, refused: "session-exhausted" });
+      expect(script.bodies).toHaveLength(0);
+    });
+
+    test("monthly room trims steps before dispatch and a project hard stop rejects even one step", async () => {
+      const live = session(), project = store.openLeadThread("alex", who.ceilingDigest, clock(), { kind: "project", key: INSIDE }).thread;
+      store.setBudget({ scope: "person", key: "alex", limitMicrousd: 1_000_000, hardStop: true }, "alex", clock());
+      const sent = await turn("hello", scripted([text("hi")]).fetcher, { session: live, thread: project });
+      if (!sent.ok) throw Error(sent.message);
+      expect.soft(store.getLeadTurn(sent.turn)?.reservedMicrousd).toBeLessThanOrEqual(1_000_000);
+      store.setBudget({ scope: "project", key: INSIDE, limitMicrousd: 500, hardStop: true }, "alex", clock());
+      expect(await turn("hello", scripted([text("hi")]).fetcher, { session: live, thread: project })).toMatchObject({ ok: false, refused: "monthly-budget" });
+    });
+
     test("an explicit null cache count is malformed usage (unknown cost), never zero", async () => {
       const script = scripted([answer([{ type: "text", text: "hi" }], { input_tokens: 10, cache_creation_input_tokens: null, cache_read_input_tokens: null, output_tokens: 5 })]);
       expect(await turn("hello", script.fetcher, { session: session() })).toMatchObject({ ok: false, unknownSpend: true });

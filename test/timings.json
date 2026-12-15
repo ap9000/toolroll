@@ -1019,7 +1019,7 @@
     "src/source-key.test.ts": 0,
     "src/spawn-env-lint.test.ts": 2.6,
     "src/speed-compare.test.ts": 1.7,
-    "src/spend-chat-charge.test.ts": 1,
+    "src/openrouter-settings.test.ts": 1,
     "src/spend-report.test.ts": 0.8,
     "src/spend.test.ts": 2.4,
     "src/sqlite-compat.test.ts": 2.5,

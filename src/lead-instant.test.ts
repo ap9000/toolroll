@@ -467,6 +467,9 @@ describe("Lead instant solo actions and Direct Chat tools", () => {
     expect(rows.find(r => r.ref === `chat_turn:${unproved.step}`)).toMatchObject({ billing: "unproved", amount: null, charge: null });
     expect(rows.find(r => r.ref === `chat_turn:${keyed.step}`)?.billing).toBe("api-key");
     expect(api.again(500_000)).toEqual({ ok: false, reason: "over-budget" });
+    store.setBudget({ scope: "installation", key: "", limitMicrousd: 999_999, hardStop: true }, "alex", clock);
+    expect(api.again(1_000_000)).toEqual({ ok: false, reason: "monthly-budget" });
+    store.setBudget({ scope: "installation", key: "", limitMicrousd: 1_000_001, hardStop: true }, "alex", clock);
     expect(api.again(1_000_000).ok).toBe(true);
     expect(store.openChatTurn({ approver: "bea", credentialKey: "api:anthropic-test", provider: "anthropic-api", model: "m",
       reservedMicrousd: 1, dailyTurns: 10, weeklyCeilingMicrousd: 1_000_000, deadlineMs: 30_000 }, clock)).toMatchObject({ reason: "over-budget" });

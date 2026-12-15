@@ -195,11 +195,11 @@ function removeLeadFile(configDir: string): void {
  * at every start: a fold that already happened finds nothing to do. Never overwrites a stored key. Returns whether two
  * different keys are saved (Settings shows it until a person picks one).
  */
-export function adoptLeadOpenRouterKey(_store: Store | null, input: { configDir?: string; home?: string; env?: Env }): { conflict: boolean } {
+export function adoptLeadOpenRouterKey(store: Store | null, input: { configDir?: string; home?: string; env?: Env }): { conflict: boolean } {
   const home = input.home ?? homedir();
-  return underKeyLock(home, () => adoptUnlocked(home, input));
+  return underKeyLock(home, () => adoptUnlocked(store, home, input));
 }
-function adoptUnlocked(home: string, input: { configDir?: string; env?: Env }): { conflict: boolean } {
+function adoptUnlocked(store: Store | null, home: string, input: { configDir?: string; env?: Env }): { conflict: boolean } {
   const lead = existsSync(legacyForgottenFile(home)) ? null : readLeadFile(input.configDir);
   const stored = storedState(home);
   if (lead !== null && input.configDir !== undefined) {
@@ -209,6 +209,9 @@ function adoptUnlocked(home: string, input: { configDir?: string; env?: Env }): 
       removeLeadFile(input.configDir);
     }
   }
+  const env = input.env ?? process.env;
+  const target = readOpenRouterKey({ home, env });
+  if (store && target) carryStandaloneSpend(store, [lead, env[OPENROUTER_KEY_ENV]?.trim()], target.key);
   return { conflict: openRouterKeyConflict({ ...(input.configDir === undefined ? {} : { configDir: input.configDir }), home }) };
 }
 
@@ -217,17 +220,19 @@ function adoptUnlocked(home: string, input: { configDir?: string; env?: Env }): 
  * now: when they no longer differ there is nothing to pick. "stored" keeps the stored key and removes the lead's old
  * file; "lead" makes the lead's old key the stored one and removes the old file.
  */
-export function keepOpenRouterKey(_store: Store, which: "stored" | "lead", input: { configDir?: string; home?: string }): { ok: true } | { ok: false; problem: string } {
+export function keepOpenRouterKey(store: Store, which: "stored" | "lead", input: { configDir?: string; home?: string }): { ok: true } | { ok: false; problem: string } {
   const home = input.home ?? homedir();
-  return underKeyLock(home, () => keepUnlocked(which, home, input.configDir));
+  return underKeyLock(home, () => keepUnlocked(store, which, home, input.configDir));
 }
-function keepUnlocked(which: "stored" | "lead", home: string, configDir: string | undefined): { ok: true } | { ok: false; problem: string } {
+function keepUnlocked(store: Store, which: "stored" | "lead", home: string, configDir: string | undefined): { ok: true } | { ok: false; problem: string } {
   const input = { configDir };
   if (input.configDir === undefined || !openRouterKeyConflict({ configDir: input.configDir, home })) return { ok: false, problem: "Only one OpenRouter key is saved now, so there is nothing to choose. Nothing changed." };
   const lead = readLeadFile(input.configDir)!;
+  const stored = storedState(home);
   if (which === "lead") {
     if (!saveUnlocked(lead, home, input.configDir).ok) return { ok: false, problem: "The lead's key doesn't look like an API key, so it can't be kept. Nothing changed." };
   }
+  if (stored.kind === "key") carryStandaloneSpend(store, [which === "lead" ? stored.key : lead], which === "lead" ? lead : stored.key);
   removeLeadFile(input.configDir);
   return { ok: true };
 }
@@ -235,4 +240,13 @@ function keepUnlocked(which: "stored" | "lead", home: string, configDir: string 
 /** After the lead's form removes or replaces the key: its old file goes too, so it can't come back on the next fold. */
 function dropLeadOpenRouterKeyFile(configDir: string | undefined): void {
   if (configDir !== undefined && existsSync(leadKeyFile(configDir))) removeLeadFile(configDir);
+}
+
+/** Preserve the old weekly debit when the lead adopts a different key. A step is counted by its parent. */
+function carryStandaloneSpend(store: Store, sources: (string | null | undefined)[], target: string): void {
+  store.transact(() => {
+    for (const key of new Set(sources)) if (key && key !== target)
+      store.handle.prepare("UPDATE chat_turn SET credential_key=? WHERE credential_key=? AND kind='chat' AND unknown_spend=1 AND acknowledged_at IS NULL")
+        .run(openRouterCredentialKey(target), openRouterCredentialKey(key));
+  });
 }

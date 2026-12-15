@@ -1,6 +1,6 @@
 /**
- * The Spend page's reader (docs/plans/spend-dashboard.md, slice 1). Contract: a run's and a chat request's amount is
- * exactly what runAccounting / chatTurnAccounting read, row for row. Billing is proved only by the work's own records
+ * The Spend page's reader. Use the same billing evidence as runAccounting and chatTurnAccounting,
+ * keeping chat estimates separate from reported dollars. Billing is proved only by the work's own records
  * (an unproved login or a machine default is never a confirmed subscription), saved charges keep their basis, a lead
  * turn's held reservation counts once, and API dollars, plan usage and unknown are never added together.
  */
@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chatTurnAccounting, openStore, runAccounting, type Store } from "./store.js";
 import { setAuthMode } from "./keys.js";
-import { monthOf, spendItems } from "./spend.js";
+import { chatEstimates, monthOf, spendCsv, spendItems } from "./spend.js";
 import { spendReport, spendReportCsv, spendRows, type SpendRow } from "./spend-report.js";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -104,7 +104,7 @@ test("runs and chat requests read exactly as runAccounting and chatTurnAccountin
     twoModels: run({ basis: "evidence", spend: { microusd: 300_000, source: "reported", billing: "api-key" }, modelReported: "claude-haiku-5-5 + claude-opus-5-5", role: "repair" }),
   };
   const chats = {
-    direct: chat({ provider: "openrouter-api", settled: 250_000 }),
+    direct: chat({ provider: "openrouter-api", settled: 250_000, reportedCostUsd: 0.25 }),
     directUnknown: chat({ provider: "anthropic-api", settled: 400_000, unknown: 1 }),
     harnessKey: chat({ provider: "claude-subscription", settled: 0, reportedCostUsd: 0.3, billingReported: "api-key" }),
     harnessUnproved: chat({ provider: "claude-subscription", settled: 0, reportedCostUsd: 0.2, billingReported: null }),
@@ -112,7 +112,7 @@ test("runs and chat requests read exactly as runAccounting and chatTurnAccountin
   };
   // A lead turn with two direct requests: the first settled, the second's cost unknown; the turn holds its reservation.
   const turn = leadTurn(900_000, "2026-10-20T11:00:00.000Z");
-  const steps = { settled: chat({ provider: "anthropic-api", settled: 100_000, mateTurn: turn }), unknown: chat({ provider: "anthropic-api", settled: null, unknown: 1, mateTurn: turn }) };
+  const steps = { settled: chat({ provider: "anthropic-api", settled: 100_000, reportedCostUsd: 0.1, mateTurn: turn }), unknown: chat({ provider: "anthropic-api", settled: null, unknown: 1, mateTurn: turn }) };
   // A turn that crashed before any request was recorded, holding its reservation.
   const bare = leadTurn(500_000);
   // A subscription lead turn: the harness settles at zero, nothing held.
@@ -222,6 +222,45 @@ test("attribution is spendItems': runs by start, a lead turn at its parent's tim
   expect(rows.filter(row => row.source === "lead").map(row => row.at)).toEqual(["2026-10-31T23:59:00.000Z"]);
   expect(items.filter(item => item.kind === "chat").map(item => item.at)).toEqual(["2026-10-31T23:59:00.000Z"]);
   expect(rows.some(row => row.source === "chat")).toBe(false);
+});
+
+test("a token price without a dollar report stays estimated in Spend", () => {
+  chat({ provider: "anthropic-api", settled: 200_000 });
+  const rows = spendRows(store.handle, MONTH.from, MONTH.to);
+  expect(spendReport(rows).totals).toMatchObject({ estimatedMicrousd: 200_000, apiMicrousd: 0 });
+  expect(spendReportCsv(rows, new Map())).toMatch(/0.200000,Estimated/);
+});
+
+test("charges without reported dollars stay estimates across forced endings and the CSV", () => {
+  for (const reason of ["revoked", "stopped", "taken-back"]) {
+    const id = leadTurn(400_000);
+    store.handle.prepare("UPDATE mate_turn SET state='failed',failure_reason=? WHERE id=?").run(reason, id);
+    chat({ provider: "anthropic-api", settled: null, mateTurn: id });
+  }
+  const items = spendItems(store.handle, MONTH.from, MONTH.to);
+  expect.soft(items.map(i => i.source)).toEqual(["estimated", "estimated", "estimated"]);
+  store.setBudget({ scope: "installation", key: "", limitMicrousd: 2_000_000, hardStop: true }, "alex", NOW);
+  expect(store.monthSpend(NOW).budgets).toMatchObject([{ spentMicrousd: 1_200_000, estimated: true }]);
+  expect.soft(spendCsv(items, new Map()).match(/0.400000,Estimated/g)).toHaveLength(3);
+  expect(spendReport(spendRows(store.handle, MONTH.from, MONTH.to)).totals.estimatedMicrousd).toBe(1_200_000);
+});
+
+test("fractional microdollars on a reported chat bill stay exact across summaries", () => {
+  const bill = { provider: "openrouter-api", settled: 12_346, reportedCostUsd: 0.0123451 };
+  const id = chat(bill);
+  chat({ ...bill, mateTurn: leadTurn(bill.settled) });
+  expect.soft(store.getChatTurn(id)?.estimated).toBe(false);
+  expect.soft(chatEstimates(store.handle, "k", null, "sam", NOW)).toMatchObject({ weekly: false, turns: new Set() });
+  expect.soft(spendItems(store.handle, MONTH.from, MONTH.to).map(i => i.source)).toEqual(["reported", "reported"]);
+  expect(spendReport(spendRows(store.handle, MONTH.from, MONTH.to)).totals).toMatchObject({ apiMicrousd: 24_692, estimatedMicrousd: 0 });
+});
+
+test("a CLI key bill counts once and a missing report on that account is unpriced", () => {
+  store.recordProviderBilling("claude", "api-key", NOW);
+  chat({ provider: "claude-subscription", settled: null, unknown: 1 });
+  chat({ provider: "claude-subscription", settled: 0, billingReported: "api-key", reportedCostUsd: 0.4, mateTurn: leadTurn(0) });
+  const items = spendItems(store.handle, MONTH.from, MONTH.to);
+  expect(items).toMatchObject([{ microusd: null, source: "unpriced" }, { microusd: 400_000, source: "reported" }]);
 });
 
 test("the page never shows unknown cost or unreported plan usage as $0", () => {

@@ -8,9 +8,8 @@
  *   hard monthly budgets read as they are now (reservations count), and the
  *   per-run cap the builders' rule requires (operate.ts: a cap is the backstop and, for an agent that can hold one,
  *   what's left of the budget; an agent that can't hold a required cap doesn't run). The prices are pinned from the
- *   same catalogue builders price with (spend.ts priceFor, else the provider's highest listed price). It settles once:
- *   from the agent's own final usage, in the same transaction that reads that usage from its log (so a replay or a
- *   restart can't count it twice); as unknown spend when the turn ended without one (it counts at what it reserved); released when the agent never started.
+ *   same catalogue builders price with (spend.ts). A final reading settles with the log offset. Without it,
+ *   the reservation and any higher usage already seen still count. A turn that never started releases its charge.
  * - **untrusted**: an agent signed in its own way (Pi, an ACP agent). Its usage report is never priced. It runs only
  *   where an ACP builder would (invoke.ts): no hard budget covers it and no per-run cap is set.
  *
@@ -21,9 +20,10 @@
 import { ACP_AGENTS, isAcpProvider } from "../acp-agents.js";
 import { isProviderId, MONEY_CAPABILITIES } from "../provider.js";
 import { readAuthModeStrict } from "../keys.js";
-import { budgetLabel, ceilingPriceFor, monthOf, priceFor, reportsCost } from "../spend.js";
+import { chatMicrousd } from "../reported-usage.js";
+import { budgetLabel, countsToward, ceilingPriceFor, monthOf, priceFor, reportsCost } from "../spend.js";
 import { forgetSpendCache, type Store } from "../store.js";
-import type { DirectChatUsage } from "./providers.js";
+import { parseUsageJson, type DirectChatUsage } from "./providers.js";
 import { piCredentialSnapshot, type PiCredentialSnapshot } from "../pi-build.js";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -45,9 +45,6 @@ export type DirectChatBilling =
     reportsCost: boolean;
     /** The agent can hold a per-run dollar cap (Claude's --max-budget-usd). */
     nativeCap: boolean;
-    /** The accounting identity of the key the turn launches with (the lead's for the same key, converse.ts
-     * credentialKeyOf). Null when the key isn't known here. */
-    credentialKey: string | null;
   }
   | { kind: "untrusted"; agent: string; model: string };
 
@@ -59,7 +56,7 @@ const KEYED_CHAT_AGENTS = new Set(["claude", "codex", "gemini"]);
  * (`declared`, from Toolroll's own records, never the agent); an API key is priced only on a keyed agent, and anything
  * else is untrusted (fail closed: never read as free).
  */
-export function directChatBillingOf(store: Store, input: { agent: string; model: string; source: DirectChatSource; declared?: "plan" | "metered" | null; home?: string; credentialKey?: string | null; pi?: DirectChatPiPin }): DirectChatBilling {
+export function directChatBillingOf(store: Store, input: { agent: string; model: string; source: DirectChatSource; declared?: "plan" | "metered" | null; home?: string; pi?: DirectChatPiPin }): DirectChatBilling {
   const { agent, model, source } = input;
   if (source === "subscription") return KEYED_CHAT_AGENTS.has(agent) ? { kind: "subscription" } : { kind: "untrusted", agent, model };
   // Pi's own sign-in, read as its builds read it (never its own word): a plan's OAuth login is its plan. `pi` is the one
@@ -79,7 +76,7 @@ export function directChatBillingOf(store: Store, input: { agent: string; model:
     : ceiling !== null ? { inputUsd: ceiling.inputUsd, outputUsd: ceiling.outputUsd, basis: "ceiling" as const } : null;
   // OpenRouter runs on the Codex harness (provider.ts openrouter adapter): Codex can't hold a dollar cap.
   const nativeCap = source === "api-key" && isProviderId(agent) && MONEY_CAPABILITIES[agent].nativeDollarCapFlag !== null;
-  return { kind: "priced", source, agent, model, ledgerProvider, price, reportsCost: reportsCost(ledgerProvider), nativeCap, credentialKey: input.credentialKey ?? null };
+  return { kind: "priced", source, agent, model, ledgerProvider, price, reportsCost: reportsCost(ledgerProvider), nativeCap };
 }
 
 /** The model a chat turn launches with and is billed as — one value for both. Pi's "default" becomes the model Pi's
@@ -213,10 +210,10 @@ function insertCharge(store: Store, input: { turnId: string; threadId: string; p
   const priced = billing.kind === "priced" ? billing : null;
   const basis = priced === null ? "none" : priced.price !== null ? priced.price.basis : priced.reportsCost ? "reported" : "none";
   store.handle.prepare(`INSERT INTO direct_chat_spend (turn_id, thread_id, person, repo, agent, source, trust, ledger_provider, model, price_basis, price_in_usd, price_out_usd,
-      cap_microusd, reserved_microusd, admitted_at, state, resumed_session, credential_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?)`)
+      cap_microusd, reserved_microusd, admitted_at, state, resumed_session) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?)`)
     .run(input.turnId, input.threadId, input.person, input.repo, billing.agent, priced === null ? "agent-login" : priced.source, charge.trust, priced === null ? billing.agent : priced.ledgerProvider,
       billing.model.slice(0, 200) || "default", basis, priced?.price?.inputUsd ?? null, priced?.price?.outputUsd ?? null, charge.cap, charge.reserved, input.now.toISOString(),
-      priced === null ? null : sessionId(input.resumedSession ?? null), priced?.credentialKey ?? null);
+      priced === null ? null : sessionId(input.resumedSession ?? null));
   forgetSpendCache(store);
 }
 
@@ -241,62 +238,85 @@ function chargeableTokens(agent: string, usage: DirectChatUsage): { tokensIn: nu
 const SESSION_TOTAL_AGENTS: ReadonlySet<string> = new Set(["codex", "openrouter"]);
 const sessionId = (id: string | null): string | null => id === null || id.trim() === "" ? null : id.trim().slice(0, 256);
 
-/** The running total the previous settled turn of this chat's session reported, or null when none is known. */
-function previousSessionTotal(store: Store, threadId: string, session: string, turnId: string, admittedAt: string): { tokensIn: number; tokensOut: number } | null {
-  const row = store.handle.prepare(`SELECT session_in, session_out FROM direct_chat_spend WHERE thread_id = ? AND session_id = ? AND state = 'settled' AND session_in IS NOT NULL
-    AND turn_id <> ? AND admitted_at <= ? ORDER BY admitted_at DESC, rowid DESC LIMIT 1`).get(threadId, session, turnId, admittedAt);
-  return row === undefined ? null : { tokensIn: Number(row["session_in"]), tokensOut: Number(row["session_out"]) };
+/** Keep the session high point even when a harness restarts its counter. The last raw
+ * reading also lets us recognize a repeated or advancing reading below that high point. */
+function previousSessionTotal(store: Store, threadId: string, session: string, turnId: string, admittedAt: string) {
+  const row = store.handle.prepare(`SELECT s.session_in, s.session_out, t.usage_json FROM direct_chat_spend s
+    LEFT JOIN direct_chat_turn t ON t.id=s.turn_id AND t.status='completed'
+    WHERE s.thread_id=? AND session_id=? AND state='settled' AND session_in IS NOT NULL
+    AND turn_id<>? AND admitted_at<=? ORDER BY admitted_at DESC, s.rowid DESC LIMIT 1`).get(threadId, session, turnId, admittedAt);
+  return row && { tokensIn: Number(row["session_in"]), tokensOut: Number(row["session_out"]), last: parseUsageJson(row["usage_json"]) };
 }
 
-/**
- * Settles a turn's charge from its agent's own final usage, once (a charge already settled or ended is left alone).
- * Called in the same transaction that reads that usage from the turn's log. A priced turn whose agent reported no
- * usage at all is unknown spend; an untrusted turn's report is never priced. `session` is the agent session the turn
- * ran in: for an agent that reports a running total, the turn is charged only what was added since that session's
- * previous settled turn, read from the database (so a restart reads the same total); without one it is charged the
- * whole total, never less than it used.
- */
-export function settleDirectChatCharge(store: Store, turnId: string, usage: DirectChatUsage | null, now: Date, session: string | null = null): boolean {
-  const row = store.handle.prepare("SELECT thread_id, agent, trust, ledger_provider, price_in_usd, price_out_usd, admitted_at, resumed_session FROM direct_chat_spend WHERE turn_id = ? AND state = 'reserved'").get(turnId);
-  if (row === undefined) return false;
-  let ran: { session: string | null; total: { tokensIn: number; tokensOut: number } } | null = null;
-  const settle = (sets: { tokensIn: number | null; tokensOut: number | null; basis: "reported" | "estimated" | "unpriced"; microusd: number | null }) =>
-    store.handle.prepare("UPDATE direct_chat_spend SET state = 'settled', ended_at = ?, tokens_in = ?, tokens_out = ?, cost_basis = ?, settled_microusd = ?, session_id = ?, session_in = ?, session_out = ? WHERE turn_id = ? AND state = 'reserved'")
-      .run(now.toISOString(), sets.tokensIn, sets.tokensOut, sets.basis, sets.microusd, ran?.session ?? null, ran?.total.tokensIn ?? null, ran?.total.tokensOut ?? null, turnId);
-  if (row["trust"] === "untrusted") { settle({ tokensIn: null, tokensOut: null, basis: "unpriced", microusd: null }); forgetSpendCache(store); return true; }
-  const reported = usage !== null && usage.costUsd !== null && Number.isFinite(usage.costUsd) && usage.costUsd >= 0 && reportsCost(String(row["ledger_provider"])) ? usage.costUsd : null;
-  let tokens = usage === null ? null : chargeableTokens(String(row["agent"]), usage);
-  if (reported === null && (tokens === null || (tokens.tokensIn === 0 && tokens.tokensOut === 0))) return endDirectChatCharge(store, turnId, "unknown", "The agent finished without saying what it used.", now);
-  if (reported === null && tokens !== null && SESSION_TOTAL_AGENTS.has(String(row["agent"]))) {
-    const resumed = row["resumed_session"] === null ? null : String(row["resumed_session"]);
-    const base = resumed === null ? null : previousSessionTotal(store, String(row["thread_id"]), resumed, turnId, String(row["admitted_at"]));
-    ran = { session: sessionId(session) ?? resumed, total: tokens };
-    // A total below the last one is a counter that started again: the whole total is this turn's.
-    if (base !== null && tokens.tokensIn >= base.tokensIn && tokens.tokensOut >= base.tokensOut) {
-      const added = { tokensIn: tokens.tokensIn - base.tokensIn, tokensOut: tokens.tokensOut - base.tokensOut };
-      if (added.tokensIn === 0 && added.tokensOut === 0) { ran = null; return endDirectChatCharge(store, turnId, "unknown", "The agent reported no new usage for this turn.", now); }
-      tokens = added;
+/** Price a cumulative reading against the pinned prices and previous session total. A progress
+ * reading never releases room. Return true only when the host should stop a still-running agent. */
+export function recordDirectChatUsage(store: Store, turnId: string, usage: DirectChatUsage | null, now: Date,
+  session: string | null, mode: "progress" | "final" | "interrupted"): boolean {
+  const row = store.handle.prepare("SELECT * FROM direct_chat_spend WHERE turn_id = ? AND state = 'reserved'").get(turnId);
+  if (!row) return false;
+  const agent = String(row["agent"]), cumulative = SESSION_TOTAL_AGENTS.has(agent);
+  if (mode === "progress" && (!cumulative || row["trust"] !== "priced")) return false;
+  const total = usage && row["trust"] === "priced" ? chargeableTokens(agent, usage) : null;
+  const resumed = row["resumed_session"] === null ? null : String(row["resumed_session"]);
+  const base = cumulative && resumed ? previousSessionTotal(store, String(row["thread_id"]), resumed, turnId, String(row["admitted_at"])) : null;
+  let tokens = total;
+  if (base && total) {
+    const reset = total.tokensIn < base.tokensIn || total.tokensOut < base.tokensOut;
+    const prior = reset ? base.last && chargeableTokens(agent, base.last) : base;
+    if (prior && total.tokensIn >= prior.tokensIn && total.tokensOut >= prior.tokensOut)
+      tokens = { tokensIn: total.tokensIn - prior.tokensIn, tokensOut: total.tokensOut - prior.tokensOut };
+  }
+  const dollars = total && chatMicrousd(usage?.costUsd);
+  const reported = mode === "final" && reportsCost(String(row["ledger_provider"])) ? dollars : null;
+  const priced = tokens && (tokens.tokensIn || tokens.tokensOut) && row["price_in_usd"] !== null
+    ? Math.round(tokens.tokensIn * Number(row["price_in_usd"]) + tokens.tokensOut * Number(row["price_out_usd"])) : null;
+  const reserved = Number(row["reserved_microusd"]), seen = Number(row["settled_microusd"] ?? 0);
+  const observed = reported ?? Math.max(seen, cumulative ? dollars ?? 0 : 0, priced ?? 0);
+  if (mode === "progress") {
+    if (observed > seen) {
+      store.handle.prepare("UPDATE direct_chat_spend SET settled_microusd=? WHERE turn_id=? AND state='reserved'").run(observed, turnId);
+      forgetSpendCache(store);
+    }
+    return observed >= reserved && store.budgets().some(b => b.hardStop && countsToward({ project: String(row["repo"]), person: String(row["person"]), subagent: null }, b));
+  }
+  const incomplete = cumulative && (mode === "interrupted" || (reported === null && priced === null));
+  if (row["trust"] === "priced" && reported === null && priced === null && !observed && (!tokens || !tokens.tokensIn && !tokens.tokensOut || cumulative)) {
+    closeCharge(store, turnId, "unknown", "The agent finished without reporting new usage.", now);
+    return false;
+  }
+  const amount = row["trust"] !== "priced" || (!incomplete && reported === null && priced === null) ? null
+    : incomplete ? Math.max(reserved, observed) : observed;
+  const basis = amount === null ? "unpriced" : reported === null ? "estimated" : "reported";
+  store.handle.prepare(`UPDATE direct_chat_spend SET state='settled', ended_at=?, tokens_in=?, tokens_out=?, cost_basis=?, settled_microusd=?,
+      session_id=?, session_in=?, session_out=? WHERE turn_id=? AND state='reserved'`)
+    .run(now.toISOString(), tokens?.tokensIn ?? null, tokens?.tokensOut ?? null, basis, amount,
+      cumulative ? sessionId(session) ?? resumed : null,
+      cumulative && total ? Math.max(total.tokensIn, base?.tokensIn ?? 0) : null,
+      cumulative && total ? Math.max(total.tokensOut, base?.tokensOut ?? 0) : null, turnId);
+  forgetSpendCache(store);
+  return false;
+}
+
+/** No terminal event. Read the same saved usage on a stop and after restarting between log drains. */
+export function endDirectChatCharge(store: Store, turnId: string, how: "unknown" | "released", detail: string, now: Date): boolean {
+  if (how === "unknown") {
+    const row = store.handle.prepare(`SELECT t.usage_json, h.provider_session_id, s.settled_microusd FROM direct_chat_spend s
+      LEFT JOIN direct_chat_turn t ON t.id=s.turn_id LEFT JOIN direct_chat_thread h ON h.id=s.thread_id
+      WHERE s.turn_id=? AND s.state='reserved' AND s.agent IN ('codex','openrouter') AND s.trust='priced'`).get(turnId);
+    if (row && (row["usage_json"] != null || row["settled_microusd"] != null)) {
+      recordDirectChatUsage(store, turnId, parseUsageJson(row["usage_json"]), now, row["provider_session_id"] == null ? null : String(row["provider_session_id"]), "interrupted");
+      return true;
     }
   }
-  if (reported !== null) settle({ tokensIn: tokens?.tokensIn ?? null, tokensOut: tokens?.tokensOut ?? null, basis: "reported", microusd: Math.round(reported * 1_000_000) });
-  else if (row["price_in_usd"] !== null && row["price_out_usd"] !== null) {
-    settle({ tokensIn: tokens!.tokensIn, tokensOut: tokens!.tokensOut, basis: "estimated", microusd: Math.round(tokens!.tokensIn * Number(row["price_in_usd"]) + tokens!.tokensOut * Number(row["price_out_usd"])) });
-  } else settle({ tokensIn: tokens!.tokensIn, tokensOut: tokens!.tokensOut, basis: "unpriced", microusd: null });
-  forgetSpendCache(store);
-  return true;
+  return closeCharge(store, turnId, how, detail, now);
 }
 
-/**
- * Ends a turn's charge without the agent's final usage, once: "unknown" when the agent may have run (it counts at what
- * it reserved), "released" when it never started. An untrusted turn has
- * no dollars to hold: it settles unpriced.
- */
-export function endDirectChatCharge(store: Store, turnId: string, how: "unknown" | "released", detail: string, now: Date): boolean {
-  const row = store.handle.prepare("SELECT trust FROM direct_chat_spend WHERE turn_id = ? AND state = 'reserved'").get(turnId);
-  if (row === undefined) return false;
-  const changed = row["trust"] === "untrusted" && how === "unknown"
-    ? store.handle.prepare("UPDATE direct_chat_spend SET state = 'settled', ended_at = ?, end_detail = ?, cost_basis = 'unpriced' WHERE turn_id = ? AND state = 'reserved'").run(now.toISOString(), detail.slice(0, 400), turnId)
-    : store.handle.prepare("UPDATE direct_chat_spend SET state = ?, ended_at = ?, end_detail = ? WHERE turn_id = ? AND state = 'reserved'").run(how, now.toISOString(), detail.slice(0, 400), turnId);
+function closeCharge(store: Store, turnId: string, how: "unknown" | "released", detail: string, now: Date): boolean {
+  const changed = store.handle.prepare(`UPDATE direct_chat_spend SET
+      state=CASE WHEN trust='untrusted' AND ?='unknown' THEN 'settled' ELSE ? END,
+      cost_basis=CASE WHEN trust='untrusted' AND ?='unknown' THEN 'unpriced' END,
+      ended_at=?, end_detail=? WHERE turn_id=? AND state='reserved'`)
+    .run(how, how, how, now.toISOString(), detail.slice(0, 400), turnId);
   forgetSpendCache(store);
   return Number(changed.changes) === 1;
 }

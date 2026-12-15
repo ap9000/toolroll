@@ -125,9 +125,7 @@ export function createTeamRuntime(options: TeamRuntimeOptions) {
       // Neither failure nor an unconfirmed receipt causes another provider call.
       const receipt = store.leadRequestReceipt(session.id, requestId);
       if (receipt) {
-        const turn = store.getLeadTurn(receipt.turn);
-        domain.finish(claim, { status: turn?.state === 'answered' ? 'answered' : turn?.state === 'failed' && !domain.deliveryUncertain(turn.id) ? 'failed' : 'uncertain',
-          turnId: receipt.turn, ...(turn?.state === 'answered' ? {} : { error: 'Inspect the saved response; this message was not sent again.' }) }, clock()); return;
+        domain.finish(claim, { status: 'uncertain', turnId: receipt.turn, error: 'Check the saved activity before sending again.' }, clock()); return;
       }
       const result = await runLeadTurn({ store, who: proof.who, session, thread, ...provider, message: claim.text, requestId, channel: "console",
         ...(() => { const name = view.leads.find(lead => lead.id === claim.leadId)?.name; return name === undefined ? {} : { leadName: name }; })(),
@@ -149,7 +147,7 @@ export function createTeamRuntime(options: TeamRuntimeOptions) {
     } catch {
       // An exception may have followed native admission. Preserve an explicit
       // uncertain result; never turn a transport error into another attempt.
-      domain.finish(claim, { status: 'uncertain', error: 'Delivery could not be confirmed. Inspect the saved activity before continuing.' }, clock());
+      domain.finish(claim, { status: 'uncertain', error: 'Delivery is uncertain. Check the saved activity before sending again.' }, clock());
     }
   }
 

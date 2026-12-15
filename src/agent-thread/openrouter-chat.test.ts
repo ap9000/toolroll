@@ -53,7 +53,7 @@ function hostOf(store: Store, root: string, key: () => string | null = () => KEY
 
 const charge = (store: Store, turn: string) => store.handle.prepare("SELECT * FROM direct_chat_spend WHERE turn_id = ?").get(turn) as Record<string, unknown>;
 const started = (session: string) => JSON.stringify({ type: "thread.started", thread_id: session });
-const done = (input: number, output: number) => JSON.stringify({ type: "turn.completed", usage: { input_tokens: input, cached_input_tokens: 0, output_tokens: output } });
+const done = (input: number, output: number, total_cost_usd?: number) => JSON.stringify({ type: "turn.completed", total_cost_usd, usage: { input_tokens: input, cached_input_tokens: 0, output_tokens: output } });
 const ASK = { phase: "build" as const, brief: "do the thing", model: "deepseek/deepseek-v4", maxTurns: 40, permissionMode: "auto", skipPermissions: false, resumeSession: null };
 
 /** Whether `inner` appears in `outer` as one unbroken run. */
@@ -136,6 +136,44 @@ describe("its models", () => {
 });
 
 describe("billing", () => {
+  test.each([
+    [{ type: "turn.usage", usage: { input_tokens: 10_000_000 } }, { type: "turn.failed", usage: { input_tokens: 100 } }, 3_000_000],
+    [{ type: "turn.usage", usage: { input_tokens: 100 } }, { type: "turn.failed", total_cost_usd: 3.5 }, 3_500_000],
+  ] as const)("an interrupted turn keeps the highest reading in one log drain (%j)", async (progress, failure, amount) => {
+    const { root, repo, store } = world();
+    const { host, spawned } = hostOf(store, root, () => KEY);
+    try {
+      const made = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: hex("3"), repo, provider: "openrouter", modelId: "deepseek/deepseek-v4", prompt: "Check the header" });
+      if (!made.ok) throw new Error("not sent");
+      appendFileSync(spawned[0]!.logPath, [started("sess-1"), JSON.stringify(progress), JSON.stringify(failure), ""].join("\n"));
+      host.drainRunningTurnLogs();
+      expect(charge(store, made.turn.id)).toMatchObject({ state: "settled", settled_microusd: amount });
+    } finally { host.close(); store.close(); }
+  });
+
+  test.each(["usage", "total", "none"])("settles the completed turn from its bill or the preceding token count (bill %s)", async bill => {
+    const { root, repo, store } = world();
+    const { host, spawned } = hostOf(store, root, () => KEY);
+    try {
+      store.setBudget({ scope: "installation", key: "", limitMicrousd: 1_000_000, hardStop: true }, "alex", T0);
+      const made = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: hex("3"), repo, provider: "openrouter", modelId: "anthropic/claude-sonnet-5", prompt: "Check the header" });
+      if (!made.ok) throw new Error("not sent");
+      const usage = { input_tokens: 200_000, cached_input_tokens: 180_000, output_tokens: 1_000 };
+      const drain = (line: unknown) => {
+        appendFileSync(spawned[0]!.logPath, JSON.stringify(line) + "\n");
+        host.drainRunningTurnLogs();
+        return charge(store, made.turn.id);
+      };
+      expect(drain({ type: "event_msg", payload: { type: "token_count", info: { total_token_usage: usage } } })).toMatchObject({ state: "reserved", settled_microusd: 615_000 });
+      const amount = bill === "none" ? 615_000 : 90_000;
+      const price = bill === "usage" ? { usage: { ...usage, cost: 0.09 } } : bill === "total" ? { total_cost_usd: 0.09 } : {};
+      expect(drain({ type: "turn.completed", ...price })).toMatchObject({
+        state: "settled", cost_basis: bill === "none" ? "estimated" : "reported", settled_microusd: amount,
+      });
+      expect(store.monthSpend(T0).budgets[0]?.spentMicrousd).toBe(amount);
+    } finally { host.close(); store.close(); }
+  });
+
   test("priced from OpenRouter's catalogue, pinned at admission; resumed turns are charged only what they added, across a restart", async () => {
     const { root, repo, file, store } = world();
     const custody = new FakeCustody();
@@ -155,7 +193,7 @@ describe("billing", () => {
     expect(second.ok).toBe(true); if (!second.ok || !("turn" in second)) { host.close(); store.close(); return; }
     expect(spawned[1]!.args.slice(0, 3)).toEqual(["exec", "resume", "sess-1"]);
     expect(charge(store, second.turn.id)).toMatchObject({ resumed_session: "sess-1", price_in_usd: 99 });
-    appendFileSync(spawned[1]!.logPath, `${started("sess-1")}\n${done(16_000, 1_500)}\n`);
+    appendFileSync(spawned[1]!.logPath, `${started("sess-1")}\n${done(16_000, 1_500, 8)}\n`);
     host.drainRunningTurnLogs(); custody.rows.clear(); host.reconcileRunningTurns();
     expect(charge(store, second.turn.id)).toMatchObject({ state: "settled", tokens_in: 6_000, tokens_out: 500, session_in: 16_000, session_out: 1_500, settled_microusd: 6_000 * 99 + 500 * 1.2 });
 
@@ -199,10 +237,12 @@ describe("billing", () => {
       expect(await next("8", 3_000, 100)).toMatchObject({ tokens_in: 3_000, tokens_out: 100 });
       // The same total again: nothing new reported, so unknown spend, never $0.
       expect(await next("9", 3_000, 100)).toMatchObject({ state: "unknown" });
+      // If the original counter returns, the lower reading must not charge earlier work again.
+      expect(await next("a", 5_100, 420)).toMatchObject({ tokens_in: 100, tokens_out: 20 });
     } finally { host.close(); store.close(); }
   });
 
-  test("an unknown charge on a shared key blocks neither the lead nor Direct Chat and stays with the original key", async () => {
+  test("an unknown charge on a shared key blocks neither the lead nor Direct Chat and leaves the charge intact", async () => {
     const { root, repo, store } = world();
     const OTHER = "sk-or-v1-chat-other-111111111111111111111";
     let key = KEY;
@@ -216,7 +256,7 @@ describe("billing", () => {
       expect(made.ok).toBe(true); if (!made.ok) return;
       appendFileSync(spawned[0]!.logPath, `${JSON.stringify({ type: "turn.completed" })}\n`);
       host.drainRunningTurnLogs(); custody.rows.clear(); host.reconcileRunningTurns();
-      expect(charge(store, made.turn.id)).toMatchObject({ state: "unknown", credential_key: openRouterCredentialKey(KEY) });
+      expect(charge(store, made.turn.id)).toMatchObject({ state: "unknown", credential_key: null });
       expect(lead(KEY).ok).toBe(true);
       unknownLead(OTHER);
       key = OTHER;
@@ -229,8 +269,7 @@ describe("billing", () => {
     saveOpenRouterKey(STORED, home);
     writeFileSync(join(configDir, "chat-key-openrouter-api"), `${KEY}\n`, { mode: 0o600 });
     adoptLeadOpenRouterKey(store, { configDir, home, env: {} });
-    const moved = store.handle.prepare("SELECT credential_key FROM direct_chat_spend WHERE state = 'unknown'").all().map(row => row["credential_key"]);
-    expect(moved).toEqual([openRouterCredentialKey(KEY)]);
+    expect(store.handle.prepare("SELECT state, credential_key FROM direct_chat_spend").all()).toContainEqual({ state: "unknown", credential_key: null });
     store.close();
   });
 });
