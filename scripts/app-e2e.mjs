@@ -3921,16 +3921,16 @@ await journey("direct-chat", SCRIPTED, "Direct Chat's pickers on a laptop instal
     await on.goto(`${install.base}/welcome`);
     await waitFor(on.locator("[data-welcome]"), "the welcome", { timeoutMs: 30_000, seen: () => saysNow(on) });
     // Welcome only reads the last check. After an inconclusive startup the next background
-    // check can be two minutes away. Use Chat's Check now on this install, with its own key.
+    // check can be two minutes away. A laptop owner can use the Agents screen’s Check again.
     await until("Claude Code and Codex signed in", async () => {
       const ready = on.locator('[data-agent="claude"][data-state="signed-in"], [data-agent="codex"][data-state="signed-in"]');
       if (await ready.count() === 2) return true;
-      const check = await on.request.post(`${install.base}/lead/check`, {
+      const check = await on.request.post(`${install.base}/engine/agents/check`, {
         form: { csrf: await csrfOf(on) },
         headers: await keyedHeaders(on, { accept: "application/json", origin: install.base }),
         maxRedirects: 0,
       });
-      if (!check.ok()) throw new Error(`Check now returned HTTP ${check.status()}`);
+      if (!check.ok()) throw new Error(`Check again returned HTTP ${check.status()}`);
       await on.reload();
       return await ready.count() === 2;
     }, { timeoutMs: 60_000, everyMs: 1000, seen: () => saysNow(on) });
