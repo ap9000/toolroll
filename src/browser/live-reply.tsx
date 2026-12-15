@@ -141,7 +141,7 @@ export function LiveReplyBubble({ live, leadName, look = "bubble" }: { live: Liv
   </KDisclose>;
   const lost = live?.disconnected === true ? "" : undefined;
   if (look === "lead") {
-    const line = status !== "" && <span className="so-working lc-thinking" role="status" data-live-status>{active && <KIcon mark={VOCABULARY.marks.running} />}{status}{elapsed}</span>;
+    const line = status !== "" && <span className="so-working lc-thinking" role="status" data-live-status>{active && <KIcon mark={VOCABULARY.marks.running} />}{status}{elapsed !== "" && <span aria-hidden="true">{elapsed}</span>}</span>;
     const nothingYet = tools.length === 0 && text === "";
     return <article className="lc-msg lc-lead lc-live so-live-reply" data-live-reply data-live-lost={lost} aria-label={`${leadName} is replying`}>
       <header className="lc-who"><ChatMark /><b>{leadName}</b>{nothingYet && line}</header>
@@ -155,7 +155,7 @@ export function LiveReplyBubble({ live, leadName, look = "bubble" }: { live: Liv
   return <Message from="assistant" className="so-live-reply" data-live-reply data-live-lost={lost}>
     <div className="so-message-label">{leadName}</div>
     <MessageContent>
-      {status !== "" && <div className="so-working" role="status" data-live-status>{active && <KIcon mark={VOCABULARY.marks.running} />}{status}{elapsed}</div>}
+      {status !== "" && <div className="so-working" role="status" data-live-status>{active && <KIcon mark={VOCABULARY.marks.running} />}{status}{elapsed !== "" && <span aria-hidden="true">{elapsed}</span>}</div>}
       {text !== "" && <LiveText text={text} writing={writing} />}
       {toolList}
     </MessageContent>

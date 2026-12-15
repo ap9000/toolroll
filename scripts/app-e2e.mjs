@@ -1179,7 +1179,7 @@ await journey("lead", SCRIPTED, "The lead's reply shows live as it is written: a
     if (first.text !== "") throw new Error(`${where}: the first live state already had words: ${JSON.stringify(first)}`);
     const texts = [...new Set(live.map(one => one.text).filter(Boolean))];
     if (texts.length < 2 || !texts.every((one, index) => index === 0 || one.length >= texts[index - 1].length)) throw new Error(`${where}: the words didn't grow before the saved reply: ${JSON.stringify(texts.slice(0, 5))}`);
-    if (!live.some(one => one.status === "Writing…")) throw new Error(`${where}: the status never read Writing…: ${JSON.stringify([...new Set(live.map(one => one.status))])}`);
+    if (!live.some(one => /^Writing…( · \d+s)?$/.test(one.status))) throw new Error(`${where}: the status never read Writing…: ${JSON.stringify([...new Set(live.map(one => one.status))])}`);
     // Shaped on the server as the final reply is, and never a card, button or form while it is written.
     const raw = texts.find(one => one.includes("**") || one.includes("#12"));
     if (raw !== undefined) throw new Error(`${where}: unshaped live words: ${raw.slice(0, 160)}`);
