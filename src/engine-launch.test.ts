@@ -10,11 +10,13 @@
  * - A throwing `onLog` callback never skips restart scheduling or crashes recovery.
  */
 import { randomBytes } from "node:crypto";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { createConnection, createServer, type AddressInfo, type Socket } from "node:net";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { EngineRoleClient, ENGINE_RESTART_BACKOFF_MS, OwnEngine, spawnEngine, type RolePushEvent } from "./engine-launch.js";
 import { openStore } from "./store.js";
 
@@ -52,6 +54,37 @@ afterEach(() => {
 });
 
 describe("engine IPC error handling and disconnect recovery", () => {
+  test("an owned engine serves after group SIGINT and exits on owner SIGKILL", async () => {
+    const dir = shortScratch("tr-el-owner");
+    openStore(join(dir, "orders.db")).close();
+    // Use the raw launcher so a restarted engine cannot satisfy the second request.
+    const owner = spawn(process.execPath, ["--input-type=module", "-e", `
+      import { spawnEngine, EngineRoleClient } from ${JSON.stringify(new URL("../dist/engine-launch.js", import.meta.url).href)};
+      const engine = await spawnEngine({ dbPath: "orders.db", stateDir: process.cwd(), withExecutor: true, ephemeral: true });
+      const client = new EngineRoleClient(engine.executorStream, engine.executorToken);
+      const poke = async () => (await client.request("POST", "/v1/dispatch/poke", {})).status;
+      process.once("SIGINT", async () => process.send(await poke().catch(() => "disconnected")));
+      process.send({ pid: engine.child.pid, status: await poke() });
+    `], { cwd: dir, detached: true, stdio: ["ignore", "ignore", "inherit", "ipc"] });
+    const exited = once(owner, "exit");
+    try {
+      const [ready] = await Promise.race([once(owner, "message"), exited]);
+      expect(ready).toMatchObject({ status: 200 });
+      const reply = once(owner, "message");
+      process.kill(-owner.pid!, "SIGINT");
+      const [status] = await Promise.race([reply, exited]);
+      owner.kill("SIGKILL");
+      expect(await exited).toEqual([null, "SIGKILL"]);
+      await vi.waitFor(() => {
+        expect(() => process.kill(ready.pid, 0)).toThrow(expect.objectContaining({ code: "ESRCH" }));
+      }, { timeout: 5_000 });
+      expect(status).toBe(200);
+    } finally {
+      if (owner.exitCode === null && owner.signalCode === null) owner.kill("SIGKILL");
+      await exited;
+    }
+  });
+
   test("destroying the peer mid-read causes no uncaught exception and the client reports disconnect", async () => {
     const uncaught: Error[] = [];
     const onUncaught = (err: Error) => { uncaught.push(err); };

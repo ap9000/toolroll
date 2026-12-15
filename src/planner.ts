@@ -1273,7 +1273,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
       },
     );
 
-    if (stopRequestedFor(store, request.runId, request.shouldStop)) {
+    if ((invoked.kind === "refused" && invoked.reason === "stopped") || stopRequestedFor(store, request.runId, request.shouldStop)) {
       quarantineMailboxes(worktree, root, request.runId);
       return {
         ok: false,

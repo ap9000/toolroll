@@ -2911,6 +2911,10 @@ export async function adoptReviewHost(
       adoptRunHost: adopt,
     });
     if (!reviewed.ok) {
+      if ((reviewed.reason === "stopped" || options.shouldStop?.() === true) && store.applicableStopFor(run.id) === null) {
+        handBackServiceStoppedReview(store, run.id, rev.requestId, rev.sourceRunId, clock());
+        return { run: rev.sourceRunId, outcome: "not-reviewed", detail: "Toolroll stopped during review; it will rerun after restart" };
+      }
       store.transact(() => {
         store.finishRun(run.id, { outcome: reviewed.outcome, reason: `reviewer-${reviewed.reason}`, now: clock() });
         settle(store, rev.sourceRunId, "not-reviewed", { reason: reviewed.words, passKind, requestId: rev.requestId }, clock());

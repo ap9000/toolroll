@@ -171,7 +171,7 @@ import { CHECK_RECOVERY_HELD, readCheckRecoveryHoldsForTaskRef } from "./check-r
 import { currentRuntime, driftWords, releaseStalledUpdate, serviceDriftHere, waitingUpdate } from "./toolroll-update.js";
 import { updateStatus, updateSummaryLine } from "./update-status.js";
 import { AdoptionMarkerRetry, readActiveUpdateJournal, WORKER_ADOPTION_BOOT, updateActivationGated, updateHostHandoffActive } from "./update-primitives.js";
-import { RunHostHandedOff } from "./invoke.js";
+import { HOST_EXIT_GRACE_MS, hostStopControls, RunHostHandedOff } from "./invoke.js";
 import { confirmLegacyHandoff, legacyRunHostCustodyCallbacks, runHostCustodyCallbacks } from "./process-custody.js";
 import { hostedLeaseHeld, hostIdentityKey, isEngineOwnedHost, runOccupancyProblem } from "./host-custody.js";
 import { drainLegacyRunHostEvents, inspectRunHostAsync, pruneClosedRunHostRecords, readRunAdoptionContext, removeVerifiedRunHostRecord, superviseRunHost, tailLegacyRunHost, writeRunHostStopBound, type InspectedRunHost, type RunHostRecord } from "./run-host.js";
@@ -3832,12 +3832,16 @@ async function tickCommand(
         ...(context.agentRunner === undefined ? {} : { agent: context.agentRunner }),
         ...(context.gitRunner === undefined ? {} : { git: context.gitRunner }),
         ...(context.shouldStop === undefined ? {} : { shouldStop: context.shouldStop }),
+      }).catch((error: unknown) => {
+        if (error instanceof RunHostHandedOff) return null;
+        throw error;
       });
+      if (scouted === null) break;
       await worktrees.release(scoutLeased.worktree.path, clock());
-      const discarded = await worktrees.discard(scoutLeased.worktree.path, clock());
+      const discarded = !scouted.ok && scouted.reason === "stopped" ? null : await worktrees.discard(scoutLeased.worktree.path, clock());
       // A checkout that could not be discarded is SAID on the outcome —
       // never silently kept; `toolroll worktrees` lists it.
-      const leftover = discarded.ok ? {} : { detail: `checkout kept: ${discarded.message}` };
+      const leftover = discarded === null || discarded.ok ? {} : { detail: `checkout kept: ${discarded.message}` };
 
       if (scouted.ok && "parked" in scouted) {
         const sealed = finalize(store, lease, {
@@ -9014,6 +9018,7 @@ async function watchCommand(
   context: Context,
 ): Promise<number> {
   const { store, write, json } = context;
+  delete store.workerShutdown;
   const demoFence = refuseDemo(context, "watch");
   if (demoFence !== null) return demoFence;
   const runner = text(flags, "runner");
@@ -9029,7 +9034,7 @@ async function watchCommand(
 
   // The historical signal shell, wrapped around the extracted loop: first
   // signal stops admission and starts the grace clock; the second — or the
-  // clock — SIGKILLs every live provider group (M6.12).
+  // clock — stops local providers and asks the engine to stop detached agents.
   let stopping = false;
   let graceTimer: ReturnType<typeof setTimeout> | undefined;
   let followAbort: AbortController | null = null;
@@ -9037,6 +9042,7 @@ async function watchCommand(
   let engineDispatch: EngineDispatch | null = null;
   const stopGraceMs = Number(text(flags, "stop-grace") ?? 30_000);
   const hardStop = () => {
+    workerStopping(store, true);
     engineDispatch?.coordinator.hardStop();
     const terminated = terminateLiveProviders();
     if (terminated > 0) {
@@ -9049,6 +9055,7 @@ async function watchCommand(
       return;
     }
     stopping = true;
+    workerStopping(store, false);
     followAbort?.abort();
     engineDispatch?.beginShutdown();
     engineDispatch?.coordinator.stopAdmission();
@@ -15434,6 +15441,7 @@ async function runUpConsoleRole(context: Context, config: UpConsoleConfig, port:
  * port and mints no console secret. */
 async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: RolePort, build: string): Promise<number> {
   const { store, clock } = context;
+  delete store.workerShutdown;
   // The control loop's connection waits at most CONTROL_WRITER_WAIT_MS at SQLite's write lock (store.ts shortWriterWait):
   // a write that can't happen now fails busy into its own retry instead of holding every project's lease renewals,
   // claims and builds for fifteen seconds behind a stalled writer elsewhere (the housekeeping thread has its own
@@ -15506,6 +15514,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   const dispatchWorker = engineDispatch?.worker ?? null;
 
   const hardStop = (): void => {
+    workerStopping(store, true);
     engineCoordinator?.hardStop();
     const terminated = terminateLiveProviders();
     if (terminated > 0) progress(`Stopped ${terminated} running build(s). Their work is saved, and each resumes when the builder starts again.`);
@@ -15539,6 +15548,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       return;
     }
     stopping = true;
+    workerStopping(store, false);
     engineDispatch?.beginShutdown();
     engineCoordinator?.stopAdmission();
     armDeadline();
@@ -15555,7 +15565,7 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
       });
       // A run that could not get a host of its own (its project's tool broker lives in this worker) stops now at a safe
       // point: its work is kept and it resumes on the new version with no strike, the ordinary keep-and-resume path.
-      // Detached run hosts are not this worker's providers, so nothing here reaches them.
+      // The update handoff stays latched when local providers need a hard stop.
       if (liveProviderCount() > 0) hardStop();
       return;
     }
@@ -19726,9 +19736,10 @@ export async function adoptStartupRunsForRepo(
       inspected: Extract<InspectedRunHost, { status: "alive" | "exited" }>,
       reason: string,
     ): Promise<void> => {
+      const controls = hostStopControls(store, runId, args.shouldHandoff, inspected.status === "alive" ? reason : null);
       const stopAbort = new AbortController();
       const stopPoll = setInterval(() => {
-        if (store.isClosed || (args.shouldStop() && !args.shouldHandoff())) stopAbort.abort();
+        if (store.isClosed || (args.shouldStop() && !store.workerShutdown && !args.shouldHandoff())) stopAbort.abort();
       }, 100);
       stopPoll.unref?.();
       let tailed: Awaited<ReturnType<typeof superviseRunHost>>;
@@ -19738,16 +19749,14 @@ export async function adoptStartupRunsForRepo(
             ...runHostCustodyCallbacks(store, runId, args.clock, inspected.record),
             alreadyRegistered: true,
             ...(store.databaseFile() ? { databaseFile: store.databaseFile()! } : {}),
-            shouldHandoff: args.shouldHandoff,
-            ...(inspected.status === "alive" ? { shouldStopRun: () => reason } : {}),
+            ...controls,
             signal: stopAbort.signal,
           });
         } else {
           tailed = await tailLegacyRunHost(args.stateDir, inspected.record, {
             ...legacyRunHostCustodyCallbacks(store, runId, args.clock, inspected.record, inspected.record.lastSeq),
-            shouldHandoff: args.shouldHandoff,
+            ...controls,
             confirmHandoff: info => confirmLegacyHandoff(store, args.stateDir, inspected.record, info.lastSeq, args.clock()),
-            ...(inspected.status === "alive" ? { shouldStopRun: () => reason } : {}),
             ...(args.hostProbe === undefined ? {} : { probe: args.hostProbe }),
             signal: stopAbort.signal,
           });
@@ -19767,18 +19776,25 @@ export async function adoptStartupRunsForRepo(
         }
         return;
       }
-      while (!store.isClosed && !args.shouldStop() && !args.shouldHandoff()) {
+      // The host writes its exit record just before its process exits.
+      const stopBy = performance.now() + HOST_EXIT_GRACE_MS;
+      while (!store.isClosed && !args.shouldHandoff()) {
         if (store.getRun(runId)?.outcome !== null) return;
         const dead = hostProvenGone(inspected.record.pid, inspected.record.started);
         const held = hostedLeaseHeld(store, row.lease_id, args.clock());
         const problem = runOccupancyProblem(store, runId, args.clock());
         if (dead && !held && problem === null) break;
+        if (args.shouldStop() && performance.now() >= stopBy) return;
         if (problem !== null) noteProblem(problem);
         await new Promise(resolveWait => setTimeout(resolveWait, Math.min(250, crashReplayRetryMs)));
       }
-      if (store.isClosed || args.shouldStop() || args.shouldHandoff()) return;
+      if (store.isClosed || args.shouldHandoff()) return;
       if (store.getRun(runId)?.outcome !== null) return;
-      handBackRunForSwitch(store, runId, reason, args.clock());
+      store.transact(() => {
+        const stop = store.applicableStopFor(runId);
+        if (stop) interruptIfStopped(store, { leaseId: row.lease_id, runId: stop.run, taskId: row.task_id, now: args.clock() });
+        else handBackRunForSwitch(store, runId, reason, args.clock());
+      });
       if (row.worktree !== null) await worktrees.release(row.worktree, args.clock());
       if (!updateActivationGated(args.stateDir) && hostProvenGone(inspected.record.pid, inspected.record.started)) {
         removeVerifiedRunHostRecord(args.stateDir, inspected.record);
@@ -19913,6 +19929,8 @@ export async function adoptStartupRunsForRepo(
             repairRunId: outcome.drafted.repairRunId, ...(sourced.ok ? { source: sourced.source } : {}),
             ...(sourceArtifact === undefined ? {} : { sourceArtifact }), evidenceRoot: args.evidenceRoot, now: args.clock(),
           });
+        } else if (outcome.reason === "stopped") {
+          finalize(store, row.lease_id, { kind: "hand-back", runId, taskId: row.task_id, message: outcome.message, now: args.clock() });
         } else {
           finalize(store, row.lease_id, {
             kind: "plan-failure", runId, taskId: row.task_id,
@@ -20949,10 +20967,12 @@ export function hostDispatchWorker(port: import("node:worker_threads").MessagePo
       return;
     }
     if (message.type === "stop-all") {
+      workerStopping(store, false);
       stopAllFlag = true;
       return;
     }
     if (message.type === "hard-stop") {
+      workerStopping(store, true);
       stopAllFlag = true;
       terminateLiveProviders();
       return;
@@ -21495,4 +21515,12 @@ function needsCommand(positional: readonly string[], flags: Map<string, string |
     limit,
   });
   return succeed(write, json, command, report, () => report.items.length === 0 ? ["Nothing needs you right now."] : report.items.map(one => one.line));
+}
+
+/** Admission stops first. Latch update handoff even if the worker also has to stop local providers. */
+function workerStopping(store: Store, hard: boolean): void {
+  const state = store.workerShutdown ??= { handoff: false };
+  const db = store.databaseFile();
+  state.handoff ||= db !== null && updateHostHandoffActive(dirname(db));
+  if (hard && !state.handoff) state.hardAt ??= performance.now();
 }

@@ -672,14 +672,12 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
     const over = parsed.problems.filter(one => one.reason.endsWith("-too-long"));
     if (written !== null && over.length > 0 && over.length === parsed.problems.length) {
       const shortened = await shortenReport(over);
+      if (stopRequestedFor(store, request.runId, request.shouldStop)) return stoppedOutcome();
       const again = shortened === null ? null : parseReport(shortened);
       if (again !== null && again.ok) return deliver(again.report);
       const longOnly = again !== null && !again.ok && again.problems.every(one => one.reason.endsWith("-too-long"));
       const whole = parseReport(longOnly ? shortened! : written, { stored: true });
       if (whole.ok) return deliver(whole.report);
-      if (stopRequestedFor(store, request.runId, request.shouldStop)) {
-        return stoppedOutcome();
-      }
     }
     return {
       ok: false,

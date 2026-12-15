@@ -2085,6 +2085,8 @@ export class Store {
   // PR #263: the money methods eval accounting pins are sealed on the prototype the moment the class is defined, before
   // any other code can reach it (the class's first static element; pinned with sealStoreMoneyMethods).
   static { sealStoreMoneyMethods(Store.prototype); }
+  // Local to this worker's connection. Its dispatch thread has its own connection and receives the same stops.
+  workerShutdown?: { handoff: boolean; hardAt?: number };
   readonly telemetry: ServerTelemetry;
   private readonly db: Database;
   private readonly cachedDatabaseFile: string | null;

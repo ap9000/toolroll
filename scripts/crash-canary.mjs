@@ -21,6 +21,7 @@ let selected = stages;
 let rounds = 1;
 let concurrency = 6;
 let term = false;
+let sigint = false;
 let stopBeforeCrash = false;
 let autoApprove = false;
 let output = resolve("output/certification/crash.json");
@@ -30,16 +31,19 @@ for (let i = 2; i < process.argv.length; i++) {
   else if (arg === "--rounds") rounds = Number(process.argv[++i]);
   else if (arg === "--concurrency") concurrency = Number(process.argv[++i]);
   else if (arg === "--term") term = true;
+  else if (arg === "--sigint") sigint = true;
   else if (arg === "--stop-before-crash") stopBeforeCrash = true;
   else if (arg === "--auto-approve") autoApprove = true;
   else if (arg === "--output") output = resolve(process.argv[++i]);
-  else if (arg === "--help") { console.log("npm run certify:crash -- [--stage planning|setup|building|after-commit|verification] [--auto-approve (planning only)] [--stop-before-crash | --term (building only)] [--rounds 1] [--concurrency 6] [--output file]"); process.exit(0); }
+  else if (arg === "--help") { console.log("npm run certify:crash -- [--stage planning|setup|building|after-commit|verification] [--auto-approve (planning only)] [--stop-before-crash | --term | --sigint (building only)] [--rounds 1] [--concurrency 6] [--output file]"); process.exit(0); }
   else throw new Error(`unknown argument ${arg}`);
 }
 assert(process.platform !== "win32", "SIGKILL fixture requires macOS or Linux; physical Windows remains a separate gate");
 assert(selected.every(stage => stages.includes(stage)) && Number.isInteger(rounds) && rounds >= 1 && rounds <= 20, "invalid stages/rounds");
 assert(Number.isInteger(concurrency) && concurrency >= 1 && concurrency <= 20, "concurrency is 1..20");
-assert(!term || (!stopBeforeCrash && selected.length === 1 && selected[0] === "building"), "--term requires --stage building");
+assert(!(term && sigint), "choose either --term or --sigint");
+const graceful = term || sigint;
+assert(!graceful || (!stopBeforeCrash && selected.length === 1 && selected[0] === "building"), "--term and --sigint require --stage building");
 assert(!stopBeforeCrash || selected.length === 1 && selected[0] === "building", "--stop-before-crash requires --stage building");
 assert(!autoApprove || selected.length === 1 && selected[0] === "planning", "--auto-approve requires --stage planning");
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -75,6 +79,10 @@ async function until(predicate, ms, label) {
   const end = Date.now() + ms;
   while (Date.now() < end) { const value = predicate(); if (value) return value; await sleep(25); }
   throw new Error(`timed out waiting for ${label}`);
+}
+async function workerExit(handle) {
+  await until(() => !children.has(handle.child), 20_000, "worker exit after signal");
+  return handle.done;
 }
 async function one(stage, round) {
   const dir = join(base, `${stage}-${round}`); mkdirSync(dir);
@@ -155,7 +163,7 @@ async function one(stage, round) {
       await cli(["task", "approve", "work", "--yes", "--digest", preview.scope.digest, "--terms", preview.approvalTerms, ...auth]);
     }
     const workerArgs = ["watch", "--runner", "worker", "--token-file", join(control,"token"), "--repo", repo, "--pool", pool, "--tick-every", "200", "--reconcile-every", "500", "--bridge-every", "3600000", "--stop-grace", "1000", "--db", db, "--json"];
-    worker = start([...workerArgs, "--for", "180000"], opts);
+    worker = start([...workerArgs, "--for", "180000"], { ...opts, detached: sigint });
     worker.done.then(result => writeFileSync(join(control,"worker-result.json"), JSON.stringify(result)));
     checkpoint = await until(() => {
       const refused = rows("SELECT reason, handoff FROM run WHERE outcome IN ('refused','failed') LIMIT 1")[0];
@@ -189,15 +197,26 @@ async function one(stage, round) {
       assert.equal(rows("SELECT settled_at FROM run_stop")[0]?.settled_at, null, "an unobserved stop was already called settled");
     }
     const first = events().find(e => e.name === "provider-start" && e.phase === "build");
-    worker.child.kill(term ? "SIGTERM" : "SIGKILL");
-    const killed = await worker.done;
-    if (term) assert.equal(killed.code, 0, killed.stderr);
+    if (sigint) {
+      const group = worker.child.pid;
+      assert(typeof group === "number" && group > 1 && children.has(worker.child) && worker.child.exitCode === null && worker.child.signalCode === null);
+      process.kill(-group, "SIGINT");
+    } else worker.child.kill(term ? "SIGTERM" : "SIGKILL");
+    const killed = await workerExit(worker);
+    if (graceful) assert.equal(killed.code, 0, killed.stderr);
     else assert.equal(killed.signal, "SIGKILL");
-    record.checks.workerKilled = !term;
+    record.checks.workerKilled = !graceful;
     record.checks.childSurvived = alive(checkpoint.pid);
-    assert(record.checks.childSurvived, "external checkpoint process did not survive the worker");
+    if (graceful) {
+      assert(!record.checks.childSurvived, "agent survived the worker's graceful shutdown");
+      const [ended] = rows("SELECT outcome,reason FROM run WHERE role='builder' ORDER BY id");
+      assert.equal(ended.outcome, "failed");
+      assert.equal(ended.reason, "interrupted");
+      assert.equal(rows("SELECT 1 FROM run_stop").length, 0);
+      assert.equal(rows("SELECT strikes FROM task_ref WHERE external_id='work'")[0].strikes, 0);
+    } else assert(record.checks.childSurvived, "external checkpoint process did not survive the worker");
     if (stage === "after-commit") writeFileSync(join(control,"released"), "commit subprocess already finished its write\n");
-    if (!term) {
+    if (!graceful) {
       const lease = rows("SELECT expires_at FROM watch_lease")[0];
       const busy = await start([...workerArgs, "--for", "100"], opts).done;
       assert.equal(JSON.parse(busy.stdout).reason, "watch-busy");
@@ -205,10 +224,11 @@ async function one(stage, round) {
       console.log(`${stage}/${round}: worker killed; waiting for its real watch lease to expire`);
       while (Date.now() <= Date.parse(lease.expires_at) + 100) await sleep(Math.min(1000, Date.parse(lease.expires_at) + 110 - Date.now()));
     }
-    // Leave the external process alive during takeover: expiry must never
+    // After SIGKILL the external process stays alive during takeover. Expiry must never
     // by itself grant a second writer access to that checkout.
-    successor = start([...workerArgs, "--for", "800"], opts);
-    const probeEnd = Date.now() + 6000;
+    // After a graceful stop the next worker has time to finish the resumed build and its check.
+    successor = start([...workerArgs, "--for", graceful ? "15000" : "800"], opts);
+    const probeEnd = Date.now() + (graceful ? 20_000 : 6000);
     if (stage === "building" && !stopBeforeCrash) {
       const prior = record.checks.original;
       const observed = await until(() => {
@@ -216,6 +236,7 @@ async function one(stage, round) {
         if (current.incarnation && current.incarnation !== prior.incarnation && !current.released_at) return current;
         return events().find(e => e.name === "provider-start" && e.phase === "build" && e.pid !== first.pid);
       }, probeEnd - Date.now(), "adoption or resumed builder");
+      if (graceful) assert.notEqual(observed.id, prior.id, "expected a new attempt after shutdown");
       if (observed.id === prior.id) {
         assert(alive(first.pid), "original agent died before adoption");
         assert.equal(observed.session_id, first.session);
@@ -224,7 +245,7 @@ async function one(stage, round) {
       writeFileSync(join(control,"released"), "finish after takeover\n");
     }
     const probe = await Promise.race([successor.done, sleep(Math.max(0, probeEnd - Date.now())).then(() => null)]);
-    if (probe === null) { successor.child.kill("SIGTERM"); await successor.done; }
+    if (probe === null) { successor.child.kill("SIGTERM"); await workerExit(successor); }
     writeFileSync(join(control,"takeover-result.json"), JSON.stringify(await successor.done));
     record.checks.overlappingWriters = events().filter(e => e.name === "overlapping-writer");
     if (stopBeforeCrash) {
@@ -299,7 +320,7 @@ async function one(stage, round) {
   } catch (error) { record.error = error.stack; }
   finally {
     writeFileSync(join(control,"released"), "fixture cleanup\n");
-    for (const handle of [worker,successor]) if (handle && handle.child.exitCode === null && handle.child.signalCode === null) { handle.child.kill("SIGKILL"); await handle.done; }
+    for (const handle of [worker,successor]) if (handle && handle.child.exitCode === null && handle.child.signalCode === null) { handle.child.kill("SIGKILL"); await workerExit(handle); }
 
     writeFileSync(join(dir,"result.json"), JSON.stringify(record,null,2));
   }
@@ -311,9 +332,9 @@ await Promise.all(Array.from({ length: Math.min(concurrency, pending.length) }, 
   while (pending.length) { const next = pending.shift(); await one(next.stage, next.round); }
 }));
 const certificate = { version:1, passed: cases.every(c=>c.passed) && hash()===runtime, sourceCommit:revision, runtimeSha256:runtime, runtimeUnchanged:hash()===runtime,
-  term, stopBeforeCrash, autoApprove,
+  term, sigint, stopBeforeCrash, autoApprove,
   platform:process.platform, node:process.versions.node, durationSeconds:(Date.now()-started)/1000, cases, retainedAt:base,
-  scope:term ? "SIGTERM of a watch at the live builder checkpoint." : "Actual public-CLI watch processes killed with SIGKILL at deterministic planning, setup, build, commit and verification checkpoints; normal 90-second lease expiry; real git, SQLite, subprocesses and successor watch. Ready work is explicitly inspected and marked Complete without another provider run or rewriting checks. Provider responses are fixtures, not model calls.",
+  scope:sigint ? "SIGINT to the watch process group at the live builder checkpoint." : term ? "SIGTERM of a watch at the live builder checkpoint." : "Actual public-CLI watch processes killed with SIGKILL at deterministic planning, setup, build, commit and verification checkpoints; normal 90-second lease expiry; real git, SQLite, subprocesses and successor watch. Ready work is explicitly inspected and marked Complete without another provider run or rewriting checks. Provider responses are fixtures, not model calls.",
   exclusions:["real-provider recovery", "Windows", "reboot", "detached descendants", "power-loss filesystem durability"] };
 mkdirSync(dirname(output), { recursive:true }); writeFileSync(output, JSON.stringify(certificate,null,2)+"\n");
 console.log(`Certificate: ${output}`);

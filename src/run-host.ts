@@ -924,8 +924,10 @@ export type SuperviseRunHostCallbacks = {
   onUnknown?: (seq?: number) => void;
   /** When this returns true, stop supervising IMMEDIATELY without stopping the host (worker handoff for update). */
   shouldHandoff?: () => boolean;
-  /** When this returns non-null, ask the engine to write the verified stop file (explicit operator stop of this run). */
+  /** When this returns non-null, ask the engine to write the verified stop file (person or worker shutdown). */
   shouldStopRun?: () => string | null;
+  /** Monotonic deadline for hard shutdown. Expiry leaves custody open for adoption. */
+  shutdownDeadline?: () => number | undefined;
   /** Live engine channel; defaults to `activeEngineClient()` (spawns an ephemeral engine if none is active). */
   engine?: EngineChannel;
   /** Database path used when spawning an ephemeral engine for daemon-less CLI / tests. */
@@ -1310,6 +1312,8 @@ export async function superviseRunHost(
 
       const checkControls = () => {
         if (settled) return;
+        const stopBy = callbacks.shutdownDeadline?.();
+        if (stopBy !== undefined && performance.now() >= stopBy) { finish({ kind: "handed-off", lastSeq }); return; }
         if (callbacks.shouldHandoff?.() === true) {
           if (!handoffInFlight && Date.now() >= nextHandoffAttemptAt) {
             handoffInFlight = true;
@@ -1333,7 +1337,8 @@ export async function superviseRunHost(
           }
           return;
         }
-        if (ready && !stopSent && !stopInFlight && Date.now() >= nextStopAttemptAt) {
+        // A registered launch can receive its bound stop even while the first events read is pending.
+        if ((ready || (stopBy !== undefined && launchRegistered)) && !stopSent && !stopInFlight && Date.now() >= nextStopAttemptAt) {
           const stopReason = callbacks.shouldStopRun?.() ?? null;
           if (stopReason !== null) {
             stopInFlight = true;
@@ -1743,6 +1748,8 @@ export type LegacyTailRunHostCallbacks = {
   /** Optional yield predicate (e.g. gated adoption yielding into settlement once activation clears). */
   shouldYield?: () => boolean;
   shouldStopRun?: () => string | null;
+  /** Monotonic deadline for hard shutdown. Expiry leaves custody open for adoption. */
+  shutdownDeadline?: () => number | undefined;
   probe?: ProcessProbe;
   pollMs?: number;
   deadlineMs?: number;
@@ -1894,6 +1901,7 @@ export async function tailLegacyRunHost(
       drain();
       return { kind: "exited", exit, lastSeq };
     }
+    if (performance.now() >= (callbacks.shutdownDeadline?.() ?? Infinity)) return { kind: "handed-off", lastSeq };
     if (callbacks.shouldHandoff?.() === true) {
       drain();
       const exitBeforeHandoff = readRunHostExit(record.hostDir);
