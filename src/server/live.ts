@@ -28,7 +28,7 @@ import { verifyApproverStanding } from "../principal.js";
 import { admitRemoteTerminalRequest, isRemoteTerminalRequest } from "../terminal-connection.js";
 import { rowVisible } from "../project.js";
 import type { LeadThreadScope } from "../store.js";
-import type { LeadLiveTool } from "../lead-progress.js";
+import { groupedCalls, type LeadLiveTool } from "../lead-progress.js";
 import { createLiveSender, LIVE_STATUS, type LiveView } from "../live-reply.js";
 import type { LiveTurn } from "./chat-projection.js";
 import { TEAM_PASSWORD_REVERIFY_MS } from "../team-http.js";
@@ -114,11 +114,18 @@ function summaryFrame(fingerprint: string | null): Record<string, unknown> {
 /** What the chat room says about a running reply (docs/plans/responsive-chat.md §3.4): the tools per step (fixed
  * copy), one status line, the phase, and the partial text already settled, checked and shaped on the server. Raw
  * model text never leaves the server. */
-export type ChatSnapshot = { turn?: number; steps: { tools: string[]; toolCalls: LeadLiveTool[] }[]; phase: LiveView["phase"]; status: string; text: string; done: boolean; ok: boolean };
+export type ChatSnapshot = { turn?: number; stepStartedAt?: number; automatic?: true; steps: { tools: string[]; toolCalls: LeadLiveTool[] }[]; phase: LiveView["phase"]; status: string; text: string; done: boolean; ok: boolean };
 export function chatSnapshot(turn: LiveTurn): ChatSnapshot {
   const view: LiveView = turn.reply?.view() ?? { phase: "working", status: LIVE_STATUS.thinking };
-  const steps = (turn.reply?.tools() ?? []).map(calls => ({ tools: calls.map(call => call.label), toolCalls: calls }));
-  return { ...(turn.turn === undefined ? {} : { turn: turn.turn }), steps, phase: view.phase, status: turn.done ? "" : turn.reply?.status() ?? LIVE_STATUS.thinking, text: view.phase === "writing" ? view.text : "", done: turn.done, ok: turn.ok };
+  const steps = groupedCalls(turn.reply?.tools() ?? []).map(calls => ({ tools: calls.map(call => call.label), toolCalls: calls }));
+  const stepStartedAt = turn.stepAt?.at(-1) ?? turn.startedAt;
+  let status = turn.reply?.status() ?? LIVE_STATUS.thinking;
+  if (status === LIVE_STATUS.thinking && steps.some(step => step.toolCalls.some(call => call.state === "succeeded" && call.label.startsWith("Reading ")))) {
+    status = "Thinking about what it read";
+  }
+  if (turn.automatic) status = `Automatic update · ${status}`;
+  return { ...(turn.turn === undefined ? {} : { turn: turn.turn }), ...(stepStartedAt === undefined ? {} : { stepStartedAt }),
+    ...(turn.automatic ? { automatic: true as const } : {}), steps, phase: view.phase, status: turn.done ? "" : status, text: view.phase === "writing" ? view.text : "", done: turn.done, ok: turn.ok };
 }
 
 export type LiveRoom =

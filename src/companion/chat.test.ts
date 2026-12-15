@@ -2,7 +2,7 @@
  * Lead chat from a paired iPhone (ADR 0006, Slice 1): the send's validation order and limits (F6), its durable receipt
  * (F5), threads and viewers (F8), whole-record byte bounds (F7), and the queued turn's authority and provenance (F2, F3).
  */
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { addApprover, approve, machineActing } from "../scope.js";
 import { openStore, type ChatConfig, type Store } from "../store.js";
 import { fileTaskProposal } from "../proposal.js";
@@ -15,6 +15,8 @@ import { createPersonalQueueRuntime } from "../lead-queue-runtime.js";
 import { verifyApproverStanding } from "../principal.js";
 import { subscriptionCredentialKey } from "../converse.js";
 import { retireRestoredAuthority } from "../restore-retirement.js";
+import { chatSnapshot } from "../server/live.js";
+import { createLiveReply } from "../live-reply.js";
 import type { LiveTurn } from "../server/chat-projection.js";
 import type { ChatEnablement } from "../server/chat-projection.js";
 import { boundedRead, CARD_UNAVAILABLE, CHAT_NOT_APPROVER, CHAT_READ_BYTES, CHAT_WATCH_RECORD_BYTES, chatTurnRecord, createCompanionChat, CompanionChatError } from "./chat.js";
@@ -369,6 +371,18 @@ describe("chat.read: every field bounded, the whole envelope checked (review rou
 });
 
 describe("the watch (F7)", () => {
+  test("a message saved between read and subscription is delivered even with no later writes", async () => {
+    const { chat } = harness(), phone = pairPhone("dev-a");
+    expect(chat.chatRead(phone, { thread: LEAD })).toMatchObject({ messages: [] });
+    send(chat, phone, "Before the watch", KEY(1));
+    const records: unknown[] = [];
+    const watch = chat.chatWatchSubscribe(phone, { thread: LEAD }, data => records.push(JSON.parse(data.toString())));
+    try {
+      await Promise.resolve();
+      expect(records).toContainEqual(expect.objectContaining({ k: "changed", thread: "lead" }));
+    } finally { if (watch.ok) watch.unsubscribe(); }
+  });
+
   test("changing Lead on the Mac wakes only the affected project, even before its first message", async () => {
     const { chat } = harness();
     const phone = pairPhone("dev-a");
@@ -378,6 +392,7 @@ describe("the watch (F7)", () => {
       chat.chatWatchSubscribe(phone, { thread }, record => records.push(JSON.parse(record.toString("utf8")))));
     try {
       await Promise.resolve();
+      records.length = 0; // after initial reconciliation
       store.transact(() => saveSubscriptionLead(store, REPO, { provider: "codex-subscription", model: "default" }, "alex", T0));
       chat.turnStarted(0);
       expect(records).toEqual([expect.objectContaining({ k: "changed", thread: "project:" + project })]);
@@ -393,6 +408,7 @@ describe("the watch (F7)", () => {
     const watch = chat.chatWatchSubscribe(phone, { thread: LEAD }, record => records.push(JSON.parse(record.toString("utf8"))), reason => { ended = reason; });
     expect(watch.ok).toBe(true);
     await Promise.resolve();
+    records.length = 0; // after initial reconciliation
     send(chat, phone, "hello", KEY(1));
     expect(records).toEqual([expect.objectContaining({ k: "changed", thread: "lead" })]);
     revokePairedDeviceRecord(store.handle, "dev-a", clock(), "removed");
@@ -411,6 +427,47 @@ describe("the watch (F7)", () => {
     expect(stop).toThrow();
   });
 
+  test("the phone receives one counted read across steps and the start of the current silent step", () => {
+    const reply = createLiveReply({});
+    for (const step of [1, 2]) {
+      const common = { turn: 41, step };
+      reply.push({ kind: "step", ...common });
+      reply.push({ kind: "tool", ...common, id: String(step), label: "Reading Mayhem Spire" });
+      reply.push({ kind: "tool-result", ...common, id: String(step), outcome: { state: "succeeded" } });
+    }
+    reply.push({ kind: "step", step: 3, turn: 41 });
+    const shot = chatSnapshot({ automatic: true, turn: 41, reply, stepAt: [10, 20, 30], steps: [], listeners: new Set(), done: false, ok: false });
+    expect(shot.steps.flatMap(step => step.tools)).toEqual(["Reading Mayhem Spire ×2"]);
+    expect(chatTurnRecord("lead", 1, 41, shot)).toMatchObject({
+      automatic: true, stepStartedAt: 30, status: "Automatic update · Thinking about what it read", text: "",
+    });
+  });
+
+  test("standing is checked again when a paced snapshot leaves the Mac", async () => {
+    const { chat } = harness();
+    const phone = pairPhone("dev-a");
+    send(chat, phone, "hello", KEY(1));
+    const thread = store.liveLeadThreadFor("alex")!;
+    const records: unknown[] = [];
+    let ended: string | undefined;
+    vi.useFakeTimers();
+    const watch = chat.chatWatchSubscribe(phone, { thread: LEAD }, record => records.push(JSON.parse(record.toString())), reason => { ended = reason; });
+    try {
+      const turn: LiveTurn = { steps: [], done: false, ok: false, listeners: new Set(), turn: 41 };
+      liveTurns.set(thread.id, turn);
+      chat.turnStarted(thread.id);
+      for (const listener of turn.listeners) listener();
+      const sent = records.length;
+      revokePairedDeviceRecord(store.handle, "dev-a", clock(), "removed");
+      await vi.advanceTimersByTimeAsync(120);
+      expect(ended).toBe("denied");
+      expect(records).toHaveLength(sent);
+    } finally {
+      if (watch.ok) watch.unsubscribe();
+      vi.useRealTimers();
+    }
+  });
+
   test("a running reply in the thread streams as bounded turn records, then a `changed` when it ends", async () => {
     const { chat } = harness();
     const phone = pairPhone("dev-a");
@@ -427,6 +484,13 @@ describe("the watch (F7)", () => {
     turn.ok = true;
     for (const listener of turn.listeners) listener();
     expect(records.some(one => one["k"] === "turn" && one["done"] === true)).toBe(true);
+    const second: LiveTurn = { steps: [], done: false, ok: false, listeners: turn.listeners, turn: 42 };
+    liveTurns.set(thread.id, second);
+    chat.turnStarted(thread.id);
+    second.done = true;
+    for (const listener of second.listeners) listener();
+    expect(records.at(-1)).toMatchObject({ k: "turn", turn: 42, done: true });
+    expect(records.map(r => r["seq"])).toEqual(records.map((_, i) => i + 1));
     expect(records.every(one => Buffer.byteLength(JSON.stringify(one), "utf8") <= CHAT_WATCH_RECORD_BYTES)).toBe(true);
     if (watch.ok) watch.unsubscribe();
   });

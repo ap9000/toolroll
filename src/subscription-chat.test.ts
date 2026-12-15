@@ -680,3 +680,38 @@ for await (const line of createInterface({ input: process.stdin })) {
     expect(composeSubscriptionFollowUpMessage({ toolResults: [{ callId: "c1", name: "recap", result: "{}" }], newTools: [extraTool] })).toContain("ADDITIONAL HOST TOOLS:");
   });
 });
+
+test.each(["agy", "gemini", "resumed"] as const)("only assistant text from %s streams, even across split lines", async mode => {
+  const seen: string[] = [];
+  const cli = mode === "gemini";
+  const req = { ...request("gemini-subscription"), onText: (text: string) => seen.push(text) };
+  const delta = (part: string) => cli
+    ? { type: "message", role: "assistant", delta: true, content: part }
+    : { event: "step_update", step_update: { step_type: "agent_response", text_delta: part } };
+  const events: unknown[] = [
+    cli ? { type: "message", role: "user", content: "private" }
+      : { event: "step_update", step_update: { step_type: "tool", text_delta: '{"text":"private"}' } },
+    ...(cli ? [] : [{ ...delta('{"text":"nested"}'), parent_tool_use_id: "nested" }]),
+    delta('{"text":"One '), delta('two","calls":[]}'),
+    cli ? { type: "result", status: "success" }
+      : { event: "result", result: { response: '{"text":"Final","calls":[]}' } },
+  ];
+  const runner: Parameters<typeof performSubscriptionLeadRequest>[1] = async (_file, args, options) => {
+    expect(args).toContain("stream-json");
+    const stdout = events.map(e => JSON.stringify(e)).join("\n") + "\n";
+    for (let i = 0; i < stdout.length; i += 13) options?.onStdout?.(stdout.slice(i, i + 13));
+    return { code: 0, stdout, stderr: "", timedOut: false, notFound: false };
+  };
+  const locate = () => cli ? null : "/opt/agy";
+  const session = createSubscriptionLeadSession({ provider: req.provider, model: req.model, system: req.system, coreTools: TOOLS },
+    { locate, probeHelp: () => "agy --conversation <id>", runner });
+  try {
+    const result = mode === "resumed" ? await session.step({ request: req, stepNumber: 1 }) : await performSubscriptionLeadRequest(req, runner, locate);
+    expect(seen).toEqual(["One ", "One two"]);
+    expect(result).toMatchObject({ ok: true, answer: { text: cli ? "One two" : "Final" } });
+    events.pop();
+    // A preview alone, even alongside a response-shaped non-result, cannot settle a turn.
+    if (!cli) events.push({ event: "step_update", response: '{"text":"Not final","calls":[]}' });
+    expect(await performSubscriptionLeadRequest(req, runner, locate)).toMatchObject({ ok: false });
+  } finally { await session.close(); }
+});

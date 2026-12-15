@@ -44,8 +44,9 @@ struct ChatMessageRow: View {
                 }
             case .message(let message):
                 VStack(alignment: .leading, spacing: 10) {
-                    ReplyHeader(leadName: leadName, sentAt: RelativeTime.date(message.createdAt), activity: message.activity,
-                                askedAt: RelativeTime.date(askedAt), detailsOpen: $detailsOpen)
+                    ReplyHeader(leadName: message.automatic == true ? "Automatic update" : leadName,
+                                sentAt: RelativeTime.date(message.createdAt), activity: message.activity, details: message.details,
+                                askedAt: message.automatic == true ? nil : RelativeTime.date(askedAt), detailsOpen: $detailsOpen)
                     ReplyText(text: message.text)
                     if message.truncated {
                         Text("This reply is too long to show here in full.")
@@ -55,7 +56,7 @@ struct ChatMessageRow: View {
                     if !message.attachments.isEmpty {
                         ChatAttachmentGroup(attachments: message.attachments, loader: loader, alignment: .leading, onOpen: onOpenAttachment)
                     }
-                    ForEach(message.cards) { card in
+                    ForEach(message.visibleCards) { card in
                         ChatCardView(
                             card: card,
                             canAct: canActOnCards,
@@ -79,7 +80,7 @@ struct ChatMessageRow: View {
                     textMenu(message.text)
                 }
                 .accessibilityElement(children: .contain)
-                .accessibilityLabel("\(leadName) said")
+                .accessibilityLabel(message.automatic == true ? "Automatic update" : "\(leadName) said")
             case .pending(let entry):
                 VStack(alignment: .trailing, spacing: 2) {
                     if !entry.attachments.isEmpty {
@@ -142,6 +143,8 @@ private struct ReplyHeader: View {
     let leadName: String
     let sentAt: Date?
     let activity: String?
+    let details: [String]?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let askedAt: Date?
     @Binding var detailsOpen: Bool
 
@@ -163,7 +166,7 @@ private struct ReplyHeader: View {
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         Text(ChatReplyWords.workedLine(replyAt: sentAt, askedAt: askedAt))
                         Button {
-                            withAnimation(.snappy(duration: 0.25)) { detailsOpen.toggle() }
+                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { detailsOpen.toggle() }
                         } label: {
                             HStack(spacing: 3) {
                                 Text("Details")
@@ -179,7 +182,9 @@ private struct ReplyHeader: View {
                     }
                     if detailsOpen {
                         Text(counts)
-                            .transition(.opacity.combined(with: .move(edge: .top)))
+                        ForEach(Array((details ?? []).enumerated()), id: \.offset) { _, line in
+                            Text(line).fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                 }
                 .font(.caption)
@@ -226,9 +231,7 @@ struct DeliveryWords: Equatable {
         case .waiting:
             let detail = delivery.detail ?? "your earlier message is still running"
             return DeliveryWords(shown: "Waiting", spoken: "Waiting: \(detail)", isWorking: true)
-        case .replying:
-            return DeliveryWords(shown: "Replying…", spoken: "The lead is replying", isWorking: true)
-        case .answered, .other:
+        case .replying, .answered, .other:
             return nil
         case .notSent:
             let reason = delivery.detail ?? "It was not sent."
@@ -377,20 +380,25 @@ private struct CodeBlock: View {
 
 /// The running reply: what the lead is doing now, the tools it used in plain words, and the text so far.
 struct StreamingReply: View {
+    @Environment(\.toolrollAppearance) private var appearance
     let snapshot: ChatTurnSnapshot?
     let leadName: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                LivePulseBars(color: ToolrollTheme.info, height: 11)
-                Text(statusWords)
-                    .font(.subheadline)
-                    .foregroundStyle(ToolrollTheme.muted)
+                LivePulseBars(color: appearance.signal, height: 11)
+                TimelineView(.periodic(from: .now, by: 1)) { tick in
+                    Text(ChatReplyWords.timedStatus(statusWords, started: snapshot?.stepStartedAt, now: tick.date))
+                        .font(.subheadline)
+                        .monospacedDigit()
+                        .foregroundStyle(ToolrollTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(leadName) is replying. \(statusWords)")
-            if let tools = snapshot?.tools, !tools.isEmpty {
+            if let tools = snapshot?.tools.filter({ $0.state != "running" }), !tools.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(Array(tools.suffix(6).enumerated()), id: \.offset) { _, tool in
                         HStack(spacing: 8) {

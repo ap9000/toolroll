@@ -4,6 +4,7 @@
  * raw HTML. Every internal task link is parsed from Toolroll's own fixed routes so a terminal client can jump its Peek
  * inspector straight to that task and tab without ever guessing from model prose.
  */
+import { displayLeadMessages } from "./lead-display.js";
 import { CHAT_ACTIONS, sharedActionNeedsReview, sharedActionPayload, sharedActionReviewPath } from "./chat-actions.js";
 import { cardOfProposal, cardPlainOf, cardsFirst, isCardProposal } from "./chat-card.js";
 import { CHAT_CONTROLS, chatControlHref, isChatControl } from "./chat-controls.js";
@@ -394,14 +395,15 @@ export function leadChatOf(input: LeadChatReadInput): LeadChat {
 
   // Map each assistant reply to the operator message it answered so reply-shaping matches `/chat`.
   const askedBy = new Map<number, string>();
-  let lastAsked: string | undefined;
+  const questions = new Map<number, string>();
   for (const m of input.messages) {
-    if (m.role === "operator") lastAsked = m.text;
-    else if (lastAsked !== undefined) askedBy.set(m.id, lastAsked);
+    if (m.turn === null) continue;
+    if (m.role === "operator") questions.set(m.turn, m.text);
+    else if (questions.has(m.turn)) askedBy.set(m.id, questions.get(m.turn)!);
   }
 
   let pendingProposals = 0;
-  const messages: LeadChat["messages"] = input.messages.map(m => {
+  const messages: LeadChat["messages"] = displayLeadMessages(input.messages).map(m => {
     const cards: LeadChatCard[] = m.role === "operator" || m.turn === null
       ? []
       : cardsFirst(input.proposals.filter(p => p.turn === m.turn)).map(p => {
@@ -429,6 +431,7 @@ export function leadChatOf(input: LeadChatReadInput): LeadChat {
       id: m.id,
       role: m.role,
       text,
+      ...(m.automatic ? { automatic: true } : {}),
       activity: m.activity,
       createdAt: m.createdAt,
       cards,

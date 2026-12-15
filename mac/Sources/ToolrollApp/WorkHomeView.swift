@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import enum ToolrollShared.ChatReplyWords
 import ToolrollSharedUI
 import struct ToolrollShared.HomeDecision
 
@@ -213,10 +214,7 @@ struct WorkHomeView: View {
                         if store.leadChat.busy || store.liveLeadTurn != nil {
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack(spacing: 8) {
-                                    KineticThinkingRow(
-                                        provider: "lead",
-                                        label: (store.liveLeadTurn?.status.isEmpty == false ? store.liveLeadTurn!.status : "\(store.leadChat.leadName) is thinking…")
-                                    )
+                                    LeadActivityLine(turn: store.liveLeadTurn)
                                     Spacer(minLength: 6)
                                     if store.liveLeadTurn?.turnId != nil {
                                         Button {
@@ -1160,6 +1158,18 @@ struct WorkHomeView: View {
                 let problem = await store.startChatThread(prompt: sent.text, project: project, attachments: sent.attachments, homeRequestID: sent.key)
                 store.workDraft.finish(sent, error: problem)
             }
+        }
+    }
+}
+
+struct LeadActivityLine: View {
+    let turn: LiveLeadTurn?
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { tick in
+            let words = turn?.status.isEmpty == false ? turn!.status : "Thinking…"
+            KineticThinkingRow(label: ChatReplyWords.timedStatus(words, started: turn?.stepStartedAt, now: tick.date))
+                .monospacedDigit()
         }
     }
 }

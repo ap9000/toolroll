@@ -704,12 +704,27 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, docked: bool) {
                 continue;
             }
             // Assistant reply
-            if let Some(act) = msg.activity.as_deref().map(clean).filter(|s| !s.is_empty()) {
+            if msg.automatic == Some(true) {
+                rows.push(ChatRow::plain(Line::from(Span::styled(
+                    "Automatic update",
+                    dim(),
+                ))));
+            }
+            if let Some(activity) = msg.activity.as_deref().filter(|s| !s.is_empty()) {
+                let mut lines = activity.lines();
+                let act = clean(lines.next().unwrap_or_default());
                 let tri = if tools_expanded { "▾" } else { "▸" };
                 rows.push(ChatRow::plain(Line::from(Span::styled(
                     fit(&format!("{tri} Worked · {act}"), w),
                     dim(),
                 ))));
+                if tools_expanded {
+                    for line in lines {
+                        for part in wrap(&clean(line), w.max(10)) {
+                            rows.push(ChatRow::plain(Line::from(Span::styled(part, dim()))));
+                        }
+                    }
+                }
             }
             for para in msg.text.split('\n') {
                 let cleaned = clean(para);
@@ -1091,9 +1106,22 @@ fn push_live_turn(rows: &mut Vec<ChatRow>, app: &App, turn: &LiveTurn, w: usize)
     } else {
         clean(&turn.status)
     };
+    let clock = turn
+        .step_started_at
+        .and_then(|start| {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .ok()?;
+            Some(format!(
+                " · {}s",
+                now.as_millis().saturating_sub(start.into()) / 1000
+            ))
+        })
+        .unwrap_or_default();
     rows.push(ChatRow::plain(Line::from(vec![
         Span::styled(format!("{mark} "), running()),
-        Span::styled(fit(&status, w.saturating_sub(2)), running()),
+        Span::styled(fit(&status, w.saturating_sub(2 + width(&clock))), running()),
+        Span::styled(clock, dim()),
     ])));
     let tool_count: usize = turn
         .steps
@@ -1121,7 +1149,7 @@ fn push_live_turn(rows: &mut Vec<ChatRow>, app: &App, turn: &LiveTurn, w: usize)
                 if !step.tool_calls.is_empty() {
                     for tc in &step.tool_calls {
                         let (sym, st) = match tc.state.as_str() {
-                            "ok" | "done" => (m.passed, passed()),
+                            "succeeded" | "ok" | "done" => (m.passed, passed()),
                             "error" | "failed" => (m.failed, failed()),
                             _ => (mark, running()),
                         };

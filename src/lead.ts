@@ -21,7 +21,7 @@ import { teamRoomOf } from "./lead-people.js";
 import type { Authority } from "./local-owner.js";
 import type { TeamChatProviderResolver } from "./team-chat-authorization.js";
 import { Buffer } from "node:buffer";
-import { leadToolFailureReason, leadToolLabel, type LeadProgress, type LeadToolOutcome } from "./lead-progress.js";
+import { groupedCalls, type LeadLiveTool, leadToolFailureReason, leadToolLabel, type LeadProgress, type LeadToolOutcome } from "./lead-progress.js";
 import { createHash } from "node:crypto";
 import type { ChatConfig, DirectChatProviderId, LeadProposalKind, LeadSession, LeadThread, LeadTurnEvidence, Store, SubscriptionChatProviderId } from "./store.js";
 import { briefly, LEAD_FOLLOW_MESSAGE, leadAskAwaitsAnswer, leadQuickAnswersOn, leadTimeoutNotice, resolveChatDailyTurns, setLeadTurnRoute } from "./store.js";
@@ -141,6 +141,7 @@ const LEAD_HISTORY_CAP_BYTES = 16_384;
 const LEAD_HISTORY_MAX_MESSAGES = 40;
 
 export type LeadTurnInput = {
+  automatic?: true;
   store: Store;
   who: VerifiedApprover;
   session: LeadSession;
@@ -873,11 +874,11 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       }
       messageId = handoff.operatorMessageId;
     } else if (input.queuedMessageId === undefined) {
-      messageId = store.appendLeadMessage({ thread: thread.id, turn: turnId, role: "operator", text: input.queuedText ?? message }, now);
+      messageId = store.appendLeadMessage({ thread: thread.id, turn: turnId, role: "operator", text: input.queuedText ?? message, ...(input.automatic ? { activity: "Automatic update" } : message === LEAD_FOLLOW_MESSAGE ? { activity: "Person" } : {}) }, now);
     } else {
       // Binding admits it: the same statement clears pending, so it joins history exactly when its turn exists (v128).
-      const bound = store.handle.prepare("UPDATE lead_message SET turn=?, pending=0 WHERE id=? AND thread=? AND role='operator' AND turn IS NULL AND text=?")
-        .run(turnId, input.queuedMessageId, thread.id, input.queuedText ?? message);
+      const bound = store.handle.prepare("UPDATE lead_message SET turn=?, pending=0, activity=CASE WHEN text=? THEN 'Person' ELSE activity END WHERE id=? AND thread=? AND role='operator' AND turn IS NULL AND text=?")
+        .run(turnId, LEAD_FOLLOW_MESSAGE, input.queuedMessageId, thread.id, input.queuedText ?? message);
       if (Number(bound.changes) !== 1) throw new Error('The queued message changed before admission.');
       messageId = input.queuedMessageId;
     }
@@ -947,6 +948,11 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   const blockPreview = (): void => { if (!blockedSaid) { blockedSaid = true; progress({ kind: "blocked", turn: turnId }); } };
 
   let proposals = 0;
+  const finished: LeadLiveTool[] = [];
+  // Keep the audit summary separate from the display labels. Never save
+  // arguments, tool output, error text or provisional words as steps.
+  const withDetails = (summary: string) => [...(input.automatic ? ["Automatic update"] : []), summary, ...groupedCalls([finished])[0]!.map(call =>
+    call.state === "failed" ? `${call.label} (failed)` : call.label)].join("\n");
   let reads = 0;
   let steps = 0;
   const readDecisions = new Map<number, number>();
@@ -982,7 +988,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   const timedOut = (unknownSpend: boolean, failureDetail: LeadFailureDetail | null = null): LeadTurnOutcome => {
     now = clock();
     const message = leadTimeoutNotice(proposals > 0, unknownSpend);
-    const saved = store.finalizeLeadTurn(turnId, started.generation, { state: "failed", settledMicrousd: settled, unknownSpend, tokensIn, tokensOut, failureReason: "timeout", failureDetail, keepProposals: true, message: { text: message, activity: activitySummary(reads, proposals, steps) } }, now);
+    const saved = store.finalizeLeadTurn(turnId, started.generation, { state: "failed", settledMicrousd: settled, unknownSpend, tokensIn, tokensOut, failureReason: "timeout", failureDetail, keepProposals: true, message: { text: message, activity: withDetails(activitySummary(reads, proposals, steps)) } }, now);
     store.dropLeadAsk(turnId);
     if (!saved) return { ok: false, turn: turnId, failed: "superseded", message: LEAD_FAILURE_COPY.stopped, unknownSpend: false };
     return { ok: false, turn: turnId, failed: "timeout", message, unknownSpend, saved: true };
@@ -1431,7 +1437,18 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       }
       // Position within this turn is unique even if a provider reuses call ids.
       const progressId = `${turnId}:${steps}:${index}`;
-      progress({ kind: "tool", turn: turnId, step: steps, id: progressId, label: leadToolLabel(call.name) });
+      let label = leadToolLabel(call.name);
+      if (advertisedNames.has(call.name) && (call.name === "get_project_context" || call.name === "get_code_map")) {
+        const repo = repoPathOf(who, call.args["repo"]);
+        if (repo !== null && store.accountCanAccess(who.name, repo)) {
+          const project = store.listProjects().find(one => one.path === repo)?.name;
+          if (project && !/[\\/]/.test(project) && scanForSecrets(project).length === 0) {
+            const name = projectLabelForLead(project, who.repos.indexOf(repo), view.names);
+            if (scanForSecrets(name).length === 0) label = `Reading ${name}`;
+          }
+        }
+      }
+      progress({ kind: "tool", turn: turnId, step: steps, id: progressId, label });
       // A registered tool this request did not advertise is refused before it is read or run (the only production
       // caller of executeLeadTool): the model learns the road (find_tools, then the next step) and the reply goes on.
       const toolContext = (): LeadToolContext => ({ store, who, now: clock(), draft, selectEvidence, ...(input.replyImage === undefined ? {} : { replyImage: input.replyImage }), step: steps, readDecisions, readResults, ask, findTools, ...(input.integrations === undefined ? {} : { integrations: input.integrations }), thread: thread.id, turn: turnId, operatorMessage: message === LEAD_FOLLOW_MESSAGE ? null : message, ...(promiseChannelOfTurn(input.channel) === undefined ? {} : { channel: promiseChannelOfTurn(input.channel)! }), ...(input.evidenceRoot === undefined ? {} : { evidenceRoot: input.evidenceRoot }), ...(input.attachments === undefined ? {} : { attachments: input.attachments }), ...(input.mediaDelivery === undefined ? {} : { mediaDelivery: input.mediaDelivery }), ...(input.view === undefined ? {} : { view: input.view }), ...(input.directChatStop === undefined ? {} : { directChatStop: input.directChatStop }), ...(input.directChatDiff === undefined ? {} : { directChatDiff: input.directChatDiff }), ...(input.publishDirectChat === undefined ? {} : { publishDirectChat: input.publishDirectChat }), ...(input.sharedBrowser === undefined ? {} : { sharedBrowser: input.sharedBrowser }) });
@@ -1513,7 +1530,18 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         displayOutcome = { state: "failed", reason: scanForSecrets(reason).length === 0
           ? reason : `That step didn't work (${leadToolLabel(call.name)}).` };
       }
-      progress({ kind: "tool-result", turn: turnId, step: steps, id: progressId, outcome: displayOutcome });
+      // Only a successful authorized read can name a task or a verified diff
+      // path. The handler resolved and scrubbed these values, including suffix matches.
+      if (outcome.ok && outcome.body && typeof outcome.body === "object") {
+        const body = outcome.body as Record<string, unknown>;
+        const detail = call.name === "get_task" ? body["title"] : call.name === "get_diff" ? body["file"] : null;
+        if (typeof detail === "string" && detail.trim() && !/[\p{Cc}\p{Cf}]|\[(?:approver|digest|path|redacted)\]/iu.test(detail)
+            && scanForSecrets(detail).length === 0 && (call.name !== "get_diff" || !/(^~|^[/\\]|^[a-z]:|(?:^|[/\\])\.\.(?:[/\\]|$))/i.test(detail))) {
+          label = (call.name === "get_task" ? "Reading the task: " : "Reading ") + detail.trim().slice(0, 96);
+        }
+      }
+      if (input.onProgress) finished.push({ id: progressId, label, ...displayOutcome });
+      progress({ kind: "tool-result", turn: turnId, step: steps, id: progressId, label, outcome: displayOutcome });
       // A call refused because this request did not advertise it read nothing.
       if (READ_TOOLS.has(call.name) && advertisedNames.has(call.name)) reads++;
       if ((call.name === "show_control" || call.name === "show_card") && outcome.ok) shownControl = true;
@@ -1562,7 +1590,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   const routed = routeWords(route, quickModel, config.model);
   const activity = `${activitySummary(reads, proposals, steps, cacheKnown && tokensIn > 0 ? Math.min(1, cacheRead / tokensIn) : null)}${routed === null ? "" : ` · ${routed}`}`;
   // One write (finding 12): settle, debit, promote the drafts, append the assistant text.
-  const finalized = store.finalizeLeadTurn(turnId, started.generation, { state: "answered", settledMicrousd: settled, tokensIn, tokensOut, message: { text: reply, activity } }, now);
+  const finalized = store.finalizeLeadTurn(turnId, started.generation, { state: "answered", settledMicrousd: settled, tokensIn, tokensOut, message: { text: reply, activity: withDetails(activity) } }, now);
   if (!finalized) return { ok: false, turn: turnId, failed: "superseded", message: LEAD_FAILURE_COPY.stopped, unknownSpend: false };
   try {
     const leadScopeProject = thread.scope.kind === "project"

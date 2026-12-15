@@ -4,10 +4,17 @@ import Foundation
 // it worked, said once; its counts behind a disclosure; the provider's cache share never shown to a person; and a
 // card's state in the one vocabulary.
 public enum ChatReplyWords {
+    /// The Mac timestamps a model step once. Each screen ticks independently.
+    public static func timedStatus(_ words: String, started: Double?, now: Date) -> String {
+        guard let started, started.isFinite, started > 0 else { return words }
+        let seconds = max(0, now.timeIntervalSince1970 - started / 1000)
+        return "\(words) · \(Int(seconds))s"
+    }
+
     // "read 3 · proposed 1 · 2 steps" from the saved activity, without the cache share; nil when there is nothing to say.
     public static func counts(_ activity: String?) -> String? {
         guard let activity else { return nil }
-        let withoutCache = activity.replacingOccurrences(of: #"(^|\s*·\s*)\d+% cached\s*$"#, with: "", options: .regularExpression)
+        let withoutCache = activity.replacingOccurrences(of: #"(^|\s*·\s*)\d+% cached(?=\s*(?:\n|$))"#, with: "", options: .regularExpression)
         let trimmed = withoutCache.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
     }

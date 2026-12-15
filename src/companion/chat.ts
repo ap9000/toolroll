@@ -198,6 +198,8 @@ export function chatTurnRecord(key: string, seq: number, turn: number, snapshot:
     tools: step.toolCalls.slice(-WATCH_TOOLS).map(tool => ({ label: clip(tool.label, WATCH_LABEL_CHARS), state: tool.state })),
   }));
   const record: Record<string, unknown> = {
+    ...(snapshot.stepStartedAt === undefined ? {} : { stepStartedAt: snapshot.stepStartedAt }),
+    ...(snapshot.automatic ? { automatic: true } : {}),
     k: "turn", thread: key, turn, seq, phase: snapshot.phase, status: clip(snapshot.status, WATCH_STATUS_CHARS),
     text: clip(snapshot.text, WATCH_TEXT_CHARS), steps, done: snapshot.done, ok: snapshot.ok,
   };
@@ -223,7 +225,7 @@ type PhoneCard = { id: number; kind: string; label: string; state: string; lines
 /** An attachment as a read lists it: one of the person's files (`id` its attachment id) or one of the lead's result
  * images (`id` = `evidence:<turn>:<ordinal>`). */
 type PhoneFile = PhoneAttachment & { caption?: string };
-type PhoneMessage = { id: number; role: "operator" | "assistant"; text: string; truncated?: true; createdAt: string; activity: string | null; key?: string; delivery?: Delivery; cards: PhoneCard[];
+type PhoneMessage = { automatic?: true; details?: string[]; id: number; role: "operator" | "assistant"; text: string; truncated?: true; createdAt: string; activity: string | null; key?: string; delivery?: Delivery; cards: PhoneCard[];
   attachments?: PhoneFile[] };
 
 /** Every field a read keeps has a ceiling, so no single field can carry a response past its budget. */
@@ -266,6 +268,8 @@ function boundedCard(card: PhoneCard): PhoneCard {
 function boundedMessage(message: PhoneMessage): PhoneMessage {
   return {
     id: message.id, role: message.role, text: message.text, ...(message.truncated === true ? { truncated: true as const } : {}),
+    ...(message.automatic ? { automatic: true } : {}),
+    ...(message.details?.length ? { details: message.details.slice(-WATCH_STEPS * WATCH_TOOLS).map(line => clip(line, WATCH_LABEL_CHARS)) } : {}),
     createdAt: clip(message.createdAt, READ_LIMITS.createdAt), activity: message.activity === null ? null : clip(message.activity, READ_LIMITS.activity),
     ...(message.key === undefined ? {} : { key: clip(message.key, READ_LIMITS.key) }),
     ...(message.delivery === undefined ? {} : { delivery: { state: message.delivery.state, detail: message.delivery.detail === null ? null : clip(message.delivery.detail, READ_LIMITS.detail) } }),
@@ -487,8 +491,10 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
       const ahead = row !== undefined && queueRows.find(other => other.status === "queued" || other.status === "running") !== row;
       const key = keys.get(message.id);
       const attached = files.get(message.id);
+      const [summary, ...details] = message.activity?.split("\n") ?? [];
       return {
-        id: message.id, role: message.role, text: message.text, createdAt: message.createdAt, activity: message.activity,
+        id: message.id, role: message.role, text: message.text, createdAt: message.createdAt, activity: summary ?? null,
+        ...(message.automatic ? { automatic: true as const } : {}), ...(details.length ? { details } : {}),
         ...(key === undefined ? {} : { key }),
         ...(row === undefined ? {} : { delivery: deliveryOf(row, ahead) }),
         ...(attached === undefined ? {} : { attachments: attached }),
@@ -683,13 +689,20 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
 
     /** Still allowed to see this thread: the device, the approver, and (for a task) the task. */
     const allowed = (): boolean => {
-      try { admit(principal); approverOf(principal); resolveThread(principal, threadParam(params)); return true; }
+      try {
+        admit(principal);
+        const current = approverOf(principal);
+        resolveThread(principal, threadParam(params));
+        return current.name === who.name && current.generation === who.generation && current.ceilingDigest === who.ceilingDigest;
+      }
       catch { return false; }
     };
     const deny = (): void => { stop(); end?.("denied"); };
 
     const snapshotNow = (): void => {
       if (following === null || closed) return;
+      // The pacing timer can outlive the standing checked by the listener.
+      if (!allowed()) { deny(); return; }
       const turn = following.turn;
       const record = chatTurnRecord(resolved.key, ++seq, turn.turn ?? 0, chatSnapshot(turn));
       send(record);
@@ -735,7 +748,9 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
       // A settings change can enable or disable sending without adding a message, even in an empty conversation.
       const lead = leadConfigFor(store, resolved.scope.kind === "project" ? resolved.scope.key : null);
       const now = JSON.stringify([thread === null ? null : threadFingerprint(thread.id, who.name), lead?.provider, lead?.model]);
-      if (fingerprint !== null && now !== fingerprint) send({ k: "changed", thread: resolved.key, seq: ++seq });
+      // The first tick closes the gap between chat.read and attaching this watch.
+      // A write in that gap would otherwise become the silent baseline forever.
+      if (now !== fingerprint) send({ k: "changed", thread: resolved.key, seq: ++seq });
       fingerprint = now;
       if (thread !== null) follow(thread.id);
     };

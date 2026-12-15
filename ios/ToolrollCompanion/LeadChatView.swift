@@ -110,6 +110,8 @@ struct LeadChatView: View {
     @State private var showNewLead = false
     @State private var showNewShell = false
     @State private var terminalUnavailable = false
+    @State private var screenID = UUID()
+    @State private var toolbarHandoff = false
     @State private var handoffTask: String?
     @State private var atBottom = true
     @State private var newReply = false
@@ -164,8 +166,11 @@ struct LeadChatView: View {
                 }
                 if chat.handoffURL != nil {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button { handoffTask = nil; showOpenOnMac = true } label: { Image(systemName: "laptopcomputer") }
+                        Button { toolbarHandoff = true } label: { Image(systemName: "laptopcomputer") }
                             .accessibilityLabel("Open on your Mac")
+                            .confirmationDialog("Open on your Mac", isPresented: $toolbarHandoff, titleVisibility: .visible) {
+                                handoffActions(chat.handoffURL)
+                            } message: { handoffMessage(chat.handoffURL) }
                     }
                 }
             }
@@ -229,13 +234,13 @@ struct LeadChatView: View {
         .environment(\.replaceTaskRoute, { id in path = [.task(id)] })
         .discardingLinks()
         .onAppear {
-            chat.appear()
+            chat.appear(screenID)
             #if DEBUG
             if chat.debugShowThreads { chat.debugShowThreads = false; showThreads = true }
             if chat.debugShowNewLead { chat.debugShowNewLead = false; Task { await chat.loadTeamLeads(); showNewLead = true } }
             #endif
         }
-        .onDisappear { chat.disappear() }
+        .onDisappear { chat.disappear(screenID) }
         .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: max(1, chat.photosLeft), matching: .images, preferredItemEncoding: .current)
         .onChange(of: photoItems) { _, items in
             guard !items.isEmpty else { return }
@@ -342,15 +347,18 @@ struct LeadChatView: View {
             activity.isEligibleForPublicIndexing = false
         }
         .confirmationDialog("Open on your Mac", isPresented: $showOpenOnMac, titleVisibility: .visible) {
-            if let url = handoffURL {
-                Button("Copy link") { UIPasteboard.general.url = url }
-            }
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text(handoffURL == nil
-                 ? "Open Toolroll on your Mac to review this."
-                 : "Your Mac shows this in its Dock as a Handoff icon. Click it to open it in Toolroll, or copy the link.")
-        }
+            handoffActions(handoffURL)
+        } message: { handoffMessage(handoffURL) }
+    }
+
+    @ViewBuilder private func handoffActions(_ url: URL?) -> some View {
+        if let url { Button("Copy link") { UIPasteboard.general.url = url } }
+        Button("OK", role: .cancel) {}
+    }
+
+    private func handoffMessage(_ url: URL?) -> Text {
+        Text(url == nil ? "Open Toolroll on your Mac to review this."
+             : "Click the Handoff icon in your Mac’s Dock or copy the link.")
     }
 
     private var handoffURL: URL? {
@@ -714,7 +722,7 @@ struct LeadChatView: View {
                             .foregroundStyle(ToolrollTheme.muted)
                             .frame(maxWidth: .infinity)
                     }
-                    if items.isEmpty && chat.live == nil {
+                    if items.isEmpty && chat.live == nil && chat.chat?.busy != true {
                         startHint
                     }
                     ForEach(items) { item in
@@ -740,7 +748,7 @@ struct LeadChatView: View {
                         )
                         .id(item.id)
                     }
-                    if chat.live != nil || chat.chat?.busy == true {
+                    if !chat.stale && (chat.live != nil || chat.chat?.busy == true) && chat.live?.done != true {
                         StreamingReply(snapshot: chat.live, leadName: chat.chat?.leadName ?? "Lead")
                             .id("live")
                     }

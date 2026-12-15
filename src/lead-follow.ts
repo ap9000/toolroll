@@ -60,6 +60,11 @@ export function configureLeadFollow(store: Store, who: VerifiedApprover, session
     session.approverGeneration !== who.generation || session.ceilingDigest !== who.ceilingDigest || thread.ceilingDigest !== who.ceilingDigest ||
     !liveBinding(store, who, session.id, thread.id) ||
     who.repos.some(repo => !store.accountCanAccess(who.name, repo))) return false;
+  // A grant owns its inbox, baseline and delivery receipts. Reapplying the
+  // same setting must not make every outstanding stall a first sighting.
+  const previous = grantFor(store, who.name);
+  if (enabled && previous?.enabled && previous.generation === who.generation && previous.session === session.id &&
+      previous.thread === thread.id && JSON.stringify(previous.repos) === JSON.stringify(who.repos)) return true;
   store.recordAction({ at: now.toISOString(), actor: who.name, repo: null, taskId: null, runId: null,
     action: CONFIG, source: 'work', outcome: JSON.stringify({ version: 1, session: session.id, thread: thread.id, generation: who.generation, repos: who.repos, enabled }) });
   return true;
@@ -211,10 +216,12 @@ function observation(store: Store, grant: Grant, now: Date, root: string, extern
     .get(a.rootId, ASSIGNMENT_STATUS_ACTION, ASSIGNMENT_STATUS_BASELINE, followActor(grant.id)) !== undefined;
   const undelivered = !seen && store.handle.prepare("SELECT 1 FROM action_ledger WHERE actor=? AND action=? AND task_id=? AND source='work' AND id>? LIMIT 1")
     .get(grant.actor, `lead update:${grant.id}`, a.rootId, store.serviceCursor(`lead:${grant.id}:events`)) !== undefined;
-  // A stall or skip is always news, even on work untouched since follow began: the lead must act on it.
-  // The per-reader state digest still keeps it to one event per distinct status.
+  // A worker going offline can stall old work without a task write. An already
+  // failed task, though, has a dated transition. Don't replay it on first sight.
   const override = dispatchStallOverride(store, a, grant, now);
-  const action: typeof ASSIGNMENT_STATUS_ACTION | typeof ASSIGNMENT_STATUS_BASELINE = a.state === 'stalled' || override !== undefined || seen || undelivered || changedSince(store, a, since) ? ASSIGNMENT_STATUS_ACTION : ASSIGNMENT_STATUS_BASELINE;
+  const failed = a.primaryAction?.target.decisionId == null && store.getTask(a.activeTaskId)?.state === 'failed';
+  const needsAttention = !failed && (a.state === 'stalled' || override !== undefined);
+  const action: typeof ASSIGNMENT_STATUS_ACTION | typeof ASSIGNMENT_STATUS_BASELINE = needsAttention || seen || undelivered || changedSince(store, a, since) ? ASSIGNMENT_STATUS_ACTION : ASSIGNMENT_STATUS_BASELINE;
   return { assignment: a, action, override };
 }
 
@@ -299,7 +306,9 @@ function wakeUpdates(store: Store, events: readonly AssignmentDeliveryEvent[], r
     receipt?: { outcome: "succeeded" | "failed"; files: string[]; checks: WorkerDoneCheckSummary; runId: number };
   }>();
   for (const event of events) {
-    if ('unavailable' in event || !LEAD_WAKE_STATES.includes(event.assignment.state)) continue;
+    if ('unavailable' in event) continue;
+    // A newer non-waking transition resolves a previous stall on this page.
+    if (!LEAD_WAKE_STATES.includes(event.assignment.state)) { latest.delete(event.assignment.rootId); continue; }
     const a = event.assignment;
     const receipt = receiptsByRoot.get(a.rootId) ?? (a.result?.runId != null ? latestWorkerDoneReceiptForRun(store, a.result.runId) : null);
     latest.set(a.rootId, {
@@ -337,6 +346,10 @@ export function recordLeadFollowFailure(store: Store, error: unknown, now: Date)
 export type LeadFollowInput = {
   store: Store; repos: () => readonly string[]; evidenceRoot: string; clock?: () => Date;
   provider: () => { config: ChatConfig; key: string | null } | null;
+  live?: {
+    begin: (thread: number) => NonNullable<LeadTurnInput["onProgress"]>;
+    end: (thread: number, ok: boolean, progress: NonNullable<LeadTurnInput["onProgress"]>) => void;
+  };
   runTurn?: (input: LeadTurnInput) => Promise<LeadTurnOutcome>;
   subscriptionRunner?: LeadTurnInput['subscriptionRunner']; fetcher?: typeof fetch;
   /** The console's read workers (read-executor.ts): observe's projections run there, off the console's event loop. */
@@ -464,6 +477,12 @@ async function followInbox(input: LeadFollowInput, grant: Grant, clock: () => Da
   if (input.trigger !== "receipt") {
     await sweepIfMovedAsync(store, `lead:${grant.id}:scan`, now, () => observe(input, grant, now));
   }
+  // Leave the page unissued while the person waits. Further changes can
+  // then join it instead of triggering a second reply to a stale page.
+  // openLeadTurn rechecks the backlog atomically at actual admission.
+  if (store.liveLeadTurnFor(grant.actor) || store.handle.prepare(
+    "SELECT 1 FROM lead_queue WHERE approver=? AND status IN ('queued','running') LIMIT 1"
+  ).get(grant.actor)) return false;
   // A burst of one sweep's updates waits (bounded) so it lands on one page.
   if (holdForSweeps(store, grant, clock())) return true;
   const page = leadFollowInbox(store, grant, { consumer: CONSUMER, limit: PAGE }, clock());
@@ -477,7 +496,7 @@ async function followInbox(input: LeadFollowInput, grant: Grant, clock: () => Da
     if (!acked.ok || acked.alreadyAcknowledged) return;
     if (status === null) return settle(store, grant, clock());
     noteDeliveryStatus(store, grant, status, clock());
-    if (turnStopped && authorized(store, grant, input.repos())) store.appendLeadMessage({ thread: grant.thread, turn: null, role: 'assistant', text: status }, clock());
+    if (turnStopped && authorized(store, grant, input.repos())) store.appendLeadMessage({ thread: grant.thread, turn: null, role: 'assistant', text: status, activity: 'Automatic update' }, clock());
   });
   // Transitions that ask nothing of the lead (work started, a check began) are read and acknowledged without a model turn.
   const updates = wakeUpdates(store, batch.events, receiptsByRoot);
@@ -519,10 +538,19 @@ async function wakeTurn(input: LeadFollowInput, grant: Grant, clock: () => Date,
     const provider = input.provider();
     if (!provider) return { state: "blocked", started };
     started = true;
-    const result = await (input.runTurn ?? runLeadTurn)({ store, ...access, ...provider, evidenceRoot: input.evidenceRoot, clock,
-      requestId: request, message: LEAD_FOLLOW_MESSAGE,
+    let progress: LeadTurnInput["onProgress"], result: LeadTurnOutcome | undefined;
+    try {
+      result = await (input.runTurn ?? runLeadTurn)({ store, ...access, ...provider, evidenceRoot: input.evidenceRoot, clock,
+      requestId: request, message: LEAD_FOLLOW_MESSAGE, automatic: true,
+      ...(input.live ? {
+        onAdmitted: () => { progress = input.live!.begin(grant.thread); },
+        onProgress: event => progress?.(event),
+      } : {}),
       context: context(), effort: "low", revalidate: async () => !updateAdmissionPaused(store.raw()) && authorized(store, grant, input.repos()) !== null ? { ok: true as const } : { ok: false as const, reason: "access-changed" as const },
       ...(input.fetcher ? { fetcher: input.fetcher } : {}), ...(input.subscriptionRunner ? { subscriptionRunner: input.subscriptionRunner } : {}) });
+    } finally {
+      if (progress) input.live?.end(grant.thread, result?.ok === true, progress);
+    }
     if (!result.ok && "refused" in result) { noteDeliveryStatus(store, grant, `Crew updates are waiting: ${result.message}`, clock()); return { state: "refused", started }; }
     turn = store.getLeadTurn(result.turn);
   }

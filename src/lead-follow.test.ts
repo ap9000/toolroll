@@ -6,6 +6,7 @@ import { openStore, LEAD_FOLLOW_MESSAGE, type ChatConfig, type Store } from "./s
 import { addApprover, approve, propose } from "./scope.js";
 import { verifyApproverStanding, type VerifiedApprover } from "./principal.js";
 import { fileTaskProposal } from "./proposal.js";
+import { PersonalQueue } from "./lead-queue.js";
 import { register } from "./runner.js";
 import { acquire } from "./claim.js";
 import { mintCoordinator } from "./coordinator.js";
@@ -102,6 +103,46 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     // The status events ride the shared stream; the lead's private batches are gone.
     expect(followEvents().at(-1)).toEqual(["login", "cancelled"]);
     expect(privateBatches()).toBe(0);
+  });
+
+  test("crew changes wait behind a running turn and its queued question, then arrive together", async () => {
+    follow(t0);
+    const opened = store.openLeadTurn({ approver: who.name, session, thread, credentialKey: "fixture", reservedMicrousd: 0,
+      dailyTurns: 100, weeklyCeilingMicrousd: 10_000_000, deadlineMs: 60_000 }, t0);
+    if (!opened.ok) throw Error(opened.reason);
+    const started = store.startLeadTurn(opened.id, t0);
+    if (!started.ok) throw Error("start");
+    const queue = new PersonalQueue(store);
+    const sent = queue.sendOrQueue({ approver: who.name, approverGeneration: who.generation, session, thread,
+      ceilingDigest: who.ceilingDigest, text: "What changed?", context: null, requestId: "a".repeat(32) }, t0);
+    if (sent.kind !== "queued") throw Error("queue");
+    file("first", at(1));
+    store.setTaskState("first", "cancelled", at(1));
+    await pass(at(1));
+    store.finalizeLeadTurn(opened.id, started.generation, { state: "answered", settledMicrousd: 0, tokensIn: 1, tokensOut: 1,
+      message: { text: "Seen.", activity: "" } }, at(1));
+    await pass(at(2));
+    expect(asked).toHaveLength(0);
+    file("second", at(3));
+    store.setTaskState("second", "cancelled", at(3));
+    expect(queue.remove(who.name, sent.row.message, at(3))).toBe("removed");
+    await pass(at(4));
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.context).toContain("first");
+    expect(asked[0]!.context).toContain("second");
+  });
+
+  test("old failures are baselines, a newly failed task still reaches the person", async () => {
+    file("old-failure", at(-10));
+    store.setTaskState("old-failure", "failed", at(-5));
+    follow(t0);
+    await pass(at(1));
+    expect(asked).toHaveLength(0);
+    file("new-failure", at(2));
+    store.setTaskState("new-failure", "failed", at(3));
+    await pass(at(4));
+    expect(asked).toHaveLength(1);
+    expect(asked[0]?.context).toContain("new-failure");
   });
 
   test("work that has not moved since crew updates were turned on is only a baseline", async () => {
@@ -374,6 +415,11 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     expect(followEvents().at(-1)).toEqual(["stall-1", "stalled"]);
 
     // Repeat pass while still offline makes no second turn.
+    await passOffline(at(7));
+    expect(asked).toHaveLength(1);
+
+    // Renewing the same conversation while the condition persists is not news.
+    follow(at(7));
     await passOffline(at(7));
     expect(asked).toHaveLength(1);
 

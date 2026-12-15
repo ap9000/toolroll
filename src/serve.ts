@@ -2503,6 +2503,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     team.start();
     personalQueue.start();
     const runFollow = (trigger: "receipt" | "sweep") => runLeadFollowPass({ store, repos: managedRepos, evidenceRoot, clock, trigger,
+      live: { begin: thread => chatHandlers.beginLiveTurn(thread, {}, true),
+        end: (thread, ok, progress) => chatHandlers.endLiveTurn(thread, ok, progress) },
       provider: () => { const enabled = chatEnablement(); return enabled.ok ? { config: enabled.config, key: enabled.key } : null; },
       fetcher: chatFetcher, ...(options.subscriptionChatRunner ? { subscriptionRunner: options.subscriptionChatRunner } : {}),
       // The scan's projections on a read worker, never on this event loop (lead-follow.ts observe).

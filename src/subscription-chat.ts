@@ -34,7 +34,7 @@ import {
 } from "./converse.js";
 import { resolveChildEnv, run } from "./exec.js";
 import { CLAUDE_NO_TOOLS_ARGS, CLAUDE_SIGNED_OUT, claudeModelArgs, ensureFixedEmptyDir, ensureStaticPromptFile, type CommandRunner } from "./claude-print.js";
-import { claudeStreamReader } from "./lead-progress.js";
+import { claudeStreamReader, geminiStreamReader } from "./lead-progress.js";
 import { resolveExecutable } from "./attest.js";
 import { ALL_CREDENTIAL_ENV } from "./provider.js";
 import { codexHomeDir, isolatedCodexHome, type CodexHome } from "./provider-home.js";
@@ -70,7 +70,7 @@ export type SubscriptionLeadRequest = {
   /** The turn's own deadline: aborting it ends the harness's whole process group. */
   signal?: AbortSignal;
   /** The reply as it is written, cumulative, when the harness can stream it
-   * (Claude). Display only: the finished answer is still parsed whole. */
+   * (Claude and Gemini). Display only: the finished answer is still parsed whole. */
   onText?: (text: string) => void;
   /** Validated user-attached images for the current turn (passed via native multimodal input). */
   images?: readonly LeadImageAttachment[];
@@ -195,7 +195,7 @@ export function composeSubscriptionLeadParts(
     // The model tried host tools as its own tool calls, which the harness refuses, and sometimes then told the operator the
     // project search "wasn't available" (gate run, 2026-09-30). Host tools are requested only through calls.
     "Host tools are not tools you can call yourself here: calling one directly always fails. Request one only by listing it in calls of the JSON object you return. Every AVAILABLE HOST TOOL below (and any ADDITIONAL HOST TOOLS in the message) is available this way; never say one is unavailable. For what a project's files or code say, request get_project_context.",
-    "Return the required JSON object. To request a host tool, append {id, name, argumentsJson} to calls; argumentsJson is the JSON serialization of that tool's argument object.",
+    "Return the required JSON object with text first. To request a host tool, append {id, name, argumentsJson} to calls; argumentsJson is the JSON serialization of that tool's argument object.",
     "The host validates and runs those calls, then gives you another step. When finished, return a non-empty text and an empty calls array.",
     `AVAILABLE HOST TOOLS:\n${deterministicJson(coreTools)}`,
   ].join("\n\n");
@@ -362,7 +362,7 @@ function lastResultLine(stdout: string): string {
   return "";
 }
 
-function genericJsonOutputWithConversation(stdout: string): HarnessOutput & { conversationId: string | null } {
+function genericJsonOutputWithConversation(stdout: string, requireAgyResult = false): HarnessOutput & { conversationId: string | null } {
   let text: string | null = null;
   let conversationId: string | null = null;
   let tokensIn = 0;
@@ -382,10 +382,15 @@ function genericJsonOutputWithConversation(stdout: string): HarnessOutput & { co
     try {
       const obj = JSON.parse(line) as Record<string, unknown>;
       if (obj === null || typeof obj !== "object" || Array.isArray(obj)) continue;
+      if (requireAgyResult && !topLevelEvent(obj)) continue;
       takeConvId(obj["conversation_id"]);
       takeConvId(obj["session_id"]);
       if (obj["event"] === "result" && obj["result"] && typeof obj["result"] === "object") {
         const res = obj["result"] as Record<string, unknown>;
+        if (requireAgyResult && (text !== null || typeof res["response"] !== "string" ||
+            (res["status"] !== undefined && res["status"] !== "" && String(res["status"]).toUpperCase() !== "SUCCESS"))) {
+          return { text: null, conversationId: null, tokensIn: 0, tokensOut: 0, report: null };
+        }
         takeConvId(res["conversation_id"]);
         takeConvId(res["session_id"]);
         if (typeof res["response"] === "string") text = res["response"];
@@ -398,7 +403,8 @@ function genericJsonOutputWithConversation(stdout: string): HarnessOutput & { co
           if (typeof rawOut === "number" && tokenCount(rawOut)) { tokensOut = rawOut; hasOut = true; }
           if (typeof rawCached === "number" && tokenCount(rawCached)) cacheRead = rawCached;
         }
-      } else if (typeof obj["response"] === "string") {
+      } else if (requireAgyResult) continue;
+      else if (typeof obj["response"] === "string") {
         text = obj["response"];
       } else if (typeof obj["result"] === "string") {
         text = obj["result"];
@@ -407,6 +413,7 @@ function genericJsonOutputWithConversation(stdout: string): HarnessOutput & { co
       }
     } catch { /* fall through to whole-output parse */ }
   }
+  if (text === null && requireAgyResult) return { text: null, conversationId: null, tokensIn: 0, tokensOut: 0, report: null };
   if (text === null) text = trimmed;
   // Unwrap a fenced ```json ... ``` reply if the harness wrapped its structured JSON in markdown fences.
   const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(text.trim());
@@ -427,6 +434,27 @@ function genericJsonOutputWithConversation(stdout: string): HarnessOutput & { co
     usageReported,
   };
   return { text, conversationId, tokensIn, tokensOut, report };
+}
+
+/** Unlike agy, Gemini CLI has no final response field in stream mode. Only
+ * the completed transcript with a terminal success may supply an answer. */
+function geminiCliOutput(stdout: string): HarnessOutput {
+  let response = "", complete = false;
+  const invalid = { text: null, tokensIn: 0, tokensOut: 0, report: null };
+  for (const line of stdout.split("\n")) {
+    if (!line.trim()) continue;
+    let event: Record<string, unknown>;
+    try { event = JSON.parse(line); } catch { return invalid; }
+    if (!event || typeof event !== "object" || complete || !topLevelEvent(event)) return invalid;
+    if (event["type"] === "result") {
+      if (event["status"] !== "success") return invalid;
+      complete = true;
+    } else if (event["type"] === "message" && event["role"] === "assistant") {
+      if (event["delta"] !== true || typeof event["content"] !== "string") return invalid;
+      response += event["content"];
+    } else if (event["type"] !== "init" && !(event["type"] === "message" && event["role"] === "user")) return invalid;
+  }
+  return complete ? genericJsonOutput(JSON.stringify({ response })) : invalid;
 }
 
 function genericJsonOutput(stdout: string): HarnessOutput {
@@ -451,6 +479,7 @@ export async function performSubscriptionLeadRequest(
     const images = request.images ?? [];
     const hasImages = images.length > 0;
     const streaming = request.provider === "claude-subscription" && (request.onText !== undefined || hasImages);
+    const geminiPreview = request.provider === "gemini-subscription" && request.onText !== undefined && request.outputSchema === undefined;
     const schema = request.outputSchema ?? subscriptionLeadOutputSchema(request.tools);
     let command: string;
     let args: string[];
@@ -500,7 +529,7 @@ export async function performSubscriptionLeadRequest(
         writeFileSync(policy, GEMINI_LEAD_POLICY, { mode: 0o600 });
         args = [
           "-p", prompt.startsWith("-") ? ` ${prompt}` : prompt,
-          "--output-format", "json",
+          "--output-format", geminiPreview ? "stream-json" : "json",
           ...geminiLeadToolsOff(policy),
           ...(request.model === "default" ? [] : ["-m", request.model]),
         ];
@@ -559,6 +588,7 @@ export async function performSubscriptionLeadRequest(
       maxBuffer: streaming ? RESPONSE_CAP_BYTES * 16 : RESPONSE_CAP_BYTES,
       omitEnv: ALL_CREDENTIAL_ENV,
       processGroup: true,
+      ...(geminiPreview ? { onStdout: geminiStreamReader(command === "gemini" ? "gemini" : "agy", request.onText!, RESPONSE_CAP_BYTES) } : {}),
       ...(request.onText !== undefined && streaming ? { onStdout: claudeStreamReader(request.onText) } : {}),
     });
     // Whether the harness wrote anything at all before its deadline (v158, responsive-chat.md §7.5): a silent one never
@@ -597,7 +627,7 @@ export async function performSubscriptionLeadRequest(
     const output = request.provider === "codex-subscription"
       ? codexOutput(result.stdout)
       : request.provider === "gemini-subscription" || request.provider === "grok-subscription"
-        ? genericJsonOutput(result.stdout)
+        ? (geminiPreview ? (command === "gemini" ? geminiCliOutput(result.stdout) : genericJsonOutputWithConversation(result.stdout, true)) : genericJsonOutput(result.stdout))
         : claudeOutput(streaming ? lastResultLine(result.stdout) : result.stdout, init);
     if (output.text === null) return { ok: false, problem: "malformed-reply" };
     const effectiveReport: ProviderReport | null = output.report === null
@@ -1259,6 +1289,7 @@ function createAgyConversationSession(
         ...(stepInput.request.signal === undefined ? {} : { signal: stepInput.request.signal }),
         maxBuffer: RESPONSE_CAP_BYTES * 8,
         omitEnv: ALL_CREDENTIAL_ENV,
+        ...(stepInput.request.onText === undefined ? {} : { onStdout: geminiStreamReader("agy", stepInput.request.onText, RESPONSE_CAP_BYTES) }),
         processGroup: true,
       });
       if (result.timedOut) return { ok: false, problem: "timeout", quiet: result.stdout.trim() === "", fallbackEligible: false };
@@ -1267,7 +1298,7 @@ function createAgyConversationSession(
         broken = true;
         return { ok: false, problem: `status-${result.code}`, fallbackEligible: resuming };
       }
-      const output = genericJsonOutputWithConversation(result.stdout);
+      const output = genericJsonOutputWithConversation(result.stdout, stepInput.request.onText !== undefined);
       if (output.conversationId !== null) conversationId = output.conversationId;
       if (output.text === null) {
         broken = true;

@@ -198,7 +198,7 @@ export function createLiveReply(shape: ShapeOptions = {}, options: { queued?: bo
         case "tool-result":
           for (const step of steps) {
             const index = step.calls.findIndex(call => call.id === event.id);
-            if (index !== -1) { step.calls[index] = { id: event.id, label: step.calls[index]!.label, ...event.outcome }; break; }
+            if (index !== -1) { step.calls[index] = { id: event.id, label: event.label ?? step.calls[index]!.label, ...event.outcome }; break; }
           }
           break;
         case "text": {

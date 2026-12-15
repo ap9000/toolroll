@@ -220,6 +220,26 @@ describe("the lead's turn", () => {
     });
   });
 
+  test("activity keeps grouped names only for resolved, readable records", async () => {
+    const events: leadProgress.LeadProgress[] = [];
+    store.upsertProject(INSIDE, "Mayhem Spire", T0);
+    const script = scripted([
+      answer([call("get_project_context", { repo: "r1", query: "untrusted query" })]),
+      answer(["in-1", "in-1", "out-1", "in-3"].map(task => call("get_task", { task }))),
+      text("I checked the tasks."),
+    ]);
+    expect(await turn("Check those tasks", script.fetcher, { onProgress: event => events.push(event) })).toMatchObject({ ok: true });
+    const saved = store.listLeadMessages(thread().id, 10).at(-1)?.activity;
+    expect(saved).toContain("Reading Mayhem Spire");
+    expect(saved).not.toContain("untrusted query");
+    expect(saved).toContain("Reading the task: tighten the payout guard ×2");
+    for (const display of [saved, JSON.stringify(events)]) {
+      expect(display).not.toContain("out-1");
+      expect(display).not.toContain(INSIDE);
+      expect(display).not.toContain("digest");
+    }
+  });
+
   test("a loop: two tool steps, then text — steps ledgered, session debited, only text kept", async () => {
     const script = scripted([
       answer([{ type: "text", text: "Let me look." }, call("recap"), call("list_tasks", { repo: "r1" })]),

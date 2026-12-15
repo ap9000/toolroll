@@ -706,7 +706,7 @@ function useTaskThreadChat(controller: ReturnType<typeof useWorkspace>): ThreadC
         <span aria-hidden="true" className="relative z-[1] flex size-6 shrink-0 items-center justify-center rounded-full border border-border bg-card text-[10.5px] font-semibold text-muted-foreground">{message.role === "operator" ? "Y" : (workspace.leadName ?? "Toolroll").slice(0, 1).toUpperCase()}</span>
         <div className="min-w-0 flex-1 pb-5 phone:pb-4">
           <p className="flex min-h-6 flex-wrap items-baseline gap-x-2 text-body leading-6">
-            <span className="font-medium">{message.role === "operator" ? "You" : workspace.leadName ?? "Toolroll"}</span>
+            <span className="font-medium">{message.role === "operator" ? "You" : message.automatic ? "Automatic update" : workspace.leadName ?? "Toolroll"}</span>
             <time dateTime={message.createdAt} className="ml-auto text-xs tabular-nums text-muted-foreground">{threadWhen(message.createdAt)}</time>
           </p>
           <MessageContent className={message.role === "operator" ? "so-thread-mine" : "so-thread-theirs"}>

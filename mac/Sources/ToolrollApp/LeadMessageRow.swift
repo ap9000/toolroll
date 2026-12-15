@@ -293,7 +293,7 @@ struct LeadMessageRow: View {
 
                 VStack(alignment: .leading, spacing: wide ? 8 : 6) {
                     HStack(spacing: 6) {
-                        Text(leadName)
+                        Text(message.automatic == true ? "Automatic update" : leadName)
                             .font(.system(size: wide ? 12 : 11.5, weight: .semibold))
                             .tracking(-0.1)
                             .foregroundStyle(ToolrollPalette.ink)
@@ -306,7 +306,7 @@ struct LeadMessageRow: View {
                     }
                     if let counts = ChatReplyWords.counts(message.activity) {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text(ChatReplyWords.workedLine(replyAt: sentAt, askedAt: RelativeTime.date(askedAt)))
+                            Text(ChatReplyWords.workedLine(replyAt: sentAt, askedAt: message.automatic == true ? nil : RelativeTime.date(askedAt)))
                                 .font(.system(size: 11.5))
                                 .foregroundStyle(ToolrollPalette.muted)
                             DisclosureGroup(isExpanded: $detailsOpen) {

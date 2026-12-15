@@ -23,6 +23,7 @@ struct ChatCardView: View {
     var onDismiss: (() -> Void)? = nil
     var onApprove: (() -> Void)? = nil
     @State private var confirmingStop = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -41,7 +42,9 @@ struct ChatCardView: View {
                     .accessibilityAddTraits(.isHeader)
                 if !typeSize.isAccessibilitySize { Spacer(minLength: 8) }
                 if let word = stateWord {
-                    StatusLabel(word: word.text, tone: word.tone)
+                    Text(word.text)
+                        .font(.caption)
+                        .foregroundStyle(ToolrollTheme.muted)
                         .accessibilityIdentifier(word.tone == .needs ? "chat.card.waiting" : "chat.card.state")
                 }
             }
@@ -60,7 +63,7 @@ struct ChatCardView: View {
                 if let said = card.said, outcomeIsDone == false {
                     Text(said).font(.footnote).foregroundStyle(ToolrollTheme.muted).fixedSize(horizontal: false, vertical: true)
                 }
-                // The state chip already says "Dismissed": a note that only repeats it is left out.
+                // The heading already says "Dismissed": a note that only repeats it is left out.
                 if let note = card.note, !(card.state == "dismissed" && note == "Dismissed.") {
                     Text(note).font(.footnote).foregroundStyle(ToolrollTheme.muted).fixedSize(horizontal: false, vertical: true)
                 }
@@ -73,8 +76,8 @@ struct ChatCardView: View {
         .background(ToolrollTheme.isSystemTheme ? ToolrollTheme.raised : ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .discardingLinks()
         .accessibilityElement(children: .contain)
-        .animation(interactionSpring, value: outcome)
-        .animation(interactionSpring, value: inFlight)
+        .animation(reduceMotion ? nil : interactionSpring, value: outcome)
+        .animation(reduceMotion ? nil : interactionSpring, value: inFlight)
         .confirmationDialog("Stop this task?", isPresented: $confirmingStop, titleVisibility: .visible) {
             Button("Stop task", role: .destructive) { onConfirm?() }
             Button("Cancel", role: .cancel) {}
@@ -110,7 +113,7 @@ struct ChatCardView: View {
     private var controls: some View {
         if card.truncated {
             Button { onOpenOnMac(card.task) } label: { Label("Open on Mac", systemImage: "arrow.up.right") }
-                .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                .buttonStyle(.borderless).frame(minHeight: 44)
                 .font(.subheadline.weight(.semibold)).modifier(ActionLabelFit(wraps: typeSize.isAccessibilitySize))
         } else if pending && !outcomeIsDone {
             VStack(alignment: .leading, spacing: 6) {
@@ -120,20 +123,25 @@ struct ChatCardView: View {
                     actions {
                         primary
                         if let task = card.task {
-                            Button("Open task") { onOpenTask(task) }
-                                .buttonStyle(.borderless)
-                                .font(.subheadline)
+                            Button { onOpenTask(task) } label: {
+                                Text("Open task").frame(minHeight: 44).contentShape(Rectangle())
+                            }
+                            .buttonStyle(.borderless)
+                            .font(.subheadline)
                         }
                     }
                     Spacer(minLength: 0)
                     if let onDismiss {
                         Menu {
+                            if card.canConfirm, let task = card.task {
+                                Button("Open on Mac", systemImage: "laptopcomputer") { onOpenOnMac(task) }
+                            }
                             Button("Dismiss", systemImage: "xmark") { onDismiss() }
                                 .disabled(!canAct || inFlight)
                         } label: {
-                            Image(systemName: "ellipsis")
-                                .font(.body)
-                                .frame(width: 44, height: 44)
+                            Text("More")
+                                .font(.subheadline)
+                                .frame(minWidth: 44, minHeight: 44)
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.borderless)
@@ -174,10 +182,10 @@ struct ChatCardView: View {
                         Text(approval.label)
                     }
                 }
-                .themedProminentForeground()
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.capsule)
+            .buttonStyle(.borderless)
             .font(.subheadline.weight(.semibold))
             .modifier(ActionLabelFit(wraps: typeSize.isAccessibilitySize))
             .disabled(!canAct)
@@ -194,10 +202,10 @@ struct ChatCardView: View {
                         Text(card.actionLabel ?? "Confirm")
                     }
                 }
-                .themedProminentForeground()
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
-            .buttonStyle(.borderedProminent)
-            .buttonBorderShape(.capsule)
+            .buttonStyle(.borderless)
             .font(.subheadline.weight(.semibold))
             .modifier(ActionLabelFit(wraps: typeSize.isAccessibilitySize))
             .disabled(!canAct)
@@ -205,7 +213,7 @@ struct ChatCardView: View {
             .accessibilityHint(card.isStop ? "Asks before stopping." : "Your Mac confirms it as your tap from this \(CompanionDeviceName.current).")
         } else {
             Button { onOpenOnMac(card.task) } label: { Label("Open on Mac", systemImage: "arrow.up.right") }
-                .buttonStyle(.bordered).buttonBorderShape(.capsule)
+                .buttonStyle(.borderless).frame(minHeight: 44)
                 .font(.subheadline.weight(.semibold)).modifier(ActionLabelFit(wraps: typeSize.isAccessibilitySize))
                 .accessibilityHint("This card can't be confirmed from this \(CompanionDeviceName.current).")
         }

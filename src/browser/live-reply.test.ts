@@ -34,6 +34,19 @@ const step = (calls: unknown[], text = "") => ({ tools: calls.map(() => "Reading
 const call = (id: string, state: string, reason?: string) => ({ id, label: "Reading the flows", state, ...(reason === undefined ? {} : { reason }) });
 const rows = () => [...document.querySelectorAll<HTMLLIElement>(".so-live-steps li")];
 
+test("a turn started elsewhere wakes an idle conversation once before its workspace read", async () => {
+  function Idle() {
+    useLiveReply(chat, false, done);
+    return null;
+  }
+  await act(async () => root.render(createElement(Idle)));
+  await emit([], false, { turn: 11, automatic: true });
+  await emit([], false, { turn: 11, text: "Reading" });
+  expect(done).toHaveBeenCalledTimes(1);
+  await emit([], true, { turn: 11 });
+  expect(done).toHaveBeenCalledTimes(2);
+});
+
 test("a step followed by another tool and text stays running until its own success is reported", async () => {
   await emit([step([call("one", "running"), call("two", "succeeded")]), { tools: [], text: "I am still checking." }]);
   expect(rows().map(row => row.dataset.state)).toEqual(["running", "succeeded"]);

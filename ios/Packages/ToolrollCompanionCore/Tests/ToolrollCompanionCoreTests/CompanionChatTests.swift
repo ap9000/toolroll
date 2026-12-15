@@ -454,3 +454,57 @@ func homeDraftTransfer() throws {
     #expect(book.drafts[ChatThread.task("t1").key] == "For the builder")
     #expect(book.homeDraft == nil && book.outbox.isEmpty)
 }
+
+@Test("Reattaching after completion cannot revive a finished reply and the next turn starts immediately")
+func finishedChatWatch() {
+    var state = ChatStreamState(threadKey: "lead")
+    #expect(state.apply(turn("lead", 7, 8, done: true)) == .reread)
+    state.clearLive()
+    state.newStream()
+    #expect(state.apply(turn("lead", 7, 1, text: "late")) == .ignored)
+    #expect(state.apply(turn("lead", 8, 2, text: "next")) == .updated)
+    #expect(state.live?.text == "next")
+}
+
+@Test("A replacement Lead screen, sheet dismissal and background return keep the right watch")
+func chatWatchLifetime() {
+    let first = UUID(), second = UUID()
+    var life = ChatWatchLifetime()
+    life.appeared(first)
+    life.appeared(second)
+    life.disappeared(first)
+    #expect(life.active)
+    life.disappeared(second)
+    #expect(!life.active)
+    life.appeared(second)
+    life.setForeground(false)
+    #expect(!life.active)
+    life.setForeground(true)
+    #expect(life.active)
+}
+
+@Test("Quiet replies recover once, even if reattachment replays the same snapshot")
+func quietChatWatch() {
+    var check = ChatWatchFreshness()
+    let start = ContinuousClock.now
+    func sample(_ second: Int, text: String) -> Bool {
+        check.needsRecovery(busy: true, live: ChatTurnSnapshot(thread: "lead", turn: 2, seq: second,
+            phase: "writing", text: text), now: start + .seconds(second))
+    }
+    #expect(!sample(0, text: "First"))
+    #expect(sample(5, text: "First"))
+    #expect(!sample(12, text: "First"))
+    #expect(!sample(13, text: "Next"))
+    #expect(sample(18, text: "Next"))
+    let idle = check.needsRecovery(busy: false, live: nil, now: start + .seconds(30))
+    #expect(!idle)
+}
+
+@Test("A navigation card shares its task action, while distinct actions and other tasks keep their identities")
+func taskNavigationCard() throws {
+    let data = Data(#"{"id":12,"role":"assistant","text":"Saved","automatic":true,"details":["Read"],"cards":[{"id":1,"kind":"control","task":"a","state":"pending","label":"Task A","lines":["Task A"]},{"id":2,"kind":"task_action","task":"a","state":"pending","label":"Retry","canConfirm":true},{"id":3,"kind":"control","task":"b","state":"pending","label":"Task B"},{"id":4,"kind":"task_action","task":"a","state":"pending","label":"Stop","canConfirm":true}]}"#.utf8)
+    let message = try JSONDecoder().decode(PhoneChatMessage.self, from: data)
+    #expect(message.automatic == true && message.details == ["Read"])
+    #expect(message.visibleCards.map(\.id) == [2, 3, 4])
+    #expect(message.cards.count == 4)
+}

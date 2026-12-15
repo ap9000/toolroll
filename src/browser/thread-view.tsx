@@ -51,7 +51,7 @@ export function threadItemsOf(messages: readonly BrowserMessage[], viewer: strin
   const slots = messages.map(message => message.createdAt).sort();
   return messages.map((message, index) => ({
     kind: "message", key: `lm:${message.id}`, text: message.text, at: slots[index]!, origin: "toolroll",
-    sender: message.role === "operator" ? { kind: "person", name: viewer } : { kind: "lead", leadId: null, name: leadName },
+    sender: message.role === "operator" ? { kind: "person", name: viewer } : { kind: "lead", leadId: null, name: message.automatic ? "Automatic update" : leadName },
     // The page's blocks carry more kinds (a queued state, a question with buttons); its own row draws those.
     blocks: message.blocks.filter(block => block.kind === "paragraph" || block.kind === "list" || block.kind === "code" || block.kind === "steer") as ThreadMessage["blocks"],
     cards: [], attachments: [],

@@ -2,6 +2,7 @@
  * Pure non-HTML chat projections, state types, and constants shared across
  * server/chat, server/live, companion/chat, and engine-api.
  */
+import { displayLeadMessages } from "../lead-display.js";
 import { createHash } from "node:crypto";
 import type { TaskOrigin } from "../task-source.js";
 import type { AssignmentSnapshot } from "../assignment.js";
@@ -117,6 +118,7 @@ export const NOT_STARTED_SESSION = 0;
  * each step's tools in plain words and its text as it is written. Memory
  * only and display only; the saved turn stays the record. */
 export type LiveTurn = {
+  automatic?: boolean;
   steps: LeadLiveStep[];
   done: boolean;
   ok: boolean;
@@ -790,7 +792,7 @@ export function leadBrowserMessages(
   // Queued questions keep their original ids. Pair each answer with the question admitted to its turn.
   const questions = new Map<number | null, string>();
   const order = [...(rows.queue?.values() ?? [])].filter(row => row.status === "queued").map(row => row.message);
-  const messages: BrowserMessage[] = rows.messages.map(message => {
+  const messages: BrowserMessage[] = displayLeadMessages(rows.messages).map(message => {
     const blocks: BrowserReplyBlock[] = message.role === "operator"
       ? (() => {
           if (!message.pending) questions.set(message.turn, message.text);
@@ -814,6 +816,7 @@ export function leadBrowserMessages(
       .map(one => leadProposalCardData(one, rows.pending !== null, rows.decisions.get(typeof one.payload["decision"] === "number" ? one.payload["decision"] : -1) ?? null));
     return {
       id: message.id, role: message.role, text: message.text, blocks,
+      ...(message.automatic ? { automatic: true } : {}),
       activity: message.activity, createdAt: message.createdAt,
       cards,
     };

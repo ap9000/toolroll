@@ -1107,11 +1107,13 @@ private struct LeadThreadView: View {
                                 .id(msg.id)
                             }
                         }
-                        if store.leadChat.busy {
-                            KineticThinkingRow(
-                                provider: "lead",
-                                label: "\(store.leadChat.leadName) is thinking…"
-                            )
+                        if store.leadChat.busy || store.liveLeadTurn != nil {
+                            VStack(alignment: .leading, spacing: 6) {
+                                LeadActivityLine(turn: store.liveLeadTurn)
+                                if let partial = store.liveLeadTurn?.text, !partial.isEmpty {
+                                    Text(partial).textSelection(.enabled)
+                                }
+                            }
                             .padding(.horizontal, 2)
                             .id(LeadMessageRow.thinkingId)
                         }
