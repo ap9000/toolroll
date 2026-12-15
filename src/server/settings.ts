@@ -1,7 +1,6 @@
 import { leadConfigFor, saveSubscriptionLead } from "../project-lead.js";
 import { PASSWORDLESS_OTHERS, PASSWORDLESS_STILL_ASKS, PASSWORDLESS_TRADE, passwordlessSetting, setPasswordless } from "../passwordless.js";
 import { projectCanvas } from "./library.js";
-import { acknowledgeDirectChatCharge, heldDirectChatCharges } from "../agent-thread/chat-spend.js";
 import { forgetOpenRouterKey, keepOpenRouterKey, openRouterKeyConflict, readOpenRouterManagementKey, saveOpenRouterKey } from "../openrouter-key.js";
 import { openRouterCreditsNeedManagementKey } from "../subscription-usage.js";
 import { approveNetworkRequest } from "../agent-network-request.js";
@@ -306,9 +305,6 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       ...view,
       repo: null,
       subagentNames: [...subagentNames.entries()],
-      // Direct Chat charges whose cost wasn't seen: each holds its key until a person accepts it (chat-spend.ts).
-      chatCharges: heldDirectChatCharges(store).map(one => ({ turn: one.turnId, person: one.person, amount: spendUsd(one.reservedMicrousd),
-        source: one.source === "openrouter" ? "OpenRouter key" : `${one.ledgerProvider.charAt(0).toUpperCase()}${one.ledgerProvider.slice(1)} API key`, endedAt: one.endedAt })),
       leadCache: leadCacheReport(store, now, 7),
     };
     return sendScreen(response, 200, settingsViewScreen("Spend", {
@@ -3237,7 +3233,6 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     "settings.skills-change": skillsAct("change"),
     "settings.skills-library": skillsLibraryAct,
     "spend.budget": spendBudget,
-    "spend.chat-charge": spendChatCharge,
     "settings.openrouter-key-keep": openRouterKeyKeep,
     "settings.project-concurrency": projectConcurrency,
     "settings.project-live-view": projectLiveView,
@@ -4358,21 +4353,6 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
       billing: subscription ? "subscription" : "metered",
       available: availableLeadProviders(),
     }));
-  }
-  // Spend → Charges to accept (agent-thread/chat-spend.ts): a Direct Chat turn on a paid key that ended before its cost
-  // was seen holds that key until a person accepts the charge. It counts at what it reserved, never as free. A person's
-  // step-up (the route takes a browser sign-in only: never the lead's token, an agent or the shell's local door); the
-  // password is checked and the charge accepted in the same tick, and the write itself only moves a charge still held.
-  async function spendChatCharge(ctx: HandlerContext): Promise<void> {
-    const { who, response, now, posted } = ctx;
-    const body = readForm(posted, CONSOLE_FORMS.spendChatCharge);
-    const back = (key: "said" | "problem", words: string) => redirect(response, `/spend?${key}=${encodeURIComponent(words)}`);
-    const turn = body.get("turn") ?? "";
-    const held = heldDirectChatCharges(store).find(one => one.turnId === turn);
-    if (held === undefined) return back("problem", "That charge isn't waiting to be accepted any more. Nothing changed.");
-    if (!authenticateApprover(who, body.get("password") ?? "").ok) return back("problem", "That password didn't match. Nothing changed.");
-    if (!acknowledgeDirectChatCharge(store, turn, who.name, now)) return back("problem", "That charge was already accepted. Nothing changed.");
-    return back("said", `Accepted ${spendUsd(held.reservedMicrousd)}. Chats on ${held.source === "openrouter" ? "your OpenRouter key" : "that key"} can run again.`);
   }
   // Two different OpenRouter keys saved (openrouter-key.ts): a person with authority picks which one Toolroll keeps.
   async function openRouterKeyKeep(ctx: HandlerContext): Promise<void> {

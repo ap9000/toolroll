@@ -259,9 +259,7 @@ export function credentialKeyOf(provider: ChatProviderId, key: string): string {
   return createHash("sha256").update(`standing-orders/chat/v1\u0000${provider}\u0000${key}`).digest("hex");
 }
 
-/** Subscription usage has no API credential to fingerprint. The provider
- * identity is sufficient because dollar latches do not apply to zero-cost
- * ledger rows, while switching harnesses still invalidates a live session. */
+/** Bind the session to the subscription provider so switching harnesses ends it. */
 export function subscriptionCredentialKey(provider: SubscriptionChatProviderId): string {
   return credentialKeyOf(provider, "cached-membership-login");
 }

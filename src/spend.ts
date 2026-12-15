@@ -245,16 +245,20 @@ export function spendItems(db: Database, from: string, to: string, readMode: (pr
   }
   // A chat turn that mirrors a project chat's turn is that turn: counted once, as the project chat's. A task's chat
   // counts toward the task's project.
-  for (const row of !any("chat") ? [] : db.prepare(`SELECT created_at AS at, approver, provider, model, settled_microusd, tokens_in, tokens_out, NULL AS project
+  for (const row of !any("chat") ? [] : db.prepare(`SELECT created_at AS at, approver, provider, model, settled_microusd, tokens_in, tokens_out, NULL AS project,
+        reserved_microusd, unknown_spend
       FROM chat_turn WHERE mate_turn IS NULL AND created_at >= ? AND created_at < ?
     UNION ALL SELECT t.created_at, t.approver, COALESCE((SELECT c.provider FROM chat_turn c WHERE c.mate_turn = t.id ORDER BY c.id LIMIT 1), 'lead'),
         (SELECT c.model FROM chat_turn c WHERE c.mate_turn = t.id ORDER BY c.id LIMIT 1), t.settled_microusd, t.tokens_in, t.tokens_out,
-        CASE th.scope_kind WHEN 'project' THEN th.scope_key WHEN 'task' THEN (SELECT r.repo FROM task_ref r WHERE r.external_id = th.scope_key ORDER BY r.id DESC LIMIT 1) END
+        CASE th.scope_kind WHEN 'project' THEN th.scope_key WHEN 'task' THEN (SELECT r.repo FROM task_ref r WHERE r.external_id = th.scope_key ORDER BY r.id DESC LIMIT 1) END,
+        t.reserved_microusd, t.id IN (SELECT mate_turn FROM chat_turn WHERE unknown_spend = 1 AND mate_turn IS NOT NULL)
       FROM mate_turn t LEFT JOIN lead_thread th ON th.id = t.thread WHERE t.created_at >= ? AND t.created_at < ?`).all(from, to, from, to)) {
     const provider = String(row["provider"]);
     const subscription = provider.endsWith("-subscription") && modeOf(provider) === "subscription";
     const settled = count(row["settled_microusd"]);
-    items.push({ at: String(row["at"]), kind: "chat", microusd: subscription ? 0 : settled, source: subscription ? "subscription" : settled === null ? "unpriced" : "reported",
+    const estimate = settled === null || Number(row["unknown_spend"]) === 1;
+    items.push({ at: String(row["at"]), kind: "chat", microusd: subscription ? 0 : settled ?? Number(row["reserved_microusd"]),
+      source: subscription ? "subscription" : estimate ? "estimated" : "reported",
       project: text(row["project"]), person: text(row["approver"]), subagent: null, provider, model: text(row["model"]),
       tokensIn: count(row["tokens_in"]), tokensOut: count(row["tokens_out"]), taskId: null, runId: null, authMode: subscription ? "subscription" : "api-key" });
   }

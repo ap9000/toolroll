@@ -206,13 +206,13 @@ test("while the lead answers: Thinking…, Stop posts the conversation's own sto
 });
 
 test("a refused send keeps the words and says why under the box", async () => {
-  answer = () => new Response(JSON.stringify({ ok: false, said: "Chat is paused until the spend is confirmed." }), { status: 409, headers: { "content-type": "application/json" } });
+  answer = () => new Response(JSON.stringify({ ok: false, said: "The weekly chat limit is reached." }), { status: 409, headers: { "content-type": "application/json" } });
   await mount(workspace());
   await type("Ship it");
   await act(async () => { document.querySelector<HTMLFormElement>("form[data-workspace-composer]")!.requestSubmit(); });
   await settle();
   expect(document.querySelector<HTMLTextAreaElement>("#lead-message")!.value).toBe("Ship it");
-  expect(document.querySelector(".k-composer-err")!.textContent).toBe("Chat is paused until the spend is confirmed.");
+  expect(document.querySelector(".k-composer-err")!.textContent).toBe("The weekly chat limit is reached.");
   expect(document.querySelector("#lead-message")!.getAttribute("aria-invalid")).toBe("true");
 });
 

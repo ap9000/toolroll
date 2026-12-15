@@ -5,13 +5,12 @@
  *
  * - **subscription**: a CLI's own plan login. Unpriced, unrecorded, unchanged.
  * - **priced**: an API key or OpenRouter. Admitted transactionally with the turn's own row (direct_chat_spend): the
- *   unknown-spend hold on that key, the hard monthly budgets read as they are now (reservations count), and the
+ *   hard monthly budgets read as they are now (reservations count), and the
  *   per-run cap the builders' rule requires (operate.ts: a cap is the backstop and, for an agent that can hold one,
  *   what's left of the budget; an agent that can't hold a required cap doesn't run). The prices are pinned from the
  *   same catalogue builders price with (spend.ts priceFor, else the provider's highest listed price). It settles once:
  *   from the agent's own final usage, in the same transaction that reads that usage from its log (so a replay or a
- *   restart can't count it twice); as unknown spend when the turn ended without one (it counts at what it reserved and
- *   holds that key until a person accepts it, as the lead does); released when the agent never started.
+ *   restart can't count it twice); as unknown spend when the turn ended without one (it counts at what it reserved); released when the agent never started.
  * - **untrusted**: an agent signed in its own way (Pi, an ACP agent). Its usage report is never priced. It runs only
  *   where an ACP builder would (invoke.ts): no hard budget covers it and no per-run cap is set.
  *
@@ -47,7 +46,7 @@ export type DirectChatBilling =
     /** The agent can hold a per-run dollar cap (Claude's --max-budget-usd). */
     nativeCap: boolean;
     /** The accounting identity of the key the turn launches with (the lead's for the same key, converse.ts
-     * credentialKeyOf): an unknown charge on it holds the lead and Direct Chat alike. Null when the key isn't known here. */
+     * credentialKeyOf). Null when the key isn't known here. */
     credentialKey: string | null;
   }
   | { kind: "untrusted"; agent: string; model: string };
@@ -149,7 +148,7 @@ export function directChatLaunchSource(agent: string): DirectChatSource {
 
 /** What a turn admitted on a paid or untrusted source carries to its launch. */
 type DirectChatCharge = { turnId: string; trust: "priced" | "untrusted"; capMicrousd: number | null; reservedMicrousd: number };
-type DirectChatRefusal = "turn-changed" | "turn-running" | "held-unknown" | "budget" | "budget-unpriced" | "cap-unenforceable" | "untrusted-budget" | "untrusted-cap";
+type DirectChatRefusal = "turn-changed" | "turn-running" | "budget" | "budget-unpriced" | "cap-unenforceable" | "untrusted-budget" | "untrusted-cap";
 export type DirectChatAdmission = { ok: true; charge: DirectChatCharge | null } | { ok: false; reason: DirectChatRefusal; message: string };
 
 /** What an uncapped priced turn reserves against the budgets until it settles (clamped to what is left of them). */
@@ -195,13 +194,6 @@ export function admitDirectChatTurn(store: Store, input: { turnId: string; threa
       write();
       return { ok: true, charge: { turnId: input.turnId, trust: "untrusted", capMicrousd: null, reservedMicrousd: 0 } };
     }
-    // One hold per key, shared with the lead (store.ts openChatTurn/openLeadTurn read Direct Chat's too): an unknown
-    // charge on this key, the lead's or a chat's, holds it. A charge whose key wasn't known holds its whole source.
-    const held = store.handle.prepare(`SELECT 1 AS hit FROM direct_chat_spend WHERE state = 'unknown' AND acknowledged_at IS NULL
-        AND (credential_key = ? OR (credential_key IS NULL AND source = ? AND ledger_provider = ?) OR (? IS NULL AND source = ? AND ledger_provider = ?))
-      UNION ALL SELECT 1 AS hit FROM chat_turn WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL LIMIT 1`)
-      .get(billing.credentialKey, billing.source, billing.ledgerProvider, billing.credentialKey, billing.source, billing.ledgerProvider, billing.credentialKey);
-    if (held !== undefined) return { ok: false, reason: "held-unknown", message: `An earlier chat on ${sourceWords(billing)} ended before Toolroll could see what it cost. Accept that charge in Settings → Spend, then chat again.` };
     const hold = store.budgetGate(now)({ project: input.repo, person: input.person, subagent: null, agents: [{ provider: billing.ledgerProvider, billing: "api-key" }] });
     if (hold.over !== null && hold.why === "unpriced") return { ok: false, reason: "budget-unpriced", message: `This chat would spend money on ${sourceWords(billing)}, and Toolroll has no prices for ${agentWords(billing.ledgerProvider)} yet, so the budget holds it. Load prices in Settings → Models.` };
     if (hold.over !== null) return { ok: false, reason: "budget", message: `This chat would spend money and ${budgetLabel(hold.over).replace(/^The /, "the ")} budget is used up for ${month}. Raise it in Settings → Spend.` };
@@ -296,7 +288,7 @@ export function settleDirectChatCharge(store: Store, turnId: string, usage: Dire
 
 /**
  * Ends a turn's charge without the agent's final usage, once: "unknown" when the agent may have run (it counts at what
- * it reserved and holds its key until a person accepts it), "released" when it never started. An untrusted turn has
+ * it reserved), "released" when it never started. An untrusted turn has
  * no dollars to hold: it settles unpriced.
  */
 export function endDirectChatCharge(store: Store, turnId: string, how: "unknown" | "released", detail: string, now: Date): boolean {
@@ -318,21 +310,6 @@ export function sweepDirectChatCharges(store: Store, now: Date): number {
   let ended = 0;
   for (const row of open) if (endDirectChatCharge(store, String(row["turn_id"]), "unknown", "Toolroll stopped before this chat's usage was read.", now)) ended += 1;
   return ended;
-}
-
-/** A person accepts an unknown charge: it counts at what it reserved (never as free), and its key is free to chat again. */
-export function acknowledgeDirectChatCharge(store: Store, turnId: string, by: string, now: Date): boolean {
-  const changed = store.handle.prepare(`UPDATE direct_chat_spend SET acknowledged_at = ?, acknowledged_by = ?, settled_microusd = reserved_microusd
-    WHERE turn_id = ? AND state = 'unknown' AND acknowledged_at IS NULL`).run(now.toISOString(), by, turnId);
-  forgetSpendCache(store);
-  return Number(changed.changes) === 1;
-}
-
-/** Charges on hold: unknown spend nobody has accepted yet, newest first. */
-export function heldDirectChatCharges(store: Store): { turnId: string; threadId: string; person: string; source: string; ledgerProvider: string; reservedMicrousd: number; endedAt: string }[] {
-  return store.handle.prepare("SELECT turn_id, thread_id, person, source, ledger_provider, reserved_microusd, ended_at FROM direct_chat_spend WHERE state = 'unknown' AND acknowledged_at IS NULL ORDER BY ended_at DESC").all()
-    .map(row => ({ turnId: String(row["turn_id"]), threadId: String(row["thread_id"]), person: String(row["person"]), source: String(row["source"]), ledgerProvider: String(row["ledger_provider"]),
-      reservedMicrousd: Number(row["reserved_microusd"]), endedAt: String(row["ended_at"]) }));
 }
 
 /** The launch arguments with a turn's per-run cap, or null when this agent can't carry one (it must not start). */

@@ -200,26 +200,6 @@ function SavingsSection({ savings }: { savings: NonNullable<SpendViewData["savin
   </Sec>;
 }
 
-/** Chat charges to accept: a Direct Chat on a paid key that ended before its cost was seen holds that key until a person
- * accepts the charge (it counts at what it reserved). Each accepts on its own, with a step-up (/spend/chat-charge). */
-function ChatChargesSection({ view }: { view: SpendViewData }) {
-  const charges = view.chatCharges ?? [];
-  const facts = view.facts ?? { passwordless: false, remembered: false };
-  const ask = approvalAsk("step-up", facts) === "password";
-  return <Sec id="chat-charges" title="Chat charges to accept" state={each(charges.length, "charge")} data-chat-charges="">
-    <p className="k-note">These chats ended before Toolroll could see what they cost, so chats on that key wait until you accept the charge. Each counts at what it set aside.</p>
-    {charges.map(one => <PostForm key={one.turn} action="/spend/chat-charge" className="spend-lim" data-chat-charge={one.turn}>
-      <input type="hidden" name="turn" value={one.turn} />
-      <div className="spend-lim-h">
-        <span className="spend-lim-l"><span className="spend-lim-t">{one.source}<KChip word="Needs you" tone="needs" /></span><span className="spend-lim-x">{`${one.person}’s chat · ended ${dateWords(one.endedAt)}`}</span></span>
-        <span className="spend-fig">{one.amount}</span>
-        <span className="spend-lim-a"><KButton sm type="submit" label="Accept charge" /></span>
-      </div>
-      {ask ? <KField label="Your password">{({ id }) => <KInput id={id} name="password" type="password" autoComplete="current-password" required />}</KField> : null}
-    </PostForm>)}
-  </Sec>;
-}
-
 /** 7-day Lead prompt-cache hit rate per path/provider/model and cold later steps (from `lead_step`). */
 function LeadCacheSection({ cache }: { cache: NonNullable<SpendViewData["leadCache"]> }) {
   const pct = (rate: number | null) => rate === null ? "—" : `${Math.round(rate * 100)}%`;
@@ -289,7 +269,6 @@ export function SpendView({ view, said, problem }: { view: SpendViewData; said: 
           action: <KLinkButton sm href="#spend-lead-cache" label="Review cache" />,
         }))}
       />
-      {(view.chatCharges ?? []).length === 0 ? null : <ChatChargesSection view={view} />}
       {view.budgets === null ? null : <Sec id="limits" title="Monthly limits" state={monthWords(current)}>
         {problem ? <KNotice>{problem}</KNotice> : said ? <p className="k-note" role="status">{said}</p> : null}
         {rows.map(row => <LimitRow key={row.target} row={row} view={view} current={current} open={openFor(row)} />)}

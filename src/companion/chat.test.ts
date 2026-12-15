@@ -85,21 +85,16 @@ beforeEach(() => {
 afterEach(() => store.close());
 
 describe("chat.send: the order of checks (F6)", () => {
-  test("a real pause points only its owner to the exact browser review, until acknowledged", () => {
+  test("phone chat can send immediately after a crash without a cost review", () => {
     const { chat } = harness();
     const phone = pairPhone("dev-a");
     const opened = store.openChatTurn({ ...CONFIG, credentialKey: subscriptionCredentialKey("claude-subscription"),
       approver: "alex", reservedMicrousd: 0, deadlineMs: 100 }, T0);
     if (!opened.ok || !store.startChatTurn(opened.id, T0).ok) throw Error("turn");
     store.sweepStaleChatTurns(new Date(T0.getTime() + 101));
-    expect(chat.chatRead(phone, { thread: LEAD })).toMatchObject({ costTurn: opened.id, canSend: false });
-    expect(codeOf(() => send(chat, phone, "What changed?", KEY(1)))).toBe("chat_unavailable");
-    if (!addApprover(store, "sam", T0, { name: "alex", token: alexToken }).ok) throw Error("sam");
-    const other = pairPhone("dev-s", "sam");
-    expect(chat.chatRead(other, { thread: LEAD })).not.toHaveProperty("costTurn");
-    expect(store.acknowledgeChatTurn(opened.id, "alex", clock())).toBe(true);
     expect(chat.chatRead(phone, { thread: LEAD })).toMatchObject({ canSend: true });
     expect(chat.chatRead(phone, { thread: LEAD })).not.toHaveProperty("costTurn");
+    expect(send(chat, phone, "What changed?", KEY(1)).message).toBeGreaterThan(0);
   });
 
   test("queue moves require the current conversation and exact waiting order", () => {

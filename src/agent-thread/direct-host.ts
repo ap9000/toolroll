@@ -717,7 +717,7 @@ export class DirectChatHost {
     const now = this.now(), stamp = now.toISOString(), beforeImages = snapshotWorkspaceImages(thread.clonePath), binding = this.bindingOf(thread), beforeTree = binding ? snapshotCloneTree(binding) : null;
     // Spend (chat-spend.ts): a paid or untrusted turn is admitted with its charge in the same write as its row, before
     // its agent starts; a refused one writes nothing. A subscription turn is written as it always was.
-    // An OpenRouter turn's charge is on its key's identity, the lead's for the same key: one hold for both. An ACP agent
+    // An OpenRouter turn's charge is on the same key identity the lead uses. An ACP agent
     // bills as the operator declared for its admitted check's exact agent, runner and model (as an ACP build does,
     // store.ts acpBillingFor), read inside the admission's own transaction, so the declaration admitted is the one used.
     // A Claude or Codex turn bills as its established credential: its plan, or its API key on that key's identity.

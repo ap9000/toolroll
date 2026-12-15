@@ -159,9 +159,9 @@ pub fn available_providers(app: &App) -> Vec<CoordinatorProvider> {
 
 fn provider_issue(data: &LeadChat) -> Option<&str> {
     // The deployed console exposes its own failure copy in this field. Never route
-    // spend reconciliation, expired Toolroll sessions or an agent's reply into this picker.
+    // expired Toolroll sessions or an agent's reply into this picker.
     let words = data.problem.as_deref()?;
-    if data.busy || words.contains("chat is paused") {
+    if data.busy {
         return None;
     }
     [

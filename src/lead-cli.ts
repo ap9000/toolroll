@@ -334,7 +334,7 @@ export async function runLeadCli(input: LeadCliInput): Promise<LeadCliResult> {
       printProposals();
       return;
     }
-    emit({ ok: false, ...("refused" in outcome ? { reason: outcome.refused } : { turn: outcome.turn, reason: outcome.failed, unknownSpend: outcome.unknownSpend }), message: outcome.message });
+    emit({ ok: false, ...("refused" in outcome ? { reason: outcome.refused } : { turn: outcome.turn, reason: outcome.failed, unknownSpend: direct && outcome.unknownSpend }), message: outcome.message });
     say(outcome.message);
   };
 

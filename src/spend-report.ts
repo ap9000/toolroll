@@ -39,7 +39,7 @@ export type SpendRow = {
   modelChosen: string | null;
   modelReported: string | null;
   billing: BillingEvidence;
-  /** Null only for a lead turn's held reservation beyond its requests' own charges (a saved charge, no request). */
+  /** Null for a held reservation or an interrupted subscription request without a billing report. */
   amount: ReportedAmount | null;
   charge: SpendCharge | null;
 };
@@ -110,7 +110,7 @@ export function spendRows(db: Database, from: string, to: string): SpendRow[] {
   }
 
   // One chat request (fleet chat, or one request of a lead turn), as chatTurnAccounting reads it.
-  const chatRequest = (row: Record<string, unknown>): { amount: ReportedAmount; billing: BillingEvidence; charge: SpendCharge | null } => {
+  const chatRequest = (row: Record<string, unknown>): Pick<SpendRow, "amount" | "billing" | "charge"> => {
     const provider = String(row["provider"]);
     const reportedCostUsd = count(row["reported_cost_usd"]);
     const billingReported = row["billing_reported"] === "subscription" || row["billing_reported"] === "api-key" ? row["billing_reported"] : null;
@@ -118,15 +118,16 @@ export function spendRows(db: Database, from: string, to: string): SpendRow[] {
     const amount = chatTurnAmountOf({ provider, settledMicrousd: count(row["settled_microusd"]), unknownSpend, reportedCostUsd, billingReported });
     if (DIRECT_CHAT.has(provider)) {
       // Toolroll sent its own key: billed to it. The settlement is the charge (a held reservation when the cost is unknown).
-      return { amount, billing: "api-key", charge: chargeOf(amount, micro(row["settled_microusd"]), unknownSpend ? "estimated" : "settled") };
+      return { amount, billing: "api-key", charge: chargeOf(amount, micro(row["settled_microusd"]) ?? micro(row["reserved_microusd"]), amount.kind === "unknown" ? "estimated" : "settled") };
     }
     // A subscription harness settles at zero whatever it billed; its own events are the evidence.
     const billing: BillingEvidence = billingReported ?? "unproved";
     const reported = usdMicro(reportedCostUsd);
+    if (unknownSpend && billing === "unproved" && reported === null) return { amount: null, billing, charge: null };
     return { amount, billing, charge: billing === "subscription" ? null : chargeOf(amount, reported, billing === "api-key" ? "reported" : "estimated") };
   };
 
-  for (const row of db.prepare(`SELECT id, created_at, approver, provider, model, model_reported, settled_microusd, unknown_spend, reported_cost_usd, billing_reported
+  for (const row of db.prepare(`SELECT id, created_at, approver, provider, model, model_reported, reserved_microusd, settled_microusd, unknown_spend, reported_cost_usd, billing_reported
       FROM chat_turn WHERE mate_turn IS NULL AND created_at >= ? AND created_at < ? ORDER BY id`).all(from, to)) {
     const request = chatRequest(row);
     rows.push({ ref: `chat_turn:${Number(row["id"])}`, at: String(row["created_at"]), source: "chat", role: "chat", project: null, person: text(row["approver"]), subagent: null,
@@ -152,7 +153,7 @@ export function spendRows(db: Database, from: string, to: string): SpendRow[] {
   const turns = new Map<number, { at: string; person: string | null; project: string | null; settled: number | null; provider: string | null; model: string | null; charged: number; unknown: boolean }>();
   // The month's turns (mate_turn_created), each thread by its key; a task thread's project resolved once per task.
   let until: string | null = null;
-  for (const row of db.prepare(`SELECT t.id, t.created_at, t.approver, t.settled_microusd, th.scope_kind, th.scope_key,
+  for (const row of db.prepare(`SELECT t.id, t.created_at, t.approver, COALESCE(t.settled_microusd, t.reserved_microusd) AS settled_microusd, th.scope_kind, th.scope_key,
         MAX(t.deadline_at, COALESCE(t.finished_at, t.created_at), t.created_at) AS until
       FROM mate_turn t LEFT JOIN lead_thread th ON th.id = t.thread WHERE t.created_at >= ? AND t.created_at < ? ORDER BY t.id`).all(from, to)) {
     const project = row["scope_kind"] === "project" ? text(row["scope_key"]) : row["scope_kind"] === "task" && row["scope_key"] != null ? taskRepo(String(row["scope_key"])) : null;
@@ -171,7 +172,7 @@ export function spendRows(db: Database, from: string, to: string): SpendRow[] {
     turn.provider ??= String(row["provider"]);
     turn.model ??= text(row["model"]);
     turn.charged += micro(row["settled_microusd"]) ?? 0;
-    if (request.amount.kind === "unknown") turn.unknown = true;
+    if (request.amount?.kind === "unknown") turn.unknown = true;
     rows.push({ ref: `chat_turn:${Number(row["id"])}`, at: turn.at, source: "lead", role: "lead", project: turn.project, person: turn.person, subagent: null,
       taskId: null, runId: null, provider: String(row["provider"]), modelChosen: text(row["model"]), modelReported: text(row["model_reported"]), ...request });
   }
@@ -344,7 +345,7 @@ export function spendReportCsv(rows: readonly SpendRow[], subagentNames: Map<num
   const head = ["time_utc", "source", "role", "project", "person", "subagent", "task", "run", "provider", "model", "model_reported", "billing", "amount_kind", "api_usd", "usage_usd", "charge_usd", "charge_basis"];
   const lines = rows.map(row => [
     row.at, row.source, row.role, row.project, row.person, row.subagent === null ? null : subagentNames.get(row.subagent) ?? row.subagent, row.taskId, row.runId,
-    row.provider, row.modelChosen, row.modelReported, row.billing, row.amount?.kind ?? "held",
+    row.provider, row.modelChosen, row.modelReported, row.billing, row.amount?.kind ?? (row.charge === null ? "unreported" : "held"),
     row.amount?.kind === "api" ? dollars(row.amount.microusd) : null,
     row.amount?.kind === "subscription" && row.amount.reportedUsd !== null ? row.amount.reportedUsd.toFixed(6) : null,
     dollars(row.charge?.microusd ?? null), row.charge?.basis ?? null,

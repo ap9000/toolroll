@@ -1,5 +1,5 @@
-/** Direct Chat spend (chat-spend.ts): the billing decision per turn; admission before spawn (budgets, caps, unknown-spend
- * holds, untrusted agents), with the charge written with the turn or not at all; exactly-once settlement across log
+/** Direct Chat spend (chat-spend.ts): the billing decision per turn; admission before spawn (budgets, caps,
+ * untrusted agents), with the charge written with the turn or not at all; exactly-once settlement across log
  * replay and restart; stop/crash/launch-failure accounting; the spend ledger and Spend page reading chat; and two
  * stores racing for the last of a budget. Paid Direct Chat doesn't exist yet, so the host is driven through its
  * billing-source seam with fake agents, as the other host tests do. */
@@ -12,7 +12,7 @@ import { spendItems, monthOf } from "../spend.js";
 import { spendRows } from "../spend-report.js";
 import { openStore, type Store } from "../store.js";
 import { FakeCustody, cleanTempDirs, makeGitRepo, mkTempDir } from "./_test-kit.js";
-import { acknowledgeDirectChatCharge, admitDirectChatTurn, directChatAuthModeOf, directChatBillingOf, directChatCapArgs, directChatLaunchModel, directChatLaunchSource, heldDirectChatCharges, type DirectChatSource } from "./chat-spend.js";
+import { admitDirectChatTurn, directChatAuthModeOf, directChatBillingOf, directChatCapArgs, directChatLaunchModel, directChatLaunchSource, type DirectChatSource } from "./chat-spend.js";
 import { DirectChatHost } from "./direct-host.js";
 
 const T0 = new Date("2026-12-02T12:00:00.000Z");
@@ -268,11 +268,10 @@ describe("Direct Chat through the host", () => {
       expect(host.getThread("alex", made.thread.id)!.turns[0]!.status).toBe("completed");
       expect(charge(store, made.turn.id)).toMatchObject({ state: "settled", cost_basis: "unpriced", settled_microusd: null, tokens_in: null, tokens_out: null });
       expect(chatItems(store)).toMatchObject([{ microusd: null, source: "unpriced", provider: "pi", authMode: "agent-login" }]);
-      expect(heldDirectChatCharges(store)).toEqual([]);
     } finally { host.close(); store.close(); }
   });
 
-  test("a stopped turn is unknown spend: it counts at its reservation and holds the key until a person accepts it", async () => {
+  test("a stopped turn counts at its reservation without blocking the next chat", async () => {
     const { root, repo, store } = world();
     const { host, spawned } = hostOf(store, root, () => "api-key");
     try {
@@ -281,15 +280,9 @@ describe("Direct Chat through the host", () => {
       expect(host.stopThread("alex", made.thread.id).ok).toBe(true);
       expect(charge(store, made.turn.id)).toMatchObject({ state: "unknown", settled_microusd: null, end_detail: "Stopped before the agent said what it used." });
       expect(chatItems(store)).toMatchObject([{ microusd: 2_000_000, source: "estimated" }]);
-      // Another chat on the same key — another thread — waits for a person.
-      const next = await start(host, repo, "codex", "gpt-6-astra", "7");
-      expect(next.ok).toBe(false); if (!next.ok) expect(next.error).toMatch(/earlier chat on your Codex API key ended before Toolroll could see what it cost/);
-      expect(spawned).toHaveLength(1);
-      expect(heldDirectChatCharges(store)).toMatchObject([{ turnId: made.turn.id, reservedMicrousd: 2_000_000 }]);
-      expect(acknowledgeDirectChatCharge(store, made.turn.id, "alex", T0)).toBe(true);
-      expect(acknowledgeDirectChatCharge(store, made.turn.id, "alex", T0)).toBe(false);
-      expect(charge(store, made.turn.id)).toMatchObject({ state: "unknown", acknowledged_by: "alex", settled_microusd: 2_000_000 });
-      expect((await start(host, repo, "codex", "gpt-6-astra", "8")).ok).toBe(true);
+      expect((await start(host, repo, "codex", "gpt-6-astra", "7")).ok).toBe(true);
+      expect(spawned).toHaveLength(2);
+      expect(charge(store, made.turn.id)).toMatchObject({ state: "unknown", acknowledged_by: null, settled_microusd: null });
     } finally { host.close(); store.close(); }
   });
 
@@ -312,6 +305,9 @@ describe("Direct Chat through the host", () => {
       hostB.reconcileRunningTurns();
       expect(charge(storeB, second.turn.id)).toMatchObject({ state: "unknown", end_detail: "Toolroll stopped before this chat's usage was read." });
       expect(chatItems(storeB).map(item => item.microusd)).toEqual([2_000_000, 2_000_000]);
+      expect(spendRows(storeB.handle, MONTH.from, MONTH.to).map(r => r.charge)).toEqual(Array(2).fill({ microusd: 2_000_000, basis: "estimated" }));
+      storeB.setBudget({ scope: "installation", key: "", limitMicrousd: 4_000_000, hardStop: true }, "alex", T0);
+      expect(await start(hostB, repo, "codex", "gpt-6-astra", "d")).toMatchObject({ ok: false, error: expect.stringContaining("budget is used up") });
     } finally { hostB.close(); storeB.close(); }
   });
 
@@ -329,6 +325,28 @@ describe("Direct Chat through the host", () => {
 });
 
 describe("two turns racing for the last of a budget", () => {
+  test("fleet reservations survive a crash and count once across connections, until the real limits are reached", () => {
+    const { file, store: a } = world();
+    const b = openStore(file);
+    try {
+      a.setBudget({ scope: "installation", key: "", limitMicrousd: 1_000_000, hardStop: true }, "alex", T0);
+      const args = { provider: "anthropic-api" as const, credentialKey: "api", model: "m", approver: "alex",
+        reservedMicrousd: 500_000, dailyTurns: 2, weeklyCeilingMicrousd: 1_000_000, deadlineMs: 1 };
+      const later = new Date(T0.getTime() + 2);
+      const first = a.openChatTurn(args, T0);
+      if (!first.ok || !a.startChatTurn(first.id, T0).ok) throw Error("dispatch");
+      expect(a.sweepStaleChatTurns(later)).toBe(1);
+      expect(b.monthSpendCached(later).items).toMatchObject([{ source: "estimated", microusd: 500_000 }]);
+      expect(spendRows(b.handle, MONTH.from, MONTH.to)).toMatchObject([{ amount: { kind: "unknown" }, charge: { microusd: 500_000, basis: "estimated" } }]);
+      expect(b.openChatTurn({ ...args, dailyTurns: 1 }, later)).toMatchObject({ reason: "daily-cap" });
+      expect(b.openChatTurn({ ...args, weeklyCeilingMicrousd: 500_000 }, later)).toMatchObject({ reason: "over-budget" });
+      expect(a.openChatTurn(args, later).ok).toBe(true);
+      expect(b.openChatTurn({ ...args, approver: "bea", credentialKey: "other" }, later)).toMatchObject({ reason: "monthly-budget" });
+      expect(b.chatWeeklySpendMicrousd("api", later)).toBe(1_000_000);
+      expect(b.monthSpend(later).budgets[0]?.spentMicrousd).toBe(1_000_000);
+    } finally { a.close(); b.close(); }
+  });
+
   test("one is admitted and the other refused, though the loser's store read the month a moment before", () => {
     const { file, repo, store: a } = world();
     const b = openStore(file);

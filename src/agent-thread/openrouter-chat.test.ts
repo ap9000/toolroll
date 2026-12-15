@@ -186,7 +186,6 @@ describe("billing", () => {
       appendFileSync(spawned[0]!.logPath, `${started("sess-9")}\n${JSON.stringify({ type: "turn.completed" })}\n`);
       host.drainRunningTurnLogs(); custody.rows.clear(); host.reconcileRunningTurns();
       expect(charge(store, made.turn.id)).toMatchObject({ state: "unknown", session_in: null });
-      store.handle.prepare("UPDATE direct_chat_spend SET acknowledged_at = ?, acknowledged_by = 'alex', settled_microusd = reserved_microusd WHERE turn_id = ?").run(T0.toISOString(), made.turn.id);
       const next = async (id: string, input: number, output: number) => {
         const sent = await host.sendMessage({ owner: "alex", threadId: made.thread.id, requestId: hex(id), prompt: `turn ${id}` });
         if (!sent.ok || !("turn" in sent)) throw new Error("not sent");
@@ -198,18 +197,18 @@ describe("billing", () => {
       expect(await next("7", 5_000, 400)).toMatchObject({ resumed_session: "sess-9", tokens_in: 5_000, tokens_out: 400 });
       // A total below the last one started again: the whole total.
       expect(await next("8", 3_000, 100)).toMatchObject({ tokens_in: 3_000, tokens_out: 100 });
-      // The same total again: nothing new reported, so unknown spend (it holds the key), never $0.
+      // The same total again: nothing new reported, so unknown spend, never $0.
       expect(await next("9", 3_000, 100)).toMatchObject({ state: "unknown" });
     } finally { host.close(); store.close(); }
   });
 
-  test("one hold per key, shared with the lead: a chat's unknown charge holds the lead, a lead's holds the chat, and holds follow the key when it's adopted", async () => {
+  test("an unknown charge on a shared key blocks neither the lead nor Direct Chat and stays with the original key", async () => {
     const { root, repo, store } = world();
     const OTHER = "sk-or-v1-chat-other-111111111111111111111";
     let key = KEY;
     const { host, spawned, custody } = hostOf(store, root, () => key);
     const lead = (k: string) => store.openChatTurn({ approver: "alex", credentialKey: openRouterCredentialKey(k), provider: "openrouter-api", model: "deepseek/deepseek-v4", reservedMicrousd: 1, dailyTurns: 50, weeklyCeilingMicrousd: 10_000_000, deadlineMs: 60_000 }, T0);
-    const leadHold = (k: string) => Number(store.handle.prepare(`INSERT INTO chat_turn (approver, credential_key, provider, model, state, created_at, reserved_microusd, unknown_spend, failure_reason)
+    const unknownLead = (k: string) => Number(store.handle.prepare(`INSERT INTO chat_turn (approver, credential_key, provider, model, state, created_at, reserved_microusd, unknown_spend, failure_reason)
       VALUES ('bea', ?, 'openrouter-api', 'openai/gpt-6', 'failed', ?, 500000, 1, 'unknown-spend')`).run(openRouterCredentialKey(k), T0.toISOString()).lastInsertRowid);
     try {
       // A chat on KEY stops without usage: unknown spend, on KEY's identity.
@@ -218,33 +217,20 @@ describe("billing", () => {
       appendFileSync(spawned[0]!.logPath, `${JSON.stringify({ type: "turn.completed" })}\n`);
       host.drainRunningTurnLogs(); custody.rows.clear(); host.reconcileRunningTurns();
       expect(charge(store, made.turn.id)).toMatchObject({ state: "unknown", credential_key: openRouterCredentialKey(KEY) });
-      // The lead on the same key is held; on another key it isn't.
-      expect(lead(KEY)).toEqual({ ok: false, reason: "latched" });
-      const free = lead(OTHER);
-      expect(free.ok).toBe(true);
-      if (free.ok) store.handle.prepare("UPDATE chat_turn SET state = 'answered' WHERE id = ?").run(free.id);
-      // The other way: a lead turn's unknown cost on OTHER holds a chat on OTHER, and Direct Chat on KEY is held by its own.
-      leadHold(OTHER);
+      expect(lead(KEY).ok).toBe(true);
+      unknownLead(OTHER);
       key = OTHER;
-      const held = await host.sendMessage({ owner: "alex", threadId: made.thread.id, requestId: hex("b"), prompt: "Two" });
-      expect(held).toMatchObject({ ok: false, error: expect.stringMatching(/ended before Toolroll could see what it cost/) });
-      key = KEY;
-      expect(await host.sendMessage({ owner: "alex", threadId: made.thread.id, requestId: hex("c"), prompt: "Three" })).toMatchObject({ ok: false });
+      expect(await host.sendMessage({ owner: "alex", threadId: made.thread.id, requestId: hex("b"), prompt: "Two" })).toMatchObject({ ok: true });
     } finally { host.close(); }
 
-    // The lead's old key file holds a different key: the fold keeps the stored one and moves holds there, both kinds.
+    // The lead's old key file holds a different key: the fold keeps the stored one and leaves the historical charges alone.
     const home = mkTempDir(dirs, "dc-or-home-"), configDir = mkTempDir(dirs, "dc-or-config-");
     const STORED = "sk-or-v1-chat-stored-22222222222222222222";
     saveOpenRouterKey(STORED, home);
     writeFileSync(join(configDir, "chat-key-openrouter-api"), `${KEY}\n`, { mode: 0o600 });
     adoptLeadOpenRouterKey(store, { configDir, home, env: {} });
     const moved = store.handle.prepare("SELECT credential_key FROM direct_chat_spend WHERE state = 'unknown'").all().map(row => row["credential_key"]);
-    expect(moved).toEqual([openRouterCredentialKey(STORED)]);
-    expect(lead(STORED)).toEqual({ ok: false, reason: "latched" });
-    const after = hostOf(store, root, () => STORED);
-    try {
-      const chat = await after.host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: hex("d"), repo, provider: "openrouter", modelId: "deepseek/deepseek-v4", prompt: "Four" });
-      expect(chat).toMatchObject({ ok: false, error: expect.stringMatching(/ended before Toolroll could see what it cost/) });
-    } finally { after.host.close(); store.close(); }
+    expect(moved).toEqual([openRouterCredentialKey(KEY)]);
+    store.close();
   });
 });

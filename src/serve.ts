@@ -1755,7 +1755,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // failed turn that saved no message of its own says why in the thread, until the next reply starts.
     const lastTurn = thread === null ? null : latestLeadTurnOfThread(store, thread.id);
     const failure = lastTurn !== null && lastTurn.state === "failed" && lastTurn.failureReason !== "taken-back" && !messages.some(one => one.role === "assistant" && one.turn === lastTurn.id)
-      ? leadFailureText(lastTurn.failureReason, store.leadTurnCostUnconfirmed(lastTurn.id), lastTurn.failureDetail ?? null) : null;
+      ? leadFailureText(lastTurn.failureReason, lastTurn.failureDetail ?? null) : null;
     return {
       failure,
       thread: thread?.id ?? null,

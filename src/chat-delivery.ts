@@ -774,7 +774,7 @@ export async function processChatEvent(
       plan(
         [
           {
-            text: leadFailureText(turn?.failureReason ?? null, turn != null && store.leadTurnCostUnconfirmed(turn.id), turn?.failureDetail ?? null),
+            text: leadFailureText(turn?.failureReason ?? null, turn?.failureDetail ?? null),
           },
         ],
         nowOf(options),
@@ -893,7 +893,7 @@ async function processTelegramChatEvent(options: ChatDeliveryOptions): Promise<b
     tg.bindTurn(row.id, session, turnId);
     if (turn.state === "queued" || turn.state === "running") { await requeue("replayed:running"); return; }
     if (turn.state !== "answered") {
-      await tg.notify(row, leadFailureText(turn.failureReason, store.leadTurnCostUnconfirmed(turn.id), turn.failureDetail ?? null));
+      await tg.notify(row, leadFailureText(turn.failureReason, turn.failureDetail ?? null));
       finish({ state: "failed", outcome: chatOutcome.replayedFailed(turn.failureReason) });
       tg.report.refused++;
       return;

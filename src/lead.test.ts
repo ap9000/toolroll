@@ -11,10 +11,6 @@ import { settleWithCache } from "./converse.js";
 import { retentionPlan, sweepRetention } from "./retention.js";
 import { searchMemory } from "./project-memory.js";
 import { LEAD_QUEUE_EXPIRY_MS, LEAD_QUEUE_MAX_MESSAGES, PersonalQueue, type LeadQueueContext } from "./lead-queue.js";
-import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
-import { ActionReviewView } from "./browser/views/pages-extra-view.js";
-import { chatMoney } from "./server/chrome-helpers.js";
 import { leadFailureText } from "./lead.js";
 import { activitySummary, runLeadTurn, historyFor, LEAD_ABORT_GRACE_MS, LEAD_CHANNEL_COPY, LEAD_FAILURE_COPY, LEAD_REFUSAL_COPY } from "./lead.js";
 import { NOTHING_ATTACHED, deliverableClaim } from "./reply-shape.js";
@@ -566,7 +562,7 @@ describe("the lead's turn", () => {
     });
     if (cutoffOut.ok || "refused" in cutoffOut) throw new Error("expected failed turn");
     expect(store.getLeadTurn(cutoffOut.turn)).toMatchObject({ state: "failed", failureReason: "max-tokens", tokensIn: 150, tokensOut: 8_000 });
-    expect(store.latchedChatTurns(CREDENTIAL)).toEqual([]);
+    expect(store.recentChatTurns("alex").some(t => t.unknownSpend)).toBe(false);
     expect(store.listLeadMessages(cutoffThread.id, 10).filter(m => m.role === "assistant")).toEqual([]);
     expect(leadFailureText("max-tokens")).toMatch(/cut off.*(continue|retry)/i);
 
@@ -605,11 +601,11 @@ describe("the lead's turn", () => {
     if (refusalOut.ok || "refused" in refusalOut) throw new Error("expected failed turn");
     expect(refusalOut.message).not.toContain("Partial sensitive text");
     expect(store.getLeadTurn(refusalOut.turn)).toMatchObject({ state: "failed", failureReason: "refusal", tokensIn: 120, tokensOut: 30 });
-    expect(store.latchedChatTurns(CREDENTIAL)).toEqual([]);
+    expect(store.recentChatTurns("alex").some(t => t.unknownSpend)).toBe(false);
     expect(store.listLeadMessages(refusalThread.id, 10).filter(m => m.role === "assistant")).toEqual([]);
     expect(leadFailureText("refusal")).toMatch(/declined/i);
 
-    // 4. refusal with empty content array ([]): must NOT fail as bad-content / unknownSpend latch.
+    // 4. refusal with empty content array ([]): must NOT fail as bad-content / unknownSpend.
     const refusalEmptyScript = scripted([
       json({
         type: "message",
@@ -625,7 +621,7 @@ describe("the lead's turn", () => {
       unknownSpend: false,
       message: expect.stringMatching(/declined/i),
     });
-    expect(store.latchedChatTurns(CREDENTIAL)).toEqual([]);
+    expect(store.recentChatTurns("alex").some(t => t.unknownSpend)).toBe(false);
 
     // 5. OpenRouter finish_reason "length" and "content_filter" map to the same cut-off / declined outcomes.
     const orCutoff = await turn("long answer", scripted([
@@ -833,7 +829,6 @@ describe("the lead's turn", () => {
     expect(store.getLeadSession(live.id)?.spentMicrousd).toBe(0);
     expect(store.chatWeeklySpendMicrousd(credential, clock())).toBe(0);
     expect(store.raw().prepare("SELECT provider FROM chat_turn WHERE mate_turn = ? ORDER BY id").all(outcome.turn).map(row => row["provider"])).toEqual(["codex-subscription", "codex-subscription"]);
-    expect(store.latchedChatTurns(credential)).toEqual([]);
     expect(store.chatTurnsToday("alex", clock())).toBe(1);
   });
   // v140 (docs/plans/evals-nightly.md B1): each request's row keeps what its provider itself reported — exact model,
@@ -843,7 +838,8 @@ describe("the lead's turn", () => {
     const config: ChatConfig = { ...CONFIG, provider: "gemini-subscription", model: "gemini-4-neon", weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 };
     const proven = mode === "sweep" || mode === "timeout";
     let late: (() => boolean) | undefined;
-    await runLeadTurn({ store, who, session: session(0, "alex", credential), thread: thread(), config, key: null,
+    const live = session(0, "alex", credential);
+    await runLeadTurn({ store, who, session: live, thread: thread(), config, key: null,
       message: "Check the latest results", automatic: true, updateTasks: ["in-1"], clock,
       subscriptionRunner: async request => {
         late = request.onKeyFreeGeminiDispatch;
@@ -854,7 +850,9 @@ describe("the lead's turn", () => {
     expect(late?.()).toBe(false);
     expect(store.handle.prepare("SELECT state, billing_reported, settled_microusd, unknown_spend FROM chat_turn").get())
       .toMatchObject({ state: "failed", billing_reported: proven ? "subscription" : null, settled_microusd: proven ? 0 : null, unknown_spend: proven ? 0 : 1 });
-    expect(store.latchedChatTurns(credential)).toHaveLength(proven ? 0 : 1);
+    expect(await runLeadTurn({ store, who, session: live, thread: thread(), config, key: null, message: "Try again", clock,
+      subscriptionRunner: async () => ({ ok: true, answer: { text: "Ready.", calls: [], tokensIn: 1, tokensOut: 1, reportedCostMicrousd: null, billingReported: "subscription" } }) }))
+      .toMatchObject({ ok: true, settledMicrousd: 0 });
   });
 
   test("each request keeps what its provider reported; API dollars, subscription usage and unknown stay apart", async () => {
@@ -1691,7 +1689,9 @@ describe("the lead's turn", () => {
       const row = store.getLeadTurn(outcome.turn)!;
       // Unknown cost settles the reservation itself: never more than it, never past the session's ceiling.
       expect(row.settledMicrousd).toBe(row.reservedMicrousd);
+      expect(store.getLeadSession(live.id)!.spentMicrousd).toBe(row.reservedMicrousd);
       expect(store.getLeadSession(live.id)!.spentMicrousd).toBeLessThanOrEqual(live.ceilingMicrousd);
+      expect(await turn("try again", scripted([]).fetcher, { session: live })).toMatchObject({ ok: false, refused: "session-exhausted" });
     });
     test("an explicit null cache count is malformed usage (unknown cost), never zero", async () => {
       const script = scripted([answer([{ type: "text", text: "hi" }], { input_tokens: 10, cache_creation_input_tokens: null, cache_read_input_tokens: null, output_tokens: 5 })]);
@@ -1706,41 +1706,6 @@ describe("the lead's turn", () => {
       expect(await turn("look", script.fetcher)).toMatchObject({ ok: true });
       expect(script.bodies[2]).toContain("You have searched 3 times this reply");
       expect(findLeadTools("sweeps").map(one => one.name)).toEqual(expect.arrayContaining(["propose_sweep", "get_sweep", "propose_sweep_cancel"]));
-    });
-    test("the person paused by an unknown cost is told to confirm it, and the confirmation names the reply's real charge", async () => {
-      const live = session(700_000);
-      const outcome = await turn("hello", overReporting().fetcher, { session: live });
-      if (outcome.ok || !("failed" in outcome) || outcome.failed !== "over-reservation") throw new Error("expected the over-reservation path: " + JSON.stringify(outcome));
-      expect(store.leadTurnCostUnconfirmed(outcome.turn)).toBe(true);
-      // Replayed later (a restart, a channel delivery retry): the same true words while the cost is unconfirmed.
-      expect(leadFailureText("over-reservation", true)).toBe(LEAD_FAILURE_COPY.overReserved);
-      expect(leadFailureText("timeout", true)).toBe("The reply took too long and was stopped. Its cost isn't known, so chat is paused. Confirm the cost on the Chat page to turn chat back on.");
-      expect(leadFailureText("timeout", true)).not.toContain("Nothing it proposed was kept");
-      const reply = store.getLeadTurn(outcome.turn)!;
-      const stepRow = store.handle.prepare("SELECT id FROM chat_turn WHERE mate_turn = ? AND unknown_spend = 1").get(outcome.turn) as { id: number };
-      expect(store.leadTurnOfStep(stepRow.id)?.id).toBe(reply.id);
-      // The page's body (its frame is drawn around it when it is served).
-      const step = store.getChatTurn(stepRow.id)!;
-      const leadTurn = store.leadTurnOfStep(stepRow.id);
-      const replyCharge = leadTurn === null ? null : leadTurn.settledMicrousd ?? leadTurn.reservedMicrousd;
-      const page = renderToStaticMarkup(createElement(ActionReviewView, {
-        view: {
-          kind: "action-review",
-          mode: "chat-ack",
-          turnId: step.id,
-          provider: step.provider,
-          model: step.model,
-          failureReason: step.failureReason ?? "failed",
-          replyChargeWords: replyCharge === null ? null : chatMoney(replyCharge),
-          reservedWords: chatMoney(step.reservedMicrousd),
-          nonce: "n",
-        },
-      }));
-      expect(page).toContain(`This lead reply&#x27;s worst case, ${chatMoney(reply.settledMicrousd!)}, has already been counted`);
-      expect(page).not.toContain("charges the reserved worst case, $0.00");
-      // Once the cost is confirmed, the turn no longer keeps chat paused: a replay says what happened, not "confirm".
-      expect(store.acknowledgeChatTurn(stepRow.id, "alex", clock())).toBe(true);
-      expect(store.leadTurnCostUnconfirmed(outcome.turn)).toBe(false);
     });
     test("the split: every registered tool is core or deferred once; prerequisites of the guards are core; the core stays small", () => {
       const names = LEAD_TOOL_SCHEMAS.map(one => one.name);
@@ -1792,7 +1757,7 @@ describe("the lead's turn", () => {
     });
   });
 
-  test("a malformed reply mid-loop charges the WHOLE reservation to both ledgers, latches, and acknowledging refunds nothing", async () => {
+  test("a malformed reply mid-loop charges the WHOLE reservation to both ledgers and permits another turn within budget", async () => {
     const script = scripted([answer([call("recap")]), new Response("<html>", { status: 200, headers: { "content-type": "text/html" } })]);
     const live = session(50_000_000);
     const outcome = await turn("hello", script.fetcher, { session: live });
@@ -1804,20 +1769,18 @@ describe("the lead's turn", () => {
     expect(row!.reservedMicrousd).toBeGreaterThan(PER_STEP);
     expect(store.getLeadSession(live.id)?.spentMicrousd).toBe(row?.reservedMicrousd);
     expect(store.chatWeeklySpendMicrousd(CREDENTIAL, clock())).toBe(row?.reservedMicrousd);
+    expect(await turn("try again", scripted([]).fetcher, { session: live, config: { ...CONFIG, weeklyCeilingMicrousd: row!.reservedMicrousd } }))
+      .toMatchObject({ ok: false, refused: "over-budget" });
     const again = await turn("hello again", scripted([text("hi")]).fetcher, { session: live });
-    expect(again).toMatchObject({ ok: false, refused: "latched", message: LEAD_REFUSAL_COPY.latched });
-    // Acknowledging the unknown step re-enables the credential and changes no ledger.
-    const latched = store.recentChatTurns("alex", 5).find(one => one.unknownSpend);
-    expect(latched).toBeDefined();
-    expect(store.acknowledgeChatTurn(latched!.id, "alex", clock())).toBe(true);
-    expect(store.getLeadSession(live.id)?.spentMicrousd).toBe(row?.reservedMicrousd);
-    expect(store.chatWeeklySpendMicrousd(CREDENTIAL, clock())).toBe(row?.reservedMicrousd);
-    expect(await turn("hello again", scripted([text("hi")]).fetcher, { session: live })).toMatchObject({ ok: true });
+    if (!again.ok || again.replayed) throw new Error("expected a fresh turn");
+    expect(store.recentChatTurns("alex").some(one => one.unknownSpend)).toBe(true);
+    expect(store.getLeadSession(live.id)?.spentMicrousd).toBe(row!.reservedMicrousd + again.settledMicrousd);
+    expect(store.chatWeeklySpendMicrousd(CREDENTIAL, clock())).toBe(row!.reservedMicrousd + again.settledMicrousd);
     // No assistant row for the failed turn; the operator's text stays.
     expect(store.listLeadMessages(thread().id, 10).map(one => one.role)).toEqual(["operator", "operator", "assistant"]);
   });
 
-  test("a provider error answers with nothing billed and no latch", async () => {
+  test("a provider error answers with nothing billed", async () => {
     const script = scripted([json({}, 529)]);
     const outcome = await turn("hello", script.fetcher);
     expect(outcome).toMatchObject({ ok: false, failed: "provider-error", unknownSpend: false });
@@ -1876,7 +1839,7 @@ describe("the lead's turn", () => {
     expect(Buffer.byteLength(escaped, "utf8")).toBeLessThanOrEqual(2 * LEAD_TOOL_RESULT_CAP_BYTES);
   });
 
-  test("a crash mid-loop: the sweep charges the whole reservation when a step is unproven, keeps the drafts with its notice, and latches", () => {
+  test("a crash mid-loop: the sweep charges the whole reservation when a step is unproven, keeps the drafts with its notice, and admits another turn within budget", () => {
     const live = session();
     const t = thread();
     const opened = store.openLeadTurn(
@@ -1902,10 +1865,10 @@ describe("the lead's turn", () => {
     store.sweepStaleLeadTurns(later);
     expect(store.getLeadTurn(opened.id)).toMatchObject({ state: "failed", failureReason: "crashed", settledMicrousd: 10_000, steps: 2 });
     expect(store.getLeadSession(live.id)?.spentMicrousd).toBe(10_000);
-    // The completed tool call's proposal stands; the thread says the reply took too long and that its cost paused chat.
+    // The completed tool call's proposal stands; the thread says the reply took too long.
     expect(store.listLeadProposals(t.id)).toMatchObject([{ turn: opened.id, state: "pending" }]);
-    expect(store.listLeadMessages(t.id, 5).at(-1)).toMatchObject({ role: "assistant", turn: opened.id, text: leadTimeoutNotice(true, true) });
-    expect(store.openLeadTurn({ approver: "alex", session: live.id, thread: t.id, credentialKey: CREDENTIAL, reservedMicrousd: 10, dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, deadlineMs: 1000 }, later)).toMatchObject({ ok: false, reason: "latched" });
+    expect(store.listLeadMessages(t.id, 5).at(-1)).toMatchObject({ role: "assistant", turn: opened.id, text: leadTimeoutNotice(true) });
+    expect(store.openLeadTurn({ approver: "alex", session: live.id, thread: t.id, credentialKey: CREDENTIAL, reservedMicrousd: 10, dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, deadlineMs: 1000 }, later)).toMatchObject({ ok: true });
   });
 
   // Release check 2438: propose_flow succeeded, then the provider never finished its final step and the person saw nothing.
@@ -1977,7 +1940,7 @@ describe("the lead's turn", () => {
       expect(store.listLeadProposals(t.id)).toEqual([]);
     });
 
-    test("a direct request whose body never ends is abandoned at the deadline plus grace and latches its unknown cost", async () => {
+    test("a direct request whose body never ends is abandoned at the deadline plus grace and retains the reservation", async () => {
       const t = thread();
       let started!: () => void;
       const waiting = new Promise<void>(resolve => { started = resolve; });
@@ -1990,9 +1953,9 @@ describe("the lead's turn", () => {
       const running = turn("hold the digest", fetcher, { thread: t });
       await waiting;
       await vi.advanceTimersByTimeAsync(TURN_WALL_CLOCK_MS + LEAD_ABORT_GRACE_MS);
-      expect(await running).toMatchObject({ ok: false, failed: "timeout", saved: true, unknownSpend: true, message: leadTimeoutNotice(true, true) });
+      expect(await running).toMatchObject({ ok: false, failed: "timeout", saved: true, unknownSpend: true, message: leadTimeoutNotice(true) });
       expect(store.listLeadProposals(t.id)).toMatchObject([{ kind: "hold", state: "pending" }]);
-      expect(store.latchedChatTurns(CREDENTIAL)).toHaveLength(1);
+      expect(store.recentChatTurns("alex").filter(t => t.unknownSpend)).toHaveLength(1);
     });
 
     test("a channel check that never answers cannot hold the turn open", async () => {
@@ -2011,11 +1974,11 @@ describe("the lead's turn", () => {
     });
   });
 
-  test("the latch is re-checked before every step: another approver's unknown-cost turn stops this loop between steps", async () => {
+  test("another approver’s unknown cost does not stop the next step", async () => {
     const script = scripted([
       answer([call("recap")]),
       () => {
-        // Between steps, someone else's turn on the shared credential latches it.
+        // Between steps, someone else's turn on the shared credential fails without usage.
         const other = store.openChatTurn({ approver: "root", credentialKey: CREDENTIAL, provider: "anthropic-api", model: "m", reservedMicrousd: 1, dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, deadlineMs: 1000 }, clock());
         if (!other.ok) throw new Error(other.reason);
         const startedOther = store.startChatTurn(other.id, clock());
@@ -2023,11 +1986,11 @@ describe("the lead's turn", () => {
         store.finalizeChatTurn(other.id, startedOther.generation, { state: "failed", failureReason: "timeout", settledMicrousd: null, unknownSpend: true }, clock());
         return answer([call("recap")]);
       },
-      text("never reached"),
+      text("done"),
     ]);
     const outcome = await turn("hello", script.fetcher);
-    expect(outcome).toMatchObject({ ok: false, failed: "latched", unknownSpend: false });
-    expect(script.bodies).toHaveLength(2);
+    expect(outcome.ok).toBe(true);
+    expect(script.bodies).toHaveLength(3);
   });
 
   test("the reservation is triangular and refuses before any dispatch against the session, the week, and the day", async () => {

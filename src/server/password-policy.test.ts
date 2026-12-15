@@ -5,7 +5,7 @@ import { matchRoute, ROUTES } from './route-table.js';
 const COOKIE_ONLY_POSTS = [
   'edge.oauth-consent', 'code.act-other', 'code.answer-send', 'code.continue-send', 'code.recover-send', 'code.resume-send',
   'code.send-send', 'code.ship-send', 'code.start', 'code.stop-send', 'flow.hooks-address', 'flow.linear-key', 'flow.secrets', 'flow.trigger.secret', 'flow.trigger.scope', 'flow.trigger.sender', 'flow.trigger.setup', 'flow.unattended', 'flow.browser', 'flow.browser-off',
-  'spend.budget', 'spend.chat-charge', 'settings.openrouter-key-keep', 'settings.models-agent', 'settings.models-apply', 'settings.models-accept', 'settings.models-keep', 'settings.models-suggest-on', 'settings.models-try', 'settings.project-delete', 'settings.project-fallback', 'settings.project-live-view', 'settings.project-network', 'settings.project-sandbox', 'settings.project-writes', 'settings.project-check-access', 'settings.policy-send', 'settings.approval-send',
+  'spend.budget', 'settings.openrouter-key-keep', 'settings.models-agent', 'settings.models-apply', 'settings.models-accept', 'settings.models-keep', 'settings.models-suggest-on', 'settings.models-try', 'settings.project-delete', 'settings.project-fallback', 'settings.project-live-view', 'settings.project-network', 'settings.project-sandbox', 'settings.project-writes', 'settings.project-check-access', 'settings.policy-send', 'settings.approval-send',
   'settings.request-limits-send', 'settings.sessions-send', 'settings.sign-in-send', 'settings.updates-send',
   'settings.updates-seen-send', 'settings.updates-cancel-send', 'settings.retention-send',
   'settings.storage-deep-check',
@@ -35,7 +35,7 @@ const COOKIE_ONLY_POSTS = [
   'agents.live.thread.answer', 'agents.live.thread.start', 'agents.live.thread.turn', 'agents.live.thread.stop', 'agents.live.thread.end', 'agents.live.thread.ship', 'agents.live.thread.ship-cancel', 'agents.live.thread.ship-send-back', 'agents.live.thread.save',
   // Settings → Advanced: the person's own view switch, from their own browser.
   'settings.advanced',
-  'chat.send', 'chat.file', 'chat.ack-send',
+  'chat.send', 'chat.file',
   // Cockpit E: Show in Finder reveals a proved checkout — a person's act in their own browser.
   'run.act.reveal',
   'session.forget-password',
@@ -108,7 +108,7 @@ test('cookie-only POST routes match the independent browser-only list exactly', 
  * every step-up row refuses password, API and OAuth bearers. */
 const PASSWORD_CEREMONIES = [
   '/code/start', `/code/${'a'.repeat(32)}/answer`, '/term/start',
-  '/flows/1/triggers/1/secret', '/flows/1/triggers/1/setup', '/flows/1/triggers/1/sender', '/flows/1/triggers/1/scope', '/flows/1/linear-key', '/spend/budget', '/spend/chat-charge', '/settings/openrouter-key/keep', '/settings/models/agent', '/settings/models/apply', '/settings/project/delete',
+  '/flows/1/triggers/1/secret', '/flows/1/triggers/1/setup', '/flows/1/triggers/1/sender', '/flows/1/triggers/1/scope', '/flows/1/linear-key', '/spend/budget', '/settings/openrouter-key/keep', '/settings/models/agent', '/settings/models/apply', '/settings/project/delete',
   '/settings/computer-use/apps', '/settings/policy', '/settings/approval', '/settings/fast-approvals', '/settings/request-limits', '/settings/sessions', '/settings/sign-in',
   '/settings/storage/deep-check',
   '/settings/updates', '/settings/retention', '/settings/storage', '/settings/storage/clean', '/settings/storage/discard',
@@ -120,7 +120,7 @@ const PASSWORD_CEREMONIES = [
   '/projects/onboard-confirm', '/push/subscribe', '/settings/local-mode/off', '/settings/install-mode/solo', '/settings/task-sizing', '/settings/flexible',
   '/settings/flexible-sign-in', '/settings/flexible-sign-in-check', '/settings/flexible-sign-in-clear',
   '/settings/provider-key', '/settings/telegram-token', '/settings/email', '/settings/google',
-  '/chat/config', '/chat', `/chat/file/${'a'.repeat(32)}`, '/chat/ack/1',
+  '/chat/config', '/chat', `/chat/file/${'a'.repeat(32)}`,
   '/connect/pair/ABCD-EFGH',
   '/t/guarded/reopen', '/t/guarded/accept-revision', '/t/guarded/resume', '/t/guarded/approve',
   // Passkey phone approvals (ADR 0005): set up and revoke are an approver's own; the prompt window is an instance operator's.

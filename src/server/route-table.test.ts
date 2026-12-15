@@ -56,7 +56,7 @@ const LIMITED_ACCESS = {
   'recipes': 'collection', 'recipes.run': 'collection', 'recipes.start': 'collection',
   'recipes.new': 'collection', 'recipes.edit': 'collection', 'recipes.from-task': 'collection',
   'recipes.preview': 'collection', 'recipes.export': 'collection', 'routines': 'collection',
-  'chat.page': 'conversation', 'chat.attachments': 'unscoped', 'routine.page': 'resource', 'chat.action': 'proposal',
+  'chat.page': 'conversation', 'chat.legacy-cost': 'conversation', 'chat.attachments': 'unscoped', 'routine.page': 'resource', 'chat.action': 'proposal',
   'settings.skills': 'unscoped', 'settings.flows': 'collection', 'settings.knowledge': 'unscoped',
   'settings.learning': 'unscoped', 'settings.telegram': 'self', 'settings.page': 'unscoped',
   'settings.group-general': 'unscoped', 'settings.group-agents': 'unscoped', 'settings.group-alerts': 'unscoped', 'settings.group-projects': 'unscoped', 'settings.group-access': 'unscoped', 'settings.group-system': 'unscoped', 'settings.group-advanced': 'unscoped', 'settings.group-computers': 'unscoped',
@@ -149,7 +149,7 @@ describe("the route table", () => {
     // Each limited kind names how its object is found.
     for (const route of ROUTES.filter(one => one.limited === "self")) expect(["coding", "session"], route.id).toContain(route.project);
     expect(ids(ROUTES.filter(one => one.limited === "proposal"))).toEqual(ids(ROUTES.filter(one => one.project === "proposal")));
-    expect(ids(ROUTES.filter(one => one.limited === "conversation"))).toEqual(["engine.chat", "chat.page"]);
+    expect(ids(ROUTES.filter(one => one.limited === "conversation"))).toEqual(["engine.chat", "chat.page", "chat.legacy-cost"]);
     for (const route of ROUTES.filter(one => ["task", "run", "decision", "routine", "flow"].includes(one.project))) expect(["resource", "deny"], route.id).toContain(route.limited);
     // Every project resolver but the adapter's is a console fact.
     for (const route of edgeRoutes) expect(["none", "flow", "adapter"], route.id).toContain(route.project);
@@ -185,14 +185,14 @@ describe("the route table", () => {
 describe("retired pages (docs/plans/plain-toolroll.md P1.4)", () => {
   const retired = ROUTES.filter(route => route.retired === true);
   test("every retired GET is a redirect row with a target and no page of its own; Work and results keep theirs", () => {
-    expect(ids(retired).sort()).toEqual(["board", "done", "inbox", "next", "queue", "settings.group-advanced", "start-builder", "tasks", "work", "work.put-away", "workbench"]);
+    expect(ids(retired).sort()).toEqual(["board", "chat.legacy-cost", "done", "inbox", "next", "queue", "settings.group-advanced", "start-builder", "tasks", "work", "work.put-away", "workbench"]);
     for (const route of retired) {
       expect(route.method, route.id).toBe("GET");
       expect(RETIRED_ROUTES[route.id], route.id).toBeDefined();
       // Admitted exactly as the page it leads to: never sent to the project opener first, a listing for a limited person
       // (a retired Settings page: unscoped, as its area page is).
       expect(route.needsProject, route.id).toBe(false);
-      expect(route.limited, route.id).toBe(SETTINGS_RETIRED[route.id] !== undefined ? "unscoped" : "collection");
+      expect(route.limited, route.id).toBe(route.id === "chat.legacy-cost" ? "conversation" : SETTINGS_RETIRED[route.id] !== undefined ? "unscoped" : "collection");
     }
     for (const id of ["home", "review", "tasks.archive", "task.page"]) expect(ROUTES.find(route => route.id === id)?.retired, id).toBeUndefined();
   });

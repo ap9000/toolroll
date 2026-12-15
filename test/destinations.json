@@ -6,7 +6,7 @@
     "destinations = page rows + mixed rows. It must stay at or under ceiling.destinations: a slice that removes a page lowers the ceiling in the same change. Ceremonies are counted apart and are never in-place pages.",
     "src/server/destinations.test.ts fails when a route row has no entry here (declare new pages), when an entry names no row, and when a demo or an operator console answers a row differently from its kind."
   ],
-  "ceiling": {"destinations":85,"ceremonies":13},
+  "ceiling": {"destinations":85,"ceremonies":12},
   "routes": {
     "library.page": {"kind":"page","path":"/library"},
     "canvas.alias": {"kind":"alias","path":"/canvas","to":"/library"},
@@ -138,7 +138,7 @@
     "chat.mate-status": {"kind":"data","path":"/chat/mate/status","what":"chat status (JSON)"},
     "chat.demo-live": {"kind":"data","path":"/chat/demo/live","what":"the demo chat's feed (JSON)"},
     "chat.page": {"kind":"page","path":"/chat"},
-    "chat.ack": {"kind":"ceremony","path":"/chat/ack/1","why":"re-enabling chat spend after an unknown charge: exact money terms, a one-time nonce and the password"},
+    "chat.legacy-cost": {"kind":"alias","path":"/chat/ack/1","to":"/chat"},
     "routine.page": {"kind":"alias","path":"/routines/1","to":"/flows"},
     "control": {"kind":"page","path":"/control"},
     "control.connection": {"kind":"page","path":"/control/connection"},

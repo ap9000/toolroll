@@ -134,7 +134,7 @@ function LeadMessage({ message, workspace, onChanged, took, retry, readOnly = tr
 }
 
 function CatchUpBrief({ catchUp }: { catchUp: BrowserCatchUpBrief }) {
-  const hasAny = catchUp.brief !== null || catchUp.coordinatorProposals.length > 0 || catchUp.latchedTurns.length > 0;
+  const hasAny = catchUp.brief !== null || catchUp.coordinatorProposals.length > 0;
   if (!hasAny) return null;
   return <div className="so-catch-up lc-brief">
     {catchUp.brief !== null && <section className="lead-brief" aria-label="Project catch-up" data-brief="">
@@ -188,7 +188,6 @@ function CatchUpBrief({ catchUp }: { catchUp: BrowserCatchUpBrief }) {
         })}
       </div>
     </>}
-    {catchUp.latchedTurns.map(turnId => <p key={turnId} className="problem">Chat is paused because usage is unconfirmed. <a href={`/chat/ack/${turnId}`}>Inspect turn #{turnId}</a>.</p>)}
   </div>;
 }
 

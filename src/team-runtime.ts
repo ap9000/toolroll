@@ -44,14 +44,12 @@ export function createTeamRuntime(options: TeamRuntimeOptions) {
     const session=store.teamMateSession(actor.name,conversation.threadId);
     const used=store.chatTurnsToday(actor.name,clock());
     const weekly=session?store.chatWeeklySpendMicrousd(session.credentialKey,clock()):0;
-    const latched=session&&store.handle.prepare('SELECT 1 FROM chat_turn WHERE credential_key=? AND unknown_spend=1 AND acknowledged_at IS NULL LIMIT 1').get(session.credentialKey);
     const legacyBusy=Boolean(store.handle.prepare("SELECT 1 FROM chat_turn WHERE approver=? AND mate_turn IS NULL AND state IN ('queued','running') LIMIT 1").get(actor.name));
-    const stamp=hash([grant.termsDigest,grant.enabled,session?.id,session?.spentMicrousd,used,weekly,Boolean(latched),legacyBusy]);
+    const stamp=hash([grant.termsDigest,grant.enabled,session?.id,session?.spentMicrousd,used,weekly,legacyBusy]);
     let reason=grant.waitingReason??(!grant.enabled?'Enable chat using the current provider and limits.':null);
     if(!reason&&live&&session){
       const price=priceForConfig(live.config, livePin(store, live.config.provider, live.config.model)),minimum=isDirectChatProvider(live.config.provider)&&price?leadWorstCaseForPrice(price,0,{steps:1,maxOutputTokens:maxOutputTokensForModel(live.config.model),thinkingCap:live.config.provider==='anthropic-api'?LEAD_THINKING_CAP_BYTES:0}):0;
-      if(latched)reason='A previous chat cost is unconfirmed. Open Settings to inspect it.';
-      else if(chatDailyCapReached(used,resolveChatDailyTurns(live.config.provider,live.config.dailyTurns)))reason='The daily chat limit is reached. Queued messages are saved.';
+      if(chatDailyCapReached(used,resolveChatDailyTurns(live.config.provider,live.config.dailyTurns)))reason='The daily chat limit is reached. Queued messages are saved.';
       else if(session.ceilingMicrousd-session.spentMicrousd<minimum)reason='This thread has used its chat allowance. Queued messages are saved.';
       else if(live.config.weeklyCeilingMicrousd-weekly<minimum)reason='The weekly chat limit is reached. Queued messages are saved.';
     }
@@ -141,13 +139,13 @@ export function createTeamRuntime(options: TeamRuntimeOptions) {
           ? { ok: true as const } : { ok: false as const, reason: 'access-changed' as const },
         ...(options.fetcher ? { fetcher: options.fetcher } : {}), ...(options.subscriptionRunner ? { subscriptionRunner: options.subscriptionRunner } : {}) });
       if (result.ok) domain.finish(claim, { status: 'answered', turnId: result.turn }, clock());
-      else if('refused' in result&&['daily-cap','session-exhausted','over-budget','latched','concurrent'].includes(result.refused)){
+      else if('refused' in result&&['daily-cap','session-exhausted','over-budget','concurrent'].includes(result.refused)){
         // Native admission refused before a provider turn existed. Preserve the
         // original queued request; wait for changed budget/concurrency facts.
         const state=admission(claim.actor,claim.conversationId);
         if(domain.defer(claim,result.message,clock()))waiting.set(claim.messageId,state.stamp);
       // A turn that saved its outcome in the thread (stopped at its deadline) is said there, not again on the message.
-      } else domain.finish(claim, { status: 'unknownSpend' in result && result.unknownSpend ? 'uncertain' : 'failed', ...('saved' in result && result.saved ? {} : { error: result.message }), ...('turn' in result ? { turnId: result.turn } : {}) }, clock());
+      } else domain.finish(claim, { status: 'failed', ...('saved' in result && result.saved ? {} : { error: result.message }), ...('turn' in result ? { turnId: result.turn } : {}) }, clock());
     } catch {
       // An exception may have followed native admission. Preserve an explicit
       // uncertain result; never turn a transport error into another attempt.

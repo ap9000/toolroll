@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { leadFailureText } from './lead.js';
 import type { Store } from './store.js';
 import { scanForSecrets } from './evidence.js';
 import { ceilingDigestOf } from './principal.js';
@@ -35,7 +36,7 @@ function role(value: unknown): TeamRole {
 }
 /** A failed turn's words for its message: none when the turn said why in the thread itself (it stopped at its deadline). */
 function savedFailure(reason: unknown): string | null {
-  return reason === 'timeout' || reason === 'crashed' ? null : String(reason ?? 'The saved turn failed.');
+  return reason === 'timeout' || reason === 'crashed' ? null : leadFailureText(String(reason));
 }
 function hash(value: unknown): string { return createHash('sha256').update(JSON.stringify(value)).digest('hex'); }
 function stable(value: unknown): unknown {
@@ -333,28 +334,25 @@ export class TeamLeads {
 
   /** Reconcile only recorded terminal receipts; never infer success from time or rerun a turn. */
   reconcileFinished(now=new Date()):number {
-    if(this.db.prepare("SELECT 1 FROM team_message WHERE status='running' LIMIT 1").get()===undefined)return 0;
+    if(this.db.prepare("SELECT 1 FROM team_message WHERE status='running' OR (status='uncertain' AND turn_id IS NOT NULL) LIMIT 1").get()===undefined)return 0;
     return this.store.transact(()=>{
       const rows=this.db.prepare(`SELECT q.*,c.lead,c.thread,t.state AS turn_state,t.failure_reason FROM team_message q
         JOIN team_conversation c ON c.id=q.conversation JOIN mate_turn t ON t.id=q.turn_id
-        WHERE q.status='running' AND t.state IN ('answered','failed')
+        WHERE q.status IN ('running','uncertain') AND t.state IN ('answered','failed')
         AND NOT EXISTS(SELECT 1 FROM chat_turn step WHERE step.mate_turn=t.id AND step.state IN ('queued','running'))
         ORDER BY q.message LIMIT 100`).all();
       let changed=0;
       for(const row of rows){
-        // An unknown provider outcome remains a stop point even when the account
-        // lost access: permission revocation is not proof an effect did not occur.
-        const uncertain=this.deliveryUncertain(Number(row['turn_id']));
         const cancelled=Number(row['stop_requested'])===1||!this.authorStillAllowed(row);
-        const status=uncertain?'uncertain':cancelled?'cancelled':row['turn_state']==='answered'?'answered':'failed';
-        const error=uncertain?'Delivery could not be confirmed. Inspect saved activity before continuing.':cancelled?'Stopped or thread access changed.':status==='failed'?savedFailure(row['failure_reason']):null;
-        const result=this.db.prepare("UPDATE team_message SET status=?,error=?,generation=generation+1,revision=revision+1 WHERE message=? AND status='running' AND generation=?").run(status,error,Number(row['message']),Number(row['generation']));
+        const status=cancelled?'cancelled':row['turn_state']==='answered'?'answered':'failed';
+        const error=cancelled?'Stopped or thread access changed.':status==='failed'?savedFailure(row['failure_reason']):null;
+        const result=this.db.prepare("UPDATE team_message SET status=?,error=?,generation=generation+1,revision=revision+1 WHERE message=? AND status IN ('running','uncertain') AND generation=?").run(status,error,Number(row['message']),Number(row['generation']));
         if(Number(result.changes)===1){changed++;this.event(String(row['lead']),String(row['conversation']),'message-reconciled',String(row['author']),now);}
       }return changed;
     });
   }
 
-  deliveryUncertain(turnId:number):boolean { return this.db.prepare("SELECT 1 FROM chat_turn WHERE mate_turn=? AND (unknown_spend=1 OR state IN ('queued','running') OR settled_microusd IS NULL) LIMIT 1").get(turnId)!==undefined; }
+  deliveryUncertain(turnId:number):boolean { return this.db.prepare("SELECT 1 FROM chat_turn WHERE mate_turn=? AND state IN ('queued','running') LIMIT 1").get(turnId)!==undefined; }
 
   activeRunners(): string[] { return this.db.prepare("SELECT DISTINCT runner FROM team_message WHERE status='running' AND runner IS NOT NULL").all().map(r => String(r['runner'])); }
 

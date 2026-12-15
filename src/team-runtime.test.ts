@@ -95,7 +95,7 @@ describe("a shared conversation's turn that never finishes", () => {
     await runtime.close();
   });
 
-  test("ends at its deadline with the notice and its proposal, ends its provider run, and the queued next message is answered", async () => {
+  test.each(["claude-subscription", "gemini-subscription"] as const)("%s ends at its deadline with its proposal and answers the queued next message", async provider => {
     const signals: AbortSignal[] = [];
     let hung!: () => void;
     const hanging = new Promise<void>(resolve => { hung = resolve; });
@@ -105,7 +105,7 @@ describe("a shared conversation's turn that never finishes", () => {
       if (signals.length === 2) { hung(); return new Promise(() => undefined); }
       return Promise.resolve(reply("Nothing else needs you."));
     };
-    const runtime = createTeamRuntime({ store, repos: () => [REPO], evidenceRoot: dir, provider: () => ({ config: SUB, key: null }), subscriptionRunner, clock: () => T0, capacity: 1 });
+    const runtime = createTeamRuntime({ store, repos: () => [REPO], evidenceRoot: dir, provider: () => ({ config: { ...SUB, provider }, key: null }), subscriptionRunner, clock: () => T0, capacity: 1 });
     const actor: TeamActor = { name: "alex", generation: store.accountOf("alex")!.generation };
     const leadId = ((await runtime.execute(actor, { operation: "create-lead", args: { name: "Launch lead", projects: [REPO] } })).result as { leadId: string }).leadId;
     const created = await runtime.execute(actor, { operation: "create-conversation", args: { leadId, title: "Launch", visibility: "team", projects: [REPO] } });
@@ -133,8 +133,11 @@ describe("a shared conversation's turn that never finishes", () => {
     const proposals = (await runtime.execute(actor, { operation: "send", args: { conversationId, text: "anything else?", requestId: "second" } })).snapshot?.proposals;
     expect(proposals).toMatchObject([{ state: "pending", href: expect.stringContaining("proposal=") }]);
 
+    // Older workers marked a missing usage report uncertain even with a saved terminal receipt.
+    if (provider === "gemini-subscription") store.handle.prepare("UPDATE team_message SET status = 'uncertain' WHERE status = 'failed'").run();
     await runtime.pass();
     await vi.waitFor(() => expect(statuses()).toHaveLength(4));
+    expect(statuses()[0]).toEqual(["operator", "failed", null]);
     expect(statuses()[1]).toEqual(["operator", "answered", null]);
     expect(runtime.domain.snapshot(actor, conversationId).messages.at(-1)).toMatchObject({ role: "assistant", text: "Nothing else needs you." });
     await runtime.close();

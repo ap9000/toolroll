@@ -28,7 +28,7 @@ const workspace = (over: Partial<BrowserWorkspace> = {}): BrowserWorkspace => ({
   crew: [{ id: "t-1", title: "Fix the login button", state: "running", label: "Building", tone: "working", href: "/t/t-1", resultHref: null, project: null, action: null, updatedAt: "2026-10-05T10:00:00.000Z", detail: null }],
   conversation: { sessionId: 7, user: "alex", version: "v1", messages: [], pendingTurnId: null, requestId: "a".repeat(32), maxChars: 2000, taskId: null, resultRunId: null },
   focus: null, result: null,
-  catchUp: { brief: { groups: [{ title: "Working", entries: [{ rootId: "t-1", title: "Fix login", state: "working", chipWords: null, detail: "Building", nextAction: null }] }], seeAll: false }, coordinatorProposals: [], latchedTurns: [] },
+  catchUp: { brief: { groups: [{ title: "Working", entries: [{ rootId: "t-1", title: "Fix login", state: "working", chipWords: null, detail: "Building", nextAction: null }] }], seeAll: false }, coordinatorProposals: [] },
   controls: null, notices: [],
   navigation: [{ label: "Chat", href: "/chat", active: true }],
   home,

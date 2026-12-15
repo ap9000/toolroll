@@ -12,8 +12,7 @@ import { preparePluginInstallAction } from "./chat-actions.js";
  * principal is re-proved after every network wait and the turn's own
  * row is re-read, so a revocation mid-flight ends the loop before any
  * tool runs (finding 5); a step whose cost is unknown charges the whole
- * reservation (finding 1); the latch is re-checked before every dispatch
- * (finding 11); usage that cannot be true is malformed, never a discount
+ * reservation (finding 1); usage that cannot be true is malformed, never a discount
  * (finding 8); and everything the model sees passed `leadView` (finding 9).
  */
 import type { CommitmentChannel } from "./lead-commitments.js";
@@ -241,7 +240,6 @@ export type LeadRefusal =
   | "ceiling-changed"
   | "not-yours"
   | "thread-closed"
-  | "latched"
   | "concurrent"
   | "backlog"
   | "daily-cap"
@@ -254,7 +252,7 @@ export type LeadRefusal =
   | "request-changed"
   | "channel";
 
-export type LeadFailure = "provider-error" | "timeout" | "malformed-reply" | "secret-refused" | "latched" | "revoked" | "superseded" | "over-reservation" | "max-tokens" | "refusal";
+export type LeadFailure = "provider-error" | "timeout" | "malformed-reply" | "secret-refused" | "revoked" | "superseded" | "over-reservation" | "max-tokens" | "refusal";
 
 export type LeadTurnOutcome =
   | { ok: true; replayed?: false; turn: number; reply: string; activity: string; proposals: number; steps: number; stoppedAtCap: boolean; settledMicrousd: number }
@@ -272,7 +270,6 @@ export const LEAD_REFUSAL_COPY: Record<LeadRefusal, string> = {
   "ceiling-changed": "Your projects changed since this chat started, so it can't go on. Start a new chat.",
   "not-yours": "This chat belongs to someone else, so you can't continue it. Start your own chat.",
   "thread-closed": "This conversation is closed. Start a new one to keep going.",
-  latched: "An earlier reply stopped before its cost was known, so chat is paused. Acknowledge that reply on the Chat page, then send again.",
   concurrent: "The lead is still answering your last message. Wait for that reply, then send this one.",
   backlog: "Your earlier messages are still waiting for the lead. This one goes after them.",
   "daily-cap": "You've reached today's limit on chat replies, so this one wasn't sent. Try again tomorrow.",
@@ -303,16 +300,13 @@ export const LEAD_FAILURE_COPY = {
   tooLong: leadTimeoutNotice(false),
   secretRead: "Something the lead read looked like a password or key, so it stopped before sending it anywhere. Nothing was kept. Remove the password or key from that task or note, then ask again.",
   secretReply: "The lead's reply contained something that looked like a password or key, so it was thrown away. Nothing was kept. Ask again, without asking for a password or key.",
-  paused: "An earlier reply stopped before its cost was known, so chat is paused. This message wasn't answered. Confirm that earlier reply on the Chat page, then send again.",
   notStarted: "The reply couldn't be started. Nothing was kept or charged. Send your message again.",
   notInstalled: "The chat app the lead uses isn't installed on this computer, so it couldn't answer. Nothing was kept. Install it, or choose another provider in Settings → Lead.",
-  unreadable: "The chat provider sent back an answer that couldn't be read, so it was thrown away. Nothing was kept. Send your message again.",
+  unreadable: "The chat provider sent an unreadable reply. Send your message again.",
   signIn: "The chat provider couldn't answer; its sign-in may have expired. Nothing was kept. Sign in to it again on this computer, then send your message again.",
-  refused: "The chat provider turned the request down. Nothing was kept or charged. Try again in a minute; if it keeps happening, check the provider in Settings → Lead.",
-  tooLongUnknownCost: leadTimeoutNotice(false, true),
-  lostUnknownCost: "The chat provider stopped responding partway through, and the cost isn't known, so chat is paused. Nothing it proposed was kept. Confirm the cost on the Chat page to turn chat back on.",
-  unreadableUnknownCost: "The chat provider sent back an answer that couldn't be read, and its cost isn't known, so chat is paused. Nothing it proposed was kept. Confirm the cost on the Chat page to turn chat back on.",
-  overReserved: "This reply reported more use than was set aside for it, so its cost is counted as unknown and chat is paused. Nothing it proposed was kept. Confirm the cost on the Chat page to turn chat back on.",
+  refused: "The chat provider turned the request down. Try again in a minute.",
+  lost: "The chat provider stopped responding. Send your message again.",
+  overReserved: "The reply exceeded its spending limit. Try a smaller request.",
   empty: "The lead sent back an empty answer. Nothing was kept. Send your message again.",
   unusable: "The lead's answer couldn't be used, so it was thrown away. Nothing was kept. Send your message again.",
   cutOff: "The reply was cut off before it finished (output limit reached). Nothing it proposed was kept. Ask me to continue or retry with a narrower request.",
@@ -321,24 +315,15 @@ export const LEAD_FAILURE_COPY = {
 
 /** A failed turn's saved reason as plain words, for a surface that reads the turn back later (a restart, a delivery retry).
  * Its saved detail (v158), when known, names the exact cause the person saw live ("not installed", "sign-in expired"). */
-export function leadFailureText(reason: string | null, unknownSpend = false, detail: LeadFailureDetail | null = null): string {
-  // A turn whose cost is unknown paused chat: say what happened (its reason's first sentence), then that the person must
-  // confirm the cost before chat runs again — never "send it again", which would only meet the pause.
-  if (unknownSpend) {
-    if (reason === "malformed-reply") return LEAD_FAILURE_COPY.unreadableUnknownCost;
-    if (reason === "over-reservation") return LEAD_FAILURE_COPY.overReserved;
-    // Whether proposals were kept depends on how it ended (a timeout keeps what it drafted): this says nothing about them.
-    const happened = /^[^.]*\./.exec(leadFailureText(reason))?.[0] ?? "The lead's reply didn't finish.";
-    return `${happened} Its cost isn't known, so chat is paused. Confirm the cost on the Chat page to turn chat back on.`;
-  }
+export function leadFailureText(reason: string | null, detail: LeadFailureDetail | null = null): string {
+  if (reason === "provider-error" && detail === "lost") return LEAD_FAILURE_COPY.lost;
   if (reason === "provider-error" && detail === "not-installed") return LEAD_FAILURE_COPY.notInstalled;
   if (reason === "provider-error" && detail === "sign-in") return LEAD_FAILURE_COPY.signIn;
   switch (reason) {
-    case "over-reservation": return "This reply reported more use than was set aside for it, so it was stopped and its cost counted. Send your message again.";
+    case "over-reservation": return LEAD_FAILURE_COPY.overReserved;
     case "timeout": case "crashed": return LEAD_FAILURE_COPY.tooLong;
     case "malformed-reply": return LEAD_FAILURE_COPY.unreadable;
     case "secret-refused": return LEAD_FAILURE_COPY.secretReply;
-    case "latched": return LEAD_FAILURE_COPY.paused;
     case "revoked": return LEAD_FAILURE_COPY.ended;
     case "superseded": return LEAD_FAILURE_COPY.stopped;
     case "provider-error": return LEAD_FAILURE_COPY.refused;
@@ -519,7 +504,6 @@ type QuickEscalationHandoff = {
 };
 
 function failureForHandoffRefusal(refused: LeadRefusal): LeadFailure {
-  if (refused === "latched") return "latched";
   if (refused === "over-budget" || refused === "session-exhausted" || refused === "monthly-budget") return "over-reservation";
   if (refused === "secret-in-context" || refused === "secret-in-message") return "secret-refused";
   if (refused === "standing" || refused === "ceiling-changed" || refused === "not-yours" || refused === "session-ended" || refused === "thread-closed" || refused === "channel" || refused === "policy") return "revoked";
@@ -993,8 +977,8 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
    * the same write that ends the turn, so a refresh, another device or a restart shows the same outcome. */
   const timedOut = (unknownSpend: boolean, failureDetail: LeadFailureDetail | null = null): LeadTurnOutcome => {
     now = clock();
-    const message = leadTimeoutNotice(proposals > 0, unknownSpend);
-    const saved = store.finalizeLeadTurn(turnId, started.generation, { state: "failed", settledMicrousd: settled, unknownSpend, tokensIn, tokensOut, failureReason: "timeout", failureDetail, keepProposals: true, ...(!input.updateTasks?.length || proposals || unknownSpend ? { message: { text: message, activity: withDetails(activitySummary(reads, proposals, steps)) } } : {}) }, now);
+    const message = leadTimeoutNotice(proposals > 0);
+    const saved = store.finalizeLeadTurn(turnId, started.generation, { state: "failed", settledMicrousd: settled, unknownSpend, tokensIn, tokensOut, failureReason: "timeout", failureDetail, keepProposals: true, ...(!input.updateTasks?.length || proposals ? { message: { text: message, activity: withDetails(activitySummary(reads, proposals, steps)) } } : {}) }, now);
     store.dropLeadAsk(turnId);
     if (!saved) return { ok: false, turn: turnId, failed: "superseded", message: LEAD_FAILURE_COPY.stopped, unknownSpend: false };
     return { ok: false, turn: turnId, failed: "timeout", message, unknownSpend, saved: true };
@@ -1119,7 +1103,6 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       now,
     );
     if (!step.ok) {
-      if (step.reason === "latched") return fail("latched", LEAD_FAILURE_COPY.paused, false);
       return { ok: false, turn: turnId, failed: "superseded", message: LEAD_FAILURE_COPY.stopped, unknownSpend: false };
     }
     const stepStarted = store.startChatTurn(step.id, now);
@@ -1308,11 +1291,11 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       if (result.problem === "network") {
         finishStep({ state: "failed", failureReason: "provider-error", settledMicrousd: null, unknownSpend: true, failureDetail: "lost" });
         queueStepLedger(null);
-        return fail("provider-error", LEAD_FAILURE_COPY.lostUnknownCost, true, "lost");
+        return fail("provider-error", LEAD_FAILURE_COPY.lost, true, "lost");
       }
       finishStep({ state: "failed", failureReason: "malformed-reply", settledMicrousd: null, unknownSpend: true });
       queueStepLedger(null);
-      return fail("malformed-reply", LEAD_FAILURE_COPY.unreadableUnknownCost, true);
+      return fail("malformed-reply", LEAD_FAILURE_COPY.unreadable, true);
     }
     const answer = result.answer;
     // The streamed reply's finished text, once, secret-checked whole: only now may its last word show live.
@@ -1325,7 +1308,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     if (direct && answer.tokensIn > requestBytes) {
       finishStep({ state: "failed", failureReason: "malformed-reply", settledMicrousd: null, unknownSpend: true });
       queueStepLedger(answer);
-      return fail("malformed-reply", LEAD_FAILURE_COPY.unreadableUnknownCost, true);
+      return fail("malformed-reply", LEAD_FAILURE_COPY.unreadable, true);
     }
     // The pinned math, or the provider's own reported charge when HIGHER.
     const stepSettled = direct
@@ -1333,7 +1316,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       : 0;
     // The reservation is the bound: a step whose reported usage would settle past what this reply reserved (the
     // estimate counts a token per three bytes; a provider may report more) ends the turn with its cost unknown, which
-    // settles the whole reservation and pauses chat until the cost is confirmed — never a debit past the reservation
+    // settles the whole reservation — never a debit past the reservation
     // or the session's ceiling.
     if (direct && settled + stepSettled > reserved) {
       finishStep({ state: "failed", failureReason: "over-budget", settledMicrousd: null, unknownSpend: true });

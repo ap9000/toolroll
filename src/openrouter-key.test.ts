@@ -1,6 +1,6 @@
 /** The one OpenRouter key (openrouter-key.ts): read, write and forget under the configured home, 0600; the one precedence
  * rule (stored, then environment); folding the lead's old key file in (one file, equal, different — never overwritten,
- * Settings asks); a person's pick; and the lead's unknown-spend holds following the key it uses. */
+ * Settings asks); a person's pick; and historical charges retaining the original key. */
 import * as fs from "node:fs";
 vi.mock("node:fs", async original => {
   const actual = await original<typeof import("node:fs")>();
@@ -31,11 +31,10 @@ const writeLead = (file: string, key: string) => writeFileSync(file, `${key}\n`,
 const mode = (file: string) => statSync(file).mode & 0o777;
 
 /** A held lead turn (its cost unseen, not yet accepted) on a key's identity. */
-function hold(store: Store, key: string): number {
+function unknownTurn(store: Store, key: string): number {
   return Number(store.handle.prepare(`INSERT INTO chat_turn (approver, credential_key, provider, model, state, created_at, reserved_microusd, unknown_spend, failure_reason)
     VALUES ('alex', ?, 'openrouter-api', 'openai/gpt-6', 'failed', '2026-12-01T00:00:00.000Z', 500000, 1, 'unknown-spend')`).run(openRouterCredentialKey(key)).lastInsertRowid);
 }
-const heldOn = (store: Store, key: string) => store.latchedChatTurns(openRouterCredentialKey(key)).map(one => one.id);
 
 describe("read, write, forget and the one precedence rule", () => {
   test("stored under the configured home at 0600; the stored key wins over the environment, which is the fallback", () => {
@@ -125,45 +124,17 @@ describe("folding the lead's old key file in", () => {
   });
 });
 
-describe("the lead's unknown-spend holds follow the key it uses", () => {
-  test("different keys: a hold on the lead's old key now holds the shared key; picking the lead's key carries it back", () => {
-    const { home, configDir, leadFile } = world();
-    const store = openStore(":memory:");
-    try {
-      saveOpenRouterKey(BUILDER, home); writeLead(leadFile, LEAD);
-      const held = hold(store, LEAD);
-      adoptLeadOpenRouterKey(store, { configDir, home, env: {} });
-      expect(heldOn(store, LEAD)).toEqual([]);
-      expect(heldOn(store, BUILDER)).toEqual([held]);
-      keepOpenRouterKey(store, "lead", { configDir, home });
-      expect(heldOn(store, LEAD)).toEqual([held]);
-      expect(heldOn(store, BUILDER)).toEqual([]);
-    } finally { store.close(); }
-  });
-
-  test("the environment key the lead read first: its holds move to the stored key that now wins; accepted ones stay put", () => {
-    const { home, configDir } = world();
-    const store = openStore(":memory:");
-    try {
-      saveOpenRouterKey(BUILDER, home);
-      const held = hold(store, ENV), accepted = hold(store, ENV);
-      store.acknowledgeChatTurn(accepted, "alex", new Date());
-      adoptLeadOpenRouterKey(store, { configDir, home, env: { OPENROUTER_API_KEY: ENV } });
-      expect(heldOn(store, BUILDER)).toEqual([held]);
-      expect(store.getChatTurn(accepted)?.credentialKey).toBe(openRouterCredentialKey(ENV));
-    } finally { store.close(); }
-  });
-
-  test("one key throughout: nothing moves", () => {
-    const { home, configDir, leadFile } = world();
-    const store = openStore(":memory:");
-    try {
-      writeLead(leadFile, LEAD);
-      const held = hold(store, LEAD);
-      adoptLeadOpenRouterKey(store, { configDir, home, env: {} });
-      expect(heldOn(store, LEAD)).toEqual([held]);
-    } finally { store.close(); }
-  });
+test("key adoption leaves past charges with the original credential", () => {
+  const { home, configDir, leadFile } = world();
+  const store = openStore(":memory:");
+  try {
+    saveOpenRouterKey(BUILDER, home);
+    writeLead(leadFile, LEAD);
+    const id = unknownTurn(store, LEAD);
+    adoptLeadOpenRouterKey(store, { configDir, home, env: {} });
+    expect(store.getChatTurn(id)?.credentialKey).toBe(openRouterCredentialKey(LEAD));
+    expect(store.chatWeeklySpendMicrousd(openRouterCredentialKey(LEAD), new Date("2026-12-02"))).toBe(500_000);
+  } finally { store.close(); }
 });
 
 describe("forgetting and saving reach both copies, so a restart brings nothing back", () => {
