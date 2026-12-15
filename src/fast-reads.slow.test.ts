@@ -43,7 +43,8 @@ vi.mock("./work-reads.js", async importOriginal => {
     withWorkReads: <T>(run: () => T): T => reads.off ? run() : real.withWorkReads(run),
     workReadsOf: (store: Parameters<typeof real.workReadsOf>[0]) => {
       const kept = real.workReadsOf(store);
-      if (kept !== null) reads.opened[reads.off ? "plain" : "fast"]++;
+      // A Result loads in one read snapshot on both sides; only reads saved across the request count.
+      if (kept !== null && !(reads.off && real.pageReadsOf(store) !== null)) reads.opened[reads.off ? "plain" : "fast"]++;
       return kept;
     },
   };

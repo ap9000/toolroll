@@ -1783,7 +1783,10 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const before = store.queuePosition("b")?.position;
     // A live turn in the same thread: the card waits and the door says why.
     const session = store.activeLeadSession("alex")!;
-    const opened = store.openLeadTurn({ approver: "alex", session: session.id, thread: proposal.thread, credentialKey: session.credentialKey, reservedMicrousd: 0, dailyTurns: 50, weeklyCeilingMicrousd: 100_000_000, deadlineMs: 60_000 }, T0);
+    const { verifyApproverStanding } = await import("./principal.js");
+    const alex = verifyApproverStanding(store, "alex", session.approverGeneration, [], "personal");
+    if (!alex.ok) throw Error("verify");
+    const opened = store.openLeadTurn({ approver: "alex", principal: alex.who, session: session.id, thread: proposal.thread, credentialKey: session.credentialKey, reservedMicrousd: 0, dailyTurns: 50, weeklyCeilingMicrousd: 100_000_000, deadlineMs: 60_000 }, T0);
     if (!opened.ok) throw Error(opened.reason);
     const started = store.startLeadTurn(opened.id, T0);
     if (!started.ok) throw Error("start");

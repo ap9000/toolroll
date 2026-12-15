@@ -3,6 +3,7 @@
  * tray's are the same number; the lead's questions and proposals join it; a question's answer goes through the send
  * door as the person's own message; "Save & next" keeps questions only.
  */
+import { verifyApproverStanding } from "../principal.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -103,7 +104,9 @@ describe("POST /engine/chat/ask/:turn/answer and /dismiss", () => {
   test("a dismissal leaves the tray without a word to the lead, and is the asked person's alone", async () => {
     // A second question in a fresh turn.
     const session = w.store.activeLeadSession("alex")!.id;
-    const opened = w.store.openLeadTurn({ approver: "alex", session, thread: w.thread, credentialKey: w.store.getLeadSession(session)!.credentialKey, provider: "anthropic-api", reservedMicrousd: 500, dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, deadlineMs: 60_000 }, w.clock.now);
+    const alex = verifyApproverStanding(w.store, "alex", 1, [w.repo], "personal");
+    if (!alex.ok) throw new Error("verify");
+    const opened = w.store.openLeadTurn({ approver: "alex", principal: alex.who, session, thread: w.thread, credentialKey: w.store.getLeadSession(session)!.credentialKey, provider: "anthropic-api", reservedMicrousd: 500, dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, deadlineMs: 60_000 }, w.clock.now);
     if (!opened.ok) throw new Error(opened.reason);
     const begun = w.store.startLeadTurn(opened.id, w.clock.now);
     if (!begun.ok) throw new Error("start");

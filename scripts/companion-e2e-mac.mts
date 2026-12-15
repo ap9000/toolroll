@@ -198,7 +198,7 @@ store.moveFlowCard(refundCard, { to: "check", outcome: "ok", actor: "flow" }, ag
 store.updateFlowCard(refundCard, { waiting: `Waiting for ${name} to approve or send it back` }, ago(28));
 
 // The lead's cards, in the account's central thread, as a finished lead turn leaves them.
-const standing = verifyApproverStanding(store, name, store.accountOf(name)!.generation, [repo]);
+const standing = verifyApproverStanding(store, name, store.accountOf(name)!.generation, [repo], "personal");
 if (!standing.ok) throw new Error("standing");
 const who: VerifiedApprover = standing.who;
 const session = store.mintLeadSession({ approver: name, approverGeneration: who.generation, credentialKey: "e2e", ceilingMicrousd: 10_000_000, ceilingDigest: who.ceilingDigest, termsDigest: "e2e" }, ago(10));
