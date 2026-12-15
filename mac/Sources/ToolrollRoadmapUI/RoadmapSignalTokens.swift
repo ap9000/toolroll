@@ -3,13 +3,8 @@ import ToolrollShared
 import ToolrollSharedUI
 
 public enum RoadmapSignal {
-    public static let ground = DesignTokens.surfaceWindow
-    public static let paper = DesignTokens.surfaceCell
-    public static let raised = DesignTokens.surfaceRaised
-    public static let field = DesignTokens.surfaceField
     public static let ink = DesignTokens.textPrimary
     public static let inverseInk = DesignTokens.tintOnAction
-    public static let muted = DesignTokens.textSecondary
     public static let line = DesignTokens.separator
     public static let inputLine = DesignTokens.separator
     public static let selection = DesignTokens.selection
@@ -19,6 +14,7 @@ public enum RoadmapSignal {
 }
 
 public struct RoadmapButtonStyle: ButtonStyle {
+    @Environment(\.toolrollThemeColors) private var colors
     public enum Variant {
         case primary
         case outline
@@ -43,7 +39,7 @@ public struct RoadmapButtonStyle: ButtonStyle {
         let bg: Color = {
             switch variant {
             case .primary: return DesignTokens.tintAction.opacity(configuration.isPressed ? 0.85 : 1)
-            case .outline: return configuration.isPressed ? RoadmapSignal.selection : RoadmapSignal.raised
+            case .outline: return configuration.isPressed ? RoadmapSignal.selection : colors.surfaceRaised
             case .ghost: return configuration.isPressed ? RoadmapSignal.selection : Color.clear
             }
         }()

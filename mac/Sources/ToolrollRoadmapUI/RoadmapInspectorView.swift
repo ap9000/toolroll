@@ -4,6 +4,9 @@ import ToolrollShared
 import ToolrollSharedUI
 
 public struct RoadmapInspectorView: View {
+    @Environment(\.toolrollThemeColors) private var colors
+    @Environment(\.toolrollThemedSurfaces) private var themed
+    @Environment(\.toolrollSecondary) private var muted
     @ObservedObject public var controller: RoadmapController
     public var onOpenTask: ((String) -> Void)?
 
@@ -36,14 +39,14 @@ public struct RoadmapInspectorView: View {
                         .foregroundStyle(RoadmapSignal.ink)
                     Text("Pick an item on the board or press ⏎ on a focused card.")
                         .font(.system(size: 12))
-                        .foregroundStyle(RoadmapSignal.muted)
+                        .foregroundStyle(muted)
                         .multilineTextAlignment(.center)
                 }
                 .padding(24)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .background(RoadmapSignal.paper)
+        .background(colors.surfaceCell)
         .onChange(of: controller.selectedDetail?.item.id) { _, _ in
             syncDrafts()
         }
@@ -111,7 +114,7 @@ public struct RoadmapInspectorView: View {
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(RoadmapSignal.ink)
                 if item.archivedAt != nil {
-                    Text("Archived").font(.callout).foregroundStyle(.secondary)
+                    Text("Archived").font(.callout).foregroundStyle(muted)
                 }
                 Spacer()
                 if detail.canPromote {
@@ -124,7 +127,7 @@ public struct RoadmapInspectorView: View {
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 10)
-            .background(RoadmapSignal.ground)
+            .background(colors.surfaceWindow)
 
             Divider().overlay(RoadmapSignal.line)
 
@@ -161,13 +164,14 @@ public struct RoadmapInspectorView: View {
         if isEditingText {
             VStack(alignment: .leading, spacing: 8) {
                 TextField("Title", text: $titleDraft)
-                    .textFieldStyle(.roundedBorder)
+                    .toolrollField()
                     .font(.system(size: 13.5, weight: .semibold))
                 TextEditor(text: $bodyDraft)
+                    .scrollContentBackground(themed ? .hidden : .automatic)
                     .font(.system(size: 12.5))
                     .frame(minHeight: 96)
                     .padding(6)
-                    .background(RoadmapSignal.field, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 HStack {
                     Spacer()
                     Button("Cancel") {
@@ -299,7 +303,7 @@ public struct RoadmapInspectorView: View {
                 if detail.canEdit {
                     HStack(spacing: 4) {
                         TextField("Unassigned", text: $assigneeDraft)
-                            .textFieldStyle(.roundedBorder)
+                            .toolrollField()
                             .font(.system(size: 12))
                             .onSubmit {
                                 Task { _ = await controller.updateAssignee(itemId: item.id, assignee: assigneeDraft) }
@@ -337,7 +341,7 @@ public struct RoadmapInspectorView: View {
                         } else {
                             Text("None")
                                 .font(.system(size: 12))
-                                .foregroundStyle(RoadmapSignal.muted)
+                                .foregroundStyle(muted)
                         }
                     }
                 } else {
@@ -349,19 +353,19 @@ public struct RoadmapInspectorView: View {
             propRow("Type") {
                 Text(item.schemaId)
                     .font(.system(size: 11.5))
-                    .foregroundStyle(RoadmapSignal.muted)
+                    .foregroundStyle(muted)
             }
 
             if !item.fields.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Fields")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(RoadmapSignal.muted)
+                        .foregroundStyle(muted)
                     ForEach(item.fields.keys.sorted(), id: \.self) { key in
                         HStack {
                             Text(key)
                                 .font(.system(size: 11))
-                                .foregroundStyle(RoadmapSignal.muted)
+                                .foregroundStyle(muted)
                             Spacer()
                             Text(item.fields[key] ?? "")
                                 .font(.system(size: 11.5))
@@ -374,12 +378,12 @@ public struct RoadmapInspectorView: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Labels")
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(RoadmapSignal.muted)
+                    .foregroundStyle(muted)
                 HStack(spacing: 5) {
                     if item.allLabels.isEmpty {
                         Text("None")
                             .font(.system(size: 11.5))
-                            .foregroundStyle(RoadmapSignal.muted)
+                            .foregroundStyle(muted)
                     } else {
                         ForEach(item.allLabels, id: \.k) { lbl in
                             HStack(spacing: 4) {
@@ -397,14 +401,14 @@ public struct RoadmapInspectorView: View {
                             }
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
-                            .background(RoadmapSignal.raised, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                            .background(colors.surfaceRaised, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                         }
                     }
                 }
                 if detail.canEdit {
                     HStack(spacing: 6) {
                         TextField("area=mac", text: $newLabelDraft)
-                            .textFieldStyle(.roundedBorder)
+                            .toolrollField()
                             .font(.system(size: 12))
                             .onSubmit { addLabel(item.id) }
                         Button("Add") { addLabel(item.id) }
@@ -416,13 +420,13 @@ public struct RoadmapInspectorView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Origin: \(roadmapActorText(item.actor)) · \(item.createdVia)")
                     .font(.system(size: 11))
-                    .foregroundStyle(RoadmapSignal.muted)
+                    .foregroundStyle(muted)
                 if item.contentProvenance != "person" {
                     Text("Agent or external text — always requires your approval before running.")
                         .font(.system(size: 11))
                         .foregroundStyle(RoadmapSignal.ink)
                         .padding(8)
-                        .background(RoadmapSignal.ground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .background(colors.surfaceWindow, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
             }
 
@@ -452,7 +456,7 @@ public struct RoadmapInspectorView: View {
                     HStack(spacing: 6) {
                         Text(task.taskId)
                             .font(.system(size: 11))
-                            .foregroundStyle(RoadmapSignal.muted)
+                            .foregroundStyle(muted)
                         Text(task.title)
                             .font(.system(size: 12))
                             .foregroundStyle(RoadmapSignal.ink)
@@ -479,7 +483,7 @@ public struct RoadmapInspectorView: View {
                     HStack(spacing: 6) {
                         Text(sub.id)
                             .font(.system(size: 11))
-                            .foregroundStyle(RoadmapSignal.muted)
+                            .foregroundStyle(muted)
                         Text(sub.title)
                             .font(.system(size: 12))
                             .foregroundStyle(RoadmapSignal.ink)
@@ -487,14 +491,14 @@ public struct RoadmapInspectorView: View {
                         Spacer()
                     }
                     .padding(6)
-                    .background(RoadmapSignal.ground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .background(colors.surfaceWindow, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
                 .buttonStyle(.plain)
             }
             if detail.canEdit {
                 HStack(spacing: 6) {
                     TextField("Add a sub-item…", text: $newSubItemDraft)
-                        .textFieldStyle(.roundedBorder)
+                        .toolrollField()
                         .font(.system(size: 12))
                         .onSubmit { submitSubItem(detail) }
                     Button("Add") { submitSubItem(detail) }
@@ -526,7 +530,7 @@ public struct RoadmapInspectorView: View {
                 HStack(spacing: 6) {
                     Text(dep.kind == "relates" ? "Relates to" : dep.direction == "outbound" ? "Blocks" : "Blocked by")
                         .font(.system(size: 10.5, weight: .medium))
-                        .foregroundStyle(RoadmapSignal.muted)
+                        .foregroundStyle(muted)
                     Button("\(dep.itemId) · \(dep.title)") {
                         Task { await controller.openItem(dep.itemId) }
                     }
@@ -541,13 +545,13 @@ public struct RoadmapInspectorView: View {
                         } label: {
                             Image(systemName: "xmark")
                                 .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(RoadmapSignal.muted)
+                                .foregroundStyle(muted)
                         }
                         .buttonStyle(.plain)
                     }
                 }
                 .padding(6)
-                .background(RoadmapSignal.ground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .background(colors.surfaceWindow, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
             if detail.canEdit {
                 HStack(spacing: 6) {
@@ -558,7 +562,7 @@ public struct RoadmapInspectorView: View {
                     .labelsHidden()
                     .frame(width: 90)
                     TextField("rm-2", text: $newDepTarget)
-                        .textFieldStyle(.roundedBorder)
+                        .toolrollField()
                         .font(.system(size: 12))
                         .onSubmit { submitDep(detail.item.id) }
                     Button("Link") { submitDep(detail.item.id) }
@@ -587,7 +591,7 @@ public struct RoadmapInspectorView: View {
                         Spacer()
                         Text(roadmapShortDate(comment.createdAt))
                             .font(.system(size: 10.5))
-                            .foregroundStyle(RoadmapSignal.muted)
+                            .foregroundStyle(muted)
                     }
                     Text(comment.body)
                         .font(.system(size: 12))
@@ -595,19 +599,19 @@ public struct RoadmapInspectorView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 .padding(8)
-                .background(RoadmapSignal.ground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .background(colors.surfaceWindow, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
 
             ForEach(detail.activity.prefix(15), id: \.seq) { ev in
                 Text("\(Self.eventText(ev, colNames: colNames)) · \(roadmapShortDate(ev.createdAt))")
                     .font(.system(size: 11))
-                    .foregroundStyle(RoadmapSignal.muted)
+                    .foregroundStyle(muted)
             }
 
             if detail.canEdit {
                 VStack(alignment: .leading, spacing: 6) {
                     TextField("Leave a comment… (⌘⏎ to post)", text: $commentDraft, axis: .vertical)
-                        .textFieldStyle(.roundedBorder)
+                        .toolrollField()
                         .font(.system(size: 12))
                         .lineLimit(2...5)
                         .focused($commentFocused)
@@ -656,7 +660,7 @@ public struct RoadmapInspectorView: View {
         HStack(alignment: .center, spacing: 8) {
             Text(label)
                 .font(.system(size: 11.5))
-                .foregroundStyle(RoadmapSignal.muted)
+                .foregroundStyle(muted)
                 .frame(width: 72, alignment: .leading)
             content()
                 .frame(maxWidth: .infinity, alignment: .leading)
