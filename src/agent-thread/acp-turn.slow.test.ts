@@ -136,11 +136,12 @@ describe.skipIf(NO_OS_FENCE)("Direct Chat with an ACP agent, inside the fence", 
       },
     });
     try {
-      // 1. Active agent pulsing past a short idle limit completes (no wall-clock cap).
-      const active = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: "5".repeat(32), repo: w.repo, provider: "opencode", modelId: "fake/model", prompt: "pulse 5 350" });
+      // 1. Active agent pulsing past a short idle limit completes (no wall-clock cap). The limit also covers starting
+      // the fenced agent, so it leaves room for that; the pulses together still outlast it.
+      const active = await host.createThread({ owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: "5".repeat(32), repo: w.repo, provider: "opencode", modelId: "fake/model", prompt: "pulse 5 1500" });
       if (!active.ok) throw new Error(active.error);
       const activeLines: Record<string, unknown>[] = [];
-      expect(await runAcpTurn(capturedSpec, line => activeLines.push(line), { idleTimeoutMs: 1_000 })).toBe(0);
+      expect(await runAcpTurn(capturedSpec, line => activeLines.push(line), { idleTimeoutMs: 5_000 })).toBe(0);
       expect(activeLines.at(-1)).toEqual({ kind: "done" });
       expect(activeLines.filter(l => l["kind"] === "text").map(l => l["delta"]).join("")).toBe("Step 1 Step 2 Step 3 Step 4 Step 5");
       expect(leftovers(w.stateRoot, active.thread.id)).toEqual([]);
