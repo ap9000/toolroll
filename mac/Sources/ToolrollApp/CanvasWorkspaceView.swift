@@ -434,7 +434,7 @@ public struct CanvasWorkspaceView: View {
                 if let src = board.sourceFile {
                     Text((src as NSString).lastPathComponent)
                         .font(.system(size: max(9, 10 * zoom), design: .monospaced))
-                        .foregroundStyle(ToolrollPalette.muted.opacity(0.8))
+                        .foregroundStyle(ToolrollPalette.secondary(0.8))
                         .lineLimit(1)
                 }
 

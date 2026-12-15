@@ -19,7 +19,7 @@ public final class WorkspaceThemeEngine {
     public func synchronize(_ client: ToolrollClient?, firstRun: Bool) async {
         guard !preview, let client else { return }
         let transport = await client.transport
-        let legacy = AppearancePreference.legacy(theme: config.activeTheme, glass: config.glassChrome)
+        let legacy = config.localAppearance
         let key = transport.origin + "/" + transport.account
         await appearance.connect(session: key, legacy: legacy == AppearancePreference() ? nil : legacy,
                                  firstRun: firstRun) { value, migrate in
@@ -28,7 +28,7 @@ public final class WorkspaceThemeEngine {
     }
 
     public private(set) var config: WorkspaceAppearanceConfig
-    private var dirFD: Int32 = -1
+    private var fileWatch: DispatchSourceFileSystemObject?
     private var watchSource: DispatchSourceFileSystemObject?
 
     private let preview = CommandLine.arguments.contains("--demo")
@@ -46,6 +46,7 @@ public final class WorkspaceThemeEngine {
             return
         }
         self.config = WorkspaceThemeStore.load()
+        appearance.preview(config.localAppearance)
         startWatchingConfigDirectory()
     }
 
@@ -53,6 +54,10 @@ public final class WorkspaceThemeEngine {
         guard !preview else { return }
         let next = WorkspaceThemeStore.load()
         if next != config {
+            if next.activeTheme != config.activeTheme, !appearance.value.saved,
+               !appearance.customizing, appearance.problem == nil {
+                appearance.preview(next.localAppearance)
+            }
             config = next
         }
     }
@@ -122,7 +127,6 @@ public final class WorkspaceThemeEngine {
         try? FileManager.default.createDirectory(at: dirURL, withIntermediateDirectories: true)
         let fd = open(dirURL.path, O_EVTONLY)
         guard fd >= 0 else { return }
-        dirFD = fd
         let src = DispatchSource.makeFileSystemObjectSource(
             fileDescriptor: fd,
             eventMask: [.write, .rename, .extend, .attrib],
@@ -130,6 +134,7 @@ public final class WorkspaceThemeEngine {
         )
         src.setEventHandler { [weak self] in
             MainActor.assumeIsolated {
+                self?.watchConfigFile()
                 self?.reload()
             }
         }
@@ -138,11 +143,52 @@ public final class WorkspaceThemeEngine {
         }
         watchSource = src
         src.resume()
+        watchConfigFile()
+    }
+
+    private func watchConfigFile() {
+        fileWatch?.cancel()
+        fileWatch = nil
+        let fd = open(WorkspaceThemeStore.configURL.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .extend], queue: .main)
+        source.setEventHandler { [weak self] in
+            MainActor.assumeIsolated { self?.reload() }
+        }
+        source.setCancelHandler { close(fd) }
+        fileWatch = source
+        source.resume()
+    }
+}
+
+extension WorkspaceAppearanceConfig {
+    var localAppearance: AppearancePreference {
+        .legacy(theme: activeTheme, glass: glassChrome)
     }
 }
 
 @MainActor
 public enum ToolrollPalette {
+    private static let palettes = Dictionary(uniqueKeysWithValues: Theme.allCases.map { ($0, $0.colors) })
+    private static var base: ThemeColors { palettes[theme] ?? theme.colors }
+    static var isThemed: Bool {
+        if theme != .system { return true }
+        guard let custom else { return false }
+        return [custom.ground, custom.paper, custom.raised, custom.fill].contains { WorkspaceThemeStore.parseHex($0) != nil }
+    }
+
+    static var colors: ThemeColors {
+        guard let custom else { return base }
+        return applying(custom, to: base)
+    }
+
+    nonisolated static func applying(_ custom: CustomThemePalette, to base: ThemeColors) -> ThemeColors {
+        base.withSurfaces(window: themed(custom, \.ground, base.surfaceWindow),
+                          cell: themed(custom, \.paper, base.surfaceCell),
+                          raised: themed(custom, \.raised, base.surfaceRaised),
+                          field: themed(custom, \.fill, base.surfaceField))
+    }
+
     private static var theme: ToolrollSharedUI.Theme {
         WorkspaceThemeEngine.shared.appearance.value.palette
     }
@@ -157,13 +203,25 @@ public enum ToolrollPalette {
         return color
     }
 
-    public static var ground: Color { pick(\.ground, DesignTokens.surfaceWindow) }
-    public static var paper: Color { pick(\.paper, DesignTokens.surfaceCell) }
-    public static var raised: Color { pick(\.raised, DesignTokens.surfaceRaised) }
-    public static var field: Color { pick(\.fill, DesignTokens.surfaceField) }
-    public static var ink: Color { pick(\.ink, DesignTokens.textPrimary) }
-    public static var inverseInk: Color { DesignTokens.surfaceContent }
-    public static var muted: Color { pick(\.muted, DesignTokens.textSecondary) }
+    public static var ground: Color { colors.surfaceWindow }
+    public static var paper: Color { colors.surfaceCell }
+    public static var raised: Color { colors.surfaceRaised }
+    public static var field: Color { colors.surfaceField }
+    private static let label = Color(nsColor: NSColor(name: nil) { appearance in
+        let variant = appearance.bestMatch(from: [.darkAqua, .aqua]) ?? .aqua
+        var color = NSColor.labelColor
+        NSAppearance(named: variant)?.performAsCurrentDrawingAppearance {
+            color = NSColor.labelColor.usingColorSpace(.sRGB) ?? .labelColor
+        }
+        return color
+    })
+    public static var ink: Color { pick(\.ink, theme == .system ? DesignTokens.textPrimary : label) }
+    public static var inverseInk: Color { base.surfaceContent }
+    public static var muted: Color { pick(\.muted, theme == .system ? DesignTokens.textSecondary : ink.opacity(0.8)) }
+    static func secondary(_ opacity: Double) -> Color {
+        theme == .system ? muted.opacity(opacity) : muted
+    }
+    static var cautionText: Color { theme == .system ? warning : ink }
     public static var line: Color { pick(\.line, DesignTokens.separator) }
     public static var inputLine: Color { pick(\.line, DesignTokens.separator) }
     public static var live: Color { pick(\.live, DesignTokens.statusWorking) }
@@ -171,21 +229,52 @@ public enum ToolrollPalette {
     public static var danger: Color { pick(\.danger, DesignTokens.statusFailed) }
     public static var warning: Color { pick(\.warning, DesignTokens.statusNeeds) }
     public static var signal: Color {
-        WorkspaceThemeEngine.shared.appearance.value.action
+        WorkspaceThemeEngine.shared.appearance.value.accentChoice == .theme ? base.tint : WorkspaceThemeEngine.shared.appearance.value.action
     }
     public static var onSignal: Color {
-        DesignTokens.tintOnAction
+        WorkspaceThemeEngine.shared.appearance.value.accentChoice == .theme && theme != .system ? base.surfaceWindow : DesignTokens.tintOnAction
     }
     public static var signalSoft: Color {
         signal.opacity(0.16)
     }
-    public static var codeBg: Color { theme.colors.surfaceContent }
-    public static var composer: Color { DesignTokens.surfaceRaised }
+    public static var codeBg: Color { base.surfaceContent }
+    public static var composer: Color { isThemed ? field : DesignTokens.surfaceRaised }
     public static var selection: Color { pick(\.selection, WorkspaceThemeEngine.shared.appearance.value.accentChoice == .system ? DesignTokens.selection : signalSoft) }
-    public static var chatBubble: Color { pick(\.chatBubble, theme == .system ? raised : theme.colors.surfaceContent) }
+    public static var chatBubble: Color { pick(\.chatBubble, theme == .system ? raised : base.surfaceContent) }
     public static var chatBubbleInk: Color { pick(\.chatBubbleInk, ink) }
     public static var chatBubbleBorder: Color { .clear }
-    static var terminal: ThemeColors { theme.colors }
+    static var terminal: ThemeColors { base }
+    static var card: AnyShapeStyle { isThemed ? AnyShapeStyle(paper) : AnyShapeStyle(.background) }
+}
+
+@MainActor
+extension View {
+    func workspaceTheme() -> some View {
+        environment(\.toolrollThemeColors, ToolrollPalette.colors)
+            .environment(\.toolrollThemedSurfaces, ToolrollPalette.isThemed)
+            .environment(\.toolrollSecondary, ToolrollPalette.muted)
+    }
+
+    func workspaceBackground() -> some View {
+        background { if ToolrollPalette.isThemed { ToolrollPalette.ground } }
+    }
+
+    func workspaceList() -> some View {
+        scrollContentBackground(ToolrollPalette.isThemed ? .hidden : .automatic)
+            .workspaceBackground()
+    }
+}
+
+struct WorkspaceForm<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        Form {
+            content().listRowBackground(ToolrollPalette.isThemed ? ToolrollPalette.paper : nil)
+        }
+        .formStyle(.grouped)
+        .workspaceList()
+    }
 }
 
 public struct HairlineDivider: View {

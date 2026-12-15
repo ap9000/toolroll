@@ -1,8 +1,11 @@
 import SwiftUI
 import ToolrollCore
 import ToolrollShared
+import ToolrollSharedUI
 
 public struct RoadmapCreateSheet: View {
+    @Environment(\.toolrollThemeColors) private var colors
+    @Environment(\.toolrollThemedSurfaces) private var themed
     @ObservedObject public var controller: RoadmapController
     @Environment(\.dismiss) private var dismiss
 
@@ -38,13 +41,14 @@ public struct RoadmapCreateSheet: View {
             }
 
             TextField("Short summary of the change or idea", text: $title)
-                .textFieldStyle(.roundedBorder)
+                .toolrollField()
 
             TextEditor(text: $bodyText)
+                .scrollContentBackground(themed ? .hidden : .automatic)
                 .font(.system(size: 12.5))
                 .frame(height: 96)
                 .padding(6)
-                .background(RoadmapSignal.field, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
 
             HStack(spacing: 10) {
                 Picker("Column", selection: $columnId) {
@@ -68,7 +72,7 @@ public struct RoadmapCreateSheet: View {
                     }
                 }
                 TextField("Labels (area=mac, kind=ux)", text: $labelsText)
-                    .textFieldStyle(.roundedBorder)
+                    .toolrollField()
             }
 
             HStack {
@@ -123,6 +127,9 @@ public struct RoadmapCreateSheet: View {
 }
 
 public struct RoadmapPromoteSheet: View {
+    @Environment(\.toolrollThemeColors) private var colors
+    @Environment(\.toolrollThemedSurfaces) private var themed
+    @Environment(\.toolrollSecondary) private var muted
     @ObservedObject public var controller: RoadmapController
     public var onOpenTask: ((String) -> Void)?
     @Environment(\.dismiss) private var dismiss
@@ -152,7 +159,7 @@ public struct RoadmapPromoteSheet: View {
                     if let itemId = controller.promoteItemId {
                         Text("Creates a task linked to \(itemId)")
                             .font(.system(size: 11.5))
-                            .foregroundStyle(RoadmapSignal.muted)
+                            .foregroundStyle(muted)
                     }
                 }
                 Spacer()
@@ -184,7 +191,7 @@ public struct RoadmapPromoteSheet: View {
                         .font(.system(size: 11.5))
                         .foregroundStyle(RoadmapSignal.ink)
                         .padding(8)
-                        .background(RoadmapSignal.ground, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .background(colors.surfaceWindow, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
 
                 Picker("Project", selection: $repo) {
@@ -194,28 +201,30 @@ public struct RoadmapPromoteSheet: View {
                 }
 
                 TextField("Task title", text: $title)
-                    .textFieldStyle(.roundedBorder)
+                    .toolrollField()
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Goal")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(RoadmapSignal.muted)
+                        .foregroundStyle(muted)
                     TextEditor(text: $goal)
+                        .scrollContentBackground(themed ? .hidden : .automatic)
                         .font(.system(size: 12))
                         .frame(height: 76)
                         .padding(5)
-                        .background(RoadmapSignal.field, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
 
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Acceptance checks (one per line)")
                         .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(RoadmapSignal.muted)
+                        .foregroundStyle(muted)
                     TextEditor(text: $acceptanceText)
+                        .scrollContentBackground(themed ? .hidden : .automatic)
                         .font(.system(size: 12))
                         .frame(height: 60)
                         .padding(5)
-                        .background(RoadmapSignal.field, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
                 }
 
                 HStack(spacing: 10) {
@@ -336,7 +345,7 @@ public struct RoadmapDisplayPopover: View {
                         Task { await controller.applyQuery(q, recordFilterHistory: false) }
                     }
                 ))
-                .textFieldStyle(.roundedBorder)
+                .toolrollField()
             }
 
             Picker("Ordering", selection: Binding(
@@ -466,7 +475,7 @@ public struct RoadmapFilterPopover: View {
 
             HStack(spacing: 6) {
                 TextField("Label (area=mac)", text: $labelDraft)
-                    .textFieldStyle(.roundedBorder)
+                    .toolrollField()
                 Button("Add") {
                     let raw = labelDraft.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
                     guard !raw.isEmpty else { return }
@@ -567,7 +576,7 @@ public struct RoadmapQuickActionPopover: View {
         case .labelAdd:
             if let itemId = prompt.itemId {
                 TextField("area=mac", text: $text)
-                    .textFieldStyle(.roundedBorder)
+                    .toolrollField()
                     .onSubmit {
                         let vals = text.split(separator: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
                         guard !vals.isEmpty else { return }
@@ -587,7 +596,7 @@ public struct RoadmapQuickActionPopover: View {
                     .buttonStyle(RoadmapButtonStyle(.outline, compact: true))
                 }
                 TextField("key=value", text: $text)
-                    .textFieldStyle(.roundedBorder)
+                    .toolrollField()
                     .onSubmit {
                         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !clean.isEmpty else { return }
@@ -599,7 +608,7 @@ public struct RoadmapQuickActionPopover: View {
         case .assign:
             if let itemId = prompt.itemId {
                 TextField("username", text: $text)
-                    .textFieldStyle(.roundedBorder)
+                    .toolrollField()
                     .onSubmit {
                         controller.activeQuickAction = nil
                         Task { _ = await controller.updateAssignee(itemId: itemId, assignee: text) }
@@ -622,7 +631,7 @@ public struct RoadmapQuickActionPopover: View {
         case .rename:
             if let itemId = prompt.itemId {
                 TextField("New title", text: $text)
-                    .textFieldStyle(.roundedBorder)
+                    .toolrollField()
                     .onSubmit {
                         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !clean.isEmpty else { return }
@@ -674,7 +683,7 @@ public struct RoadmapQuickActionPopover: View {
         case .depRelates, .depBlocks, .depBlockedBy:
             if let itemId = prompt.itemId {
                 TextField("Target item ID (rm-2)", text: $text)
-                    .textFieldStyle(.roundedBorder)
+                    .toolrollField()
                     .onSubmit {
                         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
                         guard !clean.isEmpty else { return }
@@ -727,6 +736,8 @@ public struct RoadmapQuickActionPopover: View {
 }
 
 public struct RoadmapShortcutsHelpPopover: View {
+    @Environment(\.toolrollThemeColors) private var colors
+    @Environment(\.toolrollSecondary) private var muted
     public init() {}
 
     public var body: some View {
@@ -743,10 +754,10 @@ public struct RoadmapShortcutsHelpPopover: View {
                                 .foregroundStyle(RoadmapSignal.ink)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
-                                .background(RoadmapSignal.raised, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
+                                .background(colors.surfaceRaised, in: RoundedRectangle(cornerRadius: 4, style: .continuous))
                             Text(binding.says)
                                 .font(.system(size: 12))
-                                .foregroundStyle(RoadmapSignal.muted)
+                                .foregroundStyle(muted)
                             Spacer()
                         }
                     }

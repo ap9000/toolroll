@@ -1602,7 +1602,7 @@ struct ScreenFocusLightboxView: View {
                                 if idx > 0 {
                                     Text("›")
                                         .font(.system(size: 10))
-                                        .foregroundStyle(ToolrollPalette.muted.opacity(0.6))
+                                        .foregroundStyle(ToolrollPalette.secondary(0.6))
                                 }
                                 Button {
                                     if !isCurrent {

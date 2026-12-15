@@ -27,7 +27,7 @@ struct PermissionGuideView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(DesignTokens.surfaceCell, in: RoundedRectangle(cornerRadius: DesignTokens.radiusGroup))
+                .background(ToolrollPalette.paper, in: RoundedRectangle(cornerRadius: DesignTokens.radiusGroup))
             }
             .scrollBounceBehavior(.basedOnSize)
             HStack {
@@ -46,6 +46,7 @@ struct PermissionGuideView: View {
         .padding(.horizontal, guide.selected == nil ? 20 : 14)
         .padding(.top, 4)
         .padding(.bottom, 16)
+        .workspaceBackground()
     }
 
     private func iconImage(_ url: URL) -> NSImage {
@@ -98,6 +99,7 @@ struct PermissionGuideView: View {
                     .popover(isPresented: Binding(get: { info == permission }, set: { if !$0 { info = nil } })) {
                         Text(permission.detail).fixedSize(horizontal: false, vertical: true)
                             .frame(width: 245, alignment: .leading).padding()
+                            .workspaceBackground()
                     }
                 }
                 Text(reason(permission)).foregroundStyle(DesignTokens.textSecondary)

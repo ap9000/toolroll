@@ -829,7 +829,7 @@ public struct TaskCockpitView: View {
         default:
             Image(systemName: "circle")
                 .font(.system(size: 11.5))
-                .foregroundStyle(ToolrollPalette.muted.opacity(0.65))
+                .foregroundStyle(ToolrollPalette.secondary(0.65))
                 .frame(width: 14, height: 14)
         }
     }
@@ -1410,7 +1410,7 @@ public struct TaskCockpitView: View {
                     ForEach(review.accept.blockers, id: \.self) { blocker in
                         Text("• \(blocker)")
                             .font(.system(size: 12))
-                            .foregroundStyle(ToolrollPalette.warning)
+                            .foregroundStyle(ToolrollPalette.cautionText)
                     }
                 }
             }
@@ -1433,7 +1433,7 @@ public struct TaskCockpitView: View {
             if !report.ok {
                 Text(report.problem ?? "The saved report could not be read.")
                     .font(.system(size: 13))
-                    .foregroundStyle(ToolrollPalette.warning)
+                    .foregroundStyle(ToolrollPalette.cautionText)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 if let title = report.title, !title.isEmpty {
@@ -1561,7 +1561,7 @@ public struct TaskCockpitView: View {
             }
         }
         .padding(18)
-        .background(.background, in: RoundedRectangle(cornerRadius: 10))
+        .background(ToolrollPalette.card, in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func codeResultSection(row: WorkRow, result: TaskResultResponse) -> some View {
@@ -1766,7 +1766,7 @@ public struct TaskCockpitView: View {
             }
         }
         .padding(16)
-        .background(.background, in: RoundedRectangle(cornerRadius: 10))
+        .background(ToolrollPalette.card, in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func handoffBulletGroup(title: String, items: [String]) -> some View {
@@ -1907,7 +1907,7 @@ public struct TaskCockpitView: View {
             }
         }
         .padding(16)
-        .background(.background, in: RoundedRectangle(cornerRadius: 10))
+        .background(ToolrollPalette.card, in: RoundedRectangle(cornerRadius: 10))
     }
 
     private func submitSendBack() {
@@ -2205,7 +2205,7 @@ public struct TaskCockpitView: View {
                     HStack(spacing: 6) {
                         Text(cmd)
                             .font(.system(size: 11, design: .monospaced))
-                            .foregroundStyle(ToolrollPalette.warning)
+                            .foregroundStyle(ToolrollPalette.cautionText)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
                             .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 4))
@@ -2316,7 +2316,7 @@ public struct TaskCockpitView: View {
                         if idx < cards.count - 1 {
                             Image(systemName: "chevron.right")
                                 .font(.system(size: 8, weight: .semibold))
-                                .foregroundStyle(ToolrollPalette.muted.opacity(0.4))
+                                .foregroundStyle(ToolrollPalette.secondary(0.4))
                         }
                     }
                 }
@@ -3060,13 +3060,13 @@ public struct TaskCockpitView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "eye.slash")
                             .font(.system(size: 10))
-                            .foregroundStyle(ToolrollPalette.muted.opacity(0.8))
+                            .foregroundStyle(ToolrollPalette.secondary(0.8))
                         Text("Shell commands are hidden by project privacy")
                             .font(.system(size: 11))
                             .foregroundStyle(ToolrollPalette.muted)
                         Text("·")
                             .font(.system(size: 11))
-                            .foregroundStyle(ToolrollPalette.muted.opacity(0.6))
+                            .foregroundStyle(ToolrollPalette.secondary(0.6))
                         Button {
                             store.openProjectSettings(projectName: store.selectedRow?.project)
                         } label: {

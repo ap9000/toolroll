@@ -177,7 +177,7 @@ struct ArtifactPaneView: View {
                                 } label: {
                                     Image(systemName: "xmark")
                                         .font(.system(size: 8.5, weight: .semibold))
-                                        .foregroundStyle(ToolrollPalette.muted.opacity(0.75))
+                                        .foregroundStyle(ToolrollPalette.secondary(0.75))
                                         .frame(width: 14, height: 14)
                                         .contentShape(Rectangle())
                                 }

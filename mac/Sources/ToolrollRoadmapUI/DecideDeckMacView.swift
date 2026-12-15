@@ -5,6 +5,9 @@ import ToolrollShared
 import ToolrollSharedUI
 
 public struct DecideDeckMacView: View {
+    @Environment(\.toolrollThemeColors) private var colors
+    @Environment(\.toolrollThemedSurfaces) private var themed
+    @Environment(\.toolrollSecondary) private var muted
     @ObservedObject public var controller: DecideDeckController
     public var onOpenCard: ((DecideCard) -> Void)?
 
@@ -52,7 +55,7 @@ public struct DecideDeckMacView: View {
                 emptyDeckView
             }
         }
-        .background(RoadmapSignal.ground)
+        .background(colors.surfaceWindow)
         .background(
             DecideDeckKeyMonitorView(
                 onLeft: { _ = controller.triggerSwipe(.left) },
@@ -71,6 +74,7 @@ public struct DecideDeckMacView: View {
         }
         .sheet(item: $controller.notePrompt) { prompt in
             notePromptSheet(prompt)
+                .background { if themed { colors.surfaceWindow } }
         }
     }
 
@@ -102,7 +106,7 @@ public struct DecideDeckMacView: View {
             if let pageLabel = controller.paginationLabel {
                 Text(pageLabel)
                     .font(.system(size: 11.5))
-                    .foregroundStyle(RoadmapSignal.muted)
+                    .foregroundStyle(muted)
             }
 
             if controller.hasMoreCursor {
@@ -141,7 +145,7 @@ public struct DecideDeckMacView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(RoadmapSignal.paper)
+        .background(colors.surfaceCell)
     }
 
     private func inlineReasonBanner(_ reason: String, dismissible: Bool) -> some View {
@@ -156,14 +160,14 @@ public struct DecideDeckMacView: View {
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(RoadmapSignal.muted)
+                        .foregroundStyle(muted)
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .background(RoadmapSignal.paper)
+        .background(colors.surfaceCell)
         .overlay(alignment: .bottom) { Divider().overlay(RoadmapSignal.line) }
     }
 
@@ -187,7 +191,7 @@ public struct DecideDeckMacView: View {
                     }
                     .padding(.horizontal, 16)
                     .padding(.vertical, 8)
-                    .background(RoadmapSignal.raised)
+                    .background(colors.surfaceRaised)
                     .overlay(alignment: .bottom) { Divider().overlay(RoadmapSignal.line) }
                 }
             }
@@ -206,14 +210,14 @@ public struct DecideDeckMacView: View {
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 9.5, weight: .semibold))
-                        .foregroundStyle(RoadmapSignal.muted)
+                        .foregroundStyle(muted)
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .background(RoadmapSignal.raised)
+        .background(colors.surfaceRaised)
         .overlay(alignment: .bottom) { Divider().overlay(RoadmapSignal.line) }
     }
 
@@ -248,18 +252,18 @@ public struct DecideDeckMacView: View {
             HStack(spacing: 14) {
                 Text("← \(card.otherChoices.first?.label ?? "Other")")
                     .font(.system(size: 11.5))
-                    .foregroundStyle(RoadmapSignal.muted)
+                    .foregroundStyle(muted)
                 if let up = card.upChoice {
                     Text("↑ \(up.label)")
                         .font(.system(size: 11.5))
-                        .foregroundStyle(RoadmapSignal.muted)
+                        .foregroundStyle(muted)
                 }
                 Text("→ \(presentation.rightVerdict.allowed ? (card.mainChoice?.label ?? "Open card") : "Open card")")
                     .font(.system(size: 11.5))
-                    .foregroundStyle(RoadmapSignal.muted)
+                    .foregroundStyle(muted)
                 Text("⌘Z Undo (4s)")
                     .font(.system(size: 11.5))
-                    .foregroundStyle(RoadmapSignal.muted)
+                    .foregroundStyle(muted)
             }
 
             Spacer(minLength: 8)
@@ -284,7 +288,7 @@ public struct DecideDeckMacView: View {
                 .foregroundStyle(committed ? RoadmapSignal.inverseInk : RoadmapSignal.ink)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 8)
-                .background(committed ? RoadmapSignal.ink : RoadmapSignal.paper, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .background(committed ? RoadmapSignal.ink : colors.surfaceCell, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(RoadmapSignal.ink, lineWidth: 1.2))
             if direction == .right { Spacer() }
         }
@@ -303,14 +307,14 @@ public struct DecideDeckMacView: View {
                 if let project = card.project {
                     Text(project)
                         .font(.system(size: 11.5, weight: .medium))
-                        .foregroundStyle(RoadmapSignal.muted)
+                        .foregroundStyle(muted)
                 }
 
                 Spacer()
 
                 Text(card.age)
                     .font(.system(size: 11))
-                    .foregroundStyle(RoadmapSignal.muted)
+                    .foregroundStyle(muted)
             }
 
             Text(verbatim: card.title)
@@ -336,7 +340,7 @@ public struct DecideDeckMacView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(verbatim: byLine)
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(RoadmapSignal.muted)
+                            .foregroundStyle(muted)
                         Text(verbatim: quote.text)
                             .font(.system(size: 12.5))
                             .foregroundStyle(RoadmapSignal.ink)
@@ -351,7 +355,7 @@ public struct DecideDeckMacView: View {
                     ForEach(presentation.visibleFacts.prefix(4), id: \.self) { fact in
                         Text(fact)
                             .font(.callout)
-                            .foregroundStyle(RoadmapSignal.muted)
+                            .foregroundStyle(muted)
                     }
                 }
             }
@@ -425,7 +429,7 @@ public struct DecideDeckMacView: View {
             }
         }
         .padding(20)
-        .background(RoadmapSignal.paper, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .background(colors.surfaceCell, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(card.chipTone == "needs" ? RoadmapSignal.ink : RoadmapSignal.line, lineWidth: 1)
@@ -440,12 +444,13 @@ public struct DecideDeckMacView: View {
                 .foregroundStyle(RoadmapSignal.ink)
             Text("Tell the agent what should change on \(prompt.card.title).")
                 .font(.system(size: 12))
-                .foregroundStyle(RoadmapSignal.muted)
+                .foregroundStyle(muted)
             TextEditor(text: $noteDraft)
+                .scrollContentBackground(themed ? .hidden : .automatic)
                 .font(.system(size: 12.5))
                 .frame(height: 92)
                 .padding(6)
-                .background(RoadmapSignal.field, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             HStack {
                 Spacer()
                 Button("Cancel") {
@@ -472,7 +477,7 @@ public struct DecideDeckMacView: View {
             if controller.isLoadingMore {
                 Text("Loading more decisions…")
                     .font(.system(size: 13))
-                    .foregroundStyle(RoadmapSignal.muted)
+                    .foregroundStyle(muted)
             } else {
                 Text("Nothing waiting on you")
                     .font(.system(size: 15, weight: .semibold))
@@ -481,7 +486,7 @@ public struct DecideDeckMacView: View {
                      ? "Waiting to finish your recent swipes."
                      : "You're caught up across approvals, results, and Roadmap Inbox.")
                     .font(.system(size: 12.5))
-                    .foregroundStyle(RoadmapSignal.muted)
+                    .foregroundStyle(muted)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

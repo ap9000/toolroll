@@ -398,7 +398,7 @@ public struct NewWorkCanvasView: View {
                     .lineLimit(1)
                 Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 8.5, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.muted.opacity(0.8))
+                    .foregroundStyle(ToolrollPalette.secondary(0.8))
             }
             .foregroundStyle(ToolrollPalette.ink.opacity(0.88))
             .padding(.horizontal, 9)

@@ -324,6 +324,7 @@ public struct ComposerAttachmentStrip: View {
             .help(item.pixelSize.map { "\(item.displayName) · \($0) — click to preview" } ?? "\(item.displayName) — click to preview")
             .popover(isPresented: isPreviewOpen, arrowEdge: .top) {
                 imagePreviewPopover(item)
+                    .workspaceBackground()
             }
 
             Button {

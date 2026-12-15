@@ -2,6 +2,13 @@ import SwiftUI
 import ToolrollShared
 
 public struct WorkActivityList: View {
+    #if os(macOS)
+    @Environment(\.toolrollThemeColors) private var colors
+    @Environment(\.toolrollThemedSurfaces) private var themed
+    @Environment(\.toolrollSecondary) private var secondary
+    #else
+    private let secondary = DesignTokens.textSecondary
+    #endif
     private let entries: [WorkActivity]
     private let select: (String) -> Void
 
@@ -28,7 +35,7 @@ public struct WorkActivityList: View {
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(verbatim: item.title).font(.body.weight(.medium))
                                             if let project = item.project {
-                                                Text(verbatim: project).font(.footnote).foregroundStyle(DesignTokens.textSecondary)
+                                                Text(verbatim: project).font(.footnote).foregroundStyle(secondary)
                                             }
                                         }
                                         Spacer(minLength: 0)
@@ -42,6 +49,9 @@ public struct WorkActivityList: View {
                                 .accessibilityValue(item.tone == .failed ? "Failed" : section.rawValue)
                             }
                             .listRowSeparator(.hidden)
+                            #if os(macOS)
+                            .listRowBackground(themed ? colors.surfaceCell : nil)
+                            #endif
                         }
                         .textCase(nil)
                     }
