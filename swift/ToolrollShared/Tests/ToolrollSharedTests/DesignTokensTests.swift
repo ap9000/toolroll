@@ -21,19 +21,36 @@ import AppKit
 import SwiftUI
 
 @Test @MainActor func contentPalettesHaveResolvedInk() throws {
+    let luminance = { (color: NSColor) in
+        ToolrollColor.relativeLuminance(r: color.redComponent, g: color.greenComponent, b: color.blueComponent)
+    }
+    let contrast = { (a: NSColor, b: NSColor) in
+        let la = luminance(a), lb = luminance(b)
+        return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+    }
     for theme in Theme.allCases {
         let colors = theme.colors
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             let mode = try #require(NSAppearance(named: appearance))
             mode.performAsCurrentDrawingAppearance {
                 let paper = NSColor(colors.surfaceContent).usingColorSpace(.sRGB)!
-                let luminance = { (color: NSColor) in
-                    ToolrollColor.relativeLuminance(r: color.redComponent, g: color.greenComponent, b: color.blueComponent)
-                }
                 for color in [colors.syntaxKeyword, colors.syntaxString, colors.syntaxComment, colors.syntaxFunction, colors.syntaxNumber] {
                     let ink = NSColor(color).usingColorSpace(.sRGB)!
-                    let a = luminance(ink), b = luminance(paper)
-                    #expect((max(a,b) + 0.05) / (min(a,b) + 0.05) >= 4.5)
+                    #expect(contrast(ink, paper) >= 4.5)
+                }
+                let window = NSColor(colors.surfaceWindow).usingColorSpace(.sRGB)!
+                let cell = NSColor(colors.surfaceCell).usingColorSpace(.sRGB)!
+                let raised = NSColor(colors.surfaceRaised).usingColorSpace(.sRGB)!
+                let field = NSColor(colors.surfaceField).usingColorSpace(.sRGB)!
+                let primary = NSColor(DesignTokens.textPrimary).usingColorSpace(.sRGB)!
+                let tint = NSColor(colors.tint).usingColorSpace(.sRGB)!
+                if theme != .system {
+                    #expect(window != cell)
+                    #expect(cell != raised)
+                    for surface in [window, cell, raised, field] {
+                        #expect(contrast(primary, surface) >= 4.5)
+                        #expect(contrast(tint, surface) >= 4.5)
+                    }
                 }
             }
         }

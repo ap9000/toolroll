@@ -263,7 +263,7 @@ struct InteractiveTerminalScreen: View {
                         }
                         .padding(20)
                     }
-                    .background(DesignTokens.surfaceWindow.ignoresSafeArea())
+                    .background(ToolrollTheme.paper.ignoresSafeArea())
                     .navigationTitle("Open link in browser?")
                     .navigationBarTitleDisplayMode(.inline)
                     .toolbar {
@@ -277,7 +277,7 @@ struct InteractiveTerminalScreen: View {
                         }
                     }
                 }
-                .presentationBackground(DesignTokens.surfaceWindow)
+                .presentationBackground(ToolrollTheme.paper)
                 .presentationDetents([.medium, .large])
                 .presentationDragIndicator(.visible)
             }
@@ -312,10 +312,10 @@ struct InteractiveTerminalScreen: View {
     private func directionBLayout(_ session: InteractiveTerminalSession) -> some View {
         VStack(spacing: 12) {
             if surfaceController.isFinding {
-                findBar(surfaceBackground: DesignTokens.surfaceWindow)
+                findBar(surfaceBackground: ToolrollTheme.paper)
             }
             terminalCanvas(session)
-                .background(DesignTokens.surfaceCell)
+                .background(ToolrollTheme.surface)
                 .clipShape(RoundedRectangle(cornerRadius: DesignTokens.radiusXl, style: .continuous))
                 .padding(.horizontal, 16)
                 .padding(.top, 8)
@@ -327,7 +327,7 @@ struct InteractiveTerminalScreen: View {
         }
         .padding(.bottom, surfaceController.isFinding ? 0 : surfaceController.keyboardBottomPadding)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(DesignTokens.surfaceWindow.ignoresSafeArea())
+        .background(ToolrollTheme.paper.ignoresSafeArea())
         .ignoresSafeArea(surfaceController.isFinding ? [] : .keyboard, edges: .bottom)
         .animation(reduceMotion ? nil : .spring(duration: 0.30, bounce: 0), value: isWriting)
     }
@@ -502,7 +502,7 @@ struct InteractiveTerminalScreen: View {
                 .padding(.horizontal, 10)
                 .frame(minHeight: 38)
                 .background(
-                    DesignTokens.surfaceField,
+                    ToolrollTheme.subtleFill,
                     in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous)
                 )
 
@@ -674,7 +674,7 @@ struct InteractiveTerminalScreen: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 6)
             .background(
-                DesignTokens.surfaceCell,
+                ToolrollTheme.surface,
                 in: RoundedRectangle(cornerRadius: DesignTokens.radiusXl, style: .continuous)
             )
             .accessibilityElement(children: .contain)
@@ -808,7 +808,7 @@ struct TakeControlSheet: View {
                     }
                 }
                 .background(
-                    DesignTokens.surfaceCell,
+                    ToolrollTheme.surface,
                     in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)
                 )
 
@@ -851,8 +851,8 @@ struct TakeControlSheet: View {
             }
         }
         .scrollBounceBehavior(.basedOnSize)
-        .background(DesignTokens.surfaceWindow.ignoresSafeArea())
-        .presentationBackground(DesignTokens.surfaceWindow)
+        .background(ToolrollTheme.paper.ignoresSafeArea())
+        .presentationBackground(ToolrollTheme.paper)
         .presentationDetents([.height(height), .large])
         .presentationDragIndicator(.visible)
     }
@@ -907,7 +907,7 @@ struct NewShellSheet: View {
                             }
                         }
                         .background(
-                            DesignTokens.surfaceCell,
+                            ToolrollTheme.surface,
                             in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)
                         )
                     }
@@ -916,7 +916,7 @@ struct NewShellSheet: View {
                     .padding(.bottom, 20)
                 }
                 .scrollBounceBehavior(.basedOnSize)
-                .background(DesignTokens.surfaceWindow.ignoresSafeArea())
+                .background(ToolrollTheme.paper.ignoresSafeArea())
                 .navigationTitle("New shell")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -929,7 +929,7 @@ struct NewShellSheet: View {
                 }
             }
         }
-        .presentationBackground(DesignTokens.surfaceWindow)
+        .presentationBackground(ToolrollTheme.paper)
         .presentationDetents(fixedTarget == nil ? [.height(260), .medium, .large] : [.height(510), .large])
         .presentationDragIndicator(.visible)
     }
@@ -977,8 +977,8 @@ private struct TerminalDecision: View {
                 }
                 .padding(.horizontal, 32)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(DesignTokens.surfaceWindow.ignoresSafeArea())
-                .presentationBackground(DesignTokens.surfaceWindow)
+                .background(ToolrollTheme.paper.ignoresSafeArea())
+                .presentationBackground(ToolrollTheme.paper)
                 .presentationDetents([.height(260), .medium])
                 .presentationDragIndicator(.visible)
             } else if let target, context != nil || store.demoMode {
@@ -990,8 +990,8 @@ private struct TerminalDecision: View {
                 ProgressView(store.pendingStart == nil ? "Connecting…" : "Checking whether the shell started…")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .padding()
-                    .background(DesignTokens.surfaceWindow.ignoresSafeArea())
-                    .presentationBackground(DesignTokens.surfaceWindow)
+                    .background(ToolrollTheme.paper.ignoresSafeArea())
+                    .presentationBackground(ToolrollTheme.paper)
                     .presentationDetents([.height(390), .large])
                     .presentationDragIndicator(.visible)
             }
@@ -1120,7 +1120,7 @@ private struct NewShellReviewView: View {
                     .padding(.vertical, 10)
                 }
                 .background(
-                    DesignTokens.surfaceCell,
+                    ToolrollTheme.surface,
                     in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)
                 )
 
@@ -1158,7 +1158,7 @@ private struct NewShellReviewView: View {
             .padding(.bottom, 20)
         }
         .scrollBounceBehavior(.basedOnSize)
-        .background(DesignTokens.surfaceWindow.ignoresSafeArea())
+        .background(ToolrollTheme.paper.ignoresSafeArea())
         .navigationTitle("New shell")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -1212,7 +1212,7 @@ struct TerminalDetailsSheet: View {
                         }
                     }
                     .background(
-                        DesignTokens.surfaceCell,
+                        ToolrollTheme.surface,
                         in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)
                     )
 
@@ -1233,7 +1233,7 @@ struct TerminalDetailsSheet: View {
                         }
                     }
                     .background(
-                        DesignTokens.surfaceCell,
+                        ToolrollTheme.surface,
                         in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)
                     )
                 }
@@ -1245,7 +1245,7 @@ struct TerminalDetailsSheet: View {
                 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .background(DesignTokens.surfaceWindow.ignoresSafeArea())
+            .background(ToolrollTheme.paper.ignoresSafeArea())
             .navigationTitle("Details")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1254,7 +1254,7 @@ struct TerminalDetailsSheet: View {
                 }
             }
         }
-        .presentationBackground(DesignTokens.surfaceWindow)
+        .presentationBackground(ToolrollTheme.paper)
         .presentationDetents([.height(height), .large])
         .presentationDragIndicator(.visible)
     }
@@ -1371,7 +1371,7 @@ struct TerminalTextSizeSheet: View {
                     .accessibilityIdentifier("terminal.textSize.default")
                 }
                 .background(
-                    DesignTokens.surfaceCell,
+                    ToolrollTheme.surface,
                     in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous)
                 )
                 .padding(.horizontal, 16)
@@ -1382,7 +1382,7 @@ struct TerminalTextSizeSheet: View {
                 if $0 > 120 { height = $0 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            .background(DesignTokens.surfaceWindow.ignoresSafeArea())
+            .background(ToolrollTheme.paper.ignoresSafeArea())
             .navigationTitle("Text size")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1391,7 +1391,7 @@ struct TerminalTextSizeSheet: View {
                 }
             }
         }
-        .presentationBackground(DesignTokens.surfaceWindow)
+        .presentationBackground(ToolrollTheme.paper)
         .presentationDetents([.height(height), .medium])
         .presentationDragIndicator(.visible)
     }
@@ -1452,7 +1452,7 @@ struct TerminalPasteReviewSheet: View {
                 }
                 .frame(maxHeight: 180)
                 .background(
-                    DesignTokens.surfaceField,
+                    ToolrollTheme.subtleFill,
                     in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd, style: .continuous)
                 )
 
@@ -1480,8 +1480,8 @@ struct TerminalPasteReviewSheet: View {
             }
             .padding(20)
         }
-        .background(DesignTokens.surfaceWindow.ignoresSafeArea())
-        .presentationBackground(DesignTokens.surfaceWindow)
+        .background(ToolrollTheme.paper.ignoresSafeArea())
+        .presentationBackground(ToolrollTheme.paper)
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }

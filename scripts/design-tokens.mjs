@@ -39,6 +39,32 @@ function composite(color, background) {
   const [r,g,b,a] = color.slice(5,-1).split(",").map(Number);
   return "#" + rgb(background).map((v,i) => Math.round(v*(1-a) + [r,g,b][i]*a).toString(16).padStart(2,"0")).join("");
 }
+function mixHex(a, b, t) {
+  const ca = rgb(a), cb = rgb(b);
+  return "#" + ca.map((v, i) => Math.max(0, Math.min(255, Math.round(v * (1 - t) + cb[i] * t))).toString(16).padStart(2, "0")).join("");
+}
+// Derive grouped surface ramp (window, cell, raised, field) from each named palette's content & selection tones.
+// Light mode mirrors iOS grouped separation (tinted window, crisp near-white cards, recessed fields/raised fills).
+// Dark mode lifts cards, fields, and raised fills progressively along the palette hue while keeping AA text contrast.
+export function derivedSurfaces(colors, mode) {
+  const content = colors["surface.content"];
+  const selection = colors["terminal.selection"];
+  if (mode === "dark") {
+    return {
+      "surface.window": content,
+      "surface.cell": mixHex(content, selection, 0.50),
+      "surface.field": mixHex(content, selection, 0.64),
+      "surface.raised": mixHex(content, selection, 0.78),
+    };
+  }
+  return {
+    "surface.window": mixHex(content, selection, 0.35),
+    "surface.cell": mixHex(content, "#ffffff", 0.78),
+    "surface.field": mixHex(content, selection, 0.52),
+    "surface.raised": mixHex(content, selection, 0.66),
+  };
+}
+const derivedSurfaceKeys = ["surface.window", "surface.cell", "surface.raised", "surface.field"];
 
 export function checkContrast(source) {
   for (const mode of variants) {
@@ -65,6 +91,15 @@ function checkTheme(name, mode, colors) {
   const action = name === "System" ? tokens.colors["tint.action"].web[mode] : colors.tint;
   check("link", action, "surface.content");
   requireAA(name + " button", tokens.colors["tint.onAction"].web[mode], action);
+  if (name !== "System") {
+    const surfaces = derivedSurfaces(colors, mode);
+    for (const key of derivedSurfaceKeys) {
+      const bg = surfaces[key];
+      for (const fg of ["text.primary", "text.secondary"]) requireAA(`${name} ${mode} ${fg} on ${key}`, tokens.colors[fg].web[mode], bg);
+      if (mode === "dark") requireAA(`${name} dark secondaryLabel on ${key}`, composite("rgba(235,235,245,0.6)", bg), bg);
+      requireAA(`${name} ${mode} link on ${key}`, action, bg);
+    }
+  }
 }
 
 function themeSources() {
@@ -239,10 +274,12 @@ function swift(themes) {
       : `Color(nsColor: .${apple.mac})`;
     return ["    #if os(macOS)", decl+mac, "    #else", decl+`Color(uiColor: .${apple.ios})`, "    #endif"].join("\n");
   });
+  const swiftThemeKeys = [...themeable, ...derivedSurfaceKeys];
   const dynamic = (a,b) => `ToolrollColor.dynamic(light: 0x${a.slice(1)}, dark: 0x${b.slice(1)})`;
   function value(theme,key) {
     if (theme.id === "system") return "DesignTokens." + camel(key);
-    const a = theme.light[key], b = theme.dark[key];
+    const a = derivedSurfaceKeys.includes(key) ? derivedSurfaces(theme.light, "light")[key] : theme.light[key];
+    const b = derivedSurfaceKeys.includes(key) ? derivedSurfaces(theme.dark, "dark")[key] : theme.dark[key];
     return Array.isArray(a) ? "[" + a.map((v,i) => dynamic(v,b[i])).join(", ") + "]" : dynamic(a,b);
   }
   const groups = Object.entries(vocabulary).map(([group,items]) => [
@@ -277,7 +314,7 @@ function swift(themes) {
     "            ? AnyShapeStyle(DesignTokens.surfaceFloat) : AnyShapeStyle(DesignTokens.surfaceCell)",
     "    }", "}", "",
     "public struct ThemeColors: Sendable {",
-    ...themeable.map(key => `    public let ${camel(key)}: ${key === "terminal.ansi" ? "[Color]" : "Color"}`),
+    ...swiftThemeKeys.map(key => `    public let ${camel(key)}: ${key === "terminal.ansi" ? "[Color]" : "Color"}`),
     "}", "",
     "public enum Theme: String, CaseIterable, Sendable {",
     ...themes.map(t => `    case ${camel(t.id)} = "${t.id}"`),
@@ -292,7 +329,7 @@ function swift(themes) {
     "        }",
     "    }",
     "    public var colors: ThemeColors {", "        switch self {",
-    ...themes.map(t => `        case .${camel(t.id)}: ThemeColors(\n`+themeable.map(key => "            "+camel(key)+": "+value(t,key)).join(",\n")+"\n        )"),
+    ...themes.map(t => `        case .${camel(t.id)}: ThemeColors(\n`+swiftThemeKeys.map(key => "            "+camel(key)+": "+value(t,key)).join(",\n")+"\n        )"),
     "        }", "    }", "}", "",
     "public enum Vocabulary {", "    public struct Mark: Sendable {",
     "        public let word, sf, web, tui, role: String", "        public let filled: Bool", "    }",

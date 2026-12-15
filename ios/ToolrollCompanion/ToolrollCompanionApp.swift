@@ -15,6 +15,7 @@ struct ToolrollCompanionApp: App {
             RootView(appState: appState)
                 .environment(\.toolrollAppearance, appearance)
                 .environment(\.toolrollInterface, appearance.model.value.style(reduced: reduced))
+                .environment(\.toolrollThemeColors, appearance.model.value.palette.colors)
                 .preferredColorScheme(appearance.model.value.colorScheme)
                 .tint(appearance.signalText)
                 .overlay {
@@ -219,6 +220,7 @@ private struct PhoneAppearance: ViewModifier {
             }
             .sheet(isPresented: Binding(get: { appearance.model.customizing }, set: { _ in })) {
                 NavigationStack { CustomizeLook(appearance.model) }
+                    .themedSheetBackground()
                     .presentationDetents([.large])
             }
     }

@@ -128,7 +128,7 @@ public struct InboxSidebarView: View {
                                 .help(thread.projectName)
                             }
                             if store.filteredCliThreads.isEmpty {
-                                Text("No matching sessions").foregroundStyle(.secondary)
+                                Text("No matching sessions").foregroundStyle(ToolrollPalette.muted)
                             }
                         }
                         .onChange(of: store.isCliThreadsExpanded) { _, open in
@@ -212,12 +212,13 @@ public struct InboxSidebarView: View {
                 }
             }
             .listStyle(.sidebar)
-            .scrollContentBackground(WorkspaceThemeEngine.shared.config.sidebarVibrancy ? .hidden : .visible)
+            .scrollContentBackground(WorkspaceThemeEngine.shared.config.sidebarVibrancy || ToolrollPalette.isThemed ? .hidden : .visible)
 
             sidebarUtilityFooter
         }
         .background {
             if WorkspaceThemeEngine.shared.config.sidebarVibrancy { SidebarVibrancyBackground() }
+            else if ToolrollPalette.isThemed { ToolrollPalette.ground }
         }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             guard !store.activeProfile.isDemo else { return false }
@@ -353,9 +354,9 @@ public struct InboxSidebarView: View {
             HStack {
                 Label(title, systemImage: icon)
                     .fontWeight(selected ? .semibold : .regular)
-                    .foregroundStyle(.primary)
+                    .foregroundStyle(ToolrollPalette.ink)
                 Spacer()
-                if count > 0 { Text("\(count)").foregroundStyle(.secondary) }
+                if count > 0 { Text("\(count)").foregroundStyle(ToolrollPalette.muted) }
             }
             .contentShape(Rectangle())
         }
@@ -564,7 +565,7 @@ public struct InboxSidebarView: View {
                 Text(row.age)
                     .font(.system(size: 10.5))
                     .monospacedDigit()
-                    .foregroundStyle(ToolrollPalette.muted.opacity(0.75))
+                    .foregroundStyle(ToolrollPalette.secondary(0.75))
                     .lineLimit(1)
             }
             .padding(.horizontal, 9)
@@ -705,7 +706,7 @@ struct WorkspaceMenu: View {
                     .tracking(-0.2)
                     .foregroundStyle(ToolrollPalette.ink)
                 if store.activeProfile.isDemo {
-                    Text("Demo").font(.callout).foregroundStyle(.secondary)
+                    Text("Demo").font(.callout).foregroundStyle(ToolrollPalette.muted)
                 } else if !store.sseConnected {
                     Image(systemName: "wifi.slash").help("Not connected")
                 }
@@ -862,9 +863,10 @@ struct SidebarCountHeader: View {
     var body: some View {
         HStack(spacing: 6) {
             Text(title)
+                .foregroundColor(ToolrollPalette.isThemed ? ToolrollPalette.muted : nil)
             Text("\(count)")
                 .monospacedDigit()
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(ToolrollPalette.isThemed ? AnyShapeStyle(ToolrollPalette.muted) : AnyShapeStyle(.tertiary))
                 .contentTransition(.numericText(countsDown: true))
                 .animation(.snappy, value: count)
         }

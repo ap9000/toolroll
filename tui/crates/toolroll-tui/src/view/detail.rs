@@ -616,7 +616,10 @@ pub(crate) fn draw_composer(f: &mut Frame, app: &mut App, area: Rect, roomy: boo
             x += width;
         }
     }
-    f.render_widget(Paragraph::new(Line::from(spans)), rows);
+    f.render_widget(
+        Paragraph::new(Line::from(spans)).style(crate::theme::field()),
+        rows,
+    );
 }
 
 /// No task chosen: the first run (no tasks yet) asks what to work on, with the agents on this computer and the

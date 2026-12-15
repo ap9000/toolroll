@@ -117,7 +117,7 @@ struct NewLeadSheet: View {
                 .font(.headline)
                 .accessibilityAddTraits(.isHeader)
                 .padding(.top, 20)
-            Form {
+            WorkspaceForm {
                 TextField("Name", text: $name, prompt: Text("Lead"))
                 Section("Projects") {
                     ForEach(store.newLeadProjectChoices, id: \.path) { choice in
@@ -131,7 +131,6 @@ struct NewLeadSheet: View {
                     Text(problem).foregroundStyle(.red)
                 }
             }
-            .formStyle(.grouped)
             HStack {
                 Spacer()
                 Button("Cancel") { store.isNewLeadSheetOpen = false }
@@ -151,5 +150,6 @@ struct NewLeadSheet: View {
             .padding(20)
         }
         .frame(width: 420)
+        .workspaceBackground()
     }
 }

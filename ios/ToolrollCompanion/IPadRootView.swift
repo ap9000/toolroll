@@ -898,8 +898,10 @@ private struct JumpView: View {
                 }
                 .buttonStyle(.plain)
                 .hoverEffect(.highlight)
+                .themedRowSurface()
             }
             .listStyle(.plain)
+            .themedGroupedSurface()
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Tasks, conversations, Macs")
             .modifier(SearchFocus(focused: $focused))
             .onSubmit(of: .search) { if let first = items.first { go(first.target) } }
@@ -912,6 +914,7 @@ private struct JumpView: View {
             }
             .onAppear { focused = true }
         }
+        .themedSheetBackground()
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }

@@ -179,6 +179,10 @@ public struct ThemeColors: Sendable {
     public let syntaxNumber: Color
     public let syntaxComment: Color
     public let syntaxFunction: Color
+    public let surfaceWindow: Color
+    public let surfaceCell: Color
+    public let surfaceRaised: Color
+    public let surfaceField: Color
 }
 
 public enum Theme: String, CaseIterable, Sendable {
@@ -222,7 +226,11 @@ public enum Theme: String, CaseIterable, Sendable {
             syntaxString: DesignTokens.syntaxString,
             syntaxNumber: DesignTokens.syntaxNumber,
             syntaxComment: DesignTokens.syntaxComment,
-            syntaxFunction: DesignTokens.syntaxFunction
+            syntaxFunction: DesignTokens.syntaxFunction,
+            surfaceWindow: DesignTokens.surfaceWindow,
+            surfaceCell: DesignTokens.surfaceCell,
+            surfaceRaised: DesignTokens.surfaceRaised,
+            surfaceField: DesignTokens.surfaceField
         )
         case .apricotPress: ThemeColors(
             tint: ToolrollColor.dynamic(light: 0x9a4312, dark: 0xffb07c),
@@ -236,7 +244,11 @@ public enum Theme: String, CaseIterable, Sendable {
             syntaxString: ToolrollColor.dynamic(light: 0x3a6c1e, dark: 0xa7de87),
             syntaxNumber: ToolrollColor.dynamic(light: 0x882f25, dark: 0xdf938b),
             syntaxComment: ToolrollColor.dynamic(light: 0x493e37, dark: 0xb4a69c),
-            syntaxFunction: ToolrollColor.dynamic(light: 0x254d88, dark: 0x87aade)
+            syntaxFunction: ToolrollColor.dynamic(light: 0x254d88, dark: 0x87aade),
+            surfaceWindow: ToolrollColor.dynamic(light: 0xfdeddc, dark: 0x281b18),
+            surfaceCell: ToolrollColor.dynamic(light: 0xfffdfb, dark: 0x3d271f),
+            surfaceRaised: ToolrollColor.dynamic(light: 0xfbe4cc, dark: 0x482e23),
+            surfaceField: ToolrollColor.dynamic(light: 0xfce8d3, dark: 0x422a21)
         )
         case .fernPrint: ThemeColors(
             tint: ToolrollColor.dynamic(light: 0x226433, dark: 0x93dba1),
@@ -250,7 +262,11 @@ public enum Theme: String, CaseIterable, Sendable {
             syntaxString: ToolrollColor.dynamic(light: 0x1f702c, dark: 0x87de95),
             syntaxNumber: ToolrollColor.dynamic(light: 0x883b25, dark: 0xe0a18f),
             syntaxComment: ToolrollColor.dynamic(light: 0x374939, dark: 0x9fb7a2),
-            syntaxFunction: ToolrollColor.dynamic(light: 0x255d88, dark: 0x87b8de)
+            syntaxFunction: ToolrollColor.dynamic(light: 0x255d88, dark: 0x87b8de),
+            surfaceWindow: ToolrollColor.dynamic(light: 0xe7f4e4, dark: 0x17241e),
+            surfaceCell: ToolrollColor.dynamic(light: 0xfdfefc, dark: 0x1f362b),
+            surfaceRaised: ToolrollColor.dynamic(light: 0xdceed9, dark: 0x233f32),
+            surfaceField: ToolrollColor.dynamic(light: 0xe1f1de, dark: 0x213a2f)
         )
         case .nightFerry: ThemeColors(
             tint: ToolrollColor.dynamic(light: 0x00626b, dark: 0x93c4ff),
@@ -264,7 +280,11 @@ public enum Theme: String, CaseIterable, Sendable {
             syntaxString: ToolrollColor.dynamic(light: 0x1e6c4f, dark: 0x87dec8),
             syntaxNumber: ToolrollColor.dynamic(light: 0x882a25, dark: 0xe19398),
             syntaxComment: ToolrollColor.dynamic(light: 0x374749, dark: 0xa2aab9),
-            syntaxFunction: ToolrollColor.dynamic(light: 0x255588, dark: 0x8baadf)
+            syntaxFunction: ToolrollColor.dynamic(light: 0x255588, dark: 0x8baadf),
+            surfaceWindow: ToolrollColor.dynamic(light: 0xe2f3f4, dark: 0x141d31),
+            surfaceCell: ToolrollColor.dynamic(light: 0xfcfefe, dark: 0x1e2c49),
+            surfaceRaised: ToolrollColor.dynamic(light: 0xd4edee, dark: 0x233456),
+            surfaceField: ToolrollColor.dynamic(light: 0xdaf0f1, dark: 0x20304f)
         )
         case .orchardBlush: ThemeColors(
             tint: ToolrollColor.dynamic(light: 0xa12854, dark: 0xffa9c7),
@@ -278,7 +298,11 @@ public enum Theme: String, CaseIterable, Sendable {
             syntaxString: ToolrollColor.dynamic(light: 0x1e6c53, dark: 0x87dec2),
             syntaxNumber: ToolrollColor.dynamic(light: 0x882539, dark: 0xe193a3),
             syntaxComment: ToolrollColor.dynamic(light: 0x49373d, dark: 0xb9a2aa),
-            syntaxFunction: ToolrollColor.dynamic(light: 0x252788, dark: 0xa3a4e6)
+            syntaxFunction: ToolrollColor.dynamic(light: 0x252788, dark: 0xa3a4e6),
+            surfaceWindow: ToolrollColor.dynamic(light: 0xfdecf1, dark: 0x291823),
+            surfaceCell: ToolrollColor.dynamic(light: 0xfffdfe, dark: 0x3e2435),
+            surfaceRaised: ToolrollColor.dynamic(light: 0xfbe3ea, dark: 0x4a2b3f),
+            surfaceField: ToolrollColor.dynamic(light: 0xfce7ee, dark: 0x44273a)
         )
         case .saltAir: ThemeColors(
             tint: ToolrollColor.dynamic(light: 0x00626b, dark: 0x6ae2db),
@@ -292,7 +316,11 @@ public enum Theme: String, CaseIterable, Sendable {
             syntaxString: ToolrollColor.dynamic(light: 0x1e6c4f, dark: 0x87debe),
             syntaxNumber: ToolrollColor.dynamic(light: 0x882a25, dark: 0xe29b97),
             syntaxComment: ToolrollColor.dynamic(light: 0x374749, dark: 0x99b1b2),
-            syntaxFunction: ToolrollColor.dynamic(light: 0x255588, dark: 0x87b1de)
+            syntaxFunction: ToolrollColor.dynamic(light: 0x255588, dark: 0x87b1de),
+            surfaceWindow: ToolrollColor.dynamic(light: 0xe2f3f4, dark: 0x11252a),
+            surfaceCell: ToolrollColor.dynamic(light: 0xfcfefe, dark: 0x18343a),
+            surfaceRaised: ToolrollColor.dynamic(light: 0xd4edee, dark: 0x1b3c43),
+            surfaceField: ToolrollColor.dynamic(light: 0xdaf0f1, dark: 0x19383e)
         )
         case .violetIndex: ThemeColors(
             tint: ToolrollColor.dynamic(light: 0x6140ab, dark: 0xc8adff),
@@ -306,7 +334,11 @@ public enum Theme: String, CaseIterable, Sendable {
             syntaxString: ToolrollColor.dynamic(light: 0x1e6c44, dark: 0x87deb1),
             syntaxNumber: ToolrollColor.dynamic(light: 0x882540, dark: 0xdf8ba1),
             syntaxComment: ToolrollColor.dynamic(light: 0x3d3749, dark: 0xa79fb7),
-            syntaxFunction: ToolrollColor.dynamic(light: 0x253988, dark: 0x93a3e1)
+            syntaxFunction: ToolrollColor.dynamic(light: 0x253988, dark: 0x93a3e1),
+            surfaceWindow: ToolrollColor.dynamic(light: 0xf1edfd, dark: 0x201d33),
+            surfaceCell: ToolrollColor.dynamic(light: 0xfefdff, dark: 0x2d2845),
+            surfaceRaised: ToolrollColor.dynamic(light: 0xeae4fc, dark: 0x342e4e),
+            surfaceField: ToolrollColor.dynamic(light: 0xede8fc, dark: 0x302b49)
         )
         }
     }

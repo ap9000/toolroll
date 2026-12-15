@@ -3,7 +3,7 @@
  * the tab kept only once the page has hydrated (render-env.ts). The server has no tab storage, so its markup is drawn
  * before the storage is seeded, as on a real first load. */
 import { act, createElement, type ReactElement } from "react";
-import { hydrateRoot } from "react-dom/client";
+import { hydrateRoot, type Root } from "react-dom/client";
 import { renderToString } from "react-dom/server";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { BrowserAgentControls, BrowserView } from "../browser-workspace.js";
@@ -21,13 +21,19 @@ import { SteerNote, UnsentNote } from "./views/steer-composer.js";
 const env = { now: Date.parse("2026-11-29T12:00:00Z"), zone: "UTC", locale: "en-US", width: 390 };
 const controls: BrowserAgentControls = { send: "mailbox", words: "Takes notes between steps.", pause: null, stop: null };
 let errors: string[] = [];
+let roots: Root[] = [];
 beforeEach(() => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   sessionStorage.clear();
   errors = [];
   vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => { errors.push(args.map(String).join(" ")); });
 });
-afterEach(() => { vi.restoreAllMocks(); document.body.innerHTML = ""; });
+// A root left mounted can still have work scheduled when the file's window is gone.
+afterEach(async () => {
+  await act(async () => { for (const root of roots) root.unmount(); });
+  roots = [];
+  vi.restoreAllMocks(); document.body.innerHTML = "";
+});
 
 /** The server's markup of `element`, then the tab's storage, then the browser's hydration of that markup. */
 async function hydrate(element: ReactElement, saved: Record<string, string>): Promise<{ host: HTMLElement; mismatches: unknown[] }> {
@@ -38,7 +44,7 @@ async function hydrate(element: ReactElement, saved: Record<string, string>): Pr
   document.body.append(host);
   const mismatches: unknown[] = [];
   pinForHydration(env, host, () => undefined);
-  await act(async () => { hydrateRoot(host, element, { onRecoverableError: error => { mismatches.push(error); } }); });
+  await act(async () => { roots.push(hydrateRoot(host, element, { onRecoverableError: error => { mismatches.push(error); } })); });
   // The root here is the part itself: it has committed (the app's root says so in useRenderEnvReleased).
   await act(async () => { hydrated(); });
   return { host, mismatches };

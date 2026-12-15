@@ -540,6 +540,7 @@ struct RoadmapView: View {
                     List {
                         if ordered(col.items).isEmpty {
                             Text("Nothing in \(col.name)").foregroundStyle(.secondary)
+                                .listRowBackground(Color.clear)
                         }
                         ForEach(ordered(col.items)) { card in
                             cardButton(card, board: board, role: col.role, boardLayout: true)
@@ -552,6 +553,7 @@ struct RoadmapView: View {
                                     await appState.loadMoreRoadmapGroup(groupId: col.id, isColumn: true, request: boardRequest)
                                 }
                             }
+                            .listRowBackground(ToolrollTheme.surface)
                         }
                     }
                     .listStyle(.plain)
@@ -1108,6 +1110,7 @@ struct IPadRoadmapView: View {
                                 await appState.loadMoreRoadmapGroup(groupId: group.id, isColumn: group.isColumn, request: boardRequest)
                             }
                         }
+                        .listRowBackground(ToolrollTheme.surface)
                     }
                 }
             }

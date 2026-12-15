@@ -392,6 +392,7 @@ public struct ModelPickerPopover: View {
                     }
                 }
                 .listStyle(.inset)
+                .workspaceList()
                 .frame(height: 206)
                 .onChange(of: highlightedIndex) { _, index in
                     if let index { proxy.scrollTo(index) }
@@ -416,6 +417,7 @@ public struct ModelPickerPopover: View {
         }
         .padding(16)
         .frame(width: 460)
+        .workspaceBackground()
         .onChange(of: targetRoleKey) { _, _ in
             selectedProvider = nil
             highlightedIndex = nil

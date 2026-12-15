@@ -9,7 +9,7 @@ struct AppearanceSettings: View {
     private var cfg: WorkspaceAppearanceConfig { themeEngine.config }
 
     var body: some View {
-        Form {
+        WorkspaceForm {
             AppearancePicker(themeEngine.appearance)
             Section("Layout") {
                 TerminalEngineSettings(store: store)
@@ -49,7 +49,6 @@ struct AppearanceSettings: View {
                 }
             }
         }
-        .formStyle(.grouped)
     }
 }
 

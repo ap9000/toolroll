@@ -55,6 +55,7 @@ struct FlowDecisionView: View {
             }
             .animation(.snappy, value: doneText)
         }
+        .themedSheetBackground()
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
@@ -118,6 +119,7 @@ struct FlowDecisionView: View {
                         Label("Approve", systemImage: "faceid")
                             .fontWeight(.semibold)
                             .frame(maxWidth: .infinity)
+                            .themedProminentForeground()
                     }
                     .buttonStyle(.borderedProminent)
                     .buttonBorderShape(.capsule)
@@ -155,7 +157,7 @@ struct FlowDecisionView: View {
         .padding(.top, 12)
         .padding(.bottom, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.bar)
+        .background(ToolrollTheme.isSystemTheme ? AnyShapeStyle(.bar) : AnyShapeStyle(ToolrollTheme.paper))
     }
 
     private func noteField(_ placeholder: String) -> some View {

@@ -59,6 +59,13 @@ test("built-ins resolve both schemes, including a paired variant, and keep chrom
   const night = themes.find(t => t.id === "night-ferry")!;
   expect(night.light).toEqual(themes.find(t => t.id === "salt-air")!.light);
   expect(night.dark).not.toEqual(themes.find(t => t.id === "salt-air")!.dark);
+  const { derivedSurfaces } = await import("../scripts/design-tokens.mjs");
+  for (const theme of themes.slice(1)) for (const scheme of ["light", "dark"] as const) {
+    const derived = derivedSurfaces(theme[scheme], scheme);
+    expect(derived["surface.window"]).not.toBe(derived["surface.cell"]);
+    expect(derived["surface.cell"]).not.toBe(derived["surface.raised"]);
+    expect(derived["surface.field"]).toMatch(/^#[0-9a-f]{6}$/);
+  }
 });
 
 test("theme validation rejects chrome, incomplete palettes, broken pairs and low contrast", async () => {

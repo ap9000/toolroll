@@ -670,7 +670,7 @@ private struct DiffInspectorView: View {
                                     Spacer()
                                     Text("Click + on a line · Shift-click to select range")
                                         .font(.system(size: 10))
-                                        .foregroundStyle(ToolrollPalette.muted.opacity(0.8))
+                                        .foregroundStyle(ToolrollPalette.secondary(0.8))
                                 }
                                 .padding(.horizontal, 12)
                                 .padding(.top, 10)

@@ -71,6 +71,7 @@ struct TerminalsListView: View {
                     if let pending = store.pendingStart {
                         Button("Check shell start") { checkStart(pending.operation) }
                             .disabled(store.starting)
+                            .themedRowSurface()
                     }
                     ForEach(groups, id: \.projectID) { group in
                         Section {
@@ -79,6 +80,7 @@ struct TerminalsListView: View {
                                     TerminalSessionRow(session: session)
                                 }
                                 .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+                                .themedRowSurface()
                                 .accessibilityIdentifier("terminals.row.\(session.shortID)")
                             }
                         } header: {
@@ -326,6 +328,7 @@ struct TaskTerminalsView: View {
                                 TerminalSessionRow(session: session)
                             }
                             .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
+                            .themedRowSurface()
                         }
                     } header: {
                         Text(projectName)

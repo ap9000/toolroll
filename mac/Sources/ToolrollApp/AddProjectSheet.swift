@@ -127,7 +127,7 @@ public struct AddProjectSheet: View {
                                                 }
                                                 Text(ComposerAttachmentStore.abbreviateHomePath(repo.path))
                                                     .font(.system(size: 10.5))
-                                                    .foregroundStyle(ToolrollPalette.muted.opacity(0.8))
+                                                    .foregroundStyle(ToolrollPalette.secondary(0.8))
                                                     .lineLimit(1)
                                                     .truncationMode(.middle)
                                             }

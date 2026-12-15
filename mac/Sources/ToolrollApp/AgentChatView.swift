@@ -331,6 +331,7 @@ public struct AgentChatView: View {
                 }
                 .padding(12)
                 .frame(width: 280)
+                .workspaceBackground()
             }
 
             Spacer()
@@ -438,6 +439,7 @@ public struct AgentChatView: View {
             }
             .padding(12)
             .frame(width: 280)
+            .workspaceBackground()
         }
     }
 
@@ -488,7 +490,7 @@ public struct AgentChatView: View {
         HStack(spacing: 10) {
             Image(systemName: "wrench.and.screwdriver.fill")
                 .font(.system(size: 12))
-                .foregroundStyle(ToolrollPalette.warning)
+                .foregroundStyle(ToolrollPalette.cautionText)
             Text(errorText)
                 .font(.system(size: 11.5))
                 .foregroundStyle(ToolrollPalette.ink)
@@ -616,7 +618,7 @@ public struct AgentChatView: View {
 
                 Text("Shift-click lines to comment range")
                     .font(.system(size: 10))
-                    .foregroundStyle(ToolrollPalette.muted.opacity(0.85))
+                    .foregroundStyle(ToolrollPalette.secondary(0.85))
 
                 Button("Ship (⌘⏎)") {
                     Task { await store.openChatShipSheet(threadId: thread.id) }
@@ -780,12 +782,12 @@ public struct AgentChatView: View {
 
                 Text(line.oldLine.map(String.init) ?? "")
                     .font(.system(size: 9.5))
-                    .foregroundStyle(ToolrollPalette.muted.opacity(0.7))
+                    .foregroundStyle(ToolrollPalette.secondary(0.7))
                     .frame(width: 26, alignment: .trailing)
 
                 Text(line.newLine.map(String.init) ?? "")
                     .font(.system(size: 9.5))
-                    .foregroundStyle(ToolrollPalette.muted.opacity(0.7))
+                    .foregroundStyle(ToolrollPalette.secondary(0.7))
                     .frame(width: 26, alignment: .trailing)
 
                 Text(prefix)
@@ -1085,7 +1087,7 @@ public struct AgentChatView: View {
                         if let u = msg.usage, !msg.isStreaming, u.outputTokens > 0 {
                             Text("\(DirectChatEffortDisplay.formatTokens(u.outputTokens)) out")
                                 .font(.system(size: 10))
-                                .foregroundStyle(ToolrollPalette.muted.opacity(0.75))
+                                .foregroundStyle(ToolrollPalette.secondary(0.75))
                         }
                     }
 
@@ -1183,7 +1185,7 @@ public struct AgentChatView: View {
                         if msg.isStreaming {
                             Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                                 .font(.system(size: 8.5, weight: .semibold))
-                                .foregroundStyle(ToolrollPalette.muted.opacity(0.8))
+                                .foregroundStyle(ToolrollPalette.secondary(0.8))
                         }
 
                         Spacer(minLength: 0)

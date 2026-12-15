@@ -148,6 +148,7 @@ struct FinishSheet: View {
             }
         }
         .overlay(alignment: .top) { SigningBanner(wording: appState.signingWording) }
+        .themedSheetBackground()
         .presentationDetents([.large])
         .interactiveDismissDisabled(appState.actionInFlight)
         .task { await prepare() }

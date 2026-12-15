@@ -106,7 +106,7 @@ public struct ArchiveView: View {
                     }
                     Text(metaLine(for: row))
                         .font(.system(size: 11))
-                        .foregroundStyle(ToolrollPalette.muted.opacity(0.85))
+                        .foregroundStyle(ToolrollPalette.secondary(0.85))
                         .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

@@ -54,6 +54,7 @@ public struct MainWorkbenchView: View {
                     Button("Done") { store.isAddProjectSheetOpen = false }.keyboardShortcut(.defaultAction)
                 }
                 .padding(24)
+                .workspaceBackground()
             } else {
                 AddProjectSheet(store: store)
                     .dismissSheetOnOutsideClick()
@@ -151,6 +152,7 @@ public struct MainWorkbenchView: View {
         .sheet(isPresented: Binding(get: { WorkspaceThemeEngine.shared.appearance.customizing }, set: { _ in })) {
             CustomizeLook(WorkspaceThemeEngine.shared.appearance)
         }
+        .workspaceTheme()
         .task(id: store.client.map(ObjectIdentifier.init)) {
             if store.isSetupOpen { setupWasOpen = true }
             else if let client = store.client {
@@ -274,6 +276,7 @@ public struct MainWorkbenchView: View {
             }
             .frame(minWidth: MainWorkbenchView.mainPanelMinWidth, maxWidth: .infinity)
         }
+        .workspaceBackground()
         .inspector(isPresented: $store.isInspectorVisible) {
             InspectorView(store: store)
                 .inspectorColumnWidth(min: 320, ideal: 460, max: 860)
@@ -302,14 +305,7 @@ public struct MainWorkbenchView: View {
                 Button("Activity", systemImage: "waveform.path.ecg") { store.isActivityOpen.toggle() }
                     .help("Activity (⌘.)")
                     .popover(isPresented: $store.isActivityOpen, arrowEdge: .bottom) {
-                        VStack(alignment: .leading) {
-                            Text("Activity").font(.headline).padding([.horizontal, .top])
-                            WorkActivityList(store.activityRows) { id in
-                                store.isActivityOpen = false
-                                Task { await store.selectTask(id) }
-                            }
-                        }
-                        .frame(width: 340, height: 400)
+                        ActivityPopover(store: store)
                     }
                 Button("Notifications", systemImage: store.notificationBellBadgeCount > 0 ? "bell.badge" : "bell") {
                     store.isNotificationBellOpen.toggle()
@@ -465,5 +461,21 @@ public struct MainWorkbenchView: View {
             return "\(count)"
         }
         return nil
+    }
+}
+
+struct ActivityPopover: View {
+    let store: WorkbenchStore
+
+    var body: some View {
+        VStack(alignment: .leading) {
+            Text("Activity").font(.headline).padding([.horizontal, .top])
+            WorkActivityList(store.activityRows) { id in
+                store.isActivityOpen = false
+                Task { await store.selectTask(id) }
+            }
+        }
+        .frame(width: 340, height: 400)
+        .workspaceList()
     }
 }

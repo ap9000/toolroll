@@ -111,6 +111,7 @@ struct WelcomePairingView: View {
                     Label("Pair with your Mac", systemImage: "qrcode.viewfinder")
                         .font(.body.weight(.semibold))
                         .frame(maxWidth: .infinity)
+                        .themedProminentForeground()
                 }
                 .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.capsule)
@@ -148,6 +149,7 @@ struct WelcomePairingView: View {
                     }
                 }
             }
+            .themedSheetBackground()
             .presentationDetents([.large])
         }
         .sheet(item: $scanner) { mode in
@@ -155,6 +157,7 @@ struct WelcomePairingView: View {
                 scanner = nil
                 appState.startPairing(payload: payload)
             }
+            .themedSheetBackground()
         }
         .onChange(of: scanner) { _, mode in appState.presentingSystemUI = mode != nil }
         .onAppear {

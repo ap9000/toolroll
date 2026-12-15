@@ -87,8 +87,47 @@ public enum ToolrollColor {
     }
 }
 
+#if os(macOS)
+public extension ThemeColors {
+    /// Local workspace overrides leave the terminal, syntax and action palettes intact.
+    func withSurfaces(window: Color, cell: Color, raised: Color, field: Color) -> Self {
+        Self(tint: tint, surfaceContent: surfaceContent,
+             terminalBackground: terminalBackground, terminalForeground: terminalForeground,
+             terminalCursor: terminalCursor, terminalSelection: terminalSelection, terminalAnsi: terminalAnsi,
+             syntaxKeyword: syntaxKeyword, syntaxString: syntaxString, syntaxNumber: syntaxNumber,
+             syntaxComment: syntaxComment, syntaxFunction: syntaxFunction,
+             surfaceWindow: window, surfaceCell: cell, surfaceRaised: raised, surfaceField: field)
+    }
+}
+
+private struct WorkspaceField: ViewModifier {
+    @Environment(\.toolrollThemeColors) private var colors
+    @Environment(\.toolrollThemedSurfaces) private var themed
+
+    func body(content: Content) -> some View {
+        if themed {
+            content.textFieldStyle(.plain)
+                .padding(.horizontal, 6).padding(.vertical, 4)
+                .background(colors.surfaceField, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm))
+        } else {
+            content.textFieldStyle(.roundedBorder)
+        }
+    }
+}
+
+public extension View {
+    func toolrollField() -> some View { modifier(WorkspaceField()) }
+}
+
+public extension EnvironmentValues {
+    @Entry var toolrollThemedSurfaces = false
+    @Entry var toolrollSecondary: Color = DesignTokens.textSecondary
+}
+#endif
+
 public extension EnvironmentValues {
     @Entry var toolrollLineColor: Color = DesignTokens.separator
+    @Entry var toolrollThemeColors: ThemeColors = Theme.system.colors
 }
 
 public func markdownText(_ string: String) -> Text {

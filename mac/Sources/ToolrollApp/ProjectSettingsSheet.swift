@@ -117,7 +117,7 @@ public struct ProjectSettingsSheet: View {
                 HairlineDivider()
             }
 
-            Form {
+            WorkspaceForm {
                 AgentsSection(store: store)
                 if store.activeProfile.isDemo {
                     Text("Connect a workspace to change project settings.").foregroundStyle(.secondary)
@@ -137,7 +137,6 @@ public struct ProjectSettingsSheet: View {
                     backgroundServiceSection
                 }
             }
-            .formStyle(.grouped)
         }
         .frame(width: 580, height: 570)
         .background(ToolrollPalette.paper)

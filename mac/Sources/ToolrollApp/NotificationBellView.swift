@@ -50,7 +50,7 @@ public struct NotificationBellPopover: View {
                 VStack(spacing: 6) {
                     Image(systemName: "bell.slash")
                         .font(.system(size: 18))
-                        .foregroundStyle(ToolrollPalette.muted.opacity(0.6))
+                        .foregroundStyle(ToolrollPalette.secondary(0.6))
                     Text("All caught up")
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(ToolrollPalette.ink)
@@ -133,7 +133,7 @@ public struct NotificationBellPopover: View {
                 Spacer(minLength: 6)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.muted.opacity(0.6))
+                    .foregroundStyle(ToolrollPalette.secondary(0.6))
                     .padding(.top, 4)
             }
             .padding(.horizontal, 14)

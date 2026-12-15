@@ -60,12 +60,15 @@ struct WorkbenchSettings: View {
                 set: { if let pane = $0 { store.settingsPane = pane } }
             )) { pane in
                 Label(pane.title, systemImage: pane.symbol)
+                    .foregroundColor(ToolrollPalette.isThemed ? ToolrollPalette.ink : nil)
             }
             .listStyle(.sidebar)
+            .workspaceList()
             .navigationSplitViewColumnWidth(min: 196, ideal: 210, max: 260)
         } detail: {
             detail
                 .frame(minWidth: 460)
+                .workspaceBackground()
                 .navigationTitle(store.settingsPane.title)
         }
         .frame(minWidth: 680, idealWidth: 780, minHeight: 480, idealHeight: 600)
@@ -78,6 +81,7 @@ struct WorkbenchSettings: View {
                 .id(store.client.map(ObjectIdentifier.init))
                 .dismissSheetOnOutsideClick()
         }
+        .workspaceTheme()
     }
 
     @ViewBuilder private var detail: some View {
@@ -87,7 +91,7 @@ struct WorkbenchSettings: View {
         case .appearance:
             AppearanceSettings(store: store)
         case .agents:
-            Form {
+            WorkspaceForm {
                 SetupRefusal(store: store)
                 SetupSections(store: store)
                     .id(store.client.map(ObjectIdentifier.init))
@@ -110,7 +114,6 @@ struct WorkbenchSettings: View {
                     }
                 }
             }
-            .formStyle(.grouped)
             .task(id: store.client.map(ObjectIdentifier.init)) { await store.refreshSetupState() }
         case .keyboard:
             KeyboardSettings(store: store)
@@ -128,7 +131,7 @@ struct WorkbenchSettings: View {
     }
 
     private var notificationsForm: some View {
-        Form {
+        WorkspaceForm {
             Section("Notifications") {
                 Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
                     GridRow {
@@ -178,7 +181,6 @@ struct WorkbenchSettings: View {
                 Button("Manage permissions…") { PermissionPanel.shared.show(store: store) }
             }
         }
-        .formStyle(.grouped)
     }
 
     private func notificationToggle(
@@ -196,7 +198,7 @@ struct WorkbenchSettings: View {
     }
 
     private var general: some View {
-        Form {
+        WorkspaceForm {
             Section("Decisions") {
                 Toggle(isOn: Binding(
                     get: { store.decideController.isEnabled },
@@ -226,12 +228,11 @@ struct WorkbenchSettings: View {
                 }
             }
         }
-        .formStyle(.grouped)
     }
 
     private var connection: some View {
         let profile = store.activeProfile
-        return Form {
+        return WorkspaceForm {
             SetupRefusal(store: store)
             Section("Current workspace") {
                 if store.profiles.count > 1 {
@@ -267,7 +268,6 @@ struct WorkbenchSettings: View {
                 Button("Connect to a remote server…") { store.isPairSheetOpen = true }
             }
         }
-        .formStyle(.grouped)
     }
 }
 
@@ -334,7 +334,7 @@ private struct PhoneAccessSettings: View {
     @State private var refresh = UUID()
 
     var body: some View {
-        Form {
+        WorkspaceForm {
             if failed {
                 Text("Couldn’t load phone settings.")
                 Button("Retry") { refresh = UUID() }
@@ -357,7 +357,6 @@ private struct PhoneAccessSettings: View {
                 }
             } else { ProgressView() }
         }
-        .formStyle(.grouped)
         .task(id: refresh) {
             access = nil
             failed = false

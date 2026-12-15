@@ -1394,6 +1394,12 @@ pub fn draw_panel(f: &mut Frame, app: &mut App, item: &Item, area: Rect) {
     if matches!(app.mode, Mode::NewTask(..)) {
         crate::view::draw_composer(f, app, input_row, roomy);
     }
+    if matches!(
+        app.mode,
+        Mode::ThreadSendBack(..) | Mode::ThreadReply(..) | Mode::NewThread(_)
+    ) {
+        f.buffer_mut().set_style(input_row, crate::theme::field());
+    }
     if let Mode::ThreadSendBack(t, text) = &app.mode {
         if *t == item.id {
             f.render_widget(

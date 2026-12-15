@@ -14,6 +14,7 @@
  * - the installation's models change through Settings → Models' own write: a solo local owner may; a team install's
  *   local sign-in and a valid token may not.
  */
+import { execFileSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -52,6 +53,9 @@ function interpreter(dir: string, name: string): string {
 }
 
 beforeAll(async () => {
+  // Compile the worker's TypeScript once, outside the sign-in's 3 s deadline: an installed Toolroll runs it compiled.
+  const modules = ["../status-worker-child.ts", "../agent-pty.ts"].map(one => `import ${JSON.stringify(new URL(one, import.meta.url).href)};`).join("");
+  execFileSync(process.execPath, ["--import", import.meta.resolve("tsx"), "--input-type=module", "-e", modules], { stdio: "pipe", timeout: 30_000 });
   bins = realpathSync(mkdtempSync(join(tmpdir(), "so-agent-bins-")));
   trusted = join(bins, "trusted"); writable = join(bins, "shared"); launcher = join(bins, "launcher"); hijacked = join(bins, "hijacked");
   for (const dir of [trusted, launcher, hijacked]) mkdirSync(dir, { mode: 0o755 });

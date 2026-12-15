@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import ToolrollSharedUI
 
 public struct SetPasswordSheet: View {
     @Bindable var store: WorkbenchStore
@@ -28,10 +29,10 @@ public struct SetPasswordSheet: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Password").font(.system(size: 12, weight: .medium)).foregroundStyle(ToolrollPalette.ink)
                 SecureField("At least 8 characters", text: $password)
-                    .textFieldStyle(.roundedBorder)
+                    .toolrollField()
                 Text("Type it again").font(.system(size: 12, weight: .medium)).foregroundStyle(ToolrollPalette.ink)
                 SecureField("", text: $again)
-                    .textFieldStyle(.roundedBorder)
+                    .toolrollField()
                     .onSubmit { submit() }
             }
 
@@ -70,6 +71,7 @@ public struct SetPasswordSheet: View {
         }
         .padding(20)
         .frame(width: 400)
+        .workspaceBackground()
     }
 
     private func submit() {
@@ -152,6 +154,7 @@ public struct ForgotPasswordLink: View {
                 }
                 .padding(14)
                 .frame(width: 320)
+                .workspaceBackground()
             }
     }
 }
@@ -191,7 +194,7 @@ public struct SignInPasswordSheet: View {
                     ForgotPasswordLink()
                 }
                 SecureField("Enter your Toolroll password", text: $password)
-                    .textFieldStyle(.roundedBorder)
+                    .toolrollField()
                     .onSubmit { submit() }
             }
 
@@ -246,6 +249,7 @@ public struct SignInPasswordSheet: View {
         }
         .padding(20)
         .frame(width: 400)
+        .workspaceBackground()
     }
 
     private func submit() {

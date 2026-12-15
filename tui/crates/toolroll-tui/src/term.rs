@@ -585,6 +585,8 @@ pub fn draw(buf: &mut Buffer, area: Rect, screen: &vt100::Screen, base: Style) {
     let resolve = |value| match (palette, value) {
         _ if depth == Depth::Off => None,
         (Some(c), vt100::Color::Idx(i)) if i < 16 => c.color(c.terminal_ansi[i as usize], depth),
+        (Some(c), vt100::Color::Rgb(r, g, b)) => c.color(crate::theme::Rgb(r, g, b), depth),
+        (Some(_), vt100::Color::Idx(_)) if depth == Depth::Ansi16 => None,
         _ => color(value),
     };
     let (rows, cols) = screen.size();

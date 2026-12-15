@@ -397,10 +397,10 @@ private struct LiveFleetCard: View {
                         if let ins = tile.insertions, let del = tile.deletions, (ins > 0 || del > 0) {
                             Text("+\(ins)")
                                 .font(.system(size: 9.5))
-                                .foregroundStyle(ToolrollPalette.success)
+                                .foregroundStyle(ToolrollPalette.isThemed ? ToolrollPalette.muted : ToolrollPalette.success)
                             Text("-\(del)")
                                 .font(.system(size: 9.5))
-                                .foregroundStyle(ToolrollPalette.danger)
+                                .foregroundStyle(ToolrollPalette.isThemed ? ToolrollPalette.muted : ToolrollPalette.danger)
                         }
                     }
                 }
@@ -472,7 +472,7 @@ private struct LiveFleetCard: View {
             }
         }
         .padding(14)
-        .background(.background, in: RoundedRectangle(cornerRadius: 10))
+        .background(ToolrollPalette.card, in: RoundedRectangle(cornerRadius: 10))
     }
 }
 

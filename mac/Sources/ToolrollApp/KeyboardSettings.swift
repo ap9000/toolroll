@@ -73,7 +73,7 @@ struct KeyboardSettings: View {
         let terminal = matches("Terminal Option as Meta Alt Left Right")
         let overlay = matches("Floating card and Lead overlay \(CardOverlayController.shared.settings.shortcut.displayLabel)")
         let voice = matches("Voice dictation Right ⌥ Option")
-        Form {
+        WorkspaceForm {
             TextField("Search", text: $query, prompt: Text("Action or shortcut"))
             if let problem {
                 Label(problem, systemImage: "exclamationmark.circle").foregroundStyle(.secondary)
@@ -120,7 +120,6 @@ struct KeyboardSettings: View {
                 }
             }
         }
-        .formStyle(.grouped)
         .onChange(of: query) { problem = nil }
     }
 }

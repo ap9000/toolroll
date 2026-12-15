@@ -154,7 +154,8 @@ pub(super) fn palette_lines(app: &App, area: Rect) -> Vec<Line<'static>> {
         Span::raw(query),
         Span::styled("▏", ink()),
         Span::raw(" ".repeat(pad)),
-    ])];
+    ])
+    .style(crate::theme::field())];
     lines.push(Line::raw(""));
     if found.is_empty() {
         lines.push(Line::from(Span::styled("Nothing matches.", dim())));
@@ -806,7 +807,7 @@ pub(super) fn draw_dialog(f: &mut Frame, app: &mut App, area: Rect) {
             " Exception reason ",
             vec![
                 Line::raw("Why accept despite these issues?"),
-                Line::raw(clean(text)),
+                Line::raw(clean(text)).style(crate::theme::field()),
                 Line::raw("Enter reviews your reason · Esc cancels"),
             ],
         ),
@@ -861,11 +862,14 @@ pub(super) fn draw_dialog(f: &mut Frame, app: &mut App, area: Rect) {
                 }
                 chars[start..].iter().collect()
             };
-            lines.push(Line::from(vec![
-                Span::styled(label, dim()),
-                Span::raw(shown),
-                Span::styled("▏", ink()),
-            ]));
+            lines.push(
+                Line::from(vec![
+                    Span::styled(label, dim()),
+                    Span::raw(shown),
+                    Span::styled("▏", ink()),
+                ])
+                .style(crate::theme::field()),
+            );
             lines.push(Line::raw(""));
             let builds = pin.build_now;
             if builds {

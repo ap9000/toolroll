@@ -77,6 +77,11 @@ public final class AppearanceModel {
         }
     }
 
+    public func preview(_ choice: AppearancePreference) {
+        value = choice
+        problem = nil
+    }
+
     public func change(_ choice: AppearancePreference, finish: Bool = false) {
         value = choice
         guard !customizing || finish else { return }
@@ -116,6 +121,10 @@ public final class AppearanceModel {
 }
 
 public struct AppearancePicker: View {
+    #if os(macOS)
+    @Environment(\.toolrollThemeColors) private var colors
+    @Environment(\.toolrollThemedSurfaces) private var usesSurfaces
+    #endif
     private let model: AppearanceModel
     @FocusState private var focused: Theme?
     public init(_ model: AppearanceModel) { self.model = model }
@@ -135,6 +144,13 @@ public struct AppearancePicker: View {
     }
 
     public var body: some View {
+        let rowBackground: Color? = {
+            #if os(iOS)
+            return model.value.palette == .system ? nil : model.value.palette.colors.surfaceCell
+            #else
+            return usesSurfaces ? colors.surfaceCell : nil
+            #endif
+        }()
         Section {
             Picker("Color scheme", selection: field(\.scheme)) {
                 Text("Auto").tag("auto")
@@ -152,6 +168,7 @@ public struct AppearancePicker: View {
                 else { Text("Theme").tag("theme") }
             }.id("accent")
         }
+        .listRowBackground(rowBackground)
         Section("Theme") {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 128), spacing: 12)], spacing: 16) {
                 ForEach(Theme.allCases, id: \.self) { theme in
@@ -182,12 +199,14 @@ public struct AppearancePicker: View {
                 }
             }.id("palette")
         }
+        .listRowBackground(rowBackground)
         if let problem = model.problem {
             HStack {
                 Text(problem)
                 Spacer()
                 if model.canRetry { Button("Try again") { model.tryAgain() } }
             }
+            .listRowBackground(rowBackground)
         }
     }
 }
@@ -211,18 +230,37 @@ private struct ThemeSample: View {
 }
 
 public struct CustomizeLook: View {
+    #if os(macOS)
+    @Environment(\.toolrollThemeColors) private var colors
+    @Environment(\.toolrollThemedSurfaces) private var usesSurfaces
+    #endif
     private let model: AppearanceModel
     public init(_ model: AppearanceModel) { self.model = model }
     public var body: some View {
+        let themed = model.value.palette != .system
+        let surface = model.value.palette.colors.surfaceWindow
         VStack(spacing: 0) {
             Text("Customize the look").font(.title2.bold()).padding()
+            #if os(iOS)
+            Form { AppearancePicker(model) }
+                .formStyle(.grouped)
+                .scrollContentBackground(themed ? .hidden : .automatic)
+                .background { if themed { surface } }
+            #else
             Form { AppearancePicker(model) }.formStyle(.grouped)
+                .scrollContentBackground(usesSurfaces ? .hidden : .automatic)
+            #endif
             HStack {
                 Button("Later") { model.later() }
                 Spacer()
                 Button("Continue") { model.change(model.value, finish: true) }.keyboardShortcut(.defaultAction)
             }.padding()
         }
+        #if os(iOS)
+        .background { if themed { surface.ignoresSafeArea() } }
+        #else
+        .background { if usesSurfaces { colors.surfaceWindow } }
+        #endif
         .disabled(model.finishing)
         .preferredColorScheme(model.value.colorScheme)
         .interactiveDismissDisabled()

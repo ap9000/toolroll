@@ -150,8 +150,12 @@ struct BrowserHomeView: View {
                                     .padding(.horizontal, 14)
                                     .frame(minHeight: 44)
                                     .background(ToolrollTheme.surface, in: Capsule())
-                                Button("Go") { openProfile("work", url: quickUrl) }
-                                    .buttonStyle(.borderedProminent)
+                                Button {
+                                    openProfile("work", url: quickUrl)
+                                } label: {
+                                    Text("Go").themedProminentForeground()
+                                }
+                                .buttonStyle(.borderedProminent)
                                     .buttonBorderShape(.capsule)
                                     .controlSize(.large)
                                     .fontWeight(.semibold)
@@ -333,6 +337,7 @@ struct BrowserSessionView: View {
                 notice = "Filled \(filled) on your Mac"
                 Task { await fetchOneFrame() }
             }
+            .themedSheetBackground()
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }
