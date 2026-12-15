@@ -737,7 +737,7 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect) {
     if modal.editing_note {
         note_spans.push(Span::styled("▏", ink()));
     }
-    lines.push(Line::from(note_spans));
+    lines.push(Line::from(note_spans).style(crate::theme::field()));
 
     lines.push(Line::raw(""));
     let mut footer = sheet::act(marks().enter, "confirm handoff", true);

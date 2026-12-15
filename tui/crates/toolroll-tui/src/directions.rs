@@ -389,8 +389,8 @@ pub fn draw(f: &mut Frame, app: &App, modal: &DirectionsModal, area: Rect) {
         let draft_shown = fit(&clean(&modal.draft), inner_w.saturating_sub(4));
         lines.push(Line::from(vec![
             Span::styled("› ", running()),
-            Span::styled(draft_shown, ink()),
-            Span::styled("▏", ink()),
+            Span::styled(draft_shown, ink().patch(crate::theme::field())),
+            Span::styled("▏", ink().patch(crate::theme::field())),
         ]));
         lines.push(Line::raw(""));
         lines.push(Line::from(vec![
