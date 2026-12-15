@@ -69,6 +69,14 @@ public struct ResultScreenshot: Codable, Equatable, Hashable, Sendable, Identifi
 
     public var id: Int { artifact }
 
+    /// The agent's caption, or the file's name as words when it wrote none ("evidence/phone-dark.png" is "Phone dark").
+    public var title: String {
+        guard caption == path else { return caption }
+        let name = (path as NSString).lastPathComponent
+        let words = (name as NSString).deletingPathExtension.replacingOccurrences(of: #"[-_]+"#, with: " ", options: .regularExpression)
+        return words.isEmpty ? caption : words.prefix(1).uppercased() + words.dropFirst()
+    }
+
     public init(artifact: Int, caption: String, path: String, mime: String, size: Int) {
         self.artifact = artifact
         self.caption = caption
@@ -87,6 +95,11 @@ public struct ResultCheckOutput: Codable, Equatable, Sendable {
         public init(line: Int, text: String) {
             self.line = line
             self.text = text
+        }
+
+        /// The line as a terminal would show it: a test runner's colour codes are never words.
+        public var plain: String {
+            text.replacingOccurrences(of: #"\x1B\[[0-9;?]*[ -/]*[@-~]"#, with: "", options: .regularExpression)
         }
     }
 

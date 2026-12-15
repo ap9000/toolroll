@@ -21,6 +21,7 @@ Chat no longer stops to confirm a cost, results open faster, and builds survive 
 ### Fixed
 - **Chat never pauses to confirm a cost.** An unknown cost counts as an estimate against your limits, is labelled
   **Estimated**, and is replaced by the final bill when there is one.
+- **A failed result says why on iPhone.** It names the test that failed in plain words, says when it only ran out of time, and offers Send back to fix instead of an Accept that would be refused. What changed and the screenshots come before the output.
 - **A result's screenshots and failed check output show on iPhone.** They loaded only when every check had passed.
 - **Work opens while agents are busy.** It no longer shows "Work is unavailable" when tasks change as the page loads.
 - **Your Lead conversation stays** when you add, remove or reorder projects.

@@ -26,6 +26,8 @@ struct TaskDetailView: View {
     @State private var showReleaseChanges = false
     /// The result a Send back was opened for (its run and revision source, pinned at the tap).
     @State private var sendBackTarget: SendBackTarget?
+    /// The current result's saved evidence, as its section loaded it: the failure above it is said from the same read.
+    @State private var resultEvidence: TaskResultEvidence?
     @State private var showHandoff = false
     @State private var showFullReport = false
     @ScaledMetric(relativeTo: .footnote) private var termLabelWidth: CGFloat = 62
@@ -210,6 +212,7 @@ struct TaskDetailView: View {
             retryNote = ""
             retryTarget = nil
             sendBackTarget = nil
+            resultEvidence = nil
             answerNote = ""
             decisionNote = ""
             showFullPlan = false
@@ -320,7 +323,7 @@ struct TaskDetailView: View {
             if let cards = steps.value { historySection(cards) }
         } else if let cards = steps.value, next == .reviewChanges {
             reviewContent(cards)
-            resultSection
+            reviewHandoff(cards)
             findingsSection(cards)
             taskTerminalRow(cards)
             changesSection.id("changes")
@@ -375,7 +378,7 @@ struct TaskDetailView: View {
                 ageText(prefix: notice?.kind == .changed ? "Plan updated" : "Planned")
             } else if next == .reviewChanges {
                 let tone = row?.workStatus(steps: steps.value) ?? (steps.value?.passedChecks == nil ? WorkTone.needs : .done)
-                StatusLabel(word: "Ready for your review", tone: tone, size: .subheadline)
+                StatusLabel(word: steps.value?.review?.checksFailed == true ? "Checks failed" : "Ready for your review", tone: tone, size: .subheadline)
                 ageText(prefix: "Finished")
             } else if let row {
                 let word = row.check != nil || steps.value?.check != nil
@@ -1075,7 +1078,9 @@ struct TaskDetailView: View {
         // "All 42 checks passed": with a result run, the evidence section says it (openable once the check's output
         // arrives), so it shows once.
         let passed = cards.passedChecks
-        if !blockers.isEmpty {
+        if cards.review?.checksFailed == true {
+            ResultFailureCard(failure: ResultFailure(resultEvidence?.checks), others: blockers.filter { !$0.hasPrefix("Checks failed") })
+        } else if !blockers.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 Label(blockers.count == 1 ? "1 problem to know about" : "\(blockers.count) problems to know about", systemImage: "exclamationmark.circle")
                     .font(.subheadline.weight(.semibold))
@@ -1090,14 +1095,10 @@ struct TaskDetailView: View {
         } else if let passed, cards.review?.run == nil {
             PassedChecksLabel(text: passed)
         }
-        if let changed = whatChanged(cards) {
+        if let changed = writtenConclusion ?? whatChanged(cards) {
             VStack(alignment: .leading, spacing: 6) {
                 SectionLabel("What changed")
-                markdownText(changed.trimmingTrailingPeriod + ".")
-                    .font(.subheadline)
-                    .lineSpacing(3)
-                    .foregroundStyle(ToolrollTheme.ink)
-                    .fixedSize(horizontal: false, vertical: true)
+                ResultSummaryText(text: changed.trimmingTrailingPeriod + ".").id(changed)
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 14)
@@ -1105,11 +1106,47 @@ struct TaskDetailView: View {
             .card()
         }
         if let run = cards.review?.run {
-            ResultEvidenceSection(appState: appState, task: taskId, run: run, latestRun: cards.latestRun, passedSummary: passed)
+            ResultEvidenceSection(appState: appState, task: taskId, run: run, latestRun: cards.latestRun, passedSummary: passed,
+                                  failureSaid: cards.review?.checksFailed == true) { resultEvidence = $0 }
         }
     }
 
     // MARK: Result and findings
+
+    /// The result's own summary, said first in a review; nil for a scout's report, which has its own section.
+    private var writtenConclusion: String? {
+        guard let result = appState.result(taskId).value, result.run != nil, result.report == nil else { return nil }
+        return result.writtenSummary ?? result.handoffConclusionShown
+    }
+
+    /// A review's handoff: its summary is already said above, so the agent's lists wait behind one line.
+    @ViewBuilder
+    private func reviewHandoff(_ cards: StepCards) -> some View {
+        let result = appState.result(taskId).value
+        if let result, result.run != nil, result.report == nil, result.handoff != nil || writtenConclusion != nil || whatChanged(cards) != nil {
+            let lists = result.handoffLists
+            if !lists.isEmpty {
+                DisclosureGroup(isExpanded: $showHandoff) {
+                    VStack(alignment: .leading, spacing: 10) {
+                        ForEach(lists, id: \.label) { list in resultList(list.label, list.lines) }
+                    }
+                    .padding(.top, 10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } label: {
+                    Label("Agent's notes", systemImage: "list.bullet")
+                        .font(.subheadline.weight(.medium))
+                        .foregroundStyle(ToolrollTheme.ink)
+                }
+                .tint(ToolrollTheme.muted)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .card()
+            }
+        } else {
+            resultSection
+        }
+    }
 
     /// The task's readable result (`task.result`): a scout's report, or a build's handoff (what changed and how it
     /// was verified in view; risks and what wasn't done behind one disclosure) under the written summary when the Mac
@@ -1981,11 +2018,12 @@ struct TaskDetailView: View {
     private func reviewDock(proxy: ScrollViewProxy) -> some View {
         let alwaysAsks = steps.value?.acceptAlwaysAsks
         let until = unlockedUntil(alwaysAsks: alwaysAsks)
-        if !isDemoDone, steps.value?.review != nil, !appState.isOffline, !needsPasskeySetup, let until {
+        let cannotAccept = steps.value?.review?.cannotAccept == true
+        if !isDemoDone, steps.value?.review != nil, !cannotAccept, !appState.isOffline, !needsPasskeySetup, let until {
             UnlockedLine(until: until, appState: appState)
         }
         // No passkey yet: say how to finish instead of an Accept that would fail.
-        let setupFirst = !isDemoDone && steps.value?.review != nil && !appState.isOffline && needsPasskeySetup
+        let setupFirst = !isDemoDone && steps.value?.review != nil && !cannotAccept && !appState.isOffline && needsPasskeySetup
         if setupFirst { ApprovalsNeedPasskeyCard(appState: appState) }
         let stacked = dynamicTypeSize >= .xLarge || alwaysAsks != nil
         let layout = stacked ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
@@ -2006,6 +2044,8 @@ struct TaskDetailView: View {
             } else if let review = steps.value?.review {
                 if appState.isOffline {
                     pausedBar
+                } else if review.cannotAccept {
+                    if canSendBack { sendBackButton(review) }
                 } else {
                     Button {
                         if alwaysAsks == .exception {
@@ -2045,13 +2085,14 @@ struct TaskDetailView: View {
         if showCaption || canSendBack || prOffer != nil {
             HStack(alignment: .center, spacing: 8) {
                 if showCaption {
-                    caption(alwaysAsks?.caption ?? "Marks the task Complete. Nothing is published or deployed.")
+                    caption(cannotAccept ? (canSendBack ? "Goes back to the agent with your note." : "Send it back from your Mac.")
+                        : alwaysAsks?.caption ?? "Marks the task Complete. Nothing is published or deployed.")
                         .accessibilityIdentifier("review.effect")
                 }
                 Spacer(minLength: 0)
-                if (canSendBack && steps.value?.review != nil) || prOffer != nil {
+                if (canSendBack && steps.value?.review != nil && !cannotAccept) || prOffer != nil {
                     Menu {
-                        if canSendBack, let review = steps.value?.review {
+                        if canSendBack, !cannotAccept, let review = steps.value?.review {
                             Button("Send back", systemImage: "arrow.uturn.backward") {
                                 sendBackTarget = SendBackTarget(run: review.run, source: review.source)
                             }
@@ -2074,6 +2115,28 @@ struct TaskDetailView: View {
                     .accessibilityLabel("More choices")
                 }
             }
+        }
+    }
+
+    /// The act for a result that can't be accepted: the main one when its checks failed, quiet while they run or wait.
+    @ViewBuilder
+    private func sendBackButton(_ review: StepReview) -> some View {
+        let button = Button {
+            sendBackTarget = SendBackTarget(run: review.run, source: review.source)
+        } label: {
+            Text(review.checksFailed ? "Send back to fix" : "Send back")
+                .font(.body.weight(.semibold))
+                .frame(maxWidth: .infinity)
+                .modifier(SendBackForeground(prominent: review.checksFailed))
+        }
+        .buttonBorderShape(.capsule)
+        .controlSize(.large)
+        .disabled(appState.actionInFlight || !appState.canRunActions)
+        .accessibilityHint("Sends this result back with your note, as one revision")
+        if review.checksFailed {
+            button.buttonStyle(.borderedProminent)
+        } else {
+            button.buttonStyle(.bordered)
         }
     }
 
@@ -2595,6 +2658,9 @@ struct ResultEvidenceSection: View {
     let latestRun: Int?
     /// The review's "All 42 checks passed": said here, as the check's openable row once its output arrives.
     var passedSummary: String?
+    /// The failure is already said above: the output's row then only names what it opens.
+    var failureSaid = false
+    var loaded: ((TaskResultEvidence?) -> Void)?
 
     @State private var evidence: TaskResultEvidence?
     @State private var viewing: ResultScreenshot?
@@ -2607,13 +2673,14 @@ struct ResultEvidenceSection: View {
             let shots = evidence?.screenshots ?? []
             if ResultEvidenceDisplay.showsChecks(evidence) || passedSummary != nil || !shots.isEmpty {
                 VStack(alignment: .leading, spacing: 14) {
-                    if let checks = evidence?.checks {
-                        ResultCheckDisclosure(checks: checks, title: ResultEvidenceDisplay.checksTitle(checks, passedSummary: passedSummary))
-                    } else if let passedSummary {
-                        PassedChecksLabel(text: passedSummary)
-                    }
+                    // What it looks like before how it was checked.
                     if !shots.isEmpty {
                         screenshots(shots)
+                    }
+                    if let checks = evidence?.checks {
+                        ResultCheckDisclosure(checks: checks, title: failureSaid ? "Check output" : ResultEvidenceDisplay.checksTitle(checks, passedSummary: passedSummary), quiet: failureSaid)
+                    } else if let passedSummary {
+                        PassedChecksLabel(text: passedSummary)
                     }
                 }
             }
@@ -2621,10 +2688,14 @@ struct ResultEvidenceSection: View {
         .task(id: ResultEvidenceDisplay.loadKey(scope: scope, task: task, run: run, latestRun: latestRun, supported: appState.supportsResultEvidence)) {
             // Another result: nothing of the last one's stays on screen while this one loads.
             evidence = nil
+            loaded?(nil)
             viewing = nil
             guard appState.supportsResultEvidence else { return }
             // A failed read shows nothing extra: the result's own review stays as it is.
-            evidence = try? await appState.resultEvidence(task: task, run: run, scope: scope)
+            let read = try? await appState.resultEvidence(task: task, run: run, scope: scope)
+            guard !Task.isCancelled else { return }
+            evidence = read
+            loaded?(read)
         }
         .fullScreenCover(item: $viewing) { shot in
             if let shown = evidence?.run {
@@ -2642,10 +2713,10 @@ struct ResultEvidenceSection: View {
                         Button { viewing = shot } label: {
                             VStack(alignment: .leading, spacing: 6) {
                                 ResultShotImage(appState: appState, task: task, run: evidence?.run ?? run ?? 0, scope: scope, shot: shot, fit: .fill)
-                                    .frame(width: 132, height: 200)
+                                    .frame(width: 132, height: 200, alignment: .top)
                                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                                     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(ToolrollTheme.hairline, lineWidth: 1))
-                                Text(verbatim: shot.caption)
+                                Text(verbatim: shot.title)
                                     .font(.caption)
                                     .foregroundStyle(ToolrollTheme.muted)
                                     .lineLimit(2)
@@ -2655,12 +2726,13 @@ struct ResultEvidenceSection: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel("Screenshot: \(shot.caption)")
+                        .accessibilityLabel("Screenshot: \(shot.title)")
                         .accessibilityHint("Opens it full screen")
                         .accessibilityAddTraits(.isImage)
                     }
                 }
             }
+            .scrollClipDisabled()
         }
     }
 }
@@ -2684,7 +2756,12 @@ struct ResultShotImage: View {
         ZStack {
             ToolrollTheme.raised
             if let image = image ?? ResultImages.shared.image(key) {
-                Image(uiImage: image).resizable().aspectRatio(contentMode: fit)
+                // Filled, it shows the top of the screen, where a screen says what it is.
+                if fit == .fill {
+                    Color.clear.overlay(alignment: .top) { Image(uiImage: image).resizable().aspectRatio(contentMode: .fill) }
+                } else {
+                    Image(uiImage: image).resizable().aspectRatio(contentMode: fit)
+                }
             } else if failed {
                 Button { failed = false; attempt += 1 } label: {
                     Label("Try again", systemImage: "arrow.clockwise").font(.caption)
@@ -2730,7 +2807,7 @@ struct ResultScreenshotViewer: View {
                         ZoomableShot {
                             ResultShotImage(appState: appState, task: task, run: run, scope: scope, shot: shot)
                         }
-                        Text(verbatim: shot.caption)
+                        Text(verbatim: shot.title)
                             .font(.footnote)
                             .foregroundStyle(ToolrollTheme.muted)
                             .multilineTextAlignment(.center)
@@ -2804,12 +2881,93 @@ struct PassedChecksLabel: View {
     }
 }
 
+/// A result's summary, kept to a few lines until it is opened, so the screenshots stay in view.
+private struct ResultSummaryText: View {
+    let text: String
+    @State private var open = false
+    @State private var full: CGFloat = 0
+    @State private var shown: CGFloat = 0
+
+    private var words: some View {
+        markdownText(text).font(.subheadline).lineSpacing(3)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            words
+                .foregroundStyle(ToolrollTheme.ink)
+                .lineLimit(open ? nil : 4)
+                .fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { shown = $0 }
+                .background(alignment: .top) {
+                    words.fixedSize(horizontal: false, vertical: true).hidden().accessibilityHidden(true)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { full = $0 }
+                }
+            if open || full > shown + 1 {
+                Button(open ? "Less" : "More") { open.toggle() }
+                    .font(.subheadline.weight(.medium))
+                    .buttonStyle(.borderless)
+                    .frame(minHeight: 32)
+                    .accessibilityHint(open ? "Shortens the summary" : "Shows the whole summary")
+            }
+        }
+    }
+}
+
+private struct SendBackForeground: ViewModifier {
+    let prominent: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if prominent { content.themedProminentForeground() } else { content }
+    }
+}
+
+/// Why the checks failed, in plain words, where the decision starts. Until the Mac sends the output it says what is known.
+private struct ResultFailureCard: View {
+    let failure: ResultFailure?
+    /// What else refuses it (a high-severity finding), in the Mac's own words.
+    let others: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(failure?.headline ?? "The checks didn't pass")
+                .font(.headline)
+                .foregroundStyle(ToolrollTheme.dangerInk)
+            if let test = failure?.test {
+                Text(verbatim: test).font(.subheadline)
+            }
+            if let reason = failure?.reason {
+                Text(verbatim: reason).font(.subheadline).foregroundStyle(ToolrollTheme.body)
+            }
+            if failure?.timedOut == true {
+                Text("A busy Mac can cause this, so the work may be fine. You can run the checks again in Toolroll on your Mac.")
+                    .font(.footnote)
+                    .foregroundStyle(ToolrollTheme.body)
+                    .padding(.top, 2)
+            }
+            ForEach(Array(others.enumerated()), id: \.offset) { _, line in
+                Text(verbatim: line).font(.footnote).foregroundStyle(ToolrollTheme.body)
+            }
+        }
+        .foregroundStyle(ToolrollTheme.ink)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ToolrollTheme.dangerSoft, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("result.failure")
+    }
+}
+
 /// The check's output, collapsed to one line that says how it went; open, its command and the lines up to the one it
 /// failed on (the whole log is on the Mac).
 struct ResultCheckDisclosure: View {
     let checks: ResultCheckOutput
     /// Its one line ("Check failed · exit 1", or the review's "All 42 checks passed").
     var title: String?
+    /// Plain ink and no mark: the result's failure is said above.
+    var quiet = false
     @State private var open = false
 
     var body: some View {
@@ -2843,7 +3001,7 @@ struct ResultCheckDisclosure: View {
                                         .foregroundStyle(ToolrollTheme.subtle)
                                         .frame(minWidth: 30, alignment: .trailing)
                                         .accessibilityHidden(true)
-                                    Text(verbatim: line.text.isEmpty ? " " : line.text)
+                                    Text(verbatim: line.plain.isEmpty ? " " : line.plain)
                                         .foregroundStyle(failing ? ToolrollTheme.dangerInk : ToolrollTheme.body)
                                         .fontWeight(failing ? .semibold : .regular)
                                         .fixedSize()
@@ -2856,14 +3014,14 @@ struct ResultCheckDisclosure: View {
                     }
                     .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel(checks.lines.map(\.text).joined(separator: "\n"))
+                    .accessibilityLabel(checks.lines.map(\.plain).joined(separator: "\n"))
                 }
             }
             .padding(.top, 10)
         } label: {
-            Label(title ?? checks.label, systemImage: checks.failed ? "xmark.circle.fill" : checks.status == "passed" ? "checkmark.circle.fill" : "minus.circle")
+            Label(title ?? checks.label, systemImage: quiet ? "text.alignleft" : checks.failed ? "xmark.circle.fill" : checks.status == "passed" ? "checkmark.circle.fill" : "minus.circle")
                 .font(.subheadline.weight(.medium))
-                .foregroundStyle(checks.failed ? ToolrollTheme.dangerInk : checks.status == "passed" ? ToolrollTheme.success : ToolrollTheme.ink)
+                .foregroundStyle(quiet ? ToolrollTheme.ink : checks.failed ? ToolrollTheme.dangerInk : checks.status == "passed" ? ToolrollTheme.success : ToolrollTheme.ink)
         }
         .tint(ToolrollTheme.muted)
         .padding(.horizontal, 16)
