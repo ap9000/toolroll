@@ -79,6 +79,7 @@ struct ComputerUseSettings: View {
             Label("Review the mobile layout", systemImage: "circle")
         }
         .padding(24)
+        .workspaceBackground()
         let window = NSWindow(contentViewController: NSHostingController(rootView: content))
         window.title = "Toolroll demo"
         window.isReleasedWhenClosed = false

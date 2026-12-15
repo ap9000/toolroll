@@ -193,7 +193,7 @@ struct PhonePairSheet: View {
                 HStack(spacing: 10) {
                     Image(systemName: "lock.shield")
                         .font(.system(size: 13))
-                        .foregroundStyle(ToolrollPalette.warning)
+                        .foregroundStyle(ToolrollPalette.cautionText)
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Set a Toolroll password first")
                             .font(.system(size: 12, weight: .semibold))
@@ -304,7 +304,7 @@ struct PhonePairSheet: View {
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
                 }
                 SecureField("Bot token (e.g. 123456:ABC-DEF…)", text: $telegramBotToken)
-                    .textFieldStyle(.roundedBorder)
+                    .toolrollField()
                     .font(.system(size: 12, design: .monospaced))
                 passwordEntryRow(buttonTitle: "Connect Telegram Bot") {
                     Task { await connectTelegram() }
@@ -326,10 +326,10 @@ struct PhonePairSheet: View {
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
                 }
                 SecureField("App token (xapp-…)", text: $slackAppToken)
-                    .textFieldStyle(.roundedBorder)
+                    .toolrollField()
                     .font(.system(size: 12, design: .monospaced))
                 SecureField("Bot token (xoxb-…)", text: $slackBotToken)
-                    .textFieldStyle(.roundedBorder)
+                    .toolrollField()
                     .font(.system(size: 12, design: .monospaced))
                 passwordEntryRow(buttonTitle: "Connect Slack") {
                     Task { await connectSlack() }
@@ -351,7 +351,7 @@ struct PhonePairSheet: View {
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
                 }
                 SecureField("Discord bot token", text: $discordBotToken)
-                    .textFieldStyle(.roundedBorder)
+                    .toolrollField()
                     .font(.system(size: 12, design: .monospaced))
                 passwordEntryRow(buttonTitle: "Connect Discord") {
                     Task { await connectDiscord() }
@@ -373,13 +373,13 @@ struct PhonePairSheet: View {
                     .buttonStyle(KitButtonStyle(.ghost, compact: true))
                 }
                 TextField("App (client) ID", text: $teamsAppId)
-                    .textFieldStyle(.roundedBorder)
+                    .toolrollField()
                     .font(.system(size: 12, design: .monospaced))
                 TextField("Directory (tenant) ID", text: $teamsTenant)
-                    .textFieldStyle(.roundedBorder)
+                    .toolrollField()
                     .font(.system(size: 12, design: .monospaced))
                 SecureField("Client secret", text: $teamsSecret)
-                    .textFieldStyle(.roundedBorder)
+                    .toolrollField()
                     .font(.system(size: 12, design: .monospaced))
                 passwordEntryRow(buttonTitle: "Connect Teams") {
                     Task { await connectTeams() }
@@ -436,7 +436,7 @@ struct PhonePairSheet: View {
     private func passwordEntryRow(buttonTitle: String, action: @escaping () -> Void) -> some View {
         HStack(spacing: 8) {
             SecureField("Toolroll password", text: $passwordInput)
-                .textFieldStyle(.roundedBorder)
+                .toolrollField()
                 .font(.system(size: 12))
                 .onSubmit(action)
             if store.isTouchIDEnabled {
@@ -547,7 +547,7 @@ struct PhonePairSheet: View {
                     if isLoopbackOnly {
                         Text("Your local engine is bound to loopback (127.0.0.1). Use Telegram/Slack/Discord above, or expose it via Tailscale Serve / HTTPS team workspace.")
                             .font(.system(size: 10.5))
-                            .foregroundStyle(ToolrollPalette.warning)
+                            .foregroundStyle(ToolrollPalette.cautionText)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }

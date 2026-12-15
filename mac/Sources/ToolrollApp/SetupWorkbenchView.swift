@@ -21,11 +21,10 @@ public struct SetupWorkbenchView: View {
             .padding(.horizontal, 20)
             .padding(.top, 24)
 
-            Form {
+            WorkspaceForm {
                 Button("Keyboard Shortcuts…") { store.showSettings(.keyboard) }
                 SetupSections(store: store)
             }
-            .formStyle(.grouped)
             .scrollContentBackground(.hidden)
 
             SetupRefusal(store: store, inset: true)
@@ -59,6 +58,7 @@ public struct SetupWorkbenchView: View {
         .frame(maxWidth: 700)
         .frame(maxWidth: .infinity)
         .task { await store.refreshSetupState() }
+        .workspaceBackground()
     }
 }
 
