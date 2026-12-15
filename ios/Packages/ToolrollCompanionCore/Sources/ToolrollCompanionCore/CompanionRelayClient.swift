@@ -248,7 +248,12 @@ public actor CompanionRelayClient {
     /// Chunks taken but not yet credited back, per stream (B1).
     private var ungranted: [UInt32: UInt32] = [:]
     private var creditQueue: [UInt32] = []
-    private var creditRetry: Task<Void, Never>?
+    // At most eight open streams, each with at most five chunks and END.
+    // New stream IDs must reach the Mac in the order they were allocated.
+    private var requestQueue: [CompanionFrame] = []
+    private var lastStartedStream: UInt32 = 0
+    private var requestTurn = true
+    private var transmitRetry: Task<Void, Never>?
     /// Calls waiting for one of the Mac's 8 stream slots (B2).
     private var slotWaiters: [(id: UInt64, continuation: CheckedContinuation<Void, Error>)] = []
     private var nextWaiterId: UInt64 = 0
@@ -971,11 +976,7 @@ public actor CompanionRelayClient {
                     await self?.expireCall(streamId, generation: gen, after: callTimeout)
                 }
                 pending[streamId] = PendingCall(continuation: continuation, deadline: deadline)
-                do {
-                    for frame in frames { try enqueue(frame) }
-                } catch {
-                    finishCall(streamId, with: .failure(error))
-                }
+                queueRequest(frames)
             }
         } onCancel: {
             Task { await self.cancelCall(streamId, generation: gen) }
@@ -1003,11 +1004,7 @@ public actor CompanionRelayClient {
         continuation.onTermination = { [weak self] _ in
             Task { await self?.endWatch(streamId, generation: gen) }
         }
-        do {
-            for frame in frames { try enqueue(frame) }
-        } catch {
-            removeWatch(streamId)?.continuation.finish(throwing: error)
-        }
+        queueRequest(frames)
         let pull = WatchPull(arrived) { [weak self] in
             await self?.watchChunkTaken(streamId, generation: gen)
         }
@@ -1062,8 +1059,7 @@ public actor CompanionRelayClient {
 
     private func removeWatch(_ sid: UInt32) -> WatchState? {
         guard let watch = watches.removeValue(forKey: sid) else { return nil }
-        ungranted.removeValue(forKey: sid)
-        creditQueue.removeAll { $0 == sid }
+        discardQueuedFrames(sid)
         slotFreed()
         return watch
     }
@@ -1279,57 +1275,89 @@ public actor CompanionRelayClient {
         ungranted[sid, default: 0] += 1
         guard ungranted[sid] == CompanionWire.creditBatch else { return }
         creditQueue.append(sid)
-        drainCredits()
+        drainTransmit()
     }
 
-    private func drainCredits() {
+    private func queueRequest(_ frames: [CompanionFrame]) {
+        requestQueue.append(contentsOf: frames)
+        drainTransmit()
+    }
+
+    private func sendNextRequest() throws -> Bool {
+        guard let frame = requestQueue.first else { return false }
+        do { try enqueue(frame) }
+        catch TerminalFailure.slow { return false }
+        lastStartedStream = frame.streamId
+        requestQueue.removeFirst()
+        requestTurn = false
+        return true
+    }
+
+    private func sendNextCredit() throws -> Bool {
         let batch = CompanionWire.creditBatch
-        while !creditQueue.isEmpty {
-            var sent = false
-            for _ in 0..<creditQueue.count {
-                let sid = creditQueue.removeFirst()
-                guard let owed = ungranted[sid], owed >= batch else { continue }
-                do {
-                    try enqueue(CompanionFrame.creditFrame(streamId: sid, grant: batch))
-                } catch TerminalFailure.slow {
-                    // A throttled terminal must not hold up another watch.
-                    creditQueue.append(sid)
-                    continue
-                } catch {
-                    connectionLost(generation: generation, end: .lost)
-                    return
-                }
-                sent = true
-                ungranted[sid] = owed - batch
-                if terminalWatchState?.id == sid { terminalWatchState?.credit += Int(batch) }
-                if owed - batch >= batch { creditQueue.append(sid) }
-                break // Start the next turn with the oldest remaining debtor.
+        for _ in 0..<creditQueue.count {
+            let sid = creditQueue.removeFirst()
+            guard let owed = ungranted[sid], owed >= batch else { continue }
+            do {
+                try enqueue(CompanionFrame.creditFrame(streamId: sid, grant: batch))
+            } catch TerminalFailure.slow {
+                // A throttled terminal must not hold up another watch.
+                creditQueue.append(sid)
+                continue
             }
-            if !sent { break }
+            ungranted[sid] = owed - batch
+            if terminalWatchState?.id == sid { terminalWatchState?.credit += Int(batch) }
+            if owed - batch >= batch { creditQueue.append(sid) }
+            requestTurn = true
+            return true
         }
-        guard !creditQueue.isEmpty, creditRetry == nil else { return }
+        return false
+    }
+
+    /// Alternate successful frames across refills. Either side can use a turn
+    /// the other cannot afford. Never defer terminal input or urgent controls.
+    private func drainTransmit() {
+        while !requestQueue.isEmpty || !creditQueue.isEmpty {
+            do {
+                if requestTurn {
+                    if try sendNextRequest() || sendNextCredit() { continue }
+                } else if try sendNextCredit() || sendNextRequest() { continue }
+            } catch {
+                connectionLost(generation: generation, end: .lost)
+                return
+            }
+            break
+        }
+        guard !requestQueue.isEmpty || !creditQueue.isEmpty, transmitRetry == nil else { return }
         let gen = generation, sleeper = sleep
-        creditRetry = Task { [weak self] in
+        transmitRetry = Task { [weak self] in
             do { try await sleeper(.milliseconds(100)) } catch { return }
-            await self?.retryCredits(gen)
+            await self?.retryTransmit(gen)
         }
     }
 
-    private func retryCredits(_ gen: UInt64) {
+    private func retryTransmit(_ gen: UInt64) {
         guard gen == generation else { return }
-        creditRetry = nil
-        drainCredits()
+        transmitRetry = nil
+        drainTransmit()
+    }
+
+    private func discardQueuedFrames(_ sid: UInt32) {
+        ungranted.removeValue(forKey: sid)
+        creditQueue.removeAll { $0 == sid }
+        requestQueue.removeAll { $0.streamId == sid }
     }
 
     private func sendCancel(_ sid: UInt32) {
+        // Cancelling an entirely unsent request must not use a control token.
+        guard sid <= lastStartedStream else { return }
         try? enqueue(CompanionFrame(type: .cancel, streamId: sid, seq: 0))
     }
 
     /// Resumes a pending call exactly once: it is removed before it is resumed.
     private func finishCall(_ sid: UInt32, with result: Result<Data, Error>) {
         guard let call = pending.removeValue(forKey: sid) else { return }
-        ungranted.removeValue(forKey: sid)
-        creditQueue.removeAll { $0 == sid }
+        discardQueuedFrames(sid)
         call.deadline.cancel()
         call.continuation.resume(with: result)
         slotFreed()
@@ -1401,8 +1429,11 @@ public actor CompanionRelayClient {
         session = nil
         ungranted = [:]
         creditQueue.removeAll()
-        creditRetry?.cancel()
-        creditRetry = nil
+        requestQueue.removeAll()
+        lastStartedStream = 0
+        requestTurn = true
+        transmitRetry?.cancel()
+        transmitRetry = nil
 
         let calls = pending
         pending = [:]
@@ -1649,12 +1680,13 @@ extension CompanionRelayClient {
         let params = Attach(terminal: id, operation: operation, retainRevision: retainRevision)
         let sid = allocateStreamId()
         let request = try JSONEncoder().encode(RPCRequest(method: "terminal.attach.v1", params: params))
+        let frames = try CompanionFrame.splitRequest(streamId: sid, payload: request)
         let (records, continuation) = AsyncThrowingStream<Data, Error>.makeStream(bufferingPolicy: .bufferingOldest(16))
         let end = TerminalEnd()
         terminalWatchState = TerminalWatchState(end: end, id: sid, token: token, wire: .init(terminal: id))
         watches[sid] = WatchState(continuation: continuation)
         defer { cancelTerminal(token) }
-        try enqueue(.init(type: .req, streamId: sid, seq: 0, payload: request))
+        queueRequest(frames)
         for try await data in records {
             try checkTerminal(gen)
             let previous = terminalWatchState?.wire.epoch
@@ -1744,6 +1776,7 @@ extension CompanionRelayClient {
               let frame = try terminalWatchState?.wire.send(command, stream: sid, epoch: epoch, now: now()) else {
             throw TerminalFailure.stopped
         }
+        if frame.payload.first != 3, !requestQueue.isEmpty { throw TerminalFailure.slow }
         try enqueue(frame, permit: frame.payload.first == 3 ? nil : permit)
     }
 

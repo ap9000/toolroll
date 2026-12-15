@@ -411,7 +411,7 @@ private struct PhoneProjectGrant: View {
                     Text("Terminal output can include secrets.")
                 }
                 if level == .control {
-                    Text("This phone can start shells and run commands as your Mac user. Commands can reach files outside the project.")
+                    Text("This phone can run commands in existing terminals as your Mac user. Commands can reach files outside the project.")
                 }
                 if widening { SecureField("Your Toolroll password", text: $password) }
                 if let errorMessage { Text(errorMessage).foregroundStyle(.secondary) }

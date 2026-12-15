@@ -250,8 +250,10 @@ struct TerminalBudget {
         let typing = frame.type == .termIn && frame.payload.first != 3
         let urgent = [.cancel, .pong, .ping].contains(frame.type) || (frame.type == .termIn && !typing)
         let cost = Double(frame.payload.count + 29)
-        let reserve = urgent ? 0.0 : frame.type == .credit ? 10.0 : 16.0
-        guard frames >= reserve + 1, bytes >= cost + (urgent ? 0 : frame.type == .credit ? 4096 : 8192),
+        // Requests and credits take turns above the same liveness reserve.
+        // Typing yields first and is never retried.
+        let reserve = urgent ? 0.0 : typing ? 16.0 : 10.0
+        guard frames >= reserve + 1, bytes >= cost + (urgent ? 0 : typing ? 8192 : 4096),
               !terminalCredit || outputGrants >= 1, !typing || keys >= 1 else { throw TerminalFailure.slow }
         if terminalCredit { outputGrants -= 1 }
         frames -= 1

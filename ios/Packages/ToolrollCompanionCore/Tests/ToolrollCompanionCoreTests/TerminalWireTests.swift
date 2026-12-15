@@ -142,7 +142,9 @@ private func records() throws -> [Data] {
     await h.client.disconnect()
 }
 
-@Test @MainActor func hostedTerminalReturnsBothCreditBatchesAlongsideThreeWatches() async throws {
+@MainActor private func hostedWatches() async throws -> (
+    Harness, ManualClock, PipeSocket, UInt64, UUID, TerminalPermit, Task<Void, Error>, [Task<Void, Error>]
+) {
     let clock = ManualClock()
     let h = try Harness(terminals: true, clock: clock, now: { Date(timeIntervalSince1970: 1) })
     _ = try await h.connectResult(paths: [hostedRelay])
@@ -175,6 +177,12 @@ private func records() throws -> [Data] {
         let watch = try await h.client.watch(method: method, params: [String: String]())
         readers.append(Task { for try await _ in watch { try Task.checkCancellation() } })
     }
+    try await waitUntil("all subscriptions open") { await h.mac.methods.count == 5 }
+    return (h, clock, socket, gen, token, permit, screen, readers)
+}
+
+@Test @MainActor func hostedTerminalReturnsBothCreditBatchesAlongsideThreeWatches() async throws {
+    let (h, clock, socket, gen, token, permit, screen, readers) = try await hostedWatches()
     defer { screen.cancel(); for reader in readers { reader.cancel() } }
     let streams: [UInt32] = [3, 5, 7, 9]
     func batch(_ sid: UInt32, _ start: Int) async {
@@ -222,6 +230,116 @@ private func records() throws -> [Data] {
     #expect(!socket.isClosed)
     #expect(try await h.client.terminalGeneration() == gen)
     await h.client.disconnect()
+}
+
+@Test @MainActor func hostedRequestsProgressUnderSustainedCreditDemand() async throws {
+    let (h, clock, socket, gen, token, _, screen, readers) = try await hostedWatches()
+    defer { screen.cancel(); for reader in readers { reader.cancel() } }
+    let methods = ["work.rows", "chat.send", "passkey.lock"]
+    for method in methods { await h.mac.set(method, .result("true")) }
+    let streams: [UInt32] = [3, 5, 7, 9]
+    var delivered: [UInt32: Int] = [3: 8] // Includes the grid acknowledgement.
+    var previous = [UInt32: Int]()
+    var replies = 0
+    var call: Task<Bool, Error>?
+    let finished = Flag(false)
+
+    // Independent relay-core phoneUp buckets, measured on encrypted socket writes
+    // including the handshake. Each tick offers 12 records per watch (120/s).
+    var frames = 120, bytes = 1_048_576
+    var last = (frames: 0, bytes: 0)
+    func checkAllowance() throws {
+        let sent = socket.traffic
+        frames = min(120, frames + 1) - (sent.frames - last.frames)
+        bytes = min(1_048_576, bytes + 4_194_304 / 600) - (sent.bytes - last.bytes)
+        try #require(frames >= 0 && bytes >= 0)
+        last = sent
+    }
+    for tick in 0..<600 {
+        let grants = await h.mac.credits
+        for sid in streams {
+            let start = delivered[sid, default: 0]
+            let end = min(start + 12, 16 + grants[sid, default: 0])
+            let data = Data((sid == 3 ? "\u{5}redraw" : "record").utf8)
+            for seq in start..<end {
+                await h.mac.push(.init(type: .chunk, streamId: sid, seq: UInt32(seq), payload: data), socket)
+            }
+            delivered[sid] = end
+        }
+        let due = delivered.mapValues { $0 / 8 * 8 }
+        let retry = Duration.milliseconds((tick + 1) * 100)
+        try await waitUntil("credit returned or scheduled") {
+            if clock.deadlines.contains(retry) { return true }
+            let paid = await h.mac.credits
+            return streams.allSatisfy { paid[$0, default: 0] == due[$0] }
+        }
+        if tick.isMultiple(of: 50) {
+            let method = methods[replies % methods.count]
+            finished.set(false)
+            call = Task {
+                defer { finished.set(true) }
+                return try await h.client.call(method, params: [String: String](), as: Bool.self)
+            }
+            let deadline = Duration.milliseconds(tick * 100) + .seconds(30)
+            try await waitUntil("RPC submitted") { finished.value || clock.deadlines.contains(deadline) }
+        }
+        if tick % 50 == 5, let call {
+            try await waitUntil("RPC completed within five refills") { finished.value }
+            #expect(try await call.value)
+            replies += 1
+        }
+        if tick % 50 == 49 {
+            for sid in streams { #expect(grants[sid, default: 0] > previous[sid, default: 0]) }
+            previous = grants
+        }
+        try checkAllowance()
+        clock.advance(by: .milliseconds(100))
+    }
+    #expect(replies == 12)
+    #expect(Array(await h.mac.methods.dropFirst(5)) == Array(repeating: methods, count: 4).flatMap { $0 })
+    #expect(await h.mac.pings >= 2)
+    #expect(await h.mac.cancels.isEmpty)
+    try await h.client.terminalSend(gen, token: token, epoch: 2, command: .release, permit: .init())
+    try await waitUntil("release sent under load") { await h.mac.terminalFrames.count >= 3 }
+    try checkAllowance()
+    let sent = await h.mac.terminalFrames
+    #expect(sent.map(\.seq) == [1, 2, 3])
+    #expect(sent[1].payload.dropFirst(25) == Data("once".utf8))
+    #expect(sent[2].payload.first == 3)
+    #expect(!socket.isClosed)
+    #expect(try await h.client.terminalGeneration() == gen)
+    await h.client.disconnect()
+}
+
+@Test func hostedRefillSkipsCancelledAndExpiredRequests() async throws {
+    let clock = ManualClock()
+    let h = try Harness(terminals: true, clock: clock)
+    _ = try await h.connectResult(paths: [hostedRelay])
+    let params = [String: String]()
+    await h.mac.set("work.rows", .result("true"))
+    // Hello and 99 reads leave only the control reserve, with no credit traffic.
+    for _ in 0..<99 { _ = try await h.client.callRaw("work.rows", params: params) }
+    let cancelled = Task { try await h.client.callRaw("chat.send", params: params) }
+    try await waitUntil("send queued") { clock.deadlines.contains(.milliseconds(100)) }
+    cancelled.cancel()
+    await #expect(throws: CancellationError.self) { try await cancelled.value }
+    let expired = Task { try await h.client.callRaw("chat.send", params: params, timeout: .milliseconds(50)) }
+    try await waitUntil("second send queued") { clock.deadlines.contains(.milliseconds(50)) }
+    clock.advance(by: .milliseconds(50))
+    await #expect(throws: CompanionRPCError.self) { try await expired.value }
+
+    await h.mac.set("workspace.events", .silent)
+    let watch = try await h.client.watch(method: "workspace.events", params: params)
+    let read = Task { try await h.client.call("work.rows", params: params, as: Bool.self) }
+    try await waitUntil("read queued after subscription") { clock.deadlines.contains(.seconds(30) + .milliseconds(50)) }
+    clock.advance(by: .seconds(1))
+    try await waitUntil("both requests delivered") { await h.mac.methods.count >= 102 }
+    #expect(try await read.value)
+    #expect(await h.mac.methods.suffix(2) == ["workspace.events", "work.rows"])
+    #expect(await h.mac.methods.contains("chat.send") == false)
+    #expect(await h.mac.cancels.isEmpty)
+    await h.client.disconnect()
+    withExtendedLifetime(watch) {}
 }
 
 @Test @MainActor func terminalExitKeepsRevocationSubscription() async throws {

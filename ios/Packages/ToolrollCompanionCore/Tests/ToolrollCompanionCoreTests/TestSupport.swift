@@ -160,6 +160,8 @@ final class PipeSocket: CompanionSocket, @unchecked Sendable {
     let request: URLRequest
     private let lock = NSLock()
     private var sent = 0
+    private var sentBytes = 0
+    var traffic: (frames: Int, bytes: Int) { lock.withLock { (sent, sentBytes) } }
     private var _closed = false
 
     var isClosed: Bool { lock.withLock { _closed } }
@@ -172,7 +174,7 @@ final class PipeSocket: CompanionSocket, @unchecked Sendable {
 
     func send(_ data: Data) async throws {
         let index = lock.withLock { () -> Int in
-            defer { sent += 1 }
+            defer { sent += 1; sentBytes += data.count }
             return sent
         }
         switch mode {

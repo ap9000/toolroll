@@ -3825,7 +3825,7 @@ function TerminalPermission({ row }: { row: PhoneTerminalGrant }) {
           <KNote>{terminalWords(row.before)}{row.previousRelay ? " via " + row.previousRelay : ""} → {terminalWords(level)}
             {level !== "off" ? route ? " · Direct and " + route : " · Direct only" : ""}</KNote>
           {level !== "off" && <KNote>Terminal output can include secrets.</KNote>}
-          {level === "control" && <KNote>This phone can start shells and run commands as your Mac user. Commands can reach files outside the project.</KNote>}
+          {level === "control" && <KNote>This phone can run commands in existing terminals as your Mac user. Commands can reach files outside the project.</KNote>}
           {wider && <StepUpField proof="phone-terminal" id={"terminal-" + row.device + row.project} value={password} onChange={setPassword} />}
           <KActs>
             <KButton type="button" label="Cancel" onClick={() => { setLevel(row.before); setRelay(row.previousRelay === row.approvedRelay && !!row.approvedRelay); setPassword(""); }} />
