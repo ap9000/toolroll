@@ -37,7 +37,8 @@ import { parseDecision, type ParsedDecision, type Problem } from "./decision.js"
 import { parsePlan, type ParsedPlan, type PlanProblem } from "./plan.js";
 import { PLAN_MODEL_SCHEMA, PLAN_WAITS_ON } from "./contracts/plan.js";
 import { TEXT_LIMITS } from "./text-limits.js";
-import { invokeAgent } from "./invoke.js";
+import { hostedLeaseHeld } from "./host-custody.js";
+import { invokeAgent, RunHostHandedOff } from "./invoke.js";
 import type { RunAdoptionContext, RunHostRecord } from "./run-host.js";
 import type { ProcessProbe } from "./runner-process.js";
 import { TOKEN_ENVS as TELEGRAM_TOKEN_ENVS } from "./telegram.js";
@@ -1152,6 +1153,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
                 skills: projectSkills,
                 evidenceRoot: root,
                 ...(agent === undefined ? {} : { runner: agent }),
+                ...(request.shouldHandoff === undefined ? {} : { shouldHandoff: request.shouldHandoff }),
                 ...(request.onProviderSpawn === undefined ? {} : { onSpawn: request.onProviderSpawn }),
                 ...(request.shouldStop === undefined ? {} : { shouldStop: request.shouldStop }),
                 clock,
@@ -1159,6 +1161,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
               },
             );
           } catch (error) {
+            if (error instanceof RunHostHandedOff || hostedLeaseHeld(store, request.leaseId, clock())) throw error;
             store.finishRun(memberRun, { outcome: "failed", reason: "agent", now: clock() });
             return { ok: false, problem: error instanceof Error ? error.message : String(error) };
           }
@@ -1483,12 +1486,15 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
             skills: projectSkills,
             evidenceRoot: root,
             ...(agent === undefined ? {} : { runner: agent }),
+            ...(request.shouldHandoff === undefined ? {} : { shouldHandoff: request.shouldHandoff }),
+            ...(request.shouldStop === undefined ? {} : { shouldStop: request.shouldStop }),
             ...(request.onProviderSpawn === undefined ? {} : { onSpawn: request.onProviderSpawn }),
             clock,
             onStreamEvent: (event: Record<string, unknown>) => liveLog.observe(event),
           },
         );
       } catch (error) {
+        if (error instanceof RunHostHandedOff || hostedLeaseHeld(store, request.leaseId, clock())) throw error;
         store.finishRun(correctionRun, { outcome: "failed", reason: "agent", now: clock() });
         return { ok: false, kind: "failure", reason: "agent", message: error instanceof Error ? error.message : String(error) };
       }

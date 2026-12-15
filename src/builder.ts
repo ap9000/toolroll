@@ -2103,7 +2103,6 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   } catch (error) {
     agentLive = false;
     if (error instanceof RunHostHandedOff) {
-      handedOff = true;
       if (pulseTimer !== undefined) clearInterval(pulseTimer);
       if (liveTimer !== undefined) clearInterval(liveTimer);
       liveLog?.close();
@@ -2176,6 +2175,9 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     if (pulseTimer !== undefined) clearInterval(pulseTimer);
     liveLog?.close();
   }
+  } catch (error) {
+    if (error instanceof RunHostHandedOff) handedOff = true;
+    throw error;
   } finally {
     if (!handedOff && projectSkills.attachments != null) rmSync(projectSkills.attachments.directory, { recursive: true, force: true });
   }
@@ -4063,6 +4065,8 @@ async function resumeUnhandedWork(captured: CapturedBuild, sessionId: string | u
         skills: captured.skills ?? null,
         evidenceRoot: request.evidenceRoot ?? evidenceRoot(homedir()),
         ...(agent === undefined ? {} : { runner: agent }),
+        ...(request.shouldHandoff === undefined ? {} : { shouldHandoff: request.shouldHandoff }),
+        ...(request.shouldStop === undefined ? {} : { shouldStop: request.shouldStop }),
         ...(request.onProviderSpawn === undefined ? {} : { onSpawn: request.onProviderSpawn }),
         clock,
       },
@@ -4319,6 +4323,8 @@ async function selfCheckBuild(
       skills: captured.skills ?? null,
       evidenceRoot: request.evidenceRoot ?? evidenceRoot(homedir()),
       ...(agent === undefined ? {} : { runner: agent }),
+      ...(request.shouldHandoff === undefined ? {} : { shouldHandoff: request.shouldHandoff }),
+      ...(request.shouldStop === undefined ? {} : { shouldStop: request.shouldStop }),
       ...(request.onProviderSpawn === undefined ? {} : { onSpawn: request.onProviderSpawn }),
       clock,
     },
@@ -4778,6 +4784,8 @@ async function ingestPark(args: {
         skills: resumeTurn ? (args.skills ?? null) : null,
         evidenceRoot: request.evidenceRoot ?? evidenceRoot(homedir()),
         ...(agent === undefined ? {} : { runner: agent }),
+        ...(request.shouldHandoff === undefined ? {} : { shouldHandoff: request.shouldHandoff }),
+        ...(request.shouldStop === undefined ? {} : { shouldStop: request.shouldStop }),
         ...(request.onProviderSpawn === undefined ? {} : { onSpawn: request.onProviderSpawn }),
         clock,
       },

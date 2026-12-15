@@ -297,7 +297,7 @@ export function teardownGit(runner: Runner = run, binding: GitBinding = {}, lock
     if (await lfsExtensionInAsync(env["GIT_WORK_TREE"] ?? cwd, limit)) return limit !== undefined && limit() <= 0 ? busyRefusal("the read's deadline passed") : refused("the checkout's .lfsconfig sets a git-lfs key that can run a command");
     if (limit !== undefined && limit() <= 0) return busyRefusal("the read's deadline passed");
     const config = await runner(gitCmd(), ["--no-optional-locks", "config", "--list", "--no-includes", "--show-scope", "-z"], options(cwd, env));
-    if (config.code !== 0) return config.timedOut || (limit !== undefined && limit() <= 0) ? busyRefusal("the read's deadline passed") : refused("its config couldn't be read");
+    if (config.code !== 0) return config.timedOut || (limit !== undefined && limit() <= 0) ? busyRefusal("the read's deadline passed") : { ...refused("its config couldn't be read"), signal: config.signal ?? null };
     const key = commandSetting(config.stdout, { lfsChecked: true });
     return key === null ? null : refused(`the project's git config sets ${key}, which can run a command`);
   };
@@ -337,7 +337,7 @@ export function teardownGit(runner: Runner = run, binding: GitBinding = {}, lock
       // ls-files reads index entries only; it cannot run submodule filters. Even an uninitialized
       // gitlink is kept, so worktree remove's internal status can never traverse it.
       const index = await runner(gitCmd(), [...TEARDOWN_FLAGS, ...WRITE_VIEW_FLAGS, "ls-files", "--stage", "-z"], options(target, targetView.env));
-      if (index.code !== 0) return index.timedOut || (limit !== undefined && limit() <= 0) ? busyRefusal("the read's deadline passed") : refused("the checkout's index couldn't be read");
+      if (index.code !== 0) return index.timedOut || (limit !== undefined && limit() <= 0) ? busyRefusal("the read's deadline passed") : { ...refused("the checkout's index couldn't be read"), signal: index.signal ?? null };
       if (index.stdout.split("\0").some(entry => entry.startsWith("160000 "))) return refused("the checkout contains a gitlink");
       // git's own clean check in a removal (a `status` it runs in the target) reads the config GIT_COMMON_DIR names:
       // the target's view, inspected above, so it judges the target by the target's own settings.

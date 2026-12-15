@@ -1,6 +1,6 @@
 import { resultRowsOf } from "./sqlite-telemetry.js";
 import { queueSlot } from "./lead-queue-order.js";
-import { hostedLeaseHeld, isEngineOwnedHost, runOccupancyProblem } from "./host-custody.js";
+import { hostedLeaseHeld, isEngineOwnedHost, openRunAttempts, runOccupancyProblem } from "./host-custody.js";
 import { CHECK_RECOVERY_HELD, readCheckRecoveryHoldsForTaskRef } from "./check-recovery-hold.js";
 import { verifyResultImage } from "./chat-evidence.js";
 import { parseFeedbackImage, type FeedbackImage } from "./result-review.js";
@@ -18896,10 +18896,16 @@ export function adoptableRunsOfRunner(
   const open = store.handle.prepare("SELECT id, lease_id, worktree, task_ref FROM run WHERE runner = ? AND outcome IS NULL").all(runner) as {
     id: number; lease_id: string; worktree: string | null; task_ref: number;
   }[];
+  // A committee parent has no host of its own. Preserve the whole attempt
+  // through takeover so startup can settle its stop and release its checkout.
+  for (const [root, children] of openRunAttempts(store, open.map(row => row.id))) {
+    const attempt = [root, ...children];
+    if (store.ownedRunsOf(root).some(id => hasPointerOrError(id) || isEngineOwnedHost(store, id))) {
+      for (const id of attempt) runIds.add(id);
+    }
+  }
   for (const row of open) {
-    const runId = Number(row.id);
-    if (hasPointerOrError(runId) || isEngineOwnedHost(store, runId)) {
-      runIds.add(runId);
+    if (runIds.has(row.id)) {
       leases.add(String(row.lease_id));
       taskRefs.add(Number(row.task_ref));
       if (row.worktree !== null) worktrees.add(String(row.worktree));
@@ -19126,7 +19132,7 @@ function recoveryOwnershipOf(store: Store, run: Run): { kind: "claimed" | "claim
   return claim ? { kind: "claimed" } : { kind: "lost" };
 }
 
-/** Transfer an adopted open run's claim and watch incarnation to the newly started worker so heartbeats and finalize succeed. */
+/** A closed root can still own live descendants. Only a fenced adoption may transfer such an attempt. */
 export function rebindAdoptedRunClaim(
   store: Store,
   runId: number,
@@ -19138,43 +19144,32 @@ export function rebindAdoptedRunClaim(
 ): boolean {
   return store.transact(() => {
     const run = store.getRun(runId);
-    if (run === null || run.outcome !== null) return false;
+    if (run === null || (run.outcome !== null && expectedIncarnation === undefined)) return false;
     const priorRunner = run.runner;
     const db = store.handle;
     const hasClaim = db.prepare("SELECT 1 FROM claim WHERE lease_id = ?").get(run.leaseId) !== undefined;
-    if (run.role === "reviewer" && run.leaseId.startsWith("review:") && !hasClaim) {
-      // Reviewer runs admitted via review_request carry no claim row; CAS on watch_incarnation (or own incarnation).
+    if (!hasClaim && (run.leaseId === "unclaimed" || (run.role === "reviewer" && run.leaseId.startsWith("review:")))) {
       const changed = db.prepare(`UPDATE run SET runner = ?, watch_incarnation = ?
-        WHERE id = ? AND outcome IS NULL AND (? = 0 OR watch_incarnation IS ? OR (runner = ? AND watch_incarnation = ?))`)
-        .run(runner, incarnation, runId, expectedIncarnation === undefined ? 0 : 1, expectedIncarnation ?? null, runner, incarnation);
-      return Number(changed.changes) === 1;
-    }
-    if (run.leaseId === "unclaimed" && !hasClaim) {
-      const changed = db.prepare(`UPDATE run SET runner = ?, watch_incarnation = ?
-        WHERE id = ? AND outcome IS NULL AND (? = 0 OR watch_incarnation IS ? OR (runner = ? AND watch_incarnation = ?))`)
+        WHERE id = ? AND (? = 0 OR watch_incarnation IS ? OR (runner = ? AND watch_incarnation = ?))`)
         .run(runner, incarnation, runId, expectedIncarnation === undefined ? 0 : 1, expectedIncarnation ?? null, runner, incarnation);
       if (Number(changed.changes) !== 1) return false;
-      if (run.worktree !== null) {
-        db.prepare("UPDATE worktree SET runner = ? WHERE path = ? AND task_ref = ? AND runner = ? AND released_at IS NULL")
-          .run(runner, run.worktree, run.taskRef, priorRunner);
-      }
-      return true;
-    }
-    const expires = new Date(now.getTime() + leaseMs).toISOString();
-    // Allow sibling open runs sharing the same lease (e.g. parent build + child repair) to both rebind once
-    // THIS worker's `(runner, incarnation)` already acquired the shared claim, while still fencing foreign owners.
-    const changed = db.prepare(`UPDATE claim SET runner = ?, incarnation = ?, expires_at = ?, heartbeat_at = ?
-      WHERE lease_id = ? AND released_at IS NULL
-        AND (? = 0 OR incarnation IS ? OR (runner = ? AND incarnation = ?))
-        AND NOT EXISTS (SELECT 1 FROM claim successor WHERE successor.task_ref = claim.task_ref AND successor.lease_generation > claim.lease_generation)`)
-      .run(runner, incarnation, expires, now.toISOString(), run.leaseId, expectedIncarnation === undefined ? 0 : 1, expectedIncarnation ?? null, runner, incarnation);
-    if (Number(changed.changes) !== 1) return false;
-    if (run.role === "reviewer") {
-      db.prepare("UPDATE run SET runner = ?, watch_incarnation = ? WHERE id = ? AND outcome IS NULL")
-        .run(runner, incarnation, runId);
     } else {
-      db.prepare("UPDATE run SET runner = ? WHERE id = ? AND outcome IS NULL")
-        .run(runner, runId);
+      const expires = new Date(now.getTime() + leaseMs).toISOString();
+      // Allow sibling open runs sharing the same lease (e.g. parent build + child repair) to both rebind once
+      // THIS worker's `(runner, incarnation)` already acquired the shared claim, while still fencing foreign owners.
+      const changed = db.prepare(`UPDATE claim SET runner = ?, incarnation = ?, expires_at = ?, heartbeat_at = ?
+        WHERE lease_id = ? AND released_at IS NULL
+          AND (? = 0 OR incarnation IS ? OR (runner = ? AND incarnation = ?))
+          AND NOT EXISTS (SELECT 1 FROM claim successor WHERE successor.task_ref = claim.task_ref AND successor.lease_generation > claim.lease_generation)`)
+        .run(runner, incarnation, expires, now.toISOString(), run.leaseId, expectedIncarnation === undefined ? 0 : 1, expectedIncarnation ?? null, runner, incarnation);
+      if (Number(changed.changes) !== 1) return false;
+      if (run.role === "reviewer") {
+        db.prepare("UPDATE run SET runner = ?, watch_incarnation = ? WHERE id = ? AND outcome IS NULL")
+          .run(runner, incarnation, runId);
+      } else {
+        db.prepare("UPDATE run SET runner = ? WHERE id = ?")
+          .run(runner, runId);
+      }
     }
     if (run.worktree !== null) {
       db.prepare("UPDATE worktree SET runner = ? WHERE path = ? AND task_ref = ? AND runner = ? AND released_at IS NULL")

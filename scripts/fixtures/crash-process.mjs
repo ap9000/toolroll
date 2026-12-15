@@ -75,6 +75,13 @@ if (phase === "plan") {
   const path = "result.txt";
   const existed = existsSync(path);
   if (!existed) writeFileSync(path, "recovered\n");
+  if (config.stage === "repair" && initial === null) {
+    // Leave real edits but no handoff. The builder asks the same session to finish it.
+    if (args.includes("--resume")) await checkpoint("repair", true);
+    speak("The changes are still in the checkout.");
+    event("provider-end", { phase });
+    process.exit(0);
+  }
   await checkpoint("building", true);
   const rubricFile = /STANDING-ORDERS-RUBRIC-[a-f0-9]{16}\.json/.exec(prompt)?.[0];
   const rubric = JSON.parse(readFileSync(rubricFile, "utf8"));

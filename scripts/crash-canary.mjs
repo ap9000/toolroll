@@ -16,7 +16,7 @@ import { createFixtureLead, completeFixtureAssignment } from "./canary-assertion
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const fixture = join(root, "scripts/fixtures/crash-process.mjs");
 const bin = join(root, "dist/bin.js");
-const stages = ["planning", "setup", "building", "after-commit", "verification"];
+const stages = ["planning", "setup", "building", "repair", "after-commit", "verification"];
 let selected = stages;
 let rounds = 1;
 let concurrency = 6;
@@ -35,7 +35,7 @@ for (let i = 2; i < process.argv.length; i++) {
   else if (arg === "--stop-before-crash") stopBeforeCrash = true;
   else if (arg === "--auto-approve") autoApprove = true;
   else if (arg === "--output") output = resolve(process.argv[++i]);
-  else if (arg === "--help") { console.log("npm run certify:crash -- [--stage planning|setup|building|after-commit|verification] [--auto-approve (planning only)] [--stop-before-crash | --term | --sigint (building only)] [--rounds 1] [--concurrency 6] [--output file]"); process.exit(0); }
+  else if (arg === "--help") { console.log("npm run certify:crash -- [--stage planning|setup|building|repair|after-commit|verification] [--auto-approve (planning only)] [--stop-before-crash | --term | --sigint (building only)] [--rounds 1] [--concurrency 6] [--output file]"); process.exit(0); }
   else throw new Error(`unknown argument ${arg}`);
 }
 assert(process.platform !== "win32", "SIGKILL fixture requires macOS or Linux; physical Windows remains a separate gate");
@@ -184,6 +184,17 @@ async function one(stage, round) {
     }, 25000, `${stage} checkpoint and session`);
     record.checks.checkpoint = checkpoint;
     record.checks.preCrashRuns = rows("SELECT id,role,phase,outcome FROM run");
+    if (stage === "repair") {
+      const [parent, child] = rows("SELECT id,parent_run,lease_id,role,session_id,outcome FROM run ORDER BY id");
+      assert.equal(parent.role, "builder");
+      assert.equal(child.role, "repair");
+      assert.equal(child.parent_run, parent.id);
+      assert.equal(child.lease_id, parent.lease_id);
+      assert.equal(parent.outcome, null);
+      assert.equal(child.outcome, null);
+      assert(parent.session_id && child.session_id === parent.session_id);
+      record.checks.original = parent;
+    }
     if (["after-commit", "verification"].includes(stage)) record.checks.committedBeforeCrash = inspectGit(checkpoint.cwd, ["rev-parse", "HEAD"]).trim();
     if (stopBeforeCrash) {
       // Freeze only the known worker handle: the independent provider keeps
@@ -227,8 +238,13 @@ async function one(stage, round) {
     // After SIGKILL the external process stays alive during takeover. Expiry must never
     // by itself grant a second writer access to that checkout.
     // After a graceful stop the next worker has time to finish the resumed build and its check.
-    successor = start([...workerArgs, "--for", graceful ? "15000" : "800"], opts);
-    const probeEnd = Date.now() + (graceful ? 20_000 : 6000);
+    const finishBuild = graceful || stage === "repair";
+    successor = start([...workerArgs, "--for", finishBuild ? "15000" : "800"], opts);
+    const probeEnd = Date.now() + (finishBuild ? 20_000 : 6000);
+    if (stage === "repair") {
+      // Only takeover may stop the original repair. Releasing the fixture would mask a missed stop.
+      await until(() => !alive(checkpoint.pid), probeEnd - Date.now(), "successor to stop the repair");
+    }
     if (stage === "building" && !stopBeforeCrash) {
       const prior = record.checks.original;
       const observed = await until(() => {
@@ -297,6 +313,19 @@ async function one(stage, round) {
       }
       assert(!events().some(e => e.name === "overlapping-writer"), "concurrent agents");
     }
+    if (stage === "repair") {
+      const starts = events().filter(e => e.name === "provider-start" && e.phase === "build");
+      assert.equal(starts.length, 3, "expected builder, interrupted repair and one resumed attempt");
+      assert.equal(starts[1].pid, checkpoint.pid);
+      assert.equal(starts[1].resume, starts[0].session);
+      assert.equal(starts[2].resume, starts[0].session);
+      assert.equal(starts[2].previousGone, true);
+      assert.equal(starts[2].cwd, starts[0].cwd);
+      assert.equal(starts[2].draft, "recovered\n");
+      const original = rows("SELECT reason FROM run ORDER BY id LIMIT 2");
+      assert.deepEqual(original.map(r => r.reason), ["interrupted", "interrupted"]);
+      assert.equal(rows("SELECT strikes FROM task_ref WHERE external_id='work'")[0].strikes, 0);
+    }
     record.checks.openRuns = rows("SELECT id,role FROM run WHERE outcome IS NULL");
     const failures = [];
     if (record.checks.overlappingWriters.length) failures.push("a successor provider started while an earlier writer still lived");
@@ -334,7 +363,7 @@ await Promise.all(Array.from({ length: Math.min(concurrency, pending.length) }, 
 const certificate = { version:1, passed: cases.every(c=>c.passed) && hash()===runtime, sourceCommit:revision, runtimeSha256:runtime, runtimeUnchanged:hash()===runtime,
   term, sigint, stopBeforeCrash, autoApprove,
   platform:process.platform, node:process.versions.node, durationSeconds:(Date.now()-started)/1000, cases, retainedAt:base,
-  scope:sigint ? "SIGINT to the watch process group at the live builder checkpoint." : term ? "SIGTERM of a watch at the live builder checkpoint." : "Actual public-CLI watch processes killed with SIGKILL at deterministic planning, setup, build, commit and verification checkpoints; normal 90-second lease expiry; real git, SQLite, subprocesses and successor watch. Ready work is explicitly inspected and marked Complete without another provider run or rewriting checks. Provider responses are fixtures, not model calls.",
+  scope:sigint ? "SIGINT to the watch process group at the live builder checkpoint." : term ? "SIGTERM of a watch at the live builder checkpoint." : "Actual public-CLI watch processes killed with SIGKILL at deterministic planning, setup, build, repair, commit and verification checkpoints; normal 90-second lease expiry; real git, SQLite, subprocesses and successor watch. Ready work is explicitly inspected and marked Complete without another provider run or rewriting checks. Provider responses are fixtures, not model calls.",
   exclusions:["real-provider recovery", "Windows", "reboot", "detached descendants", "power-loss filesystem durability"] };
 mkdirSync(dirname(output), { recursive:true }); writeFileSync(output, JSON.stringify(certificate,null,2)+"\n");
 console.log(`Certificate: ${output}`);

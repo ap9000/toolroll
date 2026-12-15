@@ -397,7 +397,7 @@ function disposeBuildOutcomeLocked(
     return { kind: "skipped", reason: result.reason as never };
   }
 
-  if (policy === "standalone") {
+  if (policy === "standalone" && !(result.reason === "stopped" && leaseId !== undefined)) {
     if (result.reason === "malformed-decision" && leaseId !== undefined) {
       const sealed = finalize(store, leaseId, {
         kind: "malformed",
@@ -442,7 +442,7 @@ function disposeBuildOutcomeLocked(
 
   // A stop no operator asked for is the SERVICE stopping (the fence above
   // already settled every task stop): hand the attempt back, never strike it.
-  if (result.reason === "stopped" && policy === "tick" && leaseId !== undefined) {
+  if (result.reason === "stopped" && leaseId !== undefined) {
     const role = store.getRun(runId)?.role;
     if (role === "builder" || role === "scout") {
       const handed = finalize(store, leaseId, { kind: "hand-back", runId, taskId, message: result.message, now: clock() });

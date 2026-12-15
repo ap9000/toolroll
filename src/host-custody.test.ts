@@ -144,6 +144,11 @@ test("pre-spawn failure clears host-reserved while post-spawn failure preserves 
     assert.equal(store.serviceCursor(`host-reserved:${runId}`), 1);
     assert.equal(store.openRunProcessCount(runId, now), 1);
 
+    // A different run id cannot bypass the unresolved reservation in the same attempt.
+    const repair = Number(store.handle.prepare("INSERT INTO run(task_ref,role,parent_run,lease_id,runner,provider,branch,worktree,started_at) VALUES(?,'repair',?,'l-gate','w','claude','task/gate',?,?)").run(task, runId, dir, at).lastInsertRowid);
+    assert.throws(() => reserveHostedLaunch(store, repair, now), /claim|host/i);
+    assert.equal(store.serviceCursor(`host-reserved:${repair}`), 0);
+
     // Clear reservation and unspawned witness for sequential launch test.
     store.transact(() => {
       store.handle.prepare("DELETE FROM service_cursor WHERE key = ?").run(`host-reserved:${runId}`);

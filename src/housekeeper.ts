@@ -24,7 +24,7 @@ import { withoutLeadTokenEnv } from "./names.js";
 import type { LandedBranchDeletion } from "./landed-cleanup.js";
 
 /** What the thread says about a pass's gate (the part that must finish before any claim). */
-type HousekeepingGate = { ok: true; lines: string[] } | { ok: false; lines: string[]; error: string | null; busy: boolean };
+type HousekeepingGate = { ok: true; lines: string[] } | { ok: false; lines: string[]; error: string | null; busy: boolean; signal?: NodeJS.Signals; stopped?: boolean };
 /** What the thread says about the rest of the pass. */
 type HousekeepingAfter = { ok: true } | { ok: false; stopped: boolean; busy: boolean; error: string };
 
@@ -177,3 +177,11 @@ export function joinHousekeeper(setup: HousekeeperSetup, entry?: URL | string,
 
 /** How long the last loop's release waits for the thread to take what was sent before it. */
 const RELEASE_DRAIN_MS = 5_000;
+
+/** Git may exit in the foreground process group before the control thread
+ * handles the same signal. Let pending signal and worker messages run first. */
+export async function cancelledGitRead(signal: NodeJS.Signals | undefined, shuttingDown: () => boolean): Promise<boolean> {
+  if (signal !== "SIGINT" && signal !== "SIGTERM") return false;
+  if (!shuttingDown()) await new Promise<void>(done => setImmediate(() => setImmediate(done)));
+  return shuttingDown();
+}
