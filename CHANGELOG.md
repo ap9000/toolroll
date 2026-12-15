@@ -4,6 +4,27 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.185 — 2026-12-15
+
+Chat no longer stops to confirm a cost, results open faster, and builds survive a crash or restart.
+
+### New
+- **Builds pick up where they left off.** After a crash, restart or quit, a build continues the same agent conversation
+  instead of starting over. Planning and scouting still start again.
+- **`toolroll spend --project <path>`** shows what one project cost this month.
+
+### Changed
+- **Results open much faster** in large workspaces.
+- **Shorter Stop and Resume cards in Lead chat.** They say plainly what will happen, without a "Needs you" on each one.
+
+### Fixed
+- **Chat never pauses to confirm a cost.** An unknown cost counts as an estimate against your limits, is labelled
+  **Estimated**, and is replaced by the final bill when there is one.
+- **Your Lead conversation stays** when you add, remove or reorder projects.
+- **Themes fill the whole Lead chat on iPhone,** including behind the keyboard, and light themes show the message box clearly.
+- **Two Toolroll processes can't run agents in one checkout,** and a task restarts only once its checkout is free.
+- **Quitting Toolroll stops its agents** and keeps their work for next time.
+
 ## 0.9.184 — 2026-12-14
 
 Lead chat updates live, says what it is doing, and groups automatic updates.
