@@ -2,6 +2,8 @@ import AppKit
 import SwiftUI
 import Testing
 import ToolrollCore
+import ToolrollSharedUI
+import struct ToolrollShared.AppearancePreference
 @testable import ToolrollApp
 import ToolrollRoadmapUI
 
@@ -13,17 +15,33 @@ private final class PreviewWindow: NSWindow {
 @Test("Main and Settings windows draw offscreen with demo data")
 func renderWindowsForReview() async throws {
     guard let out = ProcessInfo.processInfo.environment["TOOLROLL_WINDOW_OUT"] else { return }
+    let application = NSApplication.shared
+    let priorAppearance = application.appearance
+    defer { application.appearance = priorAppearance }
+    let env = ProcessInfo.processInfo.environment
+    let theme = try #require(Theme(rawValue: env["TOOLROLL_WINDOW_THEME"] ?? "system"))
+    let model = WorkspaceThemeEngine.shared.appearance
+    let original = model.value
+    defer { model.preview(original) }
+    if let engine = env["TOOLROLL_WINDOW_ENGINE"] {
+        UserDefaults.standard.register(defaults: [TerminalEngine.preferenceKey: try #require(TerminalEngine(rawValue: engine)).rawValue])
+    }
     let only = ProcessInfo.processInfo.environment["TOOLROLL_WINDOW_ONLY"]
     try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
+    let demoChat = try #require(DemoFixtures.directChatThreads.first)
     let shots: [(String, CGSize, (WorkbenchStore) -> AnyView, (WorkbenchStore) -> Void)] = [
-        ("main", CGSize(width: 1280, height: 820), { AnyView(MainWorkbenchView(store: $0)) }, { _ in }),
+        ("activity", CGSize(width: 340, height: 400), { AnyView(ActivityPopover(store: $0)) }, { _ in }),
+        ("chat", CGSize(width: 1000, height: 820), { store in
+            AnyView(AgentChatView(store: store, thread: demoChat))
+        }, { $0.selectChatThread(demoChat.id) }),
+        ("main", CGSize(width: 1440, height: 900), { AnyView(MainWorkbenchView(store: $0)) }, { _ in }),
         ("roadmap", CGSize(width: 1100, height: 820), { s in AnyView(RoadmapWorkspaceView(controller: s.roadmapController, onSelectItem: { _ in }, onToggleInspector: {}, onOpenCommandPalette: {}, onOpenTask: { _ in }).background(ToolrollPalette.ground)) }, { _ in }),
         ("fleet", CGSize(width: 1100, height: 820), { AnyView(LiveFleetView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("archive", CGSize(width: 1100, height: 820), { AnyView(ArchiveView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("canvas", CGSize(width: 1100, height: 820), { AnyView(CanvasWorkspaceView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("automations", CGSize(width: 1100, height: 820), { AnyView(AutomationsView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("settings-appearance", CGSize(width: 640, height: 720), { AnyView(AppearanceSettings(store: $0)) }, { _ in }),
-        ("settings-agents-form", CGSize(width: 640, height: 720), { s in AnyView(Form { SetupSections(store: s) }.formStyle(.grouped)) }, { _ in }),
+        ("settings-agents-form", CGSize(width: 640, height: 720), { s in AnyView(WorkspaceForm { SetupSections(store: s) }) }, { _ in }),
         ("sheet-newtask", CGSize(width: 620, height: 560), { AnyView(NewTaskSheet(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("sheet-pair", CGSize(width: 560, height: 560), { AnyView(PairWorkspaceSheet(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("sheet-fork", CGSize(width: 560, height: 520), { AnyView(ForkTaskSheet(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
@@ -99,6 +117,8 @@ func renderWindowsForReview() async throws {
     ]
     for (name, size, view, prepare) in shots where only == nil || only!.split(separator: ",").contains(Substring(name)) {
         for (mode, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            if let requested = env["TOOLROLL_WINDOW_MODE"], mode != requested { continue }
+            model.preview(AppearancePreference(theme: theme.rawValue, scheme: mode))
             let store = WorkbenchStore(demoMode: true)
             store.isSetupOpen = false
             prepare(store)
@@ -119,11 +139,11 @@ func renderWindowsForReview() async throws {
                 }
             }
             let window = PreviewWindow(contentRect: NSRect(origin: .zero, size: size),
-                                  styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+                                  styleMask: [.borderless],
                                   backing: .buffered, defer: false)
             window.appearance = NSAppearance(named: appearance)
-            window.titlebarAppearsTransparent = true
-            let host = NSHostingView(rootView: view(store).frame(width: size.width, height: size.height))
+            application.appearance = window.appearance
+            let host = NSHostingView(rootView: view(store).workspaceTheme().frame(width: size.width, height: size.height))
             host.sizingOptions = []
             let container = NSView(frame: NSRect(origin: .zero, size: size))
             window.contentView = container
@@ -151,9 +171,42 @@ func renderWindowsForReview() async throws {
             frame.layoutSubtreeIfNeeded()
             frame.displayIfNeeded()
             let rep = try windowBitmap(frame, sessions: Array(store.terminalStore.sessions.values))
+            if #available(macOS 26, *) {
+                try captureGlassContent(in: frame, bitmap: rep)
+            }
             let png = try #require(rep.representation(using: .png, properties: [:]))
             try png.write(to: URL(fileURLWithPath: out).appendingPathComponent("\(name)-\(mode).png"))
             window.orderOut(nil)
         }
     }
+}
+
+@available(macOS 26, *)
+@MainActor
+private func captureGlassContent(in root: NSView, bitmap: NSBitmapImageRep) throws {
+    let context = try #require(NSGraphicsContext(bitmapImageRep: bitmap)).cgContext
+    let scale = CGFloat(bitmap.pixelsWide) / root.bounds.width
+    context.scaleBy(x: scale, y: scale)
+    func capture(_ view: NSView) throws {
+        guard !view.isHidden, !view.visibleRect.isEmpty else { return }
+        if let glass = view as? NSGlassEffectView, let content = glass.contentView {
+            content.appearance = root.effectiveAppearance
+            content.layoutSubtreeIfNeeded()
+            content.displayIfNeeded()
+            let rep = try #require(content.bitmapImageRepForCachingDisplay(in: content.bounds))
+            content.effectiveAppearance.performAsCurrentDrawingAppearance {
+                content.cacheDisplay(in: content.bounds, to: rep)
+            }
+            var box = content.convert(content.bounds, to: root)
+            if root.isFlipped { box.origin.y = root.bounds.height - box.maxY }
+            context.saveGState()
+            context.addPath(CGPath(roundedRect: box, cornerWidth: glass.cornerRadius, cornerHeight: glass.cornerRadius, transform: nil))
+            context.clip()
+            context.draw(try #require(rep.cgImage), in: box)
+            context.restoreGState()
+        } else {
+            for subview in view.subviews { try capture(subview) }
+        }
+    }
+    try capture(root)
 }
