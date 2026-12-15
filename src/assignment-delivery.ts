@@ -122,6 +122,9 @@ export function assignmentInbox(store: Store, owner: AssignmentOwner, query: { c
 // The built-in reader can refer back to the immutable ledger instead of
 // copying a burst into one oversized page. The checkpoint seals *all* rows,
 // including intermediate transitions, while the model sees just net changes.
+// One update covers a bounded run of changes; the rest waits for the next one. The
+// cut depends only on the saved rows, so a replayed range always ends at the same place.
+const FOLLOW_TASKS = 40, FOLLOW_ROWS = 500;
 function followRange(store: Store, reader: Reader, after: number, through: number) {
   const rows = store.handle.prepare(`SELECT id,at,task_id,repo,outcome FROM action_ledger
     WHERE actor=? AND action=? AND source='work' AND id>? AND id<=? ORDER BY id LIMIT 20`);
@@ -130,7 +133,7 @@ function followRange(store: Store, reader: Reader, after: number, through: numbe
   const latest = new Map<string, SavedDeliveryEvent>();
   const before = new Map<string, string | undefined>();
   const digest = createHash("sha256");
-  let first = Infinity, last = -Infinity, nextCursor = after;
+  let first = Infinity, last = -Infinity, nextCursor = after, read = 0, hasMore = false;
   const urgent = new Map<string, number>();
   function* unread() {
     for (;;) {
@@ -145,6 +148,8 @@ function followRange(store: Store, reader: Reader, after: number, through: numbe
     const at = Date.parse(event.createdAt);
     if (!Number.isFinite(at)) throw Error("A saved update has no date.");
     const root = event.rootId;
+    if (read === FOLLOW_ROWS || (!before.has(root) && before.size === FOLLOW_TASKS)) { hasMore = true; break; }
+    read++;
     if (!before.has(root)) {
       const previous = prior.get(reader.actor, root, ASSIGNMENT_STATUS_ACTION, ASSIGNMENT_STATUS_BASELINE, event.id);
       before.set(root, previous && parseAssignmentStatusEvent(String(previous["outcome"]))?.stateDigest);
@@ -163,7 +168,7 @@ function followRange(store: Store, reader: Reader, after: number, through: numbe
   }
   let due = Math.min(first + 600_000, last + 120_000);
   for (const at of urgent.values()) due = Math.min(due, at + 20_000);
-  return { nextCursor, digest: digest.digest("hex"), due, events: [...latest.values()] };
+  return { nextCursor, digest: digest.digest("hex"), due, hasMore, events: [...latest.values()] };
 }
 
 /** No timer or in-memory queue. Hold an unissued range until quiet, then
@@ -177,9 +182,10 @@ export function leadFollowInbox(store: Store, grant: { id: number; repos: readon
   if (pending && "ok" in pending) return pending;
   if (pending && (pending.consumer !== query.consumer || pending.after !== after)) return fail("unavailable", "The saved delivery page does not match its cursor.");
   if (pending?.id && !query.canExtend(pending.id)) return { ok: true, batch: exposedBatch(store, reader, [...grant.repos], pending), replayed: true };
-  const { nextCursor, due, digest, events } = followRange(store, reader, after, Number.MAX_SAFE_INTEGER);
-  if (!pending && events.length && now.getTime() < due) return null;
-  const batch: SavedBatch = { version: 1, consumer: query.consumer, after, nextCursor, events, hasMore: false,
+  const { nextCursor, due, digest, events, hasMore } = followRange(store, reader, after, Number.MAX_SAFE_INTEGER);
+  // A full update has nothing to wait for.
+  if (!pending && events.length && !hasMore && now.getTime() < due) return null;
+  const batch: SavedBatch = { version: 1, consumer: query.consumer, after, nextCursor, events, hasMore,
     id: nextCursor === after ? null : pending?.id ?? randomBytes(16).toString("hex") };
   if (batch.id && pending?.nextCursor !== nextCursor) {
     const id = store.recordAction({ at: now.toISOString(), actor: reader.actor, repo: null, taskId: null, runId: null,

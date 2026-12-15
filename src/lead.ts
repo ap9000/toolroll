@@ -397,6 +397,8 @@ export function historyFor(store: Store, thread: number, queuedMessageId?: numbe
     // The current message appears once (it is added after the history). Messages still waiting — a teammate's or this
     // person's — are already left out by listLeadHistory (pending); a mirrored channel question is history like any other.
     if (row.id === queuedMessageId) continue;
+    // The plain list Toolroll posts when the lead couldn't summarize is task text, never the lead's own words.
+    if (row.role === "assistant" && row.turn === null && row.activity?.startsWith(automaticTitle())) continue;
     bytes += Buffer.byteLength(row.text, "utf8");
     if (bytes > LEAD_HISTORY_CAP_BYTES) break;
     const author = named && row.role === 'operator' && row.turn !== null ? store.getLeadTurn(row.turn)?.approver : undefined;

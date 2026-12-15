@@ -483,7 +483,7 @@ async function followInbox(input: LeadFollowInput, grant: Grant, clock: () => Da
     if (status === null) return settle(store, grant, clock());
     noteDeliveryStatus(store, grant, status, clock());
     if (turnStopped) store.appendLeadMessage({ thread: grant.thread, turn: null, role: 'assistant',
-      text: ["The lead couldn’t summarize these changes.", ...updates.map(one => one.title + " — " + one.detail)].join("\n"), activity: automaticTitle(updates.length) }, clock());
+      text: ["The lead couldn’t summarize these changes.", ...updates.map(one => `${plainLine(one.title, 200)} — ${plainLine(one.detail, 400)}`)].join("\n"), activity: automaticTitle(updates.length) }, clock());
     const first = updates[0];
     if (first && priority(first.state) < 2) store.enqueueNotification({
       dedupeKey: `lead-update:${grant.id}:${batchId}`, recipient: grant.actor, body: "", source: { installation: true },
@@ -505,6 +505,9 @@ async function followInbox(input: LeadFollowInput, grant: Grant, clock: () => Da
   acknowledge(answered ? "Crew updates handled." : "The lead response stopped. Open chat to continue; crew work was not rerun.", !answered);
   return true;
 }
+
+/** Task text in a message Toolroll writes itself: one line, secrets and paths hidden, shown as typed. */
+const plainLine = (text: string, cap: number): string => publicChatText(text, cap).replace(/[\\`*_[\]<>#|]/g, "\\$&");
 
 function retryMarked(store: Store, grant: Grant, marker: string): boolean {
   return store.handle.prepare("SELECT 1 FROM action_ledger WHERE actor=? AND action=? AND outcome=? AND source='work' LIMIT 1")

@@ -1,3 +1,4 @@
+import { historyFor } from "./lead.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { mkdtempSync, mkdirSync, rmSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -119,6 +120,16 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
       expect(asked).toHaveLength(i < 20 ? 0 : 1);
     }
     expect(JSON.parse(asked[0]!.context.split("\n")[1]!)).toHaveLength(21);
+  });
+
+  test("a burst past the limit splits into bounded updates and loses nothing", async () => {
+    follow(t0);
+    for (let i = 0; i < 45; i++) cancel("many-" + i, at(1));
+    await pass(at(1));
+    for (let i = 0; i < 6; i++) await pass(at(3 + i));
+    const sizes = asked.map(one => (JSON.parse(one.context.split("\n")[1]!) as { task: string }[]));
+    expect(sizes.map(one => one.length)).toEqual([40, 5]);
+    expect(new Set(sizes.flat().map(one => one.task)).size).toBe(45);
   });
 
   test("a stall takes the backlog at twenty seconds, urgent first, with one alert", async () => {
@@ -601,6 +612,21 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     expect(skipped).toEqual([expect.objectContaining({ task: "skip-1", state: "skipped", detail: expect.stringContaining("Needs a plan") })]);
     await pass(at(11));
     expect(asked).toHaveLength(2);
+  });
+
+  test("the plain list shows task text as typed and never becomes the lead's own words", async () => {
+    follow(t0);
+    const made = fileTaskProposal(store, { id: "odd", title: "Fix [this](https://x.test) **now**", repo, filedVia: "cli", planning: "skip" }, at(1));
+    if (!made.ok) throw Error(made.message);
+    store.setTaskState("odd", "cancelled", at(2));
+    answer = "failed";
+    for (const minute of [2, 5, 6, 7]) await pass(at(minute));
+    const list = store.listLeadMessages(thread, 20).find(m => m.turn === null && m.activity?.startsWith("Automatic update"));
+    expect(list?.text).toMatch(/Fix \\\[this\\\]\(\S* \\\*\\\*now/);
+    store.appendLeadMessage({ thread, turn: null, role: "operator", text: "What changed?" }, at(8));
+    store.appendLeadMessage({ thread, turn: null, role: "assistant", text: "One task was cancelled." }, at(8));
+    expect(JSON.stringify(historyFor(store, thread))).not.toContain("couldn’t summarize");
+    expect(JSON.stringify(historyFor(store, thread))).toContain("One task was cancelled.");
   });
 
   test("a failed wake turn is retried once with a new requestId, then acknowledged", async () => {
