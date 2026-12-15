@@ -220,7 +220,13 @@ pub fn cost_line(app: &App) -> Option<String> {
         return None;
     }
     let spend = app.spend.as_ref()?;
-    let mut out = format!("${:.2} today", spend.today_usd.max(0.0));
+    let label = if spend.estimated == Some(true) { "Estimated " } else { "" };
+    let amount = if spend.today_usd > 0.0 && spend.today_usd < 0.01 {
+        "<$0.01".to_owned()
+    } else {
+        format!("${:.2}", spend.today_usd.max(0.0))
+    };
+    let mut out = format!("{label}{amount} today");
     if let Some(p) = spend.plan_percent {
         out.push_str(&format!(" · plan {}%", p.clamp(0, 100)));
     }

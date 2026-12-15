@@ -2298,12 +2298,6 @@ export function ChatFallbackView({ view }: { view: BrowserChatFallbackView }) {
           {view.subscription ? <span>membership login · no dollar limit</span> : <span>this week {view.weeklySpentWords} of {view.weeklyCeilingWords}</span>}
         </div>
       </details>
-      {view.latched.map(t => (
-        <div key={t.id} className="problem">
-          <strong>Chat is paused.</strong> An earlier reply stopped before its cost was known; it may have cost up to {t.reservedWords}.{" "}
-          <a href={`/chat/ack/${t.id}`}>Confirm that cost</a> to turn chat back on.
-        </div>
-      ))}
       {view.pending !== null ? (
         <>
           <div className="card"><p><strong>Thinking…</strong> {view.pending.details}</p></div>
@@ -2381,27 +2375,6 @@ export function ActionReviewView({ view }: { view: BrowserActionReviewView }) {
       <div data-kit-page="">
         <p><a href={view.backHref}>Back to conversation</a></p>
         <ActionCards cards={[view.card]} csrf={csrf} onChanged={() => window.location.reload()} />
-      </div>
-    );
-  }
-  if (view.mode === "chat-ack") {
-    return (
-      <div data-kit-page="">
-        <h1>Unknown spend</h1>
-        <div className="card">
-          <p>Turn <span className="mono">#{view.turnId}</span> on <span className="mono">{view.provider} · {view.model}</span> may have started before it failed ({view.failureReason}), and its cost could not be measured.</p>
-          {view.replyChargeWords === null ? (
-            <p><strong>Acknowledging charges the reserved worst case, {view.reservedWords}, to the ledger and re-enables chat on this credential.</strong></p>
-          ) : (
-            <p><strong>This lead reply's worst case, {view.replyChargeWords}, has already been counted against its conversation. Acknowledging adds nothing more and re-enables chat on this credential.</strong></p>
-          )}
-          <p className="meta">Check the provider's own usage dashboard if you want the exact figure first; the ledger keeps whichever is known.</p>
-          <PostForm action={`/chat/ack/${view.turnId}`}>
-            <input type="hidden" name="nonce" value={view.nonce} />
-            <StepUpField proof="mode-sign" value={token} onChange={setToken} label="Your password" />
-            <KButton variant="primary" type="submit" label="Accept the charge — re-enable chat" />
-          </PostForm>
-        </div>
       </div>
     );
   }

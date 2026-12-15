@@ -178,7 +178,6 @@ export type BrowserCatchUpBrief = {
     seeAll: boolean;
   } | null;
   coordinatorProposals: BrowserCoordinatorProposal[];
-  latchedTurns: number[];
 };
 
 export type BrowserChatControls = {

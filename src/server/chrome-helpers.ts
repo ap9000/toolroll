@@ -17,7 +17,7 @@ export function when(iso: string | null): string {
 }
 
 export function chatMoney(microusd: number | null): string {
-  return microusd === null ? "unknown" : `$${(microusd / 1_000_000).toFixed(2)}`;
+  return microusd === null ? "unknown" : microusd > 0 && microusd < 10_000 ? "<$0.01" : `$${(microusd / 1_000_000).toFixed(2)}`;
 }
 
 export function relativeAge(iso: string, now: Date): string {

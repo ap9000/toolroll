@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "ae7c5b3cd8976f600f5c16166b79ec9e930a9f5174c27525e9ed9575608c63bc"
+    public static let engineContractDigest = "ac36a00466e79a86f7c0e4e81af77de40719257ba366f106730b31f5bb39f84e"
     public static let engineAPIVersion = 1
 }
 
@@ -1012,10 +1012,12 @@ public struct NeedGroup: Codable, Equatable, Sendable {
 
 public struct SpendSummary: Codable, Equatable, Sendable {
     public let todayUsd: Double
+    public let estimated: Bool?
     public let planPercent: Int?
 
-    public init(todayUsd: Double, planPercent: Int? = nil) {
+    public init(todayUsd: Double, estimated: Bool? = nil, planPercent: Int? = nil) {
         self.todayUsd = todayUsd
+        self.estimated = estimated
         self.planPercent = planPercent
     }
 }

@@ -168,14 +168,14 @@ import { flowChanged } from "./flow-changed.js";
 import type { LimitReading, LimitWindow } from "./provider-limits.js";
 import { agentRefusal, approvalRefusal, policyParts, readPolicy, underCeiling, sessionCeilingRefusal, type OrgPolicy, type SavedPolicy } from "./policy.js";
 import { reviewSwitchWords, type ReviewSwitch } from "./review-switch.js";
-import { billingOf, budgetStates, canPrice, claudeMachineBilling, countsToward, filersOf, monthOf, priceWork, seenBilling as seenBillingOf, spendItems, subagentFilers, usd, type Billing, type Budget, type BudgetAgent, type BudgetHold, type BudgetScope, type BudgetState, type SpendItem } from "./spend.js";
+import { billingOf, budgetStates, canPrice, chatProjects, claudeMachineBilling, countsToward, filersOf, monthOf, priceWork, seenBilling as seenBillingOf, spendItems, subagentFilers, usd, type Billing, type Budget, type BudgetAgent, type BudgetHold, type BudgetScope, type BudgetState, type SpendItem } from "./spend.js";
 import { DEFAULT_PERIODS, periodWords, type RetentionKind, type RetentionPeriods } from "./retention.js";
 import { DEFAULT_CLEANUP, DEFAULT_IDLE, DEFAULT_LOW_DISK_GB, cleanupWords, idleWords, lowDiskWords, type CheckoutCleanup, type CheckoutIdle } from "./storage.js";
 import { inReadOnlyRequest } from "./read-only-request.js";
 import { IN_RANGE, safeWhole, sealLedger, verifyLedgerChain, type LedgerChainReport, type VerifiedHead } from "./ledger-chain.js";
 import { NO_RULES, filerFor, isProtectedWork, protectedChanges, rulesWords, type ApprovalGate, type ApprovalRules, type ApproverKind, type Filer, type FilerKind } from "./approval-policy.js";
 import { configBase, envValue, namedPath, headWithin, withoutLeadTokenEnv } from "./names.js";
-import { chatTurnAmountOf, combineReportedModels, providerTurnsOf, reportedCostUsdOf, reportedModelOf, runAmountOf, type ReportedAmount } from "./reported-usage.js";
+import { chatMicrousd, chatTurnAmountOf, combineReportedModels, providerTurnsOf, reportedCostUsdOf, reportedModelOf, runAmountOf, type ReportedAmount } from "./reported-usage.js";
 import { usageOf } from "./run-efficiency.js";
 import { endedInterrupted, wasInterrupted } from "./run-ending.js";
 import { YOUIYOUX_FILED_VIA } from "./contracts/youiyoux-request.js";
@@ -233,14 +233,8 @@ const SEALED_MONEY_METHODS: Record<string, unknown> = Object.create(null) as Rec
 /** A budget's scope in words, for the ledger. */
 function budgetName(scope: BudgetScope, key: string): string { return scope === "installation" ? "everything" : `${scope} ${key}`; }
 
-/** A lead reply stopped at its deadline, in the thread as plain words: what happened, what it means, one next step. The
- * proposals it made before then are kept; the cost line only when an unknown cost paused chat. */
-export function leadTimeoutNotice(keptProposals: boolean, unknownCost = false): string {
-  return [
-    unknownCost ? "The reply took too long and was stopped, and its cost isn't known yet, so chat is paused." : "The reply took too long and was stopped.",
-    keptProposals ? "What it proposed is below." : null,
-    unknownCost ? "Confirm the cost on the Chat page to turn chat back on." : "Send your message again, or ask for less at once.",
-  ].filter(part => part !== null).join(" ");
+export function leadTimeoutNotice(keptProposals: boolean): string {
+  return "The reply took too long and was stopped. " + (keptProposals ? "Review the proposals below." : "Send your message again.");
 }
 
 /** Whether a turn's proposals stand: it answered, or it stopped at its deadline after its completed tool calls proposed them. */
@@ -520,8 +514,7 @@ export type ChatFailureReason =
   | "malformed-reply"
   | "secret-refused"
   | "crashed"
-  | "over-cap"
-  | "unknown-spend";
+  | "over-cap";
 
 export type ChatTurn = {
   id: number;
@@ -541,8 +534,7 @@ export type ChatTurn = {
   settledMicrousd: number | null;
   failureReason: ChatFailureReason | null;
   unknownSpend: boolean;
-  acknowledgedAt: string | null;
-  acknowledgedBy: string | null;
+  estimated: boolean;
   replyBytes: number | null;
   candidateCount: number | null;
   /** 'chat' = fleet chat v13, one request; 'mate-step' = one request of a lead turn. */
@@ -2093,6 +2085,7 @@ export class Store {
   readonly openedFileIdentity: string | null;
   constructor(db: Database) {
     this.telemetry = new ServerTelemetry();
+    if ("function" in db && typeof db.function === "function") db.function("chat_microusd", chatMicrousd);
     // Every connection's settings (db-tuning.ts), before anything runs on it.
     tuneConnection(db);
     // The main database's file path is fixed for the connection's life; reading it once here avoids re-running
@@ -8418,8 +8411,7 @@ export class Store {
   clearChatConfig(): void { this.runSql("DELETE FROM chat_config WHERE id = 1"); }
 
   /**
-   * Admit one turn, transactionally: the unknown-spend latch, the
-   * one-live-turn-per-approver rule, the daily turn cap, and the rolling
+   * Admit one turn transactionally. The one-live-turn-per-approver rule, the daily turn cap, and the rolling
    * 7-day ceiling (reservations count until settled — change 4) are all
    * proved inside the same write, so two concurrent posts cannot both
    * slip under a cap.
@@ -8436,18 +8428,19 @@ export class Store {
       deadlineMs: number;
     },
     now: Date,
-  ): { ok: true; id: number } | { ok: false; reason: "latched" | "concurrent" | "daily-cap" | "over-budget" | "monthly-budget" } {
+  ): { ok: true; id: number } | { ok: false; reason: "concurrent" | "daily-cap" | "over-budget" | "monthly-budget" } {
     return this.transact(() => {
-      const latched = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL UNION ALL SELECT 1 AS hit FROM direct_chat_spend WHERE credential_key = ? AND state = 'unknown' AND acknowledged_at IS NULL LIMIT 1", args.credentialKey, args.credentialKey);
-      if (latched !== undefined) return { ok: false as const, reason: "latched" as const };
+      this.spendCache = null; // Read other connections’ reservations under this write lock.
       // v105: a monthly budget this person's spend counts toward, used up (a subscription chat costs nothing extra).
-      if (this.budgetGate(now)({ project: null, person: args.approver, subagent: null, agents: this.agentsFor([args.provider]) }).over !== null) return { ok: false as const, reason: "monthly-budget" as const };
+      const month = this.budgetGate(now)({ project: null, person: args.approver, subagent: null, agents: this.agentsFor([args.provider]) });
+      if (month.over !== null || args.reservedMicrousd > (month.remainingMicrousd ?? Infinity)) return { ok: false as const, reason: "monthly-budget" as const };
       const live = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE approver = ? AND state IN ('queued','running') LIMIT 1", args.approver);
       const liveLead = this.getOne("SELECT 1 AS hit FROM mate_turn WHERE approver = ? AND state IN ('queued','running') LIMIT 1", args.approver);
       if (live !== undefined || liveLead !== undefined) return { ok: false as const, reason: "concurrent" as const };
       // A direct API provider never runs uncapped: a 0 (or invalid) cap passed here still means its 50-turn default.
       if (chatDailyCapReached(this.chatTurnsToday(args.approver, now), resolveChatDailyTurns(args.provider, args.dailyTurns))) return { ok: false as const, reason: "daily-cap" as const };
       if (this.chatWeeklySpendMicrousd(args.credentialKey, now) + args.reservedMicrousd > args.weeklyCeilingMicrousd) return { ok: false as const, reason: "over-budget" as const };
+      this.spendCache = null;
       const inserted = this.runSql(`INSERT INTO chat_turn (approver, credential_key, provider, model, state, created_at, deadline_at, reserved_microusd) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)`, args.approver, args.credentialKey, args.provider, args.model, now.toISOString(), new Date(now.getTime() + args.deadlineMs).toISOString(), args.reservedMicrousd);
       return { ok: true as const, id: Number(inserted.lastInsertRowid) };
     });
@@ -8526,7 +8519,7 @@ export class Store {
   }
 
   /** Only the Gemini launch hook with the final key-free environment can
-   * supply this evidence. A late spawn cannot repair a swept or latched step. */
+   * supply this evidence. A late spawn cannot repair a swept step. */
   recordGeminiDispatch(id: number, generation: number): boolean {
     return this.changedOne(`UPDATE chat_turn SET billing_reported = 'subscription'
       WHERE id = ? AND generation = ? AND provider = 'gemini-subscription' AND kind = 'mate-step'
@@ -8536,8 +8529,7 @@ export class Store {
   /**
    * The crash sweep: turns past their deadline become failed('crashed'),
    * generation-bumped so a late finalize loses. A turn that STARTED may
-   * have billed — it latches unknown spend and blocks its credential —
-   * unless the turn's own recorded billing proves it was a subscription
+   * have billed. Keep its cost unresolved unless the turn's own recorded billing proves it was a subscription
    * (billing_reported). A subscription-labelled route is not that proof:
    * the CLI may bill an API key it found itself. A queued turn never
    * dispatched and settles at zero.
@@ -8546,6 +8538,7 @@ export class Store {
     const swept = this.runSql(`UPDATE chat_turn SET state = 'failed', failure_reason = 'crashed', generation = generation + 1, unknown_spend = CASE WHEN started_at IS NOT NULL AND billing_reported IS NOT 'subscription' THEN 1
                                 ELSE 0 END, settled_microusd = CASE WHEN started_at IS NOT NULL AND billing_reported IS NOT 'subscription' THEN settled_microusd ELSE 0 END, finished_at = ? WHERE state IN ('queued','running')
                                 AND deadline_at < ?`, now.toISOString(), now.toISOString());
+    if (swept.changes) this.spendCache = null;
     return Number(swept.changes);
   }
 
@@ -8577,18 +8570,6 @@ export class Store {
     const chat = this.getOne("SELECT COUNT(*) AS n FROM chat_turn WHERE approver = ? AND created_at >= ? AND kind = 'chat'", approver, dayStart);
     const mate = this.getOne("SELECT COUNT(*) AS n FROM mate_turn WHERE approver = ? AND created_at >= ?", approver, dayStart);
     return Number(chat?.["n"] ?? 0) + Number(mate?.["n"] ?? 0);
-  }
-
-  /** Turns blocking this credential until somebody owns the worst case. */
-  latchedChatTurns(credentialKey: string): ChatTurn[] { return this.mapAll("SELECT * FROM chat_turn WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL ORDER BY id", readChatTurn, credentialKey); }
-
-  /**
-   * The acknowledgement (change 6): append-only, names who accepted, and
-   * charges the reserved worst case unless an authoritative settled cost
-   * already exists — the ledger never shows unknown spend as free.
-   */
-  acknowledgeChatTurn(id: number, by: string, now: Date): boolean {
-    return this.changedOne(`UPDATE chat_turn SET acknowledged_at = ?, acknowledged_by = ?, settled_microusd = COALESCE(settled_microusd, reserved_microusd) WHERE id = ? AND unknown_spend = 1 AND acknowledged_at IS NULL`, now.toISOString(), by, id);
   }
 
   /** Provenance for filing paths that create their ref outside
@@ -10189,7 +10170,7 @@ export class Store {
    * it runs on, billed how), the hard-stop budget that holds it, or none. Budgets are dollars: work that runs only on
    * plans passes; API work waits when a covering budget is used up, or when it can't be priced at all (never free).
    * Built once and asked many times; the month's spend behind it is cached for a few seconds. */
-  budgetGate(now: Date): (work: { project: string | null; person: string | null; subagent: number | null; agents?: readonly BudgetAgent[] }) => BudgetHold {
+  budgetGate(now: Date): (work: Pick<SpendItem, "project" | "teamProjects" | "person" | "subagent"> & { agents?: readonly BudgetAgent[] }) => BudgetHold {
     const none: BudgetHold = { over: null, why: null, unpricedProvider: null, remainingMicrousd: null };
     const hard = this.budgets().filter(one => one.hardStop);
     if (hard.length === 0) return () => none;
@@ -10198,8 +10179,7 @@ export class Store {
     return work => {
       const keyed = work.agents?.filter(agent => agent.billing === "api-key");
       if (keyed !== undefined && keyed.length === 0) return none;
-      const item: SpendItem = { project: work.project, person: work.person, subagent: work.subagent, kind: "run", at: "", microusd: 0, source: "reported", provider: "", model: null, tokensIn: null, tokensOut: null, taskId: null, runId: null, authMode: null };
-      const mine = states.filter(budget => countsToward(item, budget));
+      const mine = states.filter(budget => countsToward(work, budget));
       if (mine.length === 0) return none;
       const remaining = Math.min(...mine.map(budget => budget.limitMicrousd - budget.spentMicrousd));
       const over = mine.find(budget => budget.spentMicrousd >= budget.limitMicrousd) ?? null;
@@ -12892,13 +12872,13 @@ export class Store {
    * approver serializes the console and the CLI.
    */
   openLeadTurn(
-    args: { approver: string; session: number; thread: number; credentialKey: string; reservedMicrousd: number; dailyTurns: number; weeklyCeilingMicrousd: number; deadlineMs: number; provider?: string;
+    args: { approver: string; session: number; thread: number; credentialKey: string; reservedMicrousd: number | ((remaining: number) => number); dailyTurns: number; weeklyCeilingMicrousd: number; deadlineMs: number; provider?: string;
       /** The personal queue claim this turn runs (lead-queue.ts): the only admission the backlog lets through. */
       queueClaim?: { message: number; runner: string; generation: number };
       /** A running quick reply in the same session/thread atomically handing off this operator message to main as a new reply. */
       escalatedFrom?: { turn: number; generation: number; settledMicrousd: number; tokensIn: number; tokensOut: number } },
     now: Date,
-  ): { ok: true; id: number } | { ok: false; reason: "latched" | "concurrent" | "backlog" | "daily-cap" | "session-exhausted" | "session-ended" | "not-yours" | "thread-closed" | "over-budget" | "monthly-budget" | "superseded" } {
+  ): { ok: true; id: number } | { ok: false; reason: "concurrent" | "backlog" | "daily-cap" | "session-exhausted" | "session-ended" | "not-yours" | "thread-closed" | "over-budget" | "monthly-budget" | "superseded" } {
     return this.transact(() => {
       // The binding (slice-1 review, finding 2): the session and the thread
       // are THIS approver's, under THIS credential, under one ceiling, and
@@ -12911,14 +12891,13 @@ export class Store {
         return { ok: false as const, reason: "not-yours" as const };
       }
       if (thread.closedAt !== null || (!teamBinding && thread.ceilingDigest !== session.ceilingDigest)) return { ok: false as const, reason: "thread-closed" as const };
+      this.spendCache = null; // Read other connections’ reservations under this write lock.
       // v105: a monthly budget this turn counts toward (the person's, the thread's project's or task's project's,
       // everything), used up; a subscription chat costs nothing extra.
-      const threadScope = this.getOne(`SELECT CASE th.scope_kind WHEN 'project' THEN th.scope_key WHEN 'task' THEN (SELECT r.repo FROM task_ref r WHERE r.external_id = th.scope_key ORDER BY r.id DESC LIMIT 1) END AS project FROM lead_thread th WHERE th.id = ?`, args.thread);
-      if (this.budgetGate(now)({ project: threadScope?.["project"] == null ? null : String(threadScope["project"]), person: args.approver, subagent: null, ...(args.provider === undefined ? {} : { agents: this.agentsFor([args.provider]) }) }).over !== null) {
-        return { ok: false as const, reason: "monthly-budget" as const };
-      }
-      const latched = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL UNION ALL SELECT 1 AS hit FROM direct_chat_spend WHERE credential_key = ? AND state = 'unknown' AND acknowledged_at IS NULL LIMIT 1", args.credentialKey, args.credentialKey);
-      if (latched !== undefined) return { ok: false as const, reason: "latched" as const };
+      const threadScope = this.getOne(`SELECT CASE th.scope_kind WHEN 'project' THEN th.scope_key WHEN 'task' THEN (SELECT r.repo FROM task_ref r WHERE r.external_id = th.scope_key ORDER BY r.id DESC LIMIT 1) END AS project,
+        tc.projects_json FROM lead_thread th LEFT JOIN team_conversation tc ON tc.thread=th.id WHERE th.id = ?`, args.thread);
+      const month = this.budgetGate(now)({ ...chatProjects(threadScope), person: args.approver, subagent: null, ...(args.provider === undefined ? {} : { agents: this.agentsFor([args.provider]) }) });
+      if (month.over !== null) return { ok: false as const, reason: "monthly-budget" as const };
       let handoffTurnId: number | null = null;
       let handoffReservedInWindow = 0;
       let handoffInWindow = false;
@@ -12953,9 +12932,14 @@ export class Store {
       if (!validHandoff && chatDailyCapReached(this.chatTurnsToday(args.approver, now), args.dailyTurns)) return { ok: false as const, reason: "daily-cap" as const };
       if (session.endedAt !== null) return { ok: false as const, reason: "session-ended" as const };
       const handoffSettled = args.escalatedFrom?.settledMicrousd ?? 0;
-      if (session.spentMicrousd + handoffSettled + args.reservedMicrousd > session.ceilingMicrousd) return { ok: false as const, reason: "session-exhausted" as const };
-      const effectiveWeekly = this.chatWeeklySpendMicrousd(args.credentialKey, now) - handoffReservedInWindow + (handoffInWindow ? handoffSettled : 0);
-      if (effectiveWeekly + args.reservedMicrousd > args.weeklyCeilingMicrousd) return { ok: false as const, reason: "over-budget" as const };
+      const sessionLeft = session.ceilingMicrousd - session.spentMicrousd - handoffSettled;
+      const weeklyLeft = args.weeklyCeilingMicrousd - this.chatWeeklySpendMicrousd(args.credentialKey, now) + handoffReservedInWindow - (handoffInWindow ? handoffSettled : 0);
+      const monthlyLeft = month.remainingMicrousd ?? Infinity;
+      // Fit the step count against the same snapshot that records the reservation.
+      const reserved = typeof args.reservedMicrousd === "number" ? args.reservedMicrousd : args.reservedMicrousd(Math.min(sessionLeft, weeklyLeft, monthlyLeft));
+      if (reserved > sessionLeft) return { ok: false as const, reason: "session-exhausted" as const };
+      if (reserved > weeklyLeft) return { ok: false as const, reason: "over-budget" as const };
+      if (reserved > monthlyLeft) return { ok: false as const, reason: "monthly-budget" as const };
       // Atomic handoff: finalize the quick reply as answered ONLY inside the same transaction that admits main.
       if (args.escalatedFrom !== undefined) {
         const finalizedQuick = this.finalizeLeadTurn(
@@ -12971,7 +12955,8 @@ export class Store {
         );
         if (!finalizedQuick) return { ok: false as const, reason: "superseded" as const };
       }
-      const inserted = this.runSql(`INSERT INTO mate_turn (approver, session, thread, credential_key, state, created_at, deadline_at, reserved_microusd) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)`, args.approver, args.session, args.thread, args.credentialKey, now.toISOString(), new Date(now.getTime() + args.deadlineMs).toISOString(), args.reservedMicrousd);
+      this.spendCache = null;
+      const inserted = this.runSql(`INSERT INTO mate_turn (approver, session, thread, credential_key, state, created_at, deadline_at, reserved_microusd) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?)`, args.approver, args.session, args.thread, args.credentialKey, now.toISOString(), new Date(now.getTime() + args.deadlineMs).toISOString(), reserved);
       return { ok: true as const, id: Number(inserted.lastInsertRowid) };
     });
   }
@@ -12986,14 +12971,9 @@ export class Store {
 
   /** One provider request of a lead turn: a chat_turn row of kind
    * 'mate-step', reserved at zero (the turn holds the reservation), with
-   * the same dispatch CAS, terminal CAS, and crash latch as fleet chat. */
-  openLeadStep(args: { leadTurn: number; generation: number; approver: string; credentialKey: string; provider: ChatProviderId; model: string; deadlineMs: number }, now: Date,): { ok: true; id: number } | { ok: false; reason: "latched" | "gone" } {
+   * the same dispatch CAS, terminal CAS, and crash sweep as fleet chat. */
+  openLeadStep(args: { leadTurn: number; generation: number; approver: string; credentialKey: string; provider: ChatProviderId; model: string; deadlineMs: number }, now: Date,): { ok: true; id: number } | { ok: false; reason: "gone" } {
     return this.transact(() => {
-      // The latch is re-checked before EVERY dispatch (finding 11): another
-      // approver's unknown-cost turn on the shared credential stops this
-      // loop between steps, exactly as it would stop a fresh turn.
-      const latched = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL UNION ALL SELECT 1 AS hit FROM direct_chat_spend WHERE credential_key = ? AND state = 'unknown' AND acknowledged_at IS NULL LIMIT 1", args.credentialKey, args.credentialKey);
-      if (latched !== undefined) return { ok: false as const, reason: "latched" as const };
       const parent = this.getOne("SELECT 1 AS hit FROM mate_turn WHERE id = ? AND generation = ? AND state = 'running'", args.leadTurn, args.generation);
       if (parent === undefined) return { ok: false as const, reason: "gone" as const };
       const inserted = this.runSql(`INSERT INTO chat_turn (approver, credential_key, provider, model, state, created_at, deadline_at, reserved_microusd, kind, mate_turn) VALUES (?, ?, ?, ?, 'queued', ?, ?, 0, 'mate-step', ?)`, args.approver, args.credentialKey, args.provider, args.model, now.toISOString(), new Date(now.getTime() + args.deadlineMs).toISOString(), args.leadTurn);
@@ -13007,8 +12987,7 @@ export class Store {
    * session, promotes the drafts, and appends the assistant text (review
    * finding 12) — a crash leaves all of it or none. A step whose cost is
    * unknown charges the WHOLE reservation (finding 1): the ledger never
-   * releases money it cannot prove was not spent; acknowledging the step
-   * later does not refund it.
+   * releases money it cannot prove was not spent.
    */
   finalizeLeadTurn(
     id: number,
@@ -13077,7 +13056,7 @@ export class Store {
 
   /** The crash sweep for turns: past the deadline, failed. The session is
    * charged the settled sum of the steps that answered — unless any step
-   * is unproven (dispatched and never settled, or latched), in which case
+   * is unproven (dispatched and never settled, or missing usage), in which case
    * the WHOLE reservation is charged (finding 1). Like a turn that stopped
    * at its own deadline, it keeps the proposals its completed tool calls
    * drafted and says, in the thread, that the reply took too long. */
@@ -13087,6 +13066,7 @@ export class Store {
       const rows = this.getAll("SELECT id, session, thread, reserved_microusd AS reserved FROM mate_turn WHERE state IN ('queued','running') AND deadline_at < ?", now.toISOString());
       for (const row of rows) {
         const id = Number(row["id"]);
+        this.spendCache = null;
         const settled = this.getOne("SELECT COALESCE(SUM(settled_microusd), 0) AS n FROM chat_turn WHERE mate_turn = ? AND settled_microusd IS NOT NULL", id);
         const unproven = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE mate_turn = ? AND (state IN ('queued','running') OR unknown_spend = 1 OR settled_microusd IS NULL) LIMIT 1", id);
         const spent = unproven === undefined ? Number(settled?.["n"] ?? 0) : Math.max(Number(row["reserved"]), Number(settled?.["n"] ?? 0));
@@ -13094,12 +13074,11 @@ export class Store {
         this.runSql("UPDATE lead_session SET spent_microusd = spent_microusd + ? WHERE id = ?", spent, Number(row["session"]));
         const kept = this.keepTimedOutLeadProposals(id);
         this.discardLeadTurnEvidence(id);
-        const latched = this.exists("SELECT 1 AS hit FROM chat_turn WHERE mate_turn = ? AND unknown_spend = 1 AND acknowledged_at IS NULL LIMIT 1", id);
         const open = this.exists("SELECT 1 AS hit FROM lead_thread WHERE id = ? AND closed_at IS NULL", Number(row["thread"]));
         if (open) {
           const automatic = this.exists("SELECT 1 FROM lead_message WHERE turn=? AND role='operator' AND activity='Automatic update'", id);
-          if (!automatic || kept || latched) this.appendLeadMessage({ thread: Number(row["thread"]), turn: id, role: "assistant",
-            text: leadTimeoutNotice(kept > 0, latched), activity: automatic ? "Automatic update" : null }, now);
+          if (!automatic || kept) this.appendLeadMessage({ thread: Number(row["thread"]), turn: id, role: "assistant",
+            text: leadTimeoutNotice(kept > 0), activity: automatic ? "Automatic update" : null }, now);
         }
       }
       return rows.length;
@@ -15169,13 +15148,6 @@ export class Store {
     return Number(row?.["n"] ?? 0);
   }
 
-  /** Whether a request of this lead turn ended with its cost unknown and that cost is still unconfirmed — the turn is
-   * what keeps chat paused on its credential. Once confirmed, it no longer is. */
-  leadTurnCostUnconfirmed(leadTurn: number): boolean { return this.exists("SELECT 1 AS hit FROM chat_turn WHERE mate_turn = ? AND unknown_spend = 1 AND acknowledged_at IS NULL LIMIT 1", leadTurn); }
-
-  /** The lead turn a chat step belongs to (a lead reply's request), or null for a standalone chat turn. */
-  leadTurnOfStep(step: number): LeadTurn | null { const row = this.getOne("SELECT mate_turn FROM chat_turn WHERE id = ?", step); return row === undefined || row["mate_turn"] === null ? null : this.getLeadTurn(Number(row["mate_turn"])); }
-
   /** A waiting message that will never run keeps nothing of what it said (v128 lead queue): its words, the context it was
    * sent with, and any copy the memory search made of it. Only while it is still pending — a message a turn took stays. */
   /** Whether a send of this session reached the plane: the engine took it, or the lead queue holds it (waiting, run,
@@ -15551,8 +15523,9 @@ function readChatTurn(row: Record<string, unknown>): ChatTurn {
            model: String(row["model"]), state: String(row["state"]) as ChatTurn["state"], generation: Number(row["generation"]), createdAt: String(row["created_at"]),
            startedAt: optStr(row["started_at"]), deadlineAt: optStr(row["deadline_at"]), finishedAt: optStr(row["finished_at"]), tokensIn: optNum(row["tokens_in"]),
            tokensOut: optNum(row["tokens_out"]), reservedMicrousd: Number(row["reserved_microusd"]), settledMicrousd: optNum(row["settled_microusd"]),
-           failureReason: optStr(row["failure_reason"]) as ChatFailureReason | null, unknownSpend: bool(row["unknown_spend"]), acknowledgedAt: optStr(row["acknowledged_at"]),
-           acknowledgedBy: optStr(row["acknowledged_by"]), replyBytes: optNum(row["reply_bytes"]), candidateCount: optNum(row["candidate_count"]),
+           failureReason: optStr(row["failure_reason"]) as ChatFailureReason | null, unknownSpend: bool(row["unknown_spend"]),
+           estimated: bool(row["unknown_spend"]) || Number(row["settled_microusd"] ?? row["reserved_microusd"]) > (chatMicrousd(row["reported_cost_usd"]) ?? 0),
+           replyBytes: optNum(row["reply_bytes"]), candidateCount: optNum(row["candidate_count"]),
            kind: (optStr(row["kind"]) ?? "chat") as ChatTurn["kind"], leadTurn: optNum(row["mate_turn"]),
          };
 }
@@ -18436,18 +18409,6 @@ export function directChatTools(store: Pick<Store, "handle">, turnId: string): {
   } catch {
     return null;
   }
-}
-
-/** Moves the unknown-spend holds on a key (the lead's chat turns and Direct Chat's charges whose cost wasn't seen, not
- * yet accepted) from one key identity to another (openrouter-key.ts: when the lead's OpenRouter key becomes the shared
- * one, or a person keeps the other), in one transaction, so a held charge keeps holding the key in use now for the lead
- * and Direct Chat alike. Returns how many moved. Appended, so the reviewed functions above keep their ordinals. */
-export function carryLeadChatHolds(store: Store, fromCredentialKey: string, toCredentialKey: string): number {
-  if (fromCredentialKey === toCredentialKey) return 0;
-  return store.transact(() => Number(store.handle.prepare("UPDATE chat_turn SET credential_key = ? WHERE credential_key = ? AND unknown_spend = 1 AND acknowledged_at IS NULL")
-    .run(toCredentialKey, fromCredentialKey).changes)
-    + Number(store.handle.prepare("UPDATE direct_chat_spend SET credential_key = ? WHERE credential_key = ? AND state = 'unknown' AND acknowledged_at IS NULL")
-      .run(toCredentialKey, fromCredentialKey).changes));
 }
 
 /**

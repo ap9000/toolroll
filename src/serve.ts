@@ -1694,7 +1694,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const chatFetcher = options.chatFetcher ?? fetch;
   const chatEnv = options.chatEnv ?? process.env;
   // One OpenRouter key (openrouter-key.ts): the lead's old key file is folded into the shared one as the console starts,
-  // never overwriting a different key (Settings asks a person to pick then), and its held charges follow the key.
+  // never overwriting a different key (Settings asks a person to pick then), and preserving the weekly debit for standalone chat.
   if (!store.isDemo()) {
     try { adoptLeadOpenRouterKey(store, { ...(options.configDir === undefined ? {} : { configDir: options.configDir }), home: providerHome, env: chatEnv }); }
     catch (error) { console.warn(`Toolroll couldn't fold the lead's OpenRouter key into the shared one: ${error instanceof Error ? error.message : String(error)}`); }
@@ -1755,7 +1755,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // failed turn that saved no message of its own says why in the thread, until the next reply starts.
     const lastTurn = thread === null ? null : latestLeadTurnOfThread(store, thread.id);
     const failure = lastTurn !== null && lastTurn.state === "failed" && lastTurn.failureReason !== "taken-back" && !messages.some(one => one.role === "assistant" && one.turn === lastTurn.id)
-      ? leadFailureText(lastTurn.failureReason, store.leadTurnCostUnconfirmed(lastTurn.id), lastTurn.failureDetail ?? null) : null;
+      ? leadFailureText(lastTurn.failureReason, lastTurn.failureDetail ?? null) : null;
     return {
       failure,
       thread: thread?.id ?? null,

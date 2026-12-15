@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "ae7c5b3cd8976f600f5c16166b79ec9e930a9f5174c27525e9ed9575608c63bc";
+    "ac36a00466e79a86f7c0e4e81af77de40719257ba366f106730b31f5bb39f84e";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -508,6 +508,8 @@ pub struct NeedGroup {
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Spend {
     pub today_usd: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated: Option<bool>,
     pub plan_percent: Option<i64>,
 }
 

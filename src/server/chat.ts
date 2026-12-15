@@ -1,7 +1,9 @@
+import { chatMicrousd } from "../reported-usage.js";
 import { freshFacts, freshnessFor, spendingOnlyOnSuccess, withFreshness } from "../scope.js";
 import { forgetOpenRouterKey, saveOpenRouterKey } from "../openrouter-key.js";
 import { approvalPasswordField } from "../approval-password.js";
 import { CHAT_ACTION_LOCAL_ACTS, localOwnerRefusal } from "../local-owner.js";
+import { retiredHandler } from './retired-routes.js';
 import { handlersOf } from './handler-registry.js';
 /** chat handlers, moved without changing their route bodies. */
 import { randomBytes } from "node:crypto";
@@ -63,7 +65,8 @@ import { confirmCoordinatorProposal,confirmLeadProposal,dismissCoordinatorPropos
 import type { LeadProgress } from "../lead-progress.js";
 import { createLiveReply } from "../live-reply.js";
 import type { ShapeOptions } from "../reply-shape.js";
-import { LEAD_MESSAGE_MAX_CHARS,runLeadTurn } from "../lead.js";
+import { chatEstimates } from "../spend.js";
+import { LEAD_FAILURE_COPY, LEAD_REFUSAL_COPY, LEAD_MESSAGE_MAX_CHARS, runLeadTurn } from "../lead.js";
 import { livePin } from "../model-catalog.js";
 import { verifyApproverByPassword,verifyApproverStanding,type VerifiedApprover } from "../principal.js";
 import {
@@ -111,7 +114,7 @@ export function createChatHandlers(
     sharedBrowser?: import("./shared-browser.js").SharedBrowserLeadRunner;
   },
 ) {
-  const { firstRunStepsNow, managedRepos, leadWords, store, options, phoneSetup, visible, liveTurns, leadSaid, evidenceRoot, clock, sessions, CHAT_CANDIDATE_TTL_MS, chatFetcher, CHAT_CANDIDATES_PER_APPROVER, chatCeilingDigest, workAccess, familyOf, firstTasks, leadPrincipal, taskChatFocus, chatScopeOf, leadConversationRows, demoLeadHere, sendScreen, chromeFor, teamBrowserReply, team, teamChatProvider, runVisible, runIsLive, resultDetailOf, pullRequestTargetOf, chatEnablement, sharedIndexPage, startLeadConversation, projectFamilyPeek, needsYouBadge, liveRefreshSeconds, chatCatalog, mintApprovalNonce, checkLocalAgents, agentSignInCommand, bustBadge, authenticateApprover, revisionDestination, armTaskResume, consumeApprovalNonce } = runtime;
+  const { firstRunStepsNow, managedRepos, leadWords, store, options, phoneSetup, visible, liveTurns, leadSaid, evidenceRoot, clock, sessions, CHAT_CANDIDATE_TTL_MS, chatFetcher, CHAT_CANDIDATES_PER_APPROVER, chatCeilingDigest, workAccess, familyOf, firstTasks, leadPrincipal, taskChatFocus, chatScopeOf, leadConversationRows, demoLeadHere, sendScreen, chromeFor, teamBrowserReply, team, teamChatProvider, runVisible, runIsLive, resultDetailOf, pullRequestTargetOf, chatEnablement, sharedIndexPage, startLeadConversation, projectFamilyPeek, needsYouBadge, liveRefreshSeconds, chatCatalog, checkLocalAgents, agentSignInCommand, bustBadge, authenticateApprover, revisionDestination, armTaskResume } = runtime;
 
 
   // The read-only refresh (package 2): the same JSON status as before —
@@ -311,7 +314,6 @@ export function createChatHandlers(
       : allCoordinatorRows.filter(one => focusTask.family.versions.some(version => version.id === one.payload["task"]));
     const enabled = chatEnablement(chatProject);
     const pending = store.liveChatTurnFor(who.name);
-    const latched = enabled.ok ? store.latchedChatTurns(enabled.credentialKey) : [];
     // The mate (mate arc §5): while a mate session is live, /chat IS the
     // thread — the same rows the CLI reads. Without one, fleet chat as
     // before, plus the card that mints a session.
@@ -375,10 +377,10 @@ export function createChatHandlers(
               current: past.thread.scope.kind === "task" ? taskChatHref(past.thread.scope.key) : past.thread.scope.kind === "project" ? projectChatHref(past.thread.scope.key) : "/chat" },
             earlier: earlierLinks(who.name),
             chatProject,
-            latched,
             config: enabled.config,
             turnsToday: store.chatTurnsToday(who.name, now),
             weeklySpent: store.chatWeeklySpendMicrousd(enabled.credentialKey, now),
+            estimates: chatEstimates(store.handle, enabled.credentialKey, leadSession?.id ?? null, who.name, now),
             follow: leadFollowStatus(store, who.name),
             focusTask,
             csrf: who.session.csrf,
@@ -400,10 +402,10 @@ export function createChatHandlers(
       firstRunShown: firstRun !== undefined,
       enabled,
       pending,
-      latched,
       chat: who.session.chat ?? null,
       recent: store.recentChatTurns(who.name, 10),
       turnsToday: store.chatTurnsToday(who.name, now),
+      weeklyEstimated: enabled.ok && chatEstimates(store.handle, enabled.credentialKey, null, who.name, now).weekly,
       weeklySpent: enabled.ok ? store.chatWeeklySpendMicrousd(enabled.credentialKey, now) : 0,
       projectsCount: chatProjects.length,
       focusTask,
@@ -430,37 +432,6 @@ export function createChatHandlers(
         },
       }),
     );
-  }
-  async function chatAck(ctx: HandlerContext): Promise<void> {
-    const { url, who, response, project } = ctx;
-    if (who.via !== "cookie") return refuse(response, who, 403, "acknowledgement is a browser ceremony");
-    const turn = store.getChatTurn(Number(url.pathname.split("/")[3]));
-    if (turn === null || !turn.unknownSpend || turn.acknowledgedAt !== null) {
-      return refuse(response, who, 404, "no acknowledgement is waiting there", "/chat");
-    }
-    // The one nonce in chat — this screen restates exact financial terms
-    // and re-enables spend, which is precisely what nonces are for.
-    const nonce = mintApprovalNonce(who.name, `chat-ack-${turn.id}`, String(turn.reservedMicrousd));
-    const reply = store.leadTurnOfStep(turn.id);
-    const replyCharge = reply === null ? null : reply.settledMicrousd ?? reply.reservedMicrousd;
-    return sendScreen(response, 200, {
-      title: "chat",
-      chrome: chromeFor(project, "chat"),
-      sensitive: true,
-      workspace: {
-        view: {
-          kind: "action-review",
-          mode: "chat-ack",
-          turnId: turn.id,
-          provider: turn.provider,
-          model: turn.model,
-          failureReason: turn.failureReason ?? "crashed",
-          replyChargeWords: replyCharge === null ? null : chatMoney(replyCharge),
-          reservedWords: chatMoney(turn.reservedMicrousd),
-          nonce,
-        },
-      },
-    });
   }
   async function sharedActionReview(ctx: HandlerContext): Promise<void> {
     const { url, response } = ctx;
@@ -1455,19 +1426,10 @@ export function createChatHandlers(
       return redirect(response, `/chat?said=${encodeURIComponent("chat spends — your password, typed again, with every message")}`);
     }
     if (!opened.ok) {
-      const said =
-        opened.reason === "latched"
-          ? "a turn with unknown cost blocks this credential — acknowledge it below first"
-          : opened.reason === "concurrent"
-            ? "one turn at a time — this one is still running"
-            : opened.reason === "daily-cap"
-              ? "the daily turn cap is reached"
-              : opened.reason === "monthly-budget"
-                ? "a monthly budget this counts toward holds it: used up, or its cost can't be priced yet (the Spend page says which)"
-                : "the weekly spend ceiling would be exceeded";
+      const said = LEAD_REFUSAL_COPY[opened.reason];
       return redirect(response, `/chat?said=${encodeURIComponent(said)}`);
     }
-    void runChatTurn(opened.id, who.session, enabled, message, document, turnRepos);
+    void runChatTurn(opened.id, who.session, enabled, message, document, turnRepos, reserved);
     return redirect(response, "/chat#latest");
   }
   const chatSend = (ctx: HandlerContext): Promise<void> => sendLeadMessage(ctx, { forceJson: false, allowBearer: false });
@@ -1611,25 +1573,6 @@ export function createChatHandlers(
     }
     chat.candidates.delete(key);
     return redirect(response, taskHref(made.id));
-  }
-  async function chatAckSend(ctx: HandlerContext): Promise<void> {
-    const { url, who, response, now, posted } = ctx;
-    const body = readForm(posted, CONSOLE_FORMS.chatAck);
-    if (who.via !== "cookie") return refuse(response, who, 403, "acknowledgement is a browser ceremony");
-    const turn = store.getChatTurn(Number(url.pathname.split("/")[3]));
-    if (turn === null) return refuse(response, who, 404, "no such turn", "/chat");
-    const password = body.get("token") ?? "";
-    if (password === "" || !authenticateApprover(who, password).ok) {
-      return refuse(response, who, 403, "acknowledging unknown spend takes your password", "/chat");
-    }
-    const nonce = body.get("nonce") ?? "";
-    if (!consumeApprovalNonce(nonce, who.name, `chat-ack-${turn.id}`, String(turn.reservedMicrousd))) {
-      return refuse(response, who, 409, "this screen expired — reopen it and read the terms again", "/chat");
-    }
-    if (!store.acknowledgeChatTurn(turn.id, who.name, now)) {
-      return refuse(response, who, 409, "already acknowledged", "/chat");
-    }
-    return redirect(response, "/chat");
   }
   /** Chat's first run: the steps, first tasks until the first task exists, and the sandbox while no agent is signed in. */
   function chatFirstRun(now: Date, project: string | null): BrowserFirstRun | undefined {
@@ -1813,8 +1756,7 @@ export function createChatHandlers(
 
   /** The one network call a turn makes, run detached from the request that
    * opened it. Every failure maps to the closed enum BEFORE anything can
-   * log it; a turn that may have started but has no usable usage LATCHES
-   * (unknown spend blocks the credential until acknowledged).  */
+   * log it. Missing usage counts at the reservation. */
   async function runChatTurn(
     turnId: number,
     session: Session,
@@ -1822,6 +1764,7 @@ export function createChatHandlers(
     userMessage: string,
     dataDocument: string,
     turnRepos: readonly string[],
+    reserved: number,
   ): Promise<void> {
     const started = store.startChatTurn(turnId, new Date());
     if (!started.ok) return;
@@ -1856,17 +1799,19 @@ export function createChatHandlers(
       if (result.problem.startsWith("status-")) {
         // The provider ANSWERED with an error: nothing billed.
         finish({ state: "failed", failureReason: "provider-error", settledMicrousd: 0 });
-        tell(null, "The chat provider turned the request down. Nothing was kept or charged. Try again in a minute.");
+        tell(null, LEAD_FAILURE_COPY.refused);
       } else if (result.problem === "timeout") {
         finish({ state: "failed", failureReason: "timeout", settledMicrousd: null, unknownSpend: true });
-        tell(null, "The reply took too long and was stopped, and its cost isn't known yet, so chat is paused. Confirm the cost on this page to turn chat back on.");
+        tell(null, LEAD_FAILURE_COPY.tooLong);
       } else if (result.problem === "network") {
         finish({ state: "failed", failureReason: "provider-error", settledMicrousd: null, unknownSpend: true });
-        tell(null, "The chat provider stopped responding partway through, and the cost isn't known, so chat is paused. Confirm the cost on this page to turn chat back on.");
+        tell(null, LEAD_FAILURE_COPY.lost);
       } else {
-        // 200 with an unusable wrapper: billed, amount unproven.
-        finish({ state: "failed", failureReason: "malformed-reply", settledMicrousd: null, unknownSpend: true });
-        tell(null, "The chat provider sent back an answer that couldn't be read, and its cost isn't known, so chat is paused. Confirm the cost on this page to turn chat back on.");
+        const amount = chatMicrousd(result.reportedCostUsd);
+        const over = amount !== null && amount > reserved;
+        finish({ state: "failed", failureReason: over ? "over-budget" : "malformed-reply", settledMicrousd: amount,
+          reportedCostUsd: result.reportedCostUsd ?? null, unknownSpend: amount === null });
+        tell(null, over ? LEAD_FAILURE_COPY.overReserved : LEAD_FAILURE_COPY.unreadable);
       }
       return;
     }
@@ -1876,28 +1821,12 @@ export function createChatHandlers(
     const settled = Math.max(pinnedSettle, result.answer.reportedCostMicrousd ?? 0);
     // v140: what the provider's response body itself reported (absent: unreported, kept NULL).
     const reported = { modelReported: result.answer.modelReported ?? null, reportedCostUsd: result.answer.reportedCostUsd ?? null };
-    if (result.answer.stopReason === "refusal") {
-      finish({
-        state: "failed",
-        failureReason: "provider-error",
-        tokensIn: result.answer.tokensIn,
-        tokensOut: result.answer.tokensOut,
-        settledMicrousd: settled,
-        ...reported,
-      });
-      tell(null, "The chat provider declined to answer that request. Nothing was kept. Rephrase your message and try again.");
-      return;
-    }
-    if (result.answer.stopReason === "max_tokens") {
-      finish({
-        state: "failed",
-        failureReason: "over-cap",
-        tokensIn: result.answer.tokensIn,
-        tokensOut: result.answer.tokensOut,
-        settledMicrousd: settled,
-        ...reported,
-      });
-      tell(null, "The reply was cut off before it finished (output limit reached). Ask to continue or retry with a narrower request.");
+    const over = settled > reserved;
+    const refused = result.answer.stopReason === "refusal";
+    if (over || refused || result.answer.stopReason === "max_tokens") {
+      finish({ state: "failed", failureReason: over ? "over-budget" : refused ? "provider-error" : "over-cap",
+        tokensIn: result.answer.tokensIn, tokensOut: result.answer.tokensOut, settledMicrousd: settled, ...reported });
+      tell(null, over ? LEAD_FAILURE_COPY.overReserved : refused ? LEAD_FAILURE_COPY.declined : LEAD_FAILURE_COPY.cutOff);
       return;
     }
     const envelope = parseAssistantEnvelope(result.answer.text);
@@ -2024,7 +1953,7 @@ export function createChatHandlers(
     "chat.mate-status": mateStatus,
     "chat.demo-live": demoLive,
     "chat.page": chatView,
-    "chat.ack": chatAck,
+    "chat.legacy-cost": retiredHandler("chat.legacy-cost"),
     "chat.action": sharedActionReview,
     "push.key": pushKey,
     "lead.status": leadStatus,
@@ -2058,7 +1987,6 @@ export function createChatHandlers(
     "engine.chat.reorder": reorderLead,
     "engine.chat.take-back": engineChatTakeBack,
     "chat.file": chatFile,
-    "chat.ack-send": chatAckSend,
   });
   // (Last in this factory: chatSend reads them per request, after it is built.)
   /** Whether this request may restyle the workbench: from this computer, by this computer's own person. */
@@ -2119,10 +2047,10 @@ function leadScreenData(chrome: Chrome, data: LeadThreadRows & {
   chatProject: string | null;
   follow: { enabled: boolean; detail: string };
   resultRunId: number | null;
-  latched: ChatTurn[];
   config: ChatConfig;
   turnsToday: number;
   weeklySpent: number;
+  estimates: ReturnType<typeof chatEstimates>;
   catchUpData: BrowserCatchUpBrief["brief"];
   csrf: string;
   problem: string | null;
@@ -2143,9 +2071,9 @@ function leadScreenData(chrome: Chrome, data: LeadThreadRows & {
     subscription,
     turnsToday: data.turnsToday,
     dailyTurns: data.config.dailyTurns,
-    spentWords: chatMoney(data.session?.spentMicrousd ?? 0),
+    spentWords: (data.estimates.conversation ? "Estimated " : "") + chatMoney(data.session?.spentMicrousd ?? 0),
     ceilingWords: chatMoney(data.session?.ceilingMicrousd ?? 0),
-    weeklySpentWords: chatMoney(data.weeklySpent),
+    weeklySpentWords: (data.estimates.weekly ? "Estimated " : "") + chatMoney(data.weeklySpent),
     weeklyCeilingWords: chatMoney(data.config.weeklyCeilingMicrousd),
     startedAt: data.session === null ? null : `${data.session.mintedAt.slice(0, 16).replace("T", " ")}Z`,
     follow: data.session === null ? null : { enabled: data.follow.enabled, detail: data.follow.detail },
@@ -2153,7 +2081,8 @@ function leadScreenData(chrome: Chrome, data: LeadThreadRows & {
       id: turn.id,
       state: turn.state,
       failureReason: turn.failureReason,
-      costWords: subscription ? "membership" : chatMoney(turn.settledMicrousd ?? turn.reservedMicrousd),
+      costWords: turn.reservedMicrousd === 0 && !turn.settledMicrousd ? "See Spend for usage"
+        : (data.estimates.turns.has(turn.id) ? "Estimated " : "") + chatMoney(turn.settledMicrousd ?? turn.reservedMicrousd),
     })),
   };
   const catchUpReturn = data.focusTask === null ? null : returnTo;
@@ -2161,7 +2090,6 @@ function leadScreenData(chrome: Chrome, data: LeadThreadRows & {
     brief: data.focusTask === null ? data.catchUpData ?? null : null,
     coordinatorProposals: data.coordinatorProposals.map(one =>
       coordinatorProposalData(one, data.now, data.decisions.get(typeof one.payload["decision"] === "number" ? one.payload["decision"] : -1) ?? null, catchUpReturn)),
-    latchedTurns: data.latched.map(turn => turn.id),
   };
   return {
     title: "chat",
@@ -2199,11 +2127,11 @@ function chatFallbackViewData(data: {
   firstRunShown: boolean;
   enabled: { ok: true; billing: "metered" | "subscription"; config: ChatConfig } | { ok: false; why: string; code?: string };
   pending: ChatTurn | null;
-  latched: ChatTurn[];
   chat: { candidates: Map<string, { key: string; draft: import("../converse.js").ChatDraft; repoPath: string }>; lastTurn: { id: number; reply: string | null; staticError: string | null; proposalsDiscarded: boolean } | null } | null;
   recent: ChatTurn[];
   turnsToday: number;
   weeklySpent: number;
+  weeklyEstimated: boolean;
   projectsCount: number;
   focusTask: TaskChatFocus | null;
   canManage: boolean;
@@ -2234,9 +2162,8 @@ function chatFallbackViewData(data: {
       model: "",
       turnsToday: data.turnsToday,
       dailyTurns: 0,
-      weeklySpentWords: chatMoney(data.weeklySpent),
+      weeklySpentWords: (data.weeklyEstimated ? "Estimated " : "") + chatMoney(data.weeklySpent),
       weeklyCeilingWords: "$0.00",
-      latched: [],
       pending: null,
       mint: null,
       coordinatorProposals: [],
@@ -2260,9 +2187,8 @@ function chatFallbackViewData(data: {
     model: config.model,
     turnsToday: data.turnsToday,
     dailyTurns: config.dailyTurns,
-    weeklySpentWords: chatMoney(data.weeklySpent),
+    weeklySpentWords: (data.weeklyEstimated ? "Estimated " : "") + chatMoney(data.weeklySpent),
     weeklyCeilingWords: chatMoney(config.weeklyCeilingMicrousd),
-    latched: data.latched.map(t => ({ id: t.id, reservedWords: chatMoney(t.reservedMicrousd) })),
     pending: data.pending === null ? null : { id: data.pending.id, details: `${data.pending.provider} · ${data.pending.model}` },
     mint: !data.canManage ? null : {
       subscription: data.enabled.billing === "subscription",
@@ -2290,7 +2216,9 @@ function chatFallbackViewData(data: {
       failureReason: t.failureReason,
       tokensIn: t.tokensIn,
       tokensOut: t.tokensOut,
-      costWords: subscription ? "membership" : chatMoney(t.settledMicrousd ?? t.reservedMicrousd),
+      costWords: isSubscriptionChatProvider(t.provider) ? providerName(t.provider)
+        : t.kind === "mate-step" && t.settledMicrousd === null ? "See Spend for the turn estimate"
+        : (t.estimated ? "Estimated " : "") + chatMoney(t.settledMicrousd ?? t.reservedMicrousd),
     })),
   };
 }

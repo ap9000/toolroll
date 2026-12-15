@@ -408,12 +408,12 @@ describe("a failed reply saves its exact cause (v158)", () => {
     expect(turn.failureDetail).toBe(detail);
     expect(step).toBe(detail);
     // What a page reads back after a restart is the same words the person saw live.
-    expect(leadFailureText(turn.failureReason, false, turn.failureDetail ?? null)).toBe(words);
+    expect(leadFailureText(turn.failureReason, turn.failureDetail ?? null)).toBe(words);
   });
 
   test("a turn saved before v158 (no detail) reads as it did", () => {
     expect(leadFailureText("provider-error")).toBe(LEAD_FAILURE_COPY.refused);
-    expect(leadFailureText("provider-error", false, null)).toBe(LEAD_FAILURE_COPY.refused);
+    expect(leadFailureText("provider-error", null)).toBe(LEAD_FAILURE_COPY.refused);
   });
 });
 

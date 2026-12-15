@@ -803,10 +803,9 @@ struct WorkHomeView: View {
     @ViewBuilder
     private var compactQuotaBar: some View {
         let perProvider = ProviderLimit.tightestPerProvider(store.workRowsResponse.limits ?? [])
-        let spend = store.workRowsResponse.spend
-        let showSpend = (spend?.todayUsd ?? 0) > 0.004
+        let spend = store.workRowsResponse.spend?.todayLabel
         let gemini = store.geminiSubscription
-        let hasAny = !perProvider.isEmpty || gemini != nil || showSpend
+        let hasAny = !perProvider.isEmpty || gemini != nil || spend != nil
 
         if hasAny {
             HStack(spacing: 14) {
@@ -828,15 +827,10 @@ struct WorkHomeView: View {
                     }
                 }
 
-                if showSpend, let spend {
-                    HStack(spacing: 4) {
-                        Text("Today")
-                            .font(.system(size: 11))
-                            .foregroundStyle(ToolrollPalette.muted)
-                        Text(spend.todayUsd, format: .currency(code: "USD"))
-                            .font(.system(size: 11, weight: .semibold).monospacedDigit())
-                            .foregroundStyle(ToolrollPalette.ink)
-                    }
+                if let spend {
+                    Text(spend)
+                        .font(.system(size: 11, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(ToolrollPalette.ink)
                 }
 
                 Spacer(minLength: 4)

@@ -759,8 +759,6 @@ export type SpendViewData = Omit<SpendView, "subagentNames" | "savings"> & {
   /** Every limit's row, in the page's order: the one that needs you first, the other saved ones, then those with none. */
   limitRows: LimitRowView[];
   savings?: (Omit<SavingsReport, "rows"> & { rows: SpendSavingsRow[] }) | { error: string } | null;
-  /** Direct Chat charges whose cost wasn't seen, each holding its key until a person accepts it. */
-  chatCharges?: ReadonlyArray<{ turn: string; person: string; amount: string; source: string; endedAt: string }>;
   /** 7-day Lead prompt-cache hit rate per path/provider/model, cold later steps, and baseline drop alerts. */
   leadCache?: LeadCacheSummary | null;
 };

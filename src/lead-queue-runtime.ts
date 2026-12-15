@@ -37,8 +37,8 @@ function leadTurnContext(store: Store, context: LeadQueueContext | null, names: 
 }
 
 /** Refusals before admission that wait (with their words) rather than end the message: what wakes each one is in its
- * stamp (a turn ends, the day or week or month rolls, the cost is confirmed, a budget is raised). */
-const WAITS = new Set(["concurrent", "backlog", "daily-cap", "over-budget", "monthly-budget", "latched"]);
+ * stamp (a turn ends, the day or week or month rolls, a budget is raised). */
+const WAITS = new Set(["concurrent", "backlog", "daily-cap", "over-budget", "monthly-budget"]);
 const UPDATE_WAIT = "Waiting: Toolroll is updating. It runs once the update is done.";
 
 export type PersonalQueueRuntimeOptions = {
@@ -92,9 +92,8 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
     const live = store.handle.prepare("SELECT id, state FROM mate_turn WHERE approver = ? AND state IN ('queued','running') ORDER BY id").all(row.approver);
     const liveChat = store.handle.prepare("SELECT id, state FROM chat_turn WHERE approver = ? AND state IN ('queued','running') ORDER BY id").all(row.approver);
     const session = store.getLeadSession(row.session);
-    const latched = store.handle.prepare("SELECT COUNT(*) AS n FROM chat_turn WHERE approver = ? AND unknown_spend = 1 AND acknowledged_at IS NULL").get(row.approver);
     return createHash("sha256").update(JSON.stringify([live, liveChat, store.chatTurnsToday(row.approver, now), session?.spentMicrousd ?? null,
-      session?.ceilingMicrousd ?? null, latched?.["n"] ?? 0, updateAdmissionPaused(store.raw()), options.provider(row.context?.project ?? null)?.config ?? null, Math.floor(now.getTime() / 60_000)])).digest("hex");
+      session?.ceilingMicrousd ?? null, updateAdmissionPaused(store.raw()), options.provider(row.context?.project ?? null)?.config ?? null, Math.floor(now.getTime() / 60_000)])).digest("hex");
   }
 
   /** The person as the row was sent: same generation, same session (live, theirs), same projects. Null: it can't run. */
@@ -164,7 +163,7 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
         return;
       }
       // After admission: settled from the turn's record; an unknown outcome is never sent again.
-      queue.finish(claim, { status: "unknownSpend" in outcome && outcome.unknownSpend ? "uncertain" : "failed", error: outcome.message, ...("turn" in outcome ? { turnId: outcome.turn } : {}) }, clock());
+      queue.finish(claim, { status: "failed", error: outcome.message, ...("turn" in outcome ? { turnId: outcome.turn } : {}) }, clock());
     } catch {
       queue.finish(claim, { status: "uncertain", error: "Delivery could not be confirmed. Nothing was sent again." }, clock());
     } finally {

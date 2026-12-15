@@ -495,7 +495,7 @@ public struct PhoneChat: Codable, Equatable, Sendable {
         canSend = (try? c.decodeIfPresent(Bool.self, forKey: .canSend)) ?? false
         problem = try? c.decodeIfPresent(String.self, forKey: .problem)
         busy = (try? c.decodeIfPresent(Bool.self, forKey: .busy)) ?? false
-        costTurn = try? c.decodeIfPresent(Int.self, forKey: .costTurn)
+        costTurn = nil // Ignore obsolete review links in cached conversations.
         waiting = try? c.decodeIfPresent([Int].self, forKey: .waiting)
         earlier = (try? c.decodeIfPresent(Bool.self, forKey: .earlier)) ?? false
         messages = ((try? c.decodeIfPresent([Lenient<PhoneChatMessage>].self, forKey: .messages)) ?? nil)?.compactMap(\.value) ?? []
@@ -964,11 +964,6 @@ public enum ChatTimeline {
 // MARK: - Handoff to the Mac's chat
 
 public extension CompanionHandoff {
-    static func costURL(consoleUrl: String?, turn: Int) -> URL? {
-        guard turn > 0, let chat = chatURL(consoleUrl: consoleUrl, thread: .lead) else { return nil }
-        return chat.appendingPathComponent("ack").appendingPathComponent(String(turn))
-    }
-
     /// `consoleUrl` + `/chat` (or `/chat?task=<id>`), under the same origin rules as `taskURL`.
     static func chatURL(consoleUrl: String?, thread: ChatThread) -> URL? {
         guard let base = taskURL(consoleUrl: consoleUrl, taskId: "chat"),

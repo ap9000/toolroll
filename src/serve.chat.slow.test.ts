@@ -173,7 +173,22 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
     expect(html).not.toContain("<script>alert");
   });
 
-  test("fleet chat handles stop_reason max_tokens and refusal explicitly without showing partial text or latching", async () => {
+  test.each([true, false])("standalone overage keeps the full bill and stops the reply (valid content %s)", async valid => {
+    store.setChatConfig({ provider: "openrouter-api", model: "openai/gpt-5", dailyTurns: 50, weeklyCeilingMicrousd: 1_000_000, priceInMicrousd: 2, priceOutMicrousd: 10 }, "alex", T0);
+    fetcherResult = async () => Response.json({
+      choices: valid ? [{ message: { content: envelope("over the limit") } }] : [],
+      usage: { prompt_tokens: 100, completion_tokens: 20, cost: 1.2 },
+    });
+    await boot({ chatEnv: { OPENROUTER_API_KEY: "sk-or-v1-fleet-0000000000000000000000000" } });
+    const cookie = await login();
+    await w.post("/chat", cookie, { csrf: await csrfFrom(cookie), message: "hello", token: approverToken });
+    await settle();
+    const [turn] = store.recentChatTurns("alex", 1);
+    expect(turn).toMatchObject({ state: "failed", failureReason: "over-budget", settledMicrousd: 1_200_000, unknownSpend: false });
+    expect(store.chatWeeklySpendMicrousd(turn!.credentialKey, new Date(turn!.createdAt))).toBe(1_200_000);
+  });
+
+  test("fleet chat handles stop_reason max_tokens and refusal explicitly without showing partial text or losing usage", async () => {
     fetcherResult = async () =>
       new Response(
         JSON.stringify({
@@ -215,7 +230,7 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
     expect(html).not.toContain("refused partial text");
   });
 
-  test("a network failure after dispatch LATCHES the credential; the nonce ceremony lifts it", async () => {
+  test("a network failure counts at the reservation and an old review link goes to Chat", async () => {
     fetcherResult = async () => {
       throw new Error("connection reset");
     };
@@ -227,17 +242,9 @@ describe("fleet chat — the LLM drafts, the ceremony approves (v13)", () => {
     const turn = store.recentChatTurns("alex", 1)[0];
     expect(turn?.unknownSpend).toBe(true);
 
-    // Latched: the next ask refuses.
-    const blocked = await w.post("/chat", cookie, { csrf, message: "again", token: approverToken });
-    expect(blocked.headers.get("location") ?? "").toContain("unknown");
-
-    // The ceremony: read the terms, nonce + password, acknowledged.
-    const screen = await (await fetch(url(`/chat/ack/${turn?.id}`), { headers: { cookie } })).text();
-    expect(screen).toContain("worst case");
-    const nonce = /name="nonce" value="([0-9a-f]{32})"/.exec(screen)?.[1] as string;
-    const acked = await w.post(`/chat/ack/${turn?.id}`, cookie, { csrf, nonce, token: approverToken });
-    expect(acked.status).toBe(303);
-    expect(store.getChatTurn(turn?.id as number)?.settledMicrousd).toBe(turn?.reservedMicrousd);
+    const legacy = await fetch(url(`/chat/ack/${turn?.id}`), { headers: { cookie }, redirect: "manual" });
+    expect(legacy.headers.get("location")).toBe("/chat");
+    expect(store.getChatTurn(turn!.id)).toMatchObject({ settledMicrousd: null });
     fetcherResult = async () => anthropicWrapper(envelope("back"));
     const unblocked = await w.post("/chat", cookie, { csrf, message: "back?", token: approverToken });
     expect(unblocked.headers.get("location")).toBe("/chat#latest");
@@ -919,7 +926,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
       await room.until(() => shown().at(-1)?.done === true && shown().at(-1)?.ok === false);
       await settle();
       const read = await (await fetch(url('/t/a?format=workspace'), { headers: { cookie } })).json() as import('./browser-workspace.js').BrowserWorkspace;
-      expect(read.conversation?.failure).toBe(leadFailureText('provider-error', false, 'sign-in'));
+      expect(read.conversation?.failure).toBe(leadFailureText('provider-error', 'sign-in'));
     } finally { room.close(); }
   });
 
@@ -1852,7 +1859,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     // Session spend is the two turns' settled cost, shown on the page.
     const session = store.activeLeadSession("alex");
     expect(session?.spentMicrousd).toBe(4 * (100 * 2 + 20 * 10));
-    expect(workspaceOf(html).controls).toMatchObject({ spentWords: "$0.00", ceilingWords: "$50.00" });
+    expect(workspaceOf(html).controls).toMatchObject({ spentWords: "Estimated <$0.01", ceilingWords: "$50.00" });
   });
 
   test("unified chat renders and confirms a rich dependency repair card", async () => {
@@ -2311,7 +2318,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     await settle();
     let html = await page(cookie);
     expect(html).toContain("malformed");
-    expect(html).toContain("so chat is paused.");
+    expect(store.recentChatTurns("alex")[0]?.unknownSpend).toBe(true);
     html = await page(cookie);
     expect(html).not.toContain("malformed and was discarded");
     const bearer = await w.postTo("/chat/mate/mint", { authorization: `Bearer ${approverToken}`, origin: base }, { "ceiling-usd": "5", token: approverToken });

@@ -486,8 +486,8 @@ public struct InboxSidebarView: View {
     private var sidebarUtilityFooter: some View {
         HStack(spacing: 6) {
             Menu {
-                if let spend = store.workRowsResponse.spend, spend.todayUsd > 0.004 {
-                    Text(String(format: "Today's spend: $%.2f", spend.todayUsd))
+                if let spend = store.workRowsResponse.spend?.todayLabel {
+                    Text(spend)
                     Divider()
                 }
                 Button("Project Settings…") {

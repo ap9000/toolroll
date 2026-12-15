@@ -806,7 +806,6 @@ export type BrowserChatFallbackView = {
   dailyTurns: number;
   weeklySpentWords: string;
   weeklyCeilingWords: string;
-  latched: { id: number; reservedWords: string }[];
   pending: { id: number; details: string } | null;
   mint: null | { subscription: boolean; providerLabel: string; weeklyCeilingWords: string; returnTo: string; follow: boolean };
   coordinatorProposals: BrowserCoordinatorProposal[];
@@ -831,16 +830,6 @@ export type BrowserActionReviewView = {
       passwordMode: "none" | "local-refusal" | "required" | "remembered";
       localRefusal?: { message: string; action: string; href: string };
       freshSince?: string | null;
-    }
-  | {
-      mode: "chat-ack";
-      turnId: number;
-      provider: string;
-      model: string;
-      failureReason: string;
-      replyChargeWords: string | null;
-      reservedWords: string;
-      nonce: string;
     }
 );
 

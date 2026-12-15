@@ -42,8 +42,7 @@ const usageWords = (line: SpendLine): string =>
   line.usageCount === 0 ? "—" : line.usageMicrousd > 0 ? `${money(line.usageMicrousd)}${line.usageUnreported > 0 ? ` + ${line.usageUnreported} not reported` : ""}` : "not reported";
 /** A line's unknown cost in words: how many, and a saved charge as an estimate. Never $0. */
 const unknownWords = (line: SpendLine): string => {
-  const counted = line.estimatedMicrousd > 0 ? `${money(line.estimatedMicrousd)} estimated` : "";
-  return line.unknown > 0 ? `${line.unknown}${counted === "" ? "" : ` · ${counted}`}` : counted === "" ? "—" : counted;
+  return [line.unknown ? each(line.unknown, "unknown cost") : "", line.estimatedMicrousd ? `Estimated ${money(line.estimatedMicrousd)}` : ""].filter(Boolean).join(" · ");
 };
 const apiWords = (line: SpendLine): string => line.apiMicrousd > 0 ? money(line.apiMicrousd) : "—";
 
@@ -62,7 +61,7 @@ function Bars({ head, lines, name, max, top = 12, detail = () => "" }: { head: s
   return <div className="spend-bars" role="table" aria-label={head}>
     <div className="spend-bar h" role="row"><span role="columnheader">{head}</span><span role="columnheader" /><span className="spend-bar-v" role="columnheader">Recorded API cost</span></div>
     {lines.slice(0, top).map(line => {
-      const sub = [detail(line), line.usageCount > 0 ? `plan usage ${usageWords(line)}` : "", line.unknown > 0 || line.estimatedMicrousd > 0 ? `unknown ${unknownWords(line)}` : ""].filter(Boolean).join(" · ");
+      const sub = [detail(line), line.usageCount > 0 ? `plan usage ${usageWords(line)}` : "", unknownWords(line)].filter(Boolean).join(" · ");
       const width = line.apiMicrousd > 0 ? Math.max(0, Math.min(100, (line.apiMicrousd / scale) * 100)) : 0;
       return <div key={line.key} className="spend-bar" role="row">
         <span className="spend-bar-n" role="cell">{name(line.key)}{sub === "" ? null : <small data-amount-kind={line.usageCount > 0 ? "subscription" : "unknown"}>{sub}</small>}</span>
@@ -130,12 +129,12 @@ function LimitRow({ row, view, current, open }: { row: LimitRowView; view: Spend
   const hot = budget !== null && limitNeedsYou(budget);
   const over = budget !== null && budget.spentMicrousd >= budget.limitMicrousd;
   const hint = budget === null ? "No limit." : over && budget.hardStop ? "Used up: new API work waits until next month or a higher limit."
-    : `${budget.hardStop ? "Pauses new API work at the limit." : "Alerts only."}${budget.unpriced > 0 ? ` ${each(budget.unpriced, "piece")} of work without a price.` : ""}`;
+    : `${budget.hardStop ? "Stops new API work at the limit." : "Alerts only."}${budget.unpriced > 0 ? ` ${each(budget.unpriced, "piece")} of work without a price.` : ""}`;
   const fig = budget === null ? (row.spentMicrousd ? `${money(row.spentMicrousd)} counted` : "") : `${money(budget.spentMicrousd)} of ${usd(budget.limitMicrousd)} · ${budget.percent}%`;
   return <div className="spend-lim" {...(budget === null ? {} : { "data-budget": String(budget.id) })}>
     <div className="spend-lim-h">
       <span className="spend-lim-l"><span className="spend-lim-t">{row.label}{hot ? <KChip word="Needs you" tone="needs" /> : null}</span><span className="spend-lim-x">{hint}</span></span>
-      <span className="spend-fig">{fig}</span>
+      <span className="spend-fig">{(budget?.estimated || row.estimated) && "Estimated "}{fig}</span>
       <span className="spend-lim-a">{open !== null ? null : <KLinkButton sm href={editHref(row.target, view.month, current)} label={budget === null ? "Set a limit" : "Edit limit"} />}</span>
     </div>
     {budget === null ? null : <span className={`spend-meter${over ? " over" : ""}`} role="meter" aria-valuemin={0} aria-valuemax={budget.limitMicrousd} aria-valuenow={budget.spentMicrousd} aria-label={`${row.label}: ${fig}`}>
@@ -200,26 +199,6 @@ function SavingsSection({ savings }: { savings: NonNullable<SpendViewData["savin
   </Sec>;
 }
 
-/** Chat charges to accept: a Direct Chat on a paid key that ended before its cost was seen holds that key until a person
- * accepts the charge (it counts at what it reserved). Each accepts on its own, with a step-up (/spend/chat-charge). */
-function ChatChargesSection({ view }: { view: SpendViewData }) {
-  const charges = view.chatCharges ?? [];
-  const facts = view.facts ?? { passwordless: false, remembered: false };
-  const ask = approvalAsk("step-up", facts) === "password";
-  return <Sec id="chat-charges" title="Chat charges to accept" state={each(charges.length, "charge")} data-chat-charges="">
-    <p className="k-note">These chats ended before Toolroll could see what they cost, so chats on that key wait until you accept the charge. Each counts at what it set aside.</p>
-    {charges.map(one => <PostForm key={one.turn} action="/spend/chat-charge" className="spend-lim" data-chat-charge={one.turn}>
-      <input type="hidden" name="turn" value={one.turn} />
-      <div className="spend-lim-h">
-        <span className="spend-lim-l"><span className="spend-lim-t">{one.source}<KChip word="Needs you" tone="needs" /></span><span className="spend-lim-x">{`${one.person}’s chat · ended ${dateWords(one.endedAt)}`}</span></span>
-        <span className="spend-fig">{one.amount}</span>
-        <span className="spend-lim-a"><KButton sm type="submit" label="Accept charge" /></span>
-      </div>
-      {ask ? <KField label="Your password">{({ id }) => <KInput id={id} name="password" type="password" autoComplete="current-password" required />}</KField> : null}
-    </PostForm>)}
-  </Sec>;
-}
-
 /** 7-day Lead prompt-cache hit rate per path/provider/model and cold later steps (from `lead_step`). */
 function LeadCacheSection({ cache }: { cache: NonNullable<SpendViewData["leadCache"]> }) {
   const pct = (rate: number | null) => rate === null ? "—" : `${Math.round(rate * 100)}%`;
@@ -278,7 +257,7 @@ export function SpendView({ view, said, problem }: { view: SpendViewData; said: 
         <span data-amount-kind="api" data-microusd={totals.apiMicrousd}>{money(totals.apiMicrousd)} recorded</span>
         <span data-amount-kind="unknown" data-count={totals.unknown} data-estimated-microusd={totals.estimatedMicrousd}>
           {totals.unknown > 0 && ` · ${each(totals.unknown, "cost")} unknown`}
-          {totals.estimatedMicrousd > 0 && <span className="k-note"> ({money(totals.estimatedMicrousd)} estimated)</span>}
+          {totals.estimatedMicrousd > 0 && <span className="k-note"> (Estimated {money(totals.estimatedMicrousd)})</span>}
         </span>
         <div className="k-note" data-amount-kind="subscription" data-microusd={totals.usageMicrousd} data-unreported={totals.usageUnreported}>Plan usage · {plan}</div>
       </section>
@@ -289,7 +268,6 @@ export function SpendView({ view, said, problem }: { view: SpendViewData; said: 
           action: <KLinkButton sm href="#spend-lead-cache" label="Review cache" />,
         }))}
       />
-      {(view.chatCharges ?? []).length === 0 ? null : <ChatChargesSection view={view} />}
       {view.budgets === null ? null : <Sec id="limits" title="Monthly limits" state={monthWords(current)}>
         {problem ? <KNotice>{problem}</KNotice> : said ? <p className="k-note" role="status">{said}</p> : null}
         {rows.map(row => <LimitRow key={row.target} row={row} view={view} current={current} open={openFor(row)} />)}

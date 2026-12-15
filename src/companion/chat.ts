@@ -31,7 +31,7 @@ import { createHash } from "node:crypto";
 import { sipsThumbnail, ThumbnailPool } from "../canvas-reads.js";
 import { verifyResultImage } from "../chat-evidence.js";
 import { resolveChannelLead } from "../chat-channel.js";
-import { isDirectChatProvider, isSubscriptionChatProvider, subscriptionCredentialKey } from "../converse.js";
+import { isDirectChatProvider } from "../converse.js";
 import { leadChatOf } from "../engine-chat.js";
 import { scanForSecrets } from "../evidence.js";
 import { leadNameOf } from "../lead-identity.js";
@@ -405,20 +405,14 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     if (config === null) return "Chat isn't set up yet. Choose a chat provider in Toolroll settings on your Mac.";
     if (isDirectChatProvider(config.provider)) return "Chat from the iPhone uses your membership login. Direct API chat stays on your Mac.";
     const enabled = runtime.chatEnablement(repo);
-    if (!enabled.ok) return enabled.why;
-    return store.latchedChatTurns(enabled.credentialKey).length ? "Chat is paused until the cost is confirmed." : null;
+    return enabled.ok ? null : enabled.why;
   }
 
   // ---- read --------------------------------------------------------------------------------------------------------
 
   function threadHead(resolved: ThreadResolved, who: VerifiedApprover, busy: boolean): Record<string, unknown> {
     const problem = sendProblem(resolved.scope);
-    // No approval token, price or other account's turn crosses this boundary.
-    // Only the existing browser ceremony may acknowledge the exact step.
-    const enabled = problem && !store.isDemo() ? runtime.chatEnablement(resolved.scope.kind === "project" ? resolved.scope.key : null) : null;
-    const costTurn = enabled?.ok ? store.latchedChatTurns(enabled.credentialKey).find(turn => turn.approver === who.name)?.id : undefined;
     return {
-      ...(costTurn === undefined ? {} : { costTurn }),
       v: 1, key: resolved.key,
       thread: resolved.project ? { kind: "project", project: resolved.project.id, title: resolved.project.name }
         : resolved.family === null ? { kind: "lead" } : { kind: "task", task: resolved.family.root.id, title: resolved.family.root.title },
@@ -773,10 +767,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
       const thread = found !== null && found.ceilingDigest === who.ceilingDigest ? found : null;
       // A settings change can enable or disable sending without adding a message, even in an empty conversation.
       const lead = leadConfigFor(store, resolved.scope.kind === "project" ? resolved.scope.key : null);
-      const now = JSON.stringify([thread === null ? null : threadFingerprint(thread.id, who.name), lead?.provider, lead?.model,
-        lead && isSubscriptionChatProvider(lead.provider)
-          ? store.handle.prepare("SELECT max(id) AS id, count(*) AS n FROM chat_turn WHERE credential_key=? AND unknown_spend=1 AND acknowledged_at IS NULL")
-            .get(subscriptionCredentialKey(lead.provider)) : null]);
+      const now = JSON.stringify([thread === null ? null : threadFingerprint(thread.id, who.name), lead?.provider, lead?.model]);
       // The first tick closes the gap between chat.read and attaching this watch.
       // A write in that gap would otherwise become the silent baseline forever.
       if (now !== fingerprint) send({ k: "changed", thread: resolved.key, seq: ++seq });

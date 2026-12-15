@@ -26,7 +26,7 @@ import { TASK_TEXT_LIMITS } from "./task-text.js";
 import { createHash } from "node:crypto";
 import { hasForbiddenControls, hasDisguisedText } from "./decision.js";
 import { parseAcceptanceCriteria, type AcceptanceCriterion } from "./scope.js";
-import { reportedCostUsdOf, reportedModelOf } from "./reported-usage.js";
+import { chatMicrousd, reportedCostUsdOf, reportedModelOf } from "./reported-usage.js";
 import type { ChatProviderId, DirectChatProviderId, SubscriptionChatProviderId } from "./store.js";
 
 // ---------------------------------------------------------------- limits
@@ -259,9 +259,7 @@ export function credentialKeyOf(provider: ChatProviderId, key: string): string {
   return createHash("sha256").update(`standing-orders/chat/v1\u0000${provider}\u0000${key}`).digest("hex");
 }
 
-/** Subscription usage has no API credential to fingerprint. The provider
- * identity is sufficient because dollar latches do not apply to zero-cost
- * ledger rows, while switching harnesses still invalidates a live session. */
+/** Bind the session to the subscription provider so switching harnesses ends it. */
 export function subscriptionCredentialKey(provider: SubscriptionChatProviderId): string {
   return credentialKeyOf(provider, "cached-membership-login");
 }
@@ -647,10 +645,10 @@ function cacheReadMilliForModel(model?: string): number {
   return CACHE_READ_DEFAULT_MILLI;
 }
 
-/** The price a worst case reserves at while prompt caching is on: every input token as a cache write (exact 1.25x rate;
+/** The price a worst case reserves at while prompt caching is on: every input token as a one-hour cache write (2x rate;
  * total reservation rounds up once at the end in leadWorstCaseForPrice). */
 export function cacheWorstPrice(price: ModelPrice): ModelPrice {
-  return { inMicrousd: (price.inMicrousd * CACHE_WRITE_5M_MILLI) / CACHE_RATE_SCALE, outMicrousd: price.outMicrousd };
+  return { inMicrousd: (price.inMicrousd * CACHE_WRITE_1H_MILLI) / CACHE_RATE_SCALE, outMicrousd: price.outMicrousd };
 }
 /** A step's settlement with its cache categories: plain input, 5m and 1h cache writes, cache reads, and output each at
  * their exact rates and published multipliers, rounded up once at the end to integer micro-dollars.
@@ -945,13 +943,8 @@ export function parseLeadProviderWrapper(
   // micro-dollar form is a safe integer; anything else is malformed, never
   // a silent discount (finding 8).
   const rawCost = (body["usage"] as Record<string, unknown>)["cost"];
-  let reportedCostMicrousd: number | null = null;
-  if (rawCost !== undefined && rawCost !== null) {
-    if (typeof rawCost !== "number" || !Number.isFinite(rawCost) || rawCost < 0) return { ok: false, problem: "bad-cost" };
-    const micro = Math.ceil(rawCost * 1_000_000);
-    if (!Number.isSafeInteger(micro)) return { ok: false, problem: "bad-cost" };
-    reportedCostMicrousd = micro;
-  }
+  const reportedCostMicrousd = chatMicrousd(rawCost);
+  if (rawCost != null && reportedCostMicrousd === null) return { ok: false, problem: "bad-cost" };
   const details = (body["usage"] as Record<string, unknown>)["prompt_tokens_details"];
   let orCacheRead: number | undefined;
   let orCacheWrite: number | undefined;
@@ -1263,7 +1256,7 @@ export async function performLeadRequest(
   provider: DirectChatProviderId,
   signal: AbortSignal,
   fetcher: typeof fetch = fetch,
-): Promise<{ ok: true; answer: LeadProviderAnswer } | { ok: false; problem: string }> {
+): Promise<{ ok: true; answer: LeadProviderAnswer } | { ok: false; problem: string; reportedCostUsd?: number }> {
   // An eval world (eval-gate.ts): each request takes one of the attempt's dispatch slots. Past the limit nothing is sent.
   const evalSlot = takeEvalDispatch(`lead:${provider}`);
   if (evalSlot.active && !evalSlot.ok) return { ok: false, problem: "status-eval-dispatch-limit" };
@@ -1278,7 +1271,15 @@ export async function performLeadRequest(
   if (!contentType.includes("application/json")) return { ok: false, problem: "not-json-content" };
   const body = await readCappedBody(response, LEAD_WRAPPER_CAP_BYTES);
   if (body === null) return { ok: false, problem: "over-size" };
-  return parseLeadProviderWrapper(provider, body, request.maxOutputTokens ?? MAX_OUTPUT_TOKENS);
+  const result = parseLeadProviderWrapper(provider, body, request.maxOutputTokens ?? MAX_OUTPUT_TOKENS);
+  return result.ok || provider !== "openrouter-api" ? result : billedFailure(result, body, LEAD_WRAPPER_CAP_BYTES, 14);
+}
+
+// Even an unusable reply can carry a valid bill. Preserve the same strict JSON and money bounds.
+function billedFailure(result: { ok: false; problem: string }, body: Buffer, cap: number, depth: number) {
+  const parsed = strictJsonParse(body, cap, depth);
+  const cost = parsed.ok ? reportedCostUsdOf((parsed.value as { usage?: { cost?: unknown } } | null)?.usage?.cost) : null;
+  return cost !== null && chatMicrousd(cost) !== null ? { ...result, reportedCostUsd: cost } : result;
 }
 
 export function parseProviderWrapper(
@@ -1341,17 +1342,16 @@ export function parseProviderWrapper(
   const tokensIn = usage === undefined ? NaN : Number(usage["prompt_tokens"]);
   const tokensOut = usage === undefined ? NaN : Number(usage["completion_tokens"]);
   if (!tokenCount(tokensIn) || !tokenCount(tokensOut) || tokensOut > maxOutputTokens) return { ok: false, problem: "no-usage" };
-  const reportedCost = usage === undefined ? NaN : Number(usage["cost"]);
+  const reportedCostUsd = reportedCostUsdOf(usage?.["cost"]);
   return {
     ok: true,
     answer: {
       text: stopReason === "refusal" ? "" : (typeof message["content"] === "string" ? message["content"] : ""),
       tokensIn,
       tokensOut,
-      reportedCostMicrousd: Number.isFinite(reportedCost) && reportedCost >= 0 ? Math.ceil(reportedCost * 1_000_000) : null,
+      reportedCostMicrousd: chatMicrousd(reportedCostUsd),
       modelReported: reportedModelOf(body["model"]),
-      // The body's own number only: Number(null) would read an unreported cost as 0.
-      reportedCostUsd: usage === undefined ? null : reportedCostUsdOf(usage["cost"]),
+      reportedCostUsd,
       stopReason,
     },
   };
@@ -1521,7 +1521,7 @@ export async function performChatRequest(
     signal: AbortSignal;
   },
   fetcher: typeof fetch = fetch,
-): Promise<{ ok: true; answer: ProviderAnswer } | { ok: false; problem: string }> {
+): Promise<{ ok: true; answer: ProviderAnswer } | { ok: false; problem: string; reportedCostUsd?: number }> {
   // An eval world (eval-gate.ts, Codex round 1 #3): fleet chat's request takes a dispatch slot too; past the limit, or
   // with a gate that can't be read, nothing is sent.
   const evalSlot = takeEvalDispatch(`chat:${args.provider}`);
@@ -1544,5 +1544,6 @@ export async function performChatRequest(
   if (!contentType.includes("application/json")) return { ok: false, problem: "not-json-content" };
   const body = await readCappedBody(response, WRAPPER_CAP_BYTES);
   if (body === null) return { ok: false, problem: "over-size" };
-  return parseProviderWrapper(args.provider, body, request.maxOutputTokens);
+  const result = parseProviderWrapper(args.provider, body, request.maxOutputTokens);
+  return result.ok || args.provider !== "openrouter-api" ? result : billedFailure(result, body, WRAPPER_CAP_BYTES, 12);
 }

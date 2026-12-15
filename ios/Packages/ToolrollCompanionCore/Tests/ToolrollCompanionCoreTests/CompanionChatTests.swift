@@ -516,14 +516,11 @@ func taskNavigationCard() throws {
     #expect(message.cards.count == 4)
 }
 
-@Test("A paused chat links only its exact turn at the paired console origin")
-func pausedChatReview() throws {
+@Test("Older chat data decodes without offering a cost review")
+func ignoresLegacyCostTurn() throws {
     let data = Data(#"{"key":"lead","thread":{"kind":"lead"},"canSend":false,"costTurn":37,"messages":[{"id":4,"role":"assistant","text":"Ready for review.","automatic":true,"updateTitle":"Automatic update · 2 tasks","earlierUpdate":true}]}"#.utf8)
     let chat = try JSONDecoder().decode(PhoneChat.self, from: data)
     #expect(!chat.canSend)
     #expect(chat.messages.first?.earlierUpdate == true)
-    let turn = try #require(chat.costTurn)
-    #expect(CompanionHandoff.costURL(consoleUrl: "https://example.test", turn: turn)?.absoluteString == "https://example.test/chat/ack/37")
-    #expect(CompanionHandoff.costURL(consoleUrl: "https://example.test/redirect", turn: turn) == nil)
-    #expect(CompanionHandoff.costURL(consoleUrl: "https://example.test", turn: -1) == nil)
+    #expect(chat.costTurn == nil)
 }

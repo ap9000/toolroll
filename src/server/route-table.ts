@@ -806,7 +806,7 @@ edge("live", "live.ping", "GET", "/live/ping", { callers: ["cookie"], scope: "re
 get("chat", "chat.mate-status", "/chat/mate/status", { ...free, role: "approver", roleBrowser: true, roleRefusal: SESSION_JSON });
 get("chat", "chat.demo-live", "/chat/demo/live", free);
 get("chat", "chat.page", "/chat", { project: "conversation", limited: "conversation", ...free });
-get("chat", "chat.ack", `^\\/chat\\/ack\\/${ID}$`, { sample: "/chat/ack/1" });
+get("chat", "chat.legacy-cost", `^\\/chat\\/ack\\/${ID}$`, { project: "conversation", limited: "conversation", ...free, retired: true, sample: "/chat/ack/1" });
 get("tasks", "routine.page", `^\\/routines\\/${ID}$`, { limited: "resource", sample: "/routines/1" });
 get("settings", "control", "/control", anyApprover("Project setup requires an approver."));
 get("settings", "control.connection", "/control/connection", anyApprover("Project setup requires an approver."));
@@ -954,8 +954,6 @@ post("flows", "flow.trigger.sender", `^\\/flows\\/${FLOW}\\/triggers\\/${FLOW}\\
 post("flows", "flow.trigger.share", `^\\/flows\\/${FLOW}\\/triggers\\/${FLOW}\\/share$`, { project: "flow", limited: "resource", sample: "/flows/1/triggers/2/share" , ...EDIT_FLOWS });
 post("flows", "flow.trigger.unshare", `^\\/flows\\/${FLOW}\\/triggers\\/${FLOW}\\/unshare$`, { project: "flow", limited: "resource", sample: "/flows/1/triggers/2/unshare" , ...EDIT_FLOWS });
 post("settings", "spend.budget", "/spend/budget", { scope: "step-up", ...operator("An instance operator sets budgets.", "/spend") });
-// Accepting a Direct Chat charge whose cost wasn't seen frees that key to chat again: a person's step-up, never a token.
-post("settings", "spend.chat-charge", "/spend/chat-charge", { scope: "step-up", ...operator("An instance operator accepts chat charges.", "/spend") });
 // Two different OpenRouter keys saved (openrouter-key.ts): a person picks which one Toolroll keeps.
 post("settings", "settings.openrouter-key-keep", "/settings/openrouter-key/keep", { scope: "step-up", ...operator("An instance operator chooses the OpenRouter key.", "/settings/lead") });
 post("settings", "settings.project-concurrency", "/settings/project/concurrency");
@@ -1197,7 +1195,6 @@ post("chat", "engine.chat.tray-draft", "/engine/chat/tray/draft", { callers: ["c
 post("chat", "engine.chat.tray-draft-remove", "/engine/chat/tray/draft/remove", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, ...anyApprover("Sign in as an approver to save an answer.", "/chat") });
 post("chat", "engine.chat.reorder", "/engine/chat/reorder", { callers: ["cookie", "bearer"], project: "conversation", jsonBody: true, ...anyApprover("Sign in as an approver to message the Lead.", "/chat") });
 post("chat", "chat.file", "^\\/chat\\/file\\/[0-9a-f]{32}$", { scope: "step-up", sample: `/chat/file/${"a".repeat(32)}` });
-post("chat", "chat.ack-send", `^\\/chat\\/ack\\/${ID}$`, { scope: "step-up", sample: "/chat/ack/1" });
 for (const one of ["prepare", "preview", "import", "save"]) post("flows", `recipes.${one}-send`, `/recipes/${one}`, { limited: "collection" });
 post("flows", "recipes.launch-send", "/recipes/launch", { limited: "collection" });
 // Send back and build (intent=revise on /comment) approves through the ordinary approve(): a password remembered on this

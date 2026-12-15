@@ -697,7 +697,7 @@ export const OPERATE_HELP = `toolroll — operating the queue
   toolroll integrations [--json]     which integrations work: Connected, Not set up or Broken, and what to do (--saved: no new checks)
   toolroll monitoring                where the audit stream and traces go, and how each destination is doing
   toolroll check-progress <run>      current or final approved check progress
-  toolroll spend [--month YYYY-MM] [--csv]   what agent work cost, by project, person, subagent and model
+  toolroll spend [--month YYYY-MM] [--project REPO] [--csv]   what agent work cost, by project, person, subagent and model
   toolroll export --out <path> [--zip]   everything Toolroll knows, in a folder or .zip (no secrets)
   toolroll budget list|set|remove    monthly budgets (--all | --project <p> | --person <name> | --subagent <id>) --usd <n> [--alerts-only]
   toolroll notifications [quiet|all]   how chats reach you: only when you're needed (the default), or every step
@@ -14060,7 +14060,7 @@ async function projectDeleteCommand(positional: readonly string[], flags: Map<st
 /** `spend [--month YYYY-MM] [--csv]` (v105): what agent work cost in a month, by project, person, subagent and model. */
 async function spendCommand(flags: Map<string, string | true>, context: Context): Promise<number> {
   const command = "spend";
-  for (const name of flags.keys()) if (!["month", "csv", "live", "db", "json"].includes(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a spend option.`, EXIT.usage);
+  for (const name of flags.keys()) if (!["month", "csv", "live", "db", "json", "project"].includes(name)) return fail(context.write, context.json, command, "usage", `--${name} is not a spend option.`, EXIT.usage);
   const month = text(flags, "month") === undefined ? monthOf(context.clock()) : monthNamed(text(flags, "month") ?? null);
   if (month === null) return fail(context.write, context.json, command, "usage", "Use spend --month YYYY-MM.", EXIT.usage);
   if (flags.has("live") && currentActor()?.grok === true) return fail(context.write, context.json, command, "grok-forbidden", "Grok Bot can only read saved spend summaries; --live is not allowed.", EXIT.refused);
@@ -14068,11 +14068,21 @@ async function spendCommand(flags: Map<string, string | true>, context: Context)
     ? await refreshSubscriptions(context.store, context.databaseFile, { forceClaude: true, forceGemini: true, now: context.clock() })
     : null;
   const gemini = refreshed?.gemini ?? readStoredGeminiStatus(context.databaseFile);
-  const lens = context.principal?.lens ?? grokLensOf(context.store);
+  const allowed = context.principal?.lens ?? grokLensOf(context.store);
+  const project = text(flags, "project");
+  if (flags.has("project") && !project) return fail(context.write, context.json, command, "usage", "Give --project a project path.", EXIT.usage);
+  const lens = project ? [resolve(project)].filter(repo => allowed === null || allowed.includes(repo)) : allowed;
+  const permitted = (repo: string) => allowed === null || allowed.includes(repo);
+  const selected = (repo: string) => lens === null || lens.includes(repo);
   const allItems = spendItems(context.store.handle, month.from, month.to);
-  const items = lens === null ? allItems : allItems.filter(item => item.project !== null && lens.includes(item.project));
+  // A team chat's cost needs access to every project it covers; --project then picks among those.
+  const items = lens === null ? allItems : allItems.filter(item => {
+    const projects = item.project !== null ? [item.project] : item.teamProjects ?? [];
+    return projects.every(permitted) && projects.some(selected);
+  });
   const names = subagentNames(context.store.handle);
   if (flags.has("csv")) { context.write(spendCsv(items, names).replace(/^\ufeff/, "").trimEnd()); return EXIT.ok; }
+  const estimates = items.filter(item => item.source === "estimated");
   const allBudgets = budgetStates(context.store.budgets(), items);
   const budgets = lens === null ? allBudgets : allBudgets.filter(one => one.scope === "project" && lens.includes(one.key));
   const total = items.reduce((sum, item) => sum + (item.microusd ?? 0), 0);
@@ -14084,10 +14094,10 @@ async function spendCommand(flags: Map<string, string | true>, context: Context)
   const tiers = tierReport(context.store.handle, month.from, month.to, items);
   const suggestions = savingsReportOrError(context.store, lens ?? context.store.knownRepos(), context.clock());
   return succeed(context.write, context.json, command, { month: month.name, totalMicrousd: total, unpriced, items: items.length, budgets, limits, ...(gemini !== null ? { gemini } : {}), tiers: { rows: tiers.rows, saved: tiers.saved }, suggestions }, () => [
-    `${month.name}: ${spendUsd(total)} (${items.length} pieces of work${unpriced > 0 ? `, ${unpriced} unpriced` : ""}; subscription work is $0)`,
+    `${month.name}: ${estimates.length ? "Estimated " : ""}${spendUsd(total)} (${items.length} pieces of work${unpriced > 0 ? `, ${unpriced} unpriced` : ""}; subscription work is $0)`,
     ...windows.map(tile => `  ${`${tile.name} ${tile.window}`.padEnd(24)} ${tile.value}% · ${tile.detail}`),
-    ...[...byProject.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([repo, microusd]) => `  ${basename(repo).padEnd(24)} ${spendUsd(microusd)}`),
-    ...budgets.map(one => `  budget ${budgetLabel(one, names.get(Number(one.key))).replace(/'s$/, "").padEnd(24)} ${spendUsd(one.spentMicrousd)} of ${spendUsd(one.limitMicrousd)} (${one.percent}%)${one.hardStop ? "" : " alerts only"}`),
+    ...[...byProject.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([repo, microusd]) => `  ${basename(repo).padEnd(24)} ${estimates.some(item => item.project === repo) ? "Estimated " : ""}${spendUsd(microusd)}`),
+    ...budgets.map(one => `  budget ${budgetLabel(one, names.get(Number(one.key))).replace(/'s$/, "").padEnd(24)} ${one.estimated ? "Estimated " : ""}${spendUsd(one.spentMicrousd)} of ${spendUsd(one.limitMicrousd)} (${one.percent}%)${one.hardStop ? "" : " alerts only"}`),
     ...tierLines(tiers, spendUsd),
     ...savingsLines(suggestions),
   ]);
@@ -14170,7 +14180,7 @@ async function budgetCommand(positional: readonly string[], flags: Map<string, s
   if (action === undefined || action === "list") {
     const budgets = store.monthSpend(context.clock()).budgets;
     return succeed(context.write, context.json, command, { budgets }, () => budgets.length === 0 ? ["No budgets. `budget set --all|--project <path>|--person <name>|--subagent <id> --usd <n>` makes one."]
-      : budgets.map(one => `#${one.id} ${budgetLabel(one).replace(/'s$/, "")}: ${spendUsd(one.spentMicrousd)} of ${spendUsd(one.limitMicrousd)} this month (${one.percent}%)${one.hardStop ? ", stops API work at 100%" : ", alerts only"}`));
+      : budgets.map(one => `#${one.id} ${budgetLabel(one).replace(/'s$/, "")}: ${one.estimated ? "Estimated " : ""}${spendUsd(one.spentMicrousd)} of ${spendUsd(one.limitMicrousd)} this month (${one.percent}%)${one.hardStop ? ", stops API work at 100%" : ", alerts only"}`));
   }
   if (action !== "set" && action !== "remove") return fail(context.write, context.json, command, "usage", "Use budget list, budget set or budget remove.", EXIT.usage);
   // --teammate: the flag's name before D5, still read this release.
@@ -14876,6 +14886,7 @@ async function knownProject(context: Context, repoFlag: string, match: { listed:
 // Last in the file, so the password tripwire's function positions (password-freshness.test.ts) stay as reviewed.
 /** The value flags a verb reads under a global switch's name, for parseOperateArgs. */
 export function ownValueFlags(command: string, argv: readonly string[]): ReadonlySet<string> | undefined {
+  if (command === "spend") return new Set(["project"]);
   if (command === "canvas") return new Set(["screen"]);
   if (command === "flows") return FLOWS_VALUE_FLAGS;
   if (command === "card") return CARD_PANEL_VALUE_FLAGS;
