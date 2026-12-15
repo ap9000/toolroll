@@ -21,6 +21,7 @@ Chat no longer stops to confirm a cost, results open faster, and builds survive 
 ### Fixed
 - **Chat never pauses to confirm a cost.** An unknown cost counts as an estimate against your limits, is labelled
   **Estimated**, and is replaced by the final bill when there is one.
+- **A result's screenshots and failed check output show on iPhone.** They loaded only when every check had passed.
 - **Work opens while agents are busy.** It no longer shows "Work is unavailable" when tasks change as the page loads.
 - **Your Lead conversation stays** when you add, remove or reorder projects.
 - **Themes fill the whole Lead chat on iPhone,** including behind the keyboard, and light themes show the message box clearly.
