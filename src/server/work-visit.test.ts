@@ -29,17 +29,23 @@ function busy(options: { kind?: "order" | "deck"; placementMoves?: boolean; acce
     end: (body?: unknown) => { sent.body = String(body ?? ""); return response; },
     destroyed: false, writableEnded: false,
   });
-  const visit = (headers: Record<string, string> = {}) => workVisit(runtime as never,
+  const visit = (headers: Record<string, string> = { "sec-fetch-dest": "document" }) => workVisit(runtime as never,
     { now, response, request: { headers }, url: new URL("http://127.0.0.1/"), who: { name: "alex", via: options.via ?? "cookie" }, proveWork: () => true } as never,
     () => ({ kind: options.kind ?? "order", fragment: true, access: {} }) as unknown as WorkRead, got => got);
   return { visit, sent, reads: () => reads, result };
 }
 
-test("Work opens while the workspace changes during every read", async () => {
+test("Work opens as a page while the workspace changes during every read", async () => {
   const world = busy();
   expect(await world.visit()).toEqual(world.result);
   expect(world.reads()).toBe(3); // a current read is still tried for first
   expect(world.sent.status).toBeUndefined();
+});
+
+test("the app's own reads still refuse a workspace that never settles: they try again by themselves", async () => {
+  const world = busy();
+  expect(await world.visit({ "sec-fetch-dest": "empty" })).toBeNull();
+  expect(world.sent.status).toBe(503);
 });
 
 test("a read overtaken by a move between projects, or by lost access, is never shown", async () => {
