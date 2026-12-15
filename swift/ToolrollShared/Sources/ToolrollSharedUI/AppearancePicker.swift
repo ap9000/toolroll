@@ -121,6 +121,10 @@ public final class AppearanceModel {
 }
 
 public struct AppearancePicker: View {
+    #if os(macOS)
+    @Environment(\.toolrollThemeColors) private var colors
+    @Environment(\.toolrollThemedSurfaces) private var usesSurfaces
+    #endif
     private let model: AppearanceModel
     @FocusState private var focused: Theme?
     public init(_ model: AppearanceModel) { self.model = model }
@@ -144,7 +148,7 @@ public struct AppearancePicker: View {
             #if os(iOS)
             return model.value.palette == .system ? nil : model.value.palette.colors.surfaceCell
             #else
-            return nil
+            return usesSurfaces ? colors.surfaceCell : nil
             #endif
         }()
         Section {
@@ -226,6 +230,10 @@ private struct ThemeSample: View {
 }
 
 public struct CustomizeLook: View {
+    #if os(macOS)
+    @Environment(\.toolrollThemeColors) private var colors
+    @Environment(\.toolrollThemedSurfaces) private var usesSurfaces
+    #endif
     private let model: AppearanceModel
     public init(_ model: AppearanceModel) { self.model = model }
     public var body: some View {
@@ -244,6 +252,7 @@ public struct CustomizeLook: View {
             }
             #else
             Form { AppearancePicker(model) }.formStyle(.grouped)
+                .scrollContentBackground(usesSurfaces ? .hidden : .automatic)
             #endif
             HStack {
                 Button("Later") { model.later() }
@@ -253,6 +262,8 @@ public struct CustomizeLook: View {
         }
         #if os(iOS)
         .background { if themed { surface.ignoresSafeArea() } }
+        #else
+        .background { if usesSurfaces { colors.surfaceWindow } }
         #endif
         .disabled(model.finishing)
         .preferredColorScheme(model.value.colorScheme)

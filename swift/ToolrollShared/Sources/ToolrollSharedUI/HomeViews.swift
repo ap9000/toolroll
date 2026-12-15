@@ -6,6 +6,17 @@ public struct WorkMetadata: View {
     private let changes: HomeChanges?
     private let context: String
     private let monochrome: Bool
+    #if os(macOS)
+    @Environment(\.toolrollThemedSurfaces) private var themed
+    @Environment(\.toolrollSecondary) private var secondary
+    #endif
+
+    private func countColor(_ color: Color) -> Color {
+        #if os(macOS)
+        if themed { return secondary }
+        #endif
+        return monochrome ? DesignTokens.textPrimary : color
+    }
 
     public init(_ changes: HomeChanges?, project: String?, age: String?, pr: Int? = nil, monochrome: Bool = false) {
         self.monochrome = monochrome
@@ -19,9 +30,9 @@ public struct WorkMetadata: View {
     public var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 5) {
             if let changes {
-                Text("+\(changes.added)").foregroundStyle(monochrome ? DesignTokens.textPrimary : DesignTokens.diffAdded)
+                Text("+\(changes.added)").foregroundStyle(countColor(DesignTokens.diffAdded))
                     .accessibilityLabel("\(changes.added) additions")
-                Text("−\(changes.removed)").foregroundStyle(monochrome ? DesignTokens.textPrimary : DesignTokens.diffRemoved)
+                Text("−\(changes.removed)").foregroundStyle(countColor(DesignTokens.diffRemoved))
                     .accessibilityLabel("\(changes.removed) deletions")
                 if !context.isEmpty { Text("·").accessibilityHidden(true) }
             }
