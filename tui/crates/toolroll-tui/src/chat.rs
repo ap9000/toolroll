@@ -705,7 +705,10 @@ pub fn draw(f: &mut Frame, app: &mut App, area: Rect, docked: bool) {
             }
             // Assistant reply
             if msg.earlier_update == Some(true) && !tools_expanded {
-                rows.push(ChatRow::plain(Line::from(Span::styled("▸ Earlier updates", dim()))));
+                rows.push(ChatRow::plain(Line::from(Span::styled(
+                    "▸ Earlier updates",
+                    dim(),
+                ))));
                 continue;
             }
             if msg.automatic == Some(true) {
