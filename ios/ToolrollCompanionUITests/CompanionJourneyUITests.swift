@@ -612,8 +612,9 @@ final class CompanionJourneyUITests: JourneyCase {
         app.terminate()
         launchLocked()
         openTask("Show totals in the payouts list")
-        // The evidence loads above the files and moves them down.
+        // The evidence loads above the files and moves them down, under the dock.
         waitFor("Screenshot: Payouts before")
+        app.swipeUp()
         let again = element(containing: "totals.ts")
         again.scrollIntoViewIfNeeded(in: app)
         again.tap()

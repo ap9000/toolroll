@@ -2723,6 +2723,7 @@ struct ResultEvidenceSection: View {
                                     .multilineTextAlignment(.leading)
                                     .frame(width: 132, alignment: .leading)
                             }
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityElement(children: .ignore)
@@ -2758,7 +2759,8 @@ struct ResultShotImage: View {
             if let image = image ?? ResultImages.shared.image(key) {
                 // Filled, it shows the top of the screen, where a screen says what it is.
                 if fit == .fill {
-                    Color.clear.overlay(alignment: .top) { Image(uiImage: image).resizable().aspectRatio(contentMode: .fill) }
+                    // Its overflow is clipped but would still take taps meant for the row below.
+                    Color.clear.overlay(alignment: .top) { Image(uiImage: image).resizable().aspectRatio(contentMode: .fill).allowsHitTesting(false) }
                 } else {
                     Image(uiImage: image).resizable().aspectRatio(contentMode: fit)
                 }
