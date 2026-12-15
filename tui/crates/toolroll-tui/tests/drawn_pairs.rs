@@ -161,7 +161,7 @@ fn short_pairs(t: &Theme) -> Vec<String> {
         }
     }
     // Code's accent on the backgrounds code is drawn on.
-    if resolve(Role::Paper).is_some() {
+    if t.name.named().is_none() && resolve(Role::Paper).is_some() {
         let a = t.code_accent();
         for &(bg, floor) in theme::CODE_ACCENT_ON {
             if let Some(b) = resolve(bg) {
@@ -187,5 +187,153 @@ fn the_built_in_themes_keep_every_floor_as_drawn() {
         let (t, _) = Theme::build(name, Depth::TrueColor, None, &[]);
         all.extend(short_pairs(&t));
     }
+    // Named palettes also draw five syntax colours, checked by Theme::problem.
+    for choice in theme::THEMES.iter().filter(|t| t.id != "system") {
+        for (dark, bg) in [
+            (true, theme::Rgb(0, 0, 0)),
+            (false, theme::Rgb(255, 255, 255)),
+        ] {
+            let t = Theme::build(ThemeName::Named(choice.id), Depth::TrueColor, Some(bg), &[]).0;
+            let c = choice.colors(dark);
+            for (role, rgb) in [
+                (Role::Ground, c.terminal_background),
+                (Role::Paper, c.surface_content),
+                (Role::Ink, c.terminal_foreground),
+                (Role::Selection, c.terminal_selection),
+            ] {
+                assert_eq!(
+                    t.palette.get(role),
+                    Paint::Rgb(rgb),
+                    "{} {role:?}",
+                    choice.id
+                );
+            }
+            all.extend(short_pairs(&t));
+            if let Some(problem) = t.problem(None) {
+                all.push(format!("{} dark={dark}: {problem}", choice.id));
+            }
+        }
+    }
     assert!(all.is_empty(), "{all:#?}");
+}
+
+/// Reuse each loaded screen across account changes, including any cached lines.
+fn account_screens() -> Vec<(&'static str, App)> {
+    use toolroll_tui::app::Mode;
+    let mut screens = vec![("empty", common::app_on(fake::empty_work()))];
+    for (name, id, input) in [
+        ("live", "t-live", ""),
+        ("steps", "t-live", "\t"),
+        ("diff", "t-done", "\n"),
+        ("review", "t-done", "\nrKeep the existing column order."),
+        ("panes", "t-live", "VV"),
+        ("chat", "t-live", "C"),
+        ("compose", "t-live", "nCheck the exported totals"),
+        ("commands", "t-live", ":"),
+        ("filter", "t-live", "/test"),
+        (
+            "review-confirm",
+            "t-done",
+            "\nrKeep the existing column order.\n",
+        ),
+        ("settings", "t-live", "?s"),
+        ("agents", "t-live", "A"),
+    ] {
+        let mut app = on(id);
+        keys(&mut app, input);
+        if app.agents_screen.is_some() {
+            app.update(Msg::Agents(Ok(parse(fake::fixture("agents.json")))));
+            app.update(Msg::Models(Ok(parse(fake::fixture("models.json")))));
+        }
+        screens.push((name, app));
+    }
+    let mut terminal = on("t-done");
+    terminal.tab = Tab::Terminal;
+    let mut pane = toolroll_tui::term::Pane::opening("t-done".into(), 2);
+    pane.hello(80, 24, false);
+    pane.output(b"Checking totals\r\n\x1b[32mPassed\x1b[0m\r\n\x1b[38;2;80;160;250mDone\x1b[0m");
+    terminal.term = Some(pane);
+    screens.push(("terminal", terminal));
+
+    let mut thread = on("t-ask");
+    thread.update(Msg::Threads(Ok(parse(fake::fixture("live-threads.json")))));
+    common::select(&mut thread, fake::THREAD);
+    thread.update(Msg::Thread(
+        fake::THREAD.into(),
+        Ok(parse(fake::fixture("live-session-window-thread.json"))),
+    ));
+    thread.mode = Mode::ThreadReply(fake::THREAD.into(), "Please keep the summary short.".into());
+    screens.push(("thread", thread));
+
+    let mut settings = on("t-done");
+    settings.mode = Mode::Settings;
+    settings.theme_cursor = Some(1);
+    screens.push(("themes", settings));
+    let mut fleet = on("t-live");
+    toolroll_tui::fleet::open(&mut fleet);
+    screens.push(("fleet", fleet));
+    let mut handoff = on("t-live");
+    toolroll_tui::handoff::open(&mut handoff);
+    screens.push(("handoff", handoff));
+    let mut directions = on("t-live");
+    directions.mode = Mode::Directions(toolroll_tui::directions::DirectionsModal {
+        adding: true,
+        draft: "Preserve the existing column order when exporting orders. ".repeat(4),
+        error: Some("Couldn't save this direction. Try again.".into()),
+        ..Default::default()
+    });
+    screens.push(("directions", directions));
+    screens
+}
+
+#[test]
+fn account_themes_cover_the_entire_frame() {
+    use ratatui::style::Color;
+    use theme::Rgb;
+    for (screen, mut app) in account_screens() {
+        for depth in [Depth::TrueColor, Depth::Ansi256, Depth::Ansi16, Depth::Off] {
+            app.prefs.depth = depth;
+            for bg in [Rgb(0, 0, 0), Rgb(255, 255, 255)] {
+                app.prefs.background = Some(bg);
+                for choice in theme::THEMES {
+                    app.update(Msg::AccountTheme(Ok(Some(choice.id.into()))));
+                    let t = app.prefs.theme;
+                    assert_eq!(t.name.palette_id(), choice.id);
+                    assert_eq!(t.depth, depth);
+                    assert_eq!(t.dark, bg == Rgb(0, 0, 0));
+                    for (w, h) in [(144, 45), (39, 42)] {
+                        let term = common::draw_term(&mut app, w, h);
+                        let buf = term.backend().buffer();
+                        let named = choice.id != "system";
+                        if named && t.fills() {
+                            assert_eq!(Some(buf[(0, 0)].bg), t.ground().bg, "{screen}");
+                            assert!(
+                                buf.content().iter().any(|c| Some(c.bg) == t.base().bg),
+                                "{screen}"
+                            );
+                        }
+                        for (i, cell) in buf.content().iter().enumerate() {
+                            // System inherits the terminal. At 16 colours sheets use outlines,
+                            // and with colour off even program output must be monochrome.
+                            let valid = |color| match depth {
+                                Depth::Off => color == Color::Reset,
+                                _ if !named => true,
+                                Depth::Ansi16 => {
+                                    !matches!(color, Color::Rgb(..) | Color::Indexed(16..))
+                                }
+                                Depth::Ansi256 => matches!(color, Color::Indexed(_)),
+                                Depth::TrueColor => color != Color::Reset,
+                            };
+                            assert!(
+                                valid(cell.bg) && valid(cell.fg),
+                                "{screen} {w}x{h} {} {bg:?} {depth:?} at {:?}: {cell:?}",
+                                choice.id,
+                                buf.pos_of(i)
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

@@ -295,11 +295,14 @@ pub(crate) fn draw_list(f: &mut Frame, app: &mut App, area: Rect) {
     // Live `/` list filter, shown inline at the top of the list.
     if let Mode::ListFilter(q) = &app.mode {
         let shown = fit(&clean(q), w.saturating_sub(4));
-        pinned.push(Line::from(vec![
-            Span::styled("/ ", ink()),
-            Span::raw(shown),
-            Span::styled("▏", ink()),
-        ]));
+        pinned.push(
+            Line::from(vec![
+                Span::styled("/ ", ink()),
+                Span::raw(shown),
+                Span::styled("▏", ink()),
+            ])
+            .style(crate::theme::field()),
+        );
         pinned.push(Line::raw(""));
     } else if !app.list_query.is_empty() {
         pinned.push(Line::from(vec![
@@ -625,7 +628,10 @@ pub(crate) fn draw_status(f: &mut Frame, app: &App, area: Rect) {
             Span::styled(count, ink()),
             Span::styled(keys, dim()),
         ]);
-        f.render_widget(Paragraph::new(fit_line(line, area.width as usize)), area);
+        f.render_widget(
+            Paragraph::new(fit_line(line, area.width as usize)).style(crate::theme::field()),
+            area,
+        );
         return;
     }
     // Searching: the query, where it is among the matches, and its keys.
@@ -649,7 +655,10 @@ pub(crate) fn draw_status(f: &mut Frame, app: &App, area: Rect) {
             Span::styled(found, ink()),
             Span::styled(keys, dim()),
         ]);
-        f.render_widget(Paragraph::new(fit_line(line, area.width as usize)), area);
+        f.render_widget(
+            Paragraph::new(fit_line(line, area.width as usize)).style(crate::theme::field()),
+            area,
+        );
         return;
     }
     let line = match &app.status {

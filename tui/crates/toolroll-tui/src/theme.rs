@@ -373,6 +373,42 @@ impl BuiltInTheme {
 }
 
 impl ContentColors {
+    /// Use the same generated content, terminal and selection colours as the other clients.
+    /// The terminal background frames the sheets. Intermediate layers stay in the same hue.
+    fn apply_surfaces(&self, palette: &mut Palette, dark: bool) {
+        let paper = self.surface_content;
+        let ink = self.terminal_foreground;
+        let selection = self.terminal_selection;
+        let raised = mix(paper, selection, 0.35);
+        for (role, rgb) in [
+            (Role::Ground, self.terminal_background),
+            (Role::Paper, paper),
+            (Role::Ink, ink),
+            (Role::NeedsYou, ink),
+            (Role::Muted, self.syntax_comment),
+            (Role::Line, mix(paper, ink, 0.25)),
+            (Role::Raised, raised),
+            (Role::Fill, mix(paper, selection, 0.65)),
+            (Role::Selection, selection),
+            (Role::SelectionInk, ink),
+            (Role::ChatBubble, raised),
+            (Role::ChatBubbleInk, ink),
+        ] {
+            palette.set(role, Paint::Rgb(rgb));
+        }
+        // Stronger light washes can round to pink at 256 colours and obscure the error mark.
+        let strength = if dark { 0.10 } else { 0.06 };
+        for (status, wash) in [
+            (Role::Running, Role::RunningSoft),
+            (Role::Passed, Role::PassedSoft),
+            (Role::Failed, Role::FailedSoft),
+        ] {
+            if let Paint::Rgb(hue) = palette.get(status) {
+                palette.set(wash, Paint::Rgb(mix(paper, hue, strength)));
+            }
+        }
+    }
+
     /// Match an RGB role against this theme's own ANSI slots on a 16-color terminal.
     pub fn color(&self, rgb: Rgb, depth: Depth) -> Option<Color> {
         match depth {
@@ -453,6 +489,7 @@ pub const DRAWN_PAIRS: &[(Role, Role, f64)] = &[
     // Rules: decoration.
     (Role::Line, Role::Paper, 1.0),
     (Role::Line, Role::Raised, 1.0),
+    (Role::Line, Role::Fill, 1.0),
 ];
 
 /// The floors an override must keep (WCAG contrast against the paper, and ΔE between the meaning colours).
@@ -500,11 +537,14 @@ impl Theme {
             _ if is_dark => dark(),
             _ => light(),
         };
+        if let Some(theme) = name.named() {
+            theme.colors(is_dark).apply_surfaces(&mut palette, is_dark);
+        }
         let mut reference = match palette.get(Role::Paper) {
             Paint::Rgb(c) => c,
             Paint::Terminal => Rgb(0, 0, 0),
         };
-        if matches!(name, ThemeName::Terminal | ThemeName::Named(_)) {
+        if name == ThemeName::Terminal {
             // The terminal's own paper and ink, and needs you in that ink: readable even when its background was
             // guessed wrong.
             palette.set(Role::Paper, Paint::Terminal);
@@ -683,13 +723,34 @@ impl Theme {
                 problems.push((mine, format!("{who} would be too faint on {on}{at}")));
             }
         }
-        // Code's accent (fixed per theme) on every background code is drawn on.
+        // Check the actual syntax colours, including on diff washes and user overrides.
+        let accents = self.name.named().map(|theme| {
+            let c = theme.colors(self.dark);
+            [
+                c.syntax_keyword,
+                c.syntax_string,
+                c.syntax_number,
+                c.syntax_function,
+                c.syntax_comment,
+            ]
+        });
+        let description = if accents.is_some() {
+            "code"
+        } else {
+            "code's strings and numbers"
+        };
         let accent = self.code_accent();
+        let accents = accents
+            .as_ref()
+            .map_or(std::slice::from_ref(&accent), |a| a.as_slice());
         for &(bg, floor) in CODE_ACCENT_ON {
             let Some(b) = resolve(bg) else { continue };
-            let short = if accent.contrast(b) < floor {
+            let short = if accents.iter().any(|c| c.contrast(b) < floor) {
                 Some("")
-            } else if accent.quantized256().contrast(b.quantized256()) < floor {
+            } else if accents
+                .iter()
+                .any(|c| c.quantized256().contrast(b.quantized256()) < floor)
+            {
                 Some(" on a 256-colour terminal")
             } else {
                 None
@@ -700,10 +761,7 @@ impl Theme {
                 } else {
                     bg.words().to_string()
                 };
-                problems.push((
-                    bg,
-                    format!("code's strings and numbers would be too faint on {on}{at}"),
-                ));
+                problems.push((bg, format!("{description} would be too faint on {on}{at}")));
             }
         }
         for (i, a) in Role::MEANING.iter().enumerate() {
@@ -809,8 +867,8 @@ impl Theme {
         self.status(Role::Failed, Color::Red)
     }
 
-    /// The one accent code is drawn in (strings and numbers in the Diff tab): fixed per theme, never a role, so the
-    /// contrast check reads it against every background code is drawn on (CODE_ACCENT_ON).
+    /// System and local presets use one accent for strings and numbers in the Diff tab.
+    /// Named themes have their own syntax palette. Both are checked on CODE_ACCENT_ON.
     pub fn code_accent(&self) -> Rgb {
         match (self.name, self.dark) {
             (ThemeName::HighContrast, _) => Rgb(0xe2, 0xb6, 0xff),
@@ -874,7 +932,9 @@ impl Theme {
 
     /// Whether panels need rules between them: no fills, or a ground the same as the sheets (high contrast).
     pub fn ruled(&self) -> bool {
-        !self.painted() || self.palette.get(Role::Ground) == self.palette.get(Role::Paper)
+        !self.painted()
+            || self.palette.get(Role::Ground) == self.palette.get(Role::Paper)
+            || (self.name.named().is_some() && self.color(Role::Ground) == self.color(Role::Paper))
     }
 
     fn on(&self, fg: Role, bg: Role) -> Style {
@@ -977,6 +1037,15 @@ impl Theme {
             self.on(Role::Muted, Role::Fill)
         } else {
             self.muted()
+        }
+    }
+
+    /// Settings keep their bold cursor label, with the named palette's selection behind it.
+    pub(crate) fn settings_cursor(&self) -> Style {
+        if self.name.named().is_some() && self.painted() {
+            self.tab_on()
+        } else {
+            self.ink()
         }
     }
 
@@ -1143,20 +1212,15 @@ pub(crate) fn terminal_colors() -> (Option<&'static ContentColors>, Depth) {
     )
 }
 
-pub fn content() -> Style {
+/// Named themes distinguish editable rows from the sheet or dialog underneath.
+/// Leave System and the local presets' existing surfaces untouched.
+pub(crate) fn field() -> Style {
     let look = theme();
-    let Some(theme) = look.name.named() else {
-        return Style::default();
-    };
-    let c = theme.colors(look.dark);
-    let mut style = Style::default();
-    if let Some(ink) = c.color(c.terminal_foreground, look.depth) {
-        style = style.fg(ink);
+    if look.name.named().is_some() {
+        look.fill()
+    } else {
+        Style::default()
     }
-    if look.painted() {
-        style.bg = c.color(c.surface_content, look.depth);
-    }
-    style
 }
 
 pub fn base() -> Style {

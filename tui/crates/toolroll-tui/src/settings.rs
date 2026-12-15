@@ -1711,7 +1711,7 @@ impl Prefs {
             let label = Span::styled(
                 format!("{focus} {mark} {:<14}", item.name),
                 if i == cursor {
-                    self.theme.ink()
+                    self.theme.settings_cursor()
                 } else {
                     Style::default()
                 },
@@ -1790,6 +1790,7 @@ impl Prefs {
                 .collect::<Vec<_>>()
                 .join(", ")
         };
+        let current = self.theme.settings_cursor();
         let label_w = 18;
         let row =
             |lines: &mut Vec<Line<'static>>, mark: &str, label: &str, words: &str, here: bool| {
@@ -1803,11 +1804,11 @@ impl Prefs {
                         " ".repeat(label_w + 2)
                     };
                     lines.push(Line::from(vec![
-                        Span::styled(head, if here { ink() } else { dim() }),
+                        Span::styled(head, if here { current } else { dim() }),
                         Span::styled(
                             piece,
                             if here {
-                                ink()
+                                current
                             } else {
                                 ratatui::style::Style::default()
                             },
