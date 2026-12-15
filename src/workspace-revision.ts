@@ -17,6 +17,7 @@ import type { Store } from './store.js';
 export const WORKSPACE_REVISION_KEY = 'workspace-content:v1';
 const KEY = WORKSPACE_REVISION_KEY;
 const MAX_AGE_MS = 60_000;
+export const WORK_HEARTBEAT_MS = 180_000;
 const OMIT = new Set(['schema_version', 'service_cursor', 'wake', 'notification_delivery', 'sqlite_sequence',
   'library_update_log', 'library_search_doc', 'library_search_fts', 'library_index_job', 'library_receipt',
   'team_read', 'team_request', 'push_delivery', 'chat_message_ref',
@@ -364,17 +365,21 @@ export function prepareWorkspaceRevision(store: Store): Required<WorkspaceRevisi
 
 /** The revision and its clock boundary as this connection reads them now, with no memo: a read worker's snapshot reads
  * them inside its own read transaction (work-snapshots.ts), so they name exactly the state it read. */
-export function workspaceRevisionOf(db: Database): Required<WorkspaceRevision> {
+export function workspaceRevisionOf(db: Database, reader: "validator" | "chrome" = "validator"): Required<WorkspaceRevision> {
   const cursor = db.prepare('SELECT CAST(value AS TEXT) AS value FROM service_cursor WHERE key = ?');
+  // Chrome reads isAlive and Work's three-minute window with strict cutoffs.
+  // At equality the new answer already says offline. Validators also cover inclusive readers.
   const boundary = db.prepare(`SELECT MIN(at) AS at FROM (
-    SELECT MIN(expires_at) AS at FROM claim WHERE released_at IS NULL AND expires_at > ?
-    UNION ALL SELECT MIN(until) FROM hold WHERE until > ?
-    UNION ALL SELECT MIN(absolute_expiry) FROM operating_mode WHERE revoked_at IS NULL AND absolute_expiry > ?
+    SELECT MIN(expires_at) AS at FROM claim WHERE released_at IS NULL AND expires_at > $now
+    UNION ALL SELECT MIN(until) FROM hold WHERE until > $now
+    UNION ALL SELECT MIN(absolute_expiry) FROM operating_mode WHERE revoked_at IS NULL AND absolute_expiry > $now
     UNION ALL SELECT MIN(strftime('%Y-%m-%dT%H:%M:%fZ',heartbeat_at,'+${DEFAULT_LIVENESS_MS / 1000} seconds')) FROM runner
-      WHERE retired_at IS NULL AND strftime('%Y-%m-%dT%H:%M:%fZ',heartbeat_at,'+${DEFAULT_LIVENESS_MS / 1000} seconds') >= ?
-    UNION ALL SELECT MIN(expires_at) FROM watch_lease WHERE expires_at > ?
-    UNION ALL SELECT MIN(expires_at) FROM capability WHERE expires_at > ?
-    UNION ALL SELECT MIN(reset_at) FROM quota WHERE reset_at > ?
+      WHERE retired_at IS NULL AND strftime('%Y-%m-%dT%H:%M:%fZ',heartbeat_at,'+${DEFAULT_LIVENESS_MS / 1000} seconds') ${reader === "chrome" ? ">" : ">="} $now
+    UNION ALL SELECT MIN(strftime('%Y-%m-%dT%H:%M:%fZ',heartbeat_at,'+${WORK_HEARTBEAT_MS / 1000} seconds')) FROM runner
+      WHERE retired_at IS NULL AND strftime('%Y-%m-%dT%H:%M:%fZ',heartbeat_at,'+${WORK_HEARTBEAT_MS / 1000} seconds') > $now
+    UNION ALL SELECT MIN(expires_at) FROM watch_lease WHERE expires_at > $now
+    UNION ALL SELECT MIN(expires_at) FROM capability WHERE expires_at > $now
+    UNION ALL SELECT MIN(reset_at) FROM quota WHERE reset_at > $now
   )`);
   return {
     placement() {
@@ -388,7 +393,7 @@ export function workspaceRevisionOf(db: Database): Required<WorkspaceRevision> {
     },
     expiresAt(now) {
       const iso = now.toISOString();
-      const value = boundary.get(iso, iso, iso, iso, iso, iso, iso)?.['at'];
+      const value = boundary.get({ $now: iso })?.['at'];
       const at = typeof value === 'string' ? Date.parse(value) : NaN;
       return Math.min(now.getTime() + MAX_AGE_MS, Number.isFinite(at) ? at : Infinity);
     },

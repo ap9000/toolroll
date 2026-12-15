@@ -16,6 +16,7 @@
  * - People: alex (the installation's operator), robin (an approver on every project) and sam (a viewer limited to one
  *   project). A few chat conversations: alex's lead conversation, two project conversations and a task's.
  */
+import { histories, priorAttempts, reviewedBuild, type History } from "./result-histories.js";
 import { createHash } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -147,7 +148,7 @@ function checkLogOf(random: () => number, command: string, passed: boolean, suit
 // ---- the world ----------------------------------------------------------------------------------------------------
 
 /** Seed `store` (a fresh database) with the wire world. `root` holds the project folders and the evidence. */
-export function seedWireWorld(store: Store, root: string, options: { tasks?: number; progress?: (line: string) => void } = {}): WireWorld {
+export function seedWireWorld(store: Store, root: string, options: { tasks?: number; resultVersions?: number; busy?: boolean; progress?: (line: string) => void } = {}): WireWorld {
   const total = options.tasks ?? WIRE_SHAPE.tasks;
   const random = seeded(20261102);
   const repos = PROJECT_NAMES.map(name => { const repo = join(root, "projects", name); mkdirSync(repo, { recursive: true }); return repo; });
@@ -234,7 +235,8 @@ export function seedWireWorld(store: Store, root: string, options: { tasks?: num
       const by = people[Math.floor(random() * people.length)]!;
       record(at(minutes), by, repo, id, null, "task filed", "ok");
       // A plan waits for an approval on 40% of the newest queued tasks.
-      const attempts = state === "queued" || state === "cancelled" && random() < 0.5 ? 0 : random() < 0.3 ? 2 : 1;
+      let attempts = state === "queued" || state === "cancelled" && random() < 0.5 ? 0 : random() < 0.3 ? 2 : 1;
+      if (options.busy && attempts) attempts += i % 4 === 0 ? 2 : 1;
       const waitsForApproval = state === "queued" && random() < 0.4;
       const terms = digest(`scope ${id}`);
       if (waitsForApproval) scope.run(id, `Goal for ${title}: keep the saved result and its checks.`, at(minutes - 1), terms, null, null, null);
@@ -276,14 +278,24 @@ export function seedWireWorld(store: Store, root: string, options: { tasks?: num
     }
     db.exec("INSERT INTO engine_dirty SELECT * FROM wire_events ORDER BY seq; DROP TABLE temp.wire_events");
     // Sign-ins and console requests, the rest of a team's ledger.
-    for (let n = 0; n < 6_000; n++) {
-      if (n % 3 === 0) record(at(n * 7), people[n % 2]!, null, null, null, "signed in", "ok", "sign-in");
+    const activity = db.prepare(`INSERT INTO action_ledger(at,actor,repo,task_id,run_id,action,outcome,source,detail)
+      SELECT ?, 'worker-1', r.repo, r.external_id, b.id, 'check finished', 'passed', 'work', ?
+      FROM run b JOIN task_ref r ON r.id = b.task_ref WHERE b.id = ?`);
+    const suites = Array.from({ length: 24 }, (_, i) => ({ name: "receipt calculation " + i, passed: i + 10, failed: 0, duration: i * 80 }));
+    for (let n = 0; n < (options.busy ? 57_000 : 6_000); n++) {
+      if (options.busy && n % 5 !== 0) {
+        activity.run(at(n), JSON.stringify({ suites, head: digest("candidate " + n) }), 1 + n % counts.runs);
+        counts.ledger++;
+      } else if (n % 3 === 0) record(at(n * 7), people[n % 2]!, null, null, null, "signed in", "ok", "sign-in");
       else record(at(n * 7), people[n % 2]!, repos[n % repos.length]!, `wt-${String(total - 1 - (n % Math.min(900, total))).padStart(5, "0")}`, null, "console request", "accepted", "request");
     }
   });
 
   // ---- the measured result: a three-version family, current build Ready, made through the store's own writers ----
-  const resultTask = seedResultFamily(store, evidenceRoot, repos[0]!, alex.token, random, counts);
+  if (options.busy) for (const history of histories) {
+    seedResultFamily(store, evidenceRoot, repos[0]!, alex.token, random, counts, history.versions, history);
+  }
+  const resultTask = seedResultFamily(store, evidenceRoot, repos[0]!, alex.token, random, counts, options.resultVersions);
 
   // ---- a probe task in sam's project: a live-room change moves its state ----
   const probeTask = "wt-probe";
@@ -401,17 +413,18 @@ export function seedWireWorld(store: Store, root: string, options: { tasks?: num
 /** The measured result: an original whose build failed its check, a first revision sent back, and a second revision whose
  * build is Ready (passing check, verified proof). Returns the family's root id. */
 function seedResultFamily(store: Store, evidenceRoot: string, repo: string, token: string, random: () => number,
-  counts: WireWorld["counts"]): string {
+  counts: WireWorld["counts"], size = 3, history?: History): string {
   const acceptance: AcceptanceCriterion[] = [
     { id: "c1", statement: "Line totals round per the region's rule (half-up in the US, banker's in the EU).", how: null, evidence: ["check"] },
     { id: "c2", statement: "The receipt total equals the sum of the rounded lines plus tax.", how: null, evidence: ["check"] },
     { id: "c3", statement: "The change touches only the receipts and tax modules and their tests.", how: null, evidence: ["changed-path"] },
   ];
-  const versions = [RESULT_TASK, `${RESULT_TASK}-r1`, `${RESULT_TASK}-r2`];
+  const root = history ? "history-" + history.runs : RESULT_TASK;
+  const versions = Array.from({ length: size }, (_, i) => i === 0 ? root : `${root}-r${i}`);
   let previous: string | null = null;
   let lastRun = 0;
   versions.forEach((id, index) => {
-    const minutes = 600 - index * 180;
+    const minutes = 240 + (size - 1 - index) * 180;
     store.createTask({ id, title: "Fix the receipt rounding drift" }, atDate(minutes));
     const refId = store.refFor("built-in", id).id;
     if (previous !== null) {
@@ -427,12 +440,16 @@ function seedResultFamily(store: Store, evidenceRoot: string, repo: string, toke
     if (!approved.ok) throw Error(`wire world: approve ${id}: ${approved.reason}`);
     const route = store.routeAuthorityFor(refId, "builder");
     if (route === null || !route.ok) throw Error(`wire world: route ${id}`);
+    if (history && !index) {
+      priorAttempts(store, history, id, repo, refId, atDate(minutes - 5));
+      counts.runs += history.runs - size - history.reviews;
+    }
     const runId = store.startRun({ taskRef: refId, leaseId: `wire-${id}`, runner: "worker-1", branch: `toolroll/${id}`, worktree: `/build-box/checkouts/${id}`, route: route.stamp, now: atDate(minutes - 5) });
     counts.runs++;
     const base = digest(`result base ${index}`).slice(0, 40), head = digest(`result head ${index}`).slice(0, 40);
     store.stampRun(runId, { scopeDigest: filed.digest, baseRevision: base });
-    store.recordOutcomeFacts(runId, { headRevision: head, handoff: index === 2 ? "Line totals now round per region before tax; added 18 cases across USD, EUR and JPY." : "Rounded line totals before tax." });
-    const ready = index === 2;
+    store.recordOutcomeFacts(runId, { headRevision: head, handoff: index === size - 1 ? "Line totals now round per region before tax; added 18 cases across USD, EUR and JPY." : "Rounded line totals before tax." });
+    const ready = index === size - 1;
     const shape = diffOf(random, ready ? 24 : 6, ready ? 3 : 2);
     const when = atDate(minutes - 20);
     const keep = (kind: "terminal-diff" | "diff-stat" | "check-log", name: string, body: Buffer, capture: string) => {
@@ -452,8 +469,12 @@ function seedResultFamily(store: Store, evidenceRoot: string, repo: string, toke
     store.saveProofVerdict(runId, ready ? "verified" : "short", ready ? [] : ["the project check failed (exit 1)"], when, matrix as never, ready ? "verified" : "short");
     store.finishRun(runId, ready ? { outcome: "built", committed: true, now: when } : { outcome: "failed", reason: "check", now: when });
     store.setTaskState(id, ready ? "done" : "failed", when);
+    if (history?.reviews) {
+      reviewedBuild(store, root, id, repo, refId, runId, head, filed.digest, versions[index + 1], when.toISOString());
+      counts.runs++;
+    }
     previous = id;
     lastRun = runId;
   });
-  return RESULT_TASK;
+  return root;
 }

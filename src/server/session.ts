@@ -1,6 +1,7 @@
 /** Browser sessions and the signed-in caller of a request. */
 import { type ChatDraft } from "../converse.js";
 import { type Principal } from "../operate-remote.js";
+import { resultReaderOf } from "../work-reads.js";
 import { type Store } from "../store.js";
 import { type Authority } from "../local-owner.js";
 import { createHash } from "node:crypto";
@@ -168,12 +169,12 @@ export class PersistentSessions extends Map<string, Session> {
     if (!this.db.updateWebSession({ idHash: PersistentSessions.hash(id), lastSeen: session.lastSeen, project: session.project, projectRevision: session.projectRevision, ssoAt: session.sso?.at ?? null })) super.delete(id);
   }
   /** Whether this exact session is still saved in the database (ended from another process, it isn't): read at the act. */
-  savedNow(session: Session): boolean { const hash = this.hashOf(session); return hash !== null && this.db.webSession(hash) !== null; }
+  savedNow(session: Session): boolean { const hash = this.hashOf(session); return hash !== null && resultReaderOf(this.db).webSession(hash) !== null; }
   /** Whether this cookie's session is still saved (one ended in another process is not). */
-  stillSaved(id: string): boolean { return this.db.webSession(PersistentSessions.hash(id)) !== null; }
+  stillSaved(id: string): boolean { return resultReaderOf(this.db).webSession(PersistentSessions.hash(id)) !== null; }
   /** A cookie from before a restart, if its session is still kept. */
   load(id: string): Session | null {
-    const row = this.db.webSession(PersistentSessions.hash(id));
+    const row = resultReaderOf(this.db).webSession(PersistentSessions.hash(id));
     if (row === null) return null;
     const session: Session = { name: row.account, csrf: row.csrf, role: row.role, generation: row.generation, createdAt: row.createdAt, lastSeen: row.lastSeen, sawBoardAt: null,
       project: row.project, projectRevision: row.projectRevision, agent: row.agent, address: row.address, ...(row.ssoAt === null ? {} : { sso: { at: row.ssoAt } }),

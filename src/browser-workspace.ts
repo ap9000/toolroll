@@ -2020,7 +2020,7 @@ export type BrowserSignIn = { provider: string; title: string; command: string; 
 
 /** Safe inside a script[type=application/json] element. JSON escaping alone
  * does not stop the HTML parser from closing that element at </script>. */
-const BROWSER_CREW_LIMIT = 40;
+export const BROWSER_CREW_LIMIT = 40;
 export type BrowserCrewOptions = { evidenceRoot?: string; limit?: number; project?: string | null };
 
 /** A bounded recent family list. The caller supplies its already admitted

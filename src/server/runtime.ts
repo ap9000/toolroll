@@ -236,6 +236,7 @@ export interface ServerRuntime {
 }
 
 export type TaskPageExtras = {
+  loaded?: import("./result-page.js").ResultFamily;
   tab?: BrowserTaskTab;
   result?: { selected: NonNullable<BrowserResultView["selected"]>; current: boolean } | null;
   admissible?: ReadonlySet<number>;

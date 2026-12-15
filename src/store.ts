@@ -1,3 +1,4 @@
+import { resultRowsOf } from "./sqlite-telemetry.js";
 import { queueSlot } from "./lead-queue-order.js";
 import { hostedLeaseHeld, isEngineOwnedHost, runOccupancyProblem } from "./host-custody.js";
 import { CHECK_RECOVERY_HELD, readCheckRecoveryHoldsForTaskRef } from "./check-recovery-hold.js";
@@ -2224,7 +2225,7 @@ export class Store {
     );
   }
 
-  getTask(id: string): Task | null { return this.mapOne("SELECT * FROM task WHERE id = ?", readTask, id); }
+  getTask(id: string): Task | null { return decodeRow(resultRowsOf(this)?.tasks.get(id), () => this.getOne("SELECT * FROM task WHERE id = ?", id), readTask); }
 
   /** Oldest first, so a list reads in the order the work was thought of. */
   listTasks(state?: TaskState): Task[] {
@@ -2829,7 +2830,7 @@ export class Store {
   }
 
   /** The reference if it exists — a read that never creates, for surfaces that only look. */
-  lookupRef(taskId: string): TaskRef | null { return this.mapOne("SELECT * FROM task_ref WHERE backend = ? AND external_id = ?", readTaskRef, BUILT_IN, taskId); }
+  lookupRef(taskId: string): TaskRef | null { return decodeRow(resultRowsOf(this)?.byTask.get(taskId), () => this.getOne("SELECT * FROM task_ref WHERE backend = ? AND external_id = ?", BUILT_IN, taskId), readTaskRef); }
 
   /** Whether this task is one we created, as recorded — not as asserted. */
   originOf(backend: string, externalId: string): TaskOrigin {
@@ -3797,7 +3798,7 @@ export class Store {
    * coordinator quarantine's one question (MCP spec v6). */
   scopeSealed(taskId: string): boolean { const row = this.getOne("SELECT 1 AS hit FROM task_scope WHERE task_id = ? AND approved_at IS NOT NULL AND approved_digest = digest", taskId); return row !== undefined; }
 
-  getScope(taskId: string): Scope | null { return this.mapOne("SELECT * FROM task_scope WHERE task_id = ?", (row) => sealedAs(this, readScope(row)), taskId); }
+  getScope(taskId: string): Scope | null { return decodeRow(resultRowsOf(this)?.scopes.get(taskId), () => this.getOne("SELECT * FROM task_scope WHERE task_id = ?", taskId), (row) => sealedAs(this, readScope(row))); }
 
   /**
    * The mode-approval belt, as ONE question every consumer asks the same
@@ -5374,7 +5375,7 @@ export class Store {
     });
   }
 
-  liveVerifyCommand(repo: string): VerifyCommand | null { return this.mapOne("SELECT * FROM verify_command WHERE repo = ? AND revoked_at IS NULL", readVerifyCommand, repo); }
+  liveVerifyCommand(repo: string): VerifyCommand | null { return decodeRow(resultRowsOf(this)?.commands.get(repo), () => this.getOne("SELECT * FROM verify_command WHERE repo = ? AND revoked_at IS NULL", repo), readVerifyCommand); }
 
   clearVerifyCommand(repo: string, by: string, now: Date): boolean {
     const done = this.runSql("UPDATE verify_command SET revoked_at = ?, revoked_by = ? WHERE repo = ? AND revoked_at IS NULL", now.toISOString(), by, repo);
@@ -5395,7 +5396,7 @@ export class Store {
                   reasons_json = excluded.reasons_json, decided_at = excluded.decided_at, matrix_json = excluded.matrix_json, machine_verdict = COALESCE(excluded.machine_verdict, proof_verdict.machine_verdict)`, runId, verdict, JSON.stringify(reasons), now.toISOString(), matrix.length === 0 ? null : JSON.stringify(matrix), machineVerdict ?? null);
   }
 
-  proofVerdictFor(runId: number): ProofVerdictRow | null { return this.mapOne("SELECT * FROM proof_verdict WHERE run = ?", (row) => readProofVerdict(row as Record<string, unknown>), runId); }
+  proofVerdictFor(runId: number): ProofVerdictRow | null { return decodeRow(resultRowsOf(this)?.verdicts.get(runId), () => this.getOne("SELECT * FROM proof_verdict WHERE run = ?", runId), (row) => readProofVerdict(row as Record<string, unknown>)); }
 
   /** Every verdict for a batch of runs, keyed by run id — the board and
    * `/done` read many rows at once and must not pay an N+1 for this. */
@@ -5418,7 +5419,8 @@ export class Store {
   }
 
   proofAcceptance(runId: number): ProofAcceptanceRow | null {
-    const row = this.getOne("SELECT * FROM proof_acceptance WHERE run = ?", runId);
+    const saved = resultRowsOf(this)?.acceptances.get(runId);
+    const row = saved ? saved[0] : this.getOne("SELECT * FROM proof_acceptance WHERE run = ?", runId);
     if (row === undefined) return null;
     const r = row as Record<string, unknown>;
     return { run: Number(r["run"]), approver: String(r["approver"]), note: r["note"] === null ? null : String(r["note"]), acceptedAt: String(r["accepted_at"]) };
@@ -5844,14 +5846,14 @@ export class Store {
   reviewRetryStateOf(sourceRunId: number): ReviewRetryState | null {
     const source = this.getRun(sourceRunId);
     if (source === null || source.role === "reviewer") return null;
-    const attempts = this.mapAll(`SELECT run.id, run.review_attempt AS attempt, run.outcome, run.reason, run.runner, run.provider, run.model, run.started_at, run.finished_at, (SELECT rr.id FROM review_request rr WHERE
-                                   rr.reviewer_run = run.id ORDER BY rr.id LIMIT 1) AS request FROM run WHERE run.parent_run = ? AND run.role = 'reviewer' AND run.review_attempt IS NOT NULL ORDER BY run.review_attempt, run.id`, row => ({
+    const attempts = (resultRowsOf(this)?.attempts.get(sourceRunId) ?? this.getAll(reviewAttemptsSql(false), sourceRunId)).map(row => ({
                                                           runId: Number(row["id"]), attempt: Number(row["attempt"]), outcome: (optStr(row["outcome"])) as Run["outcome"],
                                                           reason: optStr(row["reason"]), runner: String(row["runner"]), provider: String(row["provider"]),
                                                           model: optStr(row["model"]), startedAt: String(row["started_at"]), finishedAt: optStr(row["finished_at"]),
                                                           requestId: optNum(row["request"]),
-                                                        }), sourceRunId);
-    const openRow = this.getOne("SELECT id, requested_by, basis, origin, requested_at FROM review_request WHERE run = ? AND consumed_at IS NULL ORDER BY id LIMIT 1", sourceRunId) as Record<string, unknown> | undefined;
+                                                        }));
+    const requests = resultRowsOf(this)?.requests.get(sourceRunId);
+    const openRow = requests ? requests[0] : this.getOne("SELECT id, requested_by, basis, origin, requested_at FROM review_request WHERE run = ? AND consumed_at IS NULL ORDER BY id LIMIT 1", sourceRunId) as Record<string, unknown> | undefined;
     const openRequest =
       openRow === undefined
         ? null
@@ -6518,7 +6520,8 @@ export class Store {
     const text = (value: unknown) => typeof value === "string" && value !== "" ? value : null;
     let id: string | null = taskId;
     for (let hop = 0; id !== null && hop < 20; hop++) {
-      const row = this.getOne("SELECT request, kind, route, component, source_at FROM youiyoux_request WHERE task_id = ?", id);
+      const origins = resultRowsOf(this)?.origins.get(id);
+      const row = origins ? origins[0] : this.getOne("SELECT request, kind, route, component, source_at FROM youiyoux_request WHERE task_id = ?", id);
       if (row !== undefined) return { request: String(row["request"]), kind: row["kind"] === "options" ? "options" : "change", route: text(row["route"]), component: text(row["component"]), at: text(row["source_at"]) };
       id = this.lookupRef(id)?.revisionOf ?? null;
     }
@@ -6807,16 +6810,15 @@ export class Store {
    * one descendant query rooted at its proven ancestor. No fleet listing,
    * no per-card materialization of unrelated tasks, no historical writes. */
   taskFamilyOf(taskId: string, admitted: readonly string[] | null, includeUnplaced: boolean): TaskFamily | null {
-    const point = this.db.prepare(`SELECT task.*, child.id AS ref_id, child.repo, child.revision_of, parent.id AS parent_ref, source_run.task_ref AS source_ref FROM task_ref child JOIN task ON task.id = child.external_id LEFT
-                                    JOIN task_ref parent ON parent.backend = child.backend AND parent.external_id = child.revision_of AND parent.repo IS child.repo LEFT JOIN artifact brief ON brief.id =
-                                    child.revision_brief_artifact AND brief.kind = 'revision-brief' LEFT JOIN run source_run ON source_run.id = brief.run WHERE child.backend = ? AND child.external_id = ? AND ((child.repo IS NULL
-                                    AND ? = 1) OR (child.repo IS NOT NULL AND (? = 1 OR child.repo IN (${(admitted ?? []).map(() => "?").join(",")}))))`);
+    const members = resultRowsOf(this)?.ancestry.find(one => one.unplaced === includeUnplaced &&
+      (admitted === null ? one.repos === null : one.repos?.length === admitted.length && admitted.every((repo, i) => repo === one.repos?.[i])))?.rows;
+    const point = this.db.prepare(familyMemberSql(admitted));
     const seen = new Set<string>();
     let cursor = taskId;
     let first: Record<string, unknown> | undefined;
     let root: Record<string, unknown> | undefined;
     while (seen.size < 64 && !seen.has(cursor)) {
-      const row = point.get(BUILT_IN, cursor, includeUnplaced ? 1 : 0, admitted === null ? 1 : 0, ...(admitted ?? []));
+      const row = members?.has(cursor) ? members.get(cursor)?.[0] : point.get(BUILT_IN, cursor, includeUnplaced ? 1 : 0, admitted === null ? 1 : 0, ...(admitted ?? []));
       if (row === undefined) break;
       first ??= row;
       seen.add(cursor);
@@ -7014,7 +7016,7 @@ export class Store {
   /** The chain-attempt row that drafted a given task, if it IS a repair
    * draft — the trigger's own way to find "what chain, and what attempt
    * number, does this task continue" without walking task_ref.revision_of. */
-  repairChainForDraft(draftTaskId: string): RepairChainRow | null { return this.mapOne("SELECT * FROM repair_chain WHERE draft_task = ?", (row) => readRepairChain(row as Record<string, unknown>), draftTaskId); }
+  repairChainForDraft(draftTaskId: string): RepairChainRow | null { return decodeRow(resultRowsOf(this)?.drafts.get(draftTaskId), () => this.getOne("SELECT * FROM repair_chain WHERE draft_task = ?", draftTaskId), (row) => readRepairChain(row as Record<string, unknown>)); }
 
   /**
    * Record a chain stop that never produced a draft — the one edge case
@@ -7029,7 +7031,7 @@ export class Store {
   /** Every attempt in a chain rooted at one original task, in attempt order
    * — the attempt-cap count, the no-progress comparison, and the one
    * inbox item's trajectory all read this. */
-  repairChainForRoot(rootTask: string): RepairChainRow[] { return this.mapAll("SELECT * FROM repair_chain WHERE root_task = ? ORDER BY attempt ASC", row => readRepairChain(row as Record<string, unknown>), rootTask); }
+  repairChainForRoot(rootTask: string): RepairChainRow[] { return (resultRowsOf(this)?.repairs.get(rootTask) ?? this.getAll("SELECT * FROM repair_chain WHERE root_task = ? ORDER BY attempt ASC", rootTask)).map(row => readRepairChain(row as Record<string, unknown>)); }
 
   /** Settle a chain attempt exactly once — the four stops (attempts-spent,
    * no-progress, integrity-refused) and the happy path (resolved) all
@@ -7193,6 +7195,8 @@ export class Store {
   }
 
   currentLiveLease(taskRef: number, now: Date): string | null {
+    const page = resultRowsOf(this);
+    if (page?.at === now.toISOString() && page.leases.has(taskRef)) return optStr(page.leases.get(taskRef)?.[0]?.["lease_id"]);
     return this.mapOne(`SELECT lease_id FROM claim WHERE task_ref = ? AND released_at IS NULL AND expires_at > ? AND lease_generation = ( SELECT MAX(newest.lease_generation) FROM claim AS newest WHERE newest.task_ref = claim.task_ref )`, (live) => String(live["lease_id"]), taskRef, now.toISOString());
   }
 
@@ -7705,7 +7709,7 @@ export class Store {
 
   /** One phase's configured agent at one scope, or null. */
   phaseConfig(scope: string, phase: string): { provider: string; model: string | null; updatedAt: string; updatedBy: string } | null {
-    return this.mapOne("SELECT * FROM phase_config WHERE scope = ? AND phase = ?", (row) => ({ provider: String(row["provider"]), model: optStr(row["model"]), updatedAt: String(row["updated_at"]), updatedBy: String(row["updated_by"]) }), scope, phase);
+    return decodeRow(resultRowsOf(this)?.phases.get(scope)?.filter(row => row["phase"] === phase), () => this.getOne("SELECT * FROM phase_config WHERE scope = ? AND phase = ?", scope, phase), (row) => ({ provider: String(row["provider"]), model: optStr(row["model"]), updatedAt: String(row["updated_at"]), updatedBy: String(row["updated_by"]) }));
   }
 
   listPhaseConfig(scope: string): { phase: string; provider: string; model: string | null; updatedAt: string; updatedBy: string }[] {
@@ -7744,7 +7748,7 @@ export class Store {
    * Read by the routing policy only — a phase_config row stays the routine
    * tier, so every pre-v47 resolution is untouched. */
   phaseTierConfig(scope: string, phase: string, tier: "light" | "strong"): { provider: string; model: string | null; updatedAt: string; updatedBy: string } | null {
-    return this.mapOne("SELECT * FROM phase_tier_config WHERE scope = ? AND phase = ? AND tier = ?", (row) => ({ provider: String(row["provider"]), model: optStr(row["model"]), updatedAt: String(row["updated_at"]), updatedBy: String(row["updated_by"]) }), scope, phase, tier);
+    return decodeRow(resultRowsOf(this)?.tiers.get(scope)?.filter(row => row["phase"] === phase && row["tier"] === tier), () => this.getOne("SELECT * FROM phase_tier_config WHERE scope = ? AND phase = ? AND tier = ?", scope, phase, tier), (row) => ({ provider: String(row["provider"]), model: optStr(row["model"]), updatedAt: String(row["updated_at"]), updatedBy: String(row["updated_by"]) }));
   }
 
   listPhaseTierConfig(scope: string): { phase: string; tier: "light" | "strong"; provider: string; model: string | null; updatedAt: string; updatedBy: string }[] {
@@ -7778,7 +7782,7 @@ export class Store {
 
   /** A tier's candidates on other providers at a scope, in provider order (sized routing). */
   phaseTierAlternates(scope: string, phase: string, tier: CandidateTier): { provider: string; model: string; updatedAt: string; updatedBy: string }[] {
-    return this.mapAll("SELECT * FROM phase_tier_alternate WHERE scope = ? AND phase = ? AND tier = ?", row => ({ provider: String(row["provider"]), model: String(row["model"]), updatedAt: String(row["updated_at"]), updatedBy: String(row["updated_by"]) }), scope, phase, tier)
+    return (resultRowsOf(this)?.alternates.get(scope)?.filter(row => row["phase"] === phase && row["tier"] === tier) ?? this.getAll("SELECT * FROM phase_tier_alternate WHERE scope = ? AND phase = ? AND tier = ?", scope, phase, tier)).map(row => ({ provider: String(row["provider"]), model: String(row["model"]), updatedAt: String(row["updated_at"]), updatedBy: String(row["updated_by"]) }))
       .sort((a, b) => PROVIDER_ID_LIST.indexOf(a.provider as ProviderId) - PROVIDER_ID_LIST.indexOf(b.provider as ProviderId));
   }
 
@@ -9566,9 +9570,8 @@ export class Store {
   latestBranchBaseMovesForRefs(taskRefs: readonly number[]): Map<string, { from: string; to: string; afterRun: number; movedAt: string }> {
     const out = new Map<string, { from: string; to: string; afterRun: number; movedAt: string }>();
     if (taskRefs.length === 0) return out;
-    const placeholders = taskRefs.map(() => "?").join(", ");
     const rows = this.mapAll(
-      `SELECT task_ref, branch, from_rev, to_rev, after_run, moved_at FROM branch_base_move WHERE task_ref IN (${placeholders}) ORDER BY id DESC`,
+      `SELECT task_ref, branch, from_rev, to_rev, after_run, moved_at FROM branch_base_move WHERE task_ref IN (SELECT value FROM json_each(?)) ORDER BY id DESC`,
       (row) => ({
         taskRef: Number(row["task_ref"]),
         branch: String(row["branch"]),
@@ -9577,7 +9580,7 @@ export class Store {
         afterRun: Number(row["after_run"]),
         movedAt: String(row["moved_at"]),
       }),
-      ...taskRefs,
+      JSON.stringify(taskRefs),
     );
     for (const row of rows) {
       const key = `${row.taskRef}\0${row.branch}`;
@@ -9638,7 +9641,7 @@ export class Store {
    * id and title — what `peek` watches. An orphaned null-outcome run (a
    * crashed worker's) is the reconciler's, not a pane. */
   liveRuns(now: Date): (Run & { taskId: string; title: string; repo: string | null })[] {
-    return this.mapAll(`SELECT run.*, task_ref.external_id AS task_id, task_ref.repo AS task_repo, task.title AS task_title FROM run JOIN task_ref ON task_ref.id = run.task_ref LEFT JOIN task ON task_ref.backend = ?
+    return this.mapAll(`SELECT run.*, task_ref.external_id AS task_id, task_ref.repo AS task_repo, task.title AS task_title FROM run INDEXED BY work_unfinished JOIN task_ref ON task_ref.id = run.task_ref LEFT JOIN task ON task_ref.backend = ?
                          AND task.id = task_ref.external_id WHERE run.outcome IS NULL AND EXISTS (SELECT 1 FROM claim WHERE claim.lease_id = run.lease_id AND claim.released_at IS NULL AND claim.expires_at > ?) ORDER BY
                          run.id`, row => ({
                                       ...readRun(row as Record<string, unknown>), taskId: String(row["task_id"]),
@@ -9647,7 +9650,7 @@ export class Store {
                                     }), BUILT_IN, now.toISOString());
   }
 
-  getRun(id: number): Run | null { return this.mapOne("SELECT * FROM run WHERE id = ?", readRun, id); }
+  getRun(id: number): Run | null { return decodeRow(resultRowsOf(this)?.byRun.get(id), () => this.getOne("SELECT * FROM run WHERE id = ?", id), readRun); }
 
   /**
    * The instant before the provider process spawns, stamped by the gateway
@@ -10295,7 +10298,7 @@ export class Store {
 
   /** A run's recorded check summary, or null for a run recorded before summaries existed. */
   runCheckFor(id: number): RunCheck | null {
-    return this.mapOne("SELECT status, exit_code, suites_json FROM run_check WHERE run = ? AND status IS NOT NULL", (row) => ({ status: String(row["status"]) as RunCheck["status"], exitCode: wholeNumber(row["exit_code"]), suites: checkSuitesOf(row["suites_json"]) }), id);
+    return decodeRow(resultRowsOf(this)?.checks.get(id), () => this.getOne("SELECT status, exit_code, suites_json FROM run_check WHERE run = ? AND status IS NOT NULL", id), (row) => ({ status: String(row["status"]) as RunCheck["status"], exitCode: wholeNumber(row["exit_code"]), suites: checkSuitesOf(row["suites_json"]) }));
   }
 
   /** Every attempt since a moment, task ids attached — the overnight, as data. */
@@ -10318,7 +10321,7 @@ export class Store {
 
   /** Newest first, because the question is almost always "what just happened". */
   runsFor(taskRef: number): Run[] {
-    return this.mapAll("SELECT run.*, s.billing AS spend_billing, s.microusd AS spend_microusd FROM run LEFT JOIN run_spend s ON s.run = run.id WHERE run.task_ref = ? ORDER BY run.id DESC", readRun, taskRef);
+    return (resultRowsOf(this)?.runs.get(taskRef) ?? this.getAll("SELECT run.*, s.billing AS spend_billing, s.microusd AS spend_microusd FROM run LEFT JOIN run_spend s ON s.run = run.id WHERE run.task_ref = ? ORDER BY run.id DESC", taskRef)).map(readRun);
   }
 
   /** One page of runs, newest first, strictly before the cursor — id order. */
@@ -10553,7 +10556,7 @@ export class Store {
   }
 
   /** Every decision this task's runs ever raised, newest first — one task page's worth. */
-  decisionsForTask(taskRef: number): Decision[] { return this.mapAll("SELECT decision.* FROM decision JOIN run ON run.id = decision.run WHERE run.task_ref = ? ORDER BY decision.id DESC", readDecision, taskRef); }
+  decisionsForTask(taskRef: number): Decision[] { return (resultRowsOf(this)?.decisions.get(taskRef) ?? this.getAll("SELECT decision.* FROM decision JOIN run ON run.id = decision.run WHERE run.task_ref = ? ORDER BY decision.id DESC", taskRef)).map(readDecision); }
 
   countUnansweredScoped(repo: string | null): number {
     const scope = repoAdmissionSql(repo);
@@ -11116,7 +11119,7 @@ export class Store {
    */
   artifactForRun(runId: number, artifactId: number): Artifact | null { return this.mapOne("SELECT * FROM artifact WHERE run = ? AND id = ?", readArtifact, runId, artifactId); }
 
-  artifactsFor(run: number): Artifact[] { return this.mapAll("SELECT * FROM artifact WHERE run = ? ORDER BY id", readArtifact, run); }
+  artifactsFor(run: number): Artifact[] { return (resultRowsOf(this)?.artifacts.get(run) ?? this.getAll("SELECT * FROM artifact WHERE run = ? ORDER BY id", run)).map(readArtifact); }
 
   /**
    * Attach evidence to a decision — refused unless both belong to the same
@@ -11665,7 +11668,7 @@ export class Store {
   /** Work the publisher still owes, oldest first — crash-retryable by construction. */
   pendingPublications(): Publication[] { return this.mapAll("SELECT * FROM publication WHERE state IN ('intended','pushed') ORDER BY id", readPublication); }
 
-  publicationForRun(run: number): Publication | null { return this.mapOne("SELECT * FROM publication WHERE run = ?", readPublication, run); }
+  publicationForRun(run: number): Publication | null { return decodeRow(resultRowsOf(this)?.publications.get(run), () => this.getOne("SELECT * FROM publication WHERE run = ?", run), readPublication); }
 
   markPublicationPushed(id: number, now: Date): void { this.runSql("UPDATE publication SET state = 'pushed', updated_at = ? WHERE id = ? AND state = 'intended'", now.toISOString(), id); }
 
@@ -13103,7 +13106,7 @@ export class Store {
 
   /** A task_ref by its row id: the external id and repo — for decisions, which hang off runs. */
   refById(id: number): { id: number; externalId: string; repo: string | null } | null {
-    return this.mapOne("SELECT id, external_id, repo FROM task_ref WHERE id = ? AND backend = ?", (row) => ({ id: Number(row["id"]), externalId: String(row["external_id"]), repo: optStr(row["repo"]) }), id, BUILT_IN);
+    return decodeRow(resultRowsOf(this)?.references.get(id), () => this.getOne("SELECT id, external_id, repo FROM task_ref WHERE id = ? AND backend = ?", id, BUILT_IN), (row) => ({ id: Number(row["id"]), externalId: String(row["external_id"]), repo: optStr(row["repo"]) }));
   }
 
   // ---- coordinator proposals (mate arc v3) --------------------------------
@@ -13618,7 +13621,7 @@ export class Store {
   // ---- safe task stop and resume (v52) -------------------------------------
 
   /** The stop recorded against exactly this run, if any. */
-  stopOf(runId: number): RunStop | null { return this.mapOne("SELECT * FROM run_stop WHERE run = ?", readRunStop, runId); }
+  stopOf(runId: number): RunStop | null { return decodeRow(resultRowsOf(this)?.stop.get(runId), () => this.getOne("SELECT * FROM run_stop WHERE run = ?", runId), readRunStop); }
 
   /**
    * The run ids one exact attempt OWNS (v52): the run itself plus every
@@ -13629,7 +13632,7 @@ export class Store {
    * own attempt and inherits nothing.
    */
   ownedRunsOf(runId: number): number[] {
-    return this.mapAll(`WITH RECURSIVE owned(id, lease_id) AS ( SELECT id, lease_id FROM run WHERE id = ? UNION ALL SELECT r.id, r.lease_id FROM run r JOIN owned o ON r.parent_run = o.id WHERE r.lease_id = o.lease_id ) SELECT id FROM owned ORDER BY id`, row => Number(row["id"]), runId);
+    return (resultRowsOf(this)?.owned.get(runId) ?? this.getAll(ownedRunsSql(false), runId)).map(row => Number(row["id"]));
   }
 
   /**
@@ -13749,7 +13752,7 @@ export class Store {
       const run = this.getRun(id)!;
       if (run.outcome === null) return fact(id, "open", `run #${id} is still open`);
       if (ownedProcessCount(runOwnerTag(this, id)) > 0) return fact(id, "alive", `run #${id} still has an owned subprocess`);
-      const witnesses = this.getAll("SELECT * FROM run_process WHERE run = ? ORDER BY id", id);
+      const witnesses = resultRowsOf(this)?.processes.get(id)?.slice() ?? this.getAll("SELECT * FROM run_process WHERE run = ? ORDER BY id", id);
       const here = storeMachine(this.db);
       let incompleteSpawn = false;
       if (run.providerStartedAt !== null && witnesses.length === 0 && !this.processesSummarized(id)) {
@@ -14242,7 +14245,7 @@ export class Store {
   }
 
   /** Every stop recorded on a task, newest request first. */
-  stopsForTask(taskRef: number): RunStop[] { return this.mapAll("SELECT * FROM run_stop WHERE task_ref = ? ORDER BY requested_at DESC, run DESC", readRunStop, taskRef); }
+  stopsForTask(taskRef: number): RunStop[] { return (resultRowsOf(this)?.stops.get(taskRef) ?? this.getAll("SELECT * FROM run_stop WHERE task_ref = ? ORDER BY requested_at DESC, run DESC", taskRef)).map(readRunStop); }
 
   // ---- quota ---------------------------------------------------------------
 
@@ -19574,4 +19577,38 @@ export function waitUntilLandedReason(
     case "cycle":
       return `${subject} names "${blocker}", which already waits on this task — that would be a cycle`;
   }
+}
+
+/** Point and family reads use identical placement and revision evidence. */
+export function familyMemberSql(admitted: readonly string[] | null, many = false): string {
+  return `SELECT task.*, child.id AS ref_id, child.repo, child.revision_of, parent.id AS parent_ref, source_run.task_ref AS source_ref
+    FROM task_ref child JOIN task ON task.id = child.external_id
+    LEFT JOIN task_ref parent ON parent.backend = child.backend AND parent.external_id = child.revision_of AND parent.repo IS child.repo
+    LEFT JOIN artifact brief ON brief.id = child.revision_brief_artifact AND brief.kind = 'revision-brief'
+    LEFT JOIN run source_run ON source_run.id = brief.run
+    WHERE child.backend = ? AND child.external_id ${many ? "IN (SELECT value FROM json_each(?))" : "= ?"}
+      AND ((child.repo IS NULL AND ? = 1) OR (child.repo IS NOT NULL AND (? = 1 OR child.repo IN (${(admitted ?? []).map(() => "?").join(",")}))))`;
+}
+
+export function reviewAttemptsSql(many: boolean): string {
+  return `SELECT run.parent_run, run.id, run.review_attempt AS attempt, run.outcome, run.reason, run.runner, run.provider,
+      run.model, run.started_at, run.finished_at,
+      (SELECT rr.id FROM review_request rr WHERE rr.reviewer_run = run.id ORDER BY rr.id LIMIT 1) AS request
+    FROM run WHERE run.parent_run ${many ? "IN (SELECT value FROM json_each(?))" : "= ?"}
+      AND run.role = 'reviewer' AND run.review_attempt IS NOT NULL ORDER BY run.review_attempt, run.id`;
+}
+
+export function ownedRunsSql(many: boolean): string {
+  return `WITH RECURSIVE owned(root, id, lease_id) AS (
+    SELECT id, id, lease_id FROM run WHERE id ${many ? "IN (SELECT value FROM json_each(?))" : "= ?"}
+    UNION ALL
+    SELECT o.root, r.id, r.lease_id FROM run r JOIN owned o ON r.parent_run = o.id WHERE r.lease_id = o.lease_id
+  ) SELECT root, id FROM owned ORDER BY id`;
+}
+
+
+function decodeRow<T>(rows: readonly Record<string, unknown>[] | undefined, read: () => Record<string, unknown> | undefined,
+  decode: (row: Record<string, unknown>) => T): T | null {
+  const row = rows === undefined ? read() : rows[0];
+  return row === undefined ? null : decode(row);
 }

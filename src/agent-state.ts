@@ -193,7 +193,7 @@ export function projectStates(store: Store, access: WorkSummaryAccess, account: 
   // A card's visit began when it entered its stage (its newest arrival there): fixed for the visit, unlike updated_at.
   const namedCards = store.handle.prepare(`SELECT c.id, c.stage, c.entry, COALESCE((SELECT MAX(e.at) FROM flow_event e WHERE e.card = c.id AND e.to_stage = c.stage), c.created_at) AS entered_at
     FROM flow_card c WHERE c.flow = ? AND c.state = 'active' AND c.stage IN (SELECT value FROM json_each(?)) ORDER BY entered_at DESC, c.id DESC LIMIT ?`);
-  for (const flow of store.listFlows(repos)) {
+  for (const flow of reader.listFlows(repos)) {
     const definition = flowDefinitionOf(flow);
     if (definition === null) continue;
     const zones = definition.stages.filter(one => one.kind === "approval" || one.kind === "choose").map(one => one.id);

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { openStore, type Store } from './store.js';
 import { fakePid } from '../test/fake-pid.js';
 import { addApprover } from './scope.js';
-import { prepareWorkspaceRevision, statementEffect, trackWorkspaceWrites, witnessLocator, WORKSPACE_PLACEMENT_KEY, type WorkspaceRevision } from './workspace-revision.js';
+import { workspaceRevisionOf, prepareWorkspaceRevision, statementEffect, trackWorkspaceWrites, witnessLocator, WORKSPACE_PLACEMENT_KEY, type WorkspaceRevision } from './workspace-revision.js';
 
 const NOW = new Date('2026-09-21T12:00:00.000Z');
 const at = (ms: number): string => new Date(NOW.getTime() + ms).toISOString();
@@ -308,4 +308,14 @@ test('a placement write outside a transaction commits in one transaction with bo
     tracked.prepare("UPDATE task SET title = ? WHERE id = 'task'").run('Plain');
     expect(ran.includes('BEGIN IMMEDIATE')).toBe(false);
   } finally { raw.close(); }
+});
+
+test("a fresh worker answer at either runner cutoff is reusable, the previous one has expired", () => {
+  runner();
+  const worker = workspaceRevisionOf(store.handle, "chrome");
+  for (const cutoff of [DEFAULT_LIVENESS_MS, 180_000]) {
+    const instant = new Date(at(cutoff));
+    expect(worker.expiresAt(new Date(+instant - 1))).toBe(+instant);
+    expect(worker.expiresAt(instant)).toBeGreaterThan(+instant);
+  }
 });

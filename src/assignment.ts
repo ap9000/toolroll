@@ -1,7 +1,7 @@
 /** One assignment follows the existing task family. It owns no execution,
  * approval or proof state. Lead ownership and exact receipt acknowledgments
  * are append-only actions; handoffs use the existing durable outbox. */
-import { readerOf } from "./work-reads.js";
+import { pageReadsOf, readerOf } from "./work-reads.js";
 import { fastCompletionProblem } from "./fast-start.js";
 import { autoFinishApplies } from "./auto-finish-setting.js";
 import { createHash } from "node:crypto";
@@ -158,6 +158,12 @@ function ownerOf(store: Store, rootId: string, repo: string | null): AssignmentS
 export function assignmentChecksForRun(given: Store, root: string | undefined, runId: number, now: Date, asOf?: Date): AssignmentChecks {
   // A page read reads each result's saved checks once (work-reads.ts): these reads never write.
   const store = readerOf(given);
+  const reads = pageReadsOf(store);
+  const load = () => readAssignmentChecks(store, root, runId, now, asOf);
+  return reads === null ? load() : structuredClone(reads.value(JSON.stringify(["checks", root, runId, now, asOf]), load));
+}
+
+function readAssignmentChecks(store: Store, root: string | undefined, runId: number, now: Date, asOf?: Date): AssignmentChecks {
   const own = recordedFailureStands(store, runId, buildChecks(store, root, runId, asOf));
   const run = store.getRun(runId);
   const followUps = followUpChecksOf(store, runId, now, root, asOf);
@@ -231,6 +237,12 @@ function buildChecks(store: Store, root: string | undefined, runId: number, asOf
 export function assignmentOf(given: Store, taskId: string, now: Date, access: AssignmentAccess, root?: string, memo?: ReleaseMemo): AssignmentSnapshot | null {
   // A page read reads each task's saved facts once (work-reads.ts): this snapshot never writes.
   const store = readerOf(given);
+  const reads = pageReadsOf(store);
+  const load = () => readAssignment(store, taskId, now, access, root, memo);
+  return reads === null || memo !== undefined ? load() : structuredClone(reads.value(JSON.stringify(["assignment", taskId, now, access, root]), load));
+}
+
+function readAssignment(store: Store, taskId: string, now: Date, access: AssignmentAccess, root?: string, memo?: ReleaseMemo): AssignmentSnapshot | null {
   const family = store.taskFamilyOf(taskId, access.repos, access.principal === "operator" && access.includeUnplaced === true);
   if (family === null) return null;
   const current = family.current;

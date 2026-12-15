@@ -1,3 +1,4 @@
+import { resultRowsOf } from "./sqlite-telemetry.js";
 /** Read-only work context shared by console, CLI, and agent adapters.
  * State, decisions, approval, process custody and proof still belong to
  * their existing owners. Action hints are navigation/proposal guidance,
@@ -119,13 +120,8 @@ export type WorkSummaryAccess = (
  * tasks share the same result. The caller must authenticate/revalidate
  * its principal; this allowlist is not a credential. */
 export function taskWorkSummaryOf(store: Store, taskId: string, now: Date, access: WorkSummaryAccess): WorkSummary | null {
-  const row = store.handle.prepare(
-    `SELECT r.id AS ref_id, r.repo, r.assigned_runner, r.plan_provider, t.id, t.title, t.state, t.updated_at, a.roadmap_item_id, a.by AS moved_by, a.reason AS moved_reason
-       FROM task_ref r
-       JOIN task t ON t.id = r.external_id
-       LEFT JOIN task_archive a ON a.task_ref = r.id AND a.roadmap_item_id IS NOT NULL
-      WHERE r.backend = 'built-in' AND r.external_id = ?`,
-  ).get(taskId) as { ref_id?: number; repo?: string | null; assigned_runner?: string | null; plan_provider?: string | null; id?: string; title?: string; state?: string; updated_at?: string; roadmap_item_id?: number | null; moved_by?: string | null; moved_reason?: string | null } | undefined;
+  const summaries = resultRowsOf(store)?.summaries.get(taskId);
+  const row = (summaries ? summaries[0] : store.handle.prepare(summaryTaskSql(false)).get(taskId)) as { ref_id?: number; repo?: string | null; assigned_runner?: string | null; plan_provider?: string | null; id?: string; title?: string; state?: string; updated_at?: string; roadmap_item_id?: number | null; moved_by?: string | null; moved_reason?: string | null } | undefined;
   if (row === undefined || typeof row.ref_id !== "number" || typeof row.id !== "string") return null;
   const ref = { id: row.ref_id, repo: row.repo == null ? null : String(row.repo), assignedRunner: row.assigned_runner == null ? null : String(row.assigned_runner), planProvider: row.plan_provider == null ? null : String(row.plan_provider) };
   if (ref.repo === null
@@ -207,8 +203,10 @@ export function completionStands(store: Store, taskId: string, now: Date, result
   try {
     // Most reads end here, in one statement: no completer ever recorded a completion of this version's result (an earlier
     // version's own result, or work never completed). Everything below reads only for a result that was completed.
-    if (resultRunId !== undefined && store.handle.prepare("SELECT 1 AS hit FROM action_ledger WHERE run_id = ? AND action = ? AND source = 'work' LIMIT 1")
-      .get(resultRunId, COMPLETION_ACTION) === undefined) return false;
+    const lines = resultRunId === undefined ? undefined : resultRowsOf(store)?.ledger.get(resultRunId);
+    if (resultRunId !== undefined && (lines ? !lines.some(line => line["action"] === COMPLETION_ACTION && line["source"] === "work")
+      : store.handle.prepare("SELECT 1 AS hit FROM action_ledger WHERE run_id = ? AND action = ? AND source = 'work' LIMIT 1")
+      .get(resultRunId, COMPLETION_ACTION) === undefined)) return false;
     const family = store.taskFamilyOf(taskId, null, true);
     if (family === null || family.problem !== null || family.current.id !== taskId || family.current.state !== "done") return false;
     const current = family.current;
@@ -269,4 +267,12 @@ function custodyUnresolved(store: Store, refId: number, state: string): boolean 
   })();
   if (!recorded && !noted) return false;
   return store.runsFor(refId).some(run => { const fact = stopFactOf(store, run.id); return fact !== null && fact.kind !== "open"; });
+}
+
+export function summaryTaskSql(many: boolean): string {
+  return `SELECT r.id AS ref_id, r.repo, r.assigned_runner, r.plan_provider, t.id, t.title, t.state, t.updated_at, a.roadmap_item_id, a.by AS moved_by, a.reason AS moved_reason
+       FROM task_ref r
+       JOIN task t ON t.id = r.external_id
+       LEFT JOIN task_archive a ON a.task_ref = r.id AND a.roadmap_item_id IS NOT NULL
+      WHERE r.backend = 'built-in' AND r.external_id ${many ? "IN (SELECT value FROM json_each(?))" : "= ?"}`;
 }

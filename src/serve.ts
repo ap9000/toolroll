@@ -35,7 +35,7 @@ type LocalAgent = typeof LOCAL_AGENTS[number];
 const SIGNED_IN_STATES: ReadonlySet<string> = new Set(["connected", "key-works", "key-present"]);
 /** How long a sign-in seen here outlasts checks that couldn't conclude (heldSignIn). */
 const SIGNED_IN_HOLD_MS = 10 * 60_000;
-import { boundProjectSummary,browserCrewFromIndex,browserCrewOf,browserNavigationOf,browserProjectsOf,needsYouLabelOf,type BrowserChatLink,type BrowserPhoneCard,type BrowserProjectState,type BrowserStepUp,type BrowserUpdates,type BrowserWorkspace } from './browser-workspace.js';
+import { boundProjectSummary,browserCrewFromIndex,browserCrewOf,BROWSER_CREW_LIMIT,browserNavigationOf,browserProjectsOf,needsYouLabelOf,type BrowserChatLink,type BrowserPhoneCard,type BrowserProjectState,type BrowserStepUp,type BrowserUpdates,type BrowserWorkspace } from './browser-workspace.js';
 import { SETTINGS_GROUPS } from "./design/kit.js";
 import { PAGE_WORK_HEADER,PAGE_WORK_VERSION } from './page-work-contract.js';
 import { sharedActionPayload } from './chat-actions.js';
@@ -85,7 +85,7 @@ import { createTeamRuntime } from './team-runtime.js';
 import { createPersonalQueueRuntime } from './lead-queue-runtime.js';
 import type { LeadQueueRow } from './lead-queue.js';
 import { WORK_INDEX_MAX_LIMIT, workCountsByProject, workIndexPage, type WorkIndexOptions, type WorkIndexPage } from "./work-index.js";
-import { askedPages, prefetchedPage, providePages, readerOf, withWorkReads } from "./work-reads.js";
+import { askedPages, outsideWorkReads, pageReaderOf, pageReadsOf, prefetchedPage, providePages, readerOf, resultReaderOf, withWorkReads } from "./work-reads.js";
 import { WorkSnapshots, type SnapshotJob, type SnapshotPage } from "./work-snapshots.js";
 import { createEngineHandlers } from "./server/engine-api.js";
 import { isPatchedNodeSqlite, nodeCandidates, nodeSqliteWarning } from "./engine-sqlite-floor.js";
@@ -319,7 +319,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   });
 
   const { authenticateApprover, authenticateCredential, authorizeMutation, projectOf, projectRequestAllowed, identify, lookupSession, restricted, visible, visibleNow, admissionList, codingActorAllowed, codingProjectAllowed, workAccess, familyOf, taskRepoOf, runVisible } = createSharedGuards({
-    get store() { return store; },
+    get store() { return resultReaderOf(store); },
     get liveCeiling() { return liveCeiling; },
     identities,
     get codingProjects() { return codingProjects; },
@@ -354,7 +354,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   }
   // Live terminals (docs/plans/live-terminal.md): on a machine that runs agents, when this install has a pty library.
   const terminals = terminalHostFor(store, options);
-  const clock = options.clock ?? (() => new Date());
+  const serverClock = options.clock ?? (() => new Date());
+  const clock = () => {
+    const reads = pageReadsOf(store);
+    return reads === null ? serverClock() : new Date(reads.value("page-now", () => serverClock().getTime()));
+  };
   // Heavy reads (the work index behind `task list`) run on read-only worker connections, off the request loop.
   const readFile = store.isDemo() ? null : store.databaseFile();
   const readWorkers = options.readWorkers === 0 && process.env["VITEST"] !== undefined ? 0
@@ -389,7 +393,14 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       }),
     };
   };
-  const workspaceRevision = prepareWorkspaceRevision(store);
+  const cursor = prepareWorkspaceRevision(store);
+  const workspaceRevision = { ...cursor, expiresAt(now: Date) {
+    const page = pageReadsOf(store);
+    return page ? page.value("workspace-expiry:" + now.getTime(), () => cursor.expiresAt(now)) : cursor.expiresAt(now);
+  }, current() {
+    const page = pageReadsOf(store);
+    return page ? page.value("workspace-revision", cursor.current) : cursor.current();
+  } };
   // The sidebar, the Tasks count and the crew: read at most once per workspace revision per reader's exact access
   // (console-chrome.ts), and filled from a read worker before a page renders when one is attached.
   const chromeReads = new RevisionCache(workspaceRevision, clock);
@@ -526,7 +537,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const fastPrincipalOf = (who: Who | null | undefined, request: IncomingMessage): FastOwnerPrincipal | null => {
     if (who == null) return null;
     const hash = who.via === "cookie" ? sessions.hashOf(who.session) : null;
-    return buildFastPrincipal(store, who, hash, fastTransportOf(request));
+    return buildFastPrincipal(pageReaderOf(store), who, hash, fastTransportOf(request));
   };
   /**
    * Cockpit B2: a request's password-freshness facts — the one place they are made (scope.ts honours them). Every
@@ -625,6 +636,12 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     return deletedRepos;
   };
   const managedRepos = (): string[] => {
+    const reads = pageReadsOf(store);
+    if (reads === null) return resolveManagedRepos();
+    const facts = requestContext.getStore();
+    return [...reads.value(JSON.stringify(["managed-repos", facts?.actor, facts?.tokenProjects]), resolveManagedRepos)];
+  };
+  const resolveManagedRepos = (): string[] => {
     const seen = new Set<string>();
     const repos: string[] = [];
     const gone = goneRepos(), shown = visibleNow();
@@ -812,7 +829,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     instrumentRequest(store.telemetry, request, response);
     // Every password checked while answering counts against where this request came from (sign-in-guard.ts).
     // A GET or HEAD only reads (docs/plans/get-side-effects.md): store reads that would tidy up as they go don't.
-    const answer = () => consoleFolders(options, identities, () => handle(request, response));
+    const answer = () => consoleFolders(options, identities, () => routeRequest(request, response));
     void withPasswordSource(joinSourceOf(request), () => request.method === "GET" || request.method === "HEAD" ? asReadOnlyRequest(answer) : answer()).catch(error => {
       // Every unhandled error is logged (v99): the path and the message, never the request's body or query. The reference
       // is what a person's error page shows, so the log line can be found from it.
@@ -953,7 +970,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   }
 
   const hookContext: RemoteHookContext = { store, clock, options };
-  async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+  async function routeRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
     // Webhooks come through a public relay (Tailscale Funnel, a reverse
     // proxy) that forwards its own host name. The host check guards pages a
     // signed-in browser reads; a delivery carries no session and its answer
@@ -963,6 +980,12 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // uses the address it reached), reads one row, and says nothing else about the installation.
     const method = request.method ?? "GET";
     const matchedRoute = matchRoute(method, hook.pathname);
+    const resultRead = method === "GET" && matchedRoute?.id === "task.page" && hook.searchParams.get("tab") === "result" && request.headers.authorization === undefined;
+    const dispatch = () => handle(request, response, hook, method, matchedRoute);
+    return resultRead ? withWorkReads(dispatch, "result-admission") : dispatch();
+  }
+
+  async function handle(request: IncomingMessage, response: ServerResponse, hook: URL, method: string, matchedRoute: ReturnType<typeof matchRoute>): Promise<void> {
     // Where a slow answer's time went (latency-timeline.ts): milestones by route id only, kept when it took a second.
     const timeline = new Timeline();
     timeline.mark("route matched");
@@ -1021,7 +1044,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // A workspace read's purpose (live-pages-and-home.md A1.4): bookkeeping only. Read on workspace GETs alone; on any other
     // request the header means nothing. No authorisation decision below reads it.
     const purpose = workspaceRead ? readPurpose(request.headers['x-toolroll-read']) : 'poll';
-    // The reads that never extend the session, whatever their header says.
+    // The reads below never extend the session, whatever their header says.
     const noTouch = edgeRoute?.domain === 'live' || (fragmentName !== null && NO_TOUCH_FRAGMENTS.has(fragmentName)) || /^\/code\/[a-f0-9]{32}\/state$/.test(url.pathname) || url.pathname === '/term/state'
       // The Agents view's Live grid only watches: its polls never extend or write the session.
       || url.pathname === '/agents/live' || /^\/agents\/live\/[0-9]{1,15}$/.test(url.pathname) || (url.pathname === '/agents' && url.searchParams.get('view') === 'live')
@@ -1259,27 +1282,32 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
             }
           }
           timeline.mark("chrome and worker reads");
-          // The worker wait lets a sign-out, credential/access change or console ceiling change land. Prove the
-          // cookie and route again before rendering protected content or answering with a content validator.
-          if (who.via === 'cookie') {
-            const current = identify(request, false);
-            if (current?.via !== 'cookie' || current.session !== who.session) return redirect(response, loginHref(url.pathname + url.search));
-            if (!projectRequestAllowed(route, route.project, url, who, request, response, null)) return;
-          } else if (remoteTerminal && who.via === 'bearer' && who.principal !== undefined) {
-            const recheck = admitRemoteTerminalRequest(request, store, who.principal, clock);
-            if (!recheck.ok) return sendTerminalConnectionRefusal(request, response, recheck.status, recheck.error);
-            if (!projectRequestAllowed(route, route.project, url, who, request, response, null)) return;
-          }
-          // One read of the work projection and its rows' saved facts for the whole page (work-reads.ts): this request's
-          // own, gone when it ends.
-          if (ahead === null) return withWorkReads(() => handleGet(route, url, who, request, response));
-          // The pages a worker read ahead serve this visit's own reads of them (the same reader and options only), and
-          // the pages it asks for are what the next visit to this address reads ahead.
-          return withWorkReads(async () => {
-            providePages(store, ahead.pages);
-            try { return await handleGet(route, url, who, request, response); }
-            finally { learnPages(ahead.learn, askedPages() as SnapshotPage[]); }
-          });
+          // Never use a preflight permission answer after awaiting a worker, even on a cache hit.
+          const deliver = () => {
+            // The worker wait lets a sign-out, credential/access change or console ceiling change land. Prove the
+            // cookie and route again before rendering protected content or answering with a content validator.
+            if (who.via === 'cookie') {
+              const current = identify(request, false);
+              if (current?.via !== 'cookie' || current.session !== who.session) return redirect(response, loginHref(url.pathname + url.search));
+              if (!projectRequestAllowed(route, route.project, url, who, request, response, null)) return;
+            } else if (remoteTerminal && who.via === 'bearer' && who.principal !== undefined) {
+              const recheck = admitRemoteTerminalRequest(request, store, who.principal, clock);
+              if (!recheck.ok) return sendTerminalConnectionRefusal(request, response, recheck.status, recheck.error);
+              if (!projectRequestAllowed(route, route.project, url, who, request, response, null)) return;
+            }
+            // One read of the work projection and its rows' saved facts for the whole page (work-reads.ts): this request's
+            // own, gone when it ends.
+            if (ahead === null) return withWorkReads(() => handleGet(route, url, who, request, response));
+            // The pages a worker read ahead serve this visit's own reads of them (the same reader and options only), and
+            // the pages it asks for are what the next visit to this address reads ahead.
+            return withWorkReads(async () => {
+              providePages(store, ahead.pages);
+              try { return await handleGet(route, url, who, request, response); }
+              finally { learnPages(ahead.learn, askedPages() as SnapshotPage[]); }
+            });
+          };
+          return route.id === "task.page" && url.searchParams.get("tab") === "result"
+            ? outsideWorkReads(() => withWorkReads(deliver, "result-admission")) : deliver();
         }
         return handlePost(route, url, who, request, response, body!);
       };
@@ -1334,7 +1362,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     if (url.pathname.startsWith('/settings/skills')) return {repo:body?.get('repo')??url.searchParams.get('repo')??projectOf(who,request)??null,taskId:null,runId:null,action:body?'project skills change':'project skills view'};
     if (url.pathname.startsWith('/settings/knowledge')) return {repo:body?.get('repo')??url.searchParams.get('repo')??projectOf(who,request)??null,taskId:null,runId:null,action:body?'project knowledge change':'project knowledge view'};
     const task = matchTaskPath(url.pathname, "(?:/([a-z-]+))?$");
-    if (task !== null) return { repo: store.lookupRef(task.taskId)?.repo ?? null, taskId: task.taskId, runId: null, action: `task ${task.verb || "view"}` };
+    if (task !== null) return { repo: resultReaderOf(store).lookupRef(task.taskId)?.repo ?? null, taskId: task.taskId, runId: null, action: `task ${task.verb || "view"}` };
     const resource = /^\/(r|d|i)\/([0-9]{1,15})(?:\/([a-z-]+)(?:\/[0-9]+)?)?$/.exec(url.pathname);
     if (resource !== null) {
       const id = Number(resource[2]);
@@ -1474,7 +1502,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
    * or the exact command where only the CLI can (finding e).
    */
   function firstRunStepsNow(now: Date, deferHistory = false): FirstRunStep[] | null {
-    if (restricted() || store.isDemo() || (deferHistory ? store.installationFact("first-success-at") : store.firstSuccessAt(now)) !== null) return null;
+    const page = pageReadsOf(store)?.store;
+    if (restricted() || (page ?? store).isDemo()) return null;
+    const first = deferHistory ? (page ?? store).installationFact("first-success-at")
+      : page ? page.installationFact("first-success-at") ?? page.firstBuiltAt() : store.firstSuccessAt(now);
+    if (first !== null) return null;
     return firstRunSteps({ agentSignedIn: agentSignedIn(now), projects: managedRepos().length, hasTask: store.hasAnyWork(), firstResultAt: null, signInCommand: agentSignInCommand() });
   }
   /**
@@ -1818,7 +1850,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   /** Every condition re-proved per request — the render and the POST each
    * ask again; nothing is cached into authority. */
   function chatEnablement(project: string | null = null): ChatEnablement {
-    if (store.isDemo()) return { ok: false, code: "demo", why: "this is a demo database — chat cannot contact an external model" };
+    if (pageReaderOf(store).isDemo()) return { ok: false, code: "demo", why: "this is a demo database — chat cannot contact an external model" };
     if (unscopedMode) return { ok: false, code: "unscoped", why: "chat needs at least one added project" };
     if (options.currentRepos === undefined && unresolvedRepos().length > 0) {
       return { ok: false, code: "unresolved", why: "a configured project folder hasn't been found yet — chat runs once it answers; if its path is wrong, fix it and restart" };
@@ -1973,6 +2005,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         crew = extras.team?.tasks ? browserCrewFromIndex(extras.team.tasks, extras.team.selected?.id) : requestFacts.workCrew !== undefined ? requestFacts.workCrew
           : (() => {
             const access = { principal: 'operator' as const, repos: managedRepos(), includeUnplaced: false, viewer: requestFacts.actor ?? null };
+            // A page read ahead may be one revision behind: use it for this request only, never saved for the next (as
+            // sharedIndexPage does). browserCrewOf makes the same project check and asks for the same page.
+            const admitted = project === null || access.repos === null || access.repos.includes(project);
+            const ahead = admitted ? prefetchedPage<WorkIndexPage>(store, access, { limit: BROWSER_CREW_LIMIT, project, ...(evidenceRoot === undefined ? {} : { root: evidenceRoot }) }) : undefined;
+            if (ahead !== undefined) return browserCrewFromIndex(ahead);
             return chromeRead(`crew\u0000${accessKey(access)}\u0000${project ?? ''}`, () => browserCrewOf(store, clock(), access, { evidenceRoot, project }));
           })();
       } catch { notices.push('Crew updates are unavailable. Open Tasks to inspect saved work.'); }
@@ -1996,7 +2033,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
               return visible(repo) && managedRepos().includes(repo) ? [{ kind: 'project', title: projectName(repo), href: projectChatHref(repo), at: thread.lastMessageAt }] : [];
             }
             if (thread.scope.kind === 'task') {
-              const ref = store.lookupRef(thread.scope.key), task = store.getTask(thread.scope.key);
+              const reader = pageReaderOf(store);
+              const ref = reader.lookupRef(thread.scope.key), task = reader.getTask(thread.scope.key);
               return ref !== null && task !== null && visible(ref.repo) ? [{ kind: 'task', title: task.title, href: taskChatHref(thread.scope.key), at: thread.lastMessageAt }] : [];
             }
             return [];
@@ -2135,7 +2173,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const rows: { path: string; name: string }[] = [];
     const shown = visibleNow();
     for (const one of [
-      ...store.listProjects().map(one => ({ path: one.path, name: one.name })),
+      ...resultReaderOf(store).listProjects().map(one => ({ path: one.path, name: one.name })),
       ...managedRepos().map(path => ({ path, name: projectName(path) })),
     ]) {
       if (seen.has(one.path) || !shown(one.path) || goneRepos().has(one.path)) continue;
@@ -2202,6 +2240,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     _listPane?: unknown,
     scope?: Chrome["scope"],
   ): Chrome {
+    const store = pageReaderOf(options.store);
     if (restricted() && !visible(project)) project = null;
     const actor = requestContext.getStore()?.actor;
     // One Tasks count per request: Needs you in the request's project view
@@ -2297,11 +2336,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   function askCount(project: string | null): number {
     const facts = requestContext.getStore();
     const name = facts?.actor;
-    if (name === undefined || facts?.browser !== true || store.accountOf(name)?.role !== 'approver') return 0;
+    if (name === undefined || facts?.browser !== true || pageReaderOf(store).accountOf(name)?.role !== 'approver') return 0;
     const access = workAccess();
     return chromeRead(`asks\u0000${name}\u0000${project ?? ''}\u0000${accessKey(access)}`, () => {
       const now = clock();
-      const asks = otherAsks(store, now, { access, project, asks: askInputs(handlerRuntime, name, project, now) });
+      const asks = otherAsks(pageReaderOf(store), now, { access, project, asks: askInputs(handlerRuntime, name, project, now) });
       return asks.held.length + asks.flows.length + (asks.projects?.length ?? 0) + (asks.harnessProblems?.length ?? 0) + asks.setup.length;
     });
   }
@@ -2321,7 +2360,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const facts = requestContext.getStore();
     const held = facts?.chromeReads?.get(key);
     if (held !== undefined) return held as T;
-    const value = chromeReads.read(key, compute);
+    const cached = chromeReads.read(key, compute);
+    const value = pageReadsOf(store) ? structuredClone(cached) : cached;
     if (facts !== undefined) (facts.chromeReads ??= new Map()).set(key, value);
     return value;
   }
@@ -2357,13 +2397,21 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         const query = new URLSearchParams(url.searchParams);
         query.delete("format");
         const learn = JSON.stringify([route.id, url.pathname, query.toString(), actor, accessKey(access)]);
-        const job: SnapshotJob = { now: clock().toISOString(), chrome: { access, actor, projects, evidenceRoot: evidenceRoot ?? null }, pages: learnedPages.get(learn) ?? [] };
-        const snapshot = await snapshots.take(job);
+        const result = route.id === "task.page" && url.searchParams.get("tab") === "result";
+        // The task pane follows the session project except for a restricted reader.
+        // Ask for Crew on the very first visit, under its own exact access key.
+        const pages = learnedPages.get(learn) ?? [];
+        const task = result && restricted() ? matchTaskPath(url.pathname, "") : null;
+        const project = task ? resultReaderOf(store).lookupRef(task.taskId)?.repo ?? null : who.session.project;
+        const job: SnapshotJob = { now: clock().toISOString(), chrome: { access, actor, projects, evidenceRoot: evidenceRoot ?? null },
+          pages: result ? [{ access: { principal: "operator", repos: managedRepos(), includeUnplaced: false, viewer: actor },
+            options: { limit: BROWSER_CREW_LIMIT, project, ...(evidenceRoot === undefined ? {} : { root: evidenceRoot }) } }] : pages };
+        const snapshot = await snapshots.take(job, result);
         if (snapshot !== null && facts !== undefined) {
-
+          if (result) facts.resultChrome = { revision: snapshot.revision, expiresAt: snapshot.expiresAt };
           const held = facts.chromeReads ??= new Map();
-          if (snapshot.counts !== null) held.set(countsKey(access), snapshot.counts);
-          if (snapshot.summary !== null) held.set(summaryKey(actor, access, projects), snapshot.summary);
+          if (snapshot.counts !== null) held.set(countsKey(access), structuredClone(snapshot.counts));
+          if (snapshot.summary !== null) held.set(summaryKey(actor, access, projects), structuredClone(snapshot.summary));
           const pages = new Map<string, unknown>();
           snapshot.keys.forEach((one, at) => { const page = snapshot.pages[at]; if (page != null) pages.set(one, page); });
           return { pages, learn, snapshot: { revision: snapshot.revision, expiresAt: snapshot.expiresAt } };
@@ -2417,13 +2465,14 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
    * reviewer's own liveness — read per run, so an older selected result
    * never wears a newer run's review. */
   const reviewFactsFor = (runId: number): ReviewFacts | null => {
-    const autoReview = buildReviewOf(store, runId);
+    const reader = pageReaderOf(store);
+    const autoReview = buildReviewOf(reader, runId);
     const automaticPending = autoReview?.state === "pending";
-    const run = automaticPending ? store.getRun(runId) : null;
-    const ref = run === null ? null : store.refForId(run.taskRef);
-    const reviewer = automaticPending && ref !== null ? reviewAgentName(store, ref.externalId, ref.repo, autoReview?.reviewerRun) : null;
-    return reviewFactsOf(store.reviewRetryStateOf(runId), runner => {
-      const one = store.getRunner(runner)?.runner;
+    const run = automaticPending ? reader.getRun(runId) : null;
+    const ref = run === null ? null : reader.refForId(run.taskRef);
+    const reviewer = automaticPending && ref !== null ? reviewAgentName(reader, ref.externalId, ref.repo, autoReview?.reviewerRun) : null;
+    return reviewFactsOf(reader.reviewRetryStateOf(runId), runner => {
+      const one = reader.getRunner(runner)?.runner;
       return one !== undefined && runnerAlive(one, clock());
     }, automaticPending, reviewer);
   };

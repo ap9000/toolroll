@@ -27,12 +27,12 @@ import {
   REVIEW_PASS_BY_SOURCE_SQL,
   REVISION_BRIEF_EDGE_SQL,
   TASK_SCOPE_DIGEST_SQL,
-  VERIFIED_CLOSURES_BY_FINDING_SQL,
+  VERIFIED_CLOSURES_BY_FINDING_SQL, verifiedClosuresSql, personWaiversSql,
 } from './findings.js';
 import { shownVerdictOf } from './proof.js';
 import { isCheckLevel, repoClause, requiredCheckCommandFor, RUN_LEVEL_ACTION, TASK_LEVEL_ACTION } from './check-levels.js';
 import { MARKER } from './worktree.js';
-import { CHECKS_FINISHED, CHECKS_REQUESTED, CHECKS_STARTED, FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT, withFollowUps } from './result-follow-ups.js';
+import { ADD_TESTS_ACTION, CHECKS_FINISHED, CHECKS_REQUESTED, CHECKS_STARTED, FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT, withFollowUps } from './result-follow-ups.js';
 import { AUTO_FINISH_ACTOR, COMPLETION_ACTION, LANDED_ACTOR, landedReasonOf } from './result-completion.js';
 import { PARENT_WAIT_OWNER, PARENT_WAIT_PREFIX, parentOfWaitReason, parentWaitWords } from './follow-up-parent.js';
 import { ASKS, CODE_READING, STORAGE_HOLD_PREFIX, NEED_ASK, NEEDS, askChipOf, failedAttemptSentence, isWaitCode, processNeedOf, questionWhileReviewingWords, resultHoldUpSentence, type Ask, type AskChip, type NeedContext, type NeedKey, type WaitKey } from './needs-you.js';
@@ -41,6 +41,7 @@ import { agentlessCommand, NO_AGENT_TITLE, noAgentWords, retryWhenWords, signInA
 import { notInstalledWords } from './agent-detect.js';
 import { INSTALLATION_SCOPE, reviewAgentName } from './agentconfig.js';
 import { releaseTaskOf } from './release-approval.js';
+import { WORK_HEARTBEAT_MS } from "./workspace-revision.js";
 import { LEAD_CLAIM_SQL, LEAD_CLAIMED, LEAD_IDLE_MS } from './lead-voice.js';
 import { RELEASE_CHECK_RUNNING_SQL } from './release-quiet.js';
 import { limitWorkReuse, prefetchedPage, workReadsOf, type WorkReads } from './work-reads.js';
@@ -451,7 +452,7 @@ const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
     ELSE 'queued' END code
   FROM checked f
 ), claimed AS MATERIALIZED (
-  SELECT c.*,CASE WHEN code IN ('cancelled','complete') THEN 0 ELSE ${LEAD_CLAIM_SQL} END lead_claim,
+  SELECT c.*,CASE WHEN $leadOf IS NULL OR code IN ('cancelled','complete') THEN 0 ELSE ${LEAD_CLAIM_SQL} END lead_claim,
     CASE WHEN state='done' AND code IN ('ready-to-check','result-needs-attention') AND broken=0 AND earlier_active=0 AND custody_unresolved=0 AND live_lease IS NULL AND unfinished IS NULL AND stop_run IS NULL AND reviewing=0 AND held_findings=0 AND question_id IS NULL AND hold_id IS NULL THEN ${SENT_BACK_REVIEW} END sent_back_to FROM classified c
 ), ranked AS MATERIALIZED (
   -- A task the person's lead is on (lead-voice.ts) waits on nobody: it leaves Needs you until the claim ends or lapses.
@@ -572,7 +573,7 @@ function parameters(store: Store, now: Date, access: WorkSummaryAccess, options:
   const ids = (keep: (ref: number, fact: StopFact | null) => boolean) => JSON.stringify([...custody.readings].filter(([ref, fact]) => keep(ref, fact)).map(([ref]) => ref));
   return { $releaseTasks: reads === null ? releaseTaskIds(store) : reads.value('release-tasks', () => releaseTaskIds(store)), $settledCustody: ids((_, fact) => fact === null), $waitingCustody: ids((_, fact) => fact !== null && 'wait' in (processNeedOf(fact) ?? {})),
     $workspaceCustody: ids((ref, fact) => fact !== null && custody.workspace.has(ref)),
-    $now: now.toISOString(), $alive: new Date(now.getTime() - 180_000).toISOString(),
+    $now: now.toISOString(), $alive: new Date(now.getTime() - WORK_HEARTBEAT_MS).toISOString(),
     $all: access.repos === null ? 1 : 0, $repos: JSON.stringify(access.repos ?? []),
     $unplaced: access.principal === 'operator' && access.includeUnplaced === true ? 1 : 0,
     $projectSet: options.project != null ? 1 : 0, $project: options.project ?? null, $state: options.state ?? null, $leadId: options.leadId ?? null,
@@ -783,8 +784,9 @@ function readWorkIndexPage(store: Store, now: Date, access: WorkSummaryAccess, o
   ), led AS MATERIALIZED (
     -- The page's results' own check-level and check-request lines, read in one pass: each row's lookups below then
     -- read this short list instead of scanning its project's ledger (their filters and order are unchanged).
-    SELECT id,repo,run_id,action,outcome,detail FROM action_ledger WHERE action IN ('checks used','checks requested')
-      AND run_id IN (SELECT page_result_id FROM page WHERE is_row AND page_result_id IS NOT NULL)
+    SELECT id,repo,run_id,action,outcome,detail FROM action_ledger WHERE id IN (
+      SELECT id FROM action_ledger WHERE action IN ('checks used','checks requested')
+      AND run_id IN (SELECT page_result_id FROM page WHERE is_row AND page_result_id IS NOT NULL))
   )
   SELECT 1 is_row,0 is_project,NULL repo_rank,page.repo,${PAGE_TOTAL_NAMES.join(',')},${PROJECT_TOTAL_NAMES.map(name => `NULL ${name}`).join(',')},${rowJson(true)} row_json,page_order
   FROM page,totals
@@ -1044,6 +1046,19 @@ function prefetchResults(reads: WorkReads, store: Store, rows: readonly Row[]): 
 }
 
 
+export function resultLedger(store: Store, runIds: readonly number[]): ReadonlyMap<number, readonly Row[]> {
+  const ids = JSON.stringify(runIds);
+  // work_completion covers action, run and id. Pick ids there before fetching
+  // details so a large check log on an unrelated task never enters the scan.
+  const ledger = store.handle.prepare(`SELECT run_id, repo, id, actor, at, outcome, detail, action, source FROM action_ledger
+    WHERE id IN (SELECT id FROM action_ledger WHERE run_id IN (SELECT value FROM json_each(?))
+      AND action IN (?, ?, ?, ?, ?, ?, ?, ?)) ORDER BY id`).all(
+    ids, RUN_LEVEL_ACTION, CHECKS_REQUESTED, CHECKS_STARTED, CHECKS_FINISHED, REVIEW_FOLLOW_UP_ACTION, REVIEW_FOLLOW_UP_FOLDED_ACTION, COMPLETION_ACTION, ADD_TESTS_ACTION);
+  const byRun = new Map<number, Record<string, unknown>[]>(runIds.map(id => [id, []]));
+  for (const line of ledger) byRun.get(Number(line['run_id']))?.push(line);
+  return byRun;
+}
+
 /** A page read's results' own saved facts (their runs, tasks, verdicts, acceptances, reviews, files, check levels and
  * follow-up check lines), read for all of them at once and saved as the one-row reads would answer them; nothing
  * outside a page read (work-reads.ts). The sidebar's states read the same results' checks. */
@@ -1066,11 +1081,7 @@ export function prefetchResultRuns(store: Store, runIds: readonly number[], read
   const files = new Map<number, Record<string, unknown>[]>(runIds.map(id => [id, []]));
   for (const artifact of all('SELECT * FROM artifact WHERE run IN (SELECT value FROM json_each(?)) ORDER BY id', ids)) files.get(Number(artifact['run']))?.push(artifact);
   reads.seed('SELECT * FROM artifact WHERE run = ? ORDER BY id', 'all', runIds.map(id => [[id], files.get(id)] as const));
-  // One ledger scan per page, including earlier versions read by the automatic completion sweep.
-  const ledger = all(`SELECT run_id, repo, id, actor, at, outcome, detail, action, source FROM action_ledger WHERE run_id IN (SELECT value FROM json_each(?)) AND action IN (?, ?, ?, ?, ?, ?, ?) ORDER BY id`,
-    ids, RUN_LEVEL_ACTION, CHECKS_REQUESTED, CHECKS_STARTED, CHECKS_FINISHED, REVIEW_FOLLOW_UP_ACTION, REVIEW_FOLLOW_UP_FOLDED_ACTION, COMPLETION_ACTION);
-  const byRun = new Map<number, Record<string, unknown>[]>(runIds.map(id => [id, []]));
-  for (const line of ledger) byRun.get(Number(line['run_id']))?.push(line);
+  const byRun = resultLedger(store, runIds);
   for (const id of runIds) {
     const run = runs.get(id);
     if (run === undefined) continue;
@@ -1111,22 +1122,20 @@ export function prefetchResultRuns(store: Store, runIds: readonly number[], read
       }));
     } catch { /* older schema */ }
   }
+  // Traverse the same bounded ancestry for every selected result in one statement.
+  // The final lookup deliberately retains missing parents as negative answers.
   const fullRefs = new Map<string, Record<string, unknown>>();
-  let frontier = runTaskIds;
-  for (let depth = 0; depth < 64 && frontier.length > 0; depth++) {
-    const fetched = all('SELECT * FROM task_ref WHERE backend = ? AND external_id IN (SELECT value FROM json_each(?))', BUILT_IN, JSON.stringify(frontier));
-    const byId = keyed(fetched, 'external_id');
-    reads.seed('SELECT * FROM task_ref WHERE backend = ? AND external_id = ?', 'get', frontier.map(taskId => [[BUILT_IN, taskId], byId.get(taskId)] as const));
-    const next: string[] = [];
-    for (const taskId of frontier) {
-      const row = byId.get(taskId);
-      if (row === undefined) continue;
-      fullRefs.set(taskId, row);
-      const parent = row['revision_of'] == null ? null : String(row['revision_of']);
-      if (parent !== null && !fullRefs.has(parent) && !next.includes(parent)) next.push(parent);
-    }
-    frontier = next;
-  }
+  const ancestry = all(`WITH RECURSIVE ancestors(id, depth) AS (
+    SELECT value, 0 FROM json_each(?)
+    UNION
+    SELECT r.revision_of, a.depth + 1 FROM ancestors a JOIN task_ref r ON r.backend = ? AND r.external_id = a.id
+    WHERE a.depth < 63 AND r.revision_of IS NOT NULL
+  ) SELECT ids.id AS requested, r.* FROM (SELECT DISTINCT id FROM ancestors) ids
+    LEFT JOIN task_ref r ON r.backend = ? AND r.external_id = ids.id`, JSON.stringify(runTaskIds), BUILT_IN, BUILT_IN);
+  reads.seed('SELECT * FROM task_ref WHERE backend = ? AND external_id = ?', 'get', ancestry.map(({ requested, ...ref }) => {
+    if (ref['id'] != null) fullRefs.set(String(requested), ref);
+    return [[BUILT_IN, requested], fullRefs.get(String(requested))] as const;
+  }));
   const briefIds = [...new Set([...fullRefs.values()]
     .map(row => row['revision_brief_artifact'] == null ? null : Number(row['revision_brief_artifact']))
     .filter((id): id is number => id !== null && Number.isSafeInteger(id)))];
@@ -1196,14 +1205,7 @@ export function prefetchResultRuns(store: Store, runIds: readonly number[], read
       if (verifiedBlockerIds.length > 0) {
         try {
           const verByFinding = new Map<number, Record<string, unknown>[]>(verifiedBlockerIds.map(fid => [fid, []]));
-          for (const vr of all(`SELECT fe.finding_id, fe.run_id AS reviewer_run, fe.sha, fe.receipt_id,
-              rp.source_run, rp.reviewed_head, rp.scope_digest, rp.state AS pass_state,
-              rcr.head AS receipt_head, rcr.status AS receipt_status, rcr.exit_code AS receipt_exit_code,
-              rcr.timed_out AS receipt_timed_out, rcr.approval_digest AS receipt_approval_digest
-            FROM finding_event fe
-            JOIN review_pass rp ON rp.reviewer_run = fe.run_id
-            JOIN review_check_receipt rcr ON rcr.id = fe.receipt_id AND rcr.reviewer_run = fe.run_id AND rcr.source_run = rp.source_run
-            WHERE fe.finding_id IN (SELECT value FROM json_each(?)) AND fe.actor_kind = 'reviewer' AND fe.kind = 'closed'`, JSON.stringify(verifiedBlockerIds))) {
+          for (const vr of all(verifiedClosuresSql(true), JSON.stringify(verifiedBlockerIds))) {
             verByFinding.get(Number(vr['finding_id']))?.push(vr);
           }
           reads.seed(VERIFIED_CLOSURES_BY_FINDING_SQL, 'all', verifiedBlockerIds.map(fid => [[fid], verByFinding.get(fid) ?? []] as const));
@@ -1219,10 +1221,7 @@ export function prefetchResultRuns(store: Store, runIds: readonly number[], read
       if (waivedBlockerIds.length > 0) {
         try {
           const waiveByFinding = new Map<number, Record<string, unknown>[]>(waivedBlockerIds.map(fid => [fid, []]));
-          for (const pw of all(`SELECT fe.finding_id, fe.run_id, fe.sha, fe.verdict AS scope_digest
-            FROM finding_event fe
-            WHERE fe.finding_id IN (SELECT value FROM json_each(?)) AND fe.actor_kind = 'person' AND fe.kind = 'closed'
-              AND fe.id > COALESCE((SELECT MAX(r.id) FROM finding_event r WHERE r.finding_id = fe.finding_id AND r.kind = 'reopened'), 0)`, JSON.stringify(waivedBlockerIds))) {
+          for (const pw of all(personWaiversSql(true), JSON.stringify(waivedBlockerIds))) {
             waiveByFinding.get(Number(pw['finding_id']))?.push(pw);
           }
           reads.seed(PERSON_WAIVERS_BY_FINDING_SQL, 'all', waivedBlockerIds.map(fid => [[fid], waiveByFinding.get(fid) ?? []] as const));

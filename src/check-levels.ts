@@ -1,3 +1,4 @@
+import { resultRowsOf } from "./sqlite-telemetry.js";
 /** Check levels: how much of the project check runs after a build.
  *
  * - Quick: a fast check while work is in progress (typecheck plus the tests
@@ -28,7 +29,7 @@ export const CHECK_LEVEL_HINTS: Readonly<Record<CheckLevel, string>> = {
 };
 
 /** Ledger actions. The ledger is append-only, so the newest entry is the setting. */
-const PROJECT_LEVEL_ACTION = "check level changed";
+export const PROJECT_LEVEL_ACTION = "check level changed";
 export const TASK_LEVEL_ACTION = "task checks chosen";
 export const RUN_LEVEL_ACTION = "checks used";
 
@@ -62,7 +63,10 @@ export type ProjectCheckLevel = { level: CheckLevel; setBy: string | null; at: s
  * before levels keeps exactly the check it had. New projects are stamped Quick
  * when they are added (stampNewProjectLevel). */
 export function projectCheckLevel(store: Store, repo: string): ProjectCheckLevel {
-  const row = newest(store, "SELECT actor, at, outcome FROM action_ledger WHERE repo = ? AND task_id IS NULL AND action = ? ORDER BY id DESC LIMIT 1", repo, PROJECT_LEVEL_ACTION);
+  const projects = resultRowsOf(store)?.projects.get(repo);
+  const choice = projects?.[0];
+  const row = projects ? choice ? { actor: String(choice["actor"]), at: String(choice["at"]), outcome: String(choice["outcome"]) } : null
+    : newest(store, "SELECT actor, at, outcome FROM action_ledger WHERE id = (SELECT MAX(id) FROM action_ledger INDEXED BY work_completion WHERE repo = ? AND task_id IS NULL AND action = ?)", repo, PROJECT_LEVEL_ACTION);
   if (row === null || !isCheckLevel(row.outcome)) return { level: "full", setBy: null, at: null };
   return { level: row.outcome, setBy: row.actor, at: row.at };
 }
@@ -94,7 +98,9 @@ export function taskCheckLevel(store: Store, taskId: string): CheckLevel | null 
   for (let depth = 0; id !== null && depth < 64; depth++) {
     const ref = store.lookupRef(id);
     const [where, params] = repoClause(ref?.repo ?? null);
-    const row = newest(store, `SELECT actor, at, outcome FROM action_ledger WHERE ${where} AND task_id = ? AND action = ? ORDER BY id DESC LIMIT 1`, ...params, id, TASK_LEVEL_ACTION);
+    const levels = resultRowsOf(store)?.levels.get(id);
+    const row = levels ? { outcome: levels.find(one => one["repo"] === (ref?.repo ?? null))?.["outcome"] }
+      : newest(store, `SELECT actor, at, outcome FROM action_ledger WHERE ${where} AND task_id = ? AND action = ? ORDER BY id DESC LIMIT 1`, ...params, id, TASK_LEVEL_ACTION);
     if (row !== null && isCheckLevel(row.outcome)) return row.outcome;
     id = ref?.revisionOf ?? null;
   }
@@ -148,7 +154,9 @@ export function recordRunCheckLevel(store: Store, run: { id: number; taskId: str
 /** The level a finished run's checks used; null for a run from before levels. */
 export function runCheckLevel(store: Store, runId: number): CheckLevel | null {
   const [where, params] = repoClause(repoOfRun(store, runId));
-  const row = newest(store, `SELECT actor, at, outcome FROM action_ledger WHERE ${where} AND run_id = ? AND action = ? ORDER BY id DESC LIMIT 1`, ...params, runId, RUN_LEVEL_ACTION);
+  const lines = resultRowsOf(store)?.ledger.get(runId);
+  const row = lines ? { outcome: lines.filter(line => line["repo"] === (params[0] ?? null) && line["action"] === RUN_LEVEL_ACTION).at(-1)?.["outcome"] }
+    : newest(store, `SELECT actor, at, outcome FROM action_ledger WHERE ${where} AND run_id = ? AND action = ? ORDER BY id DESC LIMIT 1`, ...params, runId, RUN_LEVEL_ACTION);
   return row !== null && isCheckLevel(row.outcome) ? row.outcome : null;
 }
 

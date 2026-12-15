@@ -1,3 +1,4 @@
+import { resultRowsOf } from "./sqlite-telemetry.js";
 import { cleanupTemporaryCheckout } from "./checkout-hold.js";
 import { wholeChangeBaseOf } from "./task-base.js";
 /** Follow-ups on any result: "Run checks" and "Add tests".
@@ -71,9 +72,12 @@ const refuse = (reason: string, message: string): Refusal => ({ ok: false, reaso
 type LedgerRow = { id: number; actor: string; at: string; outcome: string; detail: string | null; action: string };
 function ledgerFor(store: Store, runId: number): LedgerRow[] {
   const [where, params] = repoClause(repoOfRun(store, runId));
-  return store.handle.prepare(`SELECT id, actor, at, outcome, detail, action FROM action_ledger WHERE ${where} AND run_id = ? AND action IN (?, ?, ?) ORDER BY id`)
-    .all(...params, runId, CHECKS_REQUESTED, CHECKS_STARTED, CHECKS_FINISHED)
-    .map(row => ({ id: Number(row["id"]), actor: String(row["actor"]), at: String(row["at"]), outcome: String(row["outcome"]),
+  const lines = resultRowsOf(store)?.ledger.get(runId);
+  const rows = lines ? lines.filter(row => row["repo"] === (params[0] ?? null)
+    && [CHECKS_REQUESTED, CHECKS_STARTED, CHECKS_FINISHED].includes(String(row["action"])))
+    : store.handle.prepare(`SELECT id, actor, at, outcome, detail, action FROM action_ledger WHERE ${where} AND run_id = ? AND action IN (?, ?, ?) ORDER BY id`)
+    .all(...params, runId, CHECKS_REQUESTED, CHECKS_STARTED, CHECKS_FINISHED);
+  return rows.map(row => ({ id: Number(row["id"]), actor: String(row["actor"]), at: String(row["at"]), outcome: String(row["outcome"]),
       detail: row["detail"] === null ? null : String(row["detail"]), action: String(row["action"]) }));
 }
 

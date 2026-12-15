@@ -54,7 +54,8 @@ type Connection = {
 /** Work index pages a read worker already read for this request (work-snapshots.ts), by pageKey, on `store` only; and
  * every page this request asked for, so the next visit to the same address can have them read ahead. */
 type Pages = { store: Store; held: ReadonlyMap<string, unknown>; asked: Map<string, { kind?: 'states'; access: unknown; options: unknown }> };
-type Scope = { connections: Map<Database, Connection>; pages?: Pages; reuseUntil: number };
+type ResultRows = import("./server/result-page.js").ResultRows;
+type Scope = { admission?: boolean; result?: ResultRows; snapshot?: Database; connections: Map<Database, Connection>; pages?: Pages; reuseUntil: number };
 const scopes = new AsyncLocalStorage<Scope>();
 /** Temp table slots in use on each connection, across every open request. */
 const busy = new WeakMap<Database, Set<number>>();
@@ -66,9 +67,9 @@ const made = new WeakMap<Database, Set<number>>();
 const tableOf = (slot: number) => `so_work_ranked_${slot}`;
 
 /** Run one request's reads with their own work reads; whatever they saved is dropped when `run` (or its promise) ends. */
-export function withWorkReads<T>(run: () => T): T {
+export function withWorkReads<T>(run: () => T, phase?: "result-admission"): T {
   if (scopes.getStore() !== undefined) return run();
-  const scope: Scope = { connections: new Map(), reuseUntil: Infinity };
+  const scope: Scope = { admission: phase === "result-admission", connections: new Map(), reuseUntil: Infinity };
   let result: T;
   try {
     result = scopes.run(scope, run);
@@ -131,6 +132,58 @@ export function outsideWorkReads<T>(run: () => T): T {
   return scopes.exit(run);
 }
 
+/** A synchronous page read. Never hold the server connection across an await. The
+ * request owns its reads, including the work index, until the transaction ends. */
+export function withPageSnapshot<T>(store: Store, load: () => T & (T extends PromiseLike<unknown> ? never : unknown)): T {
+  const db = store.handle;
+  const scope: Scope = { snapshot: db, connections: new Map(), reuseUntil: 0 };
+  db.exec("BEGIN");
+  try {
+    // Preserve the worker pages supplied by the enclosing GET, never its SQL answers.
+    const pages = scopes.getStore()?.pages;
+    if (pages) scope.pages = pages;
+    const value = scopes.run(scope, load);
+    if (typeof (value as PromiseLike<unknown> | null)?.then === "function") throw new TypeError("Page reads must be synchronous");
+    return value;
+  } finally {
+    close(scope);
+    delete scope.result;
+    delete scope.snapshot;
+    db.exec("COMMIT");
+  }
+}
+
+/** Only inside a single synchronous GET transaction, never at an act. */
+export function pageReadsOf(store: Store): WorkReads | null {
+  const snapshot = scopes.getStore()?.snapshot;
+  if (snapshot === undefined) return null;
+  const base = savingFor.get(store) ?? store;
+  return snapshot === base.handle ? workReadsOf(base) : null;
+}
+
+/** Only the page's synchronous read can install or observe the admitted family. */
+export function provideResultRows(store: Store, rows: ResultRows): void {
+  const scope = scopes.getStore();
+  if (!scope?.snapshot || pageReadsOf(store) === null || scope.result) throw Error("Expected one Result load per snapshot");
+  scope.result = rows;
+}
+
+function resultRowsOf(store: Pick<Store, "handle">): ResultRows | undefined {
+  const scope = scopes.getStore();
+  if (scope?.result && scope.snapshot === (savingFor.get(store) ?? store).handle) return scope.result;
+  return undefined;
+}
+
+/** Only Result admission and its separate post-worker proof can save guard
+ * reads outside a snapshot. In particular an act always reads the live store. */
+export function resultReaderOf(store: Store): Store {
+  return scopes.getStore()?.admission ? readerOf(store) : pageReaderOf(store);
+}
+
+export function pageReaderOf(store: Store): Store {
+  return pageReadsOf(store)?.store ?? store;
+}
+
 function close(scope: Scope): void {
   for (const [db, connection] of scope.connections) {
     for (const slot of connection.slots) release(db, slot);
@@ -184,6 +237,7 @@ export function readerOf(store: Store): Store {
   return workReadsOf(store)?.store ?? store;
 }
 setRequestReads({
+  result: resultRowsOf,
   reader: store => readerOf(store as unknown as Store) as unknown as typeof store,
   base: store => (savingFor.get(store as unknown as Store) as unknown as typeof store | undefined) ?? store,
 });
@@ -278,6 +332,9 @@ function forgetRanked(db: Database, connection: Connection, key: string): void {
 /** The database as it stands: this process's write count (no statement) and the file's data version (read once per
  * turn, or anew with `exact`). Null when the version can't be read (nothing is then reused). */
 function stampOf(db: Database, connection: Connection, exact = false): string | null {
+  // SQLite pins the file for a synchronous page transaction. Keep checking our
+  // own writes, but an external commit cannot invalidate the active snapshot.
+  if (scopes.getStore()?.snapshot === db) return String(writesSoFar());
   const now = currentTurn();
   if (exact || connection.version === null || connection.version.turn !== now) {
     const value = dataVersionThisTurn(db, exact);
@@ -328,7 +385,11 @@ function keyOf(sql: string, method: string, params: unknown[]): string | null {
 /** A copy each caller may keep or change: the row's own prototype (node:sqlite's has none), its bytes copied. */
 function copied(row: Record<string, unknown>): Record<string, unknown> {
   const out = Object.create(Object.getPrototypeOf(row) as object | null) as Record<string, unknown>;
-  for (const [name, value] of Object.entries(row)) out[name] = value instanceof Uint8Array ? value.slice() : value;
+  for (const name in row) {
+    if (!Object.hasOwn(row, name)) continue;
+    const value = row[name];
+    out[name] = value instanceof Uint8Array ? value.slice() : value;
+  }
   return out;
 }
 

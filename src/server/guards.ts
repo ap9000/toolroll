@@ -23,6 +23,7 @@ type Store
 } from "../store.js";
 import { currentLocalOwner, localBindingStands, localOwnerStandsNow } from "../local-owner.js";
 import type { RouteDeclaration } from './route-table.js';
+import { pageReadsOf } from "../work-reads.js";
 import { requestContext } from "./request-context.js";
 import { refuse } from "./refuse.js";
 import { matchTaskPath } from "./http.js";
@@ -94,7 +95,14 @@ export function createSharedGuards(runtime: GuardsRuntime) {
   /** The enumerable admission list for roll-up SQL: repos-only ceilings
    * enumerate themselves; root ceilings enumerate the STORED repos that
    * pass the ceiling (Codex roll-up review, finding 11); unscoped = null. */
-  const admissionList = (): string[] | null =>
+  const admissionList = (): string[] | null => {
+    const reads = pageReadsOf(runtime.store);
+    if (reads === null) return resolveAdmission();
+    const facts = requestContext.getStore();
+    const repos = reads.value(JSON.stringify(["admission", facts?.actor, facts?.tokenProjects]), resolveAdmission);
+    return repos === null ? null : [...repos];
+  };
+  const resolveAdmission = (): string[] | null =>
     restricted()
       ? (() => {
         const facts = requestContext.getStore()!;
@@ -322,7 +330,10 @@ export function createSharedGuards(runtime: GuardsRuntime) {
     return { principal: 'operator' as const, repos: admissionList(), includeUnplaced: visible(null), viewer: requestContext.getStore()?.actor ?? null };
   }
   function familyOf(taskId: string): TaskFamily | null {
-    return runtime.store.taskFamilyOf(taskId, admissionList(), visible(null));
+    const access = workAccess();
+    const load = () => runtime.store.taskFamilyOf(taskId, access.repos, access.includeUnplaced);
+    const reads = pageReadsOf(runtime.store);
+    return reads === null ? load() : structuredClone(reads.value(JSON.stringify(["family", taskId, access]), load));
   }
 
   // ---- identity ------------------------------------------------------------
