@@ -53,7 +53,7 @@ export function terminalInput(frame: CompanionFrame, nonce: Buffer, epoch: numbe
   if (type !== FrameType.TERM_IN || seq !== next || seq < 1 || seq >= 0xffff_ffff || payload.length < 25 ||
       nonce.length !== 16 || !payload.subarray(1, 17).equals(nonce) || epoch <= 0 ||
       payload.readBigUInt64BE(17) !== BigInt(epoch)) return null;
-  switch (payload[0]) {
+  switch (payload.readUInt8(0)) {
     case 1: {
       if (payload.length <= 25 || payload.length > 25 + 16_384) return null;
       try { return { kind: 1, text: new TextDecoder("utf8", { fatal: true, ignoreBOM: true }).decode(payload.subarray(25)) }; }

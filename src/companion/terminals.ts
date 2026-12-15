@@ -88,10 +88,10 @@ export class TerminalConnection {
   }
 
   private scope(r: Review) {
-    const { host, access, label } = this.handlers;
+    const { host, access } = this.handlers;
     const a = this.read(r);
     const t = r.target;
-    const base = { action: t.action, project: a.id, name: a.name, machine: label(), hardSeconds: 300, idleSeconds: 60 };
+    const base = { action: t.action, project: a.id, name: a.name, machine: this.handlers.label(), hardSeconds: 300, idleSeconds: 60 };
     if (t.action === "control") {
       const { meta } = access.visible(this.p, this.route, host.get(r.terminal));
       const current = host.writerState(r.terminal);

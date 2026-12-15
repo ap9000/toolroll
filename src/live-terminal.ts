@@ -222,10 +222,10 @@ export class ScreenMirror {
 
 const PHONE_SCREEN_BYTES = 192 * 1024;
 export const PHONE_QUEUE_BYTES = 256 * 1024;
-export type TerminalGrid = { cols: number; rows: number; revision: number };
+type TerminalGrid = { cols: number; rows: number; revision: number };
 export type WriterState = { epoch: number; identity: string | null };
 export type StartReservation = Readonly<{ id: string; revision: string; viewer: string }>;
-export type PassiveReplay = {
+type PassiveReplay = {
   replay(grid: TerminalGrid, screen: string, shortened: boolean, ended: boolean, writer: WriterState): void;
   grid(grid: TerminalGrid): void;
   failed(): void;

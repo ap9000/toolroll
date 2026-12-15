@@ -263,7 +263,7 @@ server.listen(port, "127.0.0.1", () => {
   writeFileSync(join(dir, "mac.json"), `${line}\n`, { mode: 0o600 });
   process.stdout.write(`${line}\n`);
 });
-const stop = (): void => { server.closeAllConnections(); server.close(async () => { await terminalHost?.stop(); store.close(); process.exit(0); }); };
+const stop = (): void => { server.closeAllConnections(); server.close(() => { void (async () => { await terminalHost?.stop(); store.close(); process.exit(0); })(); }); };
 process.on("SIGTERM", stop);
 process.on("SIGINT", stop);
 void irreversible; void incident;
