@@ -64,70 +64,74 @@ struct AgentsModelsView: View {
 
     private var content: some View {
         Form {
-            if let chat, problem != nil {
-                Section {
-                    Button {
-                        chat.open(.lead)
-                        dismiss()
-                    } label: {
-                        Label("All projects", systemImage: Vocabulary.Symbols.chat)
-                    }
-                }
-            }
-            if let problem {
-                Section {
-                    Text(problem)
-                    Button("Reload") { Task { await load() } }
-                    if project != "all" && chat == nil {
-                        Button("All projects") { project = "all" }
-                    }
-                }
-            } else if let settings, settings.project == project {
-                scopePicker(settings).id("scope")
-                if chat?.thread.taskId == nil { roleRows(settings) }
-                if leadOnly {
+            Group {
+                if let chat, problem != nil {
                     Section {
-                        NavigationLink("Agents & Models…") {
-                            AgentsModelsView(appState: appState, project: project)
-                        }
-                    }
-                } else if settings.canChange {
-                    inventory(settings)
-                }
-            } else {
-                ProgressView("Loading settings…")
-            }
-            if let chat, !chat.recents.isEmpty {
-                let lists = appState.lists
-                let recentTasks = chat.recents.filter { !lists["chat:" + $0.thread.key].hidden }
-                Section("Tasks") {
-                    ForEach(lists.ordered(recentTasks) { "chat:" + $0.thread.key }) { recent in
-                        let key = "chat:" + recent.thread.key
-                        let open = {
-                            chat.open(recent.thread, title: recent.title)
+                        Button {
+                            chat.open(.lead)
                             dismiss()
+                        } label: {
+                            Label("All projects", systemImage: Vocabulary.Symbols.chat)
                         }
-                        Button(action: open) {
-                            HStack {
-                                Label(recent.title, systemImage: Vocabulary.Symbols.thread)
-                                Spacer()
-                                RowPin(lists[key] == .pinned)
-                                if recent.thread == chat.thread { Image(systemName: Vocabulary.Symbols.selected) }
+                    }
+                }
+                if let problem {
+                    Section {
+                        Text(problem)
+                        Button("Reload") { Task { await load() } }
+                        if project != "all" && chat == nil {
+                            Button("All projects") { project = "all" }
+                        }
+                    }
+                } else if let settings, settings.project == project {
+                    scopePicker(settings).id("scope")
+                    if chat?.thread.taskId == nil { roleRows(settings) }
+                    if leadOnly {
+                        Section {
+                            NavigationLink("Agents & Models…") {
+                                AgentsModelsView(appState: appState, project: project)
                             }
-                            .frame(minHeight: 44)
                         }
-                        .foregroundStyle(.primary)
-                        .accessibilityAddTraits(recent.thread == chat.thread ? .isSelected : [])
-                        .modifier(ListActions(app: appState, id: key, title: recent.title,
-                                              link: CompanionHandoff.chatURL(consoleUrl: appState.consoleUrl, thread: recent.thread),
-                                              canFile: appState.supportsLists,
-                                              deleteDetail: "Removes this conversation from your list. Messages and drafts stay available in Archived.") {
-                            Button("Open", systemImage: "arrow.up.right.square", action: open)
-                        } preview: { EmptyView() })
+                    } else if settings.canChange {
+                        inventory(settings)
+                    }
+                } else {
+                    ProgressView("Loading settings…")
+                }
+                if let chat, !chat.recents.isEmpty {
+                    let lists = appState.lists
+                    let recentTasks = chat.recents.filter { !lists["chat:" + $0.thread.key].hidden }
+                    Section("Tasks") {
+                        ForEach(lists.ordered(recentTasks) { "chat:" + $0.thread.key }) { recent in
+                            let key = "chat:" + recent.thread.key
+                            let open = {
+                                chat.open(recent.thread, title: recent.title)
+                                dismiss()
+                            }
+                            Button(action: open) {
+                                HStack {
+                                    Label(recent.title, systemImage: Vocabulary.Symbols.thread)
+                                    Spacer()
+                                    RowPin(lists[key] == .pinned)
+                                    if recent.thread == chat.thread { Image(systemName: Vocabulary.Symbols.selected) }
+                                }
+                                .frame(minHeight: 44)
+                            }
+                            .foregroundStyle(.primary)
+                            .accessibilityAddTraits(recent.thread == chat.thread ? .isSelected : [])
+                            .modifier(ListActions(app: appState, id: key, title: recent.title,
+                                                  link: CompanionHandoff.chatURL(consoleUrl: appState.consoleUrl, thread: recent.thread),
+                                                  canFile: appState.supportsLists,
+                                                  deleteDetail: "Removes this conversation from your list. Messages and drafts stay available in Archived.") {
+                                Button("Open", systemImage: "arrow.up.right.square", action: open)
+                            } preview: { EmptyView() })
+                        }
                     }
                 }
             }
+            .themedRowSurface()
         }
+        .themedGroupedSurface()
     }
 
     private func scopePicker(_ data: AgentSettings) -> some View {
@@ -214,20 +218,24 @@ struct AgentsModelsView: View {
     private func setup(_ data: AgentSettings) -> some View {
         ScrollViewReader { scroll in
             List {
-                Section {
-                    Text("Open Toolroll on your Mac and choose Settings → Agents to install or sign in. Then tap Check here.")
+                Group {
+                    Section {
+                        Text("Open Toolroll on your Mac and choose Settings → Agents to install or sign in. Then tap Check here.")
+                    }
+                    ForEach(data.agents.filter { $0.state == "not-installed" }) { agent in
+                        HStack {
+                            AgentMark(id: agent.logo)
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(agent.name)
+                                Label(Vocabulary.Status.notInstalled.word, systemImage: Vocabulary.Status.notInstalled.sf)
+                                    .font(.subheadline).foregroundStyle(.secondary)
+                            }
+                        }.id("install-" + agent.id)
+                    }
                 }
-                ForEach(data.agents.filter { $0.state == "not-installed" }) { agent in
-                    HStack {
-                        AgentMark(id: agent.logo)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(agent.name)
-                            Label(Vocabulary.Status.notInstalled.word, systemImage: Vocabulary.Status.notInstalled.sf)
-                                .font(.subheadline).foregroundStyle(.secondary)
-                        }
-                    }.id("install-" + agent.id)
-                }
+                .themedRowSurface()
             }
+            .themedGroupedSurface()
             .onAppear { if let focus { scroll.scrollTo(focus, anchor: .center) } }
         }
         .navigationTitle("Set up on your Mac")
@@ -330,47 +338,54 @@ private struct ModelList: View {
         NavigationStack {
             let groups = settings.groups(for: choice.role, search: search)
             List {
-                Section {
-                    if appState.hasSeveralMacs { LabeledContent("Mac", value: appState.workspaceLabel) }
-                    LabeledContent("Project", value: settings.scopeLabel ?? "Unavailable")
-                    if choice.overridden && search.isEmpty {
-                        Button("Reset to defaults") { save(provider: nil, model: nil) }
-                    }
-                }
-                Button("Add a provider…", action: addProvider).disabled(saving)
-                if groups.isEmpty && !search.isEmpty { ContentUnavailableView.search(text: search) }
-                ForEach(groups) { group in
+                Group {
                     Section {
-                        ForEach(group.options) { option in
-                            let selected = group.provider == choice.provider && option.value == choice.model
-                            Button { save(provider: group.provider, model: option.value) } label: {
-                                HStack {
-                                    Text(option.label).multilineTextAlignment(.leading)
-                                    Spacer()
-                                    if selected { Image(systemName: Vocabulary.Symbols.selected) }
-                                }
-                                .frame(minHeight: 44)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(selected ? .isSelected : [])
-                            .accessibilityIdentifier("model.\(group.provider).\(option.value)")
+                        if appState.hasSeveralMacs { LabeledContent("Mac", value: appState.workspaceLabel) }
+                        LabeledContent("Project", value: settings.scopeLabel ?? "Unavailable")
+                        if choice.overridden && search.isEmpty {
+                            Button("Reset to defaults") { save(provider: nil, model: nil) }
                         }
-                    } header: {
-                        HStack {
-                            AgentMark(id: group.logo)
-                            Text(group.label)
-                            if let agent = settings.agents.first(where: { $0.id == group.logo }) {
-                                if agent.state == "signed-out" { Text("Sign in on your Mac") }
-                                if choice.role == "lead" && agent.state == "not-installed" {
-                                    Label(Vocabulary.Status.notInstalled.word, systemImage: Vocabulary.Status.notInstalled.sf)
+                    }
+                    Button("Add a provider…", action: addProvider).disabled(saving)
+                    if groups.isEmpty && !search.isEmpty {
+                        ContentUnavailableView.search(text: search)
+                            .listRowBackground(Color.clear)
+                    }
+                    ForEach(groups) { group in
+                        Section {
+                            ForEach(group.options) { option in
+                                let selected = group.provider == choice.provider && option.value == choice.model
+                                Button { save(provider: group.provider, model: option.value) } label: {
+                                    HStack {
+                                        Text(option.label).multilineTextAlignment(.leading)
+                                        Spacer()
+                                        if selected { Image(systemName: Vocabulary.Symbols.selected) }
+                                    }
+                                    .frame(minHeight: 44)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityAddTraits(selected ? .isSelected : [])
+                                .accessibilityIdentifier("model.\(group.provider).\(option.value)")
+                            }
+                        } header: {
+                            HStack {
+                                AgentMark(id: group.logo)
+                                Text(group.label)
+                                if let agent = settings.agents.first(where: { $0.id == group.logo }) {
+                                    if agent.state == "signed-out" { Text("Sign in on your Mac") }
+                                    if choice.role == "lead" && agent.state == "not-installed" {
+                                        Label(Vocabulary.Status.notInstalled.word, systemImage: Vocabulary.Status.notInstalled.sf)
+                                    }
                                 }
                             }
+                            .textCase(nil)
                         }
-                        .textCase(nil)
                     }
                 }
+                .themedRowSurface()
             }
+            .themedGroupedSurface()
             .disabled(saving)
             .searchable(text: $search, prompt: "Agent or model")
             .navigationTitle(choice.title)
@@ -393,6 +408,7 @@ private struct ModelList: View {
                 Button("OK") { dismiss() }
             } message: { Text(problem ?? "") }
         }
+        .themedSheetBackground()
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .interactiveDismissDisabled(saving)

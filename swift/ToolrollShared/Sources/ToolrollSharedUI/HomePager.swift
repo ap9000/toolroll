@@ -3,6 +3,7 @@ import SwiftUI
 /// Paging follows identity when the inbox reorders. Only the visible card is read by VoiceOver.
 public struct HomePager<Item: Identifiable, Card: View>: View where Item.ID == String {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.toolrollThemeColors) private var themeColors
     @Binding private var selection: String?
     private let items: [Item]
     private let animate: Bool
@@ -63,7 +64,7 @@ public struct HomePager<Item: Identifiable, Card: View>: View where Item.ID == S
                 #else
                 .frame(width: 32, height: 32)
                 #endif
-                .background(DesignTokens.surfaceCell, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm))
+                .background(themeColors.surfaceCell, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

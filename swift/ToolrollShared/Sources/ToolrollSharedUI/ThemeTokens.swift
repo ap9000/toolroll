@@ -89,6 +89,7 @@ public enum ToolrollColor {
 
 public extension EnvironmentValues {
     @Entry var toolrollLineColor: Color = DesignTokens.separator
+    @Entry var toolrollThemeColors: ThemeColors = Theme.system.colors
 }
 
 public func markdownText(_ string: String) -> Text {

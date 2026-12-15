@@ -422,6 +422,7 @@ struct WorkInboxView: View {
                 }
             }
         }
+        .themedSheetBackground()
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
         .task(id: "\(activityRetry)-\(appState.liveWorkTick)") {
@@ -449,18 +450,23 @@ struct WorkInboxView: View {
             return (row, item)
         }
         return List {
-            if entries.isEmpty { ContentUnavailableView("No recent activity", systemImage: "tray") }
+            if entries.isEmpty {
+                ContentUnavailableView("No recent activity", systemImage: "tray")
+                    .listRowBackground(Color.clear)
+            }
             ForEach(WorkActivity.Section.allCases, id: \.self) { section in
                 let group = entries.filter { $0.item.section == section }
                 if !group.isEmpty {
                     Section(section.rawValue) {
                         ForEach(lists.ordered(group) { "task:" + $0.row.id }, id: \.row.id) { entry in
                             activityButton(entry.row, item: entry.item)
+                                .themedRowSurface()
                         }
                     }
                 }
             }
         }
+        .themedGroupedSurface()
     }
 
     private func activityButton(_ row: WorkRow, item: WorkActivity) -> some View {
@@ -705,6 +711,7 @@ struct WorkInboxView: View {
             onDismiss: appState.dismissHarnessProblem(needId:),
             onDecide: appState.openFlowDecision
         )
+        .listRowBackground(ToolrollTheme.surface)
         .modifier(ListActions(app: appState, id: need.listKey, title: need.title, link: appState.listURL(need.href),
                               archived: archived, canFile: appState.supportsLists,
                               deleteDetail: "Removes this request from your list. It stays unanswered and can be restored from Archived.") {
@@ -966,7 +973,9 @@ struct WorkInboxView: View {
             HomeDecisionLabel(title: row.title, decision: decision, action: action,
                               metadata: row.metadata(steps: steps, diff: diff, tile: tile, offline: appState.isOffline, pr: decision.pr),
                               tone: failed || failedTask ? .failed : .needs, ready: row.kind == .review,
-                              figure: leadFigure?.key == key ? leadFigure?.image : nil)
+                              figure: leadFigure?.key == key ? leadFigure?.image : nil,
+                              paper: ToolrollTheme.surface, tint: appearance.signal, onTint: appearance.onSignal,
+                              raised: ToolrollTheme.raised)
         }
         .task(id: visible ? deckKey([.task(row)]) : []) {
             guard visible, !appState.isOffline else { return }
@@ -1031,6 +1040,7 @@ struct WorkInboxView: View {
             ProgressView().padding(.vertical, 48)
             Spacer()
         }
+        .listRowBackground(Color.clear)
         .accessibilityLabel("Loading")
     }
 
@@ -1070,6 +1080,7 @@ struct WorkInboxView: View {
         }
         .padding(24)
         .frame(maxWidth: .infinity)
+        .listRowBackground(Color.clear)
     }
 
     private var emptyTitle: String {
@@ -1114,6 +1125,7 @@ struct WorkInboxView: View {
             }
             .padding(24)
             .frame(maxWidth: .infinity)
+            .themedRowSurface()
         }
     }
 
@@ -1128,6 +1140,7 @@ struct WorkInboxView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+        .themedRowSurface()
     }
 
     private func loadMore(failure: String?) -> some View {
@@ -1146,6 +1159,7 @@ struct WorkInboxView: View {
             }
         }
         .frame(maxWidth: .infinity)
+        .listRowBackground(Color.clear)
         .onAppear {
             guard failure == nil else { return }
             Task { await appState.loadMore(filter.view) }
@@ -1632,7 +1646,8 @@ struct NeedOnlyRow: View {
                                         summary: need.line ?? need.reason)
             HomeDecisionLabel(title: need.title, decision: decision, action: nil,
                               metadata: WorkMetadata(nil, project: need.project, age: need.age),
-                              tone: need.ask == .wrong ? .failed : .needs)
+                              tone: need.ask == .wrong ? .failed : .needs,
+                              paper: ToolrollTheme.surface, raised: ToolrollTheme.raised)
                 .overlay(alignment: .topTrailing) {
                     RowPin(pinned).padding(.top, 2)
                 }

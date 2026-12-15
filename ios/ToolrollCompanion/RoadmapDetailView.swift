@@ -619,6 +619,7 @@ struct RoadmapDetailView: View {
                             Spacer(minLength: 0)
                             RowPin(lists["roadmap:" + sub.id] == .pinned)
                         }
+                        .themedRowSurface()
                         .modifier(RoadmapRowActions(appState: appState, card: sub, canEdit: detail.canEdit,
                                                     archived: false, request: reloadRequest, parent: itemId) {
                             Button("Open item", systemImage: "doc.text") { open(sub.id) }
@@ -1113,7 +1114,9 @@ struct RoadmapShortcutsSheet: View {
                         .padding(.vertical, 3)
                         .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
                 }
+                .themedRowSurface()
             }
+            .themedGroupedSurface()
             .navigationTitle("Roadmap shortcuts")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1122,5 +1125,6 @@ struct RoadmapShortcutsSheet: View {
                 }
             }
         }
+        .themedSheetBackground()
     }
 }

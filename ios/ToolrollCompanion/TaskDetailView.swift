@@ -2486,6 +2486,7 @@ private struct ExceptionAcceptSheet: View {
                 }
             }
         }
+        .themedSheetBackground()
         .presentationDetents([.large])
     }
 

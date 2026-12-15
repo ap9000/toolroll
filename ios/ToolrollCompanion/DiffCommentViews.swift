@@ -169,6 +169,7 @@ struct DiffFilesView: View {
         }
         .scrollContentBackground(.hidden)
         .background(ToolrollTheme.paper.ignoresSafeArea())
+        .themedSheetBackground()
         .navigationTitle("\(files.count) files")
         .navigationBarTitleDisplayMode(.inline)
     }

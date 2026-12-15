@@ -130,7 +130,9 @@ struct ChatComposer: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(ToolrollTheme.ink)
                 .frame(width: 32, height: 32)
-                .background(Circle().fill(colorScheme == .dark ? ToolrollTheme.surface : ToolrollTheme.raised))
+                .background(Circle().fill(colorScheme == .dark
+                    ? (ToolrollTheme.isSystemTheme ? ToolrollTheme.surface : ToolrollTheme.paper)
+                    : ToolrollTheme.raised))
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
@@ -151,11 +153,11 @@ extension View {
         modifier(ComposerFill())
     }
 
-    func composerBar<Bar: View>(surface: Color = ToolrollTheme.paper, @ViewBuilder _ bar: @escaping () -> Bar) -> some View {
+    func composerBar<Bar: View>(surface: Color? = nil, @ViewBuilder _ bar: @escaping () -> Bar) -> some View {
         modifier(ComposerBar(surface: surface, bar: bar))
     }
 
-    func softTopScrollEdge(_ surface: Color = ToolrollTheme.paper) -> some View {
+    func softTopScrollEdge(_ surface: Color? = nil) -> some View {
         modifier(SoftTopScrollEdge(surface: surface))
     }
 
@@ -246,10 +248,15 @@ private struct ComposerFill: ViewModifier {
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
         if colorScheme == .dark {
-            // System fills are translucent. Composite on a grouped cell, never the moving rows.
-            content
-                .background(ToolrollTheme.raised, in: shape)
-                .background(ToolrollTheme.surface, in: shape)
+            if ToolrollTheme.isSystemTheme {
+                // System fills are translucent. Composite on a grouped cell, never the moving rows.
+                content
+                    .background(ToolrollTheme.raised, in: shape)
+                    .background(ToolrollTheme.surface, in: shape)
+            } else {
+                content
+                    .background(ToolrollTheme.subtleFill, in: shape)
+            }
         } else {
             // Light mode: pure grouped cell fill with a subtle floating shadow reads clearly on grouped paper.
             content
@@ -260,12 +267,13 @@ private struct ComposerFill: ViewModifier {
 }
 
 private struct ComposerBar<Bar: View>: ViewModifier {
-    let surface: Color
+    let surface: Color?
     @ViewBuilder let bar: () -> Bar
     @Environment(\.accessibilityReduceTransparency) private var opaque
     @State private var barHeight: CGFloat = 0
 
     func body(content: Content) -> some View {
+        let surface = self.surface ?? ToolrollTheme.paper
         content.safeAreaInset(edge: .bottom, spacing: 0) {
             bar()
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { barHeight = $0 }
@@ -298,10 +306,11 @@ private struct ComposerBar<Bar: View>: ViewModifier {
 }
 
 private struct SoftTopScrollEdge: ViewModifier {
-    let surface: Color
+    let surface: Color?
     @Environment(\.accessibilityReduceTransparency) private var opaque
 
     func body(content: Content) -> some View {
+        let surface = self.surface ?? ToolrollTheme.paper
         content.overlay(alignment: .top) {
             VStack(spacing: 0) {
                 Color.clear

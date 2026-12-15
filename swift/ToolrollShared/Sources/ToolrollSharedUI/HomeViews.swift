@@ -68,6 +68,7 @@ public struct HomeFigure {
 
 /// A navigation label only. The task screen owns review, answers and approvals.
 public struct HomeDecisionLabel: View {
+    @Environment(\.toolrollThemeColors) private var themeColors
     private let title: String
     private let decision: HomeDecision
     private let ready: Bool
@@ -77,14 +78,16 @@ public struct HomeDecisionLabel: View {
     private let tone: WorkTone
     private let ink: Color
     private let muted: Color
-    private let paper: Color
+    private let paper: Color?
+    private let raised: Color?
     private let tint: Color
     private let onTint: Color
 
     public init(title: String, decision: HomeDecision, action: String?, metadata: WorkMetadata, tone: WorkTone,
                 ready: Bool = false, figure: HomeFigure? = nil,
                 ink: Color = DesignTokens.textPrimary, muted: Color = DesignTokens.textSecondary,
-                paper: Color = DesignTokens.surfaceCell, tint: Color = DesignTokens.tintAction, onTint: Color = DesignTokens.tintOnAction) {
+                paper: Color? = nil, tint: Color = DesignTokens.tintAction, onTint: Color = DesignTokens.tintOnAction,
+                raised: Color? = nil) {
         self.title = title
         self.decision = decision
         self.ready = ready
@@ -95,6 +98,7 @@ public struct HomeDecisionLabel: View {
         self.ink = ink
         self.muted = muted
         self.paper = paper
+        self.raised = raised
         self.tint = tint
         self.onTint = onTint
     }
@@ -113,7 +117,7 @@ public struct HomeDecisionLabel: View {
                 Image(figure.image, scale: 1, label: Text(verbatim: figure.caption))
                     .resizable().scaledToFit()
                     .frame(maxWidth: .infinity, maxHeight: 240)
-                    .background(DesignTokens.surfaceRaised, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd))
+                    .background(raised ?? themeColors.surfaceRaised, in: RoundedRectangle(cornerRadius: DesignTokens.radiusMd))
             }
             if !decision.facts.isEmpty || !metadata.isEmpty { factStrip }
             ForEach(decision.failedChecks, id: \.self) { check in
@@ -137,7 +141,7 @@ public struct HomeDecisionLabel: View {
         .fixedSize(horizontal: false, vertical: true)
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(paper, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSheet))
+        .background(paper ?? themeColors.surfaceCell, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSheet))
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
     }
@@ -180,11 +184,12 @@ public struct HomeDecisionLabel: View {
 private struct HomeGlass: ViewModifier {
     @Environment(\.toolrollInterface) var style
     @Environment(\.accessibilityReduceTransparency) var reduced
+    @Environment(\.toolrollThemeColors) var themeColors
 
     @ViewBuilder func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: DesignTokens.radiusSheet, style: .continuous)
         if reduced || style == .classic {
-            content.background(DesignTokens.surfaceCell, in: shape)
+            content.background(themeColors.surfaceCell, in: shape)
         } else if #available(iOS 26, macOS 26, *) {
             content.glassEffect(.regular, in: shape)
         } else {

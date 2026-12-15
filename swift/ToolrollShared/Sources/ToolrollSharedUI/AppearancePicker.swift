@@ -77,6 +77,11 @@ public final class AppearanceModel {
         }
     }
 
+    public func preview(_ choice: AppearancePreference) {
+        value = choice
+        problem = nil
+    }
+
     public func change(_ choice: AppearancePreference, finish: Bool = false) {
         value = choice
         guard !customizing || finish else { return }
@@ -135,6 +140,13 @@ public struct AppearancePicker: View {
     }
 
     public var body: some View {
+        let rowBackground: Color? = {
+            #if os(iOS)
+            return model.value.palette == .system ? nil : model.value.palette.colors.surfaceCell
+            #else
+            return nil
+            #endif
+        }()
         Section {
             Picker("Color scheme", selection: field(\.scheme)) {
                 Text("Auto").tag("auto")
@@ -152,6 +164,7 @@ public struct AppearancePicker: View {
                 else { Text("Theme").tag("theme") }
             }.id("accent")
         }
+        .listRowBackground(rowBackground)
         Section("Theme") {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: 128), spacing: 12)], spacing: 16) {
                 ForEach(Theme.allCases, id: \.self) { theme in
@@ -182,12 +195,14 @@ public struct AppearancePicker: View {
                 }
             }.id("palette")
         }
+        .listRowBackground(rowBackground)
         if let problem = model.problem {
             HStack {
                 Text(problem)
                 Spacer()
                 if model.canRetry { Button("Try again") { model.tryAgain() } }
             }
+            .listRowBackground(rowBackground)
         }
     }
 }
@@ -214,15 +229,31 @@ public struct CustomizeLook: View {
     private let model: AppearanceModel
     public init(_ model: AppearanceModel) { self.model = model }
     public var body: some View {
+        let themed = model.value.palette != .system
+        let surface = model.value.palette.colors.surfaceWindow
         VStack(spacing: 0) {
             Text("Customize the look").font(.title2.bold()).padding()
+            #if os(iOS)
+            if themed {
+                Form { AppearancePicker(model) }
+                    .formStyle(.grouped)
+                    .scrollContentBackground(.hidden)
+                    .background(surface)
+            } else {
+                Form { AppearancePicker(model) }.formStyle(.grouped)
+            }
+            #else
             Form { AppearancePicker(model) }.formStyle(.grouped)
+            #endif
             HStack {
                 Button("Later") { model.later() }
                 Spacer()
                 Button("Continue") { model.change(model.value, finish: true) }.keyboardShortcut(.defaultAction)
             }.padding()
         }
+        #if os(iOS)
+        .background { if themed { surface.ignoresSafeArea() } }
+        #endif
         .disabled(model.finishing)
         .preferredColorScheme(model.value.colorScheme)
         .interactiveDismissDisabled()

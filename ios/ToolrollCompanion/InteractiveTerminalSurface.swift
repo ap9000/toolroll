@@ -731,7 +731,7 @@ struct InteractiveTerminalSurface: UIViewRepresentable {
         func hex(_ color: Color) -> String { hexFrom(rgbComponents(color)) }
 
         // Direction B ("Inset workspace") paints the opaque grid on surface.cell so both cards read clearly in dark mode.
-        let bgColor: Color = direction == .insetWorkspace ? DesignTokens.surfaceCell : colors.terminalBackground
+        let bgColor: Color = direction == .insetWorkspace ? colors.surfaceCell : colors.terminalBackground
         let bgRGB = rgbComponents(bgColor)
         var cursorRGB = rgbComponents(colors.terminalCursor)
         if contrastRatio(cursorRGB, bgRGB) < 4.6 {

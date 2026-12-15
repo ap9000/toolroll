@@ -154,6 +154,7 @@ struct SettingsView: View {
                     .toolbar { Button("Done") { dismiss() } }
             } else { settingsHome }
         }
+        .themedSheetBackground()
     }
 
     private var settingsHome: some View {
@@ -162,19 +163,27 @@ struct SettingsView: View {
                 if search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     ForEach(groups, id: \.self) { pages in
                         Section {
-                            ForEach(pages, id: \.self) { page in row(SettingsLink(page)) }
+                            ForEach(pages, id: \.self) { page in
+                                row(SettingsLink(page))
+                                    .themedRowSurface()
+                            }
                         }
                     }
                 } else {
                     let results = matches
                     if results.isEmpty {
                         ContentUnavailableView.search(text: search)
+                            .listRowBackground(Color.clear)
                     } else {
-                        ForEach(results) { row($0) }
+                        ForEach(results) {
+                            row($0)
+                                .themedRowSurface()
+                        }
                     }
                 }
             }
             .listStyle(.insetGrouped)
+            .themedGroupedSurface()
             .scrollDismissesKeyboard(.interactively)
             .safeAreaInset(edge: .bottom) {
                 searchBar.padding(.horizontal, 24).padding(.vertical, 8)
@@ -246,6 +255,7 @@ struct SettingsView: View {
         @ViewBuilder func body(content: Content) -> some View {
             let shape = RoundedRectangle(cornerRadius: DesignTokens.radiusGroup)
             if #available(iOS 26, *), !reduceTransparency, style == .glass { content.glassEffect(.regular, in: shape) }
+            else if reduceTransparency || style == .classic { content.background(ToolrollTheme.surface, in: shape) }
             else { content.background(style.floating(reduceTransparency: reduceTransparency), in: shape) }
         }
     }
@@ -304,32 +314,36 @@ struct SettingsView: View {
         default:
             ScrollViewReader { scroll in
                 Form {
-                    switch link.page {
-                    case .general: general
-                    case .projects: projects
-                    case .macs: macs
-                    case .approvals: approvals
-                    case .notifications: notifications
-                    case .appearance: appearanceSettings
-                    case .demo:
-                        if appState.isDemoMode {
-                            Text("You’re looking at sample work. Nothing leaves this \(CompanionDeviceName.current).")
-                            Button("Exit demo") {
-                                appState.exitDemoMode()
-                                dismiss()
-                            }.id("exit")
+                    Group {
+                        switch link.page {
+                        case .general: general
+                        case .projects: projects
+                        case .macs: macs
+                        case .approvals: approvals
+                        case .notifications: notifications
+                        case .appearance: appearanceSettings
+                        case .demo:
+                            if appState.isDemoMode {
+                                Text("You’re looking at sample work. Nothing leaves this \(CompanionDeviceName.current).")
+                                Button("Exit demo") {
+                                    appState.exitDemoMode()
+                                    dismiss()
+                                }.id("exit")
+                            }
+                        case .security:
+                            NavigationLink("How it’s secured") { secured }
+                            if paired { NavigationLink("Device details") { deviceDetails } }
+                        case .about:
+                            LabeledContent("Toolroll", value: version).id("version")
+                            if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
+                                LabeledContent("Build", value: build)
+                            }
+                        case .lead, .agents: EmptyView()
                         }
-                    case .security:
-                        NavigationLink("How it’s secured") { secured }
-                        if paired { NavigationLink("Device details") { deviceDetails } }
-                    case .about:
-                        LabeledContent("Toolroll", value: version).id("version")
-                        if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
-                            LabeledContent("Build", value: build)
-                        }
-                    case .lead, .agents: EmptyView()
                     }
+                    .themedRowSurface()
                 }
+                .themedGroupedSurface()
                 .navigationTitle(link.page.rawValue)
                 .onAppear { if let anchor = link.anchor { scroll.scrollTo(anchor, anchor: .center) } }
             }
@@ -588,21 +602,27 @@ struct SettingsView: View {
     }
 
     private var secured: some View {
-        Form { HowItsSecured() }.navigationTitle("How it’s secured")
+        Form { HowItsSecured().themedRowSurface() }
+            .themedGroupedSurface()
+            .navigationTitle("How it’s secured")
     }
 
     private var deviceDetails: some View {
         Form {
-            if let record = appState.pairedRecord, paired {
-                LabeledContent("Paired", value: record.pairedAt.formatted(date: .abbreviated, time: .shortened))
-                if let connectionText { LabeledContent("Connection", value: connectionText) }
-                Section {
-                    detail("This \(CompanionDeviceName.current)", record.deviceId)
-                    detail("Workspace", record.workspaceId)
-                    detail("Machine", record.machineId)
+            Group {
+                if let record = appState.pairedRecord, paired {
+                    LabeledContent("Paired", value: record.pairedAt.formatted(date: .abbreviated, time: .shortened))
+                    if let connectionText { LabeledContent("Connection", value: connectionText) }
+                    Section {
+                        detail("This \(CompanionDeviceName.current)", record.deviceId)
+                        detail("Workspace", record.workspaceId)
+                        detail("Machine", record.machineId)
+                    }
                 }
             }
+            .themedRowSurface()
         }
+        .themedGroupedSurface()
         .navigationTitle("Device details")
     }
 

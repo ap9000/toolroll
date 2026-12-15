@@ -136,10 +136,11 @@ struct LeadChatView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
+            let leadSurface = ToolrollTheme.isSystemTheme ? ToolrollTheme.content : ToolrollTheme.paper
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(ToolrollTheme.content)
-                .softTopScrollEdge(ToolrollTheme.content)
+                .background(leadSurface)
+                .softTopScrollEdge(leadSurface)
                 // A tap anywhere on the conversation (or its empty, loading or offline state) puts the keyboard away,
                 // as in Messages. Simultaneous, so links, cards and buttons still get the same tap.
                 .contentShape(Rectangle())
@@ -272,9 +273,11 @@ struct LeadChatView: View {
                 List {
                     ForEach(queueOrder, id: \.self) { id in
                         Text(queueText[id].flatMap { $0.isEmpty ? nil : $0 } ?? "Message #\(id)").lineLimit(3)
+                            .themedRowSurface()
                     }
                     .onMove { queueOrder.move(fromOffsets: $0, toOffset: $1) }
                 }
+                .themedGroupedSurface()
                 .environment(\.editMode, .constant(.active))
                 .navigationTitle("Queued messages")
                 .toolbar {
@@ -288,6 +291,7 @@ struct LeadChatView: View {
                     }
                 }
             }
+            .themedSheetBackground()
             .presentationDetents([.large])
         }
         .confirmationDialog("Open diff", isPresented: $showingFiles) {
@@ -530,17 +534,20 @@ struct LeadChatView: View {
                     Section {
                         ForEach(choices, id: \.thread) { choice in
                             conversationRow(choice)
+                                .themedRowSurface()
                         }
                     }
                 }
             }
             .listStyle(.insetGrouped)
             .listSectionSpacing(.compact)
+            .themedGroupedSurface()
             .navigationTitle("Conversations")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { showConversations = false } }
             .task { await appState.loadLists() }
         }
+        .themedSheetBackground()
     }
 
     private func conversationRow(_ choice: ThreadChoice) -> some View {
@@ -637,7 +644,7 @@ struct LeadChatView: View {
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 12)
-        .background(.bar)
+        .background(ToolrollTheme.isSystemTheme ? AnyShapeStyle(.bar) : AnyShapeStyle(ToolrollTheme.paper))
     }
 
     private var endedText: String? {
@@ -1152,6 +1159,7 @@ struct NewLeadSheet: View {
                         .submitLabel(.done)
                         .accessibilityIdentifier("newLead.name")
                 }
+                .themedRowSurface()
                 Section {
                     ForEach(projects) { project in
                         Toggle(project.name, isOn: Binding(get: { chosen.contains(project.id) },
@@ -1162,10 +1170,13 @@ struct NewLeadSheet: View {
                 } footer: {
                     Text("The lead answers with each project's lead model.")
                 }
+                .themedRowSurface()
                 if let problem {
                     Section { Text(problem).foregroundStyle(.red) }
+                        .themedRowSurface()
                 }
             }
+            .themedGroupedSurface()
             .navigationTitle("New Lead")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -1181,6 +1192,7 @@ struct NewLeadSheet: View {
             }
             .onAppear { nameFocused = true }
         }
+        .themedSheetBackground()
         .presentationDetents([.large])
     }
 

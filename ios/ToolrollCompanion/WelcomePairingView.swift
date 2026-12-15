@@ -148,6 +148,7 @@ struct WelcomePairingView: View {
                     }
                 }
             }
+            .themedSheetBackground()
             .presentationDetents([.large])
         }
         .sheet(item: $scanner) { mode in
@@ -155,6 +156,7 @@ struct WelcomePairingView: View {
                 scanner = nil
                 appState.startPairing(payload: payload)
             }
+            .themedSheetBackground()
         }
         .onChange(of: scanner) { _, mode in appState.presentingSystemUI = mode != nil }
         .onAppear {

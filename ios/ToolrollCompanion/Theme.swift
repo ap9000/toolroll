@@ -11,7 +11,24 @@ typealias StatusGlyph = ToolrollSharedUI.StatusGlyph
 @Observable
 final class ToolrollAppearance: @unchecked Sendable {
     static let shared = ToolrollAppearance()
-    @MainActor static let current = AppearanceModel()
+    @MainActor static let current: AppearanceModel = {
+        let model = AppearanceModel()
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        var pref = AppearancePreference()
+        var overridden = false
+        if let i = args.firstIndex(of: "--theme"), i + 1 < args.count, let choice = Theme(rawValue: args[i + 1]) {
+            pref.select(choice)
+            overridden = true
+        }
+        if let i = args.firstIndex(of: "--scheme"), i + 1 < args.count, ["auto", "light", "dark"].contains(args[i + 1]) {
+            pref.scheme = args[i + 1]
+            overridden = true
+        }
+        if overridden { model.preview(pref) }
+        #endif
+        return model
+    }()
     @MainActor var model: AppearanceModel { Self.current }
     static let swipeToDecideStorageKey = "appearance.swipeToDecide.v1"
     var swipeToDecide = UserDefaults.standard.bool(forKey: swipeToDecideStorageKey) {
@@ -49,10 +66,12 @@ extension EnvironmentValues {
 
 /// Native surfaces and semantic status colors.
 enum ToolrollTheme {
-    static let paper = DesignTokens.surfaceWindow
-    static let surface = DesignTokens.surfaceCell
-    static let raised = DesignTokens.surfaceRaised
-    static let subtleFill = DesignTokens.surfaceField
+    @MainActor static var isSystemTheme: Bool { ToolrollAppearance.current.value.palette == .system }
+    @MainActor static var colors: ThemeColors { ToolrollAppearance.current.value.palette.colors }
+    @MainActor static var paper: Color { colors.surfaceWindow }
+    @MainActor static var surface: Color { colors.surfaceCell }
+    @MainActor static var raised: Color { colors.surfaceRaised }
+    @MainActor static var subtleFill: Color { colors.surfaceField }
     static let border = DesignTokens.separator
     static let hairline = DesignTokens.separator
     static let controlLine = DesignTokens.separator
@@ -62,9 +81,9 @@ enum ToolrollTheme {
     static let muted = DesignTokens.textSecondary
     static let subtle = DesignTokens.textTertiary
     static let toggleOn = DesignTokens.tint
-    static let disabledFill = DesignTokens.surfaceRaised
+    @MainActor static var disabledFill: Color { colors.surfaceRaised }
     static let neutralInk = DesignTokens.textSecondary
-    static let neutralSoft = DesignTokens.surfaceRaised
+    @MainActor static var neutralSoft: Color { colors.surfaceRaised }
     static let changedMark = DesignTokens.selection.opacity(0.18)
     static let danger = DesignTokens.statusFailed
     static let dangerSoft = DesignTokens.diffRemovedFill
@@ -76,7 +95,6 @@ enum ToolrollTheme {
     static let infoSoft = DesignTokens.statusWorking.opacity(0.15)
     static let diffAddFill = DesignTokens.diffAddedFill
     static let diffDelFill = DesignTokens.diffRemovedFill
-    @MainActor static var colors: ThemeColors { ToolrollAppearance.current.value.palette.colors }
     @MainActor static var content: Color { colors.surfaceContent }
     @MainActor static var terminalBg: Color { colors.terminalBackground }
     @MainActor static var terminalSurface: Color { colors.terminalBackground }
@@ -151,6 +169,59 @@ extension View {
 
     func terminalCard(radius: CGFloat = 12) -> some View {
         modifier(TerminalCardBackground(radius: radius))
+    }
+
+    func themedSheetBackground() -> some View {
+        modifier(ThemedSheetBackground())
+    }
+
+    func themedGroupedSurface() -> some View {
+        modifier(ThemedGroupedSurface())
+    }
+
+    func themedRowSurface() -> some View {
+        modifier(ThemedRowSurface())
+    }
+}
+
+/// Applies the active theme's window surface to presented sheets; System keeps native sheet elevation.
+private struct ThemedSheetBackground: ViewModifier {
+    @Environment(\.toolrollAppearance) private var appearance
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if appearance.model.value.palette == .system {
+            content
+        } else {
+            content.presentationBackground(ToolrollTheme.paper)
+        }
+    }
+}
+
+/// Applies the active theme's window surface behind grouped Lists and Forms; System keeps native grouped styling.
+private struct ThemedGroupedSurface: ViewModifier {
+    @Environment(\.toolrollAppearance) private var appearance
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if appearance.model.value.palette == .system {
+            content
+        } else {
+            content
+                .scrollContentBackground(.hidden)
+                .background(ToolrollTheme.paper.ignoresSafeArea())
+        }
+    }
+}
+
+/// Applies the active theme's grouped cell fill to List and Form rows; System keeps native cell fills.
+private struct ThemedRowSurface: ViewModifier {
+    @Environment(\.toolrollAppearance) private var appearance
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if appearance.model.value.palette == .system {
+            content
+        } else {
+            content.listRowBackground(ToolrollTheme.surface)
+        }
     }
 }
 
@@ -251,7 +322,7 @@ struct BrandMark: View {
     var body: some View {
         ToolrollBrandTile(
             size: size,
-            background: colorScheme == .dark ? DesignTokens.surfaceCell : ToolrollTheme.ink,
+            background: colorScheme == .dark ? ToolrollTheme.surface : ToolrollTheme.ink,
             foreground: colorScheme == .dark ? DesignTokens.textPrimary : ToolrollTheme.onInk,
             borderTopOpacity: 0,
             borderBottomOpacity: 0
@@ -287,6 +358,8 @@ struct FittedSheet<Content: View>: View {
         }
         .scrollBounceBehavior(.basedOnSize)
         .scrollDismissesKeyboard(.interactively)
+        .background { if !ToolrollTheme.isSystemTheme { ToolrollTheme.paper.ignoresSafeArea() } }
+        .themedSheetBackground()
         .presentationDetents([.height(height)])
         .presentationDragIndicator(.visible)
     }

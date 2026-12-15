@@ -333,6 +333,7 @@ struct BrowserSessionView: View {
                 notice = "Filled \(filled) on your Mac"
                 Task { await fetchOneFrame() }
             }
+            .themedSheetBackground()
             .presentationDetents([.medium, .large])
             .presentationDragIndicator(.visible)
         }

@@ -22,6 +22,7 @@ struct UpdateSheet: View {
             screen
         } else {
             NavigationStack { screen }
+                .themedSheetBackground()
                 .presentationDetents([.large])
         }
     }

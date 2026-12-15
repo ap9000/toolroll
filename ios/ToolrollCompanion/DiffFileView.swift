@@ -56,6 +56,7 @@ struct DiffFileView: View {
     @AppStorage("diff.wrapLines") private var wrapLines = false
     @ScaledMetric(relativeTo: .footnote) private var gutterWidth: CGFloat = 28
     @ScaledMetric(relativeTo: .footnote) private var charWidth: CGFloat = 8
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.openRoute) private var openRoute
     @State private var commenting: CommentTarget?
@@ -238,6 +239,10 @@ struct DiffFileView: View {
         #endif
     }
 
+    private var bandSurface: Color {
+        ToolrollTheme.isSystemTheme ? ToolrollTheme.paper : (colorScheme == .dark ? ToolrollTheme.surface : ToolrollTheme.paper)
+    }
+
     private var pinnedFileHeader: some View {
         HStack(spacing: 8) {
             if route.isLiveRun {
@@ -263,7 +268,7 @@ struct DiffFileView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
-        .background(ToolrollTheme.paper)
+        .background(bandSurface)
         .accessibilityElement(children: .combine)
     }
 
@@ -291,7 +296,7 @@ struct DiffFileView: View {
                 ForEach(rows) { row in
                     rowView(row, viewport: viewport)
                         .frame(width: width, alignment: .leading)
-                        .background { if Self.isBand(row) { ToolrollTheme.paper } }
+                        .background { if Self.isBand(row) { bandSurface } }
                         .overlay(alignment: .top) { if Self.isBand(row) { Divider().overlay(ToolrollTheme.hairline) } }
                         .overlay(alignment: .bottom) { if Self.isBand(row) { Divider().overlay(ToolrollTheme.hairline) } }
                 }
