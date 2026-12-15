@@ -144,6 +144,9 @@ export type BrowserReplyBlock =
   | { kind: 'ask'; turn: number; question: string; options: string[]; open: boolean; stale: boolean; composerId: string; task: string | null; project: string | null };
 
 export type BrowserMessage = {
+  updateTitle?: string;
+  earlierUpdate?: boolean;
+  automatic?: boolean;
   id: number; role: 'operator' | 'assistant'; text: string; blocks: BrowserReplyBlock[];
   activity: string | null; createdAt: string;
   /** The cards produced in this turn, rendered directly in place. */

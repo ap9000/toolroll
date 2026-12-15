@@ -354,6 +354,19 @@ func bonjourFallback() async throws {
     #expect(h.box.requests.first?.url?.host == "192.168.7.9")
 }
 
+@Test("Bonjour probes all advertised ports, tries another after a dead socket and saves only authenticated paths")
+func bonjourMultiplePorts() async throws {
+    let found = [4200, 4199].map { CompanionPath(kind: .direct, url: "ws://192.168.7.9:\($0)/v1/direct") }
+    let h = try Harness(discover: { _ in found + [found[0]] })
+    h.box.answer("192.168.7.9", machineId: "m-1")
+    h.box.queueMode(.direct, .dropBeforeReply)
+    let result = try await h.connectResult()
+    #expect(Set(h.box.requests.compactMap { $0.url?.port }) == [4200, 4199])
+    #expect(h.box.requests.count == 2)
+    #expect(URL(string: result.path.url)?.port == h.box.requests.last?.url?.port)
+    #expect(result.record.paths == testPaths)
+}
+
 @Test("A stored direct path that answers means no Bonjour browse")
 func noBonjourWhenStoredAnswers() async throws {
     let asked = Flag(0)

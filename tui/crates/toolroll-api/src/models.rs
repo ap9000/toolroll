@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "dfef4cb5ec113630b4d6e4d95ee0cfc0f7045a45bdd8db768b99ab2eac1dad49";
+    "ae7c5b3cd8976f600f5c16166b79ec9e930a9f5174c27525e9ed9575608c63bc";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -1361,6 +1361,12 @@ pub struct LeadAsk {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct LeadMessage {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier_update: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub automatic: Option<bool>,
     pub id: i64,
     pub role: String,
     pub text: String,

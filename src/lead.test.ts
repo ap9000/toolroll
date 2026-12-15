@@ -220,6 +220,26 @@ describe("the lead's turn", () => {
     });
   });
 
+  test("activity keeps grouped names only for resolved, readable records", async () => {
+    const events: leadProgress.LeadProgress[] = [];
+    store.upsertProject(INSIDE, "Mayhem Spire", T0);
+    const script = scripted([
+      answer([call("get_project_context", { repo: "r1", query: "untrusted query" })]),
+      answer(["in-1", "in-1", "out-1", "in-3"].map(task => call("get_task", { task }))),
+      text("I checked the tasks."),
+    ]);
+    expect(await turn("Check those tasks", script.fetcher, { onProgress: event => events.push(event) })).toMatchObject({ ok: true });
+    const saved = store.listLeadMessages(thread().id, 10).at(-1)?.activity;
+    expect(saved).toContain("Reading Mayhem Spire");
+    expect(saved).not.toContain("untrusted query");
+    expect(saved).toContain("Reading the task: tighten the payout guard ×2");
+    for (const display of [saved, JSON.stringify(events)]) {
+      expect(display).not.toContain("out-1");
+      expect(display).not.toContain(INSIDE);
+      expect(display).not.toContain("digest");
+    }
+  });
+
   test("a loop: two tool steps, then text — steps ledgered, session debited, only text kept", async () => {
     const script = scripted([
       answer([{ type: "text", text: "Let me look." }, call("recap"), call("list_tasks", { repo: "r1" })]),
@@ -818,6 +838,25 @@ describe("the lead's turn", () => {
   });
   // v140 (docs/plans/evals-nightly.md B1): each request's row keeps what its provider itself reported — exact model,
   // turns, reported cost, cache tokens — with null for anything unreported, and API dollars apart from subscription usage.
+  test.each(["sweep", "timeout", "no witness", "late witness"] as const)("Gemini dispatch billing survives %s", async mode => {
+    const credential = subscriptionCredentialKey("gemini-subscription");
+    const config: ChatConfig = { ...CONFIG, provider: "gemini-subscription", model: "gemini-4-neon", weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 };
+    const proven = mode === "sweep" || mode === "timeout";
+    let late: (() => boolean) | undefined;
+    await runLeadTurn({ store, who, session: session(0, "alex", credential), thread: thread(), config, key: null,
+      message: "Check the latest results", automatic: true, updateTasks: ["in-1"], clock,
+      subscriptionRunner: async request => {
+        late = request.onKeyFreeGeminiDispatch;
+        if (proven) late?.();
+        if (mode === "sweep" || mode === "late witness") store.sweepStaleLeadTurns(new Date(clock().getTime() + 600_000));
+        return { ok: false, problem: "timeout" };
+      } });
+    expect(late?.()).toBe(false);
+    expect(store.handle.prepare("SELECT state, billing_reported, settled_microusd, unknown_spend FROM chat_turn").get())
+      .toMatchObject({ state: "failed", billing_reported: proven ? "subscription" : null, settled_microusd: proven ? 0 : null, unknown_spend: proven ? 0 : 1 });
+    expect(store.latchedChatTurns(credential)).toHaveLength(proven ? 0 : 1);
+  });
+
   test("each request keeps what its provider reported; API dollars, subscription usage and unknown stay apart", async () => {
     const rows = (turn: number) => store.raw().prepare("SELECT id FROM chat_turn WHERE mate_turn = ? ORDER BY id").all(turn).map(row => chatTurnAccounting(store, Number(row["id"]))!);
     // The direct API path: the response body names the model; Anthropic reports no cost or turns, so those stay null.

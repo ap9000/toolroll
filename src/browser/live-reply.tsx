@@ -10,7 +10,7 @@ import { Message, MessageContent } from "./ui/conversation.js";
 type LiveTool = LeadLiveTool | { id: string; label: string; state: "unknown" };
 /** A running reply as the chat room says it (live-reply.ts on the server): its tools per step, one status line, and the
  * partial text, already settled, checked and shaped there. `ok` is the turn's outcome once `done`. */
-export type LiveReply = { steps: { tools: LiveTool[] }[]; status: string; text: string; done: boolean; ok: boolean; disconnected?: boolean };
+export type LiveReply = { turn?: number; stepStartedAt?: number; steps: { tools: LiveTool[] }[]; status: string; text: string; done: boolean; ok: boolean; disconnected?: boolean };
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** Old snapshots have labels only. Neither later text nor turn completion
@@ -34,7 +34,7 @@ function readLiveReply(value: unknown): LiveReply | null {
     return [{ tools }];
   });
   const done = value.done === true;
-  return { steps, done, ok: done && value.ok === true,
+  return { steps, done, ...(typeof value.turn === "number" ? { turn: value.turn } : {}), ...(typeof value.stepStartedAt === "number" ? { stepStartedAt: value.stepStartedAt } : {}), ok: done && value.ok === true,
     status: typeof value.status === "string" ? value.status : "", text: typeof value.text === "string" ? value.text : "" };
 }
 
@@ -47,11 +47,16 @@ export function useLiveReply(chat: BrowserWorkspace["conversation"], watching: b
   finished.current = done;
   const following = useRef(watching);
   following.current = watching;
-  useEffect(() => { setLive(null); }, [chat?.sessionId, chat?.taskId, chat?.project, watching]);
-  // The conversation's room stays joined while it shows; only a reply being watched is previewed.
+  const incoming = useRef(false);
+  useEffect(() => { incoming.current = false; setLive(null); }, [chat?.sessionId, chat?.taskId, chat?.project]);
+  useEffect(() => { if (!watching) setLive(null); }, [watching]);
+  // An automatic turn, or a send from another device, can precede the workspace
+  // refresh. Keep its first snapshot while checking the current conversation.
   useLiveRoom(chat === null ? null : roomName("chat", null, chat.taskId ? { task: chat.taskId } : { project: chat.project ?? null }), (event, data) => {
-    if (!following.current) return;
+    if (chat?.past != null) return;
     if (event === "lost") {
+      incoming.current = false;
+      if (!following.current) return;
       setLive(previous => previous === null ? null : { ...previous, disconnected: true });
       // Reloading: the saved turn says what became of it.
       finished.current();
@@ -60,7 +65,24 @@ export function useLiveReply(chat: BrowserWorkspace["conversation"], watching: b
     if (event !== "turn") return;
     const reply = readLiveReply(data);
     if (reply === null) return;
-    setLive(previous => reply.done && reply.ok && reply.text === "" && previous !== null ? { ...reply, text: previous.text } : reply);
+    if (!following.current && !incoming.current && !reply.done) {
+      incoming.current = true;
+      finished.current();
+    }
+    if (reply.done) {
+      const pending = incoming.current;
+      incoming.current = false;
+      if (!following.current) {
+        setLive(null);
+        if (pending) finished.current();
+        return;
+      }
+    }
+    setLive(previous => {
+      if (previous?.turn !== undefined && reply.turn !== undefined && reply.turn < previous.turn) return previous;
+      return reply.done && reply.ok && reply.text === "" && previous && previous.turn === reply.turn
+        ? { ...reply, text: previous.text } : reply;
+    });
     if (reply.done) finished.current();
   });
   return watching ? live : null;
@@ -88,6 +110,15 @@ function LiveText({ text, writing }: { text: string; writing: boolean }) {
 export function LiveReplyBubble({ live, leadName, look = "bubble" }: { live: LiveReply | null; leadName: string; look?: "bubble" | "lead" }) {
   const steps = live?.steps ?? [];
   const active = !live?.done && !live?.disconnected;
+  const start = active ? live?.stepStartedAt : undefined;
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (start === undefined) return;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [start]);
+  const elapsed = start === undefined ? "" : ` · ${Math.max(0, Math.floor((now - start) / 1000))}s`;
   const tools = steps.flatMap(step => step.tools);
   // A failed reply shows no partial words; a lost connection dims them and never presents them as the answer.
   const text = live?.done && !live.ok ? "" : live?.text ?? "";
@@ -110,13 +141,13 @@ export function LiveReplyBubble({ live, leadName, look = "bubble" }: { live: Liv
   </KDisclose>;
   const lost = live?.disconnected === true ? "" : undefined;
   if (look === "lead") {
-    const line = status !== "" && <span className="so-working lc-thinking" role="status" data-live-status>{active && <KIcon mark={VOCABULARY.marks.running} />}{status}</span>;
+    const line = status !== "" && <span className="so-working lc-thinking" role="status" data-live-status>{active && <KIcon mark={VOCABULARY.marks.running} />}{status}{elapsed !== "" && <span aria-hidden="true">{elapsed}</span>}</span>;
     const nothingYet = tools.length === 0 && text === "";
     return <article className="lc-msg lc-lead lc-live so-live-reply" data-live-reply data-live-lost={lost} aria-label={`${leadName} is replying`}>
       <header className="lc-who"><ChatMark /><b>{leadName}</b>{nothingYet && line}</header>
       {!nothingYet && <div className="lc-body">
-        {text !== "" && <LiveText text={text} writing={writing} />}
         {line}
+        {text !== "" && <LiveText text={text} writing={writing} />}
         {toolList}
       </div>}
     </article>;
@@ -124,8 +155,8 @@ export function LiveReplyBubble({ live, leadName, look = "bubble" }: { live: Liv
   return <Message from="assistant" className="so-live-reply" data-live-reply data-live-lost={lost}>
     <div className="so-message-label">{leadName}</div>
     <MessageContent>
+      {status !== "" && <div className="so-working" role="status" data-live-status>{active && <KIcon mark={VOCABULARY.marks.running} />}{status}{elapsed !== "" && <span aria-hidden="true">{elapsed}</span>}</div>}
       {text !== "" && <LiveText text={text} writing={writing} />}
-      {status !== "" && <div className="so-working" role="status" data-live-status>{active && <KIcon mark={VOCABULARY.marks.running} />}{status}</div>}
       {toolList}
     </MessageContent>
   </Message>;

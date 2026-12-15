@@ -5,7 +5,7 @@
  * reads.test.ts); this proves the transport, pairing, relay reconciliation and liveness, and teardown.
  */
 
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer, type IncomingMessage } from "node:http";
@@ -516,10 +516,13 @@ describe("the direct path: a phone on this Mac's network, no relay", () => {
     await until(() => putStarted, 8_000);
     // While the reconcile PUT is still in flight, the relay does not have the removal yet: owesReconcile must stay true.
     expect(service.owesReconcile).toBe(true);
+    // The relay still accepts the socket, but the daemon already revoked the phone.
+    await expect(connectPhone(phone)).rejects.toThrow(/^refused: device_revoked$/);
     releasePut();
     await until(() => !service.owesReconcile, 8_000);
     expect(service.status().hosted.state).toBe("connected");
-    await expect(connectPhone(phone)).rejects.toThrow(/refused 40[134]/);
+    // After the PUT the relay itself must reject the upgrade using its tombstone.
+    await expect(connectPhone(phone)).rejects.toThrow(/^refused 403$/);
   });
 
   test("with no relay (direct only), the QR carries no relay token and pairing still works", async () => {
@@ -851,14 +854,14 @@ describe("Bonjour advertisement", () => {
     expect(bonjourCommand("darwin", 4199, "not a machine id; rm -rf")).toBeNull();
     const { EventEmitter } = await import("node:events");
     const spawned: { file: string; args: readonly string[]; shell: unknown }[] = [];
-    let killed = 0;
+    let closed = 0;
     const advert = startBonjour({ port: 4199, machineId, platform: "darwin", spawn: (file, args, options) => {
       spawned.push({ file, args, shell: options.shell });
-      return Object.assign(new EventEmitter(), { exitCode: null, kill: () => { killed += 1; return true; }, unref: () => {} }) as never;
+      return Object.assign(new EventEmitter(), { exitCode: null, stdin: Object.assign(new EventEmitter(), { destroy: () => { closed++; } }), unref: () => {} }) as never;
     } });
-    expect(spawned).toEqual([{ file: "dns-sd", args: ["-R", "Toolroll abcdef", "_toolroll._tcp", "local", "4199", `m=${machineId}`], shell: false }]);
+    expect(spawned).toEqual([{ file: process.execPath, args: ["-e", expect.any(String), "--", "dns-sd", "-R", "Toolroll abcdef", "_toolroll._tcp", "local", "4199", `m=${machineId}`], shell: false }]);
     advert.stop();
-    expect(killed).toBe(1);
+    expect(closed).toBe(1);
     const logs: string[] = [];
     const missing = startBonjour({ port: 4199, machineId, platform: "linux", log: line => logs.push(line), spawn: () => {
       const child = Object.assign(new EventEmitter(), { exitCode: null, kill: () => true, unref: () => {} });
@@ -869,6 +872,40 @@ describe("Bonjour advertisement", () => {
     expect(logs[0]).toContain("ENOENT");
     missing.stop();
   });
+});
+
+test("killing the service closes only its own Bonjour advertiser, even on SIGKILL", async () => {
+  const { spawn } = await import("node:child_process");
+  const { once } = await import("node:events");
+  const root = mkdtempSync(join(tmpdir(), "advert-"));
+  const pidFile = join(root, "started");
+  const machine = "abcdefghijklmnopqrstuvwxyz";
+  writeFileSync(join(root, "dns-sd"), `#!${process.execPath}
+    require("fs").writeFileSync(${JSON.stringify(pidFile)}, [process.pid, ...process.argv.slice(2)].join("\\n"));
+    // guard: bound the stub's lifetime if the parent-death assertion fails
+    setTimeout(() => process.exit(1), 10000);
+  `, { mode: 0o700 });
+  const parent = spawn(process.execPath, ["--import", "tsx", "--input-type=module", "-e", `
+    import { startBonjour } from "./src/companion/bonjour.ts";
+    startBonjour({ platform: "darwin", port: 4200, machineId: "${machine}" });
+    setInterval(() => {}, 60000);
+  `], { env: { PATH: root, HOME: root, TMPDIR: root }, stdio: "ignore" });
+  try {
+    await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").endsWith("m=" + machine));
+    const [pid, ...args] = readFileSync(pidFile, "utf8").split("\n");
+    expect(args).toEqual(bonjourCommand("darwin", 4200, machine)!.slice(1));
+    const gone = () => {
+      try { process.kill(Number(pid), 0); return false; } catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH"; }
+    };
+    expect(gone()).toBe(false);
+    const exit = once(parent, "exit");
+    parent.kill("SIGKILL");
+    await exit;
+    await until(gone);
+  } finally {
+    if (parent.exitCode === null && parent.signalCode === null) parent.kill("SIGKILL");
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("direct and hosted terminal watches share four slots, reject extra credit and detach on cancellation", async () => {

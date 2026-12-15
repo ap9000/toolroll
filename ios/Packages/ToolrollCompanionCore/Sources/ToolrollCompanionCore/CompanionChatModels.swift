@@ -381,6 +381,23 @@ public struct PhoneChatAttachment: Codable, Equatable, Hashable, Sendable, Ident
 }
 
 public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
+    public let updateTitle: String?
+    public let earlierUpdate: Bool?
+    public let automatic: Bool?
+    public let details: [String]?
+
+    /// Keep every actionable proposal. A plain navigation card to the exact
+    /// same task is redundant with the task action’s Open task and Mac menu.
+    public var visibleCards: [PhoneChatCard] {
+        let actions = Set(cards.filter { $0.kind == "task_action" && $0.state == "pending" && $0.canConfirm && !$0.truncated }.compactMap(\.task))
+        return cards.filter { card in
+            guard card.kind == "control", card.state == "pending", !card.truncated, !card.canConfirm,
+                  card.approval == nil, card.note == nil, card.said == nil, let task = card.task,
+                  actions.contains(task), card.lines.allSatisfy({ $0 == card.label }) else { return true }
+            return false
+        }
+    }
+
     public let id: Int
     public let role: ChatRole
     public let text: String
@@ -395,7 +412,7 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
     public let attachments: [PhoneChatAttachment]
 
     public init(id: Int, role: ChatRole, text: String, truncated: Bool = false, createdAt: String, activity: String? = nil,
-                key: String? = nil, delivery: ChatDelivery? = nil, cards: [PhoneChatCard] = [], attachments: [PhoneChatAttachment] = []) {
+                automatic: Bool? = nil, updateTitle: String? = nil, earlierUpdate: Bool? = nil, details: [String]? = nil, key: String? = nil, delivery: ChatDelivery? = nil, cards: [PhoneChatCard] = [], attachments: [PhoneChatAttachment] = []) {
         self.id = id
         self.role = role
         self.text = text
@@ -403,12 +420,16 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
         self.createdAt = createdAt
         self.activity = activity
         self.key = key
+        self.automatic = automatic
+        self.updateTitle = updateTitle
+        self.earlierUpdate = earlierUpdate
+        self.details = details
         self.delivery = delivery
         self.cards = cards
         self.attachments = attachments
     }
 
-    private enum CodingKeys: String, CodingKey { case id, role, text, truncated, createdAt, activity, key, delivery, cards, attachments }
+    private enum CodingKeys: String, CodingKey { case id, role, text, truncated, createdAt, activity, automatic, updateTitle, earlierUpdate, details, key, delivery, cards, attachments }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -418,6 +439,10 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
         truncated = (try? c.decodeIfPresent(Bool.self, forKey: .truncated)) ?? false
         createdAt = (try? c.decodeIfPresent(String.self, forKey: .createdAt)) ?? ""
         activity = try? c.decodeIfPresent(String.self, forKey: .activity)
+        updateTitle = try? c.decodeIfPresent(String.self, forKey: .updateTitle)
+        earlierUpdate = try? c.decodeIfPresent(Bool.self, forKey: .earlierUpdate)
+        automatic = try? c.decodeIfPresent(Bool.self, forKey: .automatic)
+        details = try? c.decodeIfPresent([String].self, forKey: .details)
         key = try? c.decodeIfPresent(String.self, forKey: .key)
         delivery = try? c.decodeIfPresent(ChatDelivery.self, forKey: .delivery)
         // A card this build can't read is dropped, never fatal for the message.
@@ -428,6 +453,7 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
 
 /// `chat.read`'s answer.
 public struct PhoneChat: Codable, Equatable, Sendable {
+    public let costTurn: Int?
     public let waiting: [Int]?
     public let v: Int
     public let key: String
@@ -452,12 +478,13 @@ public struct PhoneChat: Codable, Equatable, Sendable {
         self.canSend = canSend
         self.problem = problem
         self.busy = busy
+        self.costTurn = nil
         self.waiting = waiting
         self.earlier = earlier
         self.messages = messages
     }
 
-    private enum CodingKeys: String, CodingKey { case v, key, thread, leadName, canSend, problem, busy, earlier, messages, waiting, conversations }
+    private enum CodingKeys: String, CodingKey { case v, key, thread, leadName, canSend, problem, busy, earlier, messages, waiting, conversations, costTurn }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -468,6 +495,7 @@ public struct PhoneChat: Codable, Equatable, Sendable {
         canSend = (try? c.decodeIfPresent(Bool.self, forKey: .canSend)) ?? false
         problem = try? c.decodeIfPresent(String.self, forKey: .problem)
         busy = (try? c.decodeIfPresent(Bool.self, forKey: .busy)) ?? false
+        costTurn = try? c.decodeIfPresent(Int.self, forKey: .costTurn)
         waiting = try? c.decodeIfPresent([Int].self, forKey: .waiting)
         earlier = (try? c.decodeIfPresent(Bool.self, forKey: .earlier)) ?? false
         messages = ((try? c.decodeIfPresent([Lenient<PhoneChatMessage>].self, forKey: .messages)) ?? nil)?.compactMap(\.value) ?? []
@@ -627,6 +655,8 @@ public struct ChatStep: Codable, Equatable, Sendable {
 
 /// A running reply, as the Mac last showed it. `text` is the whole partial reply (replace, never append).
 public struct ChatTurnSnapshot: Codable, Equatable, Sendable {
+    public let stepStartedAt: Double?
+    public let automatic: Bool?
     public let thread: String
     public let turn: Int
     public let seq: Int
@@ -639,9 +669,11 @@ public struct ChatTurnSnapshot: Codable, Equatable, Sendable {
     public let truncated: Bool
 
     public init(thread: String, turn: Int, seq: Int, phase: String, status: String = "", text: String = "",
-                steps: [ChatStep] = [], done: Bool = false, ok: Bool = false, truncated: Bool = false) {
+                stepStartedAt: Double? = nil, automatic: Bool? = nil, steps: [ChatStep] = [], done: Bool = false, ok: Bool = false, truncated: Bool = false) {
         self.thread = thread
         self.turn = turn
+        self.stepStartedAt = stepStartedAt
+        self.automatic = automatic
         self.seq = seq
         self.phase = phase
         self.status = status
@@ -652,13 +684,15 @@ public struct ChatTurnSnapshot: Codable, Equatable, Sendable {
         self.truncated = truncated
     }
 
-    private enum CodingKeys: String, CodingKey { case thread, turn, seq, phase, status, text, steps, done, ok, truncated }
+    private enum CodingKeys: String, CodingKey { case thread, turn, seq, phase, status, text, stepStartedAt, automatic, steps, done, ok, truncated }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         thread = try c.decode(String.self, forKey: .thread)
         turn = try c.decode(Int.self, forKey: .turn)
         seq = try c.decode(Int.self, forKey: .seq)
+        stepStartedAt = try? c.decodeIfPresent(Double.self, forKey: .stepStartedAt)
+        automatic = try? c.decodeIfPresent(Bool.self, forKey: .automatic)
         phase = (try? c.decodeIfPresent(String.self, forKey: .phase)) ?? "working"
         status = (try? c.decodeIfPresent(String.self, forKey: .status)) ?? ""
         text = (try? c.decodeIfPresent(String.self, forKey: .text)) ?? ""
@@ -715,6 +749,7 @@ public struct ChatStreamState: Equatable, Sendable {
     public private(set) var threadKey: String
     /// The newest turn shown; an older one is never drawn over it.
     public private(set) var newestTurn: Int?
+    private var finishedTurn: Int?
     /// The newest `seq` applied on the current stream (a new stream starts over).
     public private(set) var lastSeq: Int?
     /// The running reply, while one is running.
@@ -760,10 +795,12 @@ public struct ChatStreamState: Equatable, Sendable {
             return .reread
         case .turn(let snapshot):
             guard snapshot.thread == threadKey else { return .ignored }
+            if let finishedTurn, snapshot.turn <= finishedTurn { return .ignored }
             if let newest = newestTurn, snapshot.turn < newest { return .ignored }
             if let last = lastSeq, snapshot.seq <= last { return .ignored }
             lastSeq = snapshot.seq
             newestTurn = snapshot.turn
+            if snapshot.done { finishedTurn = snapshot.turn }
             live = snapshot
             return snapshot.done ? .reread : .updated
         }
@@ -927,6 +964,11 @@ public enum ChatTimeline {
 // MARK: - Handoff to the Mac's chat
 
 public extension CompanionHandoff {
+    static func costURL(consoleUrl: String?, turn: Int) -> URL? {
+        guard turn > 0, let chat = chatURL(consoleUrl: consoleUrl, thread: .lead) else { return nil }
+        return chat.appendingPathComponent("ack").appendingPathComponent(String(turn))
+    }
+
     /// `consoleUrl` + `/chat` (or `/chat?task=<id>`), under the same origin rules as `taskURL`.
     static func chatURL(consoleUrl: String?, thread: ChatThread) -> URL? {
         guard let base = taskURL(consoleUrl: consoleUrl, taskId: "chat"),
@@ -1001,5 +1043,49 @@ public enum ChatMarkdown {
             return "**" + body[range.upperBound...] + "**"
         }
         return raw
+    }
+}
+
+/// The presenting screen owns the watch. A late disappearance of a replaced screen
+/// must not close its successor. A sheet that leaves the screen mounted changes nothing.
+public struct ChatWatchLifetime: Sendable {
+    private var screens: Set<UUID> = []
+    private var foreground = true
+    public init() {}
+    public var active: Bool { foreground && !screens.isEmpty }
+    public mutating func appeared(_ id: UUID) { screens.insert(id) }
+    public mutating func disappeared(_ id: UUID) { screens.remove(id) }
+    public mutating func setForeground(_ value: Bool) { foreground = value }
+}
+
+/// Seconds before a chat watch is tried again: at once after a drop, then slower while the Mac keeps refusing.
+public struct ChatWatchRetry: Sendable {
+    private var wait = 1
+    public init() {}
+    public mutating func next() -> Int {
+        defer { wait = min(wait * 2, 15) }
+        return wait
+    }
+    public mutating func reset() { wait = 1 }
+}
+
+/// A silent model step needs at most one recovery read and reattach. The initial
+/// reconciliation and replay of the same snapshot do not rearm it.
+public struct ChatWatchFreshness: Sendable {
+    private var last: ChatTurnSnapshot?
+    private var since: ContinuousClock.Instant?
+    private var recovered = false
+    public init() {}
+    public mutating func needsRecovery(busy: Bool, live: ChatTurnSnapshot?, now: ContinuousClock.Instant) -> Bool {
+        guard busy || live != nil else { self = Self(); return false }
+        if since == nil || last?.turn != live?.turn || last?.text != live?.text || last?.steps != live?.steps
+            || last?.stepStartedAt != live?.stepStartedAt || last?.status != live?.status || last?.done != live?.done {
+            last = live
+            since = now
+            recovered = false
+        }
+        guard !recovered, let since, now - since >= .seconds(5) else { return false }
+        recovered = true
+        return true
     }
 }

@@ -27,6 +27,7 @@
  *   out), so the next visit finds one ready instead of waiting.
  * A request that finds none it may take reads as before (the page computes what it lacks).
  */
+import { AsyncResource } from "node:async_hooks";
 import type { BrowserProjectState } from './browser-workspace.js';
 import { projectSummaryOf, type SidebarProject } from './console-chrome.js';
 import { readWork, type WorkRead, type WorkResult } from './server/work-read.js';
@@ -158,6 +159,8 @@ export class WorkSnapshots {
   readonly #clock: () => Date;
   readonly #read: (job: SnapshotJob) => Promise<WorkSnapshot>;
   readonly #watchMs: number;
+  /** The watch outlives the request that armed it, so its own check runs as the server's work, never as that request's. */
+  readonly #outside = new AsyncResource("work-snapshots");
   #watch: ReturnType<typeof setInterval> | null = null;
   #seen: string | null = null;
   #closed = false;
@@ -295,7 +298,7 @@ export class WorkSnapshots {
     if (this.#watch !== null || this.#closed || this.#watchMs <= 0) return;
     this.#watch = setInterval(() => {
       let revision: string;
-      try { revision = this.#revision.current(); } catch { return; }
+      try { revision = this.#outside.runInAsyncScope(() => this.#revision.current()); } catch { return; }
       const active = [...this.#kept.values()].filter(kept => kept.job.work === undefined && Date.now() - kept.askedAt <= ACTIVE_MS);
       if (active.length === 0) { clearInterval(this.#watch!); this.#watch = null; return; }
       const wanted = revisionNumber(revision), moved = revision !== this.#seen, now = this.#clock().getTime();

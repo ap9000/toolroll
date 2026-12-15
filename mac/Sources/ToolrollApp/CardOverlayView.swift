@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import ToolrollCore
+import enum ToolrollShared.ChatReplyWords
 import ToolrollSharedUI
 import UniformTypeIdentifiers
 
@@ -915,11 +916,14 @@ struct CardOverlayView: View {
             if !recentRoundMessages.isEmpty || store.leadChat.busy || store.liveLeadTurn != nil {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(recentRoundMessages) { msg in
+                        let person = msg.role == "user" || msg.role == "operator"
+                        let author: String = person ? "You" : store.leadChat.leadName
+                        let sender: String = msg.automatic == true ? "Automatic update" : author
                         HStack(alignment: .top, spacing: 6) {
-                            Text(msg.role == "user" ? "You" : store.leadChat.leadName)
+                            Text(sender)
                                 .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                                .foregroundStyle(msg.role == "user" ? ToolrollPalette.muted : ToolrollPalette.signal)
-                                .frame(width: 44, alignment: .leading)
+                                .foregroundStyle(person ? ToolrollPalette.muted : ToolrollPalette.signal)
+                                .frame(width: msg.automatic == true ? 110 : 44, alignment: .leading)
                             Text(msg.text)
                                 .font(.system(size: 12.5))
                                 .foregroundStyle(ToolrollPalette.ink)
@@ -935,8 +939,8 @@ struct CardOverlayView: View {
                                     .controlSize(.mini)
                                 TimelineView(.periodic(from: .now, by: 1)) { context in
                                     let base = store.liveLeadTurn?.status.isEmpty == false ? store.liveLeadTurn!.status : "\(store.leadChat.leadName) is working…"
-                                    let elapsed = store.leadTurnStartedAt.map { max(0, Int(context.date.timeIntervalSince($0))) } ?? 0
-                                    Text(elapsed >= 3 ? "\(base) · \(elapsed)s" : base)
+                                    let start = store.liveLeadTurn?.stepStartedAt ?? store.leadTurnStartedAt.map { $0.timeIntervalSince1970 * 1000 }
+                                    Text(ChatReplyWords.timedStatus(base, started: start, now: context.date))
                                         .font(.system(size: 11.5, weight: .medium))
                                         .foregroundStyle(ToolrollPalette.muted)
                                         .monospacedDigit()

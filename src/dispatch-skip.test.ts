@@ -212,6 +212,7 @@ describe("dispatch_skip recording and stalled-task alerting", () => {
 
     // Lead follow observes "stalled" and wakes the lead exactly once.
     await leadPass(at(11));
+    await leadPass(at(11.5));
     expect(leadWakes).toHaveLength(1);
     expect(JSON.parse(leadWakes[0]!.context.split("\n")[1]!)).toEqual([
       expect.objectContaining({ task: "t-stall", state: "stalled" }),
@@ -611,6 +612,7 @@ describe("dispatch_skip recording and stalled-task alerting", () => {
     expect(assignmentOf(store, "gh-acme-app-42", at(11), { principal: "operator", repos: [repo] }, evidence)?.state).toBe("stalled");
 
     await leadPass(at(11));
+    await leadPass(at(11.5));
     expect(leadWakes).toHaveLength(1);
     expect(JSON.parse(leadWakes[0]!.context.split("\n")[1]!)).toEqual([
       expect.objectContaining({ task: "gh-acme-app-42", state: "stalled" }),
@@ -731,6 +733,7 @@ describe("dispatch_skip recording and stalled-task alerting", () => {
       ]);
       expect(assignmentOf(store, taskId, beat, { principal: "operator", repos: [repo] }, evidence)?.state).toBe("stalled");
       await leadPass(beat);
+      await leadPass(new Date(beat.getTime() + 20_000));
       expect(leadWakes).toHaveLength(1);
       expect(JSON.parse(leadWakes[0]!.context.split("\n")[1]!)).toEqual(
         expect.arrayContaining([expect.objectContaining({ task: taskId, state: "stalled" })]),

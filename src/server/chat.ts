@@ -1670,10 +1670,10 @@ export function createChatHandlers(
   /** Which live display each progress handle started: ending a turn ends only its own display (a turn stopped from
    * another window that settles late can never end the next turn's). */
   const progressOf = new WeakMap<(event: LeadProgress) => void, LiveTurn>();
-  function beginLiveTurn(thread: number, shape: ShapeOptions = {}): (event: LeadProgress) => void {
+  function beginLiveTurn(thread: number, shape: ShapeOptions = {}, automatic = false): (event: LeadProgress) => void {
     const previous = liveTurns.get(thread);
     if (previous?.expiry) clearTimeout(previous.expiry);
-    const live: LiveTurn = { steps: [], done: false, ok: false, listeners: previous?.listeners ?? new Set(), startedAt: clock().getTime(), stepAt: [], reply: createLiveReply(shape) };
+    const live: LiveTurn = { automatic, steps: [], done: false, ok: false, listeners: previous?.listeners ?? new Set(), startedAt: clock().getTime(), stepAt: [], reply: createLiveReply(shape) };
     liveTurns.set(thread, live);
     // A page that has this conversation open follows the reply (GET /live, its chat room).
     runtime.liveTurnStarted(thread);
@@ -1691,7 +1691,8 @@ export function createChatHandlers(
         for (const step of live.steps) {
           const index = step.toolCalls.findIndex(tool => tool.id === event.id);
           if (index !== -1) {
-            step.toolCalls[index] = { ...step.toolCalls[index]!, ...event.outcome };
+            if (event.label) step.tools[index] = event.label;
+            step.toolCalls[index] = { ...step.toolCalls[index]!, ...(event.label ? { label: event.label } : {}), ...event.outcome };
             break;
           }
         }

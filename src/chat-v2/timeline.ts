@@ -240,9 +240,10 @@ function candidates(store: Store, admission: Admission, cursor: TimelinePosition
   const leadThreads = admission.threads.map(one => one.leadThread).filter((one): one is number => one !== null);
   if (leadThreads.length > 0) {
     const where = bound("m.created_at", "m.id", RANK.message, cursor, direction);
-    const rows = db.prepare(`SELECT m.id, m.thread, m.role, m.text, m.created_at, m.pending, tm.author
+    const rows = db.prepare(`SELECT m.id, m.thread, m.role, m.text, m.activity, m.created_at, m.pending, tm.author
         FROM lead_message m LEFT JOIN team_message tm ON tm.message = m.id
         WHERE m.thread IN (${leadThreads.map(() => "?").join(",")}) AND ${where.sql}
+          AND NOT (m.role = 'operator' AND coalesce(m.activity, '') = 'Automatic update')
         ORDER BY m.created_at ${order}, m.id ${order} LIMIT ?`).all(...leadThreads, ...where.params, take) as Row[];
     const origins = new Map<string, string>();
     if (rows.length > 0) {
@@ -250,8 +251,10 @@ function candidates(store: Store, admission: Admission, cursor: TimelinePosition
     }
     for (const row of rows) {
       const key = `lm:${num(row["id"])}`, at = text(row["created_at"]);
+      const title = text(row["activity"]).split("\n", 1)[0]!;
+      const automatic = /^Automatic update(?: · \d+ tasks?)?$/.test(title);
       const sender: Sender = text(row["role"]) === "assistant"
-        ? { kind: "lead", leadId: admission.leadId, name: admission.leadName }
+        ? { kind: "lead", leadId: admission.leadId, name: automatic ? title : admission.leadName }
         : { kind: "person", name: row["author"] === null || row["author"] === undefined ? admission.approver : text(row["author"]) };
       out.push({ position: { ts: at, rank: RANK.message, seq: num(row["id"]), key }, project: null,
         item: { kind: "message", key, sender, text: text(row["text"]), at, origin: origins.get(key) ?? "toolroll", ...(num(row["pending"]) === 1 ? { pending: true } : {}) } });

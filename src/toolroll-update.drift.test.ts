@@ -30,6 +30,8 @@ import { PACKAGE_VERSION } from "./version.js";
 import { fixture, provenance, scriptedLaunchctl, SERVICE_PID, RESTARTED_SERVICE_PID } from "../test/toolroll-update-kit.js";
 
 const LABEL = "com.standing-orders.browser";
+const node = { path: "/nodes/v24/bin/node", version: "24.21.0", sqlite: "3.53.4", arch: process.arch };
+const nodeProbes = { nodeRuntime: (path: string) => ({ ...node, path }), nodeCandidates: () => [] };
 
 /** A Toolroll runtime folder holding `version` (its package.json beside dist), as deploy-browser stages one. */
 function runtimeAt(root: string, name: string, version: string): string {
@@ -44,7 +46,7 @@ function runtimeAt(root: string, name: string, version: string): string {
 function servicePlist(home: string, dist: string, db: string, label = LABEL): string {
   const unit = join(home, "Library", "LaunchAgents", `${label}.plist`);
   mkdirSync(dirname(unit), { recursive: true });
-  writeFileSync(unit, launchdPlist({ label, command: [process.execPath, join(dist, "controller-service.js"), process.execPath, join(dist, "cli.js"), "up", "--db", db, "--runner", "studio", "--repo", "/work/app"],
+  writeFileSync(unit, launchdPlist({ label, command: ["/nodes/service/bin/node", join(dist, "controller-service.js"), "/nodes/service/bin/node", join(dist, "cli.js"), "up", "--db", db, "--runner", "studio", "--repo", "/work/app"],
     workingDirectory: dirname(dist), pathEnv: "/usr/bin:/bin", logPath: join(home, "service.log") }));
   return unit;
 }
@@ -134,7 +136,7 @@ test("the update preview says the service drifted, and with the command already 
     const unit = servicePlist(home, stale, f.databaseFile);
     const machine = machineSystem(home, {}, { platform: "darwin" });
     // The command's own release, verified again as an update is.
-    const system = { ...f.system, serviceUnit: machine.serviceUnit, attestations: async () => provenance({ version: "0.6.0" }) };
+    const system = { ...f.system, ...nodeProbes, serviceUnit: machine.serviceUnit, attestations: async () => provenance({ version: "0.6.0" }) };
     const say = async (args: string[], latest: string, current = f.current) => {
       const lines: string[] = [];
       const code = await runUpdateCommand(args, line => lines.push(line), { system, current, method: { kind: "npm", updateCommand: "" }, latest: async () => ({ version: latest }), databaseFile: f.databaseFile });
@@ -331,9 +333,7 @@ test("a command already on release N updating a service still on N-1 records N-1
     const previous = runtimeAt(f.root, "release-0.5.0-aaaaaaaa", "0.5.0");
     const unit = servicePlist(home, previous, f.databaseFile);
     const machine = machineSystem(home, {}, { platform: "darwin" });
-    const node = { path: "/nodes/v24/bin/node", version: "24.21.0", sqlite: "3.53.4", arch: process.arch };
-    const system = { ...f.system, serviceUnit: machine.serviceUnit, attestations: async () => provenance({ version: "0.6.0" }),
-      nodeRuntime: (path: string) => ({ ...node, path }), nodeCandidates: () => [] };
+    const system = { ...f.system, ...nodeProbes, serviceUnit: machine.serviceUnit, attestations: async () => provenance({ version: "0.6.0" }) };
     let current = f.current;
     const run = async (...args: string[]) => {
       const lines: string[] = [];
@@ -389,9 +389,7 @@ for (const attempt of ["cancelled", "failed", "misread"] as const) test(`an upda
     const previous = runtimeAt(f.root, "release-0.5.0-aaaaaaaa", "0.5.0");
     const unit = servicePlist(home, previous, f.databaseFile);
     const machine = machineSystem(home, {}, { platform: "darwin" });
-    const node = { path: "/nodes/v24/bin/node", version: "24.21.0", sqlite: "3.53.4", arch: process.arch };
-    const system = { ...f.system, serviceUnit: machine.serviceUnit, attestations: async (url: string) => provenance({ version: url.endsWith("@0.7.0") ? "0.7.0" : "0.6.0" }),
-      nodeRuntime: (path: string) => ({ ...node, path }), nodeCandidates: () => [], healthy: async (j: { to: { version: string } }) => j.to.version !== "0.7.0",
+    const system = { ...f.system, ...nodeProbes, serviceUnit: machine.serviceUnit, attestations: async (url: string) => provenance({ version: url.endsWith("@0.7.0") ? "0.7.0" : "0.6.0" }), healthy: async (j: { to: { version: string } }) => j.to.version !== "0.7.0",
       // An installed runtime says its version beside dist, as a real one does.
       install: async (runtime: string, release: { version: string; tarball: string; integrity: string; attestations: string | null }) => {
         const dist = await f.system.install(runtime, release);
@@ -447,7 +445,7 @@ test("a journal 0.9.152 wrote with the command's version as `from` still rolls b
     const previous = runtimeAt(f.root, "release-0.5.0-aaaaaaaa", "0.5.0");
     servicePlist(home, previous, f.databaseFile);
     const machine = machineSystem(home, {}, { platform: "darwin" });
-    const system = { ...f.system, serviceUnit: machine.serviceUnit, attestations: async () => provenance({ version: "0.6.0" }) };
+    const system = { ...f.system, ...nodeProbes, serviceUnit: machine.serviceUnit, attestations: async () => provenance({ version: "0.6.0" }) };
     const code = await runUpdateCommand(["--yes"], () => {}, { system, current: f.current, method: { kind: "npm", updateCommand: "" }, latest: async () => ({ version: "0.6.0" }), databaseFile: f.databaseFile });
     expect(code).toBe(0);
     // Rewrite it as 0.9.152 recorded it: `from` the command's own runtime, the same release as `to`.

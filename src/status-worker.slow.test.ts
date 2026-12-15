@@ -356,13 +356,18 @@ test("Check now cannot turn a worker crash into a second launch and a signed-in 
   block();
   const check = post("/lead/check");
   await blocked();
-  for (const worker of calls.workers) worker.kill("SIGKILL");
+  // A sibling can already have replied. Its idle slot remains reusable until close,
+  // even after SIGKILL. Finish the simulated crash before requesting recovery.
+  await Promise.all([...calls.workers].map(worker => new Promise<void>(resolve => {
+    worker.once("close", () => resolve());
+    worker.kill("SIGKILL");
+  })));
   release();
   expect(JSON.parse((await check).body).agent).toBe(false);
   expect(existsSync(join(dir, "runs"))).toBe(false);
   expect((await agents()).find(agent => agent.id === "claude")?.state).toBe("unknown");
   expect((await post("/settings/lead/on", { agent: "claude" })).status).toBe(303);
-  await expect.poll(async () => (await agents()).find(agent => agent.id === "claude")?.state, { timeout: 10_000 }).toBe("signed-in");
+  expect((await agents()).find(agent => agent.id === "claude")?.state).toBe("signed-in");
 });
 
 test("a refusal while the PATH folder changes is final for this check", async () => {

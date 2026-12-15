@@ -521,3 +521,29 @@ func terminalWireVectors() throws {
         #expect(throws: CompanionFramingError.unknownFrameType(0x0c)) { try CompanionFrame.decode(unknown) }
     }
 }
+
+@Test("Repeated chat dismissal frees all four slots and a socket drop ends a partial reply")
+func chatWatchReattach() async throws {
+    let h = try Harness()
+    _ = try await h.connect()
+    let source = LiveCompanionSource(client: h.client)
+    await h.mac.set("chat.watch.subscribe", .watch((1...16).map {
+        #"{"k":"turn","thread":"lead","turn":9,"seq":\#($0),"text":"partial"}"#
+    }))
+    for index in 1...5 {
+        let stream = try await source.watchChat(thread: .lead)
+        var iterator = stream.makeAsyncIterator()
+        for seq in 1...16 {
+            guard case .turn(let value) = try await iterator.next() else { Issue.record("missing turn"); return }
+            #expect(value.seq == seq)
+        }
+        let sid = UInt32(2 * index + 1)
+        try await waitUntil("both credit batches received") { await h.mac.credits[sid] == 16 }
+    }
+    try await waitUntil("dismissed chat watches cancelled") { await h.mac.cancels.count == 5 }
+    var last = try await source.watchChat(thread: .lead).makeAsyncIterator()
+    for _ in 1...16 { _ = try await last.next() }
+    h.box.socket?.close()
+    do { _ = try await last.next(); Issue.record("expected a dropped socket") } catch {}
+    #expect(await !h.client.isConnected)
+}

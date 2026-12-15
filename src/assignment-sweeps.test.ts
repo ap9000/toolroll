@@ -81,10 +81,12 @@ const screenshotOf = (index: number) => store.artifactsFor(runs[index]!).find(on
 test("on a seeded store, worker, inbox and lead-follow passes with nothing changed re-derive nothing", async () => {
   await allSweeps(0);
   expect(statusEvents("task-0")).toHaveLength(1);
+  // The lead now issues its page only after two quiet minutes.
+  await allSweeps(120_000);
   const settled = footprint();
   expect(settled.cursors.length).toBeGreaterThanOrEqual(3);
-  await allSweeps(5_000);
-  await allSweeps(30_000);
+  await allSweeps(125_000);
+  await allSweeps(150_000);
   // No sweep wrote its cursor, a ledger row or a notification: each pass returned without reading a task.
   expect(footprint()).toEqual(settled);
 });

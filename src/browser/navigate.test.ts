@@ -26,7 +26,7 @@ import { drawWorkspace } from "../workspace-ssr.js";
 import { htmlString } from "../html.js";
 import { presented, sealScopeFixture, T0 } from "../../test/serve-kit.js";
 import { acceptWorkspace, useWorkspace, WorkspaceApp } from "./app.js";
-import { follow, forgetPlaces, LEAVE_MS, linkToFollow, mayBeInPlace, pageHeld, refreshInPlace, replaceAddress, setDocumentLoader } from "./navigate.js";
+import { follow, forgetPlaces, installNavigation, LEAVE_MS, linkToFollow, mayBeInPlace, pageHeld, refreshInPlace, replaceAddress, setDocumentLoader } from "./navigate.js";
 import { installPrefetch, mayPrefetch, prefetch, prefetchedKeys, PREFETCH_MAX_PAGES, PREFETCH_TTL_MS, setPrefetchClock, takePrefetched } from "./prefetch.js";
 import { askDraft, keepAskDraft, PAGE_READ_MS, readPage } from "./workspace-client.js";
 import { WORKSPACE_NUDGE } from "./live-task.js";
@@ -197,6 +197,26 @@ test("a menu link changes the page in place: the address, the title, focus, the 
   expect(window.history.length).toBe(before + 1);
 });
 
+test("a stopped navigator cannot read the page it left through the next host", async () => {
+  const home = await workspaceAt("/");
+  setURL(`http://127.0.0.1:${port}/projects`);
+  override = () => Promise.resolve(json(home));
+  const navigator = { current: () => home, accept: () => true, show() {} };
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  let stop = installNavigation(navigator);
+  try {
+    await follow("/", "push");
+    expect(window.location.pathname).toBe("/");
+    stop();
+    stop = installNavigation({ ...navigator });
+    vi.runOnlyPendingTimers();
+    expect(reads.map(read => read.purpose)).toEqual(["navigate"]);
+  } finally {
+    stop();
+    vi.useRealTimers();
+  }
+});
+
 test("a page shown again (the first run's sign-in seen: refreshInPlace) is its own fresh read, shown in place with no document load", async () => {
   // Shown signed out (its sign-in card, as a page whose agent's sign-in stopped working carries it); the console's own
   // fresh read has the agent signed in again, so the card is gone from it.
@@ -210,7 +230,7 @@ test("a page shown again (the first run's sign-in seen: refreshInPlace) is its o
   await act(async () => { await refreshInPlace(); });
   await settle();
   expect(loads).toEqual([]);
-  expect(reads.map(read => read.path.split("?")[0])).toEqual(["/"]);
+  expect(reads.filter(read => read.purpose !== "prefetch").map(read => read.path.split("?")[0])).toEqual(["/"]);
   expect(window.location.pathname).toBe("/");
   expect(window.history.length).toBe(before);
   expect(document.getElementById("same-document")).not.toBeNull();

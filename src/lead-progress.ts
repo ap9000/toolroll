@@ -9,7 +9,7 @@ export type LeadProgress =
   /** `reason`: the step re-asks the model about its own reply (a repair of a claim it can't back, or a shorten). */
   | { kind: "step"; turn: number; step: number; reason?: "repair" | "shorten" }
   | { kind: "tool"; turn: number; step: number; id: string; label: string }
-  | { kind: "tool-result"; turn: number; step: number; id: string; outcome: LeadToolOutcome }
+  | { kind: "tool-result"; turn: number; step: number; id: string; label?: string; outcome: LeadToolOutcome }
   /** `final`: the provider's finished answer for this step, sent once and secret-checked whole. */
   | { kind: "text"; turn: number; step: number; text: string; final?: true }
   /** Text was held back because it looked like a password or key (mid-stream, or the finished reply refused): every
@@ -79,7 +79,7 @@ const TOOL_LABELS: Record<string, string> = {
 };
 
 export function leadToolLabel(name: string): string {
-  if (name in TOOL_LABELS) return TOOL_LABELS[name]!;
+  if (Object.hasOwn(TOOL_LABELS, name)) return TOOL_LABELS[name]!;
   return name.startsWith("propose_") ? "Preparing a card for you to confirm" : "Working on it";
 }
 
@@ -166,4 +166,62 @@ export function claudeStreamReader(onText: (text: string) => void, capBytes = 1_
       if (text !== null && text !== last) { last = text; onText(text); }
     }
   };
+}
+
+/** agy emits assistant response steps and a separate authoritative result.
+ * Gemini CLI instead closes its assistant deltas with a success receipt. */
+export function geminiStreamReader(cli: "agy" | "gemini", onText: (text: string) => void, cap: number): (chunk: string) => void {
+  let pending = "", answer = "", last = "", closed = false;
+  let index: number | undefined;
+  return chunk => {
+    if (closed) return;
+    pending += chunk;
+    if (pending.length > cap) { closed = true; return; }
+    const lines = pending.split("\n");
+    pending = lines.pop()!;
+    for (const line of lines) {
+      let event: Record<string, unknown>;
+      try { event = JSON.parse(line); } catch { continue; }
+      if (!event || typeof event !== "object" || !topLevelEvent(event)) continue;
+      if (event["event"] === "result" || event["type"] === "result") { closed = true; return; }
+      let delta: unknown;
+      if (cli === "agy") {
+        const step = event["step_update"] as Record<string, unknown> | undefined;
+        if (event["event"] !== "step_update" || step?.["step_type"] !== "agent_response" ||
+            event["parent_trajectory_id"] || step["parent_trajectory_id"] || step["error_message"]) continue;
+        if (typeof step["step_index"] === "number" && step["step_index"] !== index) {
+          index = step["step_index"];
+          answer = last = "";
+        }
+        delta = step["text_delta"];
+      } else if (event["type"] === "message" && event["role"] === "assistant" && event["delta"] === true) {
+        delta = event["content"];
+      }
+      if (typeof delta !== "string") continue;
+      answer += delta;
+      if (answer.length > cap) { closed = true; return; }
+      const text = partialAnswerText(answer.replace(/^\s*```(?:json)?\s*/i, ""));
+      if (text !== null && text !== last) { last = text; onText(text); }
+    }
+  };
+}
+
+/** Group only adjacent calls with the same public outcome, including across
+ * model steps. Never infer success for a running or failed call. */
+export function groupedCalls(steps: LeadLiveTool[][]): LeadLiveTool[][] {
+  const result = steps.map((): LeadLiveTool[] => []);
+  let previous: LeadLiveTool | undefined, count = 0, previousIndex = 0;
+  for (const [index, calls] of steps.entries()) {
+    for (const call of calls) {
+      if (previous && previous.label === call.label && previous.state === call.state &&
+          (call.state !== "failed" || (previous.state === "failed" && previous.reason === call.reason))) {
+        count++;
+        result[previousIndex]!.pop();
+      } else count = 1;
+      previous = call;
+      previousIndex = index;
+      result[index]!.push(count === 1 ? call : { ...call, label: `${call.label} ×${count}` });
+    }
+  }
+  return result;
 }

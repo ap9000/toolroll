@@ -680,3 +680,73 @@ for await (const line of createInterface({ input: process.stdin })) {
     expect(composeSubscriptionFollowUpMessage({ toolResults: [{ callId: "c1", name: "recap", result: "{}" }], newTools: [extraTool] })).toContain("ADDITIONAL HOST TOOLS:");
   });
 });
+
+test.each(["agy", "gemini", "resumed"] as const)("only assistant text from %s streams, even across split lines", async mode => {
+  const seen: string[] = [];
+  const cli = mode === "gemini";
+  const req = { ...request("gemini-subscription"), onText: (text: string) => seen.push(text) };
+  const delta = (part: string) => cli
+    ? { type: "message", role: "assistant", delta: true, content: part }
+    : { event: "step_update", step_update: { step_type: "agent_response", text_delta: part } };
+  const events: unknown[] = [
+    cli ? { type: "message", role: "user", content: "private" }
+      : { event: "step_update", step_update: { step_type: "tool", text_delta: '{"text":"private"}' } },
+    ...(cli ? [] : [{ ...delta('{"text":"nested"}'), parent_tool_use_id: "nested" }]),
+    delta('{"text":"One '), delta('two","calls":[]}'),
+    cli ? { type: "result", status: "success" }
+      : { event: "result", result: { response: '{"text":"Final","calls":[]}' } },
+  ];
+  const runner: Parameters<typeof performSubscriptionLeadRequest>[1] = async (_file, args, options) => {
+    expect(args).toContain("stream-json");
+    const stdout = events.map(e => JSON.stringify(e)).join("\n") + "\n";
+    for (let i = 0; i < stdout.length; i += 13) options?.onStdout?.(stdout.slice(i, i + 13));
+    return { code: 0, stdout, stderr: "", timedOut: false, notFound: false };
+  };
+  const locate = () => cli ? null : "/opt/agy";
+  const session = createSubscriptionLeadSession({ provider: req.provider, model: req.model, system: req.system, coreTools: TOOLS },
+    { locate, probeHelp: () => "agy --conversation <id>", runner });
+  try {
+    const result = mode === "resumed" ? await session.step({ request: req, stepNumber: 1 }) : await performSubscriptionLeadRequest(req, runner, locate);
+    expect(seen).toEqual(["One ", "One two"]);
+    expect(result).toMatchObject({ ok: true, answer: { text: cli ? "One two" : "Final" } });
+    events.pop();
+    // A preview alone, even alongside a response-shaped non-result, cannot settle a turn.
+    if (!cli) events.push({ event: "step_update", response: '{"text":"Not final","calls":[]}' });
+    expect(await performSubscriptionLeadRequest(req, runner, locate)).toMatchObject({ ok: false });
+  } finally { await session.close(); }
+});
+
+test("agy 1.5.23 streams a real answer and the child starts with no API key", async () => {
+  const fixture = readFileSync("test/fixtures/chat/agy-1.5.23.ndjson", "utf8");
+  const seen: string[] = [];
+  let witnessed = 0;
+  const req = { ...request("gemini-subscription"), onText: (text: string) => seen.push(text),
+    onKeyFreeGeminiDispatch: () => { witnessed++; return true; } };
+  const result = await performSubscriptionLeadRequest(req, async (_file, _argv, options) => {
+    expect(options?.beforeSpawn?.(["GEMINI_API_KEY"])).toBe(false);
+    expect(options?.beforeSpawn?.(["GOOGLE_API_KEY"])).toBe(false);
+    expect(options?.beforeSpawn?.()).toBe(false);
+    expect(witnessed).toBe(0);
+    return run(process.execPath, ["-e", `if(Object.keys(process.env).some(n => /API_KEY|GOOGLE_|GEMINI_/.test(n))) process.exit(1); process.stdout.write(${JSON.stringify(fixture)})`], options);
+  }, () => "/opt/agy");
+  expect(witnessed).toBe(1);
+  expect(seen.length).toBeGreaterThan(2);
+  expect(seen.at(-1)).toMatch(/^Tides are the regular rise/);
+  expect(result).toMatchObject({ ok: true, answer: { text: seen.at(-1) } });
+});
+
+test("Gemini CLI never counts as key-free, and its startup words and refused tools don't lose a long reply", async () => {
+  let witnessed = 0;
+  const req = { ...request("gemini-subscription"), onText: () => {}, onKeyFreeGeminiDispatch: () => { witnessed++; return true; } };
+  const say = (content: string) => JSON.stringify({ type: "message", role: "assistant", delta: true, content });
+  const stdout = ["Loaded cached credentials.", JSON.stringify({ type: "init" }), say("Let me look."), JSON.stringify({ type: "tool_use" }),
+    JSON.stringify({ type: "tool_result" }), say('{"text":"Done","calls":[]}'), JSON.stringify({ type: "result", status: "success" })].join("\n");
+  const result = await performSubscriptionLeadRequest(req, async (_file, _args, options) => {
+    expect(options?.beforeSpawn?.(["PATH", "HOME"])).toBe(true);
+    // Every few words is its own event, so a short reply is many times its own size.
+    expect(options?.maxBuffer).toBeGreaterThanOrEqual(16 * 64 * 1024);
+    return { code: 0, stdout, stderr: "", timedOut: false, notFound: false };
+  }, () => null);
+  expect(witnessed).toBe(0);
+  expect(result).toMatchObject({ ok: true, answer: { text: "Done" } });
+});

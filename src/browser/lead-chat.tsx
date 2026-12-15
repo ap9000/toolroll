@@ -115,22 +115,22 @@ function YourMessage({ message, onEdit, takeBack = null, arrived = false }: {
   </article>;
 }
 
-function LeadMessage({ message, workspace, onChanged, took, retry, arrived = false }: { message: BrowserMessage; workspace: BrowserWorkspace; onChanged: () => void; took: string | null; retry: (() => Promise<string | null>) | null; arrived?: boolean }) {
+function LeadMessage({ message, workspace, onChanged, took, retry, readOnly = true, arrived = false }: { readOnly?: boolean; message: BrowserMessage; workspace: BrowserWorkspace; onChanged: () => void; took: string | null; retry: (() => Promise<string | null>) | null; arrived?: boolean }) {
   const [retryError, setRetryError] = useState<string | null>(null);
   const name = workspace.leadName ?? "Toolroll";
-  const readOnly = retry === null;
-  return <article className={arrived ? "lc-msg lc-lead lc-new" : "lc-msg lc-lead"} data-message-id={message.id} aria-label={name}>
-    <header className="lc-who"><ChatMark /><b>{name}</b><When at={message.createdAt} /></header>
+  const reply = <article className={arrived ? "lc-msg lc-lead lc-new" : "lc-msg lc-lead"} data-message-id={message.id} aria-label={name}>
+    <header className="lc-who"><ChatMark /><b>{message.updateTitle ?? (message.automatic ? "Automatic update" : name)}</b><When at={message.createdAt} /></header>
     {message.activity && <div className="lc-activity" data-activity><span>{took === null ? "Worked" : `Worked ${took}`}</span>
-      <KDisclose summary="Details"><span className="lc-activity-counts">{message.activity.replace(/ · \d+% cached$/, "")}</span></KDisclose></div>}
+      <KDisclose summary="Details"><span className="lc-activity-counts">{message.activity.replace(/ · \d+% cached\b/, "").split("\n").map((line, index) => <span key={index} className="block break-words">{line}</span>)}</span></KDisclose></div>}
     <div className="lc-body"><ReplyBlocks blocks={message.blocks} wrapCopy /></div>
     {message.cards.length > 0 && <ActionCards look="row" cards={message.cards} csrf={workspace.csrf} onChanged={onChanged} readOnly={readOnly} />}
     {!readOnly && <div className="lc-meta">
       <FaceButton label="Copy" ariaLabel={`Copy ${name}'s answer`} act={async () => (await copyText(message.text)) ? "Copied" : "Couldn't copy"} />
-      <FaceButton label="Retry" ariaLabel="Retry: ask the same question again" act={async () => { const said = await retry(); setRetryError(said); return said === null ? "Sent" : null; }} />
+      {retry && <FaceButton label="Retry" ariaLabel="Retry: ask the same question again" act={async () => { const said = await retry(); setRetryError(said); return said === null ? "Sent" : null; }} />}
     </div>}
     {retryError !== null && <p className="lc-said k-err" role="alert">{retryError}</p>}
   </article>;
+  return message.earlierUpdate ? <KDisclose summary="Earlier updates">{reply}</KDisclose> : reply;
 }
 
 function CatchUpBrief({ catchUp }: { catchUp: BrowserCatchUpBrief }) {
@@ -498,8 +498,8 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
           return <YourMessage message={message} arrived={!opened.current.has(message.id)} takeBack={past === null ? takeBack : null} onEdit={past === null ? () => { edit(message.text); focusBox(); } : null} />;
         }
         const asked = questionBefore(chat.messages, index);
-        return <LeadMessage message={message} workspace={workspace} arrived={!opened.current.has(message.id)} took={replyTook(message, chat.messages[index - 1])} onChanged={() => { void controller.check(); }}
-          retry={asked === null || past !== null ? null : () => controller.steer(asked)} />;
+        return <LeadMessage readOnly={past !== null || (!message.automatic && asked === null)} message={message} workspace={workspace} arrived={!opened.current.has(message.id)} took={message.automatic ? null : replyTook(message, chat.messages[index - 1])} onChanged={() => { void controller.check(); }}
+          retry={message.automatic || asked === null || past !== null ? null : () => controller.steer(asked)} />;
       }}>
         {(busy || live !== null) && <LiveReplyBubble look="lead" live={live} leadName={leadName} />}
         {!busy && live === null && chat.failure && <p className="so-live-failed" role="alert" data-lead-failed>{chat.failure}</p>}

@@ -2931,7 +2931,7 @@ public enum SSEParser {
         let text = obj["text"] as? String ?? ""
         let done = obj["done"] as? Bool ?? false
         let ok = done && (obj["ok"] as? Bool ?? false)
-        return LiveLeadTurn(room: room, turnId: turnId, status: status, text: text, tools: tools, done: done, ok: ok)
+        return LiveLeadTurn(room: room, turnId: turnId, stepStartedAt: obj["stepStartedAt"] as? Double, status: status, text: text, tools: tools, done: done, ok: ok)
     }
 }
 

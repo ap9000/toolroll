@@ -90,6 +90,7 @@ fn lead_chat_renders_pinned_rail_cards_and_passes_drawn_pairs_contrast() {
     let fx = app.update(Msg::Signal(LiveSignal::Turn {
         room: "chat".into(),
         turn: LiveTurn {
+            step_started_at: None,
             turn: None,
             state: Some("idle".into()),
             steps: vec![],
@@ -141,6 +142,7 @@ fn live_turn_streams_status_collapsible_tools_and_partial_text() {
     answer(&mut app, fx);
 
     let turn = LiveTurn {
+        step_started_at: None,
         turn: Some(72),
         state: None,
         steps: vec![LiveTurnStep {
@@ -149,7 +151,7 @@ fn live_turn_streams_status_collapsible_tools_and_partial_text() {
                 LiveTurnTool {
                     id: "t1".into(),
                     label: "read tasks".into(),
-                    state: "ok".into(),
+                    state: "succeeded".into(),
                     summary: Some("5 tasks".into()),
                 },
                 LiveTurnTool {
@@ -195,6 +197,7 @@ fn live_turn_streams_status_collapsible_tools_and_partial_text() {
     let fx = app.update(Msg::Signal(LiveSignal::Turn {
         room: "chat".into(),
         turn: LiveTurn {
+            step_started_at: None,
             turn: None,
             state: None,
             steps: vec![],

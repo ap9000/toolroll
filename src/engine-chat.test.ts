@@ -39,6 +39,18 @@ describe("parseLeadLink", () => {
 });
 
 describe("leadChatOf", () => {
+  test("an automatic reply keeps its own id and stays above a waiting person", () => {
+    const row = { thread: 1, createdAt: "2026-04-12T10:00:00.000Z", activity: null };
+    const messages: LeadMessage[] = [
+      { ...row, id: 1, turn: 10, role: "operator", text: "Internal", activity: "Automatic update" },
+      { ...row, id: 2, turn: null, role: "operator", text: "My question", pending: true },
+      { ...row, id: 3, turn: 10, role: "assistant", text: "Needs attention" },
+    ];
+    const out = leadChatOf({ room: "chat", session: 1, leadName: "Lead", canSend: true, problem: null, project: null,
+      messages, proposals: [], decisions: new Map(), pending: null, ask: null, asks: new Map() });
+    expect(out.messages).toMatchObject([{ id: 3, automatic: true }, { id: 2, text: "My question" }]);
+  });
+
   test("projects structured ChatCard and confirmable proposals with zero raw HTML", () => {
     const messages: LeadMessage[] = [
       { id: 1, thread: 1, turn: 10, role: "operator", text: "What needs my attention?", activity: null, createdAt: "2026-04-12T10:00:00.000Z" },

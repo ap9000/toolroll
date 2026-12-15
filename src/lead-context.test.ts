@@ -35,6 +35,16 @@ describe("the lead's bundle", () => {
   const bundle = (options: Parameters<typeof leadContext>[3] = {}) =>
     JSON.parse(leadContext(store, [WEB, API], T0, { owner: "alex.pelletier", channel: "telegram", timeZone: "Europe/London", projectName: names, ...options }));
 
+  test("a crew delivery leaves unrelated old failures out of both task lists", () => {
+    file("old", WEB, "An old failed job");
+    store.setTaskState("old", "failed", T0);
+    file("news", WEB, "Current work");
+    expect(JSON.stringify(bundle())).toContain("An old failed job");
+    const update = JSON.stringify(bundle({ updateTasks: ["news"] }));
+    expect(update).toContain("Current work");
+    expect(update).not.toContain("An old failed job");
+  });
+
   test("c2: ordered who I am, who you are, the channel, what needs you, projects by name with active decisions, then the rest", () => {
     file("checkout-fix", WEB, "Fix the checkout button");
     decide(WEB, "Use Stripe Checkout", "Hosted pages keep card data off our servers.\nWe looked at Adyen too.", T0);

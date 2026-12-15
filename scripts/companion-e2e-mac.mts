@@ -241,12 +241,36 @@ async function journeyHost() {
   });
 }
 const terminalHost = await journeyHost();
+const pause = (ms: number): Promise<void> => new Promise(done => { setTimeout(done, ms); });
+const slowReply = (history: readonly { role: string; text?: string }[]): boolean =>
+  history.filter(one => one.role === "operator").at(-1)?.text?.includes("Take your time") === true;
+let slowSteps = 0;
+// A lead that thinks in silence, reads the same project more than once, then writes: the phone must show each part
+// while it stays on the conversation. A later message arrives with nobody touching the phone.
+async function slowLead(request: Parameters<NonNullable<Parameters<typeof createDecisionServer>[0]["subscriptionChatRunner"]>>[0]) {
+  slowSteps++;
+  const answer = (text: string, calls: { id: string; name: string; args: Record<string, unknown> }[] = []) =>
+    ({ ok: true as const, answer: { text, calls, tokensIn: 10, tokensOut: 10, reportedCostMicrousd: null } });
+  await pause(7_000);
+  // The phone's connection drops in the middle of the reply; it must reconnect by itself.
+  if (slowSteps === 2) server.closeAllConnections();
+  if (slowSteps <= 2) return answer("", [{ id: `read-${slowSteps}`, name: "get_project_context", args: { repo: "r1", query: "footer links" } }]);
+  if (slowSteps === 3) return answer("", [{ id: "task-3", name: "get_task", args: { task: "tidy-footer" } }]);
+  const words = "Every link in the footer now opens the right page, ready for your review.";
+  for (let at = 12; at < words.length; at += 12) { request.onText?.(words.slice(0, at)); await pause(2_500); }
+  setTimeout(() => {
+    const current = store.openLeadThread(name, who.ceilingDigest, new Date()).thread.id;
+    store.appendLeadMessage({ thread: current, turn: null, role: "assistant", text: "Another device added this while you watched.", activity: null }, new Date());
+  }, 12_000);
+  return answer(words);
+}
 const server = createDecisionServer({
   terminalHost,
   store, evidenceRoot, clock: () => new Date(), repos: [repo], chatEnv: {},
   subscriptionChatRunner: async request => {
     replies++;
     const last = request.history[request.history.length - 1];
+    if (slowReply(request.history)) return slowLead(request);
     if (last?.role === "tool") {
       return { ok: true, answer: { text: "I've prepared a pause for **Tidy the footer links**. Confirm the card to keep its next attempt from starting.", calls: [], tokensIn: 10, tokensOut: 10, reportedCostMicrousd: null } };
     }

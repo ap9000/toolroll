@@ -124,6 +124,15 @@ describe("a personal thread", () => {
     expect(readTimeline(store, viewer("alex"), "room:7")).toEqual({ ok: false, reason: "bad-key" });
   });
 
+  test("the saved automatic answer identifies its origin even on a page of one", () => {
+    const internal = store.appendLeadMessage({ thread, turn: null, role: "operator", text: "Internal", activity: "Automatic update" }, at(90));
+    const answer = store.appendLeadMessage({ thread, turn: null, role: "assistant", text: "One decision", activity: "Automatic update\nread 1" }, at(91));
+    const read = readTimeline(store, viewer("alex"), `lead:${thread}`, { limit: 1 });
+    if (!read.ok) throw Error(read.reason);
+    expect(read.window.items).toMatchObject([{ key: `lm:${answer}`, sender: { kind: "lead", name: "Automatic update" } }]);
+    expect(allPages("alex", `lead:${thread}`, 2).keys).not.toContain(`lm:${internal}`);
+  });
+
   test("items carry their senders, states and edits", () => {
     const read = readTimeline(store, viewer("alex"), `lead:${thread}`, { limit: 100 });
     if (!read.ok) throw new Error(read.reason);

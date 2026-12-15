@@ -1380,6 +1380,11 @@ function generateSwift(contract, schemas, ir) {
     const lines = [];
     lines.push(`${indent}public struct ${structName}: ${conformances.join(", ")} {`);
 
+    // Companion reads enrich these rows after engine projection (companion/reads.ts).
+    // Preserve the phone-only fields when regenerating the shared models.
+    if (fullName === "NeedRow" || fullName === "WorkRow") lines.push(`${indent}    public var familyStamp: String?`);
+    if (fullName === "NeedRow") lines.push(`${indent}    public var restoreTask: String?`);
+
     // Nested structs if any
     const nested = nestedByParent.get(fullName) ?? [];
     for (const n of nested) {

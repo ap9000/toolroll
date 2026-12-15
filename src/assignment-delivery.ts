@@ -7,7 +7,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { Store } from "./store.js";
 import type { AssignmentOwner } from "./assignment.js";
-import { ASSIGNMENT_STATUS_ACTION, followActor, LEAD_STALL_STATES, parseAssignmentStatusEvent, type AssignmentStatusEvent } from "./assignment-status.js";
+import { ASSIGNMENT_STATUS_ACTION, ASSIGNMENT_STATUS_BASELINE, LEAD_WAKE_STATES, followActor, LEAD_STALL_STATES, parseAssignmentStatusEvent, type AssignmentStatusEvent } from "./assignment-status.js";
 
 type SavedDeliveryEvent = {
   id: number; createdAt: string; rootId: string; project: string;
@@ -84,6 +84,15 @@ function pendingBatch(store: Store, reader: Reader, key: string): SavedBatch | n
   let parsed: unknown;
   try { parsed = JSON.parse(String(row["outcome"])); } catch { return invalid(); }
   if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return invalid();
+  const range = parsed as Record<string, unknown>;
+  if (reader.actor.startsWith("follow:") && range["version"] === 2) {
+    const { id, consumer, after, nextCursor, digest } = range;
+    if (typeof id !== "string" || !/^[a-f0-9]{32}$/.test(id) || !validConsumer(consumer) ||
+        !Number.isSafeInteger(after) || Number(after) < 0 || !Number.isSafeInteger(nextCursor) || Number(nextCursor) <= Number(after)) return invalid();
+    const saved = followRange(store, reader, Number(after), Number(nextCursor));
+    if (saved.digest !== digest || saved.nextCursor !== nextCursor) return invalid();
+    return { version: 1, id, consumer, after: Number(after), nextCursor, hasMore: false, events: saved.events };
+  }
   const batch = parsed as SavedBatch;
   if (Object.keys(batch).sort().join(",") !== "after,consumer,events,hasMore,id,nextCursor,version" || batch.version !== 1 ||
     typeof batch.id !== "string" || !/^[a-f0-9]{32}$/.test(batch.id) || !validConsumer(batch.consumer) ||
@@ -110,22 +119,80 @@ export function assignmentInbox(store: Store, owner: AssignmentOwner, query: { c
   return inbox(store, coordinatorReader(store, owner), query, now);
 }
 
-/**
- * What the lead's follow inbox would hand over next, without issuing anything (lead sweeps, docs/plans/lead-fan-out.md):
- * whether a page is already issued (it always replays at once — never held), and the unread events' tasks.
- */
-export function leadFollowUnread(store: Store, grant: { id: number; repos: readonly string[] }, consumer: string): { issued: boolean; events: { task: string; state: string }[] } {
-  const reader = followReader(grant), key = reader.key(consumer);
-  if (pendingBatch(store, reader, key) !== null) return { issued: true, events: [] };
-  const after = store.serviceCursor(`assignment-inbox:${key}:acked`);
-  const rows = store.handle.prepare("SELECT task_id, json_extract(outcome, '$.assignment.state') AS state FROM action_ledger WHERE id > ? AND actor = ? AND action = ? AND source = 'work' ORDER BY id LIMIT 100")
-    .all(after, reader.actor, ASSIGNMENT_STATUS_ACTION);
-  return { issued: false, events: rows.map(row => ({ task: String(row["task_id"]), state: String(row["state"] ?? "") })) };
+// The built-in reader can refer back to the immutable ledger instead of
+// copying a burst into one oversized page. The checkpoint seals *all* rows,
+// including intermediate transitions, while the model sees just net changes.
+// One update covers a bounded run of changes; the rest waits for the next one. The
+// cut depends only on the saved rows, so a replayed range always ends at the same place.
+const FOLLOW_TASKS = 40, FOLLOW_ROWS = 500;
+function followRange(store: Store, reader: Reader, after: number, through: number) {
+  const rows = store.handle.prepare(`SELECT id,at,task_id,repo,outcome FROM action_ledger
+    WHERE actor=? AND action=? AND source='work' AND id>? AND id<=? ORDER BY id LIMIT 20`);
+  const prior = store.handle.prepare(`SELECT outcome FROM action_ledger WHERE actor=? AND task_id=? AND source='work'
+    AND action IN (?,?) AND id<? ORDER BY id DESC LIMIT 1`);
+  const latest = new Map<string, SavedDeliveryEvent>();
+  const before = new Map<string, string | undefined>();
+  const digest = createHash("sha256");
+  let first = Infinity, last = -Infinity, nextCursor = after, read = 0, hasMore = false;
+  const urgent = new Map<string, number>();
+  function* unread() {
+    for (;;) {
+      const page = rows.all(reader.actor, ASSIGNMENT_STATUS_ACTION, nextCursor, through);
+      yield* page;
+      if (page.length < 20) return;
+    }
+  }
+  for (const row of unread()) {
+    const event = eventFromRow(row, reader);
+    if (!event) throw Error("A saved task update is unreadable.");
+    const at = Date.parse(event.createdAt);
+    if (!Number.isFinite(at)) throw Error("A saved update has no date.");
+    const root = event.rootId;
+    if (read === FOLLOW_ROWS || (!before.has(root) && before.size === FOLLOW_TASKS)) { hasMore = true; break; }
+    read++;
+    if (!before.has(root)) {
+      const previous = prior.get(reader.actor, root, ASSIGNMENT_STATUS_ACTION, ASSIGNMENT_STATUS_BASELINE, event.id);
+      before.set(root, previous && parseAssignmentStatusEvent(String(previous["outcome"]))?.stateDigest);
+    }
+    nextCursor = event.id;
+    digest.update(JSON.stringify(event));
+    first = Math.min(first, at);
+    last = Math.max(last, at);
+    const state = event.assignment.state;
+    const reverted = before.get(root) === createHash("sha256").update(JSON.stringify(event.assignment)).digest("hex");
+    if (reverted || !LEAD_WAKE_STATES.includes(state)) latest.delete(root);
+    else latest.set(root, event);
+    if (latest.has(root) && (state === "needs-decision" || state === "stalled" || state === "skipped")) {
+      if (!urgent.has(root)) urgent.set(root, at);
+    } else urgent.delete(root);
+  }
+  let due = Math.min(first + 600_000, last + 120_000);
+  for (const at of urgent.values()) due = Math.min(due, at + 20_000);
+  return { nextCursor, digest: digest.digest("hex"), due, hasMore, events: [...latest.values()] };
 }
 
-/** The built-in lead's inbox: the same page, replay and acknowledgment as a coordinator's, over its follow grant. */
-export function leadFollowInbox(store: Store, grant: { id: number; repos: readonly string[] }, query: { consumer: string; limit?: number }, now: Date): AssignmentInboxResult {
-  return inbox(store, followReader(grant), query, now);
+/** No timer or in-memory queue. Hold an unissued range until quiet, then
+ * pin it across restarts. Only an attempt with no saved request can take
+ * newer events, keeping the same batch id and its single retry allowance. */
+export function leadFollowInbox(store: Store, grant: { id: number; repos: readonly string[] },
+  query: { consumer: string; canExtend: (id: string, through: number) => boolean }, now: Date): AssignmentInboxResult | null {
+  const reader = followReader(grant), key = reader.key(query.consumer);
+  const after = store.serviceCursor(`assignment-inbox:${key}:acked`);
+  const pending = pendingBatch(store, reader, key);
+  if (pending && "ok" in pending) return pending;
+  if (pending && (pending.consumer !== query.consumer || pending.after !== after)) return fail("unavailable", "The saved delivery page does not match its cursor.");
+  if (pending?.id && !query.canExtend(pending.id, pending.nextCursor)) return { ok: true, batch: exposedBatch(store, reader, [...grant.repos], pending), replayed: true };
+  const { nextCursor, due, digest, events, hasMore } = followRange(store, reader, after, Number.MAX_SAFE_INTEGER);
+  // A full update has nothing to wait for.
+  if (!pending && events.length && !hasMore && now.getTime() < due) return null;
+  const batch: SavedBatch = { version: 1, consumer: query.consumer, after, nextCursor, events, hasMore,
+    id: nextCursor === after ? null : pending?.id ?? randomBytes(16).toString("hex") };
+  if (batch.id && pending?.nextCursor !== nextCursor) {
+    const id = store.recordAction({ at: now.toISOString(), actor: reader.actor, repo: null, taskId: null, runId: null,
+      action: `assignment delivery batch:${key}`, outcome: JSON.stringify({ version: 2, id: batch.id, consumer: query.consumer, after, nextCursor, digest }), source: "work" });
+    store.setServiceCursor(`assignment-inbox:${key}:pending`, id, now);
+  }
+  return { ok: true, batch: exposedBatch(store, reader, [...grant.repos], batch), replayed: pending !== null };
 }
 
 function inbox(store: Store, reader: Reader, query: { consumer: string; limit?: number }, now: Date): AssignmentInboxResult {
@@ -178,11 +245,11 @@ export function acknowledgeAssignmentDelivery(store: Store, owner: AssignmentOwn
 }
 
 /** The built-in lead acknowledges its own page the same way, once it has handled it. */
-export function acknowledgeLeadFollowDelivery(store: Store, grant: { id: number; repos: readonly string[] }, query: { consumer: string; batchId: string }, now: Date): AssignmentDeliveryAckResult {
+export function acknowledgeLeadFollowDelivery(store: Store, grant: { id: number; repos: readonly string[] }, query: { consumer: string; batchId: string; through: number }, now: Date): AssignmentDeliveryAckResult {
   return acknowledge(store, followReader(grant), query, now);
 }
 
-function acknowledge(store: Store, reader: Reader, query: { consumer: string; batchId: string }, now: Date): AssignmentDeliveryAckResult {
+function acknowledge(store: Store, reader: Reader, query: { consumer: string; batchId: string; through?: number }, now: Date): AssignmentDeliveryAckResult {
   if (!validConsumer(query.consumer) || typeof query.batchId !== "string" || !/^[a-f0-9]{32}$/.test(query.batchId))
     return fail("invalid-input", "Use the exact consumer and batch ID returned by the inbox.");
   return store.transact(() => store.savepoint(() => {
@@ -195,7 +262,7 @@ function acknowledge(store: Store, reader: Reader, query: { consumer: string; ba
     if (acknowledged) return { ok: true as const, alreadyAcknowledged: true, cursor };
     const pending = pendingBatch(store, reader, key);
     if (pending !== null && "ok" in pending) return pending;
-    if (pending === null || pending.id !== query.batchId || pending.consumer !== query.consumer || pending.after !== cursor)
+    if (pending === null || pending.id !== query.batchId || (query.through !== undefined && query.through !== pending.nextCursor) || pending.consumer !== query.consumer || pending.after !== cursor)
       return fail("stale-batch", "This batch was not issued to this inbox; its cursor has not advanced.");
     // Access loss redacts replayed events; the exact issued page remains
     // acknowledgeable so its inaccessible entries cannot wedge this inbox.

@@ -16,6 +16,7 @@ import { register } from "./runner.js";
 import { createDecisionServer } from "./serve.js";
 import { executeSweep, liveUse, sweepWords } from "./storage-sweep.js";
 import { checkoutIdle, openStore, setCheckoutIdle, type Store } from "./store.js";
+import { GIB } from "./storage.js";
 import { WorktreePool } from "./worktree.js";
 import type { Runner } from "./builder.js";
 import { AGENT_SAID, OK, concludeDone, registerRunner } from "../test/tick-kit.js";
@@ -222,7 +223,7 @@ describe("what goes and what stays", () => {
     const other = await task("unreadable", "ready");
     const shell = spawn("sleep", ["60"], { cwd: one.path, stdio: "ignore" });
     try {
-      const deps = (cwds?: (paths: readonly string[]) => Map<string, number[]>) => ({ databaseFile: join(dir, "orders.db"), pool, tempRoots: [], census: () => [], locate: () => new Map(), inUse: () => [], scripts: () => [], ...(cwds === undefined ? {} : { cwds }) });
+      const deps = (cwds?: (paths: readonly string[]) => Map<string, number[]>) => ({ databaseFile: join(dir, "orders.db"), pool, tempRoots: [], freeBytes: async () => 25 * GIB, census: () => [], locate: () => new Map(), inUse: () => [], scripts: () => [], ...(cwds === undefined ? {} : { cwds }) });
       const blind = await executeSweep(store, deps(() => { throw new Error("no process list"); }), () => at(15));
       expect(blind.parts.find(part => part.kind === "checkouts")).toMatchObject({ count: 0 });
       const looked = await executeSweep(store, deps(), () => at(15));
@@ -299,7 +300,7 @@ describe("what goes and what stays", () => {
   test("the sweep takes them in its child's pass, says so, and comes back for what its cap left", async () => {
     const all = [];
     for (let at_ = 0; at_ < 21; at_++) all.push(await task(`t${at_}`, "ready"));
-    const deps = { databaseFile: join(dir, "orders.db"), pool, tempRoots: [], census: () => [], locate: () => new Map(), inUse: () => [], scripts: () => [], cwds: () => new Map() };
+    const deps = { databaseFile: join(dir, "orders.db"), pool, tempRoots: [], freeBytes: async () => 25 * GIB, census: () => [], locate: () => new Map(), inUse: () => [], scripts: () => [], cwds: () => new Map() };
     const first = await executeSweep(store, deps, () => at(15));
     const part = first.parts.find(one => one.kind === "checkouts")!;
     expect(part).toMatchObject({ count: 20, more: true });

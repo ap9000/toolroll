@@ -124,6 +124,7 @@ export function whenStayed(then: () => void): void {
 }
 /** Call off whatever change is under way: its read lands on nothing, and it pushes and shows nothing. */
 function callOff(): void {
+  cancelLeftPrefetch();
   turn += 1;
   reading?.abort();
   reading = null;
@@ -299,6 +300,7 @@ function onScroll(): void {
 /** Follow `href` in place, or load it as a document. `pop`: Back or Forward already moved the address bar there, and
  * `saved` is where its page was left. `pressed`: the link the person pressed, marked at once. */
 export async function follow(href: string, mode: "push" | "pop", saved: Scroll | null = null, pressed: Element | null = null): Promise<void> {
+  cancelLeftPrefetch();
   reading?.abort();
   skipTransition();
   cancelSave();
@@ -419,12 +421,20 @@ function arrive(title: string, hash: boolean, saved: Scroll | null): void {
 
 /** The page just left is read ahead once the change has settled, so Back to it shows at once (A2.3). */
 const LEFT_AHEAD_MS = 400;
+let leftTimer: ReturnType<typeof setTimeout> | null = null;
+function cancelLeftPrefetch(): void {
+  if (leftTimer !== null) clearTimeout(leftTimer);
+  leftTimer = null;
+}
 function afterArrival(leftHref: string, mode: "push" | "pop"): void {
   if (mode !== "push") return;
   let left: URL;
   try { left = new URL(leftHref); } catch { return; }
   if (!mayPrefetch(left)) return;
-  setTimeout(() => { if (host !== null && reading === null && host.current().inPlace === true) prefetch(left); }, LEFT_AHEAD_MS);
+  leftTimer = setTimeout(() => {
+    leftTimer = null;
+    if (host !== null && reading === null && host.current().inPlace === true) prefetch(left);
+  }, LEFT_AHEAD_MS);
 }
 
 function announce(title: string): void {
