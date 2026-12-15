@@ -459,18 +459,15 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("Needs you", timeout: 30)
         waitForMac("Studio B")
         shot("33-second-mac-paired")
-        openTitleMenu()
-        tap("All Macs")
-        let macs = app.navigationBars["All Macs"]
-        XCTAssertTrue(macs.waitForExistence(timeout: 10))
-        shot("33b-all-macs")
-        macs.buttons.firstMatch.tap()
-        XCTAssertTrue(macs.waitForNonExistence(timeout: 10))
+        // The first Mac is still paired, one tap away, and so is the way back.
+        switchToMac("Studio A")
+        switchToMac("Studio B")
+        shot("33b-both-macs")
     }
 
     func switchToMac(_ name: String) {
         app.navigationBars.buttons["Back"].firstMatch.exists ? app.navigationBars.buttons["Back"].firstMatch.tap() : ()
-        openTitleMenu()
+        openTitleMenu(expect: name)
         let begins = NSPredicate(format: "label BEGINSWITH %@", name)
         let menuItem = app.menuItems.matching(begins).firstMatch
         let item = menuItem.waitForExistence(timeout: 5) ? menuItem : app.buttons.matching(begins).firstMatch
@@ -512,7 +509,7 @@ final class CompanionJourneyUITests: JourneyCase {
         let other = onScreen.label.hasPrefix("Studio A") ? "Studio B" : "Studio A"
         app.buttons[other].tap()
         // The Lead header names the Mac the conversation (and this draft) belongs to.
-        waitFor("\(other) · Your conversation with the lead", timeout: 20)
+        waitForMac(other)
         let composer = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
         XCTAssertTrue(composer.waitForExistence(timeout: 20))
         XCTAssertEqual(composer.value as? String, "Check the deploy notes before Friday.")
@@ -544,7 +541,7 @@ final class CompanionJourneyUITests: JourneyCase {
         let composer = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
         XCTAssertTrue(composer.waitForExistence(timeout: 20))
         XCTAssertEqual(composer.value as? String, "Also check the payout retries.")
-        waitFor("\(mac) · Your conversation with the lead")
+        waitForMac(mac)
         shot("37c-siri-overflow-replaced-on-its-mac")
     }
 
@@ -671,7 +668,9 @@ final class CompanionJourneyUITests: JourneyCase {
         XCTAssertTrue(countButton.waitForExistence(timeout: 15))
         countButton.tap()
         let roadmapOption = button("Show elapsed timer in Deck undo bar") // the count menu lists its cards as menu items
-        XCTAssertTrue(roadmapOption.waitForExistence(timeout: 10))
+        // A long deck's menu scrolls.
+        for _ in 0..<4 where !roadmapOption.waitForExistence(timeout: 3) { app.swipeUp() }
+        XCTAssertTrue(roadmapOption.exists)
         roadmapOption.tap()
         waitFor("Show elapsed timer in Deck undo bar", timeout: 10)
 

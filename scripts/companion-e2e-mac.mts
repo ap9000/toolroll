@@ -12,6 +12,7 @@ import { mkdirSync, realpathSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import os from "node:os";
 import { join } from "node:path";
+import { crc32, deflateSync } from "node:zlib";
 
 function refuse(why: string): never {
   process.stderr.write(`refused: ${why}\n`);
@@ -155,18 +156,24 @@ const reviewed = building("payout-totals", "Show totals in the payouts list", 25
   store.finishRun(reviewed.run, { outcome: "built", committed: true, now: ago(10) });
   release(store, reviewed.lease, ago(10));
   store.setTaskState("payout-totals", "done", ago(10));
-  store.saveProofVerdict(reviewed.run, "verified", [], ago(10), [{ id: "c1", statement: "Tests pass", requiredEvidence: ["manual-review"], state: "pass", detail: [], answered: [], review: null }] as never, "verified");
+  store.saveProofVerdict(reviewed.run, "refuted", ["the repository's approved verification command exited 1"], ago(10), [{ id: "c1", statement: "Tests pass", requiredEvidence: ["manual-review"], state: "fail", detail: [], answered: [], review: null }] as never, "refuted");
   store.setVerifyCommand({ repo, command: "npm test", timeoutMs: 300_000, approvedBy: name }, ago(600));
   const log = ["$ npm test", "--- stdout ---", " ✓ src/payouts/list.test.ts (12 tests)", " ✓ src/payouts/format.test.ts (6 tests)", "--- stderr ---",
     " FAIL src/payouts/totals.test.ts > the total rounds half up", "AssertionError: expected '$1,204.04' to be '$1,204.05'", "(exit 1)", ""].join("\n");
-  storeEvidence(store, evidenceRoot, reviewed.run, "check-log", "checks.txt", Buffer.from(log), "npm test (exit 1)", ago(10), { captureStatus: "failed" });
+  storeEvidence(store, evidenceRoot, reviewed.run, "check-log", "checks.txt", Buffer.from(log), "npm test (exit 1)", ago(10), { captureStatus: "ok" });
   sealVerificationReceipt(store, evidenceRoot, reviewed.run, head, store.liveVerifyCommand(repo)!, { configured: true, ran: true, exitCode: 1 }, ago(10));
-  // Plain sample images (the journey checks they are listed and load, not what they show).
+  // Real sample images, one plain gray each, so the phone can draw them.
   const png = (fill: number): Buffer => {
-    const header = Buffer.alloc(33);
-    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(header, 0);
-    header.writeUInt32BE(13, 8); header.write("IHDR", 12, "ascii"); header.writeUInt32BE(390, 16); header.writeUInt32BE(844, 20);
-    return Buffer.concat([header, Buffer.alloc(400, fill)]);
+    const chunk = (type: string, data: Buffer): Buffer => {
+      const body = Buffer.concat([Buffer.from(type, "ascii"), data]), out = Buffer.alloc(body.length + 8);
+      out.writeUInt32BE(data.length, 0); body.copy(out, 4); out.writeUInt32BE(crc32(body), body.length + 4);
+      return out;
+    };
+    const header = Buffer.alloc(13);
+    header.writeUInt32BE(390, 0); header.writeUInt32BE(844, 4); header[8] = 8; // 8-bit gray, no filter
+    const row = Buffer.alloc(391, 120 + fill * 40); row[0] = 0;
+    return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", header),
+      chunk("IDAT", deflateSync(Buffer.concat(Array.from({ length: 844 }, () => row)))), chunk("IEND", Buffer.alloc(0))]);
   };
   for (const [index, shot] of ["evidence/payouts-before.png", "evidence/payouts-after.png"].entries()) {
     storeEvidence(store, evidenceRoot, reviewed.run, "screenshot", `shot-${index}.png`, png(index + 1), `agent-claimed screenshot at ${shot} (validated png)`, ago(10));

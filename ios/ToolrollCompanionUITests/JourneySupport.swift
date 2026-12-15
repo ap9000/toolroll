@@ -162,7 +162,10 @@ class JourneyCase: XCTestCase {
         if !title.waitForExistence(timeout: 10) { dump("no-title-menu"); XCTFail("no title menu", file: file, line: line); return }
         // A title menu opened through accessibility sometimes needs a press rather than a tap.
         title.tap()
-        let opened = expect.map { app.buttons[$0].waitForExistence(timeout: 2) || app.menuItems[$0].exists }
+        let opened = expect.map { name in
+            let begins = NSPredicate(format: "label BEGINSWITH %@", name)
+            return app.buttons.matching(begins).firstMatch.waitForExistence(timeout: 2) || app.menuItems.matching(begins).firstMatch.exists
+        }
             ?? app.menuItems.firstMatch.waitForExistence(timeout: 2)
         if !opened { title.press(forDuration: 0.8) }
     }
