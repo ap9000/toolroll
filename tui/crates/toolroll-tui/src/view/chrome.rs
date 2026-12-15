@@ -220,7 +220,11 @@ pub fn cost_line(app: &App) -> Option<String> {
         return None;
     }
     let spend = app.spend.as_ref()?;
-    let label = if spend.estimated == Some(true) { "Estimated " } else { "" };
+    let label = if spend.estimated == Some(true) {
+        "Estimated "
+    } else {
+        ""
+    };
     let amount = if spend.today_usd > 0.0 && spend.today_usd < 0.01 {
         "<$0.01".to_owned()
     } else {
