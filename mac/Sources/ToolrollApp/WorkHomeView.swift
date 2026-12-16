@@ -28,8 +28,8 @@ struct LocalSignInStrip: View {
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            HStack { status.fixedSize(); Spacer(); actions.fixedSize() }
-            VStack(alignment: .leading, spacing: 8) { status; actions }
+            HStack(spacing: 12) { status.fixedSize(); Spacer(); passwordLink; signIn }
+            VStack(alignment: .leading, spacing: 8) { status; signIn; passwordLink }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 16)
@@ -37,12 +37,13 @@ struct LocalSignInStrip: View {
         .background(ToolrollPalette.paper)
     }
 
-    private var actions: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Button(method.map { "Sign in with \($0)" } ?? "Sign in", action: method == nil ? enterPassword : authenticate)
-                .buttonStyle(.borderedProminent).fixedSize()
-            if method != nil { Button("Use Toolroll password", action: enterPassword).buttonStyle(.link) }
-        }
+    private var signIn: some View {
+        Button(method.map { "Sign in with \($0)" } ?? "Sign in", action: method == nil ? enterPassword : authenticate)
+            .buttonStyle(.borderedProminent).fixedSize()
+    }
+
+    @ViewBuilder private var passwordLink: some View {
+        if method != nil { Button("Use Toolroll password", action: enterPassword).buttonStyle(.link).fixedSize() }
     }
 }
 
