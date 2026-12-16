@@ -1592,7 +1592,9 @@ await journey("console", SCRIPTED, "Models: Check now reads the live model lists
   await Promise.all([page.waitForNavigation(), page.click('form[action="/settings/models/check"] button')]);
   // The page that loads draws its answer a moment after the load: wait for the line, don't read it once.
   const line = () => page.locator('p[role="status"]').first().innerText().catch(() => "");
-  const said = await until("checking to say Checked", async () => { const text = await line(); return text.startsWith('Checked.') ? text : false; }, { timeoutMs: 15_000, everyMs: 200, seen: line });
+  const said = await until("checking to say Checked", async () => { const text = await line(); return text.startsWith('Checked.') ? text : false; }, { timeoutMs: 15_000, everyMs: 200,
+    // A list that couldn't be read comes back as a problem, not a status line: say which.
+    seen: async () => new URL(page.url()).searchParams.get("problem") ?? await line() });
   return { said };
 });
 
