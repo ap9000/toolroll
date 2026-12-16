@@ -280,6 +280,8 @@ export function confirmLeadProposal(store: Store, who: VerifiedApprover, proposa
       if (proposal.kind === "control") return { ok: false, kind: proposal.kind, reason: "not-confirmable", said: "Open the linked control to complete this action." } as const;
       // The iPhone app (ADR 0006), before the CAS: only an allowlisted card, never with a person's flags; the card stays pending.
       if (options.via === "phone") {
+        const refusal = options.directChatRequest === undefined ? phoneDoorRefusal(proposal.kind, proposal.payload, options) : null;
+        if (refusal !== null) return { ok: false, kind: proposal.kind, reason: "not-confirmable", said: refusal } as const;
         const seat = soloChatSeatRefusal(store, { provider: "phone", binding: undefined, deviceId: options.deviceId, approver: who.name });
         if (seat !== null) return { ok: false, kind: proposal.kind, reason: "standing", said: seat } as const;
         if (options.directChatRequest !== undefined) {
@@ -292,8 +294,6 @@ export function confirmLeadProposal(store: Store, who: VerifiedApprover, proposa
             return { ok: false, kind: proposal.kind, reason: "not-pending", said: "This card was already used." } as const;
           return { ok: true, kind: proposal.kind, said: "Confirmed.", taskId: null } as const;
         }
-        const refusal = phoneDoorRefusal(proposal.kind, proposal.payload, options);
-        if (refusal !== null) return { ok: false, kind: proposal.kind, reason: "not-confirmable", said: refusal } as const;
         const target = typeof proposal.payload["task"] === "string" ? store.lookupRef(proposal.payload["task"]) : null;
         const locked = phoneUnlockRefusal(store, proposal.kind, proposal.payload, who, options.deviceId, target?.repo ?? null, now);
         if (locked !== null) return { ok: false, kind: proposal.kind, reason: "needs-unlock", said: locked } as const;
