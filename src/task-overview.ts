@@ -1,7 +1,8 @@
 import { basename } from "node:path";
 import { assignmentOf } from "./assignment.js";
 import { cleanSourcePathsFromNumstat, isTransientDiffBloat } from "./evidence.js";
-import { runActivityOf } from "./task-activity.js";
+import type { NowCard } from "./activity-line.js";
+import { taskNowOf, taskRunsOf } from "./task-activity.js";
 import type { LiveChecklistItem } from "./live-records.js";
 import { countIcloudDatalessGitObjects, getPreRunPhase } from "./pre-run-phase.js";
 import { structuredHandoffView, terminalDiffView } from "./result-evidence-readers.js";
@@ -71,6 +72,7 @@ export interface TaskOverview {
   readonly project: string | null;
   readonly state: string;
   readonly runId: number | null;
+  readonly now: NowCard;
   readonly nowDoing: OverviewNowDoing | null;
   readonly checklist: OverviewChecklist | null;
   readonly summary: OverviewSummary | null;
@@ -223,34 +225,19 @@ export function taskOverviewOf(
   if (task === null || ref === null) return null;
 
   const runs = store.runsFor(ref.id);
-  const liveRun = runs.find(one => one.finishedAt === null) ?? null;
-  const finishedBuild = runs.find(one => one.finishedAt !== null && (one.role === "builder" || one.role === "scout")) ?? null;
+  const { liveRun, finishedBuild } = taskRunsOf(runs);
   const activeRun = liveRun ?? finishedBuild;
   const scope = store.getScope(taskId);
   const approved = approvalOf(scope).approved;
   const assignment = assignmentOf(store, taskId, now, options.access, options.evidenceRoot);
   const project = ref.repo ? basename(ref.repo) : null;
 
-  const current = activeRun ? runActivityOf(store, activeRun, now, options.localLive).now : undefined;
+  const status = assignment ? { token: assignment.state, detail: assignment.detail, label: "" } : undefined;
+
 
   // 2. "Now Doing" bar (live run OR pre-run claim / worktree setup)
   let nowDoing: OverviewNowDoing | null = null;
-  if (liveRun !== null) {
-    const startedMs = Date.parse(liveRun.startedAt);
-    const elapsedSec = Number.isFinite(startedMs) ? Math.max(0, Math.floor((now.getTime() - startedMs) / 1000)) : null;
-    const label = current!.text;
-    nowDoing = {
-      phase: liveRun.phase ?? liveRun.role,
-      label,
-      detail: null,
-      agent: liveRun.provider ?? null,
-      model: liveRun.model ?? null,
-      startedAt: liveRun.startedAt,
-      elapsedSec,
-      filesEdited: current?.changedFiles ?? 0,
-      activeStep: current?.step ?? null,
-    };
-  } else if (task.state === "queued") {
+  if (!liveRun && task.state === "queued") {
     const pre = getPreRunPhase(taskId, now);
     const activeClaim = store.handle
       .prepare("SELECT acquired_at FROM claim WHERE task_ref = ? AND released_at IS NULL ORDER BY lease_generation DESC LIMIT 1")
@@ -299,7 +286,24 @@ export function taskOverviewOf(
     }
   }
 
-  const checklist: OverviewChecklist | null = current?.plan ?? null;
+  const current = taskNowOf(store, task, activeRun, now, status, nowDoing, options.localLive);
+  if (liveRun !== null) {
+    const startedMs = Date.parse(liveRun.startedAt);
+    const elapsedSec = Number.isFinite(startedMs) ? Math.max(0, Math.floor((now.getTime() - startedMs) / 1000)) : null;
+    const label = current.text;
+    nowDoing = {
+      phase: liveRun.phase ?? liveRun.role,
+      label,
+      detail: null,
+      agent: liveRun.provider ?? null,
+      model: liveRun.model ?? null,
+      startedAt: liveRun.startedAt,
+      elapsedSec,
+      filesEdited: current?.changedFiles ?? 0,
+      activeStep: current?.step ?? null,
+    };
+  }
+  const checklist: OverviewChecklist | null = current.plan;
 
   // 3. Completion summary + plain-English snags + contextual next steps
   const snags: OverviewSnag[] = [];
@@ -451,6 +455,7 @@ export function taskOverviewOf(
     project,
     state: task.state,
     runId: activeRun?.id ?? null,
+    now: current,
     nowDoing,
     checklist,
     summary,

@@ -402,6 +402,15 @@ export const LEAD_TOOL_OPTIONS: Partial<Record<LeadToolName, ContractOptions>> =
 // Output building blocks, shared with the CLI and gateway contracts.
 export const str = z.string();
 export const int = z.number().int();
+
+export const taskNowSchema = z.object({
+  text: str.max(140), tone: z.enum(["needs", "failed", "done", "working", "neutral"]),
+  state: z.enum(["queued", "starting", "running", "blocked", "waiting-you", "paused", "stopping", "done", "failed", "stopped"]),
+  reason: z.object({ code: str, text: str.max(120), since: str, on: str.optional() }),
+  plan: z.object({ done: int, total: int, summary: str.optional(), active: str.optional(), index: int.optional(),
+    items: z.array(z.object({ text: str.max(120), status: z.enum(["todo", "active", "done"]) })).max(12) }).nullable(),
+  helpers: z.object({ active: int.nullable() }), lastSignalAt: str, step: str.optional(), changedFiles: int.optional(),
+});
 export const list = z.array(z.unknown());
 export const nullable = <T extends z.ZodType>(schema: T) => schema.nullable();
 export const rows = <S extends z.ZodRawShape>(shape: S) => z.array(z.looseObject(shape));

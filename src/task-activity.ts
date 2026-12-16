@@ -13,7 +13,7 @@ import { liveActivityKind, type LiveActivityKind } from "./live.js";
 import { isAlive } from "./runner.js";
 import { safeProgress } from "./live-records.js";
 import { wasInterrupted } from "./run-ending.js";
-import type { Run, Store } from "./store.js";
+import type { Run, Store, Task } from "./store.js";
 
 /** At most one write per run this often while the kind stays the same: the age is in seconds, not milliseconds. */
 const SAME_KIND_EVERY_MS = 5_000;
@@ -100,4 +100,26 @@ function projectNow(run: Pick<Run, "startedAt"> & Partial<Run>, saved: ReturnTyp
     return make("running", "tool-open", board.toolKind === "command" ? "Running a command" : "Waiting on a tool", board.toolAt);
   const start = role === "planner" ? "Drafting the plan" : role === "reviewer" ? "Reviewing the result" : role === "scout" ? "Investigating the task" : "No steps yet";
   return make("running", "phase:agent-running", step || activity.legacyNote || start);
+}
+
+export function taskRunsOf(runs: Run[]) {
+  const liveRun = runs.find(one => one.finishedAt === null) ?? null;
+  const finishedBuild = runs.find(one => one.finishedAt !== null && (one.role === "builder" || one.role === "scout")) ?? null;
+  return { liveRun, finishedBuild };
+}
+
+/** A queued revision must not inherit its previous attempt's line. Use the caller's existing dispatch diagnosis. */
+export function taskNowOf(store: Store, task: Task, run: Run | null, now: Date,
+  status?: { token: string; detail: string; label: string },
+  preparing?: { phase: string; label: string; startedAt: string | null } | null, localLive = false): NowCard {
+  if (run && (!run.finishedAt || (task.state !== "queued" && task.state !== "cancelled"))) return runActivityOf(store, run, now, localLive).now!;
+  const code = preparing?.phase ?? status?.token ?? task.state;
+  const state = preparing ? "starting" : task.state === "cancelled" ? "stopped" :
+    ["waiting-decision", "needs-approval", "needs-scope"].includes(code) ? "waiting-you" : task.state;
+  const lastSignalAt = preparing?.startedAt ?? task.updatedAt;
+  const text = safeProgress(preparing?.label ?? status?.detail) || safeProgress(status?.label) ||
+    (state === "queued" ? "Waiting for a worker" : state === "stopped" ? "Task cancelled" :
+      state === "done" ? "Task complete" : state === "failed" ? "Task failed" : "Preparing the task");
+  const reason = { code, text, since: lastSignalAt };
+  return { ...nowLineOf({ state, reason, lastSignalAt, now: now.getTime() }), state, reason, lastSignalAt, helpers: { active: null } };
 }

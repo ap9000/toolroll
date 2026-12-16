@@ -13,7 +13,7 @@ import { CANVAS_OUTPUTS } from "./canvas.js";
 import { z } from "zod";
 import { ENVELOPE_VERSION, envelopeJson, type EnvelopePayload } from "../envelope.js";
 import { parseContract } from "./contract.js";
-import { int, list, LISTED_TASK_STATES, nullable, rows, str } from "./lead-tools.js";
+import { taskNowSchema, int, list, LISTED_TASK_STATES, nullable, rows, str } from "./lead-tools.js";
 import { healthSnapshotSchema } from './health.js';
 
 
@@ -150,6 +150,7 @@ const taskListOutput = answers("task list", {
 });
 
 const taskShowOutput = answers("task show", {
+  now: taskNowSchema.optional(),
   task: taskSchema,
   work: z.looseObject({ taskId: str, state: str }),
   assignment: z.unknown(),
