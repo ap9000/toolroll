@@ -128,7 +128,15 @@ public enum DemoFixtures {
                 task: StepTaskSummary(id: taskId, title: row.title, project: row.project, state: "running"),
                 liveRun: 15,
                 cards: [StepCard(key: "run-15", label: "Rebase", state: "current", mark: "current",
-                                 sentence: "Update the branch for review.", at: "16m ago", inChain: true, runs: [15])]
+                                 sentence: "Update the branch for review.", at: "16m ago", inChain: true,
+                                 agent: StepAgent(provider: "claude", model: nil), runs: [15])],
+                question: watch != .waiting ? nil : TaskQuestion(
+                    id: 7, text: "Both branches renamed the same setting. Which name should stay?",
+                    recap: "The checks pass either way, so this is about what people will see.",
+                    options: [
+                        QuestionOption(id: "session", label: "Keep “Session length”", consequence: "Matches the help pages.", recommended: true),
+                        QuestionOption(id: "timeout", label: "Use “Sign-out timer”", consequence: "Shorter, but the help pages need an update."),
+                    ])
             )
         default:
             return StepCardsResponse(

@@ -2012,14 +2012,13 @@ public actor ToolrollClient {
         )
     }
 
-    public func answerQuestion(questionId: Int, optionId: String) async throws -> String {
+    public func answerQuestion(questionId: Int, optionId: String, note: String = "") async throws -> String {
+        var fields = [("choice", optionId), ("confirm", "yes"), ("return", "next")]
+        let note = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !note.isEmpty { fields.append(("note", note)) }
         return try await sendFormAct(
             path: "/d/\(questionId)/answer",
-            fields: [
-                ("choice", optionId),
-                ("confirm", "yes"),
-                ("return", "next"),
-            ],
+            fields: fields,
             defaultDone: "Answer recorded."
         )
     }

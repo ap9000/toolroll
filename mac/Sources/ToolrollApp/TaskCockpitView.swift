@@ -9,6 +9,11 @@ private struct TaskEvidenceShotPreview: Identifiable, Equatable {
     let urlPath: String
 }
 
+private struct AcceptedAnswer {
+    let agent: String
+    let label: String
+}
+
 private struct CockpitIrreversibleConfirmation: Identifiable {
     let id = UUID()
     let questionId: Int
@@ -53,6 +58,8 @@ public struct TaskCockpitView: View {
     @State private var followUpDrafts: [[String]: ComposerDraft] = [:]
     @State private var selectedEvidenceShot: TaskEvidenceShotPreview? = nil
     @State private var confirmIrreversible: CockpitIrreversibleConfirmation? = nil
+    @State private var questionNote = ""
+    @State private var acceptedAnswer: AcceptedAnswer?
     @State private var stepUpPrompt: CockpitStepUpPrompt? = nil
 
     public init(store: WorkbenchStore) {
@@ -110,6 +117,8 @@ public struct TaskCockpitView: View {
             selectedEvidenceShot = nil
             confirmIrreversible = nil
             stepUpPrompt = nil
+            questionNote = ""
+            acceptedAnswer = nil
         }
         .onChange(of: store.approvalPasswordPrompt) { _, newPrompt in
             if let prompt = newPrompt, !prompt.isEmpty, stepUpPrompt == nil {
@@ -169,9 +178,7 @@ public struct TaskCockpitView: View {
             if let pending = confirmIrreversible {
                 Button("Confirm", role: .destructive) {
                     confirmIrreversible = nil
-                    Task {
-                        await store.answerQuestion(questionId: pending.questionId, optionId: pending.option.id)
-                    }
+                    sendAnswer(pending.questionId, option: pending.option)
                 }
             }
             Button("Cancel", role: .cancel) {
@@ -205,13 +212,14 @@ public struct TaskCockpitView: View {
                     let checks = row.checkSummary(steps: store.stepCards)
                     StatusChip(tone: checks.tone, label: checks.label).padding(8)
                 }
-                if row.status != .running, let cards = store.stepCards?.cards, !cards.isEmpty {
+                if row.status != .running, question(of: row) == nil, let cards = store.stepCards?.cards, !cards.isEmpty {
                     pipelineStepperBar(cards: cards, proxy: proxy)
                     HairlineDivider()
                 }
 
                 if let overview = store.taskOverview,
                    overview.taskId == row.id,
+                   question(of: row) == nil,
                    let nowDoing = overview.nowDoing {
                     livingNowDoingStrip(nowDoing, line: overview.now?.text)
                     HairlineDivider()
@@ -224,16 +232,18 @@ public struct TaskCockpitView: View {
                                 .id("moved-to-roadmap-card")
                         }
 
+                        if let question = question(of: row) {
+                            questionCard(row: row, question: question)
+                                .id("question-card")
+                        } else if let acceptedAnswer {
+                            answerReceipt(acceptedAnswer)
+                        }
+
                         if let overview = store.taskOverview,
                            overview.taskId == row.id,
                            hasLivingOverviewBody(overview) {
                             livingOverviewCard(row: row, overview: overview)
                                 .id("living-overview-card")
-                        }
-
-                        if let question = store.stepCards?.question ?? row.need?.question {
-                            questionCard(row: row, question: question)
-                                .id("question-card")
                         }
 
                         if let result = store.taskResult, let report = result.report {
@@ -261,7 +271,7 @@ public struct TaskCockpitView: View {
                                 )
                         } else if movedInfo(for: row) == nil,
                                   row.status == .needs,
-                                  (store.stepCards?.question ?? row.need?.question) == nil,
+                                  question(of: row) == nil,
                                   store.stepCards?.review == nil,
                                   store.taskResult?.report == nil,
                                   store.stepCards?.planStopped == nil {
@@ -763,7 +773,7 @@ public struct TaskCockpitView: View {
                 Text(verbatim: line).textSelection(.enabled)
             }
             if showChecklist, let checklist = overview.checklist {
-                LivePlanDisclosure(checklist: checklist, provider: overview.nowDoing?.agent, asking: overview.now?.tone == "needs", startsOpen: true)
+                LivePlanDisclosure(checklist: checklist, provider: overview.nowDoing?.agent ?? latestAgent?.provider, asking: overview.now?.tone == "needs", startsOpen: question(of: row) == nil)
             }
 
             if showCompletionSummary, let summary = overview.summary {
@@ -1868,41 +1878,92 @@ public struct TaskCockpitView: View {
         Task { await store.sendBackSelectedResult(note: note) }
     }
 
+    private func question(of row: WorkRow) -> TaskQuestion? {
+        store.stepCards?.question ?? row.need?.question
+    }
+
+    private static func date(_ iso: String) -> Date? {
+        (try? Date(iso, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true))) ?? (try? Date(iso, strategy: .iso8601))
+    }
+
+    /// Who is asking: the agent of the latest step that has one.
+    private var askingAgent: String? {
+        latestAgent.map { AgentChatProvider(rawValue: $0.provider).displayName }
+    }
+
+    private var latestAgent: StepAgent? {
+        store.stepCards?.cards.last(where: { $0.agent != nil })?.agent
+    }
+
     private func questionCard(row: WorkRow, question: TaskQuestion) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                StatusChip(tone: .needs, label: "Question")
-                cardHeaderMeta(project: row.project, model: taskOrDefaultModel(forRole: "build"))
-                Spacer()
+        let muted = Color.primary.opacity(0.74)
+        return VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 14) {
+                AgentFace(agent: askingAgent ?? "Agent", status: .asking, size: 48)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("\(askingAgent ?? "The agent") needs your answer").font(.headline)
+                    if let at = row.need?.at.flatMap(Self.date) {
+                        Text("Paused for \(at, style: .relative)").font(.subheadline).foregroundStyle(muted)
+                    }
+                }
             }
 
-            Text(question.text)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(ToolrollPalette.ink)
-                .fixedSize(horizontal: false, vertical: true)
-
-            if !question.recap.isEmpty {
-                Text(ApprovalPlanDigest.cleanFaceText(question.recap))
-                    .font(.system(size: 12))
-                    .foregroundStyle(ToolrollPalette.muted)
-                    .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(verbatim: question.text)
+                    .font(.title2.bold())
+                    .textSelection(.enabled)
+                    .accessibilityAddTraits(.isHeader)
+                if !question.recap.isEmpty, question.recap != question.text {
+                    Text(ApprovalPlanDigest.cleanFaceText(question.recap)).font(.callout).foregroundStyle(muted)
+                }
             }
+            .fixedSize(horizontal: false, vertical: true)
 
             QuestionAnswers(question.options.map {
                 .init($0.id, $0.label, $0.consequence, recommended: $0.recommended, irreversible: !$0.reversible)
-            }) { id in
-                guard let opt = question.options.first(where: { $0.id == id }) else { return }
-                if !opt.reversible {
-                    confirmIrreversible = CockpitIrreversibleConfirmation(questionId: question.id, option: opt)
+            }, note: $questionNote, busy: store.busyLabel != nil, direct: true) { id in
+                guard let option = question.options.first(where: { $0.id == id }) else { return }
+                if option.reversible {
+                    sendAnswer(question.id, option: option)
                 } else {
-                    Task { await store.answerQuestion(questionId: question.id, optionId: opt.id) }
+                    confirmIrreversible = CockpitIrreversibleConfirmation(questionId: question.id, option: option)
                 }
             }
             .disabled(store.busyLabel != nil)
             .id(question.id)
         }
+        .padding(20)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(DesignTokens.surfaceQuestion, in: RoundedRectangle(cornerRadius: DesignTokens.radiusXl, style: .continuous))
+    }
+
+    private func sendAnswer(_ questionId: Int, option: QuestionOption) {
+        guard let task = store.selectedTaskId else { return }
+        let agent = askingAgent ?? "The agent"
+        Task {
+            guard await store.answerQuestion(questionId: questionId, optionId: option.id, note: questionNote, advance: false),
+                  store.selectedTaskId == task else { return }
+            questionNote = ""
+            acceptedAnswer = AcceptedAnswer(agent: agent, label: option.label)
+        }
+    }
+
+    private func answerReceipt(_ answer: AcceptedAnswer) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: "checkmark").font(.headline).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(answer.agent) has your answer").font(.headline)
+                Text(verbatim: answer.label).font(.callout).foregroundStyle(Color.primary.opacity(0.74))
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if let next = store.needsRows.first(where: { $0.id != store.selectedTaskId && $0.need?.question != nil }) {
+                Button("Next question") { Task { await store.selectTask(next.id) } }
+            }
+        }
         .padding(16)
-        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(ToolrollPalette.card, in: RoundedRectangle(cornerRadius: DesignTokens.radiusXl, style: .continuous))
     }
 
     private func planStoppedCard(_ stopped: PlanStopped) -> some View {
@@ -3165,7 +3226,7 @@ public struct TaskCockpitView: View {
         let paused = steps.held != nil || steps.liveRun.map { store.isRunPaused(runId: $0) } == true
         return VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Steps").font(.headline)
+                Text("Stages").font(.headline)
                 Spacer()
                 modelsButton
             }
