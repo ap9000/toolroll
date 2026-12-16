@@ -80,7 +80,9 @@ export function parseProjectHelper(body: string): { name: string; helper: Projec
  * ignored, as a Mac's disk does. A denied folder that holds the checkout itself says nothing here: the run's own
  * checkout is given back from it. */
 function deniedIn(checkout: string, workspace: string, denied: readonly string[]): (path: string) => boolean {
-  const below = denied.flatMap(path => [checkout, workspace].filter(root => path.startsWith(root + sep)).map(root => path.slice(root.length + 1).toLowerCase()));
+  const roots = [...new Set([checkout, workspace].map(root => root.toLowerCase() + sep))];
+  const spellings = denied.flatMap(path => { try { return [path, realpathSync.native(path)]; } catch { return [path]; } }).map(path => path.toLowerCase());
+  const below = spellings.flatMap(path => roots.filter(root => path.startsWith(root)).map(root => path.slice(root.length)));
   return path => below.some(one => { const asked = path.toLowerCase(); return asked === one || asked.startsWith(one + sep); });
 }
 

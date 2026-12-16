@@ -50,6 +50,10 @@ describe("a project's own Claude helpers", () => {
     expect(names(join(agents, "private.md"), join(agents, "TEAM"))).toEqual(["critic"]);
     expect(names(join(realpathSync(agents), "private.md"), join(agents, "team", "inner.md"))).toEqual(["critic"]);
     expect(names(join(checkout, ".claude"))).toEqual([]);
+    // The checkout's own part of the path in another letter case, and a denied path reached through a link.
+    expect(names(join(checkout.toUpperCase(), ".claude", "agents", "private.md"))).toEqual(["critic", "inner"]);
+    symlinkSync(agents, join(dir, "alias"));
+    expect(names(join(dir, "alias", "private.md"))).toEqual(["critic", "inner"]);
     // A denied folder around the checkout (other runs' checkouts) is given back for this one.
     expect(names(dir)).toEqual(["critic", "inner", "private"]);
   });
