@@ -231,11 +231,13 @@ type PhoneCard = { display?: PhoneCardDisplay; direct?: { receipt?: string; mess
  * images (`id` = `evidence:<turn>:<ordinal>`). */
 type PhoneFile = PhoneAttachment & { caption?: string };
 type PhoneMessage = { automatic?: true; updateTitle?: string; earlierUpdate?: true; details?: string[]; id: number; role: "operator" | "assistant"; text: string; truncated?: true; createdAt: string; activity: string | null; key?: string; delivery?: Delivery; cards: PhoneCard[];
-  attachments?: PhoneFile[] };
+  attachments?: PhoneFile[]; ask?: PhoneAsk };
+/** The question a reply asks its owner; its choices are tappable only while it is open. */
+type PhoneAsk = { turn: number; question: string; options: string[]; open: boolean };
 
 /** Every field a read keeps has a ceiling, so no single field can carry a response past its budget. */
 const READ_LIMITS = { cards: 8, cardBytes: 24 * 1024, label: 200, kind: 40, state: 20, task: 200, activity: 200, detail: 300, key: 64, createdAt: 40,
-  leadName: 80, problem: 500, title: 300, threadKey: 220, attachments: 24, filename: 120, caption: 300 } as const;
+  leadName: 80, problem: 500, title: 300, threadKey: 220, attachments: 24, askOptions: 8, askOption: 300, filename: 120, caption: 300 } as const;
 
 /** One listed attachment, every field capped. */
 const boundedFile = (file: PhoneFile): PhoneFile => ({
@@ -291,6 +293,12 @@ function boundedCard(card: PhoneCard): PhoneCard {
 }
 
 /** A message with every field but its text capped (the text is cut, last, only when one message alone is too big). */
+/** A choice is sent back as the person's own words, so one cut short could not be answered with: it shows, closed. */
+function boundedAsk(ask: PhoneAsk): PhoneAsk {
+  const options = ask.options.slice(0, READ_LIMITS.askOptions).map(one => clip(one, READ_LIMITS.askOption));
+  return { turn: ask.turn, question: clip(ask.question, READ_LIMITS.problem), options, open: ask.open && options.every((one, at) => one === ask.options[at]) };
+}
+
 function boundedMessage(message: PhoneMessage): PhoneMessage {
   return {
     id: message.id, role: message.role, text: message.text, ...(message.truncated === true ? { truncated: true as const } : {}),
@@ -302,6 +310,7 @@ function boundedMessage(message: PhoneMessage): PhoneMessage {
     ...(message.key === undefined ? {} : { key: clip(message.key, READ_LIMITS.key) }),
     ...(message.delivery === undefined ? {} : { delivery: { state: message.delivery.state, detail: message.delivery.detail === null ? null : clip(message.delivery.detail, READ_LIMITS.detail) } }),
     cards: message.cards.slice(0, READ_LIMITS.cards).map(boundedCard),
+    ...(message.ask === undefined ? {} : { ask: boundedAsk(message.ask) }),
     ...(message.attachments === undefined || message.attachments.length === 0 ? {} : { attachments: message.attachments.slice(0, READ_LIMITS.attachments).map(boundedFile) }),
   };
 }
@@ -549,6 +558,8 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
         ...(key === undefined ? {} : { key }),
         ...(row === undefined ? {} : { delivery: deliveryOf(row, ahead) }),
         ...(attached === undefined ? {} : { attachments: attached }),
+        ...(message.ask === null ? {} : { ask: { turn: message.ask.turn, question: message.ask.question, options: message.ask.options,
+          open: !readOnly && store.leadAskState(message.ask.turn, runtime.clock()).state === "open" } }),
         cards: message.cards.map(card => {
           const proposal = proposalById.get(card.id);
           const direct = proposal && !card.data ? deps.directChat?.card(principal, proposal) : null;
@@ -573,7 +584,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
             checksOff: !!exact && !!visible && effectiveCheckLevel(store, visible.repo, exact.taskId).level === "off",
             result: act?.kind === "accept" && visible?.externalId === act.task ? resultSummary(principal, act.task, act.runId) : undefined,
           }) : undefined;
-          const base = { ...(display ? { display } : {}), id: card.id, kind: card.kind, label: card.label, state: card.state, lines: card.lines, said: card.said, note: card.note, task };
+          const base = { ...(display ? { display } : {}), id: card.id, kind: card.kind, label: card.kind === "control" && title ? publicChatText(title, READ_LIMITS.label) : card.label, state: card.state, lines: card.lines, said: card.said, note: card.note, task };
           // An approval card whose exact act a passkey verb already did reads as done, before its settle reaches the Mac.
           if (act !== null && (act.kind === "approve" || act.kind === "accept" || act.kind === "resume")) {
             // A plan rewritten since the card: it says so, offers nothing, and never reads as Approved (Codex final #5).

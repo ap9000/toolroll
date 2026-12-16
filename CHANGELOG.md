@@ -6,6 +6,15 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## Unreleased
 
+## 0.9.193 — 2026-12-16
+
+The Lead's questions reach your iPhone.
+
+### Fixed
+- **A question from the Lead** now shows on iPhone as the yellow card, and one tap answers it. Before, the reply said to
+  pick an option and showed none.
+- **Task shortcuts in Lead chat** are named for their task instead of "Open control".
+
 ## 0.9.192 — 2026-12-16
 
 Questions you can't miss, on every screen.

@@ -372,6 +372,28 @@ final class CompanionJourneyUITests: JourneyCase {
         shot("45-slow-later-message")
     }
 
+    /// The Lead's question arrives while the app is away: its card is there on return, and one tap answers it.
+    func test11fLeadQuestionIsAnsweredHere() throws {
+        launchLocked()
+        openLeadTab()
+        let composer = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 20))
+        composer.tap()
+        composer.typeText("Ask me how the footer should look.")
+        tap("Send")
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 8)
+        app.activate()
+        waitFor("How should the footer links be laid out?", timeout: 30)
+        shot("46-lead-question")
+        let choice = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Two columns")).firstMatch
+        XCTAssertTrue(choice.waitForExistence(timeout: 5) && choice.isHittable, "the first answer is on screen")
+        choice.tap()
+        waitFor("Two columns it is.", timeout: 30)
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "One long row")).firstMatch.exists, "an answered question has no buttons")
+        shot("47-lead-question-answered")
+    }
+
     /// New Conversation keeps the earlier one: it moves to Earlier in the title menu at once, opens read only with its
     /// words (titled by its first message), and Back returns to the fresh conversation (runs after test11).
     func test11bNewConversationKeepsTheEarlierOne() throws {

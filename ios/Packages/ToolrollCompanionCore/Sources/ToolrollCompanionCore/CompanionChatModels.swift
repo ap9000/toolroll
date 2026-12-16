@@ -394,6 +394,21 @@ public struct PhoneChatAttachment: Codable, Equatable, Hashable, Sendable, Ident
     public var isEvidence: Bool { id.hasPrefix("evidence:") }
 }
 
+/// The question a Lead's reply asks. Its choices can be tapped only while it is open.
+public struct ChatAsk: Codable, Equatable, Sendable {
+    public let turn: Int
+    public let question: String
+    public let options: [String]
+    public let open: Bool
+
+    public init(turn: Int, question: String, options: [String], open: Bool) {
+        self.turn = turn
+        self.question = question
+        self.options = options
+        self.open = open
+    }
+}
+
 public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
     public let updateTitle: String?
     public let earlierUpdate: Bool?
@@ -424,9 +439,11 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
     public let cards: [PhoneChatCard]
     /// The person's attachments (an operator message) or the lead's result images (an assistant message).
     public let attachments: [PhoneChatAttachment]
+    public let ask: ChatAsk?
 
     public init(id: Int, role: ChatRole, text: String, truncated: Bool = false, createdAt: String, activity: String? = nil,
-                automatic: Bool? = nil, updateTitle: String? = nil, earlierUpdate: Bool? = nil, details: [String]? = nil, key: String? = nil, delivery: ChatDelivery? = nil, cards: [PhoneChatCard] = [], attachments: [PhoneChatAttachment] = []) {
+                automatic: Bool? = nil, updateTitle: String? = nil, earlierUpdate: Bool? = nil, details: [String]? = nil, key: String? = nil, delivery: ChatDelivery? = nil, cards: [PhoneChatCard] = [], attachments: [PhoneChatAttachment] = [], ask: ChatAsk? = nil) {
+        self.ask = ask
         self.id = id
         self.role = role
         self.text = text
@@ -443,7 +460,7 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
         self.attachments = attachments
     }
 
-    private enum CodingKeys: String, CodingKey { case id, role, text, truncated, createdAt, activity, automatic, updateTitle, earlierUpdate, details, key, delivery, cards, attachments }
+    private enum CodingKeys: String, CodingKey { case id, role, text, truncated, createdAt, activity, automatic, updateTitle, earlierUpdate, details, key, delivery, cards, attachments, ask }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -459,6 +476,7 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
         details = try? c.decodeIfPresent([String].self, forKey: .details)
         key = try? c.decodeIfPresent(String.self, forKey: .key)
         delivery = try? c.decodeIfPresent(ChatDelivery.self, forKey: .delivery)
+        ask = try? c.decodeIfPresent(ChatAsk.self, forKey: .ask)
         // A card this build can't read is dropped, never fatal for the message.
         cards = ((try? c.decodeIfPresent([Lenient<PhoneChatCard>].self, forKey: .cards)) ?? nil)?.compactMap(\.value) ?? []
         attachments = ((try? c.decodeIfPresent([Lenient<PhoneChatAttachment>].self, forKey: .attachments)) ?? nil)?.compactMap(\.value) ?? []
