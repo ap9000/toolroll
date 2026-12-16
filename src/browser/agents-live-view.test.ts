@@ -772,7 +772,7 @@ test("P3b: slide-over inspector switches Live (with Steer), Diff (live worktree 
   expect(posted[0]!.url).toBe("/t/t-11/steer");
   expect(posted[0]!.body.get("csrf")).toBe("csrf-insp");
   expect(posted[0]!.body.get("note")).toBe("Focus on the edge case");
-  expect(drawer.querySelector("[data-inspector-steer-status]")?.textContent).toBe("Sent to agent.");
+  expect(drawer.querySelector("[data-inspector-steer-status]")?.textContent).toBe("Note saved. The agent can read it when it next checks for notes.");
 
   // Switch to Diff tab: renders "Live worktree" badge, changed file list, and expandable unified hunks.
   const diffTab = drawer.querySelector<HTMLButtonElement>('[data-k-tab="diff"]')!;

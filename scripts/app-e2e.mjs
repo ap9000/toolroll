@@ -38,7 +38,7 @@ const savedLoginOf = state => existsSync(join(state, ".toolroll-secrets", "up-lo
  * many of its scripted ones another group runs too (checked at the end of every run). Every journey that isn't
  * real-model is scripted: it tests Toolroll's own behaviour with the model scripted. */
 const GROUPS = {
-  watch: { journeys: 4, about: "Follow the current step and plan on a running build" },
+  watch: { journeys: 5, about: "Follow the current step and plan on a running build" },
   console: { journeys: 16, about: "Sign-in and its hardening, sessions and tokens, approval rules and audit, monitoring, spend, the command line, putting old tasks away, projects and their network, knowledge, skills, tools, models, old routine links" },
   pages: { journeys: 11, about: "Every main page on desktop and phone, settings, search, pages changing in place, a task with a question opened and answered in place and its result reviewed in place, identity provider, the demo and its scripted lead, the release approval sheet, a running release check, signing out" },
   task: { journeys: 5, about: "A task from an idea to an accepted result, then sent back twice; the same by keyboard alone" },
@@ -1062,7 +1062,9 @@ async function watchPulse(run, stallMs) {
     const { worktree, attempt_key: attemptKey } = store.handle.prepare("SELECT worktree, attempt_key FROM run WHERE id = ?").get(run);
     const name = readdirSync(worktree).find(file => /^STANDING-ORDERS-STATUS-[a-f0-9]{16}\.jsonl$/.test(file));
     pulseAgentBoard(store, { run, attemptKey, root: join(w.state, "evidence"), worktree,
-      status: name ? join(worktree, name) : null, looking: true, base: null }, new Date());
+      status: name ? join(worktree, name) : null, looking: true, base: null,
+      // The worker's own recorder saves the plan. A second writer here would make it retire, and hide a save it missed.
+      flush: () => {} }, new Date());
     if (stallMs !== undefined) {
       const limit = agentNowForRun(store, run, attemptKey)?.toolAt ? TOOL_STUCK_AFTER_MS : STUCK_AFTER_MS;
       markStuck(store, run, attemptKey, new Date(Date.now() + limit - stallMs));
@@ -1094,7 +1096,7 @@ async function watchBuild(id, stream, inspect) {
   }
 }
 
-async function watchScreens(id, run, expected, inspect) {
+async function watchScreens(id, run, expected, active, expectedSummary) {
   for (const [width, height] of [[1440, 900], [390, 844]]) {
     await page.setViewportSize({ width, height });
     await page.emulateMedia({ colorScheme: width === 390 ? "dark" : "light", reducedMotion: "reduce" });
@@ -1115,9 +1117,23 @@ async function watchScreens(id, run, expected, inspect) {
         }));
         if (matches.length) throw new Error("Bare task status at " + width + " " + JSON.stringify(matches));
         if (await page.locator("[data-activity]:visible").count() !== 1) throw new Error("Expected one task activity line");
+      } else {
+        const ended = page.locator('[data-live-state="done"] [data-live-plan]');
+        if (await ended.locator('[data-plan-state="active"]').count()) throw new Error("Active item on a finished tile");
       }
       if (await line.evaluate(el => el.scrollWidth > el.clientWidth + 1)) throw new Error("Clipped status at " + width);
-      if (inspect) await inspect(line, path);
+      const plan = line.locator("xpath=ancestor::*[@data-live-tile or @data-task-status][1]").locator("[data-live-plan]");
+      if (active) {
+        const onTask = path.startsWith("/t/");
+        if ((await plan.getAttribute("open") !== null) !== onTask) throw new Error("The plan starts open on a task and closed on a tile");
+        const summary = plan.locator("summary");
+        if (!/ · item \d+ of \d+ · /.test(text) || !(await summary.innerText()).replace(/\s+/g, " ").includes(expectedSummary)) throw new Error(await summary.innerText());
+        if (!onTask) await summary.click();
+        const aligned = await plan.locator("li > span:last-child").evaluateAll(rows => new Set(rows.map(row => row.getBoundingClientRect().left)).size === 1);
+        if (!aligned) throw new Error("Plan items misaligned at " + width);
+        const current = plan.locator('[data-plan-state="active"]');
+        if (!(await current.innerText()).includes(active) || await plan.locator('[data-plan-segment="done"]').count() !== Number(expectedSummary.match(/\d+/)[0])) throw new Error(await plan.innerText());
+      } else if (await plan.count()) throw new Error("Unexpected plan for " + id);
       await shot(`${id}-${width}-${path.startsWith("/t/") ? "task" : "tile"}`);
     }
   }
@@ -1125,7 +1141,7 @@ async function watchScreens(id, run, expected, inspect) {
 
 await journey("watch", SCRIPTED, "The Now line names the active plan item", [], async () =>
   watchBuild("watch-plan", [watchPlan(2), { status: JSON.stringify({ status: "working", intent: "Checking whether the flake is timing-related", item: 2 }) }, watchCommand], async run => {
-    await watchScreens("watch-plan", run, /Check the refresh test.*2 of 4/);
+    await watchScreens("watch-plan", run, /^Checking whether the flake is timing-related · item 2 of 4 · /, "Check the refresh test", "1 of 4 done");
   }));
 
 await journey("watch", SCRIPTED, "A blocker reaches the tile, task and push preview", [], async () =>
@@ -1168,9 +1184,42 @@ await journey("watch", SCRIPTED, "The plan follows the end of a long run", [], a
     if (bytes <= 80 * 1024) throw new Error("The stream did not cross the first window");
     const overview = await json("/api/tasks/watch-long/overview");
     if (overview.checklist?.items[2]?.status !== "active" || overview.checklist.items[0].status !== "done") throw new Error(JSON.stringify(overview.checklist));
-    await watchScreens("watch-long", run, /Fix the timer.*3 of 4/);
+    await watchScreens("watch-long", run, /Fix the timer.*3 of 4/, "Fix the timer", "2 of 4 done");
     return { run, bytes, active: overview.checklist.items[2].text };
   }));
+
+await journey("watch", SCRIPTED, "Plan ticks survive a rewrite and result-only task ids", [], async () => {
+  const rewrite = watchPlan(3);
+  rewrite.input.todos[2].content = "Replace the clock";
+  const create = subject => ({ tool: "TaskCreate", input: { subject }, result: "Task #" + (subject === "Check the delay" ? 9 : 23) + " created successfully" });
+  const update = (taskId, status) => ({ tool: "TaskUpdate", input: { taskId, status } });
+  for (const { id, first, next, before, after } of [
+    { id: "watch-rewrite", first: [watchPlan(2)], next: [rewrite], before: "Check the refresh test", after: "Replace the clock" },
+    { id: "watch-ids", first: [create("Check the delay"), create("Check the clock"), update("9", "in_progress")],
+      next: [update("9", "completed"), update("23", "in_progress")], before: "Check the delay", after: "Check the clock" },
+  ]) {
+    await watchBuild(id, [...first, watchCommand, { hold: "advance" }, ...next, { say: "Plan revised" }, { hold: "finish" }, id === "watch-ids" ? update("23", "completed") : watchPlan(5)], async (run, release) => {
+      const overview = await json("/api/tasks/" + id + "/overview");
+      if (overview.checklist?.items.find(item => item.status === "active")?.text !== before) throw new Error(JSON.stringify(overview.checklist));
+      await page.goto(base + "/agents?view=live");
+      const plan = page.locator(`[data-live-tile="${run}"] [data-live-plan]`);
+      await plan.locator("summary").click();
+      const active = plan.locator('[data-plan-state="active"]');
+      await active.filter({ hasText: before }).waitFor();
+      release("advance");
+      await until("the revised plan", () => readFileSync(join(w.state, "evidence", "live", run + ".jsonl"), "utf8").includes("Plan revised"));
+      await watchPulse(run);
+      await active.filter({ hasText: after }).waitFor();
+      await plan.locator('[data-plan-state="done"]').filter({ hasText: before }).waitFor();
+      await watchScreens(id, run, new RegExp(after + (id === "watch-ids" ? ".*2 of 2" : ".*3 of 4")), after,
+        id === "watch-ids" ? "1 of 2 done" : "2 of 4 done");
+      release("finish");
+      // Leave the task open. A reload would hide a missing plan-only refresh.
+      const total = id === "watch-ids" ? 2 : 4;
+      await page.locator("[data-live-plan] summary").filter({ hasText: `${total} of ${total} done` }).waitFor();
+    });
+  }
+});
 
 await journey("stop", SCRIPTED, "Stop a build while it runs, then resume it with your password; it finishes", [], async () => {
   const id = "divide";

@@ -142,7 +142,7 @@ export type AgentNow = {
   said: AgentSaid | null; saidNote: string | null; saidAt: string | null;
   plan: LiveChecklistItem[]; planAt: string | null;
   stepText: string | null; stepAt: string | null;
-  intentText: string | null; intentAt: string | null;
+  intentText: string | null; intentAt: string | null; intentItem: number | null; blockedOn: string | null;
   statusOffset: number; diffFiles: number | null; diffAt: string | null;
   /** The oldest tool call still open (a command, or any other tool), and when it started; null when none is. */
   toolKind: ToolKind | null; toolAt: string | null;
@@ -168,6 +168,7 @@ export function readNow(row: Row): AgentNow {
     stuckAt: text(row["stuck_at"]), said: text(row["said"]) as AgentSaid | null, saidNote: text(row["said_note"]), saidAt: text(row["said_at"]),
     plan, planAt: text(row["plan_at"]), stepText: text(row["step_text"]), stepAt: text(row["step_at"]),
     intentText: text(row["intent_text"]), intentAt: text(row["intent_at"]),
+    intentItem: row["intent_item"] == null ? null : Number(row["intent_item"]), blockedOn: text(row["blocked_on"]),
     statusOffset: Number(row["status_offset"] ?? 0), diffFiles: row["diff_files"] == null ? null : Number(row["diff_files"]), diffAt: text(row["diff_at"]),
     toolKind: text(row["tool_kind"]) as ToolKind | null, toolAt: text(row["tool_at"]),
     questionNote: text(row["question_note"]), pagedAt: text(row["paged_at"]), pagedUpto: Number(row["paged_upto"] ?? 0),
@@ -250,7 +251,9 @@ export function markStuck(store: Store, run: number, attemptKey: string, clock: 
 // ---- status lines ---------------------------------------------------------
 
 export type StatusLine =
-  | { status: "working" | "blocked" | "done"; note: string | null }
+  | { status: "working"; note: string | null; intent?: string; item?: number }
+  | { status: "blocked"; note: string | null; on?: "human" | "credential" | "dependency" | "tool" | "other" }
+  | { status: "done"; note: string | null }
   | { status: "needs-decision"; key: string; question: string };
 
 export type StatusIngest = { lines: StatusLine[]; nextOffset: number };
@@ -269,7 +272,8 @@ export function ingestStatus(store: Store, run: number, attemptKey: string, read
     if (now === null || read.nextOffset <= now.statusOffset) return { asked: [], moved: false };
     const iso = at.toISOString();
     const asked: string[] = [];
-    let said: { status: AgentSaid; note: string | null } | null = null;
+    let said: Exclude<StatusLine, { status: "needs-decision" }> | null = null;
+    let intent = now.intentText, intentAt = now.intentAt, item = now.intentItem;
     let overflow = false;
     const known = store.handle.prepare("SELECT 1 AS hit FROM agent_question WHERE run = ? AND key = ?");
     const counts = store.handle.prepare(`SELECT count(*) AS total, coalesce(sum(closed_at IS NULL), 0) AS open
@@ -284,10 +288,16 @@ export function ingestStatus(store: Store, run: number, attemptKey: string, read
         asked.push(line.key);
       } else {
         said = line;
+        if (line.status !== "working" || line.intent) {
+          intent = line.status === "working" ? safeProgress(line.intent, true) || null : null;
+          intentAt = intent ? iso : null;
+          item = line.status === "working" ? line.item ?? null : null;
+        }
       }
     }
-    updateOwned(store, run, attemptKey, said === null ? "status_offset = ?" : "status_offset = ?, said = ?, said_note = ?, said_at = ?",
-      said === null ? [read.nextOffset] : [read.nextOffset, said.status, safeProgress(said.note, false, NOTE_MAX) || null, iso]);
+    updateOwned(store, run, attemptKey, said === null ? "status_offset = ?" : `status_offset = ?, said = ?, said_note = ?, said_at = ?,
+      intent_text = ?, intent_at = ?, intent_item = ?, blocked_on = ?`,
+      said === null ? [read.nextOffset] : [read.nextOffset, said.status, safeProgress(said.note, false, NOTE_MAX) || null, iso, intent, intentAt, item, said.status === "blocked" ? said.on ?? null : null]);
     const noted = overflow && now.questionNote === null && updateOwned(store, run, attemptKey, "question_note = ?", [QUESTIONS_OVERFLOW_NOTE]);
     pageQuestions(store, run, attemptKey, at);
     return { asked, moved: said !== null || asked.length > 0 || noted };

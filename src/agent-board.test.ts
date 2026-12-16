@@ -19,7 +19,7 @@ import { liveLogPath, openLiveLog, sanitizeTranscriptLine } from "./live.js";
 import { looksLikeProtocolFile, statusFileName } from "./evidence.js";
 import { heartbeat, register } from "./runner.js";
 import { addApprover } from "./scope.js";
-import { BUILT_IN, openStore, verifiedAuthor, type Store } from "./store.js";
+import { BUILT_IN, captureRunLiveDetail, openStore, verifiedAuthor, type Store } from "./store.js";
 import { hashPairingCode, mintPairingCode, PAIRING_TTL_MS } from "./telegram.js";
 
 const T0 = new Date("2026-10-11T12:00:00.000Z");
@@ -821,6 +821,48 @@ test("plan-only and status-only writes change the task stream fingerprint", () =
   expect.soft(changed).not.toBe(initial);
   ingestStatus(store, run, attemptKey, { nextOffset: 1, lines: [{ status: "blocked", note: "Waiting for access" }] }, T0);
   expect(fingerprint()).not.toBe(changed);
+});
+
+test("status additions are bounded, optional, and never publish hidden commands or private paths", () => {
+  const parse = (fields: object) => parseStatusLine(JSON.stringify(fields));
+  expect(parse({ status: "working", intent: "a".repeat(180), item: 3 })).toEqual({ status: "working", note: null, intent: "a".repeat(119) + "…", item: 3 });
+  expect(parse({ status: "working", intent: {}, item: 13 })).toEqual({ status: "working", note: null });
+  expect(parse({ status: "blocked", on: "credential" })).toEqual({ status: "blocked", note: null, on: "credential" });
+  expect(parse({ status: "blocked", on: "unknown" })).toEqual({ status: "blocked", note: null });
+  for (const text of ["a".repeat(106) + " https://fake-example-credential@host.test", "a".repeat(108) + " bearer fakeValueExample",
+    "Token eyJmaWtl.fakePayload.fakeSignature", "Used API_TOKEN=fakevalue123", "-----BEGIN PGP PRIVATE KEY BLOCK-----", "See /Users/fixture/private"]) {
+    expect.soft(parse({ status: "working", intent: text })).not.toHaveProperty("intent");
+    for (const status of ["done", "blocked", "working"]) expect.soft(JSON.stringify(parse({ status, note: text }))).not.toContain(text.slice(0, 12));
+  }
+  for (const intent of ["npm run secret-command", "Run `echo hidden`", "Inspect /Users/someone/private", "Look in %2Fhome%2Fperson"]) {
+    expect(parse({ status: "working", intent })).toEqual({ status: "working", note: null });
+  }
+  const run = start("intent");
+  const attemptKey = keyOf(run);
+  recordAgentTurn(store, { run, attemptKey, state: "busy", at: T0 });
+  const write = (fields: object, n: number) => ingestStatus(store, run, attemptKey, { lines: [parse(fields)!], nextOffset: n }, at(n));
+  write({ status: "working", intent: "Check the timer", item: 2 }, 1);
+  expect(agentNowForTask(store, taskRef)).toMatchObject({ intentText: "Check the timer", intentItem: 2 });
+  write({ status: "blocked", on: "dependency" }, 2);
+  expect(agentNowForTask(store, taskRef)).toMatchObject({ blockedOn: "dependency" });
+  write({ status: "working" }, 3);
+  expect(agentNowForTask(store, taskRef)).toMatchObject({ blockedOn: null });
+  captureRunLiveDetail(store, run, true, at(4));
+  const status = join(dir, "status");
+  writeFileSync(status, '\n'.repeat(3) + JSON.stringify({ status: "working", intent: "npm test", item: 1 }) + "\n");
+  mkdirSync(join(dir, "live"));
+  const step = { k: "step", id: "s1", at: at(4).toISOString(), kind: "plan", checklist: [{ text: "make test", status: "active" }] };
+  writeFileSync(liveLogPath(dir, run), JSON.stringify(step) + "\n");
+  const pulse = () => pulseAgentBoard(store, { run, attemptKey, root: dir, worktree: dir, status, base: null, looking: true }, at(5));
+  const overview = () => taskOverviewOf(store, "t-1", { evidenceRoot: dir, now: at(6), localLive: true,
+    access: { principal: "operator", repos: null, includeUnplaced: true, viewer: "alex" } });
+  pulse();
+  expect(overview()?.nowDoing?.label).toBe("npm test · item 1 of 1 · just now");
+  expect(overview()?.checklist?.summary).toBe("Plan · 1 of 1 · make test");
+  step.checklist[0]!.status = "done";
+  appendFileSync(liveLogPath(dir, run), JSON.stringify(step) + "\n");
+  pulse();
+  expect(overview()?.checklist?.summary).toBe("Plan · 1 of 1 done");
 });
 
 test("an adopted host can tick a task created before handoff without reopening the live file", () => {

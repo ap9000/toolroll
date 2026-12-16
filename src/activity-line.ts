@@ -13,7 +13,7 @@
  * the worker running it still answers. */
 export type RunActivity = { what: string; at: string; worker: "online" | "offline"; now?: NowCard; legacyNote?: string };
 
-const INTENT_MS = 10 * 60_000;
+export const INTENT_MS = 10 * 60_000;
 export const QUIET_AFTER_MS = 5 * 60_000;
 
 /** The words for each fixed activity kind (live.ts's vocabulary) and for a progress checkpoint. */

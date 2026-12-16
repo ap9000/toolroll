@@ -3,7 +3,7 @@
  * `file: "sub"`, and `task.pause` / `task.resume` (live-pause vs Gate 2 stopped-run preservation).
  */
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,11 +13,11 @@ import { acquire } from "../claim.js";
 import { canvasProjectId } from "../canvas-reads.js";
 import { storeEvidence } from "../evidence.js";
 import { sendFinding } from "../findings.js";
-import { liveDir, openLiveLog } from "../live.js";
+import { liveDir, liveLogPath, openLiveLog } from "../live.js";
 import { register } from "../runner.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer, phoneReadsOf, phoneActionsOf } from "../serve.js";
-import { openStore, type Store } from "../store.js";
+import { captureRunLiveDetail, openStore, type Store } from "../store.js";
 import { requestTaskStop } from "../task-control.js";
 import { canvasIdKey } from "./canvas.js";
 import { CompanionDaemonEngine, type CompanionReadHandlers, type PairedDevicePrincipal } from "./daemon.js";
@@ -203,6 +203,13 @@ describe("Companion Gate 1 reads: agents.live, run.diff, run.window.read & run.w
     expect(sealed.files.map(f => f.path)).toEqual(["a.ts"]);
 
     await expect(reads.runDiff!(beaPrincipal, { run: hiddenRun })).rejects.toMatchObject({ code: "not_found" });
+  });
+
+  test.each([true, false])("the phone's live output shows commands only when the run was started with Show commands on (%s)", async shown => {
+    captureRunLiveDetail(store, visibleRun, shown, T0);
+    appendFileSync(liveLogPath(evidenceRoot, visibleRun), JSON.stringify({ k: "step", kind: "command", at: T0.toISOString(), id: "s9", target: "echo a-shown-command" }) + "\n");
+    const read = await reads.runWindowRead(beaPrincipal, { run: visibleRun }) as { window: { records: unknown[] } };
+    expect(JSON.stringify(read.window.records).includes("a-shown-command")).toBe(shown);
   });
 
   test("run.window.read and run.watch.subscribe support file: 'sub' while keeping 'main' default", async () => {

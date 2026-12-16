@@ -1906,6 +1906,7 @@ export function createTasksHandlers(runtime: ServerRuntime) {
               : bound.reason === "invalid-note" ? "that note will not store" : "that form was already used — reload and send it again", 409);
           }
           // The draft's own key comes back: only that draft is cleared from the box.
+          if (bound.ok && request?.headers.accept === "application/json") return respond(response, 200, "application/json", JSON.stringify({ ok: true }));
           if (bound.ok) return redirect(response, `/agents?run=${shown.id}&said=steered&sent=${keyRaw}`);
           if (bound.reason === "attempt-ended" || bound.reason === "task-finished") return redirect(response, `/agents?run=${shown.id}&said=steer-ended`);
           if (bound.reason === "invalid-note") return redirect(response, `/agents?run=${shown.id}&said=steer-invalid`);

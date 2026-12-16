@@ -32,6 +32,7 @@ interface OverviewNowDoing {
 }
 
 interface OverviewChecklist {
+  readonly summary: string;
   readonly done: number;
   readonly total: number;
   readonly items: readonly LiveChecklistItem[];
@@ -214,7 +215,7 @@ function diffMetricsOf(
 export function taskOverviewOf(
   store: Store,
   taskId: string,
-  options: { evidenceRoot: string; now?: Date; access: WorkSummaryAccess },
+  options: { evidenceRoot: string; now?: Date; localLive?: boolean; access: WorkSummaryAccess },
 ): TaskOverview | null {
   const now = options.now ?? new Date();
   const task = store.getTask(taskId);
@@ -230,8 +231,7 @@ export function taskOverviewOf(
   const assignment = assignmentOf(store, taskId, now, options.access, options.evidenceRoot);
   const project = ref.repo ? basename(ref.repo) : null;
 
-  const current = activeRun ? runActivityOf(store, activeRun, now).now : undefined;
-  const items = current?.plan?.items ?? [];
+  const current = activeRun ? runActivityOf(store, activeRun, now, options.localLive).now : undefined;
 
   // 2. "Now Doing" bar (live run OR pre-run claim / worktree setup)
   let nowDoing: OverviewNowDoing | null = null;
@@ -299,13 +299,7 @@ export function taskOverviewOf(
     }
   }
 
-  const checklist: OverviewChecklist | null = items.length > 0
-    ? {
-        done: items.filter(one => one.status === "done").length,
-        total: items.length,
-        items,
-      }
-    : null;
+  const checklist: OverviewChecklist | null = current?.plan ?? null;
 
   // 3. Completion summary + plain-English snags + contextual next steps
   const snags: OverviewSnag[] = [];

@@ -655,6 +655,8 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
           local: tile.local,
           parentRun: tile.parentRun,
           now: tile.now ?? null,
+          ...(tile.current && tile.current.text !== tile.now ? { current: { text: tile.current.text } } : {}),
+          ...(tile.current?.plan ? { plan: tile.current.plan } : {}),
           ...(tile.subagentCount !== undefined ? { subagentCount: tile.subagentCount } : {}),
           ...(tile.changedFiles !== undefined ? { changedFiles: tile.changedFiles } : {}),
         })),

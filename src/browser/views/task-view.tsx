@@ -30,7 +30,7 @@ import { pausedWords } from "../../steer-status.js";
 import { fullWhen, shortWhen } from "../../when.js";
 import { threadWhen, whenTitle } from "./when.js";
 import { routineDetail, TaskDetails, TaskVitals, WithCode } from "./task-facts.js";
-import { ActivityLine, AlsoViewing, useLiveTask } from "../live-task.js";
+import { ActivityLine, AlsoViewing, LivePlan, useLiveTask } from "../live-task.js";
 import { presenceSummary, useWorkspacePresence } from "../presence.js";
 import { TaskMultiplayerBar } from "../multiplayer-bar.js";
 import { cn } from "../ui/kit/utils.js";
@@ -495,7 +495,10 @@ function StatusBox({ view, card, csrf, approved, watch = null, checksElsewhere =
         {failed && failure != null && <FailureEvidence failure={failure} />}
         {view.planning != null && <span data-plan-backoff="">{view.planning.line}</span>}
       </>}
-      {...(lead ? { body: <StatusFacts card={card} runChecks={view.runChecks ?? null} /> } : {})}
+      {...(lead || view.activity?.now?.plan ? { body: <>
+        <LivePlan now={view.activity?.now} open />
+        {lead && <StatusFacts card={card} runChecks={view.runChecks ?? null} />}
+      </> } : {})}
       acts={acts} terms={terms} />
     {pause !== null && steering && <PauseSteerForm key={pause.run} pause={pause} onCancel={() => setSteering(false)} />}
     {/* A note written for an attempt that ended before it went: shown, with a way to send it to the next one. The note
