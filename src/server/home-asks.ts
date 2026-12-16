@@ -141,7 +141,7 @@ export function blockedProjectAsks(store: Store, project: string | null, approve
     }));
 }
 
-/** Open agent-reported harness problems (rm-157): surfaced as one Needs-you row per distinct unresolved problem
+/** Open agent-reported harness problems only the owner can settle (rm-157): surfaced as one Needs-you row per distinct unresolved problem
  * for approvers whose project access admits the report's scope. */
 export function harnessProblemAsks(
   store: Store,
@@ -152,7 +152,7 @@ export function harnessProblemAsks(
   now?: Date,
 ): HomeAskRow[] {
   if (!approver) return [];
-  return openHarnessProblems(store, { project, ...(now === undefined ? {} : { now }) })
+  return openHarnessProblems(store, { project, needsOwner: true, ...(now === undefined ? {} : { now }) })
     .filter(item => {
       if (item.project === null) return project === null && allowUnscoped;
       return (project === null || item.project === project) && allow(item.project);

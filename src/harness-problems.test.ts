@@ -875,8 +875,9 @@ describe("rm-157: idempotent Needs-you recording and end-to-end agent channels",
       runId: secondRun.runId,
       now: new Date(T0.getTime() + 5_000),
     });
-    expect(foldRes.recorded).toBe(0);
-    expect(openHarnessProblems(store, { project: repo }).length).toBeLessThanOrEqual(5);
+    // The first sign-in report gets its own alert; the rest fold.
+    expect(foldRes.recorded).toBe(1);
+    expect(openHarnessProblems(store, { project: repo }).length).toBeLessThanOrEqual(6);
     expect(openHarnessProblems(store, { project: repo }).reduce((sum, one) => sum + one.reportCount, 0)).toBe(12);
     // Folded count surfaces in HomeAskRow.agentQuote.count
     const asks = harnessProblemAsks(store, repo, true, () => true, true);
@@ -903,8 +904,8 @@ describe("rm-157: idempotent Needs-you recording and end-to-end agent channels",
         resolveHarnessProblem(store, item.dedupeKey, t);
       }
     }
-    // 5 were already created in this window, so at most 5 more fit in the 10/hour window
-    expect(recordedInWindow).toBe(5);
+    // 6 were already created in this window, so at most 4 more fit in the 10/hour window
+    expect(recordedInWindow).toBe(4);
 
     // After the 1-hour window passes, a fresh report in this project is accepted again
     const afterWindow = recordHarnessProblems(store, {
@@ -1044,7 +1045,7 @@ describe("rm-157: idempotent Needs-you recording and end-to-end agent channels",
     // 3. Auto-resolve after the run ends + retention window (never while run is active, never permanently stuck after)
     const run3 = await startTaskRun("t-hp-b3-ret", "builder");
     recordHarnessProblems(store, {
-      problems: [{ kind: "sandbox-refusal", summary: "Denied read on /opt/tool", target: "/opt/tool" }],
+      problems: [{ kind: "credential", summary: "The store sign-in expired", target: "store" }],
       source: { run: run3.runId },
       agentRole: "builder",
       taskId: "t-hp-b3-ret",
@@ -1068,5 +1069,20 @@ describe("rm-157: idempotent Needs-you recording and end-to-end agent channels",
     // Periodic sweep marks it resolved in SQLite
     expect(hp.expireStaleHarnessProblems(store, pastWindow)).toBe(1);
     expect(openHarnessProblems(store, { project: repo })).toHaveLength(0);
+  });
+
+  test("what a run met and worked around stays off Needs you; a sign-in, or a report with no run, is the owner's", async () => {
+    const run = await startTaskRun("t-hp-quiet", "builder");
+    const report = (kind: "tool-failure" | "missing-file" | "sandbox-refusal" | "credential", summary: string) =>
+      recordHarnessProblems(store, { problems: [{ kind, summary }], source: { run: run.runId }, agentRole: "builder", taskId: "t-hp-quiet", runId: run.runId, now: T0 });
+    report("tool-failure", "The local database refused the connection");
+    report("missing-file", "deno is not installed");
+    report("sandbox-refusal", "Writes to /tmp are blocked");
+    expect(harnessProblemAsks(store, repo, true, () => true, true)).toEqual([]);
+    expect(store.listNotifications("pending").filter(one => one.kind === "harness-problem" && one.pushClass !== null)).toEqual([]);
+    report("credential", "The store sign-in expired");
+    expect(harnessProblemAsks(store, repo, true, () => true, true).map(ask => ask.agentQuote?.text)).toEqual(["The store sign-in expired"]);
+    // Still on record for whoever asks for all of them.
+    expect(openHarnessProblems(store, { project: repo })).toHaveLength(4);
   });
 });

@@ -113,6 +113,12 @@ export function harnessProblemRecoveryHint(kind: HarnessProblemKind): string {
   return RECOVERY_HINTS[kind];
 }
 
+/** Whether a report is the owner's to act on now: a sign-in, or one no run stands behind. A run that meets anything else
+ * either works around it, and says so in its result, or fails, and that failure is its own alert. */
+function needsOwner(kind: HarnessProblemKind, sourceRun: number | null): boolean {
+  return kind === "credential" || sourceRun === null;
+}
+
 function scrubSecrets(text: string): string {
   const hits = scanForSecrets(text);
   return hits.length > 0 ? redactSecretLines(text, hits) : text;
@@ -372,8 +378,13 @@ export function recordHarnessProblems(store: Store, input: RecordHarnessProblems
       );
       const scopeWindowCapped = windowScopeCount >= HARNESS_PROBLEMS_MAX_PER_SCOPE_WINDOW;
 
-      if (runCapped || scopeOpenCapped || scopeWindowCapped) {
-        const kindHead = `${scopeHead}${problem.kind}:`;
+      const kindHead = `${scopeHead}${problem.kind}:`;
+      // A sign-in is the one report the owner must see, so the window's first is never folded into another kind.
+      const firstSignIn = problem.kind === "credential" && store.handle.prepare(
+        "SELECT 1 FROM notification WHERE kind = ? AND substr(dedupe_key, 1, ?) = ? AND (created_at >= ? OR resolved_at IS NULL) LIMIT 1",
+      ).get(HARNESS_PROBLEM_KIND, kindHead.length, kindHead, windowStart) === undefined;
+
+      if (!firstSignIn && (runCapped || scopeOpenCapped || scopeWindowCapped)) {
         const foldTarget = store.handle.prepare(
           `SELECT id, dedupe_key, body FROM notification
            WHERE kind = ? AND resolved_at IS NULL AND substr(dedupe_key, 1, ?) = ?
@@ -418,7 +429,7 @@ export function recordHarnessProblems(store: Store, input: RecordHarnessProblems
         {
           source: input.source,
           kind: HARNESS_PROBLEM_KIND,
-          pushClass: "attention",
+          ...(needsOwner(problem.kind, runId) ? { pushClass: "attention" as const } : {}),
           link,
           subject,
           body,
@@ -457,7 +468,7 @@ function isExpiredRow(
 /** Open (unresolved) harness-problem Needs-you notifications, newest first. When `now` is given, hides expired rows without writing. */
 export function openHarnessProblems(
   store: Store,
-  options: { project?: string | null; taskRef?: number; limit?: number; now?: Date; retentionMs?: number } = {},
+  options: { project?: string | null; taskRef?: number; limit?: number; now?: Date; retentionMs?: number; needsOwner?: boolean } = {},
 ): OpenHarnessProblem[] {
   const limit = Math.max(1, Math.min(100, options.limit ?? 50));
   const retentionMs = options.retentionMs ?? HARNESS_PROBLEM_RETENTION_MS;
@@ -478,7 +489,7 @@ export function openHarnessProblems(
      WHERE ${clauses.join(" AND ")}
      ORDER BY n.created_at DESC, n.id DESC
      LIMIT ?`,
-  ).all(...params, options.now === undefined ? limit : Math.min(500, limit * 4));
+  ).all(...params, options.now === undefined && options.needsOwner !== true ? limit : Math.min(500, limit * 4));
   const out: OpenHarnessProblem[] = [];
   for (const row of rows) {
     const createdAt = String(row["created_at"]);
@@ -494,6 +505,7 @@ export function openHarnessProblems(
     const dedupeKey = String(row["dedupe_key"]);
     const rawBody = String(row["body"]);
     const parsed = parseNotificationBody(rawBody, dedupeKey);
+    if (options.needsOwner === true && !needsOwner(parsed.kind, sourceRun)) continue;
     out.push({
       id: Number(row["id"]),
       dedupeKey,

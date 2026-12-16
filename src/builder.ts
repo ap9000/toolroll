@@ -2537,6 +2537,11 @@ function routeProvenanceOf(store: Store, runId: number): { route: NonNullable<Ha
   return stamped === null ? {} : { route: { digest: stamped.routeDigest, phase: stamped.phase, provider: stamped.provider, model: stamped.model, chosen: stamped.chosen } };
 }
 
+/** The result's risks with what got in the agent's way, where the person reads before deciding. */
+function risksWithProblems(handoff: { risks: readonly string[]; harnessProblems: readonly { summary: string }[] }): string[] {
+  return [...new Set([...handoff.risks, ...handoff.harnessProblems.map(one => one.summary.slice(0, 300))])].slice(0, 20);
+}
+
 /** Build the typed Wave 2 HandoffResult stamped with Toolroll's verified git head and artifact store paths.
  * Returns undefined if head metadata is not a valid git branch/SHA or fails the strict contract, so post-commit
  * handoff storage never aborts settlement. */
@@ -2568,7 +2573,7 @@ function typedHandoffResultOf(
     decisions: handoff.decisions,
     assumptions: handoff.assumptions,
     notDone: handoff.notDone,
-    risks: handoff.risks,
+    risks: risksWithProblems(handoff),
     followUps: handoff.followUps,
     artifacts,
     head: { branch, sha },
@@ -3066,7 +3071,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
         conclusion: finalHandoff.conclusion,
         verification: finalHandoff.verification,
         notDone: finalHandoff.notDone,
-        risks: finalHandoff.risks,
+        risks: risksWithProblems(finalHandoff),
         ...(selfCheck === undefined ? {} : { selfCheck }),
       }, clock());
       if (finalHandoff !== handoff) return { ...made, summary: finalHandoff.conclusion };

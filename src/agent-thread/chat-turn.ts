@@ -14,6 +14,7 @@ import { hasRetentionWriter, logWriter } from "../computer-use/retention.js";
  * denied file). A stop (SIGTERM from the host) is passed to the agent's group, then, after a moment, the group is ended.
  * `agy -p` runs in the Antigravity CLI's own sandbox (macOS can't nest one inside another): no fence of Toolroll's.
  */
+import { tempEnv } from "../temp-env.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
@@ -222,7 +223,7 @@ export async function runChatTurn(specPath: string, out: (line: Line) => void = 
         : { mode: "allowlist" as const, proxyPort: proxy.port, brokerPorts: [], loopback, socketRoots: turn.socketRoots, token: proxy.secret };
       const fenceGrants = withChatTools({ ...turn.fence.fenceGrants, network }, tools);
       tools?.bindComputerNetwork?.(fenceGrants.network);
-      Object.assign(env, proxyEnv(proxy, loopback), turn.temp === null ? {} : { TMPDIR: turn.temp, TMP: turn.temp, TEMP: turn.temp, CLAUDE_CODE_TMPDIR: turn.temp });
+      Object.assign(env, proxyEnv(proxy, loopback), turn.temp === null ? {} : { ...tempEnv(turn.temp), CLAUDE_CODE_TMPDIR: turn.temp });
       launch = confined(turn.binary, argv, { fence: turn.fence.fence, fenceGrants, confinement: "required", cwd: turn.cwd, ...(turn.temp === null ? {} : { temp: turn.temp }) });
     }
   } catch (error) {

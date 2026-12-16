@@ -18,6 +18,7 @@ import { logEvent } from "./computer-use/retention.js";
  * `invokeAgent`.
  */
 
+import { tempEnv } from "./temp-env.js";
 import { takeEvalDispatch } from "./eval-gate.js";
 import { leadTokenEnvNames, TELEGRAM_TOKEN_ENVS, withoutLeadTokenEnv } from "./names.js";
 import { launchSettingsGrants, removeLaunchSettings, settingsNeedFile, writeLaunchSettings } from "./launch-settings.js";
@@ -1138,9 +1139,7 @@ export async function invokeAgent(
     ...(egress === null || !("policy" in network) ? {} : proxyEnv(egress, network.policy.loopback)),
     // Its own temp folder, where its tools' sockets may live (the only one its fence admits besides its checkout).
     ...(runTemp === null ? {} : {
-      TMPDIR: runTemp,
-      TMP: runTemp,
-      TEMP: runTemp,
+      ...tempEnv(runTemp),
       ...(fenceOf.cache === undefined ? { npm_config_cache: join(runTemp, "npm-cache"), XDG_CACHE_HOME: join(runTemp, "cache") } : {}),
     }),
     // Claude's own working folder goes there too (it is otherwise the shared /tmp/claude-<uid>).
@@ -2131,7 +2130,7 @@ export function fencedCommands(store: Store, runId: number, writes: WritesMode, 
       // while local mode is on (easy-start C5): then they run in the fence, sandboxed.
       if (unsandboxed) {
         stampLaunch(store, [runId], unfencedStamp());
-        return await inner(file, args, { ...options, env: { ...checkoutEnv, ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp } });
+        return await inner(file, args, { ...options, env: { ...checkoutEnv, ...options?.env, ...tempEnv(temp) } });
       }
       const fenced = await runFence(store, runId, "command", undefined, own, writes, sandbox, null, customEvidenceRoot, false, checkoutDbDir === null ? [] : [checkoutDbDir]);
       if (fenced.problem !== undefined) return { code: 1, stdout: "", stderr: `${fenced.problem}\n`, timedOut: false, notFound: false };
@@ -2166,7 +2165,7 @@ export function fencedCommands(store: Store, runId: number, writes: WritesMode, 
           fence: fenced.fence,
           fenceGrants: given,
           confinement: "required",
-          env: withoutLeadTokenEnv({ ...checkoutEnv, ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp, ...(fenced.cache === undefined || fenced.grants.writes === undefined ? {} : buildCacheEnv(fenced.cache)), ...signIns?.env, ...fastGh?.env }),
+          env: withoutLeadTokenEnv({ ...checkoutEnv, ...options?.env, ...tempEnv(temp), ...(fenced.cache === undefined || fenced.grants.writes === undefined ? {} : buildCacheEnv(fenced.cache)), ...signIns?.env, ...fastGh?.env }),
           ...(signIns === null ? {} : { omitEnv: [...(options?.omitEnv ?? []), ...SIGN_INS_OMITTED_ENV] }),
         });
       } finally {
@@ -2209,7 +2208,7 @@ export function fencedCheckoutCommands(store: Store, repo: string, checkout: str
       if (unsandboxed) {
         beforeLaunch?.();
         stampLaunch(store, stampRuns, unfencedStamp());
-        return await inner(file, args, { ...options, env: { ...checkoutEnv, ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp } });
+        return await inner(file, args, { ...options, env: { ...checkoutEnv, ...options?.env, ...tempEnv(temp) } });
       }
       let binding: WorktreeBinding;
       try { binding = trustedWorktreeBinding(repo, checkout); } catch {
@@ -2268,7 +2267,7 @@ export function fencedCheckoutCommands(store: Store, repo: string, checkout: str
           fence: launch.fence,
           fenceGrants: given,
           confinement: launch.confinement,
-          env: withoutLeadTokenEnv({ ...checkoutEnv, ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp, ...(allowed === null ? {} : buildCacheEnv(cache)), ...signIns?.env, ...fastGh?.env }),
+          env: withoutLeadTokenEnv({ ...checkoutEnv, ...options?.env, ...tempEnv(temp), ...(allowed === null ? {} : buildCacheEnv(cache)), ...signIns?.env, ...fastGh?.env }),
           ...(signIns === null ? {} : { omitEnv: [...(options?.omitEnv ?? []), ...SIGN_INS_OMITTED_ENV] }),
         });
       } finally {
@@ -2439,9 +2438,7 @@ export function fencedReviewCheckRunner(config: ReviewCheckRunnerOptions): Runne
         omitEnv,
         env: withoutLeadTokenEnv({
           ...options?.env,
-          TMPDIR: temp,
-          TMP: temp,
-          TEMP: temp,
+          ...tempEnv(temp),
           npm_config_cache: join(temp, "npm-cache"),
           npm_config_logs_dir: join(temp, "npm-logs"),
           XDG_CACHE_HOME: join(temp, "cache"),

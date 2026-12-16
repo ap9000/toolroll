@@ -6,6 +6,13 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## Unreleased
 
+### Changed
+- **Needs you shows an agent's problem only when you can act on it**, such as an expired sign-in. Anything the agent
+  worked around is listed in its result instead.
+
+### Fixed
+- **Multi-line shell commands work inside a Mac build.** They were refused because zsh kept their text in `/tmp`.
+
 ## 0.9.195 — 2026-12-16
 
 You're asked before anything is built on a guess.
