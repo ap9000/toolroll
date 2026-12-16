@@ -126,7 +126,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated }: { runtim
     return {
       state: held ? "held" : last?.["stop_requested_at"] && last["status"] === "running" ? "stopping" : last?.["status"] ?? "empty",
       startedAt: last?.["created_at"], signalAt: last?.["finished_at"] ?? progress?.at ?? last?.["created_at"],
-      activity: progress?.activity, steps: progress?.plan,
+      activity: progress?.activity, steps: progress?.plan.map(step => ({ state: step.state, title: phoneChatText(step.title, 120) })),
       problem: held ? holdReason(held) : failure(last?.["status"], String(last?.["error"] ?? "")),
     };
   }

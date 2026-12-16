@@ -442,7 +442,8 @@ test("a web card never stays on Confirming: a restart or a crash in the host fre
 test("the owner’s room wakes on agent output without streaming any chat content", async () => {
   await unlock();
   const { threadId } = await call("start", draft());
-  const server = createDecisionServer({ store, evidenceRoot: mkTempDir(dirs), repos: [repo], clock: () => now });
+  const server = createDecisionServer({ store, evidenceRoot: mkTempDir(dirs), repos: [repo], clock: () => now,
+    directChatSeams: { custody, bootId: () => "boot-1" } });
   const records: unknown[] = [];
   const watch = phoneReadsOf(server)!.workspaceEvents!(phone, { rooms: ["threads"] }, raw => records.push(JSON.parse(raw.toString("utf8"))), () => {});
   try {
@@ -501,7 +502,7 @@ test("only an agent signal advances a receipt, and only its own turn can finish 
   expect(shown()).toMatchObject({ receipt: "received" });
   const list = await call("list");
   expect(list).toMatchObject({ chats: [{ live: { activity: "Using a tool", steps: [
-    { state: "completed", title: "Check refunds" }, { state: "pending", title: null },
+    { state: "completed", title: "Check refunds" }, { state: "pending", title: "cat [path]" },
   ] } }] });
   expect(JSON.stringify(list)).not.toMatch(/printenv|private|SECRET_KEY/);
   expect(await call("read", { threadId, version: prior["version"] })).toMatchObject({ turns: [{}, { receipt: "received" }] });
