@@ -3,6 +3,7 @@ import type { Store } from './store.js';
 import { openReadWorkerStore } from './read-worker-connection.js';
 import { workCountsByProject, workIndexPage } from './work-index.js';
 import { projectSummaryOf } from './console-chrome.js';
+import { verifyLedgerChain } from './ledger-chain.js';
 import { readSnapshot } from './work-snapshots.js';
 import { leadObservations } from './lead-follow.js';
 import { proveReadOnly, type ReadJob, type ReadReply } from './read-executor.js';
@@ -23,6 +24,14 @@ function connection(): Store {
   return store = Object.create(opened, { db: { value: cacheStatements(opened.handle) } }) as Store;
 }
 
+function ledgerWalk(store: Store, job: Extract<ReadJob, { kind: 'ledger-chain' }>) {
+  if (store.openedFileIdentity !== job.fileIdentity || !store.databaseFileCurrent()) throw new Error('The ledger database changed.');
+  const db = store.handle;
+  db.exec('BEGIN');
+  try { return verifyLedgerChain(db, undefined, job.now); }
+  finally { db.exec('ROLLBACK'); }
+}
+
 parentPort!.on('message', ({ id, job }: { id: number; job: ReadJob }) => {
   let reply: ReadReply;
   try {
@@ -30,6 +39,7 @@ parentPort!.on('message', ({ id, job }: { id: number; job: ReadJob }) => {
     const value = job.kind === 'work-index-page' ? workIndexPage(connection(), now, job.access, job.options)
       : job.kind === 'work-counts' ? workCountsByProject(connection(), now, job.access)
       : job.kind === 'project-summary' ? projectSummaryOf(connection(), now, job.access, job.actor, job.projects, job.evidenceRoot ?? undefined)
+      : job.kind === 'ledger-chain' ? ledgerWalk(connection(), job)
       : job.kind === 'snapshot' ? readSnapshot(connection(), job.job)
       : job.kind === 'lead-observations' ? leadObservations(connection(), job.job)
       // Warm-up (read-executor.ts warm): open the connection and run one Work count that is thrown away.

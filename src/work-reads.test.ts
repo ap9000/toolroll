@@ -1,6 +1,6 @@
 /** One request's work reads (work-reads.ts): the projection and the rows' saved facts are read once per request, and
  * never stand in for what changed since — a write, the clock or another reader's projects. */
-import { afterEach, expect, test } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { createRequire } from "node:module";
@@ -104,6 +104,20 @@ test("outside a request nothing is kept; inside one the projection is read once 
   });
   expect(kept).toEqual(plain);
   expect(temps(store)).toEqual([]);
+});
+
+test("result snapshots keep the compiled projection but re-read each reader's projects and current rows", () => {
+  const store = world();
+  const prepared = vi.spyOn(store.handle, "prepare");
+  const read = (repo: string) => withPageSnapshot(store, () =>
+    workStateRows(readerOf(store), now, { ...operator, repos: [repo], includeUnplaced: false }));
+  expect(read("/repo/two").map(row => row.taskId)).toEqual(["c"]);
+  expect(read("/repo/one").map(row => row.taskId).sort()).toEqual(["a", "b"]);
+  store.setTaskState("c", "cancelled", now);
+  expect(read("/repo/two")).toMatchObject([{ taskId: "c", code: "cancelled" }]);
+  // One CREATE, then the same prepared INSERT fills the empty table for each later request.
+  expect(prepared.mock.calls.filter(([sql]) => sql.includes("ranked AS MATERIALIZED"))).toHaveLength(2);
+  prepared.mockRestore();
 });
 
 test("a later request refills the kept copy's table: the schema never changes, so no prepared statement compiles again", () => {

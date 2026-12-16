@@ -14,6 +14,8 @@ A speed release: the slowest pages open several times faster.
 - **Roadmap, For you and the command menu** find each result's history directly instead of reading the whole audit log.
 - **Plans waiting for approval** open without checking every finished task first.
 - **Spend and Settings → Models** look each thing up once per page.
+- **Home, Search, Archive and task pages** build the shared work list with less repeated work.
+- **The audit log** checks its full history in the background, so opening it no longer holds up other pages.
 
 ### Fixed
 - **"Next" after an approval** no longer offers a finished task that your Needs you list already shows as complete.

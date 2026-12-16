@@ -1457,7 +1457,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       !(route.id === "board" && url.searchParams.get("scope") === "all") && !(route.id === "tasks" && url.searchParams.get("scope") === "all");
     if (needsProject) return redirect(response, `/projects?return=${encodeURIComponent(safeReturn(url.pathname + url.search))}`);
     const context = { url, who, request, response, route, now, project, chosenProject, posted: new URLSearchParams() };
-    if (route.id !== "home" && route.id !== "work.rows" && route.id !== "engine.decide.deck" && route.id !== "engine.chat.tray" && route.id !== "engine.commands") return dispatchConsole(route, context);
+    if (route.id !== "home" && route.id !== "work.rows" && route.id !== "engine.decide.deck" && route.id !== "engine.chat.tray" && route.id !== "engine.commands" && route.id !== "ledger") return dispatchConsole(route, context);
     const session = who.via === "cookie" ? { project: who.session.project, revision: who.session.projectRevision } : null;
     const address = url.href, generation = identities.generation();
     const proveWork = (): boolean => {

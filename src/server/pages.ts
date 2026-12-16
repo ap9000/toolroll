@@ -294,12 +294,23 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
 
   async function ledgerPage(ctx: HandlerContext): Promise<void> {
     const { url, who, response, now } = ctx;
-    const admitted = admissionList();
-    const projects = admitted ?? consoleProjects();
+    let admitted = admissionList();
+    let projects = admitted ?? consoleProjects();
     const chosen = url.searchParams.get("project") ?? "";
     if (chosen !== "" && !projects.includes(chosen)) return refuse(response, who, 403, "That project is outside your access.", "/ledger");
     const before = url.searchParams.get("before");
     if (before !== null && (!/^[1-9][0-9]{0,14}$/.test(before) || !Number.isSafeInteger(Number(before)))) return refuse(response, who, 400, "Invalid ledger cursor.", "/ledger");
+    if (url.searchParams.get("format") !== "csv" && runtime.workReader && ctx.proveWork) {
+      const walk = store.prepareLedgerChain(runtime.workReader);
+      if (walk) {
+        // A busy or failed reader proves nothing either way: the page then checks the chain itself, below.
+        await walk.catch(() => {});
+        if (!ctx.proveWork()) return;
+        admitted = admissionList();
+        projects = admitted ?? consoleProjects();
+        if (chosen !== "" && !projects.includes(chosen)) return refuse(response, who, 403, "That project is outside your access.", "/ledger");
+      }
+    }
     // Events that belong to no project (sign-ins, accounts, installation policy) are an instance operator's to read.
     const query = { repos: chosen === "" ? admitted : [chosen], instance: chosen === "" && store.isInstanceOperator(who.name),
       actor: (url.searchParams.get("actor") ?? "").slice(0, 200), outcome: (url.searchParams.get("outcome") ?? "").slice(0, 100),

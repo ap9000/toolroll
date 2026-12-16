@@ -3,6 +3,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { verifyLedgerChain } from "./ledger-chain.js";
 import { openStore, type Store } from "./store.js";
 import { createDecisionServer } from "./serve.js";
 import { mintApiToken } from "./api-tokens.js";
@@ -272,6 +273,66 @@ function snapshotServer(clock: () => Date) {
   const server = createDecisionServer({ store, evidenceRoot: join(dir, "evidence"), repos: [project], allowedHosts: ["127.0.0.1:4180"], readWorkers: 1, clock });
   return { server, cookie: `${SESSION_COOKIE}=${sessionId}` };
 }
+
+test("Audit checks the worker's head and new entries before replying, and remembers a break", async () => {
+  const { server, cookie } = snapshotServer(() => now);
+  try {
+    const reads = readExecutorOf(store)!, walk = reads.verifyLedger.bind(reads);
+    let walks = 0;
+    reads.verifyLedger = async (...args) => {
+      walks++;
+      const report = await walk(...args);
+      expect(report).toEqual(verifyLedgerChain(store.handle, undefined, report.checkedAt));
+      store.recordAction({ at: stamp, actor: "alex", repo: project, taskId: null, runId: null, action: "during read", outcome: "ok", source: "work" });
+      return report;
+    };
+    const page = async () => {
+      const response = await serverRequest(server, "/ledger?format=json", { cookie });
+      expect(response.status).toBe(200);
+      return JSON.parse(response.body) as { chain: { through: number }; entries: { action: string }[] };
+    };
+    const first = await page();
+    expect(first.entries[0]?.action).toBe("during read");
+    expect(first.chain).toMatchObject({ ok: true, through: store.ledgerChain().through });
+    store.handle.exec("DROP TRIGGER ledger_seal_no_update");
+    store.handle.prepare("UPDATE ledger_seal SET hash = ? WHERE id = ?").run("0".repeat(64), first.chain.through);
+    expect((await page()).chain).toMatchObject({ ok: false, problem: { id: first.chain.through } });
+    expect(walks).toBe(1);
+  } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+
+test("a full worker walk reports tampering even if the ledger is repaired before the next read", async () => {
+  const reads = new ReadExecutor(file, 1);
+  try {
+    store.sealLedger();
+    store.handle.exec("DROP TRIGGER action_ledger_no_update");
+    const change = store.handle.prepare("UPDATE action_ledger SET detail = ? WHERE id = 1");
+    const original = store.handle.prepare("SELECT detail FROM action_ledger WHERE id = 1").get()!;
+    change.run("altered");
+    const pending = store.prepareLedgerChain(reads);
+    expect(pending).not.toBeNull();
+    expect(store.prepareLedgerChain(reads)).toBe(pending);
+    await pending;
+    change.run(original["detail"]);
+    expect(verifyLedgerChain(store.handle).ok).toBe(true);
+    expect(store.ledgerChain({ full: true })).toMatchObject({ ok: false, problem: { id: 1 } });
+  } finally { await reads.close(); }
+});
+
+test("Audit rechecks the session after the ledger walk", async () => {
+  const { server, cookie } = snapshotServer(() => now);
+  try {
+    const reads = readExecutorOf(store)!, walk = reads.verifyLedger.bind(reads);
+    reads.verifyLedger = async (...args) => {
+      const report = await walk(...args);
+      store.dropWebSession(PersistentSessions.hash("a".repeat(64)));
+      return report;
+    };
+    const response = await serverRequest(server, "/ledger?format=json", { cookie });
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toContain("/login");
+  } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
+});
 
 test("a chat validator issued over a snapshot one revision behind is never a 304 at the newer revision", async () => {
   const { server, cookie } = snapshotServer(() => new Date());

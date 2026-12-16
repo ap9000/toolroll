@@ -340,6 +340,7 @@ export const MIN_COMPAT_SCHEMA_VERSION = 190;
 /** v200: an unchanged usage-window reading this soon after the last is not sampled again; samples are kept 90 days. */
 const LIMIT_SAMPLE_SAME_MS = 5 * 60_000;
 const LIMIT_SAMPLE_KEEP_MS = 90 * 86_400_000;
+const LEDGER_WALK_MS = 10 * 60_000;
 export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231]);
 /** v201, v202, v204, v207, v208, v211 and v222 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
 export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V218_STEPS, V219_STEPS, V220_STEPS, V221_STEPS, V223_STEPS, V224_STEPS, V225_STEPS, V226_STEPS, V227_STEPS, V228_STEPS, V229_STEPS };
@@ -4362,14 +4363,31 @@ export class Store {
   private chainHead: (VerifiedHead & { checkedAt: string; walkedAt: number }) | null = null;
   private chainBreak: { first: NonNullable<LedgerChainReport["problem"]>; latest: LedgerChainReport; walkedAt: number } | null = null;
 
+  private ledgerWalk: Promise<void> | null = null;
+
+  /** Offload only a due full walk. The page still calls ledgerChain after waiting to check the head,
+   * checkpoints and any new entries on this connection. Concurrent opens share the walk, never the page. */
+  prepareLedgerChain(reader: import("./read-executor.js").ReadExecutor): Promise<void> | null {
+    if (this.transacting || this.openedFileIdentity === null) return null;
+    if (this.ledgerWalk !== null) return this.ledgerWalk;
+    const previous = this.chainBreak ?? this.chainHead;
+    if (previous !== null && Date.now() - previous.walkedAt <= LEDGER_WALK_MS) return null;
+    this.sealIfFree();
+    const checkedAt = new Date().toISOString();
+    this.ledgerWalk = reader.verifyLedger(this.openedFileIdentity, checkedAt).then(report => {
+      // An export or checkpoint may have walked further while we waited. Never erase a break.
+      if (!report.ok || previous === (this.chainBreak ?? this.chainHead)) this.rememberLedger(report, checkedAt, Date.now());
+    }).finally(() => { this.ledgerWalk = null; });
+    return this.ledgerWalk;
+  }
+
   /** The chain, checked: sealed first. The whole chain is walked every ten minutes (or when asked); between walks,
    * only entries after the last walked head, which must itself be unchanged. */
   ledgerChain(options: { full?: boolean; fresh?: number } = {}): LedgerChainReport {
-    const WALK_EVERY = 10 * 60_000;
     this.sealIfFree();
     const now = Date.now();
     // `full`: a whole walk, unless one finished within `fresh` ms (so a burst of exports costs one walk).
-    const recent = (walkedAt: number) => options.full === true ? options.fresh !== undefined && now - walkedAt <= options.fresh : now - walkedAt <= WALK_EVERY;
+    const recent = (walkedAt: number) => options.full === true ? options.fresh !== undefined && now - walkedAt <= options.fresh : now - walkedAt <= LEDGER_WALK_MS;
     const alarm = this.chainBreak;
     if (alarm !== null && recent(alarm.walkedAt)) return alarm.latest;
     const cached = alarm === null ? this.chainHead : null;
@@ -4379,15 +4397,19 @@ export class Store {
     // Inside someone's transaction, what was read may yet roll back: nothing is remembered from it.
     if (this.transacting) return report;
     // A walk counts as fresh from when it finished (a long one mustn't send everyone waiting on it into another).
-    const finished = whole ? Date.now() : now;
+    return this.rememberLedger(report, checkedAt, whole ? Date.now() : report.ok ? cached!.walkedAt : now);
+  }
+
+  private rememberLedger(report: LedgerChainReport, checkedAt: string, walkedAt: number): LedgerChainReport {
+    const alarm = this.chainBreak;
     if (!report.ok || alarm !== null) {
       const first = alarm?.first ?? report.problem!;
       const latest = report.ok ? { ...report, ok: false, problem: first } : report;
       this.chainHead = null;
-      this.chainBreak = { first, latest, walkedAt: whole ? finished : alarm?.walkedAt ?? finished };
+      this.chainBreak = { first, latest, walkedAt };
       return latest;
     }
-    if (report.through !== null) this.chainHead = { through: report.through, head: report.head, entries: report.entries, checkedAt, walkedAt: whole ? finished : cached!.walkedAt };
+    if (report.through !== null) this.chainHead = { through: report.through, head: report.head, entries: report.entries, checkedAt, walkedAt };
     return report;
   }
 
@@ -6840,10 +6862,18 @@ export class Store {
     if (root === undefined) return this.taskFamilyFromRows([{ ...first, root_ref: first["ref_id"], broken: 1 }]);
     // Admission is already proven for the root; each descendant must be in
     // that SAME project and bind a brief to its parent's own run.
-    const rows = this.getAll(`WITH RECURSIVE descendants(ref_id, id, depth) AS ( SELECT id, external_id, 0 FROM task_ref WHERE id = ? UNION ALL SELECT child.id, child.external_id, parent.depth + 1 FROM descendants parent
-                               JOIN task_ref child ON child.backend = ? AND child.revision_of = parent.id AND child.repo IS ? JOIN task ON task.id = child.external_id JOIN artifact brief ON brief.id =
-                               child.revision_brief_artifact AND brief.kind = 'revision-brief' JOIN run source_run ON source_run.id = brief.run AND source_run.task_ref = parent.ref_id WHERE parent.depth < 63 ) SELECT task.*,
-                               task_ref.repo, descendants.ref_id, ? AS root_ref, 0 AS broken FROM descendants JOIN task ON task.id = descendants.id JOIN task_ref ON task_ref.id = descendants.ref_id`, root["ref_id"], BUILT_IN, root["repo"], root["ref_id"]);
+    // Keep the parent first. Without statistics SQLite otherwise scans all built-in refs, then all tasks.
+    const rows = this.getAll(`WITH RECURSIVE descendants(ref_id, id, depth) AS (
+      SELECT id, external_id, 0 FROM task_ref WHERE id = ?
+      UNION ALL
+      SELECT child.id, child.external_id, parent.depth + 1 FROM descendants parent
+      CROSS JOIN task_ref child ON child.backend = ? AND child.revision_of = parent.id AND child.repo IS ?
+      JOIN task ON task.id = child.external_id
+      JOIN artifact brief ON brief.id = child.revision_brief_artifact AND brief.kind = 'revision-brief'
+      JOIN run source_run ON source_run.id = brief.run AND source_run.task_ref = parent.ref_id WHERE parent.depth < 63
+    ) SELECT task.*, task_ref.repo, descendants.ref_id, ? AS root_ref, 0 AS broken
+      FROM descendants CROSS JOIN task ON task.id = descendants.id JOIN task_ref ON task_ref.id = descendants.ref_id`,
+      root["ref_id"], BUILT_IN, root["repo"], root["ref_id"]);
     return this.taskFamilyFromRows(rows);
   }
 

@@ -2,6 +2,7 @@ import { createRequire } from 'node:module';
 import { Worker } from 'node:worker_threads';
 import { availableParallelism } from 'node:os';
 import { withoutLeadTokenEnv } from './names.js';
+import type { LedgerChainReport } from './ledger-chain.js';
 import type { Database, Store } from './store.js';
 import { WorkIndexCursorError, type WorkIndexOptions, type WorkIndexPage, type WorkProjectCounts } from './work-index.js';
 import type { BrowserProjectState } from './browser-workspace.js';
@@ -24,6 +25,7 @@ export type ReadJob =
   | { kind: 'project-summary'; now: string; access: WorkSummaryAccess; actor: string; projects: SidebarProject[]; evidenceRoot: string | null }
   | { kind: 'snapshot'; now: string; job: SnapshotJob }
   | { kind: 'lead-observations'; now: string; job: LeadObservationJob }
+  | { kind: 'ledger-chain'; now: string; fileIdentity: string }
   | { kind: 'warm'; now: string };
 export type ReadReply = { id: number; ok: true; value: unknown } | { id: number; ok: false; error: { name: string; message: string } };
 
@@ -62,7 +64,7 @@ function readCacheKey(job: ReadJob): string {
   if (job.kind === 'work-counts') {
     return JSON.stringify(['wc', secondBucket, canonicalAccess(job.access)]);
   }
-  if (job.kind === 'snapshot' || job.kind === 'lead-observations' || job.kind === 'warm') throw new Error('Snapshots, lead observations and warm-ups are never cached by data version.');
+  if (job.kind !== 'project-summary') throw new Error('This job is never cached by data version.');
   return JSON.stringify(['ps', secondBucket, canonicalAccess(job.access), job.actor, job.projects, job.evidenceRoot]);
 }
 
@@ -148,6 +150,11 @@ export class ReadExecutor {
     return await this.#run({ kind: 'lead-observations', now: job.now, job }) as LeadObservation[];
   }
 
+  /** A full walk on one read snapshot. Only the server Store remembers a verified head or a break. */
+  async verifyLedger(fileIdentity: string, checkedAt: string): Promise<LedgerChainReport> {
+    return await this.#run({ kind: 'ledger-chain', now: checkedAt, fileIdentity }) as LedgerChainReport;
+  }
+
   /** Start every reader now and run one discarded, read-only Work count on each, so the first person to open Work
    * after a start or an update doesn't pay for the thread, the connection and cold caches (0.9.172 measured ~1 s).
    * Best effort and fire-and-forget: a failure only means the first real read warms that reader instead. */
@@ -167,7 +174,7 @@ export class ReadExecutor {
   #run(job: ReadJob, signal?: AbortSignal): Promise<unknown> {
     if (signal?.aborted) return Promise.reject(new ReadExecutorError('The request ended.'));
     if (this.#closed) return Promise.reject(new ReadExecutorError('The server is closing.'));
-    const version = job.kind === 'snapshot' || job.kind === 'lead-observations' ? null : this.dataVersion();
+    const version = job.kind === 'work-index-page' || job.kind === 'work-counts' || job.kind === 'project-summary' ? this.dataVersion() : null;
     const key = version === null ? null : readCacheKey(job);
     const nowMs = Date.now();
     if (key !== null && version !== null) {
