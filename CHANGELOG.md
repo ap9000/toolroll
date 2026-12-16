@@ -24,6 +24,7 @@ A cleaner first start.
 
 ### Fixed
 - **Starting Toolroll** no longer says "database is locked" when two parts of it save something in the same moment.
+- **Stopping a chat on Linux** can no longer stop another agent's work that started just after it.
 
 ## 0.9.190 — 2026-12-16
 
