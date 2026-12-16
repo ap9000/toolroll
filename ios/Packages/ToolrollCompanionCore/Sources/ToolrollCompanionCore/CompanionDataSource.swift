@@ -1569,6 +1569,10 @@ public struct DemoCompanionSource: CompanionDataSource {
                 model: "sonnet",
                 state: "working",
                 now: row.detail ?? "Running unit tests",
+                plan: LivePlan(summary: "Plan · 2 of 4 done", items: [
+                    .init(text: "Read output as it arrives", status: "done"), .init(text: "Keep the newest line in view", status: "done"),
+                    .init(text: "Run the tests", status: "active"), .init(text: "Try it on a slow connection", status: "todo"),
+                ]),
                 subagentCount: 2,
                 changedFiles: 3,
                 insertions: 48,

@@ -1069,7 +1069,10 @@ struct WorkHomeView: View {
                 if row.check != nil {
                     Text(row.checkSummary(steps: nil).label).foregroundStyle(ToolrollPalette.muted)
                 } else if row.status == .running && store.liveTile(forTaskId: row.id)?.isPaused != true {
-                    Text("Working").font(.footnote).foregroundStyle(ToolrollPalette.muted)
+                    let tile = store.liveTile(forTaskId: row.id)
+                    let line = tile?.isActive == true ? tile?.activityText ?? tile?.statusLabel : nil
+                    Text(verbatim: line ?? "Task running").font(.footnote).foregroundStyle(ToolrollPalette.muted)
+                        .lineLimit(2)
                 } else {
                     Text(row.status == .running ? "Paused" : row.word).foregroundStyle(ToolrollPalette.muted)
                 }

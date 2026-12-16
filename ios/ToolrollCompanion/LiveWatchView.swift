@@ -190,6 +190,10 @@ struct LiveWatchView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
+                    if let tile = appState.liveFleetTiles.first(where: { $0.runId == run && $0.taskId == taskId }), let steps = tile.planSteps {
+                        PlanProgress(steps, asking: tile.state == "needs-you", startsOpen: false)
+                            .padding(.horizontal, 14).padding(.vertical, 4).card()
+                    }
                     if !helperGroups.isEmpty {
                         helpersSection
                     }
@@ -594,10 +598,12 @@ struct LiveWatchView: View {
                             .foregroundStyle(ToolrollTheme.terminalMuted)
                         Text("Run #\(run) paused")
                             .foregroundStyle(ToolrollTheme.terminalMuted)
+                    } else if let line = appState.liveFleetTiles.first(where: { $0.runId == run && $0.taskId == taskId })?.watchLine {
+                        Text(verbatim: line)
+                            .font(.callout)
+                            .textSelection(.enabled)
                     } else {
-                        LivePulseBars(color: ToolrollTheme.terminalBlue, height: 10, animate: !reduceMotion)
-                        Text("Streaming run #\(run)")
-                            .foregroundStyle(ToolrollTheme.terminalBlue)
+                        Text("Waiting for the first update")
                     }
                 case .finished:
                     Label("Run #\(run) finished", systemImage: "stop.circle")

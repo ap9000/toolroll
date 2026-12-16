@@ -5,6 +5,22 @@ import ToolrollCore
 
 @MainActor
 struct DemoWorkspaceTests {
+    @Test("The demo task and fleet describe the same attempt")
+    func watchOverview() async throws {
+        let store = WorkbenchStore(demoMode: true)
+        await store.selectTask("t-handoff-rebase")
+        await store.refreshLiveFleet()
+        let overview = try #require(store.taskOverview)
+        let tile = try #require(store.liveTile(forTaskId: overview.taskId))
+        #expect(tile.now == overview.now?.text)
+        #expect(tile.runId == overview.runId)
+        #expect(store.stepCards?.liveRun == tile.runId)
+        store.demoWatch = .done
+        await store.loadSelectedTaskDetails(taskId: tile.taskId)
+        #expect(store.stepCards?.liveRun == nil)
+        #expect(overview.checklist?.items.contains { $0.status == "active" } == true)
+    }
+
     @Test("Demo ignores even late local results, including a folder that matches a sample project")
     func fixtureProjectsOnly() async {
         let store = WorkbenchStore(demoMode: true)

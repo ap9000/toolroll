@@ -2249,6 +2249,7 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
     public let model: String?
     public let state: String
     public let now: String?
+    public let current: TaskNow?
     public let subagentCount: Int?
     public let changedFiles: Int?
     public let insertions: Int?
@@ -2267,9 +2268,36 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
         return "task-\(taskId)-\(role)"
     }
 
+    public var activityText: String? {
+        guard let line = (current?.text ?? now)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !line.isEmpty, !["working", "building", "work in progress"].contains(line.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".…"))) else { return nil }
+        return line
+    }
+
+    public var statusLabel: String? {
+        if why == "quiet" { return activityText == nil ? "Quiet" : nil }
+        switch state {
+        case "working": return activityText == nil ? "Task running" : nil
+        case "needs-you":
+            return why == "question" ? "Needs answer" : (activityText == nil ? "Needs you" : nil)
+        default: return state.capitalized
+        }
+    }
+
+    public var statusTone: TaskStatusTone {
+        if why == "quiet" { return .unknown }
+        switch state {
+        case "paused", "needs-you": return .needs
+        case "working": return .running
+        case "done": return .finished
+        case "failed": return .failed
+        default: return .unknown
+        }
+    }
+
     public var isWorking: Bool { state == "working" }
     public var isPaused: Bool { state == "paused" }
-    public var isNeedsYou: Bool { state == "needs-you" }
+    public var isNeedsYou: Bool { state == "needs-you" && why != "quiet" }
     public var isActive: Bool {
         state == "working" || state == "paused" || state == "needs-you"
     }
@@ -2286,7 +2314,7 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case runId, id, taskId, title, project, role, provider, agent, model, state
-        case now, subagentCount, changedFiles, insertions, deletions
+        case now, current, subagentCount, changedFiles, insertions, deletions
         case startedAt, endedAt, why, stuckWhy, quietSince, local, parentRun, taskHref
     }
 
@@ -2301,6 +2329,7 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
         model: String? = nil,
         state: String = "working",
         now: String? = nil,
+        current: TaskNow? = nil,
         subagentCount: Int? = nil,
         changedFiles: Int? = nil,
         insertions: Int? = nil,
@@ -2323,6 +2352,7 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
         self.model = model
         self.state = state
         self.now = now
+        self.current = current
         self.subagentCount = subagentCount
         self.changedFiles = changedFiles
         self.insertions = insertions
@@ -2352,6 +2382,7 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
         provider = prov ?? ag ?? ""
         model = try c.decodeIfPresent(String.self, forKey: .model)
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? "working"
+        current = try? c.decode(TaskNow.self, forKey: .current)
         now = try c.decodeIfPresent(String.self, forKey: .now)
         subagentCount = try c.decodeIfPresent(Int.self, forKey: .subagentCount)
         changedFiles = try c.decodeIfPresent(Int.self, forKey: .changedFiles)
@@ -2379,6 +2410,7 @@ public struct LiveFleetTile: Codable, Sendable, Equatable, Identifiable {
         try c.encode(provider, forKey: .provider)
         try c.encodeIfPresent(model, forKey: .model)
         try c.encode(state, forKey: .state)
+        try c.encodeIfPresent(current, forKey: .current)
         try c.encodeIfPresent(now, forKey: .now)
         try c.encodeIfPresent(subagentCount, forKey: .subagentCount)
         try c.encodeIfPresent(changedFiles, forKey: .changedFiles)
@@ -2516,15 +2548,17 @@ public struct OverviewChecklistItem: Codable, Sendable, Equatable {
 }
 
 public struct OverviewChecklist: Codable, Sendable, Equatable {
+    public let summary: String?
     public let done: Int
     public let total: Int
     public let items: [OverviewChecklistItem]
 
     enum CodingKeys: String, CodingKey {
-        case done, total, items
+        case done, total, items, summary
     }
 
-    public init(done: Int = 0, total: Int = 0, items: [OverviewChecklistItem] = []) {
+    public init(done: Int = 0, total: Int = 0, items: [OverviewChecklistItem] = [], summary: String? = nil) {
+        self.summary = summary
         self.done = done
         self.total = total
         self.items = items
@@ -2532,6 +2566,7 @@ public struct OverviewChecklist: Codable, Sendable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
+        summary = try c.decodeIfPresent(String.self, forKey: .summary)
         items = try c.decodeIfPresent([OverviewChecklistItem].self, forKey: .items) ?? []
         done = try c.decodeIfPresent(Int.self, forKey: .done) ?? items.filter { $0.status == "done" }.count
         total = try c.decodeIfPresent(Int.self, forKey: .total) ?? items.count
@@ -2646,6 +2681,12 @@ public struct OverviewNextStep: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
+public struct TaskNow: Codable, Sendable, Equatable {
+    public let text: String
+    public let tone: String?
+    public let plan: OverviewChecklist?
+}
+
 public struct TaskOverviewResponse: Codable, Sendable, Equatable {
     public let ok: Bool
     public let version: Int
@@ -2654,6 +2695,7 @@ public struct TaskOverviewResponse: Codable, Sendable, Equatable {
     public let project: String?
     public let state: String
     public let runId: Int?
+    public let now: TaskNow?
     public let nowDoing: OverviewNowDoing?
     public let checklist: OverviewChecklist?
     public let summary: OverviewSummary?
@@ -2661,7 +2703,7 @@ public struct TaskOverviewResponse: Codable, Sendable, Equatable {
     public let nextSteps: [OverviewNextStep]
 
     enum CodingKeys: String, CodingKey {
-        case ok, version, taskId, title, project, state, runId, nowDoing, checklist, summary, snags, nextSteps
+        case ok, version, taskId, title, project, state, runId, now, nowDoing, checklist, summary, snags, nextSteps
     }
 
     public init(
@@ -2672,6 +2714,7 @@ public struct TaskOverviewResponse: Codable, Sendable, Equatable {
         project: String? = nil,
         state: String,
         runId: Int? = nil,
+        now: TaskNow? = nil,
         nowDoing: OverviewNowDoing? = nil,
         checklist: OverviewChecklist? = nil,
         summary: OverviewSummary? = nil,
@@ -2685,6 +2728,7 @@ public struct TaskOverviewResponse: Codable, Sendable, Equatable {
         self.project = project
         self.state = state
         self.runId = runId
+        self.now = now
         self.nowDoing = nowDoing
         self.checklist = checklist
         self.summary = summary
@@ -2701,6 +2745,7 @@ public struct TaskOverviewResponse: Codable, Sendable, Equatable {
         project = try c.decodeIfPresent(String.self, forKey: .project)
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? ""
         runId = try c.decodeIfPresent(Int.self, forKey: .runId)
+        now = try? c.decode(TaskNow.self, forKey: .now)
         nowDoing = try c.decodeIfPresent(OverviewNowDoing.self, forKey: .nowDoing)
         checklist = try c.decodeIfPresent(OverviewChecklist.self, forKey: .checklist)
         summary = try c.decodeIfPresent(OverviewSummary.self, forKey: .summary)

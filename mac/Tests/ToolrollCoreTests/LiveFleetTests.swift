@@ -55,6 +55,8 @@ struct LiveFleetTests {
         #expect(tile.deletions == 23)
         #expect(tile.startedAt == "2026-12-01T10:00:00Z")
         #expect(tile.why == nil)
+        #expect(tile.statusLabel == nil)
+        #expect(tile.activityText == tile.now)
         #expect(tile.isWorking)
         #expect(tile.isActive)
     }
@@ -87,7 +89,17 @@ struct LiveFleetTests {
         #expect(tile.subagentCount == nil)
         #expect(tile.changedFiles == nil)
         #expect(tile.why == "quiet")
-        #expect(tile.isNeedsYou)
+        #expect(tile.statusLabel == "Quiet")
+        for state in ["working", "needs-you", "failed", "stopped", "paused", "done"] {
+            let legacy = LiveFleetTile(taskId: "t", title: "Test", state: state, now: "Working…")
+            #expect(legacy.activityText == nil)
+            #expect(legacy.statusLabel != nil && legacy.statusLabel != "Working")
+        }
+        #expect(!tile.isNeedsYou)
+        let quiet = LiveFleetTile(taskId: "t", title: "Test", state: "needs-you", now: "Quiet · 6 min ago", why: "quiet")
+        #expect(quiet.statusLabel == nil)
+        #expect(!quiet.isNeedsYou)
+        #expect(LiveFleetTile(taskId: "t", title: "Test", state: "needs-you", why: "question").isNeedsYou)
     }
 
     @Test("fetchLiveRunWindow constructs file=sub and encoded cursor query parameters")

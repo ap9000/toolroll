@@ -213,7 +213,7 @@ public struct TaskCockpitView: View {
                 if let overview = store.taskOverview,
                    overview.taskId == row.id,
                    let nowDoing = overview.nowDoing {
-                    livingNowDoingStrip(nowDoing)
+                    livingNowDoingStrip(nowDoing, line: overview.now?.text)
                     HairlineDivider()
                 }
 
@@ -666,7 +666,7 @@ public struct TaskCockpitView: View {
 
     private func hasLivingOverviewBody(_ overview: TaskOverviewResponse) -> Bool {
         if let checklist = overview.checklist, !checklist.items.isEmpty { return true }
-        if overview.summary != nil && overview.nowDoing == nil { return true }
+        if (overview.now != nil || overview.summary != nil) && overview.nowDoing == nil { return true }
         if !overview.snags.isEmpty { return true }
         if !overview.nextSteps.isEmpty { return true }
         return false
@@ -690,10 +690,10 @@ public struct TaskCockpitView: View {
         return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
-    private func livingNowDoingStrip(_ nowDoing: OverviewNowDoing) -> some View {
-        let isBlocked = nowDoing.phase == "worktree-blocked"
+    private func livingNowDoingStrip(_ nowDoing: OverviewNowDoing, line: String?) -> some View {
+        let isBlocked = nowDoing.phase == "worktree-blocked" || store.taskOverview?.now?.tone == "needs"
         let pillText = overviewAgentPillText(nowDoing)
-        let primaryLabel = nowDoing.label.isEmpty ? (nowDoing.activeStep ?? "Working") : nowDoing.label
+        let primaryLabel = line ?? (nowDoing.label.isEmpty ? (nowDoing.activeStep ?? "") : nowDoing.label)
         let detailText: String? = {
             guard let detail = nowDoing.detail?.trimmingCharacters(in: .whitespacesAndNewlines),
                   !detail.isEmpty,
@@ -707,11 +707,12 @@ public struct TaskCockpitView: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(primaryLabel)
+                    Text(verbatim: primaryLabel)
+                        .textSelection(.enabled)
                         .font(.system(size: 12.5, weight: .semibold))
                         .foregroundStyle(isBlocked ? ToolrollPalette.danger : ToolrollPalette.ink)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .layoutPriority(1)
 
                     if let pillText {
                         Text(pillText)
@@ -758,8 +759,11 @@ public struct TaskCockpitView: View {
         let showNextSteps = !overview.nextSteps.isEmpty
 
         return VStack(alignment: .leading, spacing: 14) {
+            if overview.nowDoing == nil, let line = overview.now?.text {
+                Text(verbatim: line).textSelection(.enabled)
+            }
             if showChecklist, let checklist = overview.checklist {
-                livingOverviewChecklistSection(checklist)
+                LivePlanDisclosure(checklist: checklist, asking: overview.now?.tone == "needs", startsOpen: true)
             }
 
             if showCompletionSummary, let summary = overview.summary {
@@ -779,59 +783,6 @@ public struct TaskCockpitView: View {
         }
         .padding(16)
         .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-    }
-
-    private func livingOverviewChecklistSection(_ checklist: OverviewChecklist) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Text("Progress")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.muted)
-                Text("\(checklist.done)/\(checklist.total)")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(ToolrollPalette.ink)
-                    .monospacedDigit()
-                Spacer()
-            }
-
-            VStack(alignment: .leading, spacing: 6) {
-                ForEach(Array(checklist.items.enumerated()), id: \.offset) { _, item in
-                    HStack(alignment: .center, spacing: 8) {
-                        overviewChecklistStatusIcon(item.status)
-                        Text(item.text)
-                            .font(.system(size: 12.5, weight: item.status == "active" ? .semibold : .regular))
-                            .foregroundStyle(
-                                item.status == "done"
-                                    ? ToolrollPalette.muted
-                                    : (item.status == "active" ? ToolrollPalette.ink : ToolrollPalette.muted)
-                            )
-                            .strikethrough(item.status == "done", color: ToolrollPalette.muted.opacity(0.6))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func overviewChecklistStatusIcon(_ status: String) -> some View {
-        switch status {
-        case "done":
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 12))
-                .foregroundStyle(ToolrollPalette.success)
-                .frame(width: 14, height: 14)
-        case "active":
-            ProgressView()
-                .controlSize(.mini)
-                .tint(ToolrollPalette.live)
-                .frame(width: 14, height: 14)
-        default:
-            Image(systemName: "circle")
-                .font(.system(size: 11.5))
-                .foregroundStyle(ToolrollPalette.secondary(0.65))
-                .frame(width: 14, height: 14)
-        }
     }
 
     private func livingOverviewSummarySection(_ summary: OverviewSummary) -> some View {
@@ -2761,7 +2712,7 @@ public struct TaskCockpitView: View {
         let activeOrLatestStep = cards.first(where: { $0.displayTone == .running })
             ?? cards.last(where: { $0.agent != nil })
         let activeAgentName = activeOrLatestStep?.agent?.displayLabel ?? activeBuilderModelLabel
-        let activeStage = activeOrLatestStep?.label ?? (row.status == .running ? "Working" : "Agent")
+        let activeStage = activeOrLatestStep?.label ?? "Agent"
         let isRunning = row.status == .running
         let plannerModel = taskOrDefaultModel(forRole: "plan")
         let builderModel = taskOrDefaultModel(forRole: "build")
@@ -3229,10 +3180,9 @@ public struct TaskCockpitView: View {
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 8) {
                                     Text(card.label).font(.body.weight(.semibold))
-                                    if status == .running {
-                                        if paused { Text("Paused") }
-                                        else { WorkingLabel(animate: !WorkspaceThemeEngine.shared.config.reducedMotion) }
-                                    } else if let state = stepStateBadge(for: card) {
+                                    if status == .running && paused {
+                                        Text("Paused")
+                                    } else if status != .running, let state = stepStateBadge(for: card) {
                                         Text(state).foregroundStyle(ToolrollPalette.muted)
                                     }
                                     Spacer(minLength: 0)

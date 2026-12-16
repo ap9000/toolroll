@@ -89,7 +89,7 @@ public enum DemoFixtures {
         accounts: ["alex", "sam", "maya"]
     )
 
-    public static func steps(for taskId: String) -> StepCardsResponse {
+    public static func steps(for taskId: String, watch: WatchState = .done) -> StepCardsResponse {
         switch taskId {
         case "t-auth-refresh":
             return StepCardsResponse(
@@ -122,11 +122,19 @@ public enum DemoFixtures {
                     ),
                 ]
             )
+        case "t-handoff-rebase" where watch != .done:
+            let row = workRows.rows.first { $0.id == taskId }!
+            return StepCardsResponse(
+                task: StepTaskSummary(id: taskId, title: row.title, project: row.project, state: "running"),
+                liveRun: 15,
+                cards: [StepCard(key: "run-15", label: "Rebase", state: "current", mark: "current",
+                                 sentence: "Update the branch for review.", at: "16m ago", inChain: true, runs: [15])]
+            )
         default:
             return StepCardsResponse(
-                task: StepTaskSummary(id: taskId, title: "Multi-hop handoff rebase & candidate PR publication", project: "toolroll", state: "running"),
+                task: StepTaskSummary(id: taskId, title: "Multi-hop handoff rebase & candidate PR publication", project: "toolroll", state: "done"),
                 headline: "Run #14 passed typecheck, build, multiplayer-handoff (4/4) and local-handoff (3/3). Ready to open a pull request.",
-                liveRun: 14,
+                latestRun: 14,
                 cards: [
                     StepCard(
                         key: "plan",
@@ -311,6 +319,39 @@ public enum DemoFixtures {
             }
         )
     }()
+
+    public enum WatchState: String, CaseIterable, Sendable {
+        case working, waiting, quiet, offline, done
+    }
+
+    public static func watch(_ state: WatchState) -> (tile: LiveFleetTile, overview: TaskOverviewResponse) {
+        let id = "t-handoff-rebase"
+        let row = workRows.rows.first { $0.id == id }!
+        let line: String
+        switch state {
+        case .working: line = "Checking whether changes to the sign-in page conflict with the new account settings before rebasing · item 2 of 3 · 8 s ago"
+        case .waiting: line = "Waiting for your answer · 2 min ago"
+        case .quiet: line = "Quiet · Read the code · 6 min ago"
+        case .offline: line = "Worker offline · 13 min ago"
+        case .done: line = "Saved the rebased changes · 1 min ago"
+        }
+        let done = state == .done
+        let plan = OverviewChecklist(done: done ? 3 : 1, total: 3, items: [
+            .init(text: "Compare branches", status: "done"),
+            .init(text: "Rebase the changes", status: done ? "done" : "active"),
+            .init(text: "Verify the result", status: done ? "done" : "todo"),
+        ], summary: done ? "Plan · 3 of 3 done" : "Plan · 2 of 3 · Rebase the changes")
+        let status = done ? "done" : state == .waiting ? "needs-you" : "working"
+        let now = TaskNow(text: line, tone: done ? "done" : state == .working ? "working" : state == .waiting ? "needs" : "neutral", plan: plan)
+        let tile = LiveFleetTile(runId: done ? 14 : 15, taskId: id, title: row.title, project: row.project, provider: "claude",
+            state: status, now: line, current: now, subagentCount: 2, changedFiles: 4, insertions: 124, deletions: 18,
+            startedAt: ISO8601DateFormatter().string(from: Date().addingTimeInterval(-960)),
+            endedAt: done ? ISO8601DateFormatter().string(from: Date().addingTimeInterval(-60)) : nil,
+            why: state == .waiting ? "question" : state == .quiet ? "quiet" : nil, local: true)
+        let overview = TaskOverviewResponse(taskId: id, title: row.title, project: row.project, state: done ? "done" : "running",
+            runId: tile.runId, now: now, nowDoing: done ? nil : OverviewNowDoing(phase: "agent-running", label: line), checklist: plan)
+        return (tile, overview)
+    }
 
     public static let liveRunRecords: [LiveAgentRecord] = [
         LiveAgentRecord(k: "say", at: "14:02", textLines: ["Checking multi-hop handoff patch chains and verifying candidate materialization."]),
