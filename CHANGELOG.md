@@ -6,6 +6,13 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## Unreleased
 
+## 0.9.191 — 2026-12-16
+
+A cleaner first start.
+
+### Fixed
+- **Starting Toolroll** no longer says "database is locked" when two parts of it save something in the same moment.
+
 ## 0.9.190 — 2026-12-16
 
 A speed release: the slowest pages open several times faster.

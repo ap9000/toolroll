@@ -131,7 +131,12 @@ export async function writerFree(
     if (!busy) {
       lastBusy.delete(db);
       // Give timers and I/O a turn when waking after contention so waiting passes don't stack synchronously.
-      if (waited && !high) await loopTurn();
+      if (waited && !high) {
+        await loopTurn();
+        // Another pass met the lock during that turn: keep waiting on this caller's own budget. Callers used to look
+        // once more themselves and let the round go, so a write of a few milliseconds read as a lock held for seconds.
+        if (lastBusy.has(db) && performance.now() < deadline) continue;
+      }
       return options.shouldStop?.() !== true && !isClosed();
     }
     waited = true;
