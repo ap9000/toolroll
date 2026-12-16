@@ -26,6 +26,7 @@ import { land, landingWords, readLanding, type LandingPlan } from "../local-land
 import { verifyApproverStanding, type VerifiedApprover } from "../principal.js";
 import { completeAndOpenPullRequest, mergeAsPerson, pullRequestOnGitHub, pullRequestViewOf } from "../pull-request-flow.js";
 import { approvalWindowCovers, approve } from "../scope.js";
+import { approvalSummaryFor } from "../approval-summary.js";
 import { changeFastApprovals, fastApprovalView } from "../fast-approvals.js";
 import { approveReleaseCard, releaseApprovalCard, releaseTaskOf } from "../release-approval.js";
 import { requestContext } from "../server/request-context.js";
@@ -197,6 +198,13 @@ export interface CompanionActionDeps {
 /** What a phone hears when it approves a release on the plain approve road (an iPhone without the release card). No
  * "changed" in it: the iPhone reads any refusal with that word as the changed-plan notice and asks again. */
 export const RELEASE_ON_MAC = "Approve this release on your Mac.";
+/** The plan digest a phone's yes is to. Its plan screen names the terms it showed (their key, a hash over the plan and
+ * every word on screen); its cards name the plan itself. A key that no longer matches stays as sent, and is refused. */
+function planDigestSeen(store: Store, taskId: string, seen: string, now: Date): string {
+  const scope = store.getScope(taskId);
+  return scope !== null && seen !== scope.digest && approvalSummaryFor(store, taskId, now)?.key === seen ? scope.digest : seen;
+}
+
 /** A release card the phone read no longer matches the one the Mac would approve. */
 const RELEASE_CHANGED = "This release changed while you were reading it. Read it again.";
 
@@ -756,7 +764,8 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
           const id = built.card.seal.identity;
           wording = `Approve release ${id.packageVersion} (${id.approvedSha.slice(0, 7)})`;
         } else {
-          const sawDigest = typeof params["digest"] === "string" && params["digest"].length > 0 ? params["digest"] : scope.digest;
+          const sawDigest = typeof params["digest"] === "string" && params["digest"].length > 0
+            ? planDigestSeen(store, family.current.id, params["digest"], t) : scope.digest;
           if (sawDigest !== scope.digest) {
             throw new CompanionActionError("refused", "This plan changed. Refresh before approving.");
           }
@@ -975,7 +984,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
         let res: ReturnType<typeof approve>;
         try {
           res = store.transact(() => {
-            const approved = approve(store, family.current.id, accountName, at, sawDigest, "", {}, undefined, undefined, proof);
+            const approved = approve(store, family.current.id, accountName, at, planDigestSeen(store, family.current.id, sawDigest, at), "", {}, undefined, undefined, proof);
             if (approved.ok && note !== null) {
               const filed = store.fileSteerNote(family.current.id, verifiedAuthor(accountName), note, at);
               if (!filed.ok) {

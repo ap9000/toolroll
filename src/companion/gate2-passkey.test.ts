@@ -14,6 +14,7 @@
  *   startup reconciliation (`in_flight -> unknown -> outcome_unknown`), and 24h / 1,000-row retention pruning.
  */
 
+import { approvalSummaryFor } from "../approval-summary.js";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { createHash, generateKeyPairSync, randomUUID, sign as cryptoSign, type KeyObject } from "node:crypto";
@@ -527,6 +528,26 @@ describe("Gate 2: WebAuthn verifier, Passkey enrollment, per-verb transactions, 
   });
 
   describe("Per-verb transactional gates, cross-verb replay, revocation, and chat-code policy", () => {
+    test("a plan approved from the phone's plan screen: the terms it showed are the plan it seals, and changed terms are refused", async () => {
+      const key = createSimulatedPasskey();
+      await enrollKey(key);
+      const { digest } = createTaskWithScope("t-approve-terms");
+      const userHandle = derivePasskeyUserHandle(store.workspaceIdentity().id, "alex");
+      const shown = approvalSummaryFor(store, "t-approve-terms", now)!.key;
+      expect(shown).not.toBe(digest);
+
+      await expect(actions.approvalChallenge(principal, { verb: "approve", task: "t-approve-terms", digest: "0".repeat(32) })).rejects.toMatchObject({ code: "refused" });
+      const asked = (await actions.approvalChallenge(principal, { verb: "approve", task: "t-approve-terms", digest: shown })) as { challenge: string };
+      const assertion = buildAssertionPayload(key, asked.challenge, userHandle);
+      const send = (seen: string) => actions.taskApprove(principal, {
+        task: "t-approve-terms", digest: seen, challenge: asked.challenge, idempotencyKey: randomUUID(), assertion,
+      });
+      await expect(send("0".repeat(32))).rejects.toBeTruthy();
+      expect(approvalOf(store.getScope("t-approve-terms")).approved).toBe(false);
+      expect(await send(shown)).toMatchObject({ ok: true, approved: true, digest });
+      expect(personApprovalOf(store, "t-approve-terms")).toMatchObject({ ok: true, by: "alex", method: "passkey" });
+    });
+
     test("task.approve verifies passkey inside transaction, writes honest ADR 0005 APPROVAL_PROOF, blocks replay & revoked cred", async () => {
       const key = createSimulatedPasskey();
       await enrollKey(key);

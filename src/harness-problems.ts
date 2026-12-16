@@ -119,7 +119,7 @@ function needsOwner(kind: HarnessProblemKind, sourceRun: number | null): boolean
   return kind === "credential" || sourceRun === null;
 }
 
-function scrubSecrets(text: string): string {
+export function scrubSecrets(text: string): string {
   const hits = scanForSecrets(text);
   return hits.length > 0 ? redactSecretLines(text, hits) : text;
 }
@@ -338,6 +338,12 @@ export function recordHarnessProblems(store: Store, input: RecordHarnessProblems
       const prefixHead = `${prefix}:`;
       const hint = harnessProblemRecoveryHint(problem.kind);
 
+      // Reports for the owner and quiet ones have their own quotas and fold only among their own, so a quiet one can't
+      // absorb or crowd out an alert. The push class keeps them apart: the same problem reported for the owner raises a
+      // quiet row to an alert, and nothing lowers one.
+      const forOwner = needsOwner(problem.kind, runId);
+      const sameClass = forOwner ? "push_class IS NOT NULL" : "push_class IS NULL";
+
       // 1. Exact open episode match: deduplicate and fold into existing open item's reportCount.
       const existingExact = store.handle.prepare(
         `SELECT id, dedupe_key, body FROM notification
@@ -350,6 +356,7 @@ export function recordHarnessProblems(store: Store, input: RecordHarnessProblems
           dedupeKey: String(existingExact.dedupe_key),
           body: String(existingExact.body),
         }, { stamp, runId });
+        if (forOwner) store.handle.prepare("UPDATE notification SET push_class = 'attention' WHERE id = ? AND push_class IS NULL").run(existingExact.id);
         deduplicated += 1;
         keys.push(prefix);
         hints.push(hint);
@@ -360,34 +367,29 @@ export function recordHarnessProblems(store: Store, input: RecordHarnessProblems
       const runCapped = runId !== null && Number.isSafeInteger(runId) && runId > 0
         && Number(
           (store.handle.prepare(
-            "SELECT COUNT(*) AS n FROM notification WHERE kind = ? AND source_run = ?",
+            `SELECT COUNT(*) AS n FROM notification WHERE kind = ? AND ${sameClass} AND source_run = ?`,
           ).get(HARNESS_PROBLEM_KIND, runId) as { n: number } | undefined)?.n ?? 0,
         ) >= HARNESS_PROBLEMS_MAX_PER_RUN;
 
       const openScopeCount = Number(
         (store.handle.prepare(
-          "SELECT COUNT(*) AS n FROM notification WHERE kind = ? AND resolved_at IS NULL AND substr(dedupe_key, 1, ?) = ?",
+          `SELECT COUNT(*) AS n FROM notification WHERE kind = ? AND ${sameClass} AND resolved_at IS NULL AND substr(dedupe_key, 1, ?) = ?`,
         ).get(HARNESS_PROBLEM_KIND, scopeHead.length, scopeHead) as { n: number } | undefined)?.n ?? 0,
       );
       const scopeOpenCapped = openScopeCount >= HARNESS_PROBLEMS_MAX_OPEN_PER_SCOPE;
 
       const windowScopeCount = Number(
         (store.handle.prepare(
-          "SELECT COUNT(*) AS n FROM notification WHERE kind = ? AND substr(dedupe_key, 1, ?) = ? AND created_at >= ?",
+          `SELECT COUNT(*) AS n FROM notification WHERE kind = ? AND ${sameClass} AND substr(dedupe_key, 1, ?) = ? AND created_at >= ?`,
         ).get(HARNESS_PROBLEM_KIND, scopeHead.length, scopeHead, windowStart) as { n: number } | undefined)?.n ?? 0,
       );
       const scopeWindowCapped = windowScopeCount >= HARNESS_PROBLEMS_MAX_PER_SCOPE_WINDOW;
 
       const kindHead = `${scopeHead}${problem.kind}:`;
-      // A sign-in is the one report the owner must see, so the window's first is never folded into another kind.
-      const firstSignIn = problem.kind === "credential" && store.handle.prepare(
-        "SELECT 1 FROM notification WHERE kind = ? AND substr(dedupe_key, 1, ?) = ? AND (created_at >= ? OR resolved_at IS NULL) LIMIT 1",
-      ).get(HARNESS_PROBLEM_KIND, kindHead.length, kindHead, windowStart) === undefined;
-
-      if (!firstSignIn && (runCapped || scopeOpenCapped || scopeWindowCapped)) {
+      if (runCapped || scopeOpenCapped || scopeWindowCapped) {
         const foldTarget = store.handle.prepare(
           `SELECT id, dedupe_key, body FROM notification
-           WHERE kind = ? AND resolved_at IS NULL AND substr(dedupe_key, 1, ?) = ?
+           WHERE kind = ? AND ${sameClass} AND resolved_at IS NULL AND substr(dedupe_key, 1, ?) = ?
            ORDER BY CASE WHEN substr(dedupe_key, 1, ?) = ? THEN 0 ELSE 1 END, created_at DESC, id DESC
            LIMIT 1`,
         ).get(HARNESS_PROBLEM_KIND, scopeHead.length, scopeHead, kindHead.length, kindHead) as { id: number; dedupe_key: string; body: string } | undefined;
@@ -429,7 +431,7 @@ export function recordHarnessProblems(store: Store, input: RecordHarnessProblems
         {
           source: input.source,
           kind: HARNESS_PROBLEM_KIND,
-          ...(needsOwner(problem.kind, runId) ? { pushClass: "attention" as const } : {}),
+          ...(forOwner ? { pushClass: "attention" as const } : {}),
           link,
           subject,
           body,
@@ -472,7 +474,7 @@ export function openHarnessProblems(
 ): OpenHarnessProblem[] {
   const limit = Math.max(1, Math.min(100, options.limit ?? 50));
   const retentionMs = options.retentionMs ?? HARNESS_PROBLEM_RETENTION_MS;
-  const clauses = ["n.kind = ?", "n.resolved_at IS NULL"];
+  const clauses = ["n.kind = ?", "n.resolved_at IS NULL", ...(options.needsOwner === true ? ["n.push_class IS NOT NULL"] : [])];
   const params: (string | number)[] = [HARNESS_PROBLEM_KIND];
   if (options.taskRef !== undefined) {
     clauses.push("n.task_ref = ?");
@@ -489,7 +491,7 @@ export function openHarnessProblems(
      WHERE ${clauses.join(" AND ")}
      ORDER BY n.created_at DESC, n.id DESC
      LIMIT ?`,
-  ).all(...params, options.now === undefined && options.needsOwner !== true ? limit : Math.min(500, limit * 4));
+  ).all(...params, options.now === undefined ? limit : Math.min(500, limit * 4));
   const out: OpenHarnessProblem[] = [];
   for (const row of rows) {
     const createdAt = String(row["created_at"]);
@@ -505,7 +507,6 @@ export function openHarnessProblems(
     const dedupeKey = String(row["dedupe_key"]);
     const rawBody = String(row["body"]);
     const parsed = parseNotificationBody(rawBody, dedupeKey);
-    if (options.needsOwner === true && !needsOwner(parsed.kind, sourceRun)) continue;
     out.push({
       id: Number(row["id"]),
       dedupeKey,

@@ -865,7 +865,7 @@ describe("rm-157: idempotent Needs-you recording and end-to-end agent channels",
     const secondRun = await startTaskRun("t-hp-b2-run2", "builder");
     const foldRes = recordHarnessProblems(store, {
       problems: [0, 1, 2].map(i => ({
-        kind: "credential" as const,
+        kind: "tool-failure" as const,
         summary: `Another project failure ${i}`,
         target: `TOKEN_${i}`,
       })),
@@ -875,11 +875,14 @@ describe("rm-157: idempotent Needs-you recording and end-to-end agent channels",
       runId: secondRun.runId,
       now: new Date(T0.getTime() + 5_000),
     });
-    // The first sign-in report gets its own alert; the rest fold.
-    expect(foldRes.recorded).toBe(1);
-    expect(openHarnessProblems(store, { project: repo }).length).toBeLessThanOrEqual(6);
+    expect(foldRes.recorded).toBe(0);
+    expect(openHarnessProblems(store, { project: repo }).length).toBeLessThanOrEqual(5);
     expect(openHarnessProblems(store, { project: repo }).reduce((sum, one) => sum + one.reportCount, 0)).toBe(12);
-    // Folded count surfaces in HomeAskRow.agentQuote.count
+    // A full set of quiet reports takes no room from a sign-in, and a repeat surfaces in HomeAskRow.agentQuote.count
+    for (const seconds of [6, 7]) recordHarnessProblems(store, {
+      problems: [{ kind: "credential", summary: "The store sign-in expired" }], source: { run: secondRun.runId }, agentRole: "builder",
+      taskId: "t-hp-b2-run2", runId: secondRun.runId, now: new Date(T0.getTime() + seconds * 1_000),
+    });
     const asks = harnessProblemAsks(store, repo, true, () => true, true);
     expect(asks.some(a => (a.agentQuote?.count ?? 1) > 1)).toBe(true);
 
@@ -904,8 +907,8 @@ describe("rm-157: idempotent Needs-you recording and end-to-end agent channels",
         resolveHarnessProblem(store, item.dedupeKey, t);
       }
     }
-    // 6 were already created in this window, so at most 4 more fit in the 10/hour window
-    expect(recordedInWindow).toBe(4);
+    // One alert was already created in this window, so at most 9 more fit in the 10/hour window
+    expect(recordedInWindow).toBe(9);
 
     // After the 1-hour window passes, a fresh report in this project is accepted again
     const afterWindow = recordHarnessProblems(store, {
@@ -1084,5 +1087,10 @@ describe("rm-157: idempotent Needs-you recording and end-to-end agent channels",
     expect(harnessProblemAsks(store, repo, true, () => true, true).map(ask => ask.agentQuote?.text)).toEqual(["The store sign-in expired"]);
     // Still on record for whoever asks for all of them.
     expect(openHarnessProblems(store, { project: repo })).toHaveLength(4);
+    // The same problem reported with no run behind it is the owner's: it isn't absorbed by the quiet row, and a later
+    // run reporting it again doesn't hide it.
+    recordHarnessProblems(store, { problems: [{ kind: "missing-file", summary: "deno is not installed" }], source: { project: repo }, agentRole: "lead", now: T0 });
+    report("missing-file", "deno is not installed");
+    expect(new Set(harnessProblemAsks(store, repo, true, () => true, true).map(ask => ask.agentQuote?.text))).toEqual(new Set(["The store sign-in expired", "deno is not installed"]));
   });
 });

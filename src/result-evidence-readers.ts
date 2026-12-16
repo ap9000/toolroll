@@ -1,4 +1,5 @@
 /** Shared verified readers for result screens and the compact CLI review. */
+import { HARNESS_PROBLEMS_MAX } from "./contracts/harness-problem.js";
 import type { Artifact } from "./store.js";
 import { readVerifiedArtifact } from "./evidence.js";
 import { estimateHandoffTokens, HANDOFF_CONCLUSION_MAX_TOKENS, HANDOFF_REPORT_CAP, SELF_CHECK_TEST_CAP, hasDisguisedText, hasForbiddenControls, isSafeHandoffPath } from "./decision.js";
@@ -200,10 +201,10 @@ export function structuredHandoffView(artifacts: Artifact[], root: string, displ
   const followUpsRaw = handoff.followUps ?? handoff.result?.followUps;
   // The saved artifact is the machine's own write, but a page shows these at the moment a person decides: the parser's
   // rule holds again here, whatever the bytes say.
-  const reported = (items: readonly string[] | undefined): string[] =>
+  const reported = (items: readonly string[] | undefined, cap = HANDOFF_REPORT_CAP): string[] =>
     (items ?? [])
       .filter(one => one.trim() !== "" && !hasDisguisedText(one))
-      .slice(0, HANDOFF_REPORT_CAP)
+      .slice(0, cap)
       .map(one => oneLineOf(displayText(one), 240))
       .filter(one => one !== "" && !hasDisguisedText(one));
   const check = handoff.selfCheck ?? handoff.result?.selfCheck;
@@ -223,7 +224,8 @@ export function structuredHandoffView(artifacts: Artifact[], root: string, displ
       decisions: reported(handoff.decisions ?? handoff.result?.decisions),
       assumptions: reported(handoff.assumptions ?? handoff.result?.assumptions),
       notDone: reported(handoff.notDone ?? handoff.result?.notDone),
-      risks: reported(handoff.risks ?? handoff.result?.risks),
+      // What got in the agent's way is listed after its risks (builder.ts risksWithProblems), with room for both.
+      risks: reported(handoff.risks ?? handoff.result?.risks, HANDOFF_REPORT_CAP + HARNESS_PROBLEMS_MAX),
     },
     selfCheck,
   };

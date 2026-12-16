@@ -11,6 +11,7 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
   worked around is listed in its result instead.
 
 ### Fixed
+- **Approve and build works on the iPhone's plan screen.** It always answered that the plan had changed.
 - **Multi-line shell commands work inside a Mac build.** They were refused because zsh kept their text in `/tmp`.
 
 ## 0.9.195 — 2026-12-16

@@ -1,7 +1,7 @@
 import { readTaskHandoffMode } from "./agent-handoff.js";
 import { endedInterrupted } from "./run-ending.js";
 import { formatAgentLimits, type AgentBudgetLimits } from "./agent-limits.js";
-import { autoResolveHarnessProblemsOnSuccess, recordHarnessProblems } from "./harness-problems.js";
+import { autoResolveHarnessProblemsOnSuccess, recordHarnessProblems, scrubSecrets } from "./harness-problems.js";
 import { builderRevisionContext } from "./builder-revision.js";
 import { legacyNetwork, repositoryEcosystems, type NetworkProfile } from "./egress.js";
 import { STRUCTURED_REPAIR_ATTEMPTS, STRUCTURED_REPAIR_MAX_TURNS, STRUCTURED_REPAIR_TIMEOUT_MS } from "./structured-output.js";
@@ -2539,7 +2539,7 @@ function routeProvenanceOf(store: Store, runId: number): { route: NonNullable<Ha
 
 /** The result's risks with what got in the agent's way, where the person reads before deciding. */
 function risksWithProblems(handoff: { risks: readonly string[]; harnessProblems: readonly { summary: string }[] }): string[] {
-  return [...new Set([...handoff.risks, ...handoff.harnessProblems.map(one => one.summary.slice(0, 300))])].slice(0, 20);
+  return [...new Set([...handoff.risks, ...handoff.harnessProblems.map(one => scrubSecrets(one.summary).slice(0, 300))])].slice(0, 20);
 }
 
 /** Build the typed Wave 2 HandoffResult stamped with Toolroll's verified git head and artifact store paths.
@@ -2923,7 +2923,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
       changes: handoff.changes,
       verification: handoff.verification,
       followUps: handoff.followUps,
-      ...handoffReportOf(handoff),
+      ...handoffReportOf({ ...handoff, risks: risksWithProblems(handoff) }),
       ...handoffRootCauseOf(handoff),
       ...(noChangeSelf.selfCheck === undefined ? {} : { selfCheck: noChangeSelf.selfCheck }),
       ...(noChangeResult === undefined ? {} : { result: noChangeResult }),
@@ -3039,7 +3039,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
         changes: finalHandoff.changes,
         verification: finalHandoff.verification,
         followUps: finalHandoff.followUps,
-        ...handoffReportOf(finalHandoff),
+        ...handoffReportOf({ ...finalHandoff, risks: risksWithProblems(finalHandoff) }),
         ...handoffRootCauseOf(finalHandoff),
         ...(selfCheck === undefined ? {} : { selfCheck }),
         ...(builtResult === undefined ? {} : { result: builtResult }),
