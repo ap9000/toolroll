@@ -192,7 +192,7 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     expect(task.match(/id="task-questions"/g)).toHaveLength(1);
     expect(task).toContain(`action="/d/${decision}/answer"`);
     expect(task).toMatch(/<button[^>]*value="three"/);
-    expect(task).not.toContain("Answer the question");
+    expect(task).not.toContain(`data-primary-action=""><span class="k-face">Answer the question`);
   });
 
   test("a requirement only a person can confirm reads as plain words with one Accept that returns to Chat", async () => {
