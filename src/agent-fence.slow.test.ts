@@ -552,6 +552,8 @@ describe("the agent fence", () => {
         expect(filesystem).not.toContain("[!");
         expect(store.runFence(codexRun)).toMatchObject({ method: "codex-profile", paths: expect.any(Number) });
       }
+      mkdirSync(join(worktree, ".claude", "agents"), { recursive: true });
+      writeFileSync(join(worktree, ".claude", "agents", "critic.md"), "---\nname: critic\ndescription: Reviews plans\nhooks: {}\n---\nFind the flaws.\n");
       const claudeRun = open("t-claude", "claude");
       let wrap: readonly string[] | undefined;
       await invokeAgent(store, claudeRun, { provider: "claude", model: null }, ask, { keyHome: home, clock: () => T0, runner: async (file, args, options) => { seen.push({ file, args }); wrap = options?.fence; return OK; } });
@@ -560,6 +562,8 @@ describe("the agent fence", () => {
       expect(claude.file).toBe("claude");
       expect(claude.args).toContain("--settings");
       expect(claude.args[claude.args.indexOf("--add-dir") + 1]).toBe(worktree);
+      // The project's own helper comes with it, as only what a helper is.
+      expect(JSON.parse(claude.args[claude.args.indexOf("--agents") + 1]!)).toEqual({ critic: { description: "Reviews plans", prompt: "Find the flaws." } });
       if (macosFenceAvailable()) {
         expect(wrap).toContain(join(state, "up-login.txt"));
         expect(store.runFence(claudeRun)).toMatchObject({ method: "macos-sandbox", paths: expect.any(Number) });

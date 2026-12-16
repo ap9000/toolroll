@@ -6,6 +6,14 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## Unreleased
 
+## 0.9.194 — 2026-12-16
+
+Claude can use your project's own helpers.
+
+### Fixed
+- **Project helpers** in `.claude/agents` now work when Claude plans, builds or fixes a task, so a rule such as "have
+  the critic review every plan" is followed. Your project's hooks, plugins and permissions still stay out of the run.
+
 ## 0.9.193 — 2026-12-16
 
 The Lead's questions reach your iPhone.
