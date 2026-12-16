@@ -28,6 +28,7 @@
  *   builder   { files: { path: text }, status, conclusion } or { park: { question, options, … } }: the files are
  *             written in the worktree, uncommitted, then the nonce-bound handoff (or park) file the brief names.
  *   thread    { text }: an interactive thread's turn (Claude live input, no handoff file) answers in those words.
+ *             stream can interleave say, tool, helper, status, silence and journey hold events before handoff.
  *   chat      { text }: a Direct Chat turn (`claude -p --output-format stream-json … -- <message>`, no schema, no
  *             handoff file: agent-thread/providers.ts buildProviderCommand) answers in those words.
  *   lead step { fail } fails that step alone; { streamMs } streams its structured answer as input_json_delta frames that far apart (Claude stream-json
@@ -57,6 +58,7 @@ import { spawn } from "node:child_process";
 import { constants as osConstants } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
 import { accessSync, appendFileSync, chmodSync, constants, existsSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { setTimeout as delay } from "node:timers/promises";
 import { homedir } from "node:os";
 import { createInterface } from "node:readline";
 import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
@@ -429,7 +431,8 @@ function reviewInvariantsFor(prompt, answer, findings) {
  * Carry the answer out for its role: the structured value a JSON turn returns, the files a planner or builder writes,
  * and the final message. Throws (a failed turn) when the answer can't be carried out.
  */
-async function perform(role, answer, { prompt, call, cwd, step, signal }) {
+async function perform(role, answer, context) {
+  const { prompt, call, cwd, step, signal } = context;
   if (answer.delayMs) await new Promise((done, fail) => {
     // An interrupt (live input) ends the wait: the turn stops before it does anything.
     if (signal?.aborted) { fail(new Error("interrupted")); return; }
@@ -485,6 +488,7 @@ async function perform(role, answer, { prompt, call, cwd, step, signal }) {
       return { text: "The plan is written.", mcp };
     }
     case "builder": {
+      if (answer.stream) await builderStream(answer.stream, context);
       const done = DONE_FILE.exec(prompt)?.[1];
       if (answer.park !== undefined) {
         const park = PARK_FILE.exec(prompt.replace(DONE_FILE, ""))?.[1];
@@ -519,8 +523,41 @@ function incrementalToolResults(text) {
   }
 }
 
+async function waitRelease(dir, id, signal) {
+  const released = join(dir, "release-" + id);
+  const limit = Date.now() + 60_000; // guard: bound a journey that ended without releasing its turn
+  while (!existsSync(released)) {
+    if (signal?.aborted) throw new Error("interrupted");
+    if (Date.now() >= limit) throw new Error("The journey did not release " + id);
+    await new Promise(resolve => setTimeout(resolve, 50)); // guard: bound polling for the release file
+  }
+}
+
+async function builderStream(events, { dir, session, prompt, cwd, signal }, parent = null) {
+  const send = (role, block) => say({ type: role, session_id: session, parent_tool_use_id: parent,
+    message: { id: "msg_" + randomUUID(), role, content: [block] } });
+  for (const event of events) {
+    if (signal?.aborted) throw new Error("interrupted");
+    if (event.hold) await waitRelease(dir, event.hold, signal);
+    else if (event.silence !== undefined) await delay(event.silence, undefined, { signal });
+    else if (event.status !== undefined) {
+      const name = /STANDING-ORDERS-STATUS-[a-f0-9]{16}\.jsonl/.exec(prompt)?.[0];
+      if (!name) throw new Error("No status file in the builder brief");
+      appendFileSync(join(cwd, name), event.status + "\n");
+    } else if (event.say !== undefined) send("assistant", { type: "text", text: event.say });
+    else {
+      const id = "toolu_" + randomUUID();
+      const helper = event.helper;
+      send("assistant", { type: "tool_use", id, name: helper ? "Task" : event.tool,
+        input: helper ? { description: helper.desc } : event.input });
+      if (helper) await builderStream(helper.stream, { dir, session, prompt, cwd, signal }, id);
+      send("user", { type: "tool_result", tool_use_id: id, content: (helper ?? event).result ?? "", is_error: (helper ?? event).ok === false });
+    }
+  }
+}
+
 /** One turn: pick its answer, carry it out, and say what happened in the journal. */
-async function turn(dir, call, prompt, cwd, signal, leadOverride = null) {
+async function turn(dir, call, prompt, cwd, signal, leadOverride = null, session) {
   const role = roleOf(call, prompt);
   const lead = role === "lead" ? (leadOverride ?? leadTurn(prompt)) : { said: prompt, step: 0, results: [] };
   const rules = (() => { try { return JSON.parse(readFileSync(join(dir, RULES), "utf8")).rules; } catch { return []; } })();
@@ -540,16 +577,8 @@ async function turn(dir, call, prompt, cwd, signal, leadOverride = null) {
   }
   try {
     // A scripted journey can keep a turn live until its UI action has completed.
-    if (rule?.hold) {
-      const released = join(dir, "release-" + rule.id);
-      const limit = Date.now() + 60_000; // guard: bound a journey that ended without releasing its turn
-      while (!existsSync(released)) {
-        if (signal?.aborted) throw new Error("interrupted");
-        if (Date.now() >= limit) throw new Error("The journey did not release " + rule.id);
-        await new Promise(resolve => setTimeout(resolve, 50)); // guard: bound polling for the release file
-      }
-    }
-    const done = await perform(role, answer, { prompt, call, cwd, step: lead.step, signal });
+    if (rule?.hold) await waitRelease(dir, rule.id, signal);
+    const done = await perform(role, answer, { prompt, call, cwd, step: lead.step, signal, session, dir });
     record(dir, { ...entry, ok: true, ...(done.mcp.length === 0 ? {} : { mcp: done.mcp }) });
     return { ok: true, role, lead, ...done };
   } catch (error) {
@@ -621,7 +650,7 @@ async function live(dir, call, cwd, session) {
     const leadOverride = isLead && stepIndex > 0
       ? { said: leadSaid ?? "", step: stepIndex, results: incrementalToolResults(text) }
       : null;
-    one.done = turn(dir, resumed, prompt, cwd, controller.signal, leadOverride).then(async done => {
+    one.done = turn(dir, resumed, prompt, cwd, controller.signal, leadOverride, session).then(async done => {
       if (one.interrupted) return;
       if (!done.ok) process.stderr.write(`scripted claude: ${done.error}\n`);
       if (done.ok && call.partial && done.value !== undefined) await streamStructured(session, done.value, done.streamMs ?? 0);
@@ -745,7 +774,7 @@ async function main([provider, ...argv]) {
       }
     } catch { /* ignore malformed state */ }
   }
-  const done = await turn(dir, call, prompt, cwd, undefined, leadOverride);
+  const done = await turn(dir, call, prompt, cwd, undefined, leadOverride, session);
   if (!done.ok) process.stderr.write(`scripted ${provider}: ${done.error}\n`);
   if (call.format === "codex") {
     say({ type: "thread.started", thread_id: session });

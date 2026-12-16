@@ -38,6 +38,7 @@ const savedLoginOf = state => existsSync(join(state, ".toolroll-secrets", "up-lo
  * many of its scripted ones another group runs too (checked at the end of every run). Every journey that isn't
  * real-model is scripted: it tests Toolroll's own behaviour with the model scripted. */
 const GROUPS = {
+  watch: { journeys: 1, about: "Follow the current step and plan on a running build" },
   console: { journeys: 16, about: "Sign-in and its hardening, sessions and tokens, approval rules and audit, monitoring, spend, the command line, putting old tasks away, projects and their network, knowledge, skills, tools, models, old routine links" },
   pages: { journeys: 11, about: "Every main page on desktop and phone, settings, search, pages changing in place, a task with a question opened and answered in place and its result reviewed in place, identity provider, the demo and its scripted lead, the release approval sheet, a running release check, signing out" },
   task: { journeys: 5, about: "A task from an idea to an accepted result, then sent back twice; the same by keyboard alone" },
@@ -1044,6 +1045,62 @@ await journey("builds", REAL_MODEL, "A build stops to ask a question the plan le
   if (!/round2/.test(source)) throw new Error(`the build doesn't add round2: ${source.slice(0, 300)}`);
   return { question: asked.question.slice(0, 160), answer: labels[pick].trim(), run: built.id };
 });
+
+const watchPlan = active => ({ tool: "TodoWrite", input: { todos: ["Reproduce the delay", "Check the refresh test", "Fix the timer", "Verify the change"].map((content, i) => ({
+  content, status: i < active - 1 ? "completed" : i === active - 1 ? "in_progress" : "pending",
+})) } });
+const watchCommand = { tool: "Bash", input: { command: "echo hidden-watch-input" }, result: "ok", ok: true };
+
+// Only this scripted world can advance the stall clock. The installed worker has no switch.
+async function watchPulse(run, stallMs) {
+  if (!w.scripted || w.db !== join(w.root, "state", "orders.db")) throw new Error("Expected the scripted world");
+  const { openStore } = await import("../dist/store.js");
+  const { pulseAgentBoard } = await import("../dist/agent-pulse.js");
+  const { markStuck, agentNowForRun, STUCK_AFTER_MS, TOOL_STUCK_AFTER_MS } = await import("../dist/agent-board.js");
+  const store = openStore(w.db);
+  try {
+    const { worktree, attempt_key: attemptKey } = store.handle.prepare("SELECT worktree, attempt_key FROM run WHERE id = ?").get(run);
+    const name = readdirSync(worktree).find(file => /^STANDING-ORDERS-STATUS-[a-f0-9]{16}\.jsonl$/.test(file));
+    pulseAgentBoard(store, { run, attemptKey, root: join(w.state, "evidence"), worktree,
+      status: name ? join(worktree, name) : null, looking: true, base: null }, new Date());
+    if (stallMs !== undefined) {
+      const limit = agentNowForRun(store, run, attemptKey)?.toolAt ? TOOL_STUCK_AFTER_MS : STUCK_AFTER_MS;
+      markStuck(store, run, attemptKey, new Date(Date.now() + limit - stallMs));
+    }
+  } finally { store.close(); }
+}
+
+async function watchBuild(id, stream, inspect) {
+  const release = stage => writeFileSync(join(w.provider.dir, `release-${id}-${stage}`), "");
+  const stages = [...stream, { hold: "end" }];
+  script({ role: "builder", when: [new RegExp(id)], answer: {
+    stream: stages.map(event => event.hold ? { hold: `${id}-${event.hold}` } : event),
+    conclusion: "Checked the refresh timer.",
+  } });
+  cli(["task", "add", "Check the refresh timer", "--id", id, "--repo", repo, ...auth]);
+  cli(["task", "scope", id, "--goal", `Check the refresh timer for ${id}.`, "--acceptance", "Timer checked|check", ...auth]);
+  const shown = cli(["task", "show", id]);
+  cli(["task", "approve", id, "--yes", "--digest", shown.scope.digest, "--terms", shown.approvalTerms, ...auth]);
+  try {
+    const run = await until("the scripted stream", () => {
+      const build = latestBuild(id);
+      if (build?.finished_at) throw new Error("The build finished before the stream was inspected");
+      return build && rows(`SELECT * FROM run_activity WHERE run = ${build.id} AND kind = 'command'`).length ? build.id : null;
+    }, { timeoutMs: 30000 });
+    await watchPulse(run);
+    return await inspect(run, release);
+  } finally {
+    for (const event of stages) if (event.hold) release(event.hold);
+  }
+}
+
+await journey("watch", SCRIPTED, "A builder command reaches the live tile", [], async () =>
+  watchBuild("watch-command", [watchPlan(2), watchCommand], async run => {
+    await page.goto(base + "/agents?view=live");
+    const line = page.locator(`[data-live-tile="${run}"] [data-live-now]`).first();
+    await line.filter({ hasText: "Ran a command" }).waitFor();
+    return { run, line: await line.innerText() };
+  }));
 
 await journey("stop", SCRIPTED, "Stop a build while it runs, then resume it with your password; it finishes", [], async () => {
   const id = "divide";
