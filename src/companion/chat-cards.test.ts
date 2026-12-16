@@ -164,6 +164,16 @@ describe("what a card's button does on the iPhone (derived on the Mac)", () => {
     expect(shown.get(unhold)?.act).toBeUndefined();
   });
 
+  test("a reply in progress holds an approval card's action back, and the card still opens its task on the phone", () => {
+    const chat = harness(), phone = pairPhone("dev-a");
+    const resume = action("task_resume", { task: "t-1", run: stopped() });
+    const turn = store.openLeadTurn({ principal: who, approver: who.name, session, thread, credentialKey: "cards", reservedMicrousd: 0, dailyTurns: 100, weeklyCeilingMicrousd: 10_000_000, deadlineMs: 60_000 }, T0);
+    expect(turn.ok && store.startLeadTurn(turn.id, T0).ok).toBe(true);
+    const shown = cardsOf(chat, phone).find(one => one.id === resume);
+    expect(shown?.act).toBeUndefined();
+    expect(shown).toMatchObject({ state: "pending", task: "t-1" });
+  });
+
   test("a resume card (either shape) goes to task.resume with its exact attempt, never a tap", () => {
     const run = stopped();
     expect(phoneCardActOf({ kind: "task_action", state: "pending", payload: { task: "t-1", operation: "resume", run } })).toEqual({ kind: "resume", task: "t-1", runId: run });

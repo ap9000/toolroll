@@ -513,13 +513,15 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
         ...(attached === undefined ? {} : { attachments: attached }),
         cards: message.cards.map(card => {
           const proposal = proposalById.get(card.id);
-          const task = card.links.find(link => link.task !== null)?.task ?? (card.primary?.kind === "link" ? card.primary.task : null) ?? null;
           const direct = proposal && !card.data ? deps.directChat?.card(principal, proposal) : null;
           if (direct) return { id: card.id, kind: card.kind, label: direct.label, state: card.state, lines: direct.lines, task: null,
             said: null, note: direct.problem ?? null, direct: { reply: direct.reply,
               ...(direct.receipt ? { receipt: direct.receipt } : {}), ...(direct.message ? { message: direct.message } : {}), ...(direct.agent ? { agent: direct.agent } : {}), ...(direct.queued ? { queued: true } : {}), ...(direct.held ? { held: true } : {}), ...(direct.threadId ? { threadId: direct.threadId } : {}),
               ...(direct.stamp && !readOnly && !pending ? { stamp: direct.stamp } : {}) } };
           const act = proposal === undefined || card.data ? null : phoneCardActOf(proposal);
+          // The card's own task opens here even while a reply holds its action back: the Mac is never the only way on.
+          const task = card.links.find(link => link.task !== null)?.task ?? (card.primary?.kind === "link" ? card.primary.task : null)
+            ?? (act !== null && "task" in act ? act.task : null);
           // An approval card whose exact act a passkey verb already did reads as done, before its settle reaches the Mac.
           if (act !== null && (act.kind === "approve" || act.kind === "accept" || act.kind === "resume")) {
             // A plan rewritten since the card: it says so, offers nothing, and never reads as Approved (Codex final #5).
