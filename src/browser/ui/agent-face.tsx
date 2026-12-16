@@ -18,7 +18,7 @@ export function AskingFace({ agent }: { agent: string | null }) {
   const points = outline(key);
   return <svg className="so-asking-face" viewBox="0 0 50 50" data-agent={points === null ? undefined : key} aria-hidden="true">
     {points === null ? <rect className="so-face" x="4" y="4" width="38" height="38" rx="12" /> : <polygon className="so-face" points={points} />}
-    <g fill="none" stroke="#fff" strokeWidth="2.3" strokeLinecap="round">
+    <g className="so-face-look" fill="none" strokeWidth="2.3" strokeLinecap="round">
       <circle cx="18" cy="20.2" r="1.2" /><circle cx="28" cy="20.2" r="1.2" />
       <path d="M25 15.5Q28 12 31 14.5M15.5 16.5H20" /><circle cx="24.6" cy="28.1" r="1.6" />
     </g>

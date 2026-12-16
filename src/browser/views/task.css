@@ -19,9 +19,10 @@
 .so-asking-face[data-agent=claude] .so-face { fill: var(--tr-face-claude); }
 .so-asking-face[data-agent=codex] .so-face { fill: var(--tr-face-codex); }
 .so-asking-face[data-agent=gemini] .so-face { fill: var(--tr-face-gemini); }
+.so-face-look { stroke: light-dark(var(--tr-surface-cell), var(--so-ink)); }
 .so-face-badge { fill: var(--tr-status-needs); stroke: var(--tr-surface-question); stroke-width: 2; }
-.so-face-ask { stroke: #1d1d1f; }
-.so-question.so-question.so-question .so-answer { display: grid; gap: .2rem; width: 100%; min-height: 44px; margin: 0; padding: .8rem 1rem; border: 0; border-radius: 1rem; background: light-dark(#fff, rgb(255 255 255 / .1)); color: var(--so-ink); font: inherit; text-align: left; text-decoration: none; white-space: normal; cursor: pointer; }
+.so-face-ask { stroke: var(--tr-status-on-needs); }
+.so-question.so-question.so-question .so-answer { display: grid; gap: .2rem; width: 100%; min-height: 44px; margin: 0; padding: .8rem 1rem; border: 0; border-radius: 1rem; background: light-dark(var(--tr-surface-cell), color-mix(in srgb, var(--so-ink) 12%, transparent)); color: var(--so-ink); font: inherit; text-align: left; text-decoration: none; white-space: normal; cursor: pointer; }
 .so-question.so-question.so-question .so-answer span { font-size: .875rem; color: color-mix(in srgb, currentColor 78%, transparent); }
 .so-question.so-question.so-question .so-answer[data-recommended] { background: var(--so-accent); color: var(--so-on-accent); }
 .so-question.so-question.so-question .so-answer[data-recommended] span { color: inherit; }
