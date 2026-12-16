@@ -141,6 +141,15 @@ export function terminalAccess(runtime: ServerRuntime, host: TerminalHost) {
           row.project, "grant", null, runtime.clock().getTime(),
           canonicalJson([row.before, row.previousRelay, next.level, next.relay, revision, inherit ? "inherit" : "set"]));
       }
+      // A project that can't be read right now (a moved or unmounted folder) isn't in `rows`. The away-from-home
+      // switch covers it too, so it can't come back later with a route the person turned off.
+      if (batch && edit.level !== "off") {
+        const missed = db.prepare(`UPDATE terminal_grant SET relay=NULL, revision=revision+1
+          WHERE device=? AND project<>? AND relay IS NOT NULL AND relay IS NOT ? RETURNING project, revision`)
+          .all(p.deviceId, ALL_PROJECTS, edit.relay);
+        for (const row of missed) db.prepare("INSERT INTO terminal_audit VALUES (?,?,?,?,?,?,NULL,?)").run(p.accountName, p.deviceId,
+          String(row["project"]), "grant", null, runtime.clock().getTime(), canonicalJson(["relay cleared", Number(row["revision"])]));
+      }
       return true;
     });
     requireTerminal(saved);

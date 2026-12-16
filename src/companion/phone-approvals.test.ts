@@ -446,6 +446,30 @@ describe("one terminal approval per writer", () => {
     } finally { await f.stop(); }
   });
 
+  test("turning off away from home reaches an exception whose folder is missing at that moment", async () => {
+    const f = await fixture();
+    try {
+      const { access } = f.handlers;
+      const relay = "wss://relay.example.test";
+      f.enable(relay);
+      const save = (level: "off" | "watch", route: string | null) => access.change(f.p, {
+        ...access.options(f.p)[0]!, device: f.p.deviceId, level, relay: route }, () => true);
+      save("watch", relay);
+      f.change(f.p, "control", relay);
+      const before = access.read(f.p, relay, f.project()).revision;
+      renameSync(f.repo, f.repo + "-away");
+      save("watch", null);
+      renameSync(f.repo + "-away", f.repo);
+      expect(() => access.read(f.p, relay, f.project())).toThrow();
+      const back = access.read(f.p, null, f.project());
+      expect(back).toMatchObject({ level: "control", relay: null });
+      expect(back.revision).toBeGreaterThan(before);
+      // Nor may a later, password-free change to Off bring the old route back.
+      save("off", null);
+      expect(() => access.read(f.p, relay, f.project())).toThrow();
+    } finally { await f.stop(); }
+  });
+
   test("lowering the default invalidates a list, held writer and stream immediately", async () => {
     const f = await fixture();
     try {
