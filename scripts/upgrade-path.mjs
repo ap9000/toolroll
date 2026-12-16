@@ -736,25 +736,37 @@ async function onePath(version, { candidate, candidateDist, candidateVersion, ta
       if (read.goal !== wrote.goal || read.note !== wrote.note) throw Object.assign(Error(`${from} read a ${read.goal}-character goal and a ${read.note}-character note; the candidate wrote ${wrote.goal} and ${wrote.note}`), { step: "rollback read" });
       step("toolroll status (rollback read)", () => must(sh(process.execPath, [join(fromDist, "bin.js"), "status", "--db", seeded.databaseFile], { env, timeout: 120_000 }), `${from}'s toolroll status over the candidate's database`));
     }
-    // What a person runs: `toolroll update --rollback` puts back the release and the database backed up before the update.
-    const rolled = step("toolroll update --rollback", () => {
-      const result = sh(join(prefix, "bin", "toolroll"), ["update", "--rollback", "--yes", "--now", "--db", seeded.databaseFile], { env, timeout: UPDATE_LIMIT_MS });
-      if (result.signal === "SIGTERM" || result.error?.code === "ETIMEDOUT") throw Error(`toolroll update --rollback was still waiting after ${UPDATE_LIMIT_MS / 60_000} minutes:\n${tail(result.stdout)}\n${tail(readJournalDetail(stateDir))}`);
-      must(result, "toolroll update --rollback");
-      const j = JSON.parse(readFileSync(join(stateDir, "toolroll-update.json"), "utf8"));
-      if (j.kind !== "rollback" || j.phase !== "complete" || j.to.version !== from || !j.backupPath) throw Error(`toolroll update --rollback ended ${j.kind} ${j.phase}: ${j.detail}`);
-      const linked = realpathSync(join(prefix, "bin", "toolroll"));
-      if (linked !== realpathSync(join(fromDist, "bin.js"))) throw Error(`toolroll runs ${linked} after the rollback, not ${from}`);
-      return { kept: j.backupPath };
-    });
-    step("toolroll status (rolled back)", () => must(sh(join(prefix, "bin", "toolroll"), ["status", "--db", seeded.databaseFile], { env, timeout: 120_000 }), `${from}'s toolroll status after the rollback`));
-    step("toolroll ledger verify (rolled back)", () => must(sh(join(prefix, "bin", "toolroll"), ["ledger", "verify", "--db", seeded.databaseFile], { env, timeout: 120_000 }), `${from}'s toolroll ledger verify after the rollback`));
-    const back = step("inspect (rolled back)", () => child("rolledBack", { dist: fromDist, databaseFile: seeded.databaseFile, kept: rolled.kept, evidenceRoot: seeded.evidenceRoot, completed: seeded.completed, task: wrote.task, flow: wrote.flow }, env, `${from} reading its database after the rollback`));
-    const backProblems = completionProblems(seeded.completed, back.after);
-    if (back.restoredHasTask) backProblems.push(`the restored database still holds ${wrote.task}, written after the update`);
-    if (!back.keptHasTask) backProblems.push(`the copy set aside does not hold ${wrote.task}, written after the update`);
-    if (backProblems.length > 0) throw Object.assign(Error(`after toolroll update --rollback: ${backProblems.join("; ")}`), { step: "inspect (rolled back)" });
-    steps.push(`rollback discarded what was written after the update (task ${wrote.task}, flow ${wrote.flow}, ${back.ledgerSince} ledger entries), kept in ${basename(rolled.kept)}`);
+    if (candidateVersion === from) {
+      // A change not yet bumped past the newest release has its version, so there is no earlier version to go back to.
+      // The updater must say so and leave the installation as it is; the release's own bump runs the full rollback.
+      step("rollback refused (same version)", () => {
+        const before = readFileSync(join(stateDir, "toolroll-update.json"), "utf8"), linked = realpathSync(join(prefix, "bin", "toolroll"));
+        const result = sh(join(prefix, "bin", "toolroll"), ["update", "--rollback", "--yes", "--now", "--db", seeded.databaseFile], { env, timeout: UPDATE_LIMIT_MS });
+        const said = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
+        if (result.status !== 1 || !said.includes("There is no completed update to roll back.")) throw Error(`rolling ${from} back to itself ended ${result.status}:\n${tail(said)}`);
+        if (readFileSync(join(stateDir, "toolroll-update.json"), "utf8") !== before || realpathSync(join(prefix, "bin", "toolroll")) !== linked) throw Error("the refused rollback changed the installation");
+      });
+    } else {
+      // What a person runs: `toolroll update --rollback` puts back the release and the database backed up before the update.
+      const rolled = step("toolroll update --rollback", () => {
+        const result = sh(join(prefix, "bin", "toolroll"), ["update", "--rollback", "--yes", "--now", "--db", seeded.databaseFile], { env, timeout: UPDATE_LIMIT_MS });
+        if (result.signal === "SIGTERM" || result.error?.code === "ETIMEDOUT") throw Error(`toolroll update --rollback was still waiting after ${UPDATE_LIMIT_MS / 60_000} minutes:\n${tail(result.stdout)}\n${tail(readJournalDetail(stateDir))}`);
+        must(result, "toolroll update --rollback");
+        const j = JSON.parse(readFileSync(join(stateDir, "toolroll-update.json"), "utf8"));
+        if (j.kind !== "rollback" || j.phase !== "complete" || j.to.version !== from || !j.backupPath) throw Error(`toolroll update --rollback ended ${j.kind} ${j.phase}: ${j.detail}`);
+        const linked = realpathSync(join(prefix, "bin", "toolroll"));
+        if (linked !== realpathSync(join(fromDist, "bin.js"))) throw Error(`toolroll runs ${linked} after the rollback, not ${from}`);
+        return { kept: j.backupPath };
+      });
+      step("toolroll status (rolled back)", () => must(sh(join(prefix, "bin", "toolroll"), ["status", "--db", seeded.databaseFile], { env, timeout: 120_000 }), `${from}'s toolroll status after the rollback`));
+      step("toolroll ledger verify (rolled back)", () => must(sh(join(prefix, "bin", "toolroll"), ["ledger", "verify", "--db", seeded.databaseFile], { env, timeout: 120_000 }), `${from}'s toolroll ledger verify after the rollback`));
+      const back = step("inspect (rolled back)", () => child("rolledBack", { dist: fromDist, databaseFile: seeded.databaseFile, kept: rolled.kept, evidenceRoot: seeded.evidenceRoot, completed: seeded.completed, task: wrote.task, flow: wrote.flow }, env, `${from} reading its database after the rollback`));
+      const backProblems = completionProblems(seeded.completed, back.after);
+      if (back.restoredHasTask) backProblems.push(`the restored database still holds ${wrote.task}, written after the update`);
+      if (!back.keptHasTask) backProblems.push(`the copy set aside does not hold ${wrote.task}, written after the update`);
+      if (backProblems.length > 0) throw Object.assign(Error(`after toolroll update --rollback: ${backProblems.join("; ")}`), { step: "inspect (rolled back)" });
+      steps.push(`rollback discarded what was written after the update (task ${wrote.task}, flow ${wrote.flow}, ${back.ledgerSince} ledger entries), kept in ${basename(rolled.kept)}`);
+    }
   }
 
   // npm i -g over the same release and database, then its toolroll status opens the database.
