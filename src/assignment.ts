@@ -6,7 +6,7 @@ import { fastCompletionProblem } from "./fast-start.js";
 import { autoFinishApplies } from "./auto-finish-setting.js";
 import { createHash } from "node:crypto";
 import { currentActor, withActor } from "./actor.js";
-import { replacedWords } from "./task-status.js";
+import { HIDDEN_TASK, replacedWords } from "./task-status.js";
 import { AUTO_FINISH_ACTOR, COMPLETER_ACTOR, COMPLETION_ACTION, COMPLETION_AUTOMATIC, COMPLETION_BY_MACHINE, COMPLETION_BY_PERSON, familyChangedFiles, finishedAutomatically, landedReasonOf, personCompletionOwed } from "./result-completion.js";
 import { homedir } from "node:os";
 import { readSchemaVersion, refArchived, stopFactOf, type Store, type ProofVerdictRow, type ProofAcceptanceRow, type Artifact } from "./store.js";
@@ -350,8 +350,11 @@ function readAssignment(store: Store, taskId: string, now: Date, access: Assignm
   else if (current.state === "cancelled") {
     state = "cancelled";
     const successor = olderStoreSafe(() => store.replacementOf(current.id) ?? store.replacementOf(family.root.id), null);
-    detail = successor === null ? "This assignment was cancelled." : `${replacedWords(successor)}.`;
-    primaryAction = successor === null ? { code: "inspect-task", label: "View assignment", target: { taskId: current.id, runId: null, decisionId: null }, access: "read", retry: "read-again" }
+    const repos = access.dependencyRepos !== undefined ? access.dependencyRepos : access.repos;
+    const repo = successor === null || repos === null ? null : store.lookupRef(successor)?.repo ?? null;
+    const hidden = successor !== null && repos !== null && (repo === null || !repos.includes(repo));
+    detail = successor === null ? "This assignment was cancelled." : `${replacedWords(hidden ? HIDDEN_TASK : successor)}.`;
+    primaryAction = successor === null || hidden ? { code: "inspect-task", label: "View assignment", target: { taskId: current.id, runId: null, decisionId: null }, access: "read", retry: "read-again" }
       : { code: "inspect-task", label: `Open ${successor}`, target: { taskId: successor, runId: null, decisionId: null }, access: "read", retry: "read-again" };
   }
   else if (!live && processFact !== null && result !== null) {

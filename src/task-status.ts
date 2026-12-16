@@ -19,6 +19,8 @@ import { CODE_READING, NEEDS, needSentence, waitSentence, type NeedAction, type 
 export type { WaitKey } from "./needs-you.js";
 
 /** A cancelled task with a successor reads "Replaced by <id>" everywhere, never "Cancelled". */
+/** What a reader sees when the replacement is in a project they cannot open. */
+export const HIDDEN_TASK = "a task in another project";
 export const replacedWords = (successor: string): string => `Replaced by ${successor}`;
 const REPLACED = /^Replaced by \S+/;
 /** Waiting: a reason no person can act on, worded as what it waits for (needs-you.ts). */

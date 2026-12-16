@@ -190,6 +190,17 @@ describe("each engine read admits per persona as the page it mirrors; a refusal 
   });
 
   test("a project-limited account's Work rows are its own project's only", async () => {
+    const stepsPath = "/t/t-live/steps";
+    expect((await read("project-limited", stepsPath)).status).toBe(404);
+    const stepsBody = (await read("operator", stepsPath)).body;
+    expect(stepsBody).not.toHaveProperty("now");
+    stepCardsSchema.strict().parse(stepsBody);
+    for (const path of ["/engine/tasks/t-live/overview", "/api/tasks/t-live/overview"]) {
+      expect((await read("project-limited", path)).status, path).toBe(404);
+      expect((await read("operator", path)).body, path).toMatchObject({
+        now: { state: "running", reason: { code: expect.any(String) }, plan: null, lastSignalAt: expect.any(String) },
+      });
+    }
     const rows = workRowsSchema.parse((await read("project-limited", "/work/rows")).body);
     expect(rows.rows.map(row => row.id)).toEqual(["t-b"]);
     const all = workRowsSchema.parse((await read("operator", "/work/rows?project=__all")).body);

@@ -14,7 +14,7 @@ import { BUILT_IN, scopeTermsProblem, stopFactOf, unmetEdgeSql, type Store, type
 import { assignmentChecksForRun, type AssignmentSnapshot } from './assignment.js';
 import type { WorkAction, WorkSummaryAccess } from './work-summary.js';
 import type { WorkStatus, WorkView } from './workspace-projection.js';
-import { approvedCheckOf, checkBackingOf, completionBlockersOf, leadOnIt, plainReasonOf, replacedWords, requirementsOf, reviewOutcomeOf, stageOfCode, taskStatusOf, unverifiedWhenRefuted, workToneOf, type ChecksFact, type TaskStatusFacts } from './task-status.js';
+import { approvedCheckOf, checkBackingOf, completionBlockersOf, leadOnIt, plainReasonOf, HIDDEN_TASK, replacedWords, requirementsOf, reviewOutcomeOf, stageOfCode, taskStatusOf, unverifiedWhenRefuted, workToneOf, type ChecksFact, type TaskStatusFacts } from './task-status.js';
 import { releaseCoverageOf, type ReleaseMemo } from './release-coverage.js';
 import { buildReviewOf, REVIEW_FOLLOW_UP_ACTION, REVIEW_FOLLOW_UP_FOLDED_ACTION } from './review-switch.js';
 import {
@@ -1335,8 +1335,10 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
   }
   if (code === 'running' && n(row, 'version_count') > 1) label = 'Building again';
   // Replaced, never "Cancelled": the successor is one tap away.
-  const successor = code === 'cancelled' ? s(row, 'replaced_by') : null;
-  if (successor !== null) { detail = `${replacedWords(successor)}.`; actionLabel = `Open ${successor}`; }
+  const replacement = code === 'cancelled' ? s(row, 'replaced_by') : null;
+  const successor = replacement !== null && (canSeeTask?.(replacement) ?? false) ? replacement : null;
+  if (replacement !== null) detail = `${replacedWords(successor ?? HIDDEN_TASK)}.`;
+  if (successor !== null) actionLabel = `Open ${successor}`;
   if (code === 'terminal-dependency' && s(row, 'dependency_id') !== null) detail = `${s(row, 'dependency_id')} ${s(row, 'dependency_state') === 'cancelled' ? 'was cancelled' : 'failed'} before it finished.`;
   // A failed task says the latest finished attempt across its whole family, whatever its outcome: its recorded reason, or that none was recorded.
   if (code === 'failed') detail = s(row, 'retry_stopped') === null ? failedAttemptSentence(s(row, 'attempt_reason'))

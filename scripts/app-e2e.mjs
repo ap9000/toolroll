@@ -38,7 +38,7 @@ const savedLoginOf = state => existsSync(join(state, ".toolroll-secrets", "up-lo
  * many of its scripted ones another group runs too (checked at the end of every run). Every journey that isn't
  * real-model is scripted: it tests Toolroll's own behaviour with the model scripted. */
 const GROUPS = {
-  watch: { journeys: 5, about: "Follow the current step and plan on a running build" },
+  watch: { journeys: 6, about: "Follow the current step and plan on a running build" },
   console: { journeys: 16, about: "Sign-in and its hardening, sessions and tokens, approval rules and audit, monitoring, spend, the command line, putting old tasks away, projects and their network, knowledge, skills, tools, models, old routine links" },
   pages: { journeys: 11, about: "Every main page on desktop and phone, settings, search, pages changing in place, a task with a question opened and answered in place and its result reviewed in place, identity provider, the demo and its scripted lead, the release approval sheet, a running release check, signing out" },
   task: { journeys: 5, about: "A task from an idea to an accepted result, then sent back twice; the same by keyboard alone" },
@@ -1219,6 +1219,24 @@ await journey("watch", SCRIPTED, "Plan ticks survive a rewrite and result-only t
       await page.locator("[data-live-plan] summary").filter({ hasText: `${total} of ${total} done` }).waitFor();
     });
   }
+});
+
+await journey("watch", SCRIPTED, "Grok reads the same plan without command text", [], async () => {
+  const id = "watch-grok";
+  const plan = watchPlan(2);
+  plan.input.todos[3].content = watchCommand.input.command;
+  await watchBuild(id, [plan, { status: JSON.stringify({ status: "working", intent: watchCommand.input.command }) }, watchCommand], async run => {
+    cli(["grok", "connect", ...auth]);
+    try {
+      const shown = cli(["task", "show", id, "--as", "grok"]);
+      const engine = await json("/engine/tasks/" + id + "/overview");
+      for (const answer of [shown, engine]) {
+        if (answer.now?.state !== "running" || !answer.now.reason.code || answer.now.plan?.index !== 2 ||
+          answer.now.plan.summary !== "Plan · 1 of 4 done" || !answer.now.text.includes("Check the refresh test") || JSON.stringify(answer).includes("hidden-watch-input")) throw new Error("Missing or unsafe Now snapshot");
+      }
+      await watchScreens(id, run, /Check the refresh test.*2 of 4/, "Check the refresh test", "1 of 4 done");
+    } finally { cli(["grok", "disconnect", ...auth]); }
+  });
 });
 
 await journey("stop", SCRIPTED, "Stop a build while it runs, then resume it with your password; it finishes", [], async () => {

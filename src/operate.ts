@@ -383,6 +383,7 @@ import { worktreeAdoptionNotice } from "./worktree-notices.js";
 import { workIndexPage, workIndexTask, WorkIndexCursorError, type WorkIndexPage } from "./work-index.js";
 import { readExecutorOf } from "./read-executor.js";
 import { parseWorkView } from "./workspace-projection.js";
+import { taskNowOf, taskRunsOf } from "./task-activity.js";
 import { taskWorkSummaryOf } from "./work-summary.js";
 import { assignmentOf, assignmentBrief, syncAssignmentHandoffs, localCompletionRefusal, type AssignmentSnapshot } from "./assignment.js";
 import { finishGreenResults } from "./auto-finish.js";
@@ -11947,8 +11948,10 @@ function showTask(positional: readonly string[], context: Context): number {
   // Its landing history (everyday-9 E1): the same words the task page leads with, when its work is on the branch.
   const landedNow = current === null ? null : landedNowOf(store, current)?.words ?? null;
   const moved = listed?.movedToRoadmap ?? null;
+  const { liveRun, finishedBuild } = taskRunsOf(runs);
   const detail = {
     task,
+    ...(json && moved === null ? { now: taskNowOf(store, task, liveRun ?? finishedBuild, now, work?.status) } : {}),
     ...(moved === null ? {} : { movedToRoadmap: moved }),
     work: work === null || listed === null ? work : { ...work, status: { ...work.status, label: listed.status.label, detail: listed.status.detail, tone: listed.status.tone }, primaryAction },
     status: shared === null ? null : { headline: shared.headline, sentence: shared.sentence },

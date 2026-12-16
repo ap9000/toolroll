@@ -10,7 +10,8 @@ import { modeDigestOf, modeTermsJson, presetTerms } from "./modes.js";
 import { runOperate } from "./operate.js";
 import { ROADMAP_QUOTAS } from "./roadmap-types.js";
 import { addApprover, approvalOf, approve, propose } from "./scope.js";
-import { openStore, recordReleaseStep, type Store } from "./store.js";
+import { recordAgentTurn, attemptKeyOf } from "./agent-board.js";
+import { captureRunLiveDetail, openStore, recordReleaseStep, type Store } from "./store.js";
 import { sealVerificationReceipt } from "./verification-evidence.js";
 import { register } from "./runner.js";
 import { assignmentOf } from "./assignment.js";
@@ -350,6 +351,17 @@ describe("Grok Bot allowed READ, FILE, and STEER/SEND-BACK acts", () => {
     const taskShow = await runOpJson("task", ["show", "task-built", "--as", "grok"]);
     expect(taskShow.code).toBe(0);
     expect(taskShow.data["ok"]).toBe(true);
+    expect(taskShow.data["now"]).toMatchObject({ state: "done", reason: { code: "built" }, text: expect.any(String), plan: null, helpers: { active: null } });
+
+    withStore(store => {
+      captureRunLiveDetail(store, builtRun, true, NOW);
+      recordAgentTurn(store, { run: builtRun, attemptKey: attemptKeyOf(store, builtRun)!, state: "idle", at: NOW });
+      store.handle.prepare("UPDATE agent_now SET plan_json=?, step_text=?, step_at=? WHERE run=?")
+        .run(JSON.stringify([{ status: "done", text: "echo private-command" }]), "Running echo private-command", NOW.toISOString(), builtRun);
+    });
+    const hidden = await runOpJson("task", ["show", "task-built", "--as", "grok"]);
+    expect(hidden.data["now"]).toMatchObject({ plan: { done: 1 } });
+    expect(hidden.raw).not.toContain("private-command");
 
     const taskReview = await runOpJson("task", ["review", "task-built", "--brief", "--as", "grok"]);
     expect(taskReview.code).toBe(0);

@@ -465,6 +465,19 @@ $ task show t-readme --json → 0
     "updatedAt": "2026-08-13T22:00:00.000Z",
     "priority": 0
   },
+  "now": {
+    "text": "Say what the task should do so it can be planned · just now",
+    "tone": "needs",
+    "state": "waiting-you",
+    "reason": {
+      "code": "needs-scope",
+      "text": "Say what the task should do so it can be planned.",
+      "since": "2026-08-13T22:00:00.000Z"
+    },
+    "lastSignalAt": "2026-08-13T22:00:00.000Z",
+    "plan": null,
+    "helpers": { "active": null }
+  },
   "work": {
     "taskId": "t-readme",
     "state": "queued",
