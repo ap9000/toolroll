@@ -30,6 +30,28 @@ function bornSinceLeader(row: ProcRow, leader: ProcessWitness | null): boolean {
   const born = startValue(row.start), since = startValue(leader.start);
   return born !== null && since !== null && born >= since && row.start!.charAt(0) === leader.start.charAt(0);
 }
+/**
+ * Which pid namespace each live process is in, as `<number>@<when it began>`. Linux gives an ended namespace's number to
+ * the next one at once, so the number alone would name another job's processes. A namespace began when its oldest
+ * process did: its first process outlives every other in it.
+ */
+function namespacesOf(rows: readonly ProcRow[], live: (r: ProcRow) => boolean, io: CustodyIO): (pid: number) => string | null | "unreadable" {
+  const read = new Map<number, string | null>(), began = new Map<string, string>();
+  for (const r of rows) {
+    if (!live(r)) continue;
+    const ns = io.namespaceOf(r.pid);
+    read.set(r.pid, ns);
+    const at = startValue(r.start);
+    if (ns === null || ns === "unreadable" || at === null) continue;
+    const first = startValue(began.get(ns) ?? null);
+    if (first === null || at < first) began.set(ns, r.start!);
+  }
+  return pid => {
+    const ns = read.get(pid) ?? null;
+    if (ns === null || ns === "unreadable") return ns;
+    return began.has(ns) ? `${ns}@${began.get(ns)!}` : "unreadable";
+  };
+}
 export function scanCustody(custody: LaunchCustody, io: CustodyIO, options: { holders?: boolean } = {}): CustodyScan {
   const rows = io.table();
   if (rows === null) return { members: [], blockers: [], incomplete: "the process table couldn't be read", namespaces: [], witnesses: [], table: [] };
@@ -45,10 +67,11 @@ export function scanCustody(custody: LaunchCustody, io: CustodyIO, options: { ho
   for (const w of custody.witnesses) { const r = byPid.get(w.pid); if (live(r) && r.start === w.start) members.set(r.pid, r); }
   let incomplete: string | null = null;
   const namespaces = new Set(custody.namespaces);
+  const namespaceOf = io.platform === "linux" ? namespacesOf(rows, live, io) : () => null;
   if (io.platform === "linux" && namespaces.size > 0) {
     for (const r of rows) {
       if (!live(r) || members.has(r.pid)) continue;
-      const ns = io.namespaceOf(r.pid);
+      const ns = namespaceOf(r.pid);
       if (ns === "unreadable") { if (r.uid === process.getuid?.() && bornSinceLeader(r, leader)) incomplete ??= `process ${r.pid}'s namespace couldn't be read`; continue; }
       if (ns !== null && namespaces.has(ns)) members.set(r.pid, r);
     }
@@ -69,10 +92,11 @@ export function scanCustody(custody: LaunchCustody, io: CustodyIO, options: { ho
   const known = new Set(custody.witnesses.map(o => `${o.pid}:${o.start}`)), proven = [...members.values()] as (ProcRow & { start: string })[];
   const witnesses = proven.filter(r => !known.has(`${r.pid}:${r.start}`)).map(r => ({ pid: r.pid, start: r.start })), freshNamespaces: string[] = [];
   if (io.platform === "linux") {
+    // Toolroll's own namespace holds every other program too: when it can't be read, nothing is learned.
     const own = io.namespaceOf(io.self);
-    for (const r of proven) {
-      const ns = io.namespaceOf(r.pid);
-      if (typeof ns === "string" && ns !== "unreadable" && ns !== own && !namespaces.has(ns)) { namespaces.add(ns); freshNamespaces.push(ns); }
+    if (own !== null && own !== "unreadable") for (const r of proven) {
+      const ns = namespaceOf(r.pid);
+      if (ns !== null && ns !== "unreadable" && !ns.startsWith(`${own}@`) && !namespaces.has(ns)) { namespaces.add(ns); freshNamespaces.push(ns); }
     }
   }
   return { members: proven.sort((a, b) => a.pid - b.pid), blockers: [...blockers].map(([pid, why]) => ({ pid, why })).sort((a, b) => a.pid - b.pid), incomplete, namespaces: freshNamespaces, witnesses, table: rows };

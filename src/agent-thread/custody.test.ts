@@ -83,8 +83,8 @@ describe("custody scan, identity-bound stopping, trustedPython, and real process
 
     const { io: lin } = fakeOS([row(P(500)), row(P(510), { ppid: P(500), pgid: P(500), start: "s1001" }), row(P(800), { ppid: 1, pgid: P(800), start: "s1002" }), row(P(900), { ppid: 1, pgid: P(900), start: "s1002" })],
       { platform: "linux", namespaces: { [P(1000)]: "pid:[4026531836]", [P(500)]: "pid:[4026531836]", [P(510)]: "pid:[4026532042]", [P(800)]: "pid:[4026532042]", [P(900)]: "pid:[4026532007]" } });
-    expect(scanCustody(custody(), lin).namespaces).toEqual(["pid:[4026532042]"]);
-    expect(pids(scanCustody(custody({ namespaces: ["pid:[4026532042]"] }), lin).members)).toEqual([P(500), P(510), P(800)]);
+    expect(scanCustody(custody(), lin).namespaces).toEqual(["pid:[4026532042]@s1001"]);
+    expect(pids(scanCustody(custody({ namespaces: ["pid:[4026532042]@s1001"] }), lin).members)).toEqual([P(500), P(510), P(800)]);
 
     const holders = fakeOS([row(P(600), { start: "s1002" }), row(P(601), { start: "s0001" })], { holders: [P(600), P(601)] });
     expect(await stopCustody(custody({ leader: null }), holders.io)).toMatchObject({ verified: false, blockers: [{ pid: P(600), why: "in-folder" }, { pid: P(601), why: "in-folder" }] });
@@ -127,6 +127,17 @@ describe("custody scan, identity-bound stopping, trustedPython, and real process
     chmodSync(join(planted, "python3"), 0o775); expect(trustedPython([join(planted, "python3")])).toBeNull();
     chmodSync(join(planted, "python3"), 0o755); expect(trustedPython([join(planted, "python3")])).toBe(join(planted, "python3"));
     chmodSync(planted, 0o777); expect(trustedPython([join(planted, "python3")])).toBeNull(); chmodSync(planted, 0o755);
+  });
+
+  test("Linux gives an ended sandbox's number to the next one: another job that got it is never the thread's, and is left running", async () => {
+    const ended = custody({ namespaces: ["pid:[4026532042]@s1001"], witnesses: [{ pid: P(510), start: "s1001" }] });
+    const other = fakeOS([row(P(900), { pgid: P(900), start: "s3000" }), row(P(901), { ppid: P(900), pgid: P(900), start: "s3001" })],
+      { platform: "linux", namespaces: { [P(900)]: "pid:[4026532042]", [P(901)]: "pid:[4026532042]" } });
+    expect(await stopCustody(ended, other.io)).toMatchObject({ verified: true, how: "none-left" });
+    expect(other.log).toEqual([]);
+    expect(pids([...other.table.values()])).toEqual([P(900), P(901)]);
+    // A number saved before its start was kept proves nothing on its own.
+    expect(scanCustody(custody({ namespaces: ["pid:[4026532042]"] }), other.io).members).toEqual([]);
   });
 
   describe.runIf(process.platform === "darwin" || process.platform === "linux")("real OS processes", () => {
