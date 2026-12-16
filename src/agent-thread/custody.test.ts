@@ -137,7 +137,9 @@ describe("custody scan, identity-bound stopping, trustedPython, and real process
     expect(other.log).toEqual([]);
     expect(pids([...other.table.values()])).toEqual([P(900), P(901)]);
     // A number saved before its start was kept proves nothing on its own.
-    expect(scanCustody(custody({ namespaces: ["pid:[4026532042]"] }), other.io).members).toEqual([]);
+    // It is not stopped, and the stop isn't called finished.
+    expect(await stopCustody(custody({ namespaces: ["pid:[4026532042]"] }), other.io)).toMatchObject({ verified: false, why: `process ${P(900)} may be the agent's, but that can't be proven` });
+    expect(other.log).toEqual([]);
   });
 
   describe.runIf(process.platform === "darwin" || process.platform === "linux")("real OS processes", () => {

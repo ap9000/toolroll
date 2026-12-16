@@ -73,7 +73,10 @@ export function scanCustody(custody: LaunchCustody, io: CustodyIO, options: { ho
       if (!live(r) || members.has(r.pid)) continue;
       const ns = namespaceOf(r.pid);
       if (ns === "unreadable") { if (r.uid === process.getuid?.() && bornSinceLeader(r, leader)) incomplete ??= `process ${r.pid}'s namespace couldn't be read`; continue; }
-      if (ns !== null && namespaces.has(ns)) members.set(r.pid, r);
+      if (ns === null) continue;
+      if (namespaces.has(ns)) members.set(r.pid, r);
+      // Saved by an older version, without when it began: perhaps the agent's, so it is never signalled nor called gone.
+      else if (namespaces.has(ns.slice(0, ns.indexOf("@")))) incomplete ??= `process ${r.pid} may be the agent's, but that can't be proven`;
     }
   }
   for (let grew = true; grew;) { grew = false; for (const r of rows) if (live(r) && !members.has(r.pid) && members.has(r.ppid)) { members.set(r.pid, r); grew = true; } }
@@ -336,7 +339,7 @@ type FlexibleLaunchState = "spawning" | "live" | "stopping" | "exited" | "unreso
 export type FlexibleLaunchRow = { id: string; thread: string; turn: string | null; provider: FlexibleAgentProvider; level: FlexibleLevel; fenceDigest: string; holder: string; host: string; machineId: string | null; bootId: string | null; marker: string; leaderPid: number | null; leaderStart: string | null; namespaces: string[]; witnesses: ProcessWitness[]; state: FlexibleLaunchState; startedAt: string; stopReason: string | null; endedAt: string | null; endDetail: string | null; networkClosedAt: string | null };
 const LAUNCH_ID = /^[0-9a-f]{32}$/, text = (v: unknown): string | null => (v === null || v === undefined ? null : String(v));
 const jsonList = <T>(json: unknown, valid: (o: unknown) => o is T): T[] => { try { const p = JSON.parse(String(json)) as unknown; return Array.isArray(p) ? p.filter(valid) : []; } catch { return []; } };
-const isNamespace = (o: unknown): o is string => typeof o === "string" && /^pid:\[\d{1,20}\]$/.test(o);
+const isNamespace = (o: unknown): o is string => typeof o === "string" && /^pid:\[\d{1,20}\](?:@[ts]\d{1,20})?$/.test(o);
 const isWitness = (o: unknown): o is ProcessWitness => typeof o === "object" && o !== null && Number.isSafeInteger((o as ProcessWitness).pid) && (o as ProcessWitness).pid > 1 && typeof (o as ProcessWitness).start === "string" && /^[ts]\d{1,20}$/.test((o as ProcessWitness).start);
 function readLaunch(r: Record<string, unknown> | undefined): FlexibleLaunchRow | null {
   if (r === undefined) return null;
