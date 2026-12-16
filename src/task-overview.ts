@@ -1,8 +1,8 @@
 import { basename } from "node:path";
 import { assignmentOf } from "./assignment.js";
 import { cleanSourcePathsFromNumstat, isTransientDiffBloat } from "./evidence.js";
-import { liveWindowRecords, readLiveWindow } from "./live.js";
-import type { LiveActivityKind, LiveChecklistItem, LiveRecord } from "./live-records.js";
+import { agentNowForTask } from "./agent-board.js";
+import type { LiveChecklistItem } from "./live-records.js";
 import { countIcloudDatalessGitObjects, getPreRunPhase } from "./pre-run-phase.js";
 import { structuredHandoffView, terminalDiffView } from "./result-evidence-readers.js";
 import { approvalOf } from "./scope.js";
@@ -79,20 +79,6 @@ export interface TaskOverview {
 
 const VALID_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 
-function verbOf(kind: LiveActivityKind): string {
-  switch (kind) {
-    case "edit": return "Editing";
-    case "command": return "Running";
-    case "read": return "Reading";
-    case "search": return "Searching";
-    case "lookup": return "Looking up";
-    case "plan": return "Planning";
-    case "delegate": return "Delegating";
-    case "tool": return "Using tool";
-    case "message": case "session": return "Working";
-  }
-}
-
 function phaseLabelOf(phase: string | null | undefined, role: string): string {
   switch (phase ?? "") {
     case "capturing-evidence": return "Saving diff & artifacts";
@@ -102,42 +88,6 @@ function phaseLabelOf(phase: string | null | undefined, role: string): string {
     default:
       return role === "planner" ? "Planning" : role === "reviewer" ? "Reviewing" : "Building";
   }
-}
-
-function summarizeLiveRecords(records: readonly LiveRecord[]): {
-  activeStep: string | null;
-  filesEdited: number;
-  checklist: LiveChecklistItem[];
-} {
-  const open = new Map<string, { kind: LiveActivityKind; target?: string }>();
-  const editedFiles = new Set<string>();
-  let checklist: LiveChecklistItem[] = [];
-  let lastStepText: string | null = null;
-
-  for (const rec of records) {
-    if (rec.k === "step") {
-      if (rec.kind === "edit" && rec.target) editedFiles.add(rec.target);
-      if (rec.checklist && rec.checklist.length > 0) checklist = rec.checklist;
-      const label = rec.target ? `${verbOf(rec.kind)} ${rec.target}` : `${verbOf(rec.kind)}…`;
-      lastStepText = label;
-      if (rec.once !== true) {
-        open.set(rec.id, { kind: rec.kind, ...(rec.target ? { target: rec.target } : {}) });
-      }
-    } else if (rec.k === "done") {
-      open.delete(rec.id);
-    }
-  }
-
-  let activeStep: string | null = null;
-  const openList = [...open.values()];
-  if (openList.length > 0) {
-    const latest = openList[openList.length - 1]!;
-    activeStep = latest.target ? `${verbOf(latest.kind)} ${latest.target}` : `${verbOf(latest.kind)}…`;
-  } else if (lastStepText !== null) {
-    activeStep = lastStepText;
-  }
-
-  return { activeStep, filesEdited: editedFiles.size, checklist };
 }
 
 function classifySnag(raw: string, rawReq: string | null = null): OverviewSnag {
@@ -291,34 +241,26 @@ export function taskOverviewOf(
   const assignment = assignmentOf(store, taskId, now, options.access, options.evidenceRoot);
   const project = ref.repo ? basename(ref.repo) : null;
 
-  // 1. Live transcript inspection (checklist + active step + edited files)
-  let liveMeta = { activeStep: null as string | null, filesEdited: 0, checklist: [] as LiveChecklistItem[] };
-  if (activeRun !== null) {
-    try {
-      const win = readLiveWindow(options.evidenceRoot, activeRun.id, 0, true);
-      if (win.ok && win.text) {
-        const recs = liveWindowRecords(win, true);
-        liveMeta = summarizeLiveRecords(recs);
-      }
-    } catch { /* best effort */ }
-  }
+  const board = activeRun ? agentNowForTask(store, ref.id) : null;
+  const snapshot = board && board.run === activeRun?.id ? board : null;
+  const items = snapshot?.plan ?? [];
 
   // 2. "Now Doing" bar (live run OR pre-run claim / worktree setup)
   let nowDoing: OverviewNowDoing | null = null;
   if (liveRun !== null) {
     const startedMs = Date.parse(liveRun.startedAt);
     const elapsedSec = Number.isFinite(startedMs) ? Math.max(0, Math.floor((now.getTime() - startedMs) / 1000)) : null;
-    const label = liveMeta.activeStep ?? phaseLabelOf(liveRun.phase, liveRun.role);
+    const label = snapshot?.stepText ?? phaseLabelOf(liveRun.phase, liveRun.role);
     nowDoing = {
       phase: liveRun.phase ?? liveRun.role,
       label,
-      detail: liveMeta.activeStep ? phaseLabelOf(liveRun.phase, liveRun.role) : null,
+      detail: snapshot?.stepText ? phaseLabelOf(liveRun.phase, liveRun.role) : null,
       agent: liveRun.provider ?? null,
       model: liveRun.model ?? null,
       startedAt: liveRun.startedAt,
       elapsedSec,
-      filesEdited: liveMeta.filesEdited,
-      activeStep: liveMeta.activeStep,
+      filesEdited: snapshot?.diffFiles ?? 0,
+      activeStep: snapshot?.stepText ?? null,
     };
   } else if (task.state === "queued") {
     const pre = getPreRunPhase(taskId, now);
@@ -369,11 +311,11 @@ export function taskOverviewOf(
     }
   }
 
-  const checklist: OverviewChecklist | null = liveMeta.checklist.length > 0
+  const checklist: OverviewChecklist | null = items.length > 0
     ? {
-        done: liveMeta.checklist.filter(one => one.status === "done").length,
-        total: liveMeta.checklist.length,
-        items: liveMeta.checklist,
+        done: items.filter(one => one.status === "done").length,
+        total: items.length,
+        items,
       }
     : null;
 

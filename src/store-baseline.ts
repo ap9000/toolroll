@@ -35,16 +35,21 @@ import type { Database } from "./store.js";
  * come from acp-providers-schema.ts and every-agent-schema.ts, the lists the
  * v195 and v196 migrations widen to.
  */
-export const BASELINE_SCHEMA_VERSION = 229;
+export const BASELINE_SCHEMA_VERSION = 230;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "75388cc954e366ac832182c18de51bb65770ca1983c3e07b32732c23604c7da2";
+export const BASELINE_SHAPE_SHA256 = "1b0de2a0360400803a88ea50af09ccb2be37ba916755143d252f8673ac441178";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
   const rows = db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name").all();
   return createHash("sha256").update(rows.map(row => JSON.stringify([row["type"], row["name"], row["tbl_name"], row["sql"]])).join("\n")).digest("hex");
 }
+
+export const V230_COLUMNS = [
+  "plan_json TEXT", "plan_at TEXT", "step_text TEXT", "step_at TEXT", "intent_text TEXT", "intent_at TEXT",
+  "live_offset INTEGER", "live_cursor TEXT", "blocked_on TEXT", "intent_item INTEGER",
+] as const;
 
 export const BASELINE_SCHEMA = [
 `
@@ -2255,7 +2260,7 @@ CREATE TABLE agent_now (
   status_offset    INTEGER NOT NULL DEFAULT 0,
   diff_files       INTEGER,
   diff_at          TEXT
-, tool_kind TEXT, tool_at TEXT, question_note TEXT, paged_at TEXT, paged_upto INTEGER);
+, tool_kind TEXT, tool_at TEXT, question_note TEXT, paged_at TEXT, paged_upto INTEGER, ${V230_COLUMNS.join(", ")});
 CREATE TABLE agent_question (
   id          INTEGER PRIMARY KEY,
   run         INTEGER NOT NULL REFERENCES run(id) ON DELETE CASCADE,

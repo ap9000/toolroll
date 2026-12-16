@@ -60,12 +60,12 @@ export function readMainWindow(root: string, runId: number, cursor: string | nul
     let quarantined = 0;
     for (const line of read.lines) {
       const keys: KeyState = { inKey: state.inKey || state.unknown > 0, tail: state.tail };
-      const parsed = parseLiveRecord(line.text, keys);
+      const parsed = parseLiveRecord(line.text, keys, options.commands);
       if (parsed === null) { quarantined += 1; unknowable(); continue; }
       // `inKey` is a block actually seen open (only a valid END ends it); `unknown` is uncertainty, which also runs
       // down by the text the record actually carried.
       const observed: KeyState = { inKey: state.inKey, tail: state.tail };
-      parseLiveRecord(line.text, observed);
+      parseLiveRecord(line.text, observed, options.commands);
       state.inKey = keys.inKey ? observed.inKey : false;
       state.unknown = keys.inKey ? Math.max(0, state.unknown - rawText(line.text)) : 0;
       state.tail = keys.tail ?? "";

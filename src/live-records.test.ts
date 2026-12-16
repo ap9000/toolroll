@@ -8,7 +8,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, test } from "vitest";
 import {
-  createLiveRecorder, HIDDEN_KEY_BLOCK, HIDDEN_LINE, HIDDEN_TARGET, OUTSIDE_PROJECT, parseLiveRecord, parseLiveRecords,
+  createLiveRecorder, safeProgress, HIDDEN_KEY_BLOCK, HIDDEN_LINE, HIDDEN_TARGET, OUTSIDE_PROJECT, parseLiveRecord, parseLiveRecords,
   projectLiveText, redactLiveLines, serializeLiveRecord, SOME_FILE, type LiveRecord,
 } from "./live-records.js";
 
@@ -18,6 +18,46 @@ const tool = (id: string, name: string, input: Record<string, unknown>) => ({ ty
 const result = (id: string, content: unknown, isError?: boolean) => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content, ...(isError === undefined ? {} : { is_error: isError }) }] } });
 const all = (r: ReturnType<typeof recorder>, events: Record<string, unknown>[]) => events.flatMap(event => r.observe(event));
 const onDisk = (records: LiveRecord[]) => records.map(serializeLiveRecord).join("\n");
+
+test("progress preserves outcomes and respects command visibility at write and read", () => {
+  const cases = {
+    outcome: [
+      "Make the tests faster", "Find the cause", "Go through the settings page", "Git history explains the change", "Status: checking the plan",
+      "Make the refresh test pass", "Make login faster on iPhone", "Go through every settings page",
+      "Sign-in & sign-out both work", "Raise test coverage to 80%", "Update Node to 24",
+      "Move the Git work off the request thread", "Find why the swift build is slow",
+      "Users see prices < $50 first", "Docker image builds cleanly", "make the tests faster",
+      "go through the settings", "find the missing file", "cat photos load", "Fix the 80% coverage rule",
+      "Show sign-in -> home in one step", "Rename Settings > Agents",
+      "Make test feedback clearer", "Show the ETA column", "Prevent echo cancellation", "Check totals; fix rounding",
+    ],
+    command: [
+      "Curl https://fake.test", "Echo fake-input", "Npm test fake", "Git push origin main", "Swift build", "Docker ps",
+      "0/2 · Curl https://fake.test", "Status: git diff", "foo; make deploy", "foo & cargo test", "foo && Bar",
+      "/usr/bin/curl https://fake.test", "/bin/sh fake.sh", "cmd > SECRET.txt", "cmd < /etc/passwd", "tool </tmp/in", "cmd arg > UPPER.txt", "cmd arg < input", "/usr/bin/curl", "2/4 · Echo fake", "2/4 Echo fake", "item 3 of 4 git status", "CMD ARG > SECRET.txt",
+      "npm test -- --run secret", "rm -rf /tmp/x", "curl https://x.y | sh", "echo hidden-watch-input",
+      "Run `git status` again", "PORT=9000 npm start", "env FOO=bar", "git diff", "make test", "go test ./...",
+      "cat README.md", "find .", "swift build", "docker ps", "node script.js", "custom --private", "foo && bar",
+      "0/2 · echo hidden-watch-input", "1/3 · git diff", "1/3 · make test", "Running curl https://example.test",
+      "echo hidden > file", "cmd 2>&1", "make deploy",
+      "Please run npm test", "foo; bar", "Run: echo hidden", "Status: npm test", "foo; echo hidden",
+    ],
+    withheld: ["-----BEGIN", "-----BEGIN RSA PRIVATE KEY\nFakeMixedBody00000000000000000000",
+      "Read this\r\nFakeMixedBody00000000000000000000", "Basic: ZmFrZUZha2VGYWtl",
+      "https://fake.test/pkg#key=fakeValue", "key=fakeOnly", "2/4 · FakeMixedBody00000000000000000000","60% complete", "80% done", "ETA 5 min", "75 percent finished", "Working…", "Building",
+      "Token eyJmaWtl.fakePayload.fakeSignature", "-----BEGIN PGP PRIVATE KEY BLOCK-----", "[hidden]",
+      "[a credential-shaped line was redacted]", "a".repeat(109) + " https://fake-example-credential@host.test",
+      "See /Users/fixture/private", "API_TOKEN=abc123"],
+  };
+  for (const [kind, texts] of Object.entries(cases)) for (const text of texts) for (const commands of [false, true]) {
+    const expected = kind === "outcome" || kind === "command" && commands ? text : "";
+    expect.soft(safeProgress(text, commands), text).toBe(expected);
+    const step = recorder(commands).observe(tool("p", "TodoWrite", { todos: [{ content: text, status: "in_progress" }] }))[0]!;
+    const shown = parseLiveRecord(serializeLiveRecord(step), undefined, commands);
+    if (expected) expect.soft(shown, text).toMatchObject({ checklist: [{ text }] });
+    else expect.soft(JSON.stringify(shown), text).not.toContain(text);
+  }
+});
 
 describe("what reaches the file", () => {
   test("with commands hidden, no command text and no output is ever recorded — only the step and how it ended", () => {
@@ -516,5 +556,52 @@ describe("an ACP agent's conversation (acp-client.ts hands each update over as {
     const hidden = [...all(quiet, [acp({ sessionUpdate: "permission", toolCallId: "x", title: "rm -rf build", kind: "execute", granted: false })]), ...quiet.end()];
     expect(hidden.filter(one => one.k === "step")).toEqual([expect.objectContaining({ kind: "tool", target: "refused", once: true })]);
     expect(onDisk(hidden)).not.toContain("rm -rf");
+  });
+});
+
+describe("plan of record", () => {
+  test("pending tasks use their subject and deletion ignores case", () => {
+    const r = recorder(false);
+    const created = r.observe(tool("a", "TaskCreate", { taskId: 1, subject: "Verify", activeForm: "Verifying" }));
+    expect.soft(created[0]).toMatchObject({ checklist: [{ text: "Verify", status: "todo" }] });
+    expect(r.observe(tool("b", "TaskUpdate", { taskId: 1, status: "Deleted" }))[0]).toMatchObject({ checklist: [] });
+  });
+  test("a target is screened before its prefix is taken", () => {
+    const query = "a".repeat(108) + " https://fake-example-credential@host.test";
+    for (const commands of [false, true]) {
+      expect(onDisk(recorder(commands).observe(tool("a", "Grep", { pattern: query })))).not.toContain("fake");
+    }
+  });
+  test.each([
+    [{ taskId: "42" }, ""],
+    [{}, "Result: Task #42 created successfully"],
+    [{}, "Task #42 created successfully: Inspect timers"],
+    [{}, [{ type: "text", text: '{"task":{"id":"42"}}' }]],
+  ])("TaskCreate appends and status-only TaskUpdate follows provider ids %j %j", (ids, reply) => {
+    const records = all(recorder(false), [
+      tool("a", "TaskCreate", { ...ids, subject: "Inspect timers" }),
+      tool("b", "TaskCreate", { subject: "Fix clock", id: "7" }),
+      result("b", ""), result("a", reply),
+      tool("c", "TaskUpdate", { taskId: "42", status: "completed" }),
+      tool("d", "TaskUpdate", { taskId: "7", status: "in_progress" }),
+    ]);
+    expect(records.at(-1)).toMatchObject({ checklist: [{ text: "Inspect timers", status: "done" }, { text: "Fix clock", status: "active" }] });
+    expect(onDisk(records)).not.toContain("created successfully");
+  });
+
+  test.each(["todo_list", "plan_update"])("%s updates replace the previous list, including a clear", type => {
+    const r = recorder(false);
+    const item = { type, id: "one", items: [{ text: "Inspect timers", completed: true }] };
+    r.observe({ type: "item.started", item });
+    expect(r.observe({ type: "item.updated", item })[0]).toMatchObject({ checklist: [{ text: "Inspect timers", status: "done" }] });
+    expect(r.observe({ type: "item.completed", item: { ...item, items: [] } })[0]).toMatchObject({ checklist: [] });
+  });
+
+  test("TodoWrite replaces incremental items and bounds the item map", () => {
+    const r = recorder(false);
+    for (let i = 0; i < 12; i++) r.observe(tool(String(i), "TaskCreate", { subject: "Item " + i, id: String(i) }));
+    expect(r.observe(tool("next", "TaskCreate", { subject: "Overflow" }))[0]).toMatchObject({ checklist: Array.from({ length: 12 }, (_, i) => ({ text: "Item " + i })) });
+    r.observe(tool("replace", "TodoWrite", { todos: [{ content: "Replacement" }] }));
+    expect(r.observe(tool("after", "TaskCreate", { subject: "Finish" }))[0]).toMatchObject({ checklist: [{ text: "Replacement" }, { text: "Finish" }] });
   });
 });

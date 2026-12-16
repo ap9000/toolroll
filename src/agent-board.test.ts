@@ -2,15 +2,16 @@
  * attempt never repaints a newer one), the status file and its questions, the four-minute Stuck boundary, unread
  * Done and who is watching. */
 import { heldForWatch } from "./chat-delivery.js";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, appendFileSync } from "node:fs";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { mkdirSync, renameSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, appendFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { agentNowForTask, agentTurnHistory, answerAgentQuestion, attemptKeyOf, holdAgentView, ingestStatus, markAgentSeen, markStuck,
   noteOpenTool, noteTranscript, openAgentQuestions, pageQuestions, QUESTION_PAGE_EVERY_MS, QUESTIONS_OVERFLOW_NOTE, recordAgentTurn, releaseAgentView,
   STUCK_AFTER_MS, TOOL_STUCK_AFTER_MS, VIEW_LEASE_MS,
   watchedPing, watchingAgent, type AgentTurn } from "./agent-board.js";
-import { parseStatusLine, readStatusFile } from "./agent-pulse.js";
+import { taskOverviewOf } from "./task-overview.js";
+import { builderLog, taskLog, parseStatusLine, pulseAgentBoard, readStatusFile, type AgentPulseState } from "./agent-pulse.js";
 import { OPEN_TOOLS_CAP, toolCallsOf, turnSignalOf, withAgentTurns } from "./agent-turns.js";
 import { agentFacts, agentFactsFor, agentFactsSql, agentGroupOf, agentRowOf, agentRunFingerprint, agentsBoardOf } from "./agents-board.js";
 import { liveLogPath, openLiveLog, sanitizeTranscriptLine } from "./live.js";
@@ -771,5 +772,240 @@ describe("who is watching", () => {
     expect(heldForWatch(state, store, 10, { kind: "notice" }, "alex", { text: "Two done", watch: true, subjects: [{ ref: taskRef, run }, { ref: other, run: null }] }, at(2000))).toBe(false);
     expect(heldForWatch(state, store, 10, { kind: "notice" }, "alex", { text: "Two done", watch: true, subjects: [{ ref: taskRef, run }, { ref: null, run }] }, at(2000))).toBe(true);
     expect(held.at(-1)).toEqual([10, at(1000 + VIEW_LEASE_MS).toISOString()]);
+  });
+});
+
+test("overview follows a plan beyond 80 KiB and resumes at complete records after adoption", () => {
+  const run = start("lease-1");
+  const attemptKey = keyOf(run);
+  const busy = () => recordAgentTurn(store, { run, attemptKey, state: "busy", at: T0 });
+  busy();
+  const file = liveLogPath(dir, run);
+  mkdirSync(join(dir, "live"));
+  const step = (item: string) => JSON.stringify({ k: "step", kind: "plan", id: "s1", at: T0.toISOString(), checklist: [{ text: item, status: "active" }] });
+  const pulse = () => pulseAgentBoard(store, { run, attemptKey, root: dir, worktree: dir, status: null, base: null, looking: true }, at(1000));
+  const current = () => taskOverviewOf(store, "t-1", { evidenceRoot: dir, now: at(2000),
+    access: { principal: "operator", repos: null, includeUnplaced: true, viewer: "alex" } })?.checklist?.items[0]?.text;
+  const log = step("First") + "\n" + (JSON.stringify({ k: "say", at: T0.toISOString(), t: ["a".repeat(1000)] }) + "\n").repeat(95) + step("Third") + "\n";
+  writeFileSync(file, log + step("Fourth"));
+  pulse();
+  expect(current()).toBe("Third");
+  expect(store.handle.prepare("SELECT live_offset FROM agent_now").get()?.["live_offset"]).toBe(Buffer.byteLength(log));
+  busy();
+  appendFileSync(file, "\n");
+  pulse();
+  expect(current()).toBe("Fourth");
+  writeFileSync(file, step("Restart") + "\n");
+  pulse();
+  expect(current()).toBe("Restart");
+  renameSync(file, file + ".previous");
+  writeFileSync(file, step("After replacement") + "\n");
+  pulse();
+  expect(current()).toBe("After replacement");
+  store.finishRun(run, { outcome: "failed", reason: "agent", now: at(3000) });
+  const next = start("lease-2", at(4000));
+  recordAgentTurn(store, { run: next, attemptKey: keyOf(next), state: "busy", at: at(4000) });
+  pulse();
+  expect(current()).toBeUndefined();
+  expect(store.handle.prepare("SELECT plan_json, live_offset FROM agent_now").get()).toMatchObject({ plan_json: null, live_offset: null });
+});
+
+test("an adopted host can tick a task created before handoff without reopening the live file", () => {
+  const run = start("adopt");
+  const attemptKey = keyOf(run);
+  recordAgentTurn(store, { run, attemptKey, state: "busy", at: T0 });
+  const state = (): AgentPulseState => ({ run, attemptKey, root: dir, worktree: dir, status: null, base: null, looking: true });
+  const first = state();
+  const log = builderLog(store, first, { base: dir, commands: false }, false)!;
+  const call = (id: string, name: string, input: object) => ({ type: "assistant", message: { content: [{ type: "tool_use", name, id, input }] } });
+  log.observe(call("a", "TaskCreate", { subject: "Review the timer" }));
+  log.observe({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "a", content: "Task #71 created successfully" }] } });
+  log.close();
+  pulseAgentBoard(store, first, at(10));
+  const before = readFileSync(liveLogPath(dir, run));
+  const second = state();
+  const next = builderLog(store, second, { base: dir, commands: false }, true)!;
+  next.observe(call("b", "TaskUpdate", { taskId: "71", status: "completed" }));
+  next.observe(call("c", "TaskCreate", { subject: "Finish" }));
+  pulseAgentBoard(store, second, at(20));
+  expect(agentNowForTask(store, taskRef)?.plan).toEqual([{ text: "Review the timer", status: "done" }, { text: "Finish", status: "todo" }]);
+  expect(readFileSync(liveLogPath(dir, run))).toEqual(before);
+  next.close();
+});
+
+describe("plan continuation", () => {
+  const state = (run: number): AgentPulseState => ({ run, attemptKey: keyOf(run), root: dir, worktree: dir, status: null, base: null, looking: true });
+  const open = (s: AgentPulseState, adopt = false) => builderLog(store, s, { base: dir, commands: false, clock: () => at(10) }, adopt)!;
+  const call = (id: string, name: string, input: object) => ({ type: "assistant", message: { content: [{ type: "tool_use", name, id, input }] } });
+  const plan = () => agentNowForTask(store, taskRef)?.plan;
+  const startLog = () => {
+    const run = start("snapshot"), s = state(run);
+    recordAgentTurn(store, { run, attemptKey: s.attemptKey, state: "busy", at: T0 });
+    const log = open(s);
+    log.observe(call("a", "TaskCreate", { taskId: "1", subject: "First" }));
+    log.observe(call("b", "TaskCreate", { taskId: "2", subject: "Second" }));
+    pulseAgentBoard(store, s, at(20));
+    return { log, run, s };
+  };
+
+  test.each(["repair", "superseded", "busy", "healthy"])("%s limits database work to changed records", mode => {
+    const parent = start("lease-1");
+    const run = mode === "repair" ? repairOf(parent, at(1)) : parent;
+    const log = open(state(run));
+    const step = (id: string) => log.observe(call(id, "TaskCreate", { subject: id }));
+    step("first");
+    const successor = mode === "superseded" ? open(state(run), true) : null;
+    if (mode === "busy") store.handle.exec("CREATE TRIGGER refuse BEFORE UPDATE ON agent_now BEGIN SELECT RAISE(ABORT, 'busy'); END");
+    step("second");
+    const spy = vi.spyOn(store.handle, "prepare");
+    try {
+      for (let i = 0; i < 1000; i++) log.observe({ acp: { sessionUpdate: "usage_update" } });
+      expect.soft(spy.mock.calls.length).toBe(0);
+      if (mode !== "healthy") {
+        for (let i = 0; i < 5; i++) step("next" + i);
+        expect(spy.mock.calls.length).toBe(0);
+      }
+      if (mode === "busy") {
+        store.handle.exec("DROP TRIGGER refuse");
+        const clock = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 5000);
+        try { step("recovered"); } finally { clock.mockRestore(); }
+        expect(plan()?.at(-1)?.text).toBe("recovered");
+      }
+    } finally { spy.mockRestore(); log.close(); successor?.close(); }
+  });
+
+  test("a planner handoff continues the original plan and steps", () => {
+    const run = start("planner");
+    store.handle.prepare("UPDATE run SET role='planner' WHERE id=?").run(run);
+    const log = (adopt: boolean) => taskLog(store, dir, run, { base: dir, commands: false }, adopt)!;
+    const first = log(false);
+    first.observe(call("a", "TaskCreate", { taskId: "1", subject: "First" }));
+    first.close();
+    const second = log(true);
+    second.observe(call("b", "TaskUpdate", { taskId: "1", status: "completed" }));
+    second.observe(call("c", "Read", { file_path: join(dir, "next.ts") }));
+    second.close();
+    expect(plan()).toEqual([{ text: "First", status: "done" }]);
+    expect(agentNowForTask(store, taskRef)?.stepText).toContain("next.ts");
+  });
+
+  test("handoff before the first snapshot recovers the file and fences the late writer", () => {
+    const run = start("early"), first = open(state(run));
+    first.observe(call("a", "TaskCreate", { subject: "Early" }));
+    store.handle.exec("DELETE FROM agent_now");
+    const next = open(state(run), true);
+    expect.soft(plan()?.[0]?.text).toBe("Early");
+    recordAgentTurn(store, { run, attemptKey: keyOf(run), state: "busy", at: at(20) });
+    first.observe(call("b", "TaskCreate", { subject: "Late" }));
+    first.close();
+    next.observe(call("c", "TaskCreate", { subject: "Current" }));
+    next.close();
+    expect(plan()?.map(item => item.text)).toEqual(["Early", "Current"]);
+  });
+
+  test("duplicate bindings cannot delete a different item or save a negative index", () => {
+    const { log, run } = startLog();
+    log.close();
+    store.handle.exec(`UPDATE agent_now SET live_cursor=json_insert(live_cursor,'$.ids[#]',json('["alias",0]'))`);
+    const next = open(state(run), true);
+    for (const taskId of ["1", "alias"]) next.observe(call(taskId, "TaskUpdate", { taskId, status: "deleted" }));
+    next.close();
+    expect(plan()?.map(item => item.text)).toEqual(["Second"]);
+    expect(store.handle.prepare("SELECT live_cursor FROM agent_now").get()?.["live_cursor"]).not.toContain("-1]");
+  });
+
+  test("an open ACP command gets the tool threshold and its normal end closes the turn", () => {
+    const run = start("acp"), turns = observer(run, () => T0);
+    turns.observe({ acp: { sessionUpdate: "tool_call", kind: "execute", toolCallId: "c", status: "in_progress" } });
+    expect.soft(agentNowForTask(store, taskRef)?.toolKind).toBe("command");
+    expect(markStuck(store, run, keyOf(run), at(STUCK_AFTER_MS))).toBe(false);
+    turns.observe({ acp: { sessionUpdate: "tool_call_update", toolCallId: "c", status: "completed" } });
+    expect.soft(agentNowForTask(store, taskRef)?.toolAt).toBeNull();
+    turns.ended("end_turn");
+    expect(turns.state).toBe("idle");
+  });
+
+  test.each(["fast exit", "handoff", "no last beat", "file cap"])("%s keeps ids and items on the same side of a large backlog", mode => {
+    const { log, run, s } = startLog();
+    const words = { type: "assistant", message: { content: [{ type: "text", text: "a".repeat(900) }] } };
+    for (let i = 0; i < (mode === "file cap" ? 5000 : 750); i++) log.observe(words);
+    log.observe(call("c", "TaskUpdate", { taskId: "1", status: "deleted" }));
+    log.observe(call("d", "TaskCreate", { taskId: "3", subject: "Third" }));
+    if (mode !== "no last beat") log.close();
+    if (mode !== "no last beat") pulseAgentBoard(store, s, at(30));
+    if (mode === "fast exit") {
+      expect(plan()?.map(item => item.text)).toEqual(["Second", "Third"]);
+      return;
+    }
+    const adopted = state(run);
+    const next = open(adopted, true);
+    next.observe(call("e", "TaskUpdate", { taskId: "2", status: "completed" }));
+    next.observe(call("f", "TaskUpdate", { taskId: "3", status: "in_progress" }));
+    for (let i = 0; i < 5; i++) pulseAgentBoard(store, adopted, at(40 + i));
+    next.close();
+    log.close();
+    expect(plan()).toEqual([{ text: "Second", status: "done" }, { text: "Third", status: "active" }]);
+  });
+
+  test("a final recovery pulse drains complete records beyond a beat", () => {
+    const { run, log } = startLog();
+    log.close();
+    const file = liveLogPath(dir, run);
+    const say = JSON.stringify({ k: "say", at: T0.toISOString(), t: ["a".repeat(1000)] });
+    const last = JSON.stringify({ k: "step", kind: "plan", id: "s9", at: at(20).toISOString(), checklist: [{ text: "Finish", status: "done" }] });
+    appendFileSync(file, (say + "\n").repeat(700) + last + "\n");
+    const restarted = state(run);
+    expect(open(restarted)).toBeNull();
+    pulseAgentBoard(store, restarted, at(30), true);
+    expect(plan()).toEqual([{ text: "Finish", status: "done" }]);
+    expect(store.handle.prepare("SELECT live_offset FROM agent_now").get()?.["live_offset"]).toBe(readFileSync(file).length);
+  });
+
+  test("a superseded host cannot repaint a later adoption", () => {
+    const { run, log } = startLog();
+    log.close();
+    const first = open(state(run), true);
+    const last = open(state(run), true);
+    last.observe(call("c", "TaskCreate", { subject: "Third", taskId: "API_TOKEN=fake-only" }));
+    last.close();
+    first.observe(call("d", "TaskUpdate", { taskId: "1", status: "deleted" }));
+    first.close();
+    expect(plan()?.map(item => item.text)).toEqual(["First", "Second", "Third"]);
+    expect(store.handle.prepare("SELECT live_cursor FROM agent_now").get()?.["live_cursor"]).not.toContain("fake-only");
+  });
+
+  test.each(["missing", "replaced", "damaged cursor"])("%s cannot erase the adopted stream", damage => {
+    const { log, run } = startLog();
+    log.close();
+    const path = liveLogPath(dir, run);
+    if (damage === "missing") renameSync(path, path + ".old");
+    if (damage === "damaged cursor") store.handle.exec("UPDATE agent_now SET live_cursor='{'");
+    const s = state(run), next = open(s, true);
+    expect(next).not.toBeNull();
+    next.observe(call("new", "TodoWrite", { todos: [{ content: "New work", status: "in_progress" }] }));
+    next.observe(call("read", "Read", { file_path: join(dir, "clock.ts") }));
+    if (damage === "replaced") {
+      renameSync(path, path + ".old");
+      writeFileSync(path, readFileSync(path + ".old"));
+    }
+    pulseAgentBoard(store, s, at(30));
+    pulseAgentBoard(store, state(run), at(40));
+    next.close();
+    expect(plan()).toEqual([{ text: "New work", status: "active" }]);
+    expect(agentNowForTask(store, taskRef)?.stepText).toContain("clock.ts");
+  });
+
+  test.each(["planner", "scout", "builder"] as const)("%s records ACP steps and a plan without a Claude turn", role => {
+    const run = start("acp");
+    store.handle.prepare("UPDATE run SET role=? WHERE id=?").run(role, run);
+    let time = T0;
+    const log = builderLog(store, state(run), { base: dir, commands: false, clock: () => time }, false)!;
+    log.observe({ acp: { sessionUpdate: "plan", entries: [{ content: "Review timer", status: "in_progress" }] } });
+    time = at(STUCK_AFTER_MS + 1);
+    log.observe({ acp: { sessionUpdate: "tool_call", toolCallId: "t", kind: "edit", status: "completed" } });
+    expect(rowOf(run, time).group).toBe("working");
+    log.close();
+    expect(plan()).toEqual([{ text: "Review timer", status: "active" }]);
+    expect(agentNowForTask(store, taskRef)?.stepText).toContain("Edit");
   });
 });

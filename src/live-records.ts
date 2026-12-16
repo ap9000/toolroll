@@ -15,6 +15,8 @@
  */
 
 import { isAbsolute, relative, resolve, sep } from "node:path";
+import { progressWords, shorten } from "./activity-line.js";
+import { privateValue } from "./outbound-privacy.js";
 import { scanForSecrets } from "./evidence.js";
 import { topLevelEvent } from "./stream-scope.js";
 import { cleanTerminalLine } from "./terminal-text.js";
@@ -69,11 +71,12 @@ export const SOME_FILE = "a file";
  * credentials. Over-hiding is the accepted cost here — this is a display.
  */
 const LIVE_SECRET_SHAPES: readonly RegExp[] = [
-  /(?:^|[^A-Za-z0-9])[A-Za-z0-9_.-]*?(?:pass(?:word|wd)?|secret|token|api[_-]?key|authorization|auth|bearer|credentials?|private[_-]?key|session(?:[_-]?(?:id|key|token))?|cookie)["']?\s*[:=]\s*\S/i,
+  /(?:^|[^A-Za-z0-9])[A-Za-z0-9_.-]*?(?:pass(?:word|wd)?|secret|token|api[_-]?key|authorization|auth|basic|bearer|\bkey|credentials?|private[_-]?key|session(?:[_-]?(?:id|key|token))?|cookie)["']?\s*[:=]\s*\S/i,
   /\bauthorization\s*:/i,
-  /\b(?:bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}/i,
+  /\beyJ[\w-]*\.[\w-]+\.[\w-]+/,
+  /\bbearer\s+\S+|\bbasic\s+[A-Za-z0-9._~+/=-]{8,}/i,
   /\b[a-z][a-z0-9+.-]*:\/\/[^\s/@]+@/i,
-  /[?&](?:access_token|token|key|api_key|apikey|secret|sig|signature|password|pwd|auth|code)=[^&\s]+/i,
+  /[?&#](?:access_token|token|key|api_key|apikey|secret|sig|signature|password|pwd|auth|code)=[^&\s]+/i,
 ];
 
 /** A line that is only a long run of mixed-case base64 — a key body whose BEGIN line was elsewhere (a hash is not). */
@@ -85,7 +88,7 @@ function keyBodyShaped(line: string): boolean {
 /** Whether a line looks like it carries a credential (best effort). */
 export function liveSecretHit(line: string): boolean {
   if (scanForSecrets(line).length > 0) return true;
-  return keyBodyShaped(line) || LIVE_SECRET_SHAPES.some(shape => shape.test(line));
+  return reduceForm(line).match(KEY_MARKERS) !== null || keyBodyShaped(line) || LIVE_SECRET_SHAPES.some(shape => shape.test(line));
 }
 
 /** Controls, ANSI escapes and bidi overrides out; tabs to spaces (terminal-text.ts, the one sanitizer). */
@@ -213,8 +216,8 @@ export function liveLine(raw: string, cap = LINE_CAP): string {
 function liveTarget(raw: string, cap: number): string | null {
   const clean = cleanLiveText(raw).trim();
   if (clean === "") return null;
-  if (liveSecretHit(raw) || liveSecretHit(clean)) return HIDDEN_TARGET;
-  return capLive(clean, cap);
+  const safe = safeProgress(raw, true, cap);
+  return safe ? capLive(safe, cap) : HIDDEN_TARGET;
 }
 
 /**
@@ -353,9 +356,8 @@ function liveCommand(given: unknown): string | null {
   if (typeof text !== "string") return null;
   const lines = unwrapShell(text).split(/\r?\n/).filter(one => one.trim() !== "");
   if (lines.length === 0) return null;
-  if (lines.some(one => liveSecretHit(one))) return HIDDEN_TARGET;
-  const first = liveTarget(lines[0]!, COMMAND_CAP);
-  if (first === null || first === HIDDEN_TARGET) return first;
+  if (liveSecretHit(text) || lines.some(one => liveSecretHit(one) || liveSecretHit(cleanLiveText(one)))) return HIDDEN_TARGET;
+  const first = capLive(cleanLiveText(lines[0]!).trim(), COMMAND_CAP);
   return lines.length > 1 && !first.endsWith("…") ? `${first} …` : first;
 }
 
@@ -370,9 +372,44 @@ function liveHost(given: unknown): string | null {
   }
 }
 
-const short = (given: unknown): string | null => (typeof given === "string" ? liveTarget(given.split(/\r?\n/)[0] ?? "", SHORT_CAP) : null);
+const short = (given: unknown): string | null => typeof given === "string" && given.trim()
+  ? safeProgress(given, true) || HIDDEN_TARGET : null;
 
-const CHECKLIST_CAP = 12;
+/** Look for shell syntax and invocations. English verbs also used as tools need an argument that fits the tool. */
+function commandShaped(line: string): boolean {
+  if (/`|\$[({A-Za-z_]|(?:^|\s)(?:[A-Za-z_]\w*=\S|--?[a-z]|\.{1,2}\/)|&&|\|/i.test(line)) return true;
+  // Keep a prose arrow, a price comparison and title-case menu paths.
+  const operators = line.replace(/ -> | < \$\d|^[A-Z][a-z]+ [A-Z][a-z]+ > [A-Z][a-z]+$/g, " ");
+  if (/[<>]|^\w+[;&] \w+$/.test(operators)) return true;
+  return line.split(/[;&:]/).some(part => {
+    const call = part.trim().replace(/^(?:item )?\d+(?:\/| of )\d+ /i, "")
+      .replace(/^(?:please )?(?:run(?:ning)?|try|using|searching for|reading|editing|looking up|asked a helper to|\$) /i, "");
+    return /^\/[^/]/.test(call) || /^(?:bash|zsh|sh|sudo|echo|curl|wget|printf|rm|ls|grep|rg|sed|awk|npm|npx|yarn|pnpm|bun|python3?|cargo|vitest|pytest) \S/i.test(call)
+      || /^git (?:add|bisect|branch|checkout|cherry-pick|clone|commit|diff|fetch|log|merge|pull|push|rebase|reset|restore|rev-parse|show|stash|status|switch|tag)\b/i.test(call)
+      || /^(?:make (?:all|build|check|clean|deploy|install|test)(?:$| [./])|go (?:build|fmt|get|install|mod|run|test|vet)\b|swift (?:build|package|run|test)\b)/i.test(call)
+      || /^(?:docker (?:build|compose|exec|images|logs|ps|pull|push|run|stop)|node (?:run|\S+\.[cm]?js)|(?:cat|find) (?:[./]\S*|\S+\.\w+|\S+$))(?=\s|$)/i.test(call);
+  });
+}
+
+export function safeProgress(raw: unknown, commands = false, cap = SHORT_CAP): string {
+  if (typeof raw !== "string" || !raw) return "";
+  const unsafe = (text: string) => privateValue(text) || liveSecretHit(text);
+  const hidden = (text: string) => !commands && commandShaped(text.trim().replace(/\s+/g, " "));
+  if (unsafe(raw)) return "";
+  for (const row of raw.split(/[\r\n]/)) {
+    if (row !== raw && unsafe(row)) return "";
+    for (const part of row.split("·")) {
+      const clean = cleanLiveText(part);
+      if ((part !== row && unsafe(part)) || (clean !== part && unsafe(clean)) || hidden(clean)) return "";
+    }
+  }
+  const line = progressWords(cleanLiveText(raw.replace(/\s+/g, " ")).trim());
+  if (!line || (line !== raw && (unsafe(line) || line.split("·").some(hidden)))) return "";
+  if (/\[(?:hidden|a (?:line|key block) was hidden|a credential-shaped line was redacted|sensitive text hidden)\]/i.test(line)) return "";
+  return shorten(line, cap);
+}
+
+export const CHECKLIST_CAP = 12;
 
 function normalizeChecklistStatus(raw: unknown): LiveChecklistStatus {
   const s = typeof raw === "string" ? raw.trim().toLowerCase() : "";
@@ -382,39 +419,19 @@ function normalizeChecklistStatus(raw: unknown): LiveChecklistStatus {
 }
 
 /** Extracts a sanitized, bounded checklist from Claude TodoWrite/TaskUpdate or Codex plan updates. */
-export function extractChecklistItems(input: Record<string, unknown>): LiveChecklistItem[] {
-  const rawList = Array.isArray(input["todos"])
-    ? input["todos"]
-    : Array.isArray(input["plan"])
-      ? input["plan"]
-      : Array.isArray(input["items"])
-        ? input["items"]
-        : Array.isArray(input["steps"])
-          ? input["steps"]
-          : null;
-  if (rawList !== null) {
-    const items: LiveChecklistItem[] = [];
-    for (const entry of rawList) {
-      if (items.length >= CHECKLIST_CAP) break;
-      const rec = object(entry);
-      if (rec === null) continue;
-      const status = normalizeChecklistStatus(rec["status"]);
-      const rawText = status === "active" && typeof rec["activeForm"] === "string" && rec["activeForm"].trim() !== ""
-        ? rec["activeForm"]
-        : rec["content"] ?? rec["step"] ?? rec["title"] ?? rec["subject"] ?? rec["text"];
-      const cleaned = short(rawText);
-      if (cleaned !== null && cleaned !== "") {
-        items.push({ text: cleaned, status });
-      }
-    }
-    return items;
+export function extractChecklistItems(input: Record<string, unknown>, commands = false): LiveChecklistItem[] {
+  const entries = [input["todos"], input["plan"], input["items"], input["steps"]].find(Array.isArray) ?? [input];
+  const items: LiveChecklistItem[] = [];
+  for (const entry of entries) {
+    if (items.length >= CHECKLIST_CAP) break;
+    const rec = object(entry);
+    if (!rec) continue;
+    const status = normalizeChecklistStatus(rec["completed"] === true ? "done" : rec["status"]);
+    const text = status === "active" && typeof rec["activeForm"] === "string" && rec["activeForm"].trim()
+      ? rec["activeForm"] : rec["content"] ?? rec["step"] ?? rec["title"] ?? rec["subject"] ?? rec["text"];
+    if (typeof text === "string" && text.trim()) items.push({ text: safeProgress(text, commands) || "Plan item", status });
   }
-  // Single-item TaskCreate / TaskUpdate
-  const single = short(input["activeForm"] ?? input["subject"] ?? input["title"] ?? input["content"]);
-  if (single !== null && single !== "") {
-    return [{ text: single, status: normalizeChecklistStatus(input["status"]) }];
-  }
-  return [];
+  return items;
 }
 
 function checklistTarget(items: readonly LiveChecklistItem[]): string | null {
@@ -426,10 +443,10 @@ function checklistTarget(items: readonly LiveChecklistItem[]): string | null {
 }
 
 /** Claude tools: our kind, and whether it is a command. */
-const CLAUDE_KINDS: ReadonlyMap<string, LiveActivityKind> = new Map([
+export const CLAUDE_KINDS: ReadonlyMap<string, LiveActivityKind> = new Map([
   ["Edit", "edit"], ["Write", "edit"], ["MultiEdit", "edit"], ["NotebookEdit", "edit"],
   ["Bash", "command"], ["Read", "read"], ["LS", "read"], ["Glob", "search"], ["Grep", "search"],
-  ["WebFetch", "lookup"], ["WebSearch", "lookup"], ["TodoWrite", "plan"], ["TaskCreate", "plan"], ["TaskUpdate", "plan"], ["Task", "delegate"],
+  ["WebFetch", "lookup"], ["WebSearch", "lookup"], ["TodoWrite", "plan"], ["TaskCreate", "plan"], ["TaskUpdate", "plan"], ["Task", "delegate"], ["Agent", "delegate"],
 ]);
 
 function claudeTarget(name: string, input: Record<string, unknown>, base: string | null, commands: boolean): string | null {
@@ -444,10 +461,8 @@ function claudeTarget(name: string, input: Record<string, unknown>, base: string
       return liveHost(input["url"]);
     case "WebSearch":
       return short(input["query"]);
-    case "Task":
+    case "Task": case "Agent":
       return short(input["description"]);
-    case "TodoWrite": case "TaskCreate": case "TaskUpdate":
-      return checklistTarget(extractChecklistItems(input));
     case "Bash":
       return commands ? liveCommand(input["command"]) : null;
     default:
@@ -458,6 +473,7 @@ function claudeTarget(name: string, input: Record<string, unknown>, base: string
 /* ---------- the recorder ---------- */
 
 export type LiveRecorderOptions = {
+  tasks?: { items: LiveChecklistItem[]; ids: Map<string, LiveChecklistItem> };
   /** The run's own checkout; null when it has none (every path is "a file"). */
   base: string | null;
   /** The project's "Show commands in the live view" setting, read at open. */
@@ -492,6 +508,21 @@ function resultText(content: unknown): string {
     .join("\n");
 }
 
+function taskId(input: Record<string, unknown>): string | null {
+  const id = input["taskId"] ?? input["task_id"] ?? input["id"];
+  if (typeof id === "number" && Number.isSafeInteger(id)) return String(id);
+  return safeProgress(id, false, 200) === id ? providerId(id) : null;
+}
+
+function createdId(content: unknown): string | null {
+  const text = resultText(content);
+  let data = object(content);
+  if (text.length <= LIVE_RECORD_CAP && text.trimStart().startsWith("{")) {
+    try { data = object(JSON.parse(text)); } catch { return null; }
+  }
+  return data ? taskId(object(data["task"]) ?? data) : /\bTask #(\d+) created\b/i.exec(text)?.[1] ?? null;
+}
+
 export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
   // The settings are read once, here: nothing the caller (or a callback) changes later reaches the recording.
   const options: Readonly<LiveRecorderOptions> = Object.freeze({ base: given.base, commands: given.commands === true });
@@ -501,7 +532,37 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
   /** A key block the agent began in one message stays hidden through the next, until it ends or a new session starts. */
   const keyState: KeyState = given.keyState ?? { inKey: false };
   /** Provider call id → our step, while it is open. */
-  const open = new Map<string, { id: string; kind: LiveActivityKind }>();
+  const open = new Map<string, { id: string; kind: LiveActivityKind; created?: LiveChecklistItem }>();
+  const plan = given.tasks?.items ?? [];
+  const ids = given.tasks?.ids ?? new Map<string, LiveChecklistItem>();
+  const updatePlan = (name: string, input: Record<string, unknown>, call: string | null) => {
+    const items = extractChecklistItems(input, options.commands);
+    const [item] = items;
+    const id = taskId(input);
+    if (name === "TodoWrite") {
+      ids.clear();
+      plan.splice(0, plan.length, ...items);
+    } else if (name === "TaskCreate" && item && plan.length < CHECKLIST_CAP && !(id && ids.has(id))) {
+      plan.push(item);
+      if (id) ids.set(id, item);
+      else if (call) {
+        const step = open.get(call);
+        if (step) step.created = item;
+      }
+    } else if (name === "TaskUpdate" && id) {
+      const old = ids.get(id);
+      if (!old) return;
+      if (String(input["status"]).trim().toLowerCase() === "deleted") {
+        for (const [key, item] of ids) if (item === old) ids.delete(key);
+        const index = plan.indexOf(old);
+        if (index >= 0) plan.splice(index, 1);
+      } else {
+        if (item) old.text = item.text;
+        if (input["status"] !== undefined) old.status = normalizeChecklistStatus(input["status"]);
+      }
+    }
+    return plan.map(one => ({ ...one }));
+  };
 
   const stamp = (): string => clock().toISOString();
   const closeAll = (at: string): LiveRecord[] => {
@@ -518,14 +579,15 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
   ): LiveRecord[] => {
     if (call !== null && open.has(call)) return []; // a duplicate open is ignored
     const id = `s${++sequence}`;
-    const keyed = keyedTarget(target, keyState);
+    const keyed = keyedTarget(!options.commands && target && !safeProgress(target) ? HIDDEN_TARGET : target, keyState);
+    if (checklist) { ids.clear(); plan.splice(0, plan.length, ...checklist); }
     const step: LiveRecord = {
       k: "step",
       at,
       id,
       kind,
       ...(keyed === null ? {} : { target: keyed }),
-      ...(checklist && checklist.length > 0 ? { checklist } : {}),
+      ...(checklist ? { checklist } : {}),
     };
     // Detached: called with no receiver, so it never sees (or changes) the settings above.
     try { if (notifyStep !== undefined) notifyStep(call, id, keyed); } catch { /* observation only */ }
@@ -570,13 +632,27 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
         const name = typeof block["name"] === "string" ? block["name"] : "";
         const kind = CLAUDE_KINDS.get(name) ?? "tool";
         const input = object(block["input"]) ?? {};
-        const checklist = kind === "plan" ? extractChecklistItems(input) : undefined;
-        records.push(...openStep(at, providerId(block["id"]), kind, claudeTarget(name, input, options.base, options.commands), checklist));
+        const call = providerId(block["id"]);
+        const steps = openStep(at, call, kind, claudeTarget(name, input, options.base, options.commands));
+        const first = steps[0];
+        if (kind === "plan" && first?.k === "step") {
+          const items = updatePlan(name, input, call);
+          if (items) {
+            first.checklist = items;
+            const target = keyedTarget(checklistTarget(items), keyState);
+            if (target) first.target = target;
+          }
+        }
+        records.push(...steps);
       } else if (type === "user" && block["type"] === "tool_result") {
         const call = providerId(block["tool_use_id"]);
         const step = call === null ? undefined : open.get(call);
         if (step === undefined) continue; // a close for an unknown id is dropped
         open.delete(call!);
+        if (step.created && plan.includes(step.created) && block["is_error"] !== true) {
+          const id = createdId(event["tool_use_result"]) ?? createdId(block["content"]);
+          if (id && !ids.has(id)) ids.set(id, step.created);
+        }
         const out = options.commands && step.kind === "command" ? liveOutput(resultText(block["content"]), keyState) : [];
         records.push({ k: "done", at, id: step.id, ok: block["is_error"] !== true, ...(out.length > 0 ? { out } : {}) });
       }
@@ -594,7 +670,7 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
         return short(item["query"]);
       case "todo_list":
       case "plan_update":
-        return checklistTarget(extractChecklistItems(item));
+        return checklistTarget(extractChecklistItems(item, options.commands));
       case "file_change": {
         const changes = Array.isArray(item["changes"]) ? item["changes"].map(object).filter(one => one !== null) : [];
         const first = changes.length === 0 ? null : livePath(options.base, changes[0]!["path"]);
@@ -606,7 +682,8 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
     }
   };
   const codexChecklist = (item: Record<string, unknown>): LiveChecklistItem[] | undefined =>
-    item["type"] === "todo_list" || item["type"] === "plan_update" ? extractChecklistItems(item) : undefined;
+    (item["type"] === "todo_list" || item["type"] === "plan_update") && ["items", "steps", "plan", "todos"].some(key => Array.isArray(item[key]))
+      ? extractChecklistItems(item, options.commands) : undefined;
   const codexOk = (item: Record<string, unknown>): boolean | null => {
     if (item["type"] === "command_execution") {
       const code = item["exit_code"];
@@ -628,6 +705,15 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
     if (kind === null) return [];
     const call = providerId(item["id"]);
     if (type === "item.started") return openStep(at, call, kind, codexTarget(item), codexChecklist(item));
+    if (kind === "plan" && (type === "item.updated" || (type === "item.completed" && call && open.has(call)))) {
+      const changed = openStep(at, null, kind, codexTarget(item), codexChecklist(item));
+      if (type === "item.completed" && call) {
+        const started = open.get(call)!;
+        open.delete(call);
+        changed.push({ k: "done", at, id: started.id, ok: codexOk(item) });
+      }
+      return changed;
+    }
     if (type !== "item.completed") return [];
     const records: LiveRecord[] = [];
     let step = call === null ? undefined : open.get(call);
@@ -791,6 +877,10 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
     // a `key=` and the value still to come — is never split by one.
     // Anything else comes after the message's complete lines; an unfinished line waits for its end, whatever arrives.
     const records: LiveRecord[] = flushLines(at);
+    if (kind === "plan" && Array.isArray(update["entries"])) {
+      const items = extractChecklistItems({ items: update["entries"] }, options.commands);
+      return [...records, ...openStep(at, null, "plan", checklistTarget(items), items)];
+    }
     if (kind === "tool_call" || kind === "tool_call_update" || kind === "permission") acpSeparated = true;
     if (kind === "permission") {
       // A request's title is free text (a command, a path anywhere): only the answer is shown.
@@ -889,7 +979,7 @@ const strings = (value: unknown, max: number): string[] | null =>
  * every string redacted and cleaned again. Anything else is null — skipped,
  * never shown raw.
  */
-export function parseLiveRecord(line: string, keys: KeyState = { inKey: false }): LiveRecord | null {
+export function parseLiveRecord(line: string, keys: KeyState = { inKey: false }, commands = false): LiveRecord | null {
   if (line === "" || Buffer.byteLength(line, "utf8") > LIVE_RECORD_CAP) return null;
   let value: unknown;
   try {
@@ -915,7 +1005,9 @@ export function parseLiveRecord(line: string, keys: KeyState = { inKey: false })
       const id = record["id"], kind = record["kind"], target = record["target"];
       if (typeof id !== "string" || !STEP_ID.test(id) || typeof kind !== "string" || !KINDS.has(kind)) return null;
       if (target !== undefined && typeof target !== "string") return null;
-      const shown = target === undefined ? null : keyedTarget(target === HIDDEN_TARGET ? HIDDEN_TARGET : liveTarget(target, COMMAND_CAP + 4), keys);
+      // A captured shell command belongs only to the opted-in local transcript. The board keeps the kind alone.
+      const shown = target === undefined ? null : keyedTarget(kind === "command" ? liveLine(target, COMMAND_CAP + 4)
+        : safeProgress(target, commands, COMMAND_CAP + 4) || (kind === "plan" ? null : HIDDEN_TARGET), keys);
       let checklist: LiveChecklistItem[] | undefined;
       if (Array.isArray(record["checklist"])) {
         const items: LiveChecklistItem[] = [];
@@ -923,11 +1015,11 @@ export function parseLiveRecord(line: string, keys: KeyState = { inKey: false })
           if (items.length >= CHECKLIST_CAP) break;
           const entry = object(raw);
           if (entry === null || typeof entry["text"] !== "string") continue;
-          const cleaned = keyedTarget(liveTarget(entry["text"], SHORT_CAP), keys);
+          const cleaned = keyedTarget(entry["text"], keys);
           if (cleaned === null || cleaned === "") continue;
-          items.push({ text: cleaned, status: normalizeChecklistStatus(entry["status"]) });
+          items.push({ text: safeProgress(cleaned, commands) || "Plan item", status: normalizeChecklistStatus(entry["status"]) });
         }
-        if (items.length > 0) checklist = items;
+        if (items.length > 0 || record["checklist"].length === 0) checklist = items;
       }
       return {
         k: "step",
@@ -953,10 +1045,10 @@ export function parseLiveRecord(line: string, keys: KeyState = { inKey: false })
 }
 
 /** Complete file lines (a window's text) into records; bad lines are skipped. */
-export function parseLiveRecords(text: string, keys: KeyState = { inKey: false }): LiveRecord[] {
+export function parseLiveRecords(text: string, keys: KeyState = { inKey: false }, commands = false): LiveRecord[] {
   const records: LiveRecord[] = [];
   for (const line of text.split("\n")) {
-    const record = parseLiveRecord(line, keys);
+    const record = parseLiveRecord(line, keys, commands);
     if (record !== null) records.push(record);
   }
   return records;

@@ -15,15 +15,18 @@
  */
 
 import { randomBytes } from "node:crypto";
-import { closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, renameSync, unlinkSync, writeSync } from "node:fs";
+import { type BigIntStats, closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, renameSync, unlinkSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { scanForSecrets } from "./evidence.js";
-import { createLiveRecorder, parseLiveRecords, redactLiveLines, projectLiveText, serializeLiveRecord, type KeyState, type LiveActivityKind, type LiveRecord, type LiveRecorderOptions } from "./live-records.js";
+import { CLAUDE_KINDS, HIDDEN_TARGET, safeProgress, createLiveRecorder, parseLiveRecords, redactLiveLines, projectLiveText, serializeLiveRecord, type KeyState, type LiveActivityKind, type LiveRecord, type LiveRecorderOptions } from "./live-records.js";
 import { childLogWriter, createChildRecorder } from "./live-children.js";
 import { topLevelEvent } from "./stream-scope.js";
 
 const LIVE_LINE_CAP = 2 * 1024;
 export const LIVE_FILE_CAP = 4 * 1024 * 1024;
+
+// Linux can reuse an inode immediately. Include the birth time to distinguish a replacement.
+const generationOf = (stat: BigIntStats, format: LiveFormat) => `${format}:${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
 const LIVE_REDACTED_LINE = "[a credential-shaped line was redacted]";
 /** Finalized runs keep their live file this long for the final drain. */
 export const LIVE_RETAIN_MS = 24 * 60 * 60 * 1000;
@@ -58,23 +61,7 @@ export function legacyLiveLogPath(root: string, runId: number): string {
 
 export { LIVE_ACTIVITY_KINDS, type LiveActivityKind } from "./live-records.js";
 
-/** The activity line's kinds for known Claude tools (task-activity.ts). */
-const TOOL_KINDS: ReadonlyMap<string, LiveActivityKind> = new Map([
-  ["Edit", "edit"],
-  ["Write", "edit"],
-  ["MultiEdit", "edit"],
-  ["NotebookEdit", "edit"],
-  ["Bash", "command"],
-  ["Read", "read"],
-  ["Glob", "search"],
-  ["Grep", "search"],
-  ["LS", "read"],
-  ["WebFetch", "lookup"],
-  ["WebSearch", "lookup"],
-  ["TodoWrite", "plan"],
-  ["Task", "delegate"],
-]);
-const toolKind = (name: unknown): LiveActivityKind => TOOL_KINDS.get(typeof name === "string" ? name : "") ?? "tool";
+const toolKind = (name: unknown): LiveActivityKind => CLAUDE_KINDS.get(typeof name === "string" ? name : "") ?? "tool";
 
 /**
  * What one stream event says the agent just did, as one fixed kind: the
@@ -150,7 +137,8 @@ export type LiveLog = {
  * commands (read once, here). Returns null on any failure: no live view is
  * ever worth a build.
  */
-export function openLiveLog(root: string, runId: number, options: Partial<LiveRecorderOptions> = {}): LiveLog | null {
+export function openLiveLog(root: string, runId: number, options: Partial<LiveRecorderOptions> = {},
+  observed?: (records: LiveRecord[], offset: number, generation: string, final?: boolean) => void): LiveLog | null {
   let fd: number;
   try {
     mkdirSync(liveDir(root), { recursive: true, mode: 0o700 });
@@ -166,7 +154,10 @@ export function openLiveLog(root: string, runId: number, options: Partial<LiveRe
   // The run's subagents go to their own file (live-children.ts), under the same captured answer; this file is unchanged
   // (the recorder only tells the subagents' side which step it wrote for each delegation).
   const children = createChildRecorder(recorderOptions);
-  const recorder = createLiveRecorder({ ...recorderOptions, onStep: children.parentStep });
+  let generation: string;
+  try { generation = generationOf(fstatSync(fd, { bigint: true }), "records"); }
+  catch { try { closeSync(fd); } catch { /* already gone */ } return null; }
+  const recorder = createLiveRecorder({ ...recorderOptions, ...(options.keyState ? { keyState: options.keyState } : {}), ...(options.tasks ? { tasks: options.tasks } : {}), onStep: children.parentStep });
   const childLog = childLogWriter(root, runId);
   let written = 0;
   let capped = false;
@@ -180,15 +171,14 @@ export function openLiveLog(root: string, runId: number, options: Partial<LiveRe
     if (written + payload.length + Buffer.byteLength(capLine, "utf8") > LIVE_FILE_CAP) {
       capped = true;
       try {
-        writeSync(fd, capLine);
+        written += writeSync(fd, capLine);
       } catch {
         // Nothing to do: the file simply ends early.
       }
       return;
     }
     try {
-      writeSync(fd, payload);
-      written += payload.length;
+      written += writeSync(fd, payload);
     } catch {
       closed = true; // a broken descriptor never breaks the run
       try {
@@ -205,6 +195,7 @@ export function openLiveLog(root: string, runId: number, options: Partial<LiveRe
       try {
         const mine = recorder.observe(event);
         for (const record of mine) append(record);
+        observed?.(mine, written, generation);
         if (!closed) { const before = childLog.due() ? children.checkpoint() : null; childLog.append(children.observe(event), before); }
       } catch {
         // Recording is observational; a malformed event records nothing.
@@ -213,7 +204,9 @@ export function openLiveLog(root: string, runId: number, options: Partial<LiveRe
     close(): void {
       if (closed) return;
       try {
-        for (const record of recorder.end()) append(record);
+        const final = recorder.end();
+        for (const record of final) append(record);
+        observed?.(final, written, generation, true);
       } catch {
         // the steps simply stay open in the file
       }
@@ -284,7 +277,7 @@ function cutLine(format: LiveFormat): string {
  * `allowTail` (the final drain) returns the unterminated tail after
  * finalization. Legacy text is cleaned again on the way out.
  */
-export function readLiveWindow(root: string, runId: number, from: number, allowTail = false): LiveWindowRead {
+export function readLiveWindow(root: string, runId: number, from: number, allowTail = false, skipScan = SKIP_SCAN): LiveWindowRead {
   if (!Number.isSafeInteger(from) || from < 0) return { ok: false, reason: "unreadable" };
   if (!liveDirIsReal(root)) return { ok: false, reason: "missing" };
   let format: LiveFormat = "records";
@@ -299,8 +292,7 @@ export function readLiveWindow(root: string, runId: number, from: number, allowT
   try {
     const stat = fstatSync(fd, { bigint: true });
     if (!stat.isFile()) return { ok: false, reason: "unreadable" };
-    // Linux hands a removed file's inode straight to the next one made, so the birth time (ns) tells them apart too.
-    const gen = `${format}:${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+    const gen = generationOf(stat, format);
     const size = Number(stat.size);
     if (size < from) return { ok: false, reason: "replaced" };
     const want = Math.min(size - from, READ_WINDOW + READ_LOOKAHEAD);
@@ -328,7 +320,7 @@ export function readLiveWindow(root: string, runId: number, from: number, allowT
       // A whole window without an end of line: skip through its end (bounded), never stall on it.
       if (offset === READ_WINDOW + READ_LOOKAHEAD) {
         const scan = Buffer.alloc(64 * 1024);
-        const limit = Math.min(size, from + SKIP_SCAN);
+        const limit = Math.min(size, from + skipScan);
         let at = from + offset;
         while (at < limit) {
           const read = readSync(fd, scan, 0, Math.min(scan.length, limit - at), at);
@@ -339,7 +331,7 @@ export function readLiveWindow(root: string, runId: number, from: number, allowT
         }
         // No end within reach. A finished run's drain, or a line longer than any read looks, is cut where the
         // look stopped, so reading always moves on; a live run's line may still be being written, so it waits.
-        if (allowTail || at >= from + SKIP_SCAN) return { ok: true, text: cutLine(format), nextOffset: at, eof: at >= size, format, gen };
+        if (allowTail || at >= from + skipScan) return { ok: true, text: cutLine(format), nextOffset: at, eof: at >= size, format, gen };
         return { ok: true, text: "", nextOffset: from, eof: false, format, gen };
       }
       return out("", from, eofReached && offset === 0);
@@ -357,14 +349,14 @@ export function readLiveWindow(root: string, runId: number, from: number, allowT
 /** A window's complete lines as the plain words the run page and `toolroll peek` show, whatever its format. `commands` is
  * the run's own captured answer (store.ts runLiveCommands), never the file's say. */
 export function liveWindowLines(read: { text: string; format: LiveFormat }, commands: boolean, keys: KeyState = { inKey: false }): string[] {
-  if (read.format === "records") return projectLiveText(withholdCommands(parseLiveRecords(read.text, keys), commands));
+  if (read.format === "records") return projectLiveText(withholdCommands(parseLiveRecords(read.text, keys, commands), commands));
   return cleanLegacy(read.text, keys).split("\n").filter(one => one !== "");
 }
 
 /** A window as records, whatever its format: an older plain file's lines become the agent's words. Command text and
  * output show only when the run's own captured answer (`commands`) is on. */
 export function liveWindowRecords(read: { text: string; format: LiveFormat }, commands: boolean, keys: KeyState = { inKey: false }): LiveRecord[] {
-  if (read.format === "records") return withholdCommands(parseLiveRecords(read.text, keys), commands);
+  if (read.format === "records") return withholdCommands(parseLiveRecords(read.text, keys, commands), commands);
   return cleanLegacy(read.text, keys).split("\n").filter(one => one !== "").map(line => ({ k: "say" as const, at: "", t: [line] }));
 }
 
@@ -377,7 +369,7 @@ export function withholdCommands(records: LiveRecord[], commands: boolean): Live
   if (commands) return records;
   return records.map(record => {
     if (record.k === "open") return record.detail === "base" ? record : { ...record, detail: "base" as const };
-    if (record.k === "step" && record.kind === "command" && record.target !== undefined) { const { target: _target, ...rest } = record; return rest; }
+    if (record.k === "step" && record.target !== undefined && (record.kind === "command" || (record.target !== HIDDEN_TARGET && !safeProgress(record.target)))) { const { target: _target, ...rest } = record; return rest; }
     if (record.k === "done" && record.out !== undefined) { const { out: _out, ...rest } = record; return rest; }
     return record;
   });
