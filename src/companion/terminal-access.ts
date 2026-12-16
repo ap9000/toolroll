@@ -3,6 +3,7 @@ import { realpathSync, statSync } from "node:fs";
 import { canvasProjectId } from "../canvas-reads.js";
 import { deviceActors } from "../engine-service.js";
 import type { TerminalHost, TerminalSummary } from "../live-terminal.js";
+import { ALL_PROJECTS, isLevel, projectGrant, widens, type Grant, type GrantOption, type Level } from "../terminal-grants.js";
 import { projectName } from "../project.js";
 import { terminalAdmission } from "../server/terminal-admission.js";
 import type { ServerRuntime } from "../server/runtime.js";
@@ -24,10 +25,8 @@ export function requireTerminal(ok: unknown, code?: string): asserts ok {
   if (!ok) throw new TerminalRefusal(code);
 }
 
-type Level = "off" | "watch" | "control";
-export type GrantChange = {
-  device: string; project: string; principal: string; revision: number;
-  before: Level; previousRelay: string | null; level: Level; relay: string | null;
+export type GrantChange = Grant & Pick<GrantOption, "project" | "principal" | "revision" | "before" | "previousRelay"> & {
+  device: string; exceptions?: Record<string, unknown>;
 };
 
 export function terminalAccess(runtime: ServerRuntime, host: TerminalHost) {
@@ -47,7 +46,17 @@ export function terminalAccess(runtime: ServerRuntime, host: TerminalHost) {
     requireTerminal(setting?.["enabled"] === 1);
     const principal = digest([p.workspaceId, p.recoveryGeneration, p.accountName, account.generation, device.deviceId,
       device.phoneStaticPub.toString("hex"), device.createdAt]);
-    return { principal, generation: account.generation, relay: setting["hosted_relay"] };
+    const approvedRelay = typeof setting["hosted_relay"] === "string" ? setting["hosted_relay"] : null;
+    return { principal, generation: account.generation, approvedRelay };
+  }
+
+  function grant(device: string, id: string, principal: string) {
+    const row = db.prepare("SELECT * FROM terminal_grant WHERE device=? AND project=?").get(device, id);
+    const current = row?.["principal"] === principal;
+    // A stale explicit grant fails closed, even if the phone has a more permissive default.
+    const inherited = id !== ALL_PROJECTS && (!row || row["principal"] === "inherit");
+    return { inherited, revision: Number(row?.["revision"] ?? 0),
+      level: current ? row["level"] as Level : "off" as const, relay: current ? row["relay"] as string | null : null };
   }
 
   function project(p: PairedDevicePrincipal, id: string) {
@@ -58,34 +67,80 @@ export function terminalAccess(runtime: ServerRuntime, host: TerminalHost) {
       const stat = statSync(repo, { bigint: true });
       requireTerminal(stat.isDirectory());
       const principal = digest([c.principal, id, String(stat.dev), String(stat.ino)]);
-      const row = db.prepare("SELECT * FROM terminal_grant WHERE device=? AND project=?").get(p.deviceId, id);
-      const current = row?.["principal"] === principal;
-      const level = current ? row["level"] as Level : "off";
-      const relay = current ? row["relay"] as string | null : null;
+      const all = grant(p.deviceId, ALL_PROJECTS, c.principal);
+      const local = grant(p.deviceId, id, principal);
+      const { level, relay } = local.inherited ? all : local;
+      // Both counters only advance. The sum also preserves legacy retainRevision values.
       return { repo, id, name: projectName(repo), principal, generation: c.generation, level, relay,
-        approvedRelay: c.relay, revision: Number(row?.["revision"] ?? 0),
+        approvedRelay: c.approvedRelay, inherited: local.inherited, revision: all.revision + local.revision,
         mayStart: admission.startProof(p).ok };
     });
+  }
+
+  function review(p: PairedDevicePrincipal) {
+    const c = context(p);
+    const all = grant(p.deviceId, ALL_PROJECTS, c.principal);
+    const rows: GrantOption[] = actor.as(p, () => runtime.consoleProjects()).flatMap(repo => {
+      try {
+        const a = project(p, projectId(repo));
+        return [{ project: a.id, name: a.name, principal: a.principal, revision: a.revision, before: a.level,
+          previousRelay: a.relay, approvedRelay: a.approvedRelay, inherited: a.inherited }];
+      } catch { return []; }
+    });
+    // The single Save binds every exception's folder, revision, level, route and inheritance
+    // to the displayed review. Only the device principal is persisted for future projects.
+    const defaults: GrantOption = { project: ALL_PROJECTS, name: "All projects", inherited: false,
+      principal: digest([c.principal, c.approvedRelay, rows]), revision: all.revision,
+      before: all.level, previousRelay: all.relay, approvedRelay: c.approvedRelay };
+    return { defaults, rows, principal: c.principal };
   }
 
   // Called only from protected Mac settings. No phone route can write a grant.
   function change(p: PairedDevicePrincipal, edit: GrantChange, prove: (widening: boolean) => boolean) {
     const saved = store.transact(() => {
-      const current = project(p, edit.project);
-      requireTerminal(edit.device === p.deviceId && current.principal === edit.principal &&
-        current.revision === edit.revision && current.level === edit.before && current.relay === edit.previousRelay);
-      const rank = { off: 0, watch: 1, control: 2 };
-      requireTerminal(Object.hasOwn(rank, edit.level) && (edit.relay === null ||
+      const { defaults, rows, principal } = review(p);
+      const batch = edit.project === ALL_PROJECTS;
+      const current = batch ? defaults : rows.find(row => row.project === edit.project);
+      requireTerminal(current && edit.device === p.deviceId && current.principal === edit.principal &&
+        current.revision === edit.revision && current.before === edit.before && current.previousRelay === edit.previousRelay);
+      requireTerminal(isLevel(edit.level) && (edit.relay === null ||
         (edit.level !== "off" && typeof edit.relay === "string" && edit.relay === current.approvedRelay)));
-      const widening = rank[edit.level] > rank[current.level] || (edit.relay !== null && edit.relay !== current.relay);
+      const changes: { row: GrantOption; next: Grant; inherit: boolean }[] = [];
+      if (current.before !== edit.level || current.previousRelay !== edit.relay)
+        changes.push({ row: current, next: edit, inherit: false });
+      let widening = widens(current, edit);
+      if (batch) {
+        const choices = new Map(Object.entries(edit.exceptions ?? {}));
+        for (const row of rows) {
+          const original = row.inherited ? "inherit" : row.before;
+          const choice = choices.has(row.project) ? choices.get(row.project) : original;
+          requireTerminal(choice === "inherit" || isLevel(choice));
+          const next = projectGrant(row, choice, edit);
+          if (widens(row, next)) widening = true;
+          choices.delete(row.project);
+          const changed = choice !== original || (choice !== "inherit" && next.relay !== row.previousRelay);
+          if (changed) {
+            requireTerminal(choice === "inherit" || next.relay === null || next.relay === row.approvedRelay);
+            changes.push({ row, next, inherit: choice === "inherit" });
+          }
+        }
+        requireTerminal(!choices.size);
+      } else requireTerminal(edit.exceptions === undefined);
+      requireTerminal(changes.length);
       // A failed password attempt must commit its lockout accounting.
       if (!prove(widening)) return false;
-      db.prepare(`INSERT INTO terminal_grant VALUES (?,?,?,?,?,?)
-        ON CONFLICT(device,project) DO UPDATE SET principal=excluded.principal, level=excluded.level,
-        relay=excluded.relay, revision=excluded.revision`)
-        .run(p.deviceId, edit.project, current.principal, edit.level, edit.relay, current.revision + 1);
-      db.prepare("INSERT INTO terminal_audit VALUES (?,?,?,?,?,?,NULL,?)").run(p.accountName, p.deviceId,
-        edit.project, "grant", null, runtime.clock().getTime(), canonicalJson([current.level, current.relay, edit.level, edit.relay, current.revision + 1]));
+      for (const { row, next, inherit } of changes) {
+        // Keep a deny-only tombstone on removal so no earlier revision can ever match again.
+        const revision = row.revision - (row === defaults ? 0 : defaults.revision) + 1;
+        const owner = row === defaults ? principal : inherit ? "inherit" : row.principal;
+        db.prepare(`INSERT INTO terminal_grant VALUES (?,?,?,?,?,?)
+          ON CONFLICT(device,project) DO UPDATE SET principal=excluded.principal, level=excluded.level,
+          relay=excluded.relay, revision=excluded.revision`)
+          .run(p.deviceId, row.project, owner, inherit ? "off" : next.level, inherit ? null : next.relay, revision);
+        db.prepare("INSERT INTO terminal_audit VALUES (?,?,?,?,?,?,NULL,?)").run(p.accountName, p.deviceId,
+          row.project, "grant", null, runtime.clock().getTime(),
+          canonicalJson([row.before, row.previousRelay, next.level, next.relay, revision, inherit ? "inherit" : "set"]));
+      }
       return true;
     });
     requireTerminal(saved);
@@ -141,13 +196,8 @@ export function terminalAccess(runtime: ServerRuntime, host: TerminalHost) {
   }
 
   function options(p: PairedDevicePrincipal) {
-    return actor.as(p, () => runtime.consoleProjects()).flatMap(repo => {
-      try {
-        const a = project(p, projectId(repo));
-        return [{ project: a.id, name: a.name, principal: a.principal, revision: a.revision, before: a.level,
-          previousRelay: a.relay, approvedRelay: typeof a.approvedRelay === "string" ? a.approvedRelay : null }];
-      } catch { return []; }
-    });
+    const { defaults, rows } = review(p);
+    return [defaults, ...rows];
   }
   return { project, read, change, visible, list, task, policy, subscribe, options };
 }

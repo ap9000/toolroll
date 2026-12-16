@@ -19,7 +19,8 @@ import { createHash } from "node:crypto";
 import type { ServerResponse } from "node:http";
 import type { PhoneViewData } from "../browser/views/settings-types.js";
 import { rereadBrowser } from "./live.js";
-import { requireTerminal, type GrantChange, type TerminalAccess } from "../companion/terminal-access.js";
+import { isLevel } from "../terminal-grants.js";
+import { requireTerminal, TerminalRefusal, type GrantChange, type TerminalAccess } from "../companion/terminal-access.js";
 
 import type { PhoneAccess } from "../companion/access.js";
 import { loosens, phoneApprovalPolicyOf, phoneApprovalWords, setPhoneApprovalPolicy } from "../companion/passkey-gate.js";
@@ -379,8 +380,11 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
     const who = browserCaller(ctx.who);
     const local = deps.terminalSettings?.runtime.fromThisComputer(ctx.request) === true;
     if (ctx.url.searchParams.get("terminals") === "1") {
-      const rows = local ? listPhones(store, { accountName: who.name }, runtime.clock())
-        .flatMap(phone => phone.state === "retired" ? [] : terminalRows(who, phone.deviceId, phone.name)) : [];
+      const now = runtime.clock();
+      const rows = local ? listPhones(store, { accountName: who.name }, now)
+        .flatMap(phone => phone.state !== "active" ? [] : terminalRows(who, phone.deviceId, phone.name).map(row => ({
+          ...row, connection: phone.lastSeenAt === null ? "Never connected" : `Last connected ${relativeAge(phone.lastSeenAt, now)}`,
+        }))) : [];
       ctx.response.setHeader("Cache-Control", "no-store");
       return respond(ctx.response, 200, "application/json", JSON.stringify({ enabled: local && who.authority === "full" && store.isInstanceOperator(who.name), rows }));
     }
@@ -576,9 +580,14 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
   function terminalRows(who: CookieWho, deviceId: string, name: string) {
     const settings = deps.terminalSettings;
     if (!settings || who.authority !== "full" || !store.isInstanceOperator(who.name)) return [];
-    return settings.access.options(terminalPrincipal(who, deviceId)).map(item => ({
-      ...item, device: deviceId, deviceName: name, account: who.name,
-    }));
+    try {
+      return settings.access.options(terminalPrincipal(who, deviceId)).map(item => ({
+        ...item, device: deviceId, deviceName: name, account: who.name,
+      }));
+    } catch (error) {
+      if (error instanceof TerminalRefusal) return []; // Pairing unfinished or phone access off.
+      throw error;
+    }
   }
 
   async function terminalGrantAct(ctx: HandlerContext) {
@@ -599,15 +608,17 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
     try {
       const device = one("device"), project = one("project");
       const level = one("level"), relay = one("relay") || null;
-      requireTerminal(level === "off" || level === "watch" || level === "control");
+      const before = one("before"), revision = Number(one("revision"));
+      requireTerminal(isLevel(level) && isLevel(before) && Number.isSafeInteger(revision) && String(revision) === one("revision"));
       requireTerminal(form.getAll("password").length <= 1);
       const p = terminalPrincipal(who, device);
-      const current = settings.access.project(p, project);
-      requireTerminal(String(current.revision) === one("revision"));
-      const edit: GrantChange = { device, project, principal: one("principal"), revision: current.revision,
-        before: current.level, previousRelay: current.relay, level, relay };
-      requireTerminal(current.level === one("before") && current.relay === (one("previousRelay") || null) &&
-        (current.level !== level || current.relay !== relay));
+      const edit: GrantChange = { device, project, principal: one("principal"), revision,
+        before, previousRelay: one("previousRelay") || null, level, relay };
+      if (form.has("exceptions")) {
+        const choices = JSON.parse(one("exceptions"));
+        requireTerminal(choices && typeof choices === "object" && !Array.isArray(choices));
+        edit.exceptions = choices;
+      }
       settings.access.change(p, edit, widening => {
         const phone = listPhones(store, { accountName: who.name }, runtime.clock()).find(item => item.deviceId === device);
         if (!phone || phone.name !== one("deviceName") || who.name !== one("account") ||
@@ -616,9 +627,10 @@ export function createPhoneSettingsHandlers(runtime: Pick<ServerRuntime, "store"
         return !badPassword;
       });
     } catch {
-      return badPassword ? problem(403, passwordProblem(who)) : problem(409, "Terminal access changed. Review it again.");
+      return badPassword ? problem(403, hasPassword(who) ? "Check your Toolroll password and try again." : "Set a Toolroll password first.")
+        : problem(409, "Terminal access changed. Reload Phone settings and review your choices.");
     }
-    if (native) return respond(ctx.response, 200, "application/json", JSON.stringify({ saved: true }));
+    if (native) return respond(ctx.response, 200, "application/json", JSON.stringify({ saved: true, rows: terminalRows(who, one("device"), one("deviceName")) }));
     return redirect(ctx.response, "/settings/phone#phone-devices");
   }
 

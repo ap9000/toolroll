@@ -4,6 +4,12 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## Unreleased
+
+### Changed
+- **One terminal setting per iPhone.** In Settings → Phone → Terminals on your Mac, set access for all projects,
+  including new ones. Existing project settings stay in Exceptions.
+
 ## 0.9.188 — 2026-12-15
 
 See and steer every agent from a new Threads tab on iPhone, with live progress and clearer cards.

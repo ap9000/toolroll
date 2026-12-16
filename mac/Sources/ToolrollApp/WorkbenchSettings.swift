@@ -342,23 +342,21 @@ private struct PhoneAccessSettings: View {
                 if !access.enabled {
                     Text("Terminal access is unavailable on this Mac.")
                 } else if access.rows.isEmpty {
-                    Text("Pair your iPhone in the web console under Settings → Phone.")
+                    Text("Turn on phone access and pair your iPhone in the web console under Settings → Phone.")
                 } else {
                     let groups = Dictionary(grouping: access.rows, by: \.device)
                     ForEach(groups.keys.sorted(), id: \.self) { device in
-                        if let rows = groups[device], let first = rows.first {
-                            Section("Terminal access · \(first.deviceName)") {
-                                ForEach(rows) { row in
-                                    PhoneProjectGrant(client: client, row: row) { refresh = UUID() }
-                                }
+                        if let rows = groups[device], let all = rows.first(where: \.isDefault) {
+                            PhoneTerminalSettings(client: client, all: all, projects: rows.filter { !$0.isDefault }) {
+                                refresh = UUID()
                             }
+                            .id(all.id)
                         }
                     }
                 }
             } else { ProgressView() }
         }
         .task(id: refresh) {
-            access = nil
             failed = false
             do { access = try await client.phoneTerminalAccess() }
             catch { if !Task.isCancelled { failed = true } }
@@ -366,75 +364,144 @@ private struct PhoneAccessSettings: View {
     }
 }
 
-private struct PhoneProjectGrant: View {
+private struct PhoneTerminalSettings: View {
+    typealias Level = PhoneTerminalAccess.Level
+    typealias Row = PhoneTerminalAccess.Row
     let client: ToolrollClient
-    let row: PhoneTerminalAccess.Row
+    let all: Row
+    let projects: [Row]
     let reload: () -> Void
-    @State private var level: PhoneTerminalAccess.Level
+    @State private var level: Level
     @State private var relay: Bool
+    @State private var edits: [String: String] = [:]
     @State private var password = ""
     @State private var saving = false
     @State private var errorMessage: String?
 
-    init(client: ToolrollClient, row: PhoneTerminalAccess.Row, reload: @escaping () -> Void) {
+    init(client: ToolrollClient, all: Row, projects: [Row], reload: @escaping () -> Void) {
         self.client = client
-        self.row = row
+        self.all = all
+        self.projects = projects
         self.reload = reload
-        _level = State(initialValue: row.before)
-        _relay = State(initialValue: row.previousRelay != nil && row.previousRelay == row.approvedRelay)
+        _level = State(initialValue: all.before)
+        _relay = State(initialValue: all.previousRelay != nil && all.previousRelay == all.approvedRelay)
     }
 
-    private var route: String? { level == .off || !relay ? nil : row.approvedRelay }
+    private var wasAway: Bool { all.previousRelay != nil && all.previousRelay == all.approvedRelay }
+    private var route: String? { level == .off || !relay ? nil : all.approvedRelay }
+    private func original(_ row: Row) -> String { row.inherited ? "inherit" : row.before.rawValue }
+    private func choice(_ row: Row) -> String { edits[row.project] ?? original(row) }
+    private func effective(_ row: Row) -> (level: Level, relay: String?) {
+        guard let value = Level(rawValue: choice(row)) else { return (level, route) }
+        if value == .off { return (.off, nil) }
+        if level != .off { return (value, route) }
+        let keepRelay = !row.inherited && row.before != .off && row.previousRelay == row.approvedRelay
+        return (value, keepRelay ? row.previousRelay : nil)
+    }
     private var widening: Bool {
-        (row.before == .off && level != .off) || (row.before == .watch && level == .control) ||
-        (route != nil && route != row.previousRelay)
+        all.widens(to: level, relay: route) || projects.contains { row in
+            let next = effective(row)
+            return row.widens(to: next.level, relay: next.relay)
+        }
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Picker(row.name, selection: $level) {
-                ForEach(PhoneTerminalAccess.Level.allCases, id: \.self) { Text($0.label).tag($0) }
-            }
-            .onChange(of: level) { _, value in
-                password = ""
-                if value == .off { relay = false }
-            }
-            if level != .off, row.approvedRelay != nil {
-                Toggle("Allow relay access", isOn: $relay).onChange(of: relay) { password = "" }
-            }
-            if level != row.before || route != row.previousRelay {
-                Text("\(row.deviceName) · \(row.account) · \(row.name)").font(.headline)
-                Text("\(row.before.label)\(row.previousRelay.map { " via " + $0 } ?? "") → \(level.label)")
-                if level != .off {
-                    Text(route.map { "Direct and " + $0 } ?? "Direct only")
-                    Text("Terminal output can include secrets.")
+        let count = projects.filter { choice($0) != "inherit" }.count
+        Section {
+            LabeledContent {
+                Picker("All projects", selection: $level) {
+                    ForEach(Level.allCases, id: \.self) { Text($0.label).tag($0) }
                 }
-                if level == .control {
-                    Text("This phone can run commands in existing terminals as your Mac user. Commands can reach files outside the project.")
-                }
-                if widening { SecureField("Your Toolroll password", text: $password) }
-                if let errorMessage { Text(errorMessage).foregroundStyle(.secondary) }
-                HStack {
-                    Button("Cancel") { password = ""; reload() }
-                    Spacer()
-                    Button("Save changes") {
-                        guard !saving else { return }
-                        saving = true
-                        let secret = password
-                        password = ""
-                        Task {
-                            defer { saving = false }
-                            do {
-                                try await client.changePhoneTerminalAccess(row, level: level, relay: relay, password: secret)
-                                reload()
-                            } catch { errorMessage = "Couldn’t save changes. Check your password or cancel to refresh." }
+                .labelsHidden().pickerStyle(.segmented).fixedSize()
+            } label: {
+                Text("Terminals")
+                Text("All projects, including new ones")
+            }
+            if level != .off, all.approvedRelay != nil {
+                Toggle(isOn: $relay) {
+                    Text("Use away from home")
+                    Text("Works when your phone isn't on the same network.")
+                }.toggleStyle(.switch)
+            }
+            DisclosureGroup {
+                if projects.isEmpty { Text("No projects yet.").foregroundStyle(.secondary) }
+                ForEach(projects) { row in
+                    Picker(selection: Binding(get: { choice(row) }, set: { value in
+                        edits[row.project] = value == original(row) ? nil : value
+                    })) {
+                        Text("Same as all projects").tag("inherit")
+                        ForEach(Level.allCases, id: \.self) { Text($0.label).tag($0.rawValue) }
+                    } label: {
+                        Text(row.name).lineLimit(nil)
+                        if level == .off, effective(row).level != .off, all.approvedRelay != nil {
+                            Text(effective(row).relay == all.approvedRelay ? "Also away from home" : "Same network only")
                         }
                     }
-                    .disabled(widening && password.isEmpty)
                 }
+            } label: {
+                LabeledContent("Exceptions", value: count == 0 ? "None" : String(count))
+            }
+        } header: {
+            HStack {
+                Text(all.deviceName).font(.headline)
+                Spacer()
+                Text(all.connection).foregroundStyle(.secondary)
+            }
+        } footer: {
+            VStack(alignment: .leading, spacing: 12) {
+                if level == .control || projects.contains(where: { effective($0).level == .control }) {
+                    Text("This phone can run commands on your Mac as you, including outside project folders.")
+                } else if level == .watch || projects.contains(where: { effective($0).level == .watch }) {
+                    Text("Terminal output can include secrets.")
+                }
+                if level != all.before || relay != wasAway || !edits.isEmpty {
+                    if widening { SecureField("Your Toolroll password", text: $password).textFieldStyle(.roundedBorder) }
+                    if let errorMessage { Text(errorMessage) }
+                    HStack {
+                        Spacer()
+                        Button("Cancel") {
+                            level = all.before
+                            relay = wasAway
+                            edits = [:]
+                            password = ""
+                            if errorMessage != nil { reload() }
+                            errorMessage = nil
+                        }
+                        Button("Save", action: save).buttonStyle(.borderedProminent)
+                            .disabled(widening && password.isEmpty)
+                    }
+                }
+            }.fixedSize(horizontal: false, vertical: true)
+        }
+        .disabled(saving)
+        .onChange(of: level) { _, value in
+            if value == .off { relay = false }
+            resetProof()
+        }
+        .onChange(of: relay) { resetProof() }
+        .onChange(of: edits) { resetProof() }
+    }
+
+    private func resetProof() {
+        password = ""
+        errorMessage = nil
+    }
+
+    private func save() {
+        guard !saving else { return }
+        saving = true
+        let secret = password
+        resetProof()
+        Task {
+            defer { saving = false }
+            do {
+                try await client.changePhoneTerminalAccess(all, level: level, relay: relay, exceptions: edits, password: secret)
+                reload()
+            } catch ToolrollClientError.refused(let message) {
+                errorMessage = message
+            } catch {
+                errorMessage = "Couldn’t confirm the save. Cancel to reload Phone settings."
             }
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .disabled(saving)
     }
 }

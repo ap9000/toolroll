@@ -620,9 +620,9 @@ html:not(.k-js) .k-composer:focus-within, html.k-kbd .k-composer:focus-within { 
   .k-drawer { top: auto; left: 8px; right: 8px; bottom: 8px; width: auto; max-height: calc(100dvh - 16px); }
   .k-menu > button, .k-menu > a { min-height: 44px; font-size: 15px; }
   .k-frow { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 12px 0; }
-  .k-frow.inline { grid-template-columns: minmax(0, 1fr) auto; }
+  .k-frow.k-frow-inline { grid-template-columns: minmax(0, 1fr) auto; }
   .k-frow-c { justify-content: flex-start; }
-  .k-frow.inline .k-frow-c { justify-content: flex-end; }
+  .k-frow.k-frow-inline .k-frow-c { justify-content: flex-end; }
   .k-frow-c .k-input, .k-frow-c .k-selw { max-width: none; }
   .k-frow .k-err { text-align: left; }
   .k-frow-c .k-seg { width: 100%; }

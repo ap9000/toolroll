@@ -1,4 +1,5 @@
 import React, { useContext, useEffect, useState } from "react";
+import { ALL_PROJECTS, projectGrant, widens, type Choice, type Level } from "../../terminal-grants.js";
 import { RECOMMENDED_PLUGINS } from "../../recommended-plugins.js";
 import type { CheckAccess } from "../../check-access.js";
 import { signedIn } from "../../oauth-names.js";
@@ -23,6 +24,7 @@ import {
   KNote,
   KNotice,
   KRadios,
+  KSeg,
   KSelect,
   KSettingsShell,
   KSwitch,
@@ -3790,50 +3792,109 @@ export function SkillsPageView({ state }: { state: Extract<SettingsBrowserView, 
   );
 }
 
-const terminalLevels = [["off", "Off"], ["watch", "Watch"], ["control", "Watch and control"]] as const;
-const terminalWords = (level: string) => terminalLevels.find(([id]) => id === level)?.[1];
+const terminalLevels = [["off", "Off"], ["watch", "Watch only"], ["control", "Watch and control"]] as const;
+const originalChoice = (row: PhoneTerminalGrant) => row.inherited ? "inherit" : row.before;
 
-function TerminalPermission({ row }: { row: PhoneTerminalGrant }) {
-  const [level, setLevel] = useState(row.before);
-  const [relay, setRelay] = useState(row.previousRelay !== null && row.previousRelay === row.approvedRelay);
+function TerminalPermission({ initial }: { initial: readonly PhoneTerminalGrant[] }) {
+  const [rows, setRows] = useState(initial);
+  const all = rows.find(row => row.project === ALL_PROJECTS)!;
+  const [level, setLevel] = useState(all.before);
+  const wasAway = !!all.approvedRelay && all.previousRelay === all.approvedRelay;
+  const [relay, setRelay] = useState(wasAway);
+  const [edits, setEdits] = useState<Record<string, Choice>>({});
   const [password, setPassword] = useState("");
-  const route = level !== "off" && relay ? row.approvedRelay : null;
-  const wider = (row.before === "off" && level !== "off") || (row.before === "watch" && level === "control") ||
-    (route !== null && route !== row.previousRelay);
-  const changed = level !== row.before || route !== row.previousRelay;
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const next = { level, relay: level !== "off" && relay ? all.approvedRelay : null };
+  const projects = rows.filter(row => row !== all).map(row => {
+    const choice = edits[row.project] ?? originalChoice(row);
+    return { row, choice, grant: projectGrant(row, choice, next) };
+  });
+  const count = projects.filter(item => item.choice !== "inherit").length;
+  const wider = widens(all, next) || projects.some(item => widens(item.row, item.grant));
+  const changed = level !== all.before || relay !== wasAway || Object.keys(edits).length > 0;
+  const control = level === "control" || projects.some(item => item.grant.level === "control");
+
+  function clearProof() {
+    setPassword("");
+    setError("");
+  }
+  function reset(row: PhoneTerminalGrant) {
+    setLevel(row.before);
+    setRelay(!!row.approvedRelay && row.previousRelay === row.approvedRelay);
+    setEdits({});
+    clearProof();
+  }
+  async function save(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (saving || !changed) return;
+    const body = new URLSearchParams();
+    new FormData(event.currentTarget).forEach((value, key) => body.append(key, String(value)));
+    setSaving(true);
+    clearProof();
+    try {
+      const response = await fetch("/settings/phone/terminals", { method: "POST", credentials: "same-origin",
+        headers: keyed({ accept: "application/json" }), redirect: "error", body });
+      const result = await response.json() as { saved?: boolean; rows?: PhoneTerminalGrant[]; error?: string };
+      const updated = result.rows?.find(row => row.project === ALL_PROJECTS && row.device === all.device);
+      if (response.ok && result.saved && result.rows && updated) {
+        setRows(result.rows);
+        reset(updated);
+      } else setError(result.error ?? "Reload Phone settings to check access.");
+    } catch {
+      setError("Couldn’t confirm the save. Reload Phone settings to check access.");
+    } finally { setSaving(false); }
+  }
+
   return (
-    <div>
-      <KFormRow label={row.name}>
-        <KSelect aria-label={row.name} items={terminalLevels} value={level} onChange={e => {
-          setLevel(e.target.value as PhoneTerminalGrant["before"]);
-          if (e.target.value === "off") setRelay(false);
-          setPassword("");
-        }} />
-      </KFormRow>
-      {level !== "off" && row.approvedRelay && (
-        <KFormRow label="Allow relay access">
-          <KSwitchInput label="Allow relay access" checked={relay} onChange={e => { setRelay(e.target.checked); setPassword(""); }} />
+    <HiddenPostForm className="phone-terminals" action="/settings/phone/terminals" onSubmit={save} hiddenFields={{
+      device: all.device, deviceName: all.deviceName, account: all.account, project: all.project, principal: all.principal,
+      revision: String(all.revision), before: all.before, previousRelay: all.previousRelay ?? "",
+      level, relay: next.relay ?? "", exceptions: JSON.stringify(edits),
+    }}>
+      <fieldset disabled={saving} aria-label={`Terminals for ${all.deviceName}`}>
+        <KFormRow label="Terminals" hint="All projects, including new ones">
+          <KSeg label="All projects" current={level} items={terminalLevels.map(([key, label]) => ({ key, label }))}
+            onChange={value => {
+              setLevel(value as Level);
+              if (value === "off") setRelay(false);
+              clearProof();
+            }} />
         </KFormRow>
-      )}
-      {changed && (
-        <HiddenPostForm action="/settings/phone/terminals" hiddenFields={{
-          device: row.device, deviceName: row.deviceName, account: row.account, project: row.project,
-          revision: String(row.revision), principal: row.principal, before: row.before,
-          previousRelay: row.previousRelay ?? "", level, relay: route ?? "",
-        }}>
-          <KNote>{row.deviceName} · {row.account} · {row.name}</KNote>
-          <KNote>{terminalWords(row.before)}{row.previousRelay ? " via " + row.previousRelay : ""} → {terminalWords(level)}
-            {level !== "off" ? route ? " · Direct and " + route : " · Direct only" : ""}</KNote>
-          {level !== "off" && <KNote>Terminal output can include secrets.</KNote>}
-          {level === "control" && <KNote>This phone can run commands in existing terminals as your Mac user. Commands can reach files outside the project.</KNote>}
-          {wider && <StepUpField proof="phone-terminal" id={"terminal-" + row.device + row.project} value={password} onChange={setPassword} />}
-          <KActs>
-            <KButton type="button" label="Cancel" onClick={() => { setLevel(row.before); setRelay(row.previousRelay === row.approvedRelay && !!row.approvedRelay); setPassword(""); }} />
-            <KButton type="submit" label="Save changes" variant="tinted" />
-          </KActs>
-        </HiddenPostForm>
-      )}
-    </div>
+        {level !== "off" && all.approvedRelay && (
+          <KFormRow variant="inline" label="Use away from home" hint="Works when your phone isn't on the same network.">
+            <KSwitch label="Use away from home" on={relay} onChange={on => { setRelay(on); clearProof(); }} />
+          </KFormRow>
+        )}
+        <details className="k-disclose">
+          <summary>Exceptions <span>{count || "None"}</span></summary>
+          {!projects.length && <KNote>No projects yet.</KNote>}
+          {projects.map(({ row, choice, grant }) => (
+            <KFormRow key={row.project} label={row.name} hint={level === "off" && grant.level !== "off" && all.approvedRelay
+              ? grant.relay === all.approvedRelay ? "Also away from home" : "Same network only" : null}>
+              <KSelect aria-label={row.name} items={[["inherit", "Same as all projects"], ...terminalLevels]}
+                value={choice} onChange={e => {
+                  const updated = { ...edits };
+                  if (e.target.value === originalChoice(row)) delete updated[row.project];
+                  else updated[row.project] = e.target.value as Choice;
+                  setEdits(updated);
+                  clearProof();
+                }} />
+            </KFormRow>
+          ))}
+        </details>
+      </fieldset>
+      {control ? <KNote>This phone can run commands on your Mac as you, including outside project folders.</KNote>
+        : (level === "watch" || projects.some(item => item.grant.level === "watch")) && <KNote>Terminal output can include secrets.</KNote>}
+      {changed && <>
+        {wider && !saving && <StepUpField proof="phone-terminal" value={password} onChange={setPassword} />}
+        {error && <KNotice>{error}</KNotice>}
+        <KActs>
+          <KButton label="Cancel" disabled={saving} onClick={() => reset(all)} />
+          <KButton type="submit" label="Save" variant="primary" busy={saving && "Saving…"} disabled={saving || (wider && !password)} />
+        </KActs>
+      </>}
+    </HiddenPostForm>
   );
 }
 
@@ -4188,9 +4249,7 @@ export function PhonePageView({ data, said, problem }: { data: PhoneViewData; sa
               {data.devices.current.map((phone) => (
                 <KSettingsRecord key={phone.deviceId} data-phone={phone.deviceId} data-phone-state={phone.state} title={phone.name} sub={phone.sub}>
                   {phone.terminalGrants?.length ? (
-                    <KDisclose summary="Terminal access">
-                      {phone.terminalGrants.map(row => <TerminalPermission key={row.project + row.revision} row={row} />)}
-                    </KDisclose>
+                    <TerminalPermission key={phone.terminalGrants[0]?.principal} initial={phone.terminalGrants} />
                   ) : null}
                   <KDisclose summary="Rename">
                     <HiddenPostForm action="/settings/phone/rename" hiddenFields={{ device: phone.deviceId }}>

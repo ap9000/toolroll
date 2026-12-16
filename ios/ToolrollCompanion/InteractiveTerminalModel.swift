@@ -898,7 +898,7 @@ extension PhoneTerminalStore {
                projects.contains(where: { $0.id == previous.projectID }), session(id: previous.id) == nil {
                 sessions.append(previous)
             }
-            failure = projects.isEmpty ? "Allow terminal access in Settings → Phone on \(macName)." : nil
+            failure = projects.isEmpty ? "Turn on Terminals in Settings → Phone on \(macName)." : nil
             listUnreachable = false
         } catch {
             guard request == requestID, !Task.isCancelled else { return }
@@ -911,7 +911,7 @@ extension PhoneTerminalStore {
             listUnreachable = true
             if (error as? CompanionRPCError)?.code == "not_found" {
                 listUnreachable = false
-                failure = "Allow terminal access in Settings → Phone on \(macName)."
+                failure = "Turn on Terminals in Settings → Phone on \(macName)."
             } else if case TerminalFailure.unavailable = error {
                 listUnreachable = false
                 failure = "Update Toolroll on \(macName) to use terminals."

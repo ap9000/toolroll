@@ -1,3 +1,4 @@
+import type { GrantOption } from "../../terminal-grants.js";
 import type { BrowserUpdates } from "../../browser-workspace.js";
 import type { LeadCacheSummary } from "../../lead-cache.js";
 import type { SavingsReport, SavingsRow } from "../../route-savings.js";
@@ -542,9 +543,8 @@ type PhonePairingStatusData = {
   setsUpApprovals: boolean;
 };
 
-export type PhoneTerminalGrant = {
-  device: string; deviceName: string; account: string; project: string; name: string; principal: string;
-  revision: number; before: "off" | "watch" | "control"; previousRelay: string | null; approvedRelay: string | null;
+export type PhoneTerminalGrant = GrantOption & {
+  device: string; deviceName: string; account: string;
 };
 
 export type PhoneViewData = {

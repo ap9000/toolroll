@@ -2941,7 +2941,7 @@ public struct PhoneTerminalAccess: Decodable, Sendable {
         public var label: String {
             switch self {
             case .off: "Off"
-            case .watch: "Watch"
+            case .watch: "Watch only"
             case .control: "Watch and control"
             }
         }
@@ -2950,6 +2950,13 @@ public struct PhoneTerminalAccess: Decodable, Sendable {
         public let account, device, deviceName, name, project, principal: String
         public let revision: Int
         public let before: Level
+        public let inherited: Bool
+        public let connection: String
+        public var isDefault: Bool { project == "all projects" }
+        public func widens(to level: Level, relay: String?) -> Bool {
+            (before == .off && level != .off) || (before == .watch && level == .control) ||
+            (relay != nil && relay != previousRelay)
+        }
         public let previousRelay, approvedRelay: String?
         public var id: String { "\(principal):\(revision):\(deviceName):\(approvedRelay ?? "")" }
     }
@@ -2964,12 +2971,15 @@ extension ToolrollClient {
     }
 
     public func changePhoneTerminalAccess(_ row: PhoneTerminalAccess.Row, level: PhoneTerminalAccess.Level,
-                                          relay: Bool, password: String) async throws {
-        guard case .localSession(let local) = transport, local.account == row.account else { throw ToolrollClientError.unauthenticated }
+                                          relay: Bool, exceptions: [String: String], password: String) async throws {
+        guard case .localSession(let local) = transport, local.account == row.account, row.isDefault else {
+            throw ToolrollClientError.unauthenticated
+        }
+        let choices = String(decoding: try JSONEncoder().encode(exceptions), as: UTF8.self)
         let fields = [("csrf", local.csrf), ("account", row.account), ("device", row.device), ("deviceName", row.deviceName),
             ("project", row.project), ("revision", String(row.revision)), ("principal", row.principal),
             ("before", row.before.rawValue), ("previousRelay", row.previousRelay ?? ""), ("level", level.rawValue),
-            ("relay", relay && level != .off ? row.approvedRelay ?? "" : ""), ("password", password)]
+            ("relay", relay && level != .off ? row.approvedRelay ?? "" : ""), ("exceptions", choices), ("password", password)]
         let request = try makeRequest(path: "/settings/phone/terminals", method: "POST",
             body: Data(Self.formEncoded(fields).utf8), contentType: "application/x-www-form-urlencoded")
         struct Result: Decodable { let saved: Bool }

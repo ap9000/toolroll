@@ -246,6 +246,18 @@ away from home, put it on your tailnet: `toolroll up --host 0.0.0.0
 
 Setup details: [Slack](../slack.md), [Discord](../discord.md), [Teams](../teams.md).
 
+## Terminals on a paired iPhone
+
+On your Mac, open **Settings → Phone → Terminals** for that phone. Choose **Off**
+(the default), **Watch only**, or **Watch and control** for all projects your
+account can open, including new ones. Control lets the phone run commands as
+you, including outside project folders. Start new shells on the Mac.
+
+**Use away from home** uses the relay you approved and covers every project.
+Under **Exceptions**, give one project more or less access than the rest, or
+choose **Same as all projects**. Settings you made per project before stay there.
+Select **Save**. Increasing access requires your Toolroll password.
+
 ## iPhone push notifications
 
 If you manage your own APNs key, keep one `AuthKey_<ID>.p8` in

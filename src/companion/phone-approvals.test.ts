@@ -4,7 +4,7 @@
  * answer — each re-proved inside its own write transaction, never on a phone's word (a forged confirm:true is nothing).
  * Retry needs the exact build and plan it was pressed on, and never renews a person's fast-start window.
  */
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -340,6 +340,135 @@ describe("one terminal approval per writer", () => {
     };
     return { ...f, p, key, call, sign, connection, frames, errors, attach, pacing };
   }
+
+  test("all projects follows visibility, including new projects, and stays bound to one phone and relay", async () => {
+    const f = await fixture();
+    try {
+      const { access } = f.handlers;
+      const relay = "wss://relay.example.test";
+      f.enable(relay);
+      f.projects.pop();
+      const all = access.options(f.p).find(r => r.project === "all projects")!;
+      const edit = { ...all, device: f.p.deviceId, level: "watch" as const, relay };
+      expect(() => access.change(f.p, edit, wider => !wider)).toThrow();
+      expect(access.list(f.p, null).projects).toHaveLength(0);
+      access.change(f.p, edit, () => true);
+      expect(access.list(f.p, relay).projects).toMatchObject([{ project: f.project(), control: false }]);
+      expect(() => access.change(f.p, edit, () => true)).toThrow();
+      f.projects.push(f.other);
+      expect(access.list(f.p, relay).projects).toHaveLength(2);
+      expect(access.list(pairPhone("second"), null).projects).toEqual([]);
+      expect(addApprover(store, "other", clock(), { name: "alex", token }).ok).toBe(true);
+      expect(access.list(pairPhone("third", "other"), null).projects).toEqual([]);
+      expect(() => access.list({ ...f.p, accountName: "other" }, null)).toThrow();
+      expect(() => access.read(f.p, null, all.project)).toThrow();
+      const canOpen = vi.spyOn(store, "accountCanAccess").mockImplementation((_, path) => path !== f.repo);
+      expect(access.list(f.p, null).projects).toHaveLength(1);
+      expect(() => access.read(f.p, null, f.project())).toThrow();
+      canOpen.mockRestore();
+      f.enable("wss://different.example.test");
+      for (const route of [relay, "wss://different.example.test"]) expect(access.list(f.p, route).projects).toEqual([]);
+      expect(store.handle.prepare("SELECT target FROM terminal_audit WHERE action='grant'").get()).toEqual({ target: "all projects" });
+    } finally { await f.stop(); }
+  });
+
+  test("old grants override both ways, removal needs proof and cannot revive an old revision", async () => {
+    const f = await fixture();
+    try {
+      const { access } = f.handlers;
+      const relay = "wss://relay.example.test";
+      f.enable(relay);
+      const review = () => access.options(f.p).find(r => r.project === "all projects")!;
+      const save = (level: "control" | "watch", choice?: string, confirm = false) =>
+        access.change(f.p, { ...review(), device: f.p.deviceId, level, relay: null,
+          exceptions: choice ? { [f.project()]: choice } : {} }, wider => !wider || confirm);
+      f.change(f.p, "control", relay);
+      const old = access.read(f.p, relay, f.project());
+      expect(access.list(f.p, null).projects).toHaveLength(1);
+      save("watch", undefined, true);
+      // The default's away-from-home choice covers exceptions too, so turning it off leaves none reachable by relay.
+      expect(() => access.read(f.p, relay, f.project())).toThrow();
+      const raised = access.read(f.p, null, f.project());
+      expect(raised.level).toBe("control");
+      expect(raised.revision).toBeGreaterThan(old.revision);
+      save("watch", "watch");
+      expect(access.read(f.p, null, f.project()).level).toBe("watch");
+      save("control", "off", true);
+      expect(() => access.read(f.p, null, f.project())).toThrow();
+      const stale = review();
+      expect(() => save("control", "inherit")).toThrow();
+      expect(review()).toEqual(stale);
+      save("control", "inherit", true);
+      const inherited = access.read(f.p, null, f.project());
+      expect(inherited.level).toBe("control");
+      expect(() => access.change(f.p, { ...stale, device: f.p.deviceId, level: "watch", relay: null }, () => true)).toThrow();
+      save("control", "off");
+      save("control", "inherit", true);
+      expect(access.read(f.p, null, f.project()).revision).toBeGreaterThan(inherited.revision);
+      save("control", "watch");
+      const beforeMove = review();
+      renameSync(f.repo, f.repo + "-old");
+      mkdirSync(f.repo);
+      expect(() => access.read(f.p, null, f.project())).toThrow();
+      expect(() => access.change(f.p, { ...beforeMove, device: f.p.deviceId, level: "control", relay: null,
+        exceptions: { [f.project()]: "inherit" } }, () => true)).toThrow();
+    } finally { await f.stop(); }
+  });
+
+  test("an exception follows the default relay, which needs proof even at the same level", async () => {
+    const f = await fixture();
+    try {
+      const { access } = f.handlers;
+      const relay = "wss://relay.example.test";
+      f.enable(relay);
+      f.change(f.p, "watch");
+      const save = (level: "off" | "watch" | "control", route: string | null, confirmed: boolean, choice?: string) => access.change(f.p, {
+        ...access.options(f.p)[0]!, device: f.p.deviceId, level, relay: route, exceptions: choice ? { [f.project()]: choice } : {},
+      }, wider => !wider || confirmed);
+      expect(() => save("watch", relay, false)).toThrow();
+      expect(() => access.read(f.p, relay, f.project())).toThrow();
+      save("watch", relay, true);
+      expect(access.read(f.p, relay, f.project())).toMatchObject({ level: "watch", inherited: false });
+      // Turning it off reaches the exception without a password.
+      save("watch", null, false);
+      expect(() => access.read(f.p, relay, f.project())).toThrow();
+      expect(access.read(f.p, null, f.project()).level).toBe("watch");
+      // A new, lower exception keeps working away from home.
+      save("control", relay, true, "inherit");
+      save("control", relay, false, "watch");
+      expect(access.read(f.p, relay, f.project())).toMatchObject({ level: "watch", inherited: false });
+      // With the default off there is no switch, so an exception keeps its own route and a new one starts direct.
+      save("off", null, false);
+      expect(access.read(f.p, relay, f.project()).level).toBe("watch");
+      save("off", null, false, "off");
+      save("off", null, true, "watch");
+      expect(() => access.read(f.p, relay, f.project())).toThrow();
+    } finally { await f.stop(); }
+  });
+
+  test("lowering the default invalidates a list, held writer and stream immediately", async () => {
+    const f = await fixture();
+    try {
+      const { access } = f.handlers;
+      const save = (level: "control" | "watch") => access.change(f.p, {
+        ...access.options(f.p).find(r => r.project === "all projects")!, device: f.p.deviceId, level, relay: null,
+      }, wider => !wider || level === "control");
+      save("control");
+      const { id } = await f.host.start({ name: f.p.accountName, generation: store.accountOf(f.p.accountName)!.generation }, f.repo, "shell");
+      const stream = f.attach(id);
+      await vi.waitFor(() => expect(stream.liveEdge).toBe(true));
+      const signed = await f.sign({ action: "control", terminal: id, attachment: stream.attachment, epoch: 1 });
+      expect(await f.call("commit", signed)).toMatchObject({ outcome: "controlled" });
+      const list = await f.connection.call("terminal.list.v1", {}, () => true);
+      expect(list.valid()).toBe(true);
+      save("watch");
+      expect(list.valid()).toBe(false);
+      expect(f.host.controlState(id)?.controller).toBeNull();
+      expect(f.host.viewerCount(id)).toBe(0);
+      expect(f.errors).toEqual(["not_found"]);
+      expect(access.read(f.p, null, f.project()).level).toBe("watch");
+    } finally { await f.stop(); }
+  });
 
   test("default off, project isolation, signed UV, duplicate receipt, resize then ordered input and replay refusal", async () => {
     const f = await fixture();

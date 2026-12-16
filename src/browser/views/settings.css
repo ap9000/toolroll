@@ -76,3 +76,27 @@
 .key-settings input.k-input { border: 0; min-height: 44px; }
 .key-row input.k-input { width: 8rem; }
 .key-row .k-btn { min-width: 44px; min-height: 44px; }
+
+/* One terminal setting and one Save per paired phone. */
+.phone-terminals { display: grid; gap: 12px; margin-block: 8px 16px; overflow-wrap: anywhere; }
+.phone-terminals fieldset { min-width: 0; margin: 0; padding: 0 16px; border: 0; border-radius: var(--tr-radius-card); background: var(--tr-surface-cell); }
+.phone-terminals fieldset > .k-frow:first-child { display: flex; flex-wrap: wrap; justify-content: space-between; }
+.phone-terminals .k-frow-inline { grid-template-columns: minmax(0, 1fr) auto; }
+.phone-terminals .k-seg > [aria-pressed="true"] { color: var(--tr-tint-on-action); background: var(--tr-tint-action); }
+.phone-terminals .k-disclose > summary { display: flex; min-height: 44px; font: var(--tr-type-body); text-decoration: none; }
+.phone-terminals summary span { margin-left: auto; color: var(--tr-text-secondary); }
+.phone-terminals summary::before { order: 1; color: var(--tr-text-secondary); }
+.phone-terminals .k-disclose .k-frow { margin-left: 16px; border-top: 1px solid var(--so-line); border-bottom: 0; }
+.phone-terminals .k-acts { justify-content: flex-end; }
+.phone-terminals > :not(fieldset) { margin-inline: 16px; }
+.phone-terminals .k-disclose, .phone-terminals .k-disclose > summary { padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
+.phone-terminals .k-disclose > summary { align-items: center; font-size: 13px; font-weight: 500; }
+@media (min-width: 761px) {
+  .phone-terminals .k-disclose .k-frow { grid-template-columns: minmax(0, 1fr) auto; }
+  .phone-terminals .k-selw { width: auto; }
+}
+@media (max-width: 760px) {
+  .phone-terminals fieldset > .k-frow:first-child .k-frow-c { width: 100%; }
+  .phone-terminals .k-seg { flex-wrap: wrap; }
+  .phone-terminals .k-seg > button { padding-inline: 5px; }
+}
