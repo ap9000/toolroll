@@ -143,7 +143,7 @@ public struct QuestionAnswers: View {
             .padding(.horizontal, 16).padding(.vertical, 14)
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
             .foregroundStyle(option.recommended ? pair.text : Color.primary)
-            .background(option.recommended ? pair.fill : DesignTokens.surfaceCell,
+            .background(option.recommended ? pair.fill : env.colorScheme == .dark ? Color.white.opacity(0.1) : DesignTokens.surfaceCell,
                         in: RoundedRectangle(cornerRadius: DesignTokens.radiusXl))
             .contentShape(Rectangle())
         }

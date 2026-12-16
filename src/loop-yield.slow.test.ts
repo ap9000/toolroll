@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { reconcileLanded, type Git } from "./landed-cleanup.js";
-import { loopSlicer, withPriorityWriter, writerFree } from "./loop-yield.js";
+import { awaitWriter, loopSlicer, markWriterBusy, withPriorityWriter, writerFree, writerRecentlyBusy, WriterBusy } from "./loop-yield.js";
 import type { RemoteMains } from "./remote-main.js";
 import { openStore, type Store } from "./store.js";
 import { WorktreePool } from "./worktree.js";
@@ -103,6 +103,35 @@ describe("the worker's reconcile passes never hold the event loop", () => {
       // Its own connection's wait is as it was.
       expect(Number(store.handle.prepare("PRAGMA busy_timeout").get()?.["timeout"])).toBe(15_000);
     } finally { if (!released) holder.exec("ROLLBACK"); holder.close(); }
+  });
+
+  test("a brief write another pass also met is waited out, never reported as a lock held for the whole wait", async () => {
+    const file = join(base, "orders.db");
+    store = openStore(file);
+    const other = new DatabaseSync(file);
+    const mine = store;
+    other.exec("BEGIN IMMEDIATE");
+    // Once the pass has met that write, the write ends. Another pass on this connection then meets a second brief one
+    // just after the waiting one finds the lock free: its busy mark is cleared (any age), and it has handed the loop one
+    // turn before going on.
+    let ended = false;
+    let met = false;
+    const ever = Number.POSITIVE_INFINITY;
+    const watch = (): void => {
+      const busy = writerRecentlyBusy(mine, ever);
+      if (busy && !ended) { ended = true; other.exec("ROLLBACK"); }
+      if (ended && !busy) { met = true; markWriterBusy(mine); return; }
+      setImmediate(watch);
+    };
+    setImmediate(watch);
+    try {
+      await awaitWriter(mine);
+      expect(met).toBe(true);
+      expect(writerRecentlyBusy(mine, ever)).toBe(false);
+      // A lock really held past the budget is still let go as busy.
+      other.exec("BEGIN IMMEDIATE");
+      await expect(awaitWriter(mine, 60)).rejects.toBeInstanceOf(WriterBusy);
+    } finally { other.close(); }
   });
 
   test("loopSlicer gives the loop a turn once a slice of synchronous work has gone by", async () => {

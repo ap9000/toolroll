@@ -113,6 +113,13 @@ async function result(id = world.resultTask, session = cookie, query = "tab=resu
   });
 }
 
+/** Owner mode is read again when anything was written since it was last read (owner-mode.ts), which a busy machine can do
+ * between a page's check and its read: those repeats say nothing about the task's history. */
+function ownerRechecks(sql: readonly string[]): number {
+  return ["SELECT mode, updated_by, updated_at FROM owner_mode WHERE id = 1", "SELECT name, role, projects_json FROM approver WHERE revoked_at IS NULL"]
+    .reduce((sum, read) => sum + Math.max(0, sql.filter(one => one === read).length - 1), 0);
+}
+
 function checkReads(response: Awaited<ReturnType<typeof result>>) {
   expect(response.status).toBe(200);
   expect(response.sql.filter(sql => sql === "BEGIN")).toHaveLength(1);
@@ -253,7 +260,7 @@ test("reviewed, repaired and interrupted histories match the ordinary workspace 
     await compareWorkspace(id);
     const again = await result(id);
     checkReads(again);
-    totals.push(again.tally.statements);
+    totals.push(again.tally.statements - ownerRechecks(again.sql));
   }
   expect(totals[0]).toBe(totals[1]);
   expect(totals[2]).toBeLessThanOrEqual(totals[0]!);

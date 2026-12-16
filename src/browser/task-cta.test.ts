@@ -393,11 +393,11 @@ test("the task's attempts stay in the Build row: while a correction is planned (
   expect(build().querySelector("[data-earlier-attempts]")!.getAttribute("data-earlier-attempts")).toBe("1");
 });
 
-test("what a person decides sits in the step that waits, on the page: open questions and a plan change waiting for its yes", () => {
+test("an open question leads the page above its steps, and a plan change waiting for its yes sits in the step that waits", () => {
   const questions: import("../browser-workspace.js").BrowserTaskLeadBlock = {
     key: "questions",
     cards: [{
-      id: 1, taskId: "t-1", question: "Which cache?", recap: "Pick one.", project: null, overdue: false, degraded: false, returnTo: null,
+      id: 1, agent: "Claude", askedAt: "2026-11-10T08:00:00.000Z", taskId: "t-1", question: "Which cache?", recap: "Pick one.", project: null, overdue: false, degraded: false, returnTo: null,
       options: [{ id: "a", label: "Redis", consequence: "Shared.", reversible: true, recommended: true }],
     }],
   };
@@ -418,10 +418,12 @@ test("what a person decides sits in the step that waits, on the page: open quest
     },
   };
   const rowOf = (selector: string) => host.querySelector(selector)!.closest("[data-step-row]")?.getAttribute("data-step-row") ?? null;
-  // Building: the build asked, so both are in the open Build row.
+  // Building: the build asked, so its question is first on the page, and the plan change is in the open Build row.
   const building = viewOf(cardOf("Building", null), { lead: [questions, pending], journey: taskRoad({ stage: "building" }, true, false, {}) });
   show({ ...building, steps: stepRowsOf(building) });
-  expect(rowOf("#task-questions")).toBe("build");
+  expect(rowOf("#task-questions")).toBeNull();
+  expect(host.querySelector("#task-questions")!.compareDocumentPosition(host.querySelector("[data-step-row]")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(host.querySelector("#task-questions")!.textContent).toContain("Claude needs your answer");
   expect(rowOf("#plan-revisions")).toBe("build");
   for (const id of ["#task-questions", "#plan-revisions"]) expect(host.querySelector(id)!.closest("[hidden]")).toBeNull();
   expect(host.querySelectorAll("#task-questions, #plan-revisions")).toHaveLength(2);

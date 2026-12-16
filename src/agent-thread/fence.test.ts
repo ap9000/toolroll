@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { insertFakeLaunch } from "./_test-kit.js";
 import * as fn from "./fence.js";
 import * as gw from "./git-workspace.js";
-import { flexibleLaunch, holdLaunch, onLaunchStopped, realCustodyIO, watchLaunch } from "./custody.js";
+import { flexibleLaunch, holdLaunch, onLaunchStopped, realCustodyIO, watchLaunch, type CustodyIO, type ProcRow } from "./custody.js";
 import { FLEXIBLE_PROVEN, admitFlexibleTurn, flexibleTurn, setFlexibleSetting, type FlexibleTerms } from "./guards.js";
 import * as s from "./session.js";
 import { agentFence, PROTECTED_DIRS, PROTECTED_FILES, srtTermsOf } from "../agent-fence.js";
@@ -225,6 +225,22 @@ describe("flexible launcher and per-launch proxy lifecycle", () => {
     expect(await bad.launcher.prepare({ id: T1, repo: world.project })).toMatchObject({ ok: false, reason: "storage" });
     expect(await launcher.prepare({ id: T1, repo: world.project }, { network: fn.flexibleNetworkDigest(confined) })).toMatchObject({ ok: false, reason: "network-changed" });
     await launcher.close(); expect(await launcher.prepare({ id: T1, repo: world.project })).toMatchObject({ ok: false, reason: "no-network" }); expect(bad.asked).toEqual([]);
+  });
+
+  test("Linux: a sandbox seen by the watcher is saved and read back, so a stray that joined it later is still stopped", async () => {
+    const ns = "pid:[4026532042]", launch = liveLaunch(3), [leader, inside, stray] = [fakePid(3), fakePid(31), fakePid(32)];
+    const row = (pid: number, start: string, pgid = pid, ppid = 1): ProcRow => ({ pid, ppid, pgid, uid: 501, start, zombie: false });
+    const table = new Map([[leader, row(leader, "t1")], [inside, row(inside, "t2", leader, leader)]]), killed: number[] = [];
+    const linux: CustodyIO = { ...io, platform: "linux", self: fakePid(1000), identityBound: true, table: () => [...table.values()], holdersOf: () => [],
+      namespaceOf: pid => pid === inside || pid === stray ? ns : "pid:[4026531836]", sleep: async () => {},
+      signal: (targets, signal) => new Map(targets.map(t => { if (signal === "SIGKILL") { table.delete(t.pid); killed.push(t.pid); } return [t.pid, "sent" as const]; })) };
+    const stopWatching = watchLaunch(world.store, launch, join(world.state, "threads", T1), linux, 20);
+    try { await until(() => flexibleLaunch(world.store, launch)!.namespaces.length > 0, "the sandbox saved", 2_000); } finally { stopWatching(); }
+    expect(flexibleLaunch(world.store, launch)!.namespaces).toEqual([`${ns}@t2`]);
+    // It left the agent's group and parent, and no scan had seen it: only the saved sandbox finds it.
+    table.delete(leader); table.set(stray, row(stray, "t3"));
+    expect(await fn.stopFlexibleThreadAgent(world.store, { id: T1, reason: "the person stopped it", clock: () => L_NOW, io: linux })).toMatchObject({ ok: true, launch });
+    expect(killed).toContain(stray);
   });
 
   test("stop, crash, watchLaunch, and launcher.close close every proxy", async () => {

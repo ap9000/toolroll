@@ -5241,22 +5241,24 @@ public final class WorkbenchStore {
         }
     }
 
-    public func answerQuestion(questionId: Int, optionId: String) async {
+    @discardableResult
+    public func answerQuestion(questionId: Int, optionId: String, note: String = "", advance: Bool = true) async -> Bool {
         guard busyLabel == nil, let task = selectedTaskId,
-              (stepCards?.question ?? selectedRow?.need?.question)?.id == questionId else { return }
+              (stepCards?.question ?? selectedRow?.need?.question)?.id == questionId, let client else { return false }
         busyLabel = "Sending answer…"
         defer { busyLabel = nil }
 
-        guard let client else { return }
         do {
-            let reply = try await client.answerQuestion(questionId: questionId, optionId: optionId)
-            notice = WorkbenchNotice(kind: .info, message: reply)
+            let reply = try await client.answerQuestion(questionId: questionId, optionId: optionId, note: note)
+            if advance { notice = WorkbenchNotice(kind: .info, message: reply) }
             await refreshAll()
-            if selectedTaskId == task, let next = needsRows.first(where: { $0.id != task }) {
+            if advance, selectedTaskId == task, let next = needsRows.first(where: { $0.id != task }) {
                 await selectTask(next.id)
             }
+            return true
         } catch {
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
+            return false
         }
     }
 

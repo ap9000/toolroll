@@ -7,10 +7,10 @@ public enum ThreadGroup: String, CaseIterable, Sendable {
     case finished = "Finished"
 }
 
-public enum ThreadStatus: String, Sendable {
-    case asking, working, fine, stuck, waiting, unknown
+public typealias ThreadStatus = ToolrollShared.ThreadStatus
 
-    public var group: ThreadGroup {
+public extension ThreadStatus {
+    var group: ThreadGroup {
         switch self {
         case .asking, .stuck: .waiting
         case .working, .waiting: .busy

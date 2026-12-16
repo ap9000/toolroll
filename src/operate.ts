@@ -2928,9 +2928,9 @@ async function tickCommand(
   // what acts on them. Single-task engine dispatches skip repo-wide housekeeping
   // scans (housekeeping ticks own them).
   if (targetTaskRef === null) {
-    if (context.offLoop !== true && watchOwner !== undefined && writerRecentlyBusy(store)) throw new WriterBusy();
+    if (context.offLoop !== true && watchOwner !== undefined) await awaitWriter(store);
     await probeRepo(store, repo, runner, clock());
-    if (context.offLoop !== true && watchOwner !== undefined && writerRecentlyBusy(store)) throw new WriterBusy();
+    if (context.offLoop !== true && watchOwner !== undefined) await awaitWriter(store);
     // A model pick kept for when its run ended applies before the ready set is read, so the next run is the one it named.
     applyPendingAgentChanges(store, clock());
   }
@@ -8123,7 +8123,6 @@ async function runWatchLoop(args: {
       // Their writes are synchronous: begun once no other process holds the write lock, or this round is let go as busy
       // (retried in seconds) instead of waiting it out with the whole worker stopped (loop-yield.ts).
       await awaitWriter(store);
-      if (writerRecentlyBusy(store)) throw new WriterBusy();
       let gated: Awaited<ReturnType<typeof reconcileGatePart>>;
       try {
         gated = await loopLag.during("reconcile:gate", () => reconcileGatePart(passFlags(), maintenanceContext, awaitWriter));
@@ -8208,7 +8207,7 @@ async function runWatchLoop(args: {
       // Each step gives the worker's one loop a turn once a slice of synchronous work has gone by (loop-yield.ts), and
       // the writes wait at SQLite's write lock synchronously: look first, off the loop, so they rarely wait.
       const turn = loopSlicer();
-      if (!(await writerFree(store, WRITER_WAIT_MS)) || writerRecentlyBusy(store)) return;
+      if (!(await writerFree(store, WRITER_WAIT_MS))) return;
       await loopLag.during("followUps", () => projectChecks(localFollowUps.mine, turn));
       await turn();
       // Dispatch stall sweep: enqueue one attention notification per episode when an approved, queued, unclaimed task
@@ -8332,7 +8331,6 @@ async function runWatchLoop(args: {
     run: async () => {
       if (paused()) return;
       await awaitWriter(store);
-      if (writerRecentlyBusy(store)) throw new WriterBusy();
       try {
         await loopLag.during("publish", async () => {
           // Built work goes out in the same window it was built: the pass is one
@@ -8372,7 +8370,7 @@ async function runWatchLoop(args: {
       if (store.isDemo() || context.agentRunner !== undefined) return;
       await storePart("codeMap", 60_000, "codeMap", async () => {
         await refreshCodeMaps(store, { scratch: join(context.evidenceRoot, ".code-map"), clock: context.clock });
-        if (!(await writerFree(store, WRITER_WAIT_MS)) || writerRecentlyBusy(store)) return;
+        if (!(await writerFree(store, WRITER_WAIT_MS))) return;
         sweepDeliveries(store);
       });
     },
@@ -8396,7 +8394,7 @@ async function runWatchLoop(args: {
     onError: error => progress(`watch: flow cards couldn't move — ${describe(error)}; they try again shortly`),
     run: async () => {
       if (paused()) return;
-      if (!(await writerFree(store, WRITER_WAIT_MS)) || writerRecentlyBusy(store)) return;
+      if (!(await writerFree(store, WRITER_WAIT_MS))) return;
       await loopLag.during("flowMoves", async () => {
         const moved = moveCards(store, repo, context.clock(), context.evidenceRoot);
         flowsDid(moved.moved, moved.filed.length, `moved ${moved.moved} flow card(s), filed ${moved.filed.length} task(s)`);
@@ -20388,7 +20386,6 @@ async function reconcileGatePart(
   // (SIGTERM, then SIGKILL after 10 s) and the ledger names it. Never the live service.
   const closedRuns = await closeOutRuns(store, clock, { repo });
   await writable(store);
-  if (context.offLoop !== true && writerRecentlyBusy(store)) throw new WriterBusy();
   // A finished run's processes that have since gone get their exits recorded,
   // so its task stops waiting on a person by itself.
   store.recordFinishedRunExits(clock());
@@ -20402,7 +20399,6 @@ async function reconcileGatePart(
   // asked to confirm a build stopped, so a release waiting on its check moves on by itself.
   await proveFinishedRunsStopped(store, clock);
   await writable(store);
-  if (context.offLoop !== true && writerRecentlyBusy(store)) throw new WriterBusy();
   store.settleQuiescentStops(clock());
   // A model pick kept for when its run ended (or stopped) applies now, as the person who picked it (local-owner-acts.ts).
   applyPendingAgentChanges(store, clock());
@@ -20761,7 +20757,6 @@ async function reviewBeatPass(
   startReviews: (repos: string[]) => void,
 ): Promise<string[]> {
   await awaitWriter(store);
-  if (writerRecentlyBusy(store)) throw new WriterBusy();
   try {
     store.expireOverdueDecisions(args.clock());
     const auth = authenticate(store, args.runner, args.token);

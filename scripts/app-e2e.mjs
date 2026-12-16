@@ -978,7 +978,7 @@ await journey("task", SCRIPTED, "Keyboard only: n opens New task, a sleeps on th
     "test/greet.test.js": ["import test from 'node:test';", "import assert from 'node:assert/strict';", "import { greet } from '../src/greet.js';", "", "test('greets', () => assert.equal(greet('Ada'), 'Hello, Ada'));", ""].join("\n"),
   }, conclusion: "Added greet(name) to src/greet.js, with a test." } });
   // ? lists the shortcuts from the one table; Escape closes it.
-  await page.goto(`${base}/tasks`);
+  await gotoSettled(page, `${base}/tasks`);
   await pressKey("Shift+?");
   const list = await page.locator(".kbd-help").innerText();
   if (!/Approve or Accept/.test(list) || !/Send back/.test(list) || !/Retry/.test(list)) throw new Error(`the shortcuts list says: ${list.slice(0, 300)}`);
@@ -1723,12 +1723,16 @@ await journey("pages", SCRIPTED, "A task with an open question opens in place, o
     await until(`the question on ${id}'s page, in place (${who})`, async () => await same(on) && await card(on).locator("form.decide-inline button").first().isVisible().catch(() => false)
       && await on.evaluate(() => !document.getElementById("workspace-main")?.hasAttribute("data-so-provisional")), { timeoutMs: 15_000, everyMs: 200, seen: () => says(on) });
     if (who === "phone") {
+      await on.screenshot({ path: join(w.out, "task-question-phone.png") });
       await on.goBack();
       await until("Back to return to Work in place (phone)", async () => at(on, "/") && await same(on), { timeoutMs: 10_000, everyMs: 200 });
     }
   }
   await putPhoneDown();
   await shot("task-question-in-place");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await shot("task-question-in-place-dark");
+  await page.emulateMedia({ colorScheme: "light" });
   // The answer: one POST, the page stays, and the question is answered where it stood.
   const posts = [];
   const heard = request => { if (request.method() === "POST") posts.push(new URL(request.url()).pathname); };
@@ -1737,6 +1741,8 @@ await journey("pages", SCRIPTED, "A task with an open question opens in place, o
     await card(page).locator("form.decide-inline button").first().click();
     await until("the answer to be recorded", async () => rows(`SELECT state FROM decision WHERE id = ${asked.id}`)[0]?.state === "answered", { timeoutMs: 15_000, everyMs: 200, seen: () => says(page) });
     // Its receipt replaces the form (the page's next read then moves the question into the conversation).
+    await until("the card to say the agent has the answer", async () => page.locator(".so-question-told").first().isVisible(), { timeoutMs: 5_000, everyMs: 50, seen: () => says(page) });
+    await shot("task-question-answered");
     await until("the answer form to leave the page", async () => (await card(page).locator("form.decide-inline").count()) === 0, { timeoutMs: 15_000, everyMs: 200, seen: () => says(page) });
     if (!(await same(page)) || !at(page, `/t/${id}`)) throw new Error(`answering the question loaded a page: ${page.url()}`);
     const sent = posts.filter(one => one.startsWith("/d/"));

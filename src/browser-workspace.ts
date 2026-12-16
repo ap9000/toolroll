@@ -391,6 +391,9 @@ export type BrowserTaskControl = {
 };
 export type BrowserDecisionCard = {
   id: number;
+  /** Who asked, as a person reads it; null when the build isn't in this read. */
+  agent: string | null;
+  askedAt: string;
   taskId: string;
   question: string;
   recap: string;

@@ -271,7 +271,7 @@ button.k-steprow-head[aria-expanded="true"]::after { transform: rotate(45deg); }
 .k-steprow-time { flex: none; color: var(--so-muted); font-size: 12.5px; }
 .k-steprow.todo .k-steprow-label { font-weight: 500; color: var(--so-muted); }
 .k-steprow-body { display: grid; gap: 16px; min-width: 0; }
-.k-steprow-body[hidden] { display: none; }
+.k-steprow-body:is([hidden], :empty) { display: none; }
 /* The one ink outline of a step that waits on the viewer is the row's; a waiting box inside it draws none of its own. */
 .k-steprow.needs > .k-steprow-main > .k-steprow-body { border: 1px solid var(--so-needs); border-radius: var(--so-radius-card); padding: 16px 18px 18px; }
 .k-steprow.needs > .k-steprow-main > .k-steprow-body .k-slots.wait { border: 0; border-radius: 0; padding: 0; }

@@ -10,7 +10,7 @@ import { freshDraft, loadDraft, saveDraft, SteerNote, UnsentNote, type SteerDraf
 import { VOCABULARY } from "../../design/vocabulary.js";
 import { HEADLINES, type Headline } from "../../task-status.js";
 import { PlanSheet, PostForm, StepUpContext } from "../ui/index.js";
-import { CheckProgressLine, CompletionReceiptCard, MilestoneProgress, TaskStatusFallbackCard } from "../ui/task-parts.js";
+import { AnswerReceipt, CheckProgressLine, CompletionReceiptCard, MilestoneProgress, TaskStatusFallbackCard } from "../ui/task-parts.js";
 import type { AssignmentCard } from "../../assignment-presentation.js";
 import type { BrowserPlanSheet, BrowserTaskApproval, BrowserTaskLeadBlock, BrowserTaskMore, BrowserTaskSection, BrowserTaskThreadItem, BrowserTaskView } from "../../browser-workspace.js";
 import { termsOf, type StepItem } from "../../design/kit.js";
@@ -442,8 +442,10 @@ function buildWaiting(view: BrowserTaskView) {
  * slots). A live build says the step it is on, or the step it is stuck on with the act that helps; Pause, Resume and
  * Stop sit beside it. A failed task says what it missed and offers Retry with its note. The recorded reasons sit
  * under More. */
-function StatusBox({ view, card, csrf, approved, watch = null, checksElsewhere = false, resultHere = false, unsent = true, lead = false, outcome }: { view: BrowserTaskView; card: AssignmentCard; csrf: string; approved: BrowserTaskView["approved"];
+function StatusBox({ view, card, csrf, approved, watch = null, checksElsewhere = false, resultHere = false, unsent = true, lead = false, outcome, asked = false }: { view: BrowserTaskView; card: AssignmentCard; csrf: string; approved: BrowserTaskView["approved"];
   lead?: boolean;
+  /** The question's own card says what waits: only what else is worth knowing shows (an unsent note, a builder that went away). */
+  asked?: boolean;
   /** Only the outcome belonging to the mounted result. A newer result waits for Reload. */
   outcome?: string | null;
   /** An unsent note shows here (the work panel, when open, shows it instead: one place at a time). */
@@ -483,7 +485,7 @@ function StatusBox({ view, card, csrf, approved, watch = null, checksElsewhere =
   const showNow = view.activity?.now != null && pausedLine === null && !failed && stuck === null && !waits;
   const why = statusWhyLines(card.status, [...card.reasons, ...card.diagnostics.map(one => `${one.label} · ${one.detail}`), ...(card.notices?.lines ?? [])]);
   return <div className="k-sec" data-task-status data-work-status={card.token} data-headline={card.status.headline} aria-label="Task status">
-    <KSlots wait={waits && heading !== "Ready"} status={heading === "Building" ? null : <>
+    {!asked && <KSlots wait={waits && heading !== "Ready"} status={heading === "Building" ? null : <>
       {heading !== "Ready" && heading !== card.status.headline && card.status.headline !== "Building" && <KHeadlineChip headline={card.status.headline} />}
       <h2>{heading}</h2></>}
       text={<>
@@ -499,7 +501,7 @@ function StatusBox({ view, card, csrf, approved, watch = null, checksElsewhere =
         <LivePlan now={view.activity?.now} open />
         {lead && <StatusFacts card={card} runChecks={view.runChecks ?? null} />}
       </> } : {})}
-      acts={acts} terms={terms} />
+      acts={acts} terms={terms} />}
     {pause !== null && steering && <PauseSteerForm key={pause.run} pause={pause} onCancel={() => setSteering(false)} />}
     {/* A note written for an attempt that ended before it went: shown, with a way to send it to the next one. The note
         box itself is the work panel's (Watch the work). */}
@@ -963,15 +965,20 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
   // Approval, the build's control and its live attempt (files changing) to Build; the rest stay under the rows.
   const stuckKey = rows?.find(row => row.state === "stuck")?.key ?? currentKey;
   // A refusal while the approval form is on the page sits with that form, wherever the road stands.
-  // What a person decides sits in the step that waits on it, which is open: the questions, and a plan change that waits
-  // for its yes or no. Plan changes already decided are the build's history.
+  // What a person decides sits in the step that waits on it, which is open: a plan change that waits for its
+  // yes or no. Plan changes already decided are the build's history.
   const decides = view.lead.some(block => block.key === "plan-revisions" && block.ledger.pending !== null);
   const ATTACHED: Readonly<Record<string, string | null>> = { problem: approve !== null ? "approve" : stuckKey, "pull-request": "ready", "needs-scope": "approve", control: "build", attempt: "build",
-    questions: stuckKey, "plan-revisions": decides ? stuckKey : "build" };
+    "plan-revisions": decides ? stuckKey : "build" };
   const leadOf = (key: string) => rows === null ? [] : view.lead.filter(block => ATTACHED[block.key] === key && rows.some(row => row.key === key && row.opens));
   // Work already on its branch: its landing leads the page, above everything else it says (everyday-9 E1).
   const landed = view.lead.filter(block => block.key === "landed");
-  const unattached = view.lead.filter(block => block.key !== "landed" && (rows === null || !rows.some(row => row.key === ATTACHED[block.key] && row.opens)));
+  // An agent's question leads the page too, above the steps: its card says who waits and takes the answer.
+  const asked = view.lead.filter(block => block.key === "questions");
+  const unattached = view.lead.filter(block => block.key !== "landed" && block.key !== "questions" && (rows === null || !rows.some(row => row.key === ATTACHED[block.key] && row.opens)));
+  // The status box would only ask the same thing again.
+  const need = view.status?.status.need?.key;
+  const answering = asked.length > 0 && (need === "answer" || need === "questions");
   const leadCards = (blocks: readonly BrowserTaskLeadBlock[]) => blocks.map(block => <TaskLeadCard key={block.instance === undefined ? block.key : `${block.key}:${block.instance}`} block={block} />);
   // Where the status box goes: the step happening now, else the last one reached.
   const statusKey = currentKey ?? rows?.find(row => row.open)?.key ?? null;
@@ -996,7 +1003,7 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
     // Leading the page, the status and the result are above the steps: the Ready row holds nothing more.
     if (outcomeFirst && row.key === "ready") return null;
     const here = row.key === statusKey && !outcomeFirst;
-    const status = here ? statusBox(row.key) : null;
+    const status = here && !answering ? statusBox(row.key) : null;
     switch (row.key) {
       case "plan":
         // Installed once, and again when what it holds changes: the plan sheet joins it once the plan is approved
@@ -1072,6 +1079,9 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
           <KButton ref={detailsButton} variant="ghost" sm label="Details" aria-haspopup="dialog" onClick={event => setDetails(event.currentTarget)} data-open-details="" />
           <MoreMenu items={[...(view.more ?? []), ...(view.everyTime ? [{ group: "share" as const, label: "Do this every time…", kind: "link" as const, href: view.everyTime.href }] : [])]} show={show} onMoveToRoadmap={openMoveDialog} />
         </nav>} />
+      {asked.length > 0 && <div className="k-sec">{leadCards(asked)}
+        {answering && view.status !== null && <StatusBox view={view} card={view.status} csrf={csrf} approved={null} unsent={!activity} checksElsewhere asked />}</div>}
+      <AnswerReceipt key={`told:${view.id}`} open={asked[0]?.key === "questions" ? asked[0].cards[0] : undefined} />
       <TaskVitals details={view.details} hasPr={outcomeFirst && view.status?.status.details.some(one => one.key === "pull-request" && !routineDetail(one)) === true} />
       <TaskMultiplayerBar taskId={view.id} csrf={csrf} presence={workspacePresence} />
       {view.version !== null && <KInfoLine>{view.version.label} · <a className="k-link" href={view.version.current.href}>{view.version.current.label}</a></KInfoLine>}
@@ -1137,7 +1147,7 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
         onMoved={() => { setMoveOpen(false); window.location.assign(window.location.href); }}
       />
     )}
-    {primary !== null && <KDock>{primary}</KDock>}
+    {primary !== null && !answering && <KDock>{primary}</KDock>}
   </div>;
 }
 

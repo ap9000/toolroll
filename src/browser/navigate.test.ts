@@ -959,7 +959,7 @@ async function followed(path: string, init: RequestInit): Promise<Response> {
 }
 
 const submit = async (form: Element): Promise<Event> => {
-  const event = new Event("submit", { bubbles: true, cancelable: true });
+  const event = new SubmitEvent("submit", { bubbles: true, cancelable: true, submitter: form.querySelector<HTMLElement>("button[type=submit]") });
   await act(async () => { form.dispatchEvent(event); });
   return event;
 };
@@ -989,7 +989,7 @@ test("a task with an open question opens in place, and its answer acts in place:
   const posts: string[] = [];
   override = (path, init) => { if (init.method !== "POST") return null; posts.push(`${path} ${String(init.body)}`); return followed(path, init); };
   expect((await submit(answerForm(decision)!)).defaultPrevented).toBe(true);
-  await waitFor(() => document.querySelector(`[data-decision-id="${decision}"] .answered`) !== null);
+  await waitFor(() => document.querySelector(`.so-question-told[data-decision-id="${decision}"]`) !== null);
   expect(posts.length).toBe(1);
   expect(posts[0]).toMatch(new RegExp(`^/d/${decision}/answer `));
   expect(posts[0]).toContain("choice=keep");
@@ -1092,6 +1092,6 @@ test("a page shown ahead of its own read runs no work; the confirmed page does",
   expect(pageHeld()).toBe(false);
   expect(loads).toEqual([]);
   expect((await submit(answerForm(decision)!)).defaultPrevented).toBe(true);
-  await waitFor(() => document.querySelector(`[data-decision-id="${decision}"] .answered`) !== null);
+  await waitFor(() => document.querySelector(`.so-question-told[data-decision-id="${decision}"]`) !== null);
   expect(posts).toEqual([`/d/${decision}/answer`]);
 });

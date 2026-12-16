@@ -188,8 +188,11 @@ describe("workspace package 1: one navigation shell, Work views, and one truthfu
     expect(asked?.status.token).toBe("assignment-needs-decision");
     const task = await page(cookie, "/t/t-question");
     expect(task).toContain("Builder disconnected · The builder for this project has stopped checking in."); // no-worker-online's words (dispatch.ts)
-    expect(task).toContain(`href="/d/${decision}" data-primary-action=""><span class="k-face">Answer the question</span></a>`);
-    expect(task).toContain('id="task-questions"');
+    // The question is answered where it stands: its card is on the page once, and no second button points at it.
+    expect(task.match(/id="task-questions"/g)).toHaveLength(1);
+    expect(task).toContain(`action="/d/${decision}/answer"`);
+    expect(task).toMatch(/<button[^>]*value="three"/);
+    expect(task).not.toContain(`data-primary-action=""><span class="k-face">Answer the question`);
   });
 
   test("a requirement only a person can confirm reads as plain words with one Accept that returns to Chat", async () => {
