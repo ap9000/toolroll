@@ -1,7 +1,7 @@
 import { basename } from "node:path";
 import { assignmentOf } from "./assignment.js";
 import { cleanSourcePathsFromNumstat, isTransientDiffBloat } from "./evidence.js";
-import { agentNowForTask } from "./agent-board.js";
+import { runActivityOf } from "./task-activity.js";
 import type { LiveChecklistItem } from "./live-records.js";
 import { countIcloudDatalessGitObjects, getPreRunPhase } from "./pre-run-phase.js";
 import { structuredHandoffView, terminalDiffView } from "./result-evidence-readers.js";
@@ -78,17 +78,6 @@ export interface TaskOverview {
 }
 
 const VALID_SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
-
-function phaseLabelOf(phase: string | null | undefined, role: string): string {
-  switch (phase ?? "") {
-    case "capturing-evidence": return "Saving diff & artifacts";
-    case "verifying-proof": return "Checking requirements";
-    case "committing": return "Committing changes";
-    case "running-checks": return "Running verification checks";
-    default:
-      return role === "planner" ? "Planning" : role === "reviewer" ? "Reviewing" : "Building";
-  }
-}
 
 function classifySnag(raw: string, rawReq: string | null = null): OverviewSnag {
   const lower = raw.toLowerCase();
@@ -241,26 +230,25 @@ export function taskOverviewOf(
   const assignment = assignmentOf(store, taskId, now, options.access, options.evidenceRoot);
   const project = ref.repo ? basename(ref.repo) : null;
 
-  const board = activeRun ? agentNowForTask(store, ref.id) : null;
-  const snapshot = board && board.run === activeRun?.id ? board : null;
-  const items = snapshot?.plan ?? [];
+  const current = activeRun ? runActivityOf(store, activeRun, now).now : undefined;
+  const items = current?.plan?.items ?? [];
 
   // 2. "Now Doing" bar (live run OR pre-run claim / worktree setup)
   let nowDoing: OverviewNowDoing | null = null;
   if (liveRun !== null) {
     const startedMs = Date.parse(liveRun.startedAt);
     const elapsedSec = Number.isFinite(startedMs) ? Math.max(0, Math.floor((now.getTime() - startedMs) / 1000)) : null;
-    const label = snapshot?.stepText ?? phaseLabelOf(liveRun.phase, liveRun.role);
+    const label = current!.text;
     nowDoing = {
       phase: liveRun.phase ?? liveRun.role,
       label,
-      detail: snapshot?.stepText ? phaseLabelOf(liveRun.phase, liveRun.role) : null,
+      detail: null,
       agent: liveRun.provider ?? null,
       model: liveRun.model ?? null,
       startedAt: liveRun.startedAt,
       elapsedSec,
-      filesEdited: snapshot?.diffFiles ?? 0,
-      activeStep: snapshot?.stepText ?? null,
+      filesEdited: current?.changedFiles ?? 0,
+      activeStep: current?.step ?? null,
     };
   } else if (task.state === "queued") {
     const pre = getPreRunPhase(taskId, now);

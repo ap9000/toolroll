@@ -618,7 +618,7 @@ const WorkRowBody = memo(function WorkRowBody({ item, section, project, presence
     item.meta, presence,
   ].filter(Boolean).join(" · ");
   const quote = item.home?.agentQuote;
-  const separator = working || showWord ? " · " : "";
+  const separator = !working && showWord ? " · " : "";
   const description = !detail || item.home?.plan ? null
     : quote || !detail.includes("`") ? separator + detail : <>{separator}<WithCode text={detail} /></>;
   const action = item.home?.action ?? item.task?.need?.action ?? item.task?.action;
@@ -633,8 +633,8 @@ const WorkRowBody = memo(function WorkRowBody({ item, section, project, presence
   const glyphState = statusStateOf(rawGlyph);
   return <KRow href={link} title={item.title}
     glyph={{ ...rawGlyph, state: showListBadgeFor(glyphState, notifPrefs) ? glyphState : "idle" }}
-    desc={<>{working ? <span role="status" aria-label={item.chip.word}>Working…</span>
-      : showWord && <KChip word={item.chip.word} tone={item.chip.tone} dot={false} />}
+    desc={working ? <span role="status" aria-label={item.chip.word}>{description}</span> : <>
+      {showWord && <KChip word={item.chip.word} tone={item.chip.tone} dot={false} />}
       {description}</>}
     meta={<>
       {diff && <><span className="so-work-diff"><span>+{diff.additions}</span> <span>−{diff.deletions}</span></span>{meta && " · "}</>}

@@ -434,6 +434,10 @@ function approvedWords(approved: NonNullable<BrowserTaskView["approved"]>): stri
     : `Approved by ${approved.by} · ${at}${approved.how === "" ? "" : ` · ${approved.how}`}`;
 }
 
+function buildWaiting(view: BrowserTaskView) {
+  return view.progress?.stuck != null || view.pause?.state != null || view.progress?.steps?.some(step => step.state === "blocked");
+}
+
 /** The status box: chip and heading, one sentence, the one act, and a terms line (DESIGN.md "Approval"
  * slots). A live build says the step it is on, or the step it is stuck on with the act that helps; Pause, Resume and
  * Stop sit beside it. A failed task says what it missed and offers Retry with its note. The recorded reasons sit
@@ -476,13 +480,17 @@ function StatusBox({ view, card, csrf, approved, watch = null, checksElsewhere =
   const terms: ReactNode = failed && failure != null && !retrying ? <span data-failure-suggestion>What to change: {failure.suggestion}</span>
     : view.record != null ? <a className="k-link" href={view.record.href} data-build-record>{view.record.label}</a>
     : approved != null ? approvedWords(approved) : "";
+  const showNow = view.activity?.now != null && pausedLine === null && !failed && stuck === null && !waits;
   const why = statusWhyLines(card.status, [...card.reasons, ...card.diagnostics.map(one => `${one.label} · ${one.detail}`), ...(card.notices?.lines ?? [])]);
   return <div className="k-sec" data-task-status data-work-status={card.token} data-headline={card.status.headline} aria-label="Task status">
-    <KSlots wait={waits && heading !== "Ready"} status={<>{heading !== "Ready" && heading !== card.status.headline && <KHeadlineChip headline={card.status.headline} />}<h2>{heading}</h2></>}
+    <KSlots wait={waits && heading !== "Ready"} status={heading === "Building" ? null : <>
+      {heading !== "Ready" && heading !== card.status.headline && card.status.headline !== "Building" && <KHeadlineChip headline={card.status.headline} />}
+      <h2>{heading}</h2></>}
       text={<>
-        <span {...(failed ? { "data-failure-reason": "" } : {})} {...(view.progress != null ? { "data-build-progress": "" } : {})} {...(stuck !== null ? { "data-build-stuck": stuck.step } : {})}>
+        {!showNow && <span role={heading === "Building" && !buildWaiting(view) ? "status" : undefined}
+          data-failure-reason={failed ? "" : undefined} data-build-progress={view.progress != null ? "" : undefined} data-build-stuck={stuck?.step}>
           {pausedLine !== null ? <span role="status" data-live-pause={pause!.state}>{pausedLine}</span> : card.status.headline === "Ready" && outcome ? outcome : <WithCode text={card.status.sentence} />}
-        </span>
+        </span>}
         {view.activity != null && <ActivityLine activity={view.activity} />}
         {failed && failure != null && <FailureEvidence failure={failure} />}
         {view.planning != null && <span data-plan-backoff="">{view.planning.line}</span>}
@@ -1025,8 +1033,8 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
     const here = row.state === "current" || row.state === "stuck";
     const rowNeedsYou = decide !== null && row.key === "approve" ? false : row.needsYou;
     const building = row.key === "build" && row.mark === "live" && row.state === "current";
-    const waiting = building && (view.progress?.stuck != null || view.pause?.state != null || view.progress?.steps?.some(step => step.state === "blocked"));
-    const sentence = !building ? row.sentence : waiting ? null : <span role="status" className="so-shimmer">Working…</span>;
+    const waiting = building && buildWaiting(view);
+    const sentence = building ? "" : row.sentence;
     return { key: row.key, label: row.label, mark: waiting ? "wait" : row.mark, sentence, needsYou: rowNeedsYou, current: here,
       at: row.at, when: row.at === null ? "" : threadWhen(row.at), body: row.opens || here ? bodyOf(row) : undefined,
       toggle: row.opens && !here && !(row.key === "approve" && approve !== null && decide === null), open: here || opened.has(row.key) || (row.key === "approve" && approve !== null && decide === null) };

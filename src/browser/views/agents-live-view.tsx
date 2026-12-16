@@ -1,5 +1,5 @@
 /** The Agents view's Live grid (docs/plans/agents-view.md §1): every running agent as an actionable tile with its live
- * lines, its repairs and subagents nested under it, quick Pause/Resume/Stop controls, and a slide-over Unified
+ * lines, its repairs and helpers nested under it, quick Pause/Resume/Stop controls, and a slide-over Unified
  * Inspector drawer (Live + inline Steer, Live Worktree Diff, Terminal). One scheduler reads each run's live windows
  * (four reads at most, one per file, a deadline each, backoff on failure, all stopped when the page goes), and hears
  * its own room. Tiles keep their order; nothing leaves while the grid is being looked at (pointer over it or focus in
@@ -8,6 +8,7 @@ import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactElement } from "react";
 import { Badge, cn } from "../ui/index.js";
 import { useLiveRoom } from "../live.js";
+import { stepLine, fleetLine, type NowCard } from "../../activity-line.js";
 import { useNow } from "../live-task.js";
 import { elapsedWords } from "./elapsed-words.js";
 import { applyWindow as applyWorkWindow, emptyConversation, KButton, KTabs, KWorkRecords, type Conversation, type ConversationNote, type WindowAnswer } from "../ui/kit/index.js";
@@ -22,6 +23,7 @@ type Tile = { runId: number; role: string; taskId: string; title: string; projec
   taskHref: string | null;
   /** Optional peek summary metadata emitted by the live fleet endpoint (graceful fallback when omitted). */
   now?: string | null;
+  current?: NowCard;
   paused?: boolean;
   pauseState?: "paused" | "pausing" | null;
   subagentCount?: number;
@@ -36,7 +38,7 @@ type FileState = "loading" | "ready" | "off" | "unavailable" | "error";
 type Feed = { lines: string[]; open: [string, string][]; editedFiles: string[] };
 type Child = Feed & { s: number; via?: number; desc: string; startedAt: number; endedAt: number | null; ok: boolean | null; expired: boolean };
 export type Stream = { main: Feed; children: Map<number, Child>; mainState: FileState; subState: FileState; earlier: boolean; restarted: boolean;
-  /** The subagents' file started over (its earlier subagents are gone from view), or more started than it keeps. */
+  /** The helpers' file started over (its earlier helpers are gone from view), or more started than it keeps. */
   subRestarted: boolean; over: boolean };
 export type Answer = { records?: Wire[]; error?: string; earlier?: boolean; restarted?: boolean };
 
@@ -63,10 +65,6 @@ export const FULL_LINES = 2_000;
 export const KEEP_LINES = 200, STREAMED = 24, MAX_READS = 4, READ_DEADLINE_MS = 10_000, CHILD_DONE_MS = 30_000, MAX_BACKOFF_MS = 30_000;
 const LIVE_DIFF_POLL_MS = 5_000;
 const STATE_WORDS: Record<Tile["state"], string> = { working: "Working", "needs-you": "Needs you", done: "Done", failed: "Failed", stopped: "Stopped", parked: "Parked" };
-const STEP_WORDS: Record<string, string> = { edit: "Editing", command: "Running", read: "Reading", search: "Searching for", lookup: "Looking up", plan: "Planning", delegate: "Handing off", tool: "Using a tool", session: "Starting", message: "" };
-const NO_TARGET: Record<string, string> = { command: "Running a command", edit: "Editing files", read: "Reading the code", search: "Searching the code", lookup: "Looking something up" };
-
-const stepLine = (one: Wire): string => one.target ? `${STEP_WORDS[one.kind ?? "tool"] ?? "Working"} ${one.target}` : NO_TARGET[one.kind ?? ""] ?? STEP_WORDS[one.kind ?? "tool"] ?? "Working";
 const emptyFeed = (): Feed => ({ lines: [], open: [], editedFiles: [] });
 /** One stream's record, folded into its feed: words, steps (a one-off step opens nothing), closes by id, output. */
 function fold(feed: Feed, one: Wire, keep: number): Feed {
@@ -90,10 +88,10 @@ const stepNow = (feed: Feed): string | null => feed.open.at(-1)?.[1] ?? null;
 export const EMPTY: Stream = { main: emptyFeed(), children: new Map(), mainState: "loading", subState: "loading", earlier: false, restarted: false, subRestarted: false, over: false };
 const stampOf = (at: string | undefined) => at !== undefined && Number.isFinite(Date.parse(at)) ? Date.parse(at) : Date.now();
 
-/** A window's records into a run's stream: the run's own (main) or its subagents' (sub). A restart starts that file over. */
+/** A window's records into a run's stream: the run's own (main) or its helpers' (sub). A restart starts that file over. */
 export function applyWindow(stream: Stream, file: "main" | "sub", answer: Answer, keep = KEEP_LINES): Stream {
   if (answer.error !== undefined) {
-    // "missing": nothing written yet (no subagents, or not started) — not a problem; "retry": the reader is trying again.
+    // "missing": nothing written yet (no helpers, or not started) — not a problem; "retry": the reader is trying again.
     if (answer.error === "missing") return file === "main" ? { ...stream, mainState: "ready" } : { ...stream, subState: "ready" };
     const state: FileState = answer.error === "off" ? "off" : answer.error === "gone" || answer.error === "unavailable" ? "unavailable" : "error";
     return file === "main" ? { ...stream, mainState: state } : { ...stream, subState: state };
@@ -107,7 +105,7 @@ export function applyWindow(stream: Stream, file: "main" | "sub", answer: Answer
     if (one.k === "over") { over = true; continue; }
     if (one.s === undefined) continue;
     if (one.k === "child") {
-      children.set(one.s, { ...emptyFeed(), s: one.s, ...(one.via === undefined ? {} : { via: one.via }), desc: one.desc ?? "Subagent", startedAt: stampOf(one.at), endedAt: null, ok: null, expired: false });
+      children.set(one.s, { ...emptyFeed(), s: one.s, ...(one.via === undefined ? {} : { via: one.via }), desc: one.desc ?? "Helper", startedAt: stampOf(one.at), endedAt: null, ok: null, expired: false });
       continue;
     }
     const child = children.get(one.s);
@@ -234,9 +232,9 @@ const elbow = (last: boolean) => cn("relative pl-5", !last && "pb-2",
   "before:absolute before:left-0 before:top-0 before:h-[22px] before:w-3.5 before:rounded-bl-sm before:border-b before:border-l before:border-border before:content-['']",
   !last && "after:absolute after:bottom-0 after:left-0 after:top-[22px] after:border-l after:border-border after:content-['']");
 
-/** A subagent's tile: its description, what it is doing, how long, its lines; its own subagents nested under it. */
+/** A helper's tile: its description, what it is doing, how long, its lines; its own helpers nested under it. */
 function ChildTile({ child, all, now, last }: { child: Child; all: Child[]; now: number; last: boolean }) {
-  const words = child.endedAt === null ? "Working" : child.ok === false ? "Ended with an error" : child.ok === true ? "Done" : "Ended";
+  const words = child.endedAt === null ? null : child.ok === false ? "Ended with an error" : child.ok === true ? "Done" : "Ended";
   const key = child.endedAt === null ? "working" : child.ok === false ? "failed" : child.ok === true ? "done" : "stopped";
   const nested = all.filter(one => one.via === child.s);
   // A hairline elbow from the parent's spine to this tile; the spine runs on only to the next subagent.
@@ -244,13 +242,13 @@ function ChildTile({ child, all, now, last }: { child: Child; all: Child[]; now:
     <article className="flex flex-col gap-2 rounded-card border border-border bg-card p-3">
       <header className="flex items-start gap-2">
         <h3 className="line-clamp-2 min-w-0 flex-1 text-[13px] font-semibold leading-[1.35]" title={child.desc}>{child.desc}</h3>
-        <Chip tone={TONE[key] ?? "info"}>{words}</Chip>
+        {words && <Chip tone={TONE[key] ?? "info"}>{words}</Chip>}
       </header>
       <p className="flex gap-2 text-[12px] text-muted-foreground"><span className="min-w-0 flex-1 truncate">{child.endedAt === null ? stepNow(child) ?? "" : ""}</span>
         <span className="shrink-0 tabular-nums">{elapsedWords(new Date(child.startedAt).toISOString(), child.endedAt ?? now)}</span></p>
       <Lines lines={child.lines} short />
     </article>
-    {nested.length > 0 && <ul aria-label={`Subagents of ${child.desc}`} className="ml-4 mt-2 flex flex-col">
+    {nested.length > 0 && <ul aria-label={`Helpers of ${child.desc}`} className="ml-4 mt-2 flex flex-col">
       {nested.map((one, index) => <ChildTile key={one.s} child={one} all={all} now={now} last={index === nested.length - 1} />)}</ul>}
   </li>;
 }
@@ -266,14 +264,14 @@ function Output({ tile, stream, streamed, showLive, tall = false, lost = false }
       {stream.mainState === "error" && <p className={note}>Couldn't read the latest output. Retrying.</p>}
       {stream.mainState === "loading" ? <p className={quiet}>Loading output…</p> : <Lines lines={stream.main.lines} short={false} tall={tall} />}
     </>;
-  // The connection and the subagents' file speak for themselves, whatever the run's own output says.
+  // The connection and the helpers' file speak for themselves, whatever the run's own output says.
   return <>
     {lost && <p className={note}>Reconnecting… these lines may not be the latest.</p>}
     {main}
-    {stream.subState === "unavailable" && <p className={note}>Subagents' output unavailable.</p>}
-    {stream.subState === "error" && <p className={note}>Couldn't read the subagents' output. Retrying.</p>}
-    {stream.subRestarted && <p className={note}>Subagents' output restarted.</p>}
-    {stream.over && <p className={note}>More subagents started than are shown.</p>}
+    {stream.subState === "unavailable" && <p className={note}>Helpers' output unavailable.</p>}
+    {stream.subState === "error" && <p className={note}>Couldn't read the helpers' output. Retrying.</p>}
+    {stream.subRestarted && <p className={note}>Helpers' output restarted.</p>}
+    {stream.over && <p className={note}>More helpers started than are shown.</p>}
   </>;
 }
 
@@ -284,26 +282,19 @@ function actionNonce(prefix: string): string {
   return `${prefix}-${rand}`;
 }
 
-function nowLineOf(tile: Tile, stream: Stream, now: number): string {
-  if (tile.why === "quiet" && tile.quietSince !== null) return `Quiet for ${elapsedWords(tile.quietSince, now)}`;
-  if (tile.why === "question") return "Asked a question";
-  if (tile.endedAt !== null) return "";
-  return stepNow(stream.main) ?? tile.now ?? "";
-}
-
 const ACT_BTN = "inline-flex h-7 items-center justify-center rounded-md bg-[var(--tr-surface-raised)] px-2.5 text-[12px] font-medium text-foreground transition-colors hover:bg-[var(--so-soft)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--so-signal)] disabled:opacity-50 phone:min-h-11 phone:px-3";
 const ACT_BTN_DANGER = "inline-flex h-7 items-center justify-center rounded-md bg-[var(--so-danger-soft)] px-2.5 text-[12px] font-medium text-[var(--so-danger)] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--so-danger)] disabled:opacity-50 phone:min-h-11 phone:px-3";
 const ACT_BTN_PRIMARY = "inline-flex h-7 items-center justify-center rounded-md bg-[var(--so-signal)] px-2.5 text-[12px] font-medium text-[var(--so-on-signal)] transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[var(--so-signal)] disabled:opacity-50 phone:min-h-11 phone:px-3";
 
-function RunPills({ tile, stream, childrenCount }: { tile: Tile; stream: Stream; childrenCount: number }) {
+function RunCounts({ tile, stream, childrenCount }: { tile: Tile; stream: Stream; childrenCount: number }) {
   const helpers = Math.max(tile.subagentCount ?? 0, childrenCount);
   const touched = tile.changedFiles ?? stream.main.editedFiles.length;
   if (helpers <= 0 && touched <= 0) return null;
-  return <div className="agents-live-pills">
-    {helpers > 0 && <span className="agents-live-pill agents-live-pill--signal inline-flex items-center rounded-full border border-[var(--so-signal)]/40 bg-[var(--so-signal-soft)] px-2 py-0.5 text-[11px] font-medium tabular-nums text-[var(--so-signal)]" data-live-helpers={helpers}>
+  return <div className="flex flex-wrap gap-3 text-body tabular-nums text-muted-foreground">
+    {helpers > 0 && <span data-live-helpers={helpers}>
       {helpers} {helpers === 1 ? "helper" : "helpers"}
     </span>}
-    {touched > 0 && <span className="agents-live-pill inline-flex items-center rounded-full border border-[var(--so-line)] bg-[var(--so-raised)] px-2 py-0.5 text-[11px] font-medium tabular-nums text-foreground" data-live-files={touched}>
+    {touched > 0 && <span data-live-files={touched}>
       +{touched} {touched === 1 ? "file" : "files"}
     </span>}
   </div>;
@@ -354,7 +345,7 @@ function LiveTile({ tile, stream, streamed, now, repairs, streams, streamedIds, 
   nested?: { last: boolean };
 }) {
   const needsYou = tile.state === "needs-you";
-  const line = nowLineOf(tile, stream, now);
+  const line = fleetLine(tile, now);
   const children = [...stream.children.values()].filter(child => !child.expired).sort((a, b) => a.s - b.s);
   const top = children.filter(child => child.via === undefined || !children.some(one => one.s === child.via));
   const meta = [tile.project?.split("/").pop(), tile.role, tile.agent, tile.model].filter(Boolean).join(" · ");
@@ -366,19 +357,19 @@ function LiveTile({ tile, stream, streamed, now, repairs, streams, streamedIds, 
           <h2 className="line-clamp-2 min-w-0 flex-1 text-[15px] font-semibold leading-[1.3]" title={tile.title}>
             <button type="button" data-live-open={tile.runId} onClick={() => openRun(tile.runId)} className="text-left hover:underline hover:underline-offset-4 phone:min-h-11">{tile.title}</button>
           </h2>
-          <Chip tone={key === "needs" ? "needs" : TONE[key] ?? "info"}>{STATE_WORDS[tile.state]}</Chip>
+          {tile.state !== "working" && <Chip tone={key === "needs" ? "needs" : TONE[key] ?? "info"}>{STATE_WORDS[tile.state]}</Chip>}
         </div>
         <p className="truncate font-mono text-[11px] text-muted-foreground" title={meta}>{meta}</p>
       </header>
-      <p className="flex gap-2 text-[13px]"><span className="min-w-0 flex-1 truncate" data-live-now>{line}</span>
+      <p className="flex gap-2 text-[13px]"><span className="min-w-0 flex-1 select-text break-words" data-live-now>{line}</span>
         <span className="shrink-0 text-[12px] tabular-nums text-muted-foreground">{elapsedWords(tile.startedAt, tile.endedAt === null ? now : Date.parse(tile.endedAt))}</span></p>
-      <RunPills tile={tile} stream={stream} childrenCount={children.length} />
+      <RunCounts tile={tile} stream={stream} childrenCount={children.length} />
       <Output tile={tile} stream={stream} streamed={streamed} showLive={() => showLive(tile.runId)} />
       <RunActionButtons tile={tile} actionState={actionStates.get(tile.runId)} onAction={onAction} onInspect={() => openRun(tile.runId)} />
     </article>
     {repairs.length > 0 && <ul aria-label={`Repairs of ${tile.title}`} className="ml-4 flex flex-col gap-2">
       {repairs.map(repair => <LiveTile key={repair.runId} tile={repair} stream={streams.get(repair.runId) ?? EMPTY} streamed={streamedIds.has(repair.runId)} now={now} repairs={[]} streams={streams} streamedIds={streamedIds} showLive={showLive} openRun={openRun} actionStates={actionStates} onAction={onAction} />)}</ul>}
-    {top.length > 0 && <ul aria-label={`Subagents of ${tile.title}`} className="ml-4 flex flex-col">
+    {top.length > 0 && <ul aria-label={`Helpers of ${tile.title}`} className="ml-4 flex flex-col">
       {top.map((child, index) => <ChildTile key={child.s} child={child} all={children} now={now} last={index === top.length - 1} />)}</ul>}
   </li>;
 }
@@ -595,7 +586,7 @@ function InspectorDrawer({ runId, tile, stream, streamed, now, lost, csrf, actio
             <DialogPrimitive.Title className="text-[18px] font-semibold leading-[1.3]" data-live-full-title>{tile?.title ?? "This agent isn't on the grid anymore"}</DialogPrimitive.Title>
             {tile !== null && <p className="truncate font-mono text-[11px] text-muted-foreground">{[tile.project?.split("/").pop(), tile.role, tile.agent, tile.model].filter(Boolean).join(" · ")}</p>}
           </div>
-          {tile !== null && <Chip tone={tile.state === "needs-you" ? "needs" : TONE[tile.state] ?? "info"}>{STATE_WORDS[tile.state]}</Chip>}
+          {tile !== null && tile.state !== "working" && <Chip tone={tile.state === "needs-you" ? "needs" : TONE[tile.state] ?? "info"}>{STATE_WORDS[tile.state]}</Chip>}
           <DialogPrimitive.Close ref={close} className={cn("shrink-0", ACT_BTN)}>Close</DialogPrimitive.Close>
         </header>
         <KTabs
@@ -612,15 +603,15 @@ function InspectorDrawer({ runId, tile, stream, streamed, now, lost, csrf, actio
           {tab === "live" && <div role="tabpanel" aria-label="Live" data-inspector-panel="live" className="flex flex-col gap-3">
             {tile !== null && <>
               <p className="flex items-center gap-3 text-[13px]">
-                <span className="min-w-0 flex-1 truncate">{nowLineOf(tile, stream, now)}</span>
+                <span className="min-w-0 flex-1 truncate">{fleetLine(tile, now)}</span>
                 <span className="shrink-0 text-[12px] tabular-nums text-muted-foreground">{elapsedWords(tile.startedAt, tile.endedAt === null ? now : Date.parse(tile.endedAt))}</span>
                 {tile.taskHref !== null && <a href={tile.taskHref} className="shrink-0 text-[12.5px] underline decoration-border underline-offset-4 hover:decoration-current phone:inline-flex phone:min-h-11 phone:items-center">Open task</a>}
               </p>
-              <RunPills tile={tile} stream={stream} childrenCount={children.length} />
+              <RunCounts tile={tile} stream={stream} childrenCount={children.length} />
               <RunActionButtons tile={tile} actionState={actionState} onAction={onAction} />
               <Output tile={tile} stream={stream} streamed={streamed} showLive={showLive} tall lost={lost} />
-              {top.length > 0 && <section aria-label="Subagents" className="flex flex-col gap-2">
-                <h3 className="text-[13px] font-semibold">Subagents <span className="font-normal tabular-nums text-muted-foreground">{children.length}</span></h3>
+              {top.length > 0 && <section aria-label="Helpers" className="flex flex-col gap-2">
+                <h3 className="text-[13px] font-semibold">Helpers <span className="font-normal tabular-nums text-muted-foreground">{children.length}</span></h3>
                 <ul className="flex flex-col">{top.map((child, index) => <ChildTile key={child.s} child={child} all={children} now={now} last={index === top.length - 1} />)}</ul>
               </section>}
               <InlineSteerComposer tile={tile} csrf={csrf} onSent={onSent} />
@@ -725,7 +716,8 @@ function LeadFull({ thread, lead, now, lost, onClose, filed }: { thread: number;
             <h3 className="text-[13px] font-semibold">Tasks it filed <span className="font-normal tabular-nums text-muted-foreground">{filed.length}</span></h3>
             <ul className="flex flex-col gap-1.5">{filed.map(tile => <li key={tile.runId} className="flex items-center gap-2 text-[13px]">
               <span className="min-w-0 flex-1 truncate" title={tile.title}>{tile.title}</span>
-              <Chip tone={tile.state === "needs-you" ? "needs" : TONE[tile.state] ?? "info"}>{STATE_WORDS[tile.state]}</Chip>
+              {tile.state === "working" ? <span className="min-w-0 flex-1 break-words text-muted-foreground">{fleetLine(tile, now)}</span>
+                : <Chip tone={tile.state === "needs-you" ? "needs" : TONE[tile.state] ?? "info"}>{STATE_WORDS[tile.state]}</Chip>}
               {tile.taskHref !== null && <a href={tile.taskHref} className={link}>Open task</a>}
             </li>)}</ul>
           </section>}
@@ -1004,7 +996,7 @@ export function LiveGrid() {
     fetch("/agents/live", { credentials: "same-origin" }).then(response => response.ok ? response.json() : null).then((answer: { tiles: Tile[]; leads?: Lead[] } | null) => {
       if (mine !== generation.current) return; // a newer read already answered
       if (answer === null) { setLoaded(previous => previous === "ready" ? "ready" : "error"); return; }
-      setTiles(answer.tiles);
+      setTiles(answer.tiles.map(tile => tile.state === "needs-you" && tile.why === "quiet" ? { ...tile, state: "working" } : tile));
       setLeads(answer.leads ?? []);
       setLoaded("ready");
       // A nudge: every file being shown is read again from its cursor (the selection itself is kept by the effect).

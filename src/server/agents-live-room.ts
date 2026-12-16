@@ -91,7 +91,12 @@ export function createAgentsLiveRooms<V extends LiveViewer>(input: {
       const kept = new Set(tiles.filter(tile => still(tile.runId)).map(tile => tile.runId));
       // Which of the viewer's own lead chats filed each run (agents-live-filed.ts): a link made or erased is a change too.
       const filed = leadFiledLinks(store, account, [...kept]);
-      const seen = tiles.filter(tile => kept.has(tile.runId)).map(tile => [tile.runId, tile.state, tile.why, tile.endedAt, tile.now ?? null, tile.subagentCount ?? 0, tile.changedFiles ?? null, filed.get(tile.runId)?.thread ?? null]);
+      const seen = tiles.filter(tile => kept.has(tile.runId)).map(tile => {
+        // Browsers advance the age locally. A changed checklist still matters when the active item stays put.
+        const line = tile.current?.text;
+        return [tile.runId, tile.state, tile.why, tile.endedAt, line?.slice(0, line.lastIndexOf(" · ")), tile.current?.lastSignalAt,
+          tile.current?.plan, tile.subagentCount ?? 0, tile.changedFiles ?? null, filed.get(tile.runId)?.thread ?? null];
+      });
       const shownMarks = marks.filter(([runId]) => kept.has(runId as number) && (!tiles.find(tile => tile.runId === runId)?.local || sees(runId as number)()));
       return createHash("sha256").update(JSON.stringify([seen, shownMarks, input.leads?.(key) ?? null])).digest("base64url");
     });

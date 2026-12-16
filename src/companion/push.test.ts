@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import { openStore, type Store } from "../store.js";
+import { captureRunLiveDetail, openStore, type Store } from "../store.js";
+import { attemptKeyOf, ingestStatus, recordAgentTurn } from "../agent-board.js";
 import { addApprover } from "../scope.js";
 import { pushPass } from "../push.js";
 import {
@@ -21,6 +22,7 @@ import {
   ApnsPushCoordinator,
   createCompanionPush,
   listActivePushTokens,
+  runAlertOf,
   setStoreApnsCoordinator,
 } from "./push.js";
 import { EngineWire, PairingPhone, PhoneSession, type PairedPhone } from "../../test/companion-phone.js";
@@ -258,6 +260,45 @@ describe("PresenceHold -> APNs Alert -> Silent Withdrawal -> Live Activity -> Au
     await coordinator.pass();
     await coordinator.pass();
     expect(delivered).toEqual(["decision:65"]);
+  });
+
+  test.each([false, true])("a blocker reaches only an opted-in alert preview (showTitles %s)", async showTitles => {
+    const nowRef = { value: Date.parse("2026-12-01T12:00:00Z") };
+    const { store, engine, pair } = setupHarness(nowRef);
+    const phone = await pair();
+    const session = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
+    await session.call("device.hello");
+    await session.call("push.register.v1", { kind: "alert", tokenHex: ALERT_TOKEN, onlyWhenNeeded: false });
+    const bodies: string[] = [];
+    const coordinator = new ApnsPushCoordinator({
+      store, config: { keyId: "KEYID12345", teamId: DEFAULT_APNS_TEAM_ID, bundleId: DEFAULT_APNS_BUNDLE_ID, privateKeyPem: makePem(), showTitles },
+      clock: () => nowRef.value, probe: () => ({ screenLocked: true, idleMs: 600_000 }),
+      transport: async req => { bodies.push(JSON.parse(req.body).aps.alert.body); return { status: 200, apnsId: "ok", reason: null }; },
+    });
+    const now = new Date(++nowRef.value);
+    store.createTask({ id: "t-watch", title: "Check the clock" }, now);
+    const taskRef = store.refFor("built-in", "t-watch").id;
+    store.placeTask(taskRef, "/projects/shop");
+    const run = store.startRun({ taskRef, leaseId: "lease", runner: "worker", branch: "timer", worktree: "/projects/shop", now,
+      route: { routeDigest: "legacy", phase: "build", provider: "claude", model: null, chosen: "legacy" } });
+    const attemptKey = attemptKeyOf(store, run)!;
+    recordAgentTurn(store, { run, attemptKey, state: "busy", at: now });
+    captureRunLiveDetail(store, run, true, now);
+    const started = store.listNotifications("pending").find(row => row.run === run && row.kind === "run-started")!;
+    for (const text of ["Status: Git push origin fake", "2/4 · Echo fake", "Basic: ZmFrZUZha2VGYWtl", "echo private-command"]) {
+      store.handle.prepare("UPDATE agent_now SET intent_text=?, intent_at=? WHERE run=?").run(text, now.toISOString(), run);
+      expect(runAlertOf(store, started, now)?.detailedBody).not.toContain(text);
+    }
+    await coordinator.pass();
+    expect(bodies.length).toBeGreaterThan(0);
+    expect(bodies.join(" ")).not.toContain("private-command");
+    store.setRunPhase(run, "agent-running", new Date(++nowRef.value));
+    ingestStatus(store, run, attemptKey, { nextOffset: 1, lines: [{ status: "blocked", note: "waiting on CI token" }] }, now);
+    await coordinator.pass();
+    expect(bodies.length).toBeGreaterThan(0);
+    expect(bodies.some(body => body.includes("waiting on CI token"))).toBe(showTitles);
+    expect(bodies.join(" ")).not.toMatch(/Work (started|finished|in progress)/);
+    expect(bodies.some(body => body.endsWith(" · just now"))).toBe(true);
   });
 
   test("two phones on one account get the same decisions and asks but only one gets progress and completions", async () => {

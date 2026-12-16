@@ -1,6 +1,7 @@
 /** What a running agent did last (task-activity.ts, live.ts): recorded as a fixed kind only, read as the newer of that
  * and the latest progress, offline only on a lapsed heartbeat, and swept by the live log's own rules. */
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { attemptKeyOf, recordAgentTurn } from "./agent-board.js";
 import { liveActivityKind } from "./live.js";
 import { register } from "./runner.js";
 import { openStore, type Store } from "./store.js";
@@ -31,6 +32,49 @@ beforeEach(() => {
 afterEach(() => store.close());
 
 describe("what the agent did last", () => {
+  test.each([
+    { outcome: "no-change", reason: null, state: "done" },
+    { outcome: "failed", reason: "agent", state: "failed" },
+    { outcome: "interrupted", reason: null, state: "stopped" },
+  ] as const)("a $state run keeps ticks without an active item or a change to the saved plan", ({ outcome, reason, state }) => {
+    const run = startRun("t-1");
+    recordAgentTurn(store, { run, attemptKey: attemptKeyOf(store, run)!, state: "busy", at: T0 });
+    const items = ["done", "active", "todo", "todo"].map((status, i) => ({ status, text: "Step " + (i + 1) }));
+    store.handle.prepare("UPDATE agent_now SET plan_json=? WHERE run=?").run(JSON.stringify(items), run);
+    const card = () => runActivityOf(store, store.getRun(run)!, at(2)).now!;
+    expect(card().plan?.active).toBe("Step 2");
+    store.finishRun(run, { outcome, ...(reason ? { reason } : {}), now: at(1) });
+    const ended = card();
+    expect(ended.state).toBe(state);
+    expect(ended.plan?.items.map(item => item.status)).toEqual(["done", "todo", "todo", "todo"]);
+    expect(ended.plan?.active).toBeUndefined();
+    expect(ended.plan?.index).toBeUndefined();
+    expect(ended.plan?.summary).toBe("Plan · 1 of 4 done");
+    expect(store.runActivity(run).snapshot?.plan).toEqual(items);
+  });
+
+  test("the activity kind for a tool event cannot eclipse its own step target", () => {
+    const run = startRun("step");
+    let tick = 0;
+    const clock = () => at(++tick);
+    const watch = withRunActivity({
+      observe() {
+        recordAgentTurn(store, { run, attemptKey: attemptKeyOf(store, run)!, state: "busy", at: T0 });
+        store.handle.prepare("UPDATE agent_now SET step_text=?, step_at=? WHERE run=?").run("Reading clock.ts", clock().toISOString(), run);
+      },
+      close() {},
+    }, store, run, clock);
+    watch.observe({ type: "assistant", message: { content: [{ type: "tool_use", name: "Read" }] } });
+    expect(runActivityOf(store, store.getRun(run)!, at(3)).now?.step).toContain("clock.ts");
+  });
+
+  test("an unrecognized phase never throws or echoes its value", () => {
+    const id = startRun("t-1");
+    const run = store.getRun(id)!;
+    store.handle.prepare("UPDATE run SET phase='unknown-phase' WHERE id=?").run(id);
+    expect(runActivityOf(store, run, at(1)).now?.text).toMatch(/^No steps yet · /);
+  });
+
   test("a tool call becomes one fixed kind: never its arguments, never its own name", () => {
     const secret = "sk-ant-api03-" + "x".repeat(40);
     expect(liveActivityKind({ type: "assistant", message: { content: [{ type: "tool_use", name: "Bash", input: { command: `curl -H "Authorization: ${secret}"` } }] } })).toBe("command");

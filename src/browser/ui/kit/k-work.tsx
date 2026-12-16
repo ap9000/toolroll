@@ -1,3 +1,4 @@
+import { stepLine } from "../../../activity-line.js";
 /**
  * The work (docs/plans/task-page-steps.md "Watch the work"; docs/plans/live-conversation.md §7): one agent's work as a
  * chat. Rules: DESIGN.md "The work"; the frame is the same markup as src/server/kit.ts `work`.
@@ -453,16 +454,7 @@ type SubWindowAnswer = {
   error?: string;
 };
 
-const SUB_STEP_WORDS: Record<string, string> = {
-  edit: "Editing", command: "Running", read: "Reading", search: "Searching for",
-  lookup: "Looking up", plan: "Planning", delegate: "Handing off", tool: "Using a tool", session: "Starting",
-};
 const SUB_KEEP_LINES = 40;
-
-function subStepLabel(one: SubWireRecord): string {
-  const verb = SUB_STEP_WORDS[one.kind ?? "tool"] ?? "Working";
-  return one.target ? `${verb} ${one.target}` : verb;
-}
 
 /** Fold one cursor window of `file=sub` records into the helper map. */
 export function applySubagentWindow(previous: Map<number, WorkSubagent>, answer: SubWindowAnswer): Map<number, WorkSubagent> {
@@ -474,7 +466,7 @@ export function applySubagentWindow(previous: Map<number, WorkSubagent>, answer:
       next.set(one.s, {
         s: one.s,
         ...(one.via === undefined ? {} : { via: one.via }),
-        desc: one.desc ?? "Subagent",
+        desc: one.desc ?? "Helper",
         open: [],
         lines: [],
         ended: false,
@@ -489,7 +481,7 @@ export function applySubagentWindow(previous: Map<number, WorkSubagent>, answer:
     } else if (one.k === "say") {
       next.set(one.s, { ...child, lines: [...child.lines, ...(one.t ?? [])].slice(-SUB_KEEP_LINES) });
     } else if (one.k === "step") {
-      const words = subStepLabel(one);
+      const words = stepLine(one);
       const open: [string, string][] = one.once !== true && one.id !== undefined
         ? [...child.open.filter(([id]) => id !== one.id), [one.id, words]]
         : child.open;
@@ -567,7 +559,7 @@ function useRunSubagents(runId: number | null, live: boolean, paused = false): W
 function SubagentNode({ child, all }: { child: WorkSubagent; all: readonly WorkSubagent[] }) {
   const nested = all.filter(one => one.via === child.s);
   const state = !child.ended ? "working" : child.ok === false ? "failed" : child.ok === true ? "done" : "ended";
-  const label = !child.ended ? VOCABULARY.groups.working : child.ok === false ? VOCABULARY.marks.failed.word : child.ok === true ? VOCABULARY.groups.done : "Ended";
+  const label = !child.ended ? null : child.ok === false ? VOCABULARY.marks.failed.word : child.ok === true ? VOCABULARY.groups.done : "Ended";
   const now = !child.ended ? child.open.at(-1)?.[1] ?? null : null;
   const tail = child.lines.slice(-4);
   return <li className="k-work-sub-item" data-work-subagent={child.s} data-subagent-state={state}>
@@ -575,17 +567,17 @@ function SubagentNode({ child, all }: { child: WorkSubagent; all: readonly WorkS
       {state !== "ended" && <KIcon mark={state === "working" ? VOCABULARY.marks.running :
         state === "failed" ? VOCABULARY.marks.failed : VOCABULARY.marks.passed} />}
       <span className="k-work-sub-desc" title={child.desc}>{child.desc}</span>
-      <span className="k-work-sub-state">{label}</span>
+      {label && <span className="k-work-sub-state">{label}</span>}
     </div>
     {now !== null && <p className="k-work-sub-now">{now}</p>}
     {tail.length > 0 && <pre className="k-work-sub-out">{tail.join("\n")}</pre>}
-    {nested.length > 0 && <ul className="k-work-subs-nested" aria-label={`Subagents of ${child.desc}`}>
+    {nested.length > 0 && <ul className="k-work-subs-nested" aria-label={`Helpers of ${child.desc}`}>
       {nested.map(one => <SubagentNode key={one.s} child={one} all={all} />)}
     </ul>}
   </li>;
 }
 
-/** Nested Claude subagent helper tree for TaskView Activity and /agents?run=N. Renders nothing when no helpers exist. */
+/** Nested Claude helper tree for TaskView Activity and /agents?run=N. Renders nothing when no helpers exist. */
 export function KWorkSubagents({ runId, live, paused = false, snapshot }: {
   runId: number | null; live: boolean; paused?: boolean; snapshot?: WorkSubagent[];
 }) {
@@ -602,7 +594,7 @@ export function KWorkSubagents({ runId, live, paused = false, snapshot }: {
       <span>Helpers</span>
       <span className="k-work-subs-count">{summaryCount}</span>
     </summary>
-    <ul className="k-work-subs-list" aria-label="Helper subagents">
+    <ul className="k-work-subs-list" aria-label="Helpers">
       {top.map(child => <SubagentNode key={child.s} child={child} all={subagents} />)}
     </ul>
   </details>;

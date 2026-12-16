@@ -1,3 +1,4 @@
+import { safeProgress } from "./live-records.js";
 /**
  * The Agents board's projection (one place to check on running agents): each
  * task's newest build attempt from the last day, in the viewer's admitted
@@ -186,8 +187,8 @@ const minutes = (ms: number) => Math.max(1, Math.floor(ms / 60_000));
 
 /** A finished attempt's one line: never the state again (the chip says it), only why. */
 function endedLine(facts: AgentFacts): string | null {
-  const own = facts.said === "blocked" || facts.said === "done" ? facts.saidNote : null;
-  if (FINISHED_WELL.has(facts.outcome ?? "")) return facts.said === "done" ? facts.saidNote : null;
+  const own = facts.said === "blocked" || facts.said === "done" ? safeProgress(facts.saidNote) || null : null;
+  if (FINISHED_WELL.has(facts.outcome ?? "")) return facts.said === "done" ? own : null;
   if (facts.outcome === "parked") return "Stopped to ask a question";
   if (RESTATES_FAILED.has(facts.reason?.trim() ?? "")) return own;
   return failedAttemptSentence(facts.reason);
@@ -209,10 +210,7 @@ export function agentRowOf(store: Store, facts: AgentFacts, now: Date, root?: st
   else if (facts.turn === "idle" || (facts.turn !== "crashed" && SETTLING_PHASES.has(facts.phase ?? ""))) line = "Checking the result";
   else if (facts.turn === "busy" && facts.toolAt !== null && now.getTime() - Date.parse(facts.toolAt) >= 60_000) {
     line = `${facts.toolKind === "command" ? "Running a command" : "Waiting on a tool"} · ${minutes(now.getTime() - Date.parse(facts.toolAt))} min`;
-  } else {
-    const said = facts.saidNote !== null && facts.saidAt !== null && facts.saidAt >= activity!.at ? facts.saidNote : null;
-    line = said ?? activityLine(activity!, now.getTime()).text;
-  }
+  } else line = activityLine(activity!, now.getTime()).text;
   return {
     runId: facts.runId, taskId: facts.taskId, title: facts.title, project: facts.repo === null ? null : projectName(facts.repo), href: `/agents?run=${facts.runId}`,
     group, label, line, quiet, startedAt: facts.startedAt, endedAt: facts.finishedAt,
@@ -231,7 +229,7 @@ export function agentsBoardOf(store: Store, now: Date, access: { repos: readonly
 
 /** A board fingerprint for one exact build: what its open view shows moved, its repairs included. */
 export function agentRunFingerprint(store: Store, run: number): string | null {
-  const row = store.handle.prepare(`SELECT r.outcome, r.finished_at, r.phase, n.state, n.state_at, n.transcript_bytes, n.stuck_at, n.said_at, n.diff_files, n.tool_at, n.question_note,
+  const row = store.handle.prepare(`SELECT r.outcome, r.finished_at, r.phase, n.state, n.state_at, n.transcript_bytes, n.live_offset, n.plan_at, n.stuck_at, n.said_at, n.diff_files, n.tool_at, n.question_note,
       (SELECT count(*) || ':' || coalesce(max(id), 0) || ':' || coalesce(sum(closed_at IS NULL), 0) FROM agent_question WHERE run = r.id) AS asks,
       (SELECT count(*) || ':' || coalesce(max(id), 0) || ':' || coalesce(sum(outcome IS NULL), 0) FROM run p WHERE p.parent_run = r.id AND p.role = 'repair') AS repairs,
       (SELECT at FROM run_activity WHERE run = r.id) AS activity,

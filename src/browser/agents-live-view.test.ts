@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 /** The Live grid in the browser (agents-live-view.tsx): tiles from /agents/live, their lines and subagents from the
  * read windows; subagents nested under their parent, holding Done for 30 s, then leaving; nothing leaves while the
- * grid is being looked at; Needs you on the quiet one; the terminals line; and nothing on it that acts. */
+ * grid is being looked at; Needs you only on the question; the terminals line; and nothing on it that acts. */
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -58,19 +58,22 @@ const view: BrowserAgentsView = { kind: "agents", groups: [], selected: null, la
 const flush = async () => { for (let n = 0; n < 6; n += 1) await act(async () => { await vi.advanceTimersByTimeAsync(10); }); };
 
 test("tiles, nested subagents, Needs you, the terminals line, and no control that acts", async () => {
-  tiles = [tile(1, { state: "needs-you", why: "quiet", quietSince: iso(300) }), tile(2)];
+  tiles = [tile(1, { state: "needs-you", why: "quiet", quietSince: iso(300) }), tile(2, { now: "Working…" }), tile(3, { state: "needs-you", why: "question" })];
   sub[2] = [{ k: "child", s: 1, at: iso(100), parent: "s1", desc: "Reproduce the failure" }, { k: "say", s: 1, at: iso(90), t: ["child words"] },
     { k: "child", s: 2, at: iso(80), parent: "s1", desc: "Review the parser" }, { k: "end", s: 2, at: iso(5), ok: true }];
   await act(async () => { root = createRoot(host); root.render(createElement(AgentsView, { view, LiveGrid })); });
   await flush();
-  expect([...host.querySelectorAll("[data-live-tile]")].map(one => one.getAttribute("data-live-tile"))).toEqual(["1", "2"]);
+  expect([...host.querySelectorAll("[data-live-tile]")].map(one => one.getAttribute("data-live-tile"))).toEqual(["1", "2", "3"]);
   const quiet = host.querySelector('[data-live-tile="1"]')!;
-  expect(quiet.querySelector("[data-live-chip]")?.textContent).toBe("Needs you");
+  expect(quiet.querySelector("[data-live-chip]")).toBeNull();
+  const asking = host.querySelector('[data-live-tile="3"]')!;
+  expect(asking.querySelector("[data-live-chip]")?.textContent).toBe("Needs you");
   // Needs you is the one solid chip: ink with paper words and no dot (the proof script measures its contrast).
-  expect(quiet.querySelector("[data-live-chip]")?.className).toContain("bg-wait");
-  expect(quiet.querySelector("[data-live-chip] > span")).toBeNull();
+  expect(asking.querySelector("[data-live-chip]")?.className).toContain("bg-wait");
+  expect(asking.querySelector("[data-live-chip] > span")).toBeNull();
   expect(quiet.textContent).toContain("Quiet for 5 min");
   const parent = host.querySelector('[data-live-tile="2"]')!;
+  expect(parent.querySelector("[data-live-now]")?.textContent).toBe("Task running · 9 min ago");
   expect([...parent.querySelectorAll("[data-live-child]")].map(one => one.textContent?.includes("Done") ? "done" : "working")).toEqual(["working", "done"]);
   expect(parent.textContent).toContain("child words");
   expect(host.textContent).toContain("2 terminals you're driving");
@@ -217,7 +220,7 @@ test("#12 repairs nest under their build; a subagent's subagent nests under it",
 });
 
 test("#13 #14 the well keeps every retained line (scrollable); chips print ink text on their soft fill", async () => {
-  tiles = [tile(1)];
+  tiles = [tile(1), tile(2, { state: "done", endedAt: iso(2) })];
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     const json = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
     if (url === "/agents/live") return json({ tiles });
@@ -468,7 +471,7 @@ test("av7 r2: subagent and connection notices show even when the run's own outpu
   await act(async () => { Events.latest!.dispatchEvent(new MessageEvent("error")); });
   const text = document.querySelector('[role="dialog"]')?.textContent ?? "";
   expect(text).toContain("Output unavailable.");
-  expect(text).toContain("Couldn't read the subagents' output. Retrying.");
+  expect(text).toContain("Couldn't read the helpers' output. Retrying.");
   history.replaceState(null, "", "/agents?view=live");
 });
 
@@ -539,7 +542,7 @@ test("Codex av8 r2 #3: a dropped line that is reconnecting by itself is said too
 // ---- Work a lead filed (docs/plans/lead-dispatched-tiles.md) ----------------------------------------------------------
 test("filed runs nest under their lead's tile, then under a quiet header once it has gone; each is shown once; full screen lists them", async () => {
   history.replaceState(null, "", "/agents?view=live");
-  const filed = (runId: number, extra: Record<string, unknown> = {}) => tile(runId, { filedBy: { thread: 9, chat: "lead" }, ...extra });
+  const filed = (runId: number, extra: Record<string, unknown> = {}) => tile(runId, { filedBy: { thread: 9, chat: "lead" }, now: "Edited files · just now", ...extra });
   tiles = [tile(1), filed(2), filed(3, { project: "/p/payments-api" }), filed(4, { role: "repair", parentRun: 2 })];
   sub[2] = [{ k: "child", s: 1, at: iso(100), parent: "s1", desc: "Reproduce the failure" }, { k: "child", s: 2, at: iso(80), parent: "s1", desc: "Review the parser" }, { k: "end", s: 2, at: iso(5), ok: true }];
   leads = [leadOf(9)];
@@ -558,7 +561,7 @@ test("filed runs nest under their lead's tile, then under a quiet header once it
   await act(async () => { (lead.querySelector("[data-live-open-lead]") as HTMLButtonElement).click(); });
   const full = document.querySelector("[data-live-full-filed]")!;
   // Codex r1 #4: the repair under its build is listed too.
-  expect([...full.querySelectorAll("li")].map(one => one.textContent)).toEqual(["Task 2WorkingOpen task", "Task 3WorkingOpen task", "Task 4WorkingOpen task"]);
+  expect([...full.querySelectorAll("li")].map(one => one.textContent)).toEqual(["Task 2Edited files · just nowOpen task", "Task 3Edited files · just nowOpen task", "Task 4Edited files · just nowOpen task"]);
   await act(async () => { (document.querySelector("[data-live-full] button") as HTMLButtonElement).click(); });
   await flush();
   await act(async () => { (document.activeElement as HTMLElement | null)?.blur(); }); // not looking: the grid lets go

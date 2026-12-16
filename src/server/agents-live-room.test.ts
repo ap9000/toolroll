@@ -52,13 +52,20 @@ const viewer = (name: string, sent: string[], valid = () => true) => ({
 
 test("a burst of signals and several rooms look at each file once per poll", () => {
   const run = running("t-1");
+  let now = new Date();
   const bus = createLiveBus();
-  const room = createAgentsLiveRooms({ store, bus, evidenceRoot: root, localRunner: "mac", clock: () => new Date(), visible: () => true });
+  const room = createAgentsLiveRooms({ store, bus, evidenceRoot: root, localRunner: "mac", clock: () => now, visible: () => true });
   const a: string[] = [], b: string[] = [];
   // Two viewers' rooms (another page with another scope key): one shared look.
   room.rooms.join(room.keyOf("alex", "all"), viewer("alex", a));
   room.rooms.join(room.keyOf("alex", "other"), viewer("alex", b));
+  const before = a.length;
+  now = new Date(now.getTime() + 12_000);
   for (let n = 0; n < 100; n += 1) bus.publish({ revision: String(n) });
+  expect(a.length).toBe(before);
+  store.recordRunActivity(run, "edit", now);
+  bus.publish({ revision: "100" });
+  expect(a.length).toBeGreaterThan(before);
   expect(opened.filter(name => name.startsWith(`${run}.`))).toEqual([`${run}.jsonl`, `${run}.sub.jsonl`]);
   room.rooms.close();
 });

@@ -72,8 +72,7 @@ describe("the Agents board", () => {
     expect(working.textContent).toContain("shop-web");
     expect(working.querySelector("[data-agent-time]")?.textContent).toBe("Running 12 min");
     expect(working.querySelector("[data-agent-diff]")?.textContent).toBe("3 files changed");
-    // Kit chips: a running build is Building (blue); inside Needs you the chip names the ask (Question).
-    expect(working.querySelector("[data-agent-state]")?.textContent).toBe("Building");
+    expect(working.querySelector("[data-agent-state]")?.textContent).toBe("Edited files · 1 min ago · Claude");
     expect(host.querySelector('[data-agent-row="7"] [data-agent-state]')?.textContent).toBe("Question");
     expect(host.querySelector('[data-agent-row="7"] .k-row.wait')).not.toBeNull();
     // One action each: Answer, Watch, Open record.

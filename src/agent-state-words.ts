@@ -7,7 +7,7 @@ export const DISPLAY_STATES = ["needs-you", "failed", "stuck", "paused", "workin
 export type DisplayState = (typeof DISPLAY_STATES)[number];
 
 export const STATE_WORDS: Record<DisplayState, string> = {
-  "needs-you": "Needs you", failed: "Failed", stuck: "Stuck", paused: "Paused", working: "Working", waiting: "Waiting", done: "Done", idle: "Idle",
+  "needs-you": "Needs you", failed: "Failed", stuck: "Stuck", paused: "Paused", working: "Task running", waiting: "Waiting", done: "Done", idle: "Idle",
 };
 /** For someone who may not act on it: the obligation is still there, and still counts. */
 /** Each state's tone, for the console's one palette (attention, problem, live, ready, done, muted). */

@@ -1,3 +1,4 @@
+import { phaseOf as runPhase } from "./activity-line.js";
 /** Cheap lead-facing status. Every fact comes from indexed SQLite records;
  * this module never opens a repository, retained evidence, or a live log. */
 import { familyCompleted } from "./result-completion.js";
@@ -70,18 +71,10 @@ function phaseOf(row: Record<string, unknown>): string {
   return role === "planner" ? "planning" : role === "scout" ? "researching" : role === "reviewer" ? "reviewing" : "preparing";
 }
 
-const phaseWords = (phase: string): string => ({
-  "agent-running": "agent working",
-  "validating-handoff": "checking handoff",
-  "capturing-evidence": "saving result",
-  committing: "committing",
-  "verifying-proof": "running checks",
-  "correcting-proof": "correcting result",
-  planning: "planning",
-  researching: "researching",
-  reviewing: "reviewing",
-  preparing: "preparing",
-}[phase] ?? phase.replace(/-/g, " "));
+const phaseWords = (phase: string): string => {
+  const words = runPhase(phase);
+  return phase === "verifying-proof" ? "running checks" : words?.subject ?? phase.replace(/-/g, " ");
+};
 
 function latestResult(store: Store, taskRef: number): Record<string, unknown> | undefined {
   return store.handle.prepare(`SELECT run.id, run.outcome, run.reason, run.phase, run.finished_at, ${CHECK_COLUMNS}

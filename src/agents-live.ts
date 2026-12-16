@@ -4,8 +4,8 @@
  * nothing, and reads no live file; visibility is proved by the caller's `canSee` for each run.
  */
 import { closeSync, readSync } from "node:fs";
-import { ACTIVITY_WORDS } from "./activity-line.js";
-import { attemptKeyOf, agentNowForRun, openAgentQuestions } from "./agent-board.js";
+import { runActivityOf } from "./task-activity.js";
+import type { NowCard } from "./activity-line.js";
 import { relayChainForTask, taskCoordinatorOf } from "./agent-handoff.js";
 import { openLiveTrusted } from "./live-open.js";
 import { agentsLiveRuns, type AgentsLiveRun, type Store } from "./store.js";
@@ -29,7 +29,7 @@ export type AgentLiveTile = {
   startedAt: string;
   endedAt: string | null;
   state: AgentLiveState;
-  /** Why it needs you: it has been quiet (the board's Stuck rule) or it asked a question. */
+  /** Silence is informational. Only a question needs an answer. */
   why: "quiet" | "question" | null;
   /** Since when it has been quiet, when that is why. */
   quietSince: string | null;
@@ -41,6 +41,7 @@ export type AgentLiveTile = {
   taskHref: string | null;
   /** Latest concise activity / status / open tool 1-liner for Quick Peek. */
   now?: string | null;
+  current?: NowCard;
   /** Distinct subagent helper streams seen in this run's `.sub.jsonl` (when local). */
   subagentCount?: number;
   /** Changed file count observed in the worktree (`agent_now.diff_files`). */
@@ -107,31 +108,15 @@ export function agentsLiveOf(
     if (!viewer.canSee(run)) continue;
     let state = stateOf(run);
     let why: AgentLiveTile["why"] = null, quietSince: string | null = null;
-    let nowLine: string | null = null;
+    let current: NowCard | undefined, legacyNote: string | undefined;
     let changedFiles: number | undefined;
     try {
-      const key = attemptKeyOf(store, run.id);
-      const facts = key === null ? null : agentNowForRun(store, run.id, key);
-      if (facts !== null && facts.diffFiles !== null) changedFiles = facts.diffFiles;
-      if (state === "working") {
-        if (run.role === "builder" && openAgentQuestions(store, run.taskRef).length > 0) why = "question";
-        else if (facts !== null && facts.stuckAt !== null) { why = "quiet"; quietSince = facts.stuckAt; }
-        if (why !== null) state = "needs-you";
-      }
-      if (facts?.saidNote != null && facts.saidNote.trim() !== "") {
-        nowLine = facts.saidNote.trim();
-      } else if (state === "working" || state === "needs-you") {
-        if (facts?.toolKind === "command") nowLine = "Running a command";
-        else if (facts?.toolKind === "tool") nowLine = "Using a tool";
-        else {
-          const act = store.runActivity(run.id);
-          if (act.kind !== null) nowLine = ACTIVITY_WORDS[act.kind] ?? null;
-          else if (act.progressAt !== null) nowLine = ACTIVITY_WORDS["progress"] ?? "Reported progress";
-          else if (facts?.said === "blocked") nowLine = "Blocked";
-          else if (facts?.said === "working") nowLine = "Working";
-        }
-      }
-    } catch { /* display state: no word yet */ }
+      ({ now: current, legacyNote } = runActivityOf(store, run, now));
+      if (current?.state === "waiting-you" && state === "working") why = "question";
+      if (current?.reason.code === "quiet") { why = "quiet"; quietSince = current.lastSignalAt; }
+      if (why === "question") state = "needs-you";
+      changedFiles = current?.changedFiles;
+    } catch { /* display state */ }
     const local = viewer.localRunner !== undefined && run.runner === viewer.localRunner;
     const subagentCount = local && viewer.evidenceRoot !== undefined ? subagentCountOf(viewer.evidenceRoot, run.id) : undefined;
     const coordinator = taskCoordinatorOf(store, run.taskId);
@@ -142,7 +127,7 @@ export function agentsLiveOf(
       local,
       parentRun: run.role === "repair" ? run.parentRun : null,
       taskHref: run.builtIn ? `/t/${encodeURIComponent(run.taskId)}` : null,
-      now: nowLine,
+      now: legacyNote ?? current?.text ?? null, ...(current ? { current } : {}),
       ...(subagentCount !== undefined && subagentCount > 0 ? { subagentCount } : {}),
       ...(changedFiles !== undefined ? { changedFiles } : {}),
       ...(coordinator !== null ? { coordinator } : {}),
