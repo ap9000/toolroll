@@ -362,6 +362,7 @@ export const RUN_REASON_WORDS: Readonly<Record<string, string>> = {
   "malformed-report": "the research report was malformed",
   "attempts-exhausted": "it failed too many times in a row",
   "plan-revised": "the plan changed, so a fresh attempt took over",
+  "plan-drafted": "the plan was written",
 };
 
 /** A run's recorded reason in words. A recorded code is never shown as it is

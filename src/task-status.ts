@@ -152,6 +152,7 @@ export type ReviewStandingInput = {
   finalRetriesExhausted?: boolean;
   mismatchReason: string | null;
   unreadable: boolean;
+  unconfirmed?: string | null;
   passed: boolean;
 };
 
@@ -219,6 +220,9 @@ export function reviewStandingBlockers(
       message: "Only a result whose automatic review finished with no HIGH finding finishes automatically.",
     });
   }
+
+  // Only where a finished review is what lets the result through without a person (automatic finish).
+  if (requireReview && standing.unconfirmed != null) blockers.push({ key: "review-standing", message: `${standing.unconfirmed} Check that yourself, then accept it.` });
 
   const highCount = standing.unreadable
     ? Math.max(0, standing.unresolvedBlockers.length - 1)

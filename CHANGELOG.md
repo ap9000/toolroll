@@ -13,6 +13,17 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 ### Fixed
 - **Approve and build works on the iPhone's plan screen.** It always answered that the plan had changed.
 - **Multi-line shell commands work inside a Mac build.** They were refused because zsh kept their text in `/tmp`.
+- **Good plans are no longer sent back for being long.** A plan could be returned to the agent because one step ran over a
+  length limit or wrapped onto a second line, and each rewrite cost about two minutes. Length and line breaks no longer matter.
+- **Automatic reviews finish again.** A review was thrown away when the reviewer, who reads the change but can't run it,
+  couldn't say whether the checks passed. Toolroll ran those checks itself, so it now settles that point and tells the reviewer.
+- **A requirement the reviewer can't confirm is yours to look at, in plain words.** How a page looks can't be read from code.
+  The review and its findings now stand, the result says what to look at, and you can accept it. Nothing finishes by itself
+  while something is left to you, and an uncertain answer about a protected file still holds the result.
+- **The agent gets your request whole.** A handoff could hide an entire line because a phrase like "a basic checkout" looked
+  like a password. Now only the secret itself is masked.
+- A finished plan's history said it "stopped unexpectedly". It says the plan was written. Agents without a to-do tool no longer
+  look for one or report it missing.
 
 ## 0.9.195 — 2026-12-16
 

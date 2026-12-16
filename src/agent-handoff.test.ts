@@ -179,6 +179,14 @@ describe("buildHandoffBrief & renderHandoffBrief (v2)", () => {
     expect(rendered).toContain("do not touch: src/billing/**");
     expect(rendered).not.toContain("sk-ant-api03");
 
+    // Plain words that only look like a credential stay; a real one is masked where it stands.
+    const wordsOf = (objective: string) => buildHandoffBrief({ userWords: null, objective, mode: "build" }).objective;
+    for (const plain of ["If there is none, add a basic checkout page with a total.", "Every list must pass: each item shows its price.", "Explain the bearer identity and the remote-oauth: OAuth step."]) expect(wordsOf(plain)).toBe(plain);
+    expect(wordsOf("Call it with Authorization: Bearer abcdefghij1234 and retry")).toBe("Call it with Authorization: Bearer [hidden] and retry");
+    expect(wordsOf("Set DB_PASSWORD=hunter2 before npm start")).toBe("Set DB_PASSWORD=[hidden] before npm start");
+    expect(wordsOf("Fetch https://host/x?token=opensesame now")).toBe("Fetch https://host/x?token=[hidden] now");
+    for (const secret of ["fetch https://bob:swordfish@host/x now", "use sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789 here", "-----BEGIN PRIVATE KEY-----"]) expect(wordsOf(secret)).toBe("[a line was hidden]");
+
     // null userWords is rendered explicitly as "User words: none".
     const noWords = buildHandoffBrief({ userWords: null, objective: "Run nightly cleanup", mode: "fix" });
     expect(noWords.userWords).toBeNull();

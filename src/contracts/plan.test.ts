@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { parsePlan } from "../plan.js";
+import { parseExecutionPlanDocument, parsePlan } from "../plan.js";
 import { TEXT_LIMITS } from "../text-limits.js";
 import { toModelSchema } from "./contract.js";
 import { assertContract, type SampleVerdict } from "../../test/contract-test.js";
@@ -42,6 +42,17 @@ describe("the plan contract", () => {
   it("reads an old plan exactly as before: empty text is none, the criteria are scope.ts's", () => {
     const parsed = plan({ goal: "g", outOfScope: "", touches: null, acceptance: [{ ...c1, how: "" }], plan: document, amendment: "" });
     expect(parsed).toEqual({ ok: true, plan: { goal: "g", outOfScope: null, touches: [], acceptance: [{ id: "c1", statement: "It works.", how: null, evidence: ["check"] }], plan: document, amendment: null, waitsOn: [] } });
+  });
+
+  it("never sends a plan back for its length or its line breaks: wrapped lines and nested bullets belong to the bullet above", () => {
+    const long = "Serve the page. ".repeat(200).trim();
+    const read = parseExecutionPlanDocument([
+      `## Approach\n${long}`,
+      `## Milestones\n1. ${long}\n2. Add the route\n   and its test:\n   - valid input\n   - missing input\n3. Finish.`,
+      "## Dependencies\n- None.", "## Risks\n- None.", "## Proof\n- c1 — the checks.",
+    ].join("\n"));
+    expect(read).toMatchObject({ ok: true, document: { approach: long, milestones: [long, "Add the route and its test: valid input missing input", "Finish."] } });
+    expect(parseExecutionPlanDocument(document.replace("1. Do it.", "Do it."))).toMatchObject({ ok: false, problems: [{ reason: "plan-bad-milestones-item" }, { reason: "plan-empty-milestones" }] });
   });
 
   it("parses optional waitsOn with strict ids, deduping, and a cap of 8", () => {

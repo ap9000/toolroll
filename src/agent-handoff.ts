@@ -16,7 +16,7 @@ import { checkRepairsOfTask, checkRepairWords } from "./check-repair.js";
 import { readVerifiedArtifact, scanForSecrets } from "./evidence.js";
 import { evidencePairsOf, evidenceWords, failingFirstOf, failingFirstWords } from "./evidence-pair.js";
 import { findingLine, findingsOfTask, findingStandingWords } from "./findings.js";
-import { cleanLiveText, HIDDEN_LINE, liveSecretHit } from "./live-records.js";
+import { cleanLiveText, HIDDEN_LINE, keyBlockLine, liveSecretHit } from "./live-records.js";
 import { failedAttemptSentence } from "./needs-you.js";
 import { isProviderId, validModelId, type ProviderId } from "./provider.js";
 import { localActNow } from "./local-owner.js";
@@ -248,12 +248,41 @@ export type ExecuteTaskHandoffResult =
       error: string;
     };
 
+/** Whether a word could be a credential rather than English: a digit in it, or capitals inside a long run. */
+const credentialShaped = (word: string): boolean => word.length >= 6 && (/[0-9]/.test(word) || (word.length >= 8 && /[a-z]/.test(word) && /.[A-Z]/.test(word)));
+const MASKED = "[hidden]";
+/** Shapes whose value is a secret whatever it looks like. */
+const SECRET_VALUES: readonly RegExp[] = [
+  /(\bauthorization["']?\s*[:=]\s*["']?(?:(?:bearer|basic)\s+)?)[^\s"']+/gi,
+  /((?:pass(?:word|wd)|secret|api[_-]?key|private[_-]?key)["']?\s*[:=]\s*["']?)[^\s"',;]+/gi,
+  /([?&#](?:access_token|token|key|api_key|apikey|secret|sig|signature|password|pwd|auth|code)=)[^&\s]+/gi,
+  /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@]+(?=@)/gi,
+];
+/** Shapes that are as often plain English ("a basic checkout", "pass: each test"): masked only before a credential. */
+const MAYBE_SECRET_VALUES: readonly RegExp[] = [
+  /(\b(?:bearer|basic)\s+)([^\s"',;]+)/gi,
+  /((?:pass|token|auth|key|credentials?|session(?:[_-]?(?:id|key|token))?|cookie)["']?\s*[:=]\s*["']?)([^\s"',]+)/gi,
+  /()(\beyJ[\w-]*\.[\w-]+\.[\w-]+)/g,
+];
+
+/**
+ * A handoff's line with its secrets masked and its words kept: what a person asked for is the work, so a look-alike
+ * costs at most one word. A line the evidence scanner is sure about, or one of a private key's own, is hidden whole.
+ */
+function withoutSecrets(line: string): string {
+  if (scanForSecrets(line).length > 0) return HIDDEN_LINE;
+  if (!liveSecretHit(line)) return line;
+  let shown = line;
+  for (const shape of SECRET_VALUES) shown = shown.replace(shape, `$1${MASKED}`);
+  for (const shape of MAYBE_SECRET_VALUES) shown = shown.replace(shape, (whole: string, before: string, value: string) => credentialShaped(value) ? `${before}${MASKED}` : whole);
+  return keyBlockLine(line) ? HIDDEN_LINE : shown;
+}
+
 function sanitizePlainLine(raw: unknown): string {
   if (typeof raw !== "string") return "";
   const cleaned = cleanLiveText(raw).replace(/\s+/g, " ").trim();
   if (cleaned === "") return "";
-  if (liveSecretHit(cleaned) || scanForSecrets(cleaned).length > 0) return HIDDEN_LINE;
-  return cleaned;
+  return withoutSecrets(cleaned);
 }
 
 function sanitizeMultiline(raw: unknown): string {
@@ -264,8 +293,7 @@ function sanitizeMultiline(raw: unknown): string {
     .map(line => {
       const cleaned = cleanLiveText(line);
       if (cleaned.trim() === "") return "";
-      if (liveSecretHit(cleaned) || scanForSecrets(cleaned).length > 0) return HIDDEN_LINE;
-      return cleaned;
+      return withoutSecrets(cleaned);
     })
     .join("\n")
     .trim();

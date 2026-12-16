@@ -24,7 +24,7 @@ import { ACCEPT_NEEDS_REASON, cantAcceptYetOf } from "./result-acts.js";
 import { requiredCheckCommandFor, runCheckLevel, type CheckLevel } from "./check-levels.js";
 import { FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT, followUpChecksOf, withFollowUps } from "./result-follow-ups.js";
 import { buildReviewOf, findingWords, type BuildReviewView } from "./review-switch.js";
-import { candidateReviewStanding } from "./findings.js";
+import { candidateReviewStanding, UNCONFIRMED_PREFIX } from "./findings.js";
 import { reviewAgentName } from "./agentconfig.js";
 import { NEEDS, WAITS, processNeedOf, questionWhileReviewingWords, resultHoldUpSentence, type NeedKey, type WaitKey } from "./needs-you.js";
 import { assignmentStageOf, checkBackingOf, completionBlockersOf, receiptChecksOf, requirementWordOf, reviewStandingBlockers, type ChecksBatch, type CompletionBlocker } from "./task-status.js";
@@ -497,6 +497,7 @@ function readAssignment(store: Store, taskId: string, now: Date, access: Assignm
   }
   if (review !== null && review.sentBackAs === null) {
     if (review.state === "not-reviewed") attention.push(`Not reviewed: ${review.reason ?? "the automatic review did not finish"}.`);
+    else if (review.reason?.startsWith(UNCONFIRMED_PREFIX) === true) attention.push(review.reason);
     attention.push(...review.high.map(one => `Review: ${findingWords(one)}`));
   }
   if (state !== "complete") completion = null;

@@ -100,10 +100,6 @@ export const TEXT_LIMITS = {
   planPayloadBytes: 64 * 1024,
   /** The plan document (markdown), in UTF-8 bytes. */
   planDocumentBytes: 16 * 1024,
-  /** The plan document's Approach section. */
-  planApproach: 2_000,
-  /** One Milestones, Dependencies, Risks or Proof item in the plan document. */
-  planItem: 600,
   /** One path a plan expects to touch. */
   planTouch: 200,
   /** How many paths a task's scope may say it touches (a plan says at most 32 of them). A count, not a length. */

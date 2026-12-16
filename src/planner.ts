@@ -415,7 +415,7 @@ function plannerBrief(
     "- A likely failure mode and its mitigation, or `None found.`",
     "## Proof",
     "- c1 — the exact check, screenshot, or review that proves criterion c1",
-    "Keep it concise: at most 12 items per list. Proof must name every",
+    "Keep it concise: about 12 items per list, each a sentence or two. Proof must name every",
     "acceptance id exactly. Milestones should describe outcomes, not agent",
     "roles or ceremony, and should not add work outside the proposed scope.",
     `The plan field is capped at ${TEXT_LIMITS.planDocumentBytes} bytes. The goal,`,

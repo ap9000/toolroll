@@ -55,7 +55,7 @@ import type { Runner as WorktreeRunner } from "./worktree.js";
 import { scanPatchForSecrets, redactSecretLines, readVerifiedArtifact, storeEvidence } from "./evidence.js";
 import { verificationEvidence } from "./verification-evidence.js";
 import { runCheckLevel } from "./check-levels.js";
-import { appendFindingEvent, BACKFILL_BATCH_SIZE, backfillReviewFindings, candidateReviewStanding, escalateFindingToPerson, findingsOfTask, isTrustBoundaryPath, reconcileVerifiedBlockersOnCleanReview, recordFindingOccurrence, recordReviewFindings, sameFinding, type Finding, type ReviewPassKind } from "./findings.js";
+import { appendFindingEvent, BACKFILL_BATCH_SIZE, backfillReviewFindings, candidateReviewStanding, escalateFindingToPerson, findingsOfTask, isTrustBoundaryPath, reconcileVerifiedBlockersOnCleanReview, recordFindingOccurrence, recordReviewFindings, sameFinding, type Finding, type ReviewPassKind, UNCONFIRMED_PREFIX } from "./findings.js";
 import { writerRecentlyBusy } from "./loop-yield.js";
 import { requestResultChanges } from "./result-actions.js";
 import { fileTaskProposal, isBugFixFiling } from "./proposal.js";
@@ -1045,6 +1045,30 @@ export function deriveReviewInvariants(input: {
   return out;
 }
 
+/**
+ * Why a review can't count, or null. Every point must be answered, and a point about the check, the approved bounds or a
+ * protected path must be answered for certain. A requirement the reader of a diff couldn't confirm (how a page looks, what
+ * a command prints) is the person's to look at: the review stands with its findings, and nothing finishes by itself.
+ */
+function incompleteReview(evaluated: EvaluatedReviewInvariants, required: readonly DerivedReviewInvariant[]): string | null {
+  if (evaluated.missing.length > 0) return `incomplete review: missing required derived invariant judgement(s): ${evaluated.missing.join(", ")}`;
+  if (evaluated.violated.length > 0) return null;
+  const requirements = new Set(required.filter(one => one.kind === "acceptance").map(one => one.id));
+  const certain = evaluated.unresolved.filter(one => !requirements.has(one.id));
+  if (certain.length === 0) return null;
+  return `incomplete review: ${certain.some(one => one.disagreed) ? "multipart invariant disagreement" : "unresolved required invariant(s)"}: ${certain.map(one => one.reason).join("; ")}`;
+}
+
+/** The requirements a finished review left to the person, in words: each by its own statement and what the reviewer said. */
+function unconfirmedWords(evaluated: EvaluatedReviewInvariants, required: readonly DerivedReviewInvariant[]): string | null {
+  const statements = new Map(required.map(one => [one.id, one.statement]));
+  const left = evaluated.unresolved.map(one => {
+    const note = evaluated.settled.find(settled => settled.id === one.id)?.note.trim() ?? "";
+    return `${(statements.get(one.id) ?? one.id).trim().replace(/[.\s]+$/, "")}${note === "" ? "" : ` — ${note.replace(/[.\s]+$/, "")}`}`;
+  });
+  return left.length === 0 ? null : `${UNCONFIRMED_PREFIX} ${left.join("; ")}.`;
+}
+
 export type EvaluatedReviewInvariants = {
   /** Final settled per-ID invariant judgments (with multipart conflict notes when applicable). */
   settled: ReviewInvariantJudgement[];
@@ -1238,6 +1262,8 @@ type ReviewBriefContext = {
   reviewCheckIds?: readonly string[];
   handoffAudit?: ReviewHandoffAudit | null;
   isBugFix?: boolean;
+  /** The approved check passed on the reviewed head, by its sealed receipt. */
+  checkPassed?: boolean;
 };
 
 export function reviewBrief(
@@ -1299,7 +1325,7 @@ export function reviewBrief(
   }
   const invariantSection = invariants.length === 0 ? [] : [
     "",
-    "Required derived invariants (you MUST include every ID below in \"invariants\" with status \"satisfied\", \"violated\", or \"cannot-tell\" — omitting any ID refuses the review):",
+    "Required derived invariants (you MUST include every ID below in \"invariants\" with status \"satisfied\", \"violated\", or \"cannot-tell\" — omitting any ID refuses the review). Use \"cannot-tell\" only when neither the code nor a settled fact answers it: a person then checks it, so the note says what to look at.",
     ...invariants.map(inv => quote(`${inv.id} [${inv.invariantClass}]: ${inv.statement}`, 400)),
   ];
   const brokerNote = context.hasReviewBroker === true
@@ -1361,6 +1387,7 @@ export function reviewBrief(
           : [quote("builder reported none", 200)]),
       ];
     })()),
+    ...(context.checkPassed === true ? ["", "Toolroll ran the project's approved check on this exact commit and it passed. That is settled; do not judge or report on it."] : []),
     ...invariantSection,
     ...priorSection,
     "",
@@ -1721,7 +1748,10 @@ async function runReviewer(store: Store, options: {
   const approvalRules = repo === undefined ? null : store.approvalRules(repo);
   const protectedPaths = approvalRules === null ? [] : policyProtectedChanges(approvalRules, changedPaths);
   const checkLevel = runCheckLevel(store, options.sourceRunId);
-  const checkConfigured = checkLevel !== "off";
+  // Toolroll ran the check itself, so a sealed pass on this exact head settles it: the reviewer, who cannot run it, is
+  // told the result. Anything else (failed, missing, another head) stays the reviewer's to judge.
+  const checkPassedHere = checkPassedOn(store, options.root, options.sourceRunId, sourceHead);
+  const checkConfigured = checkLevel !== "off" && !checkPassedHere;
   const derivedInvariants = deriveReviewInvariants({
     scope,
     checkConfigured,
@@ -1969,6 +1999,7 @@ async function runReviewer(store: Store, options: {
     const sharedContext: ReviewBriefContext = {
       ...(own.base === undefined ? {} : { base: own.base }),
       invariants: derivedInvariants,
+      checkPassed: checkPassedHere,
       passKind,
       primaryReviewerLabel,
       passMode,
@@ -2306,16 +2337,10 @@ async function runReviewer(store: Store, options: {
           .run(JSON.stringify(recordedInvariants), options.requestId);
       } catch { /* best effort audit persistence */ }
     }
-    if (evaluated.missing.length > 0) {
-      const detail = `incomplete review: missing required derived invariant judgement(s): ${evaluated.missing.join(", ")}`;
-      saveCoverage(false, detail);
-      return fail("incomplete", detail);
-    }
-    if (evaluated.violated.length === 0 && evaluated.unresolved.length > 0) {
-      const hasDisagreement = evaluated.unresolved.some(u => u.disagreed);
-      const detail = `incomplete review: ${hasDisagreement ? "multipart invariant disagreement" : "unresolved required invariant(s)"}: ${evaluated.unresolved.map(u => u.reason).join("; ")}`;
-      saveCoverage(false, detail);
-      return fail("incomplete", detail);
+    const incomplete = incompleteReview(evaluated, effectiveRequiredInvariants);
+    if (incomplete !== null) {
+      saveCoverage(false, incomplete);
+      return fail("incomplete", incomplete);
     }
     const missingAuditFindings = missingRootCauseFindings(isBugFix, handoffAudit);
     const finalFindings = evaluated.synthesizedFindings.length > 0 || missingAuditFindings.length > 0
@@ -2668,10 +2693,8 @@ function settleReviewPass(
   const { reviewerRunId, sourceRunId, taskId, repo, root, clock } = input;
   const passKind = input.passKind ?? "primary";
   const evaluated = evaluateReviewInvariants(input.requiredInvariants ?? [], input.invariants ?? [], input.findings);
-  if (evaluated.missing.length > 0 || (evaluated.violated.length === 0 && evaluated.unresolved.length > 0)) {
-    const words = evaluated.missing.length > 0
-      ? `incomplete review: missing required derived invariant judgement(s): ${evaluated.missing.join(", ")}`
-      : `incomplete review: ${evaluated.unresolved.some(u => u.disagreed) ? "multipart invariant disagreement" : "unresolved required invariant(s)"}: ${evaluated.unresolved.map(u => u.reason).join("; ")}`;
+  const words = incompleteReview(evaluated, input.requiredInvariants ?? []);
+  if (words !== null) {
     store.transact(() => {
       store.finishRun(reviewerRunId, { outcome: "failed", reason: "reviewer-incomplete", now: clock() });
       settle(store, sourceRunId, "not-reviewed", { reason: words, passKind, requestId: input.requestId ?? null }, clock());
@@ -2768,10 +2791,7 @@ function settleReviewPass(
         }, at);
       }
     }
-    const unresolvedNote = evaluated.unresolved.length > 0
-      ? `unresolved required invariant(s): ${evaluated.unresolved.map(u => u.reason).join("; ")}`
-      : null;
-    const settleReason = [problem, disagreementReason, unresolvedNote].filter((one): one is string => one !== null).join("; ") || null;
+    const settleReason = [unconfirmedWords(evaluated, input.requiredInvariants ?? []), problem, disagreementReason].filter((one): one is string => one !== null).join("; ") || null;
     settle(store, sourceRunId, "reviewed", { findings, sentBackAs, ...(settleReason === null ? {} : { reason: settleReason }), passKind, requestId: input.requestId ?? null }, at);
     // If primary pass converged cleanly and requires an independent final pass, either queue it on the independent
     // model or record a visible BLOCKED final pass (never silently skip a required final review gate).
@@ -2782,7 +2802,6 @@ function settleReviewPass(
       && sentBackAs === null
       && high.length === 0
       && evaluated.violated.length === 0
-      && evaluated.unresolved.length === 0
     ) {
       const need = finalReviewPassNeed(store, {
         sourceRunId,
