@@ -4669,29 +4669,13 @@ public final class WorkbenchStore {
         }
     }
 
+    var demoWatch: DemoFixtures.WatchState = .working
+
     public func refreshLiveFleet() async {
         if activeProfile.isDemo {
-            let tiles = runningRows.enumerated().map { idx, row in
-                LiveFleetTile(
-                    runId: 100 + idx,
-                    taskId: row.id,
-                    title: row.title,
-                    project: row.project,
-                    role: "builder",
-                    provider: "claude",
-                    model: AgentChatProvider.claude.label(for: AgentChatProvider.claude.defaultModelId),
-                    state: pausedRunIds.contains(100 + idx) ? "paused" : "working",
-                    now: row.detail ?? "Editing worktree and verifying checks",
-                    subagentCount: idx == 0 ? 2 : 0,
-                    changedFiles: idx == 0 ? 4 : 1,
-                    insertions: idx == 0 ? 124 : 28,
-                    deletions: idx == 0 ? 18 : 4,
-                    startedAt: ISO8601DateFormatter().string(from: Date().addingTimeInterval(-Double(180 + idx * 95))),
-                    local: true
-                )
-            }
+            let tile = DemoFixtures.watch(demoWatch).tile
             liveFleetUnavailable = false
-            liveFleetTiles = tiles
+            liveFleetTiles = [tile]
             return
         }
         guard let client else { liveFleetUnavailable = true; return }
@@ -4708,8 +4692,8 @@ public final class WorkbenchStore {
 
     public func loadSelectedTaskDetails(taskId: String) async {
         if activeProfile.isDemo {
-            taskOverview = nil
-            stepCards = DemoFixtures.steps(for: taskId)
+            taskOverview = taskId == "t-handoff-rebase" ? DemoFixtures.watch(demoWatch).overview : nil
+            stepCards = DemoFixtures.steps(for: taskId, watch: demoWatch)
             liveRunRecords = (taskId == "t-handoff-rebase") ? DemoFixtures.liveRunRecords : []
             liveRunSubRecords = (taskId == "t-handoff-rebase")
                 ? [
@@ -4722,7 +4706,7 @@ public final class WorkbenchStore {
             approvalCard = demoApprovedTasks.contains(taskId) ? nil : DemoFixtures.approvalCard(for: taskId)
             candidatesResponse = DemoFixtures.candidates(for: taskId)
             diffResponse = DemoFixtures.diff(for: taskId)
-            liveRunDiff = (taskId == "t-handoff-rebase")
+            liveRunDiff = (taskId == "t-handoff-rebase" && demoWatch != .done)
                 ? ResultDiffResponse(
                     version: 1,
                     task: taskId,
@@ -6422,7 +6406,7 @@ public final class WorkbenchStore {
     private func deliverSteer(taskId: String, note: String, run: Int?, key: String) async throws {
         let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { throw ToolrollClientError.refused("Enter a note.") }
-        busyLabel = "Delivering note…"
+        busyLabel = "Saving note…"
         defer { busyLabel = nil }
         if activeProfile.isDemo {
             throw ToolrollClientError.refused("Demo mode can’t send steering notes.")

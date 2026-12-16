@@ -340,8 +340,12 @@ struct TaskDetailView: View {
             changesSection.id("changes")
             historySection(cards)
         } else if let cards = steps.value {
-            subtitleLine
+            // The status line already says what the agent is doing.
+            if appState.isOffline || appState.liveTile(for: taskId)?.watchLine == nil || next != .watchLive(run: cards.liveRun ?? -1) { subtitleLine }
             nowSection(cards)
+            if let tile = appState.liveTile(for: taskId), tile.runId == cards.liveRun, let steps = tile.planSteps {
+                PlanProgress(steps, asking: tile.state == "needs-you").padding(.horizontal, 16).padding(.vertical, 8).card()
+            }
             if case .watchLive = next { stepsCard(cards) }
             // A finished result that isn't ready (its check failed) still shows what it saved.
             if cards.liveRun == nil, cards.latestRun != nil {
@@ -382,7 +386,10 @@ struct TaskDetailView: View {
                 } else if appState.liveTile(for: taskId)?.isPaused == true {
                     StatusLabel(word: "Paused", tone: .neutral, size: .subheadline)
                 } else {
-                    StatusLabel(word: PlanSteps.progress(cards)?.label ?? "Running", tone: .live, size: .subheadline)
+                    let tile = appState.liveTile(for: taskId)
+                    let current = tile?.runId == cards.liveRun ? tile : nil
+                    StatusLabel(word: current?.watchLine ?? PlanSteps.progress(cards)?.label ?? "Task running",
+                                tone: current?.isQuietOrOffline == true ? .neutral : .live, size: .subheadline)
                 }
             } else if next == .approvePlan, steps.value?.waitingTerms != nil {
                 StatusLabel(word: "Needs your approval", tone: .needs, size: .subheadline)
@@ -1385,9 +1392,7 @@ struct TaskDetailView: View {
                             Text(verbatim: step.label)
                                 .font(.subheadline.weight(.semibold))
                                 .foregroundStyle(step.state == .todo ? ToolrollTheme.muted : ToolrollTheme.ink)
-                            if active {
-                                WorkingLabel()
-                            } else if step.mark == .live && paused {
+                            if step.mark == .live && paused {
                                 Text("Paused").font(.footnote)
                             } else if step.state == .skipped {
                                 Text("Skipped").font(.footnote)
@@ -1671,10 +1676,7 @@ struct TaskDetailView: View {
                     Button {
                         liveSheet = LiveSheet(run: run)
                     } label: {
-                        HStack(spacing: 10) {
-                            LivePulseBars(color: ToolrollTheme.info, height: 11)
-                            Text("Watch live output")
-                        }
+                        Text("Watch live output")
                     }
                     .buttonStyle(OutlineButtonStyle())
                 case .none:
@@ -2995,5 +2997,13 @@ private struct DoneToastGlass: ViewModifier {
         } else {
             content.background(.regularMaterial, in: Capsule()).shadow(color: .black.opacity(0.12), radius: 10, y: 3)
         }
+    }
+}
+
+extension LiveFleetTile {
+    /// The agent's plan as the shared view draws it; nil until the agent has one.
+    var planSteps: [PlanProgress.Step]? {
+        guard let items = plan?.items, !items.isEmpty else { return nil }
+        return items.map { PlanProgress.Step(text: $0.text, status: $0.status) }
     }
 }

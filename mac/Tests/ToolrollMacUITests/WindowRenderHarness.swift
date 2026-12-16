@@ -29,7 +29,7 @@ func renderWindowsForReview() async throws {
     let only = ProcessInfo.processInfo.environment["TOOLROLL_WINDOW_ONLY"]
     try FileManager.default.createDirectory(atPath: out, withIntermediateDirectories: true)
     let demoChat = try #require(DemoFixtures.directChatThreads.first)
-    let shots: [(String, CGSize, (WorkbenchStore) -> AnyView, (WorkbenchStore) -> Void)] = [
+    var shots: [(String, CGSize, (WorkbenchStore) -> AnyView, (WorkbenchStore) -> Void)] = [
         ("activity", CGSize(width: 340, height: 400), { AnyView(ActivityPopover(store: $0)) }, { _ in }),
         ("chat", CGSize(width: 1000, height: 820), { store in
             AnyView(AgentChatView(store: store, thread: demoChat))
@@ -115,6 +115,12 @@ func renderWindowsForReview() async throws {
             s.splitPane(axis: .vertical, content: .terminal(program: "shell", project: nil))
         }),
     ]
+    for state in DemoFixtures.WatchState.allCases {
+        shots.append(("watch-task-" + state.rawValue, CGSize(width: state == .working ? 620 : 1440, height: 900),
+                      { AnyView(TaskCockpitView(store: $0)) }, { $0.demoWatch = state }))
+        shots.append(("watch-fleet-" + state.rawValue, CGSize(width: 1100, height: 820),
+                      { AnyView(LiveFleetView(store: $0)) }, { $0.demoWatch = state }))
+    }
     for (name, size, view, prepare) in shots where only == nil || only!.split(separator: ",").contains(Substring(name)) {
         for (mode, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
             if let requested = env["TOOLROLL_WINDOW_MODE"], mode != requested { continue }
@@ -122,6 +128,17 @@ func renderWindowsForReview() async throws {
             let store = WorkbenchStore(demoMode: true)
             store.isSetupOpen = false
             prepare(store)
+            if name.hasPrefix("watch-") {
+                await store.selectTask("t-handoff-rebase")
+                await store.refreshLiveFleet()
+                let tile = try #require(store.liveFleetTiles.first)
+                let overview = try #require(store.taskOverview)
+                #expect(tile.activityText == overview.now?.text)
+                #expect(tile.current?.plan == overview.checklist)
+                #expect(tile.activityText?.contains("ago") == true)
+                #expect((tile.statusLabel == nil) == tile.isWorking)
+                #expect(tile.isNeedsYou == name.contains("waiting"))
+            }
             if name == "terminal-task" {
                 await store.selectTask("t-handoff-rebase")
                 store.setTaskViewMode(.split)

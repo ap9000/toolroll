@@ -11,28 +11,6 @@ public struct FleetPeekCard: View {
         self.tile = tile
     }
 
-    private var phaseLabel: String {
-        let raw = tile?.role ?? "builder"
-        switch raw.lowercased() {
-        case "builder": return "Build"
-        case "planner": return "Plan"
-        case "reviewer": return "Review"
-        case "repair": return "Repair"
-        case "scout": return "Scout"
-        default: return raw.capitalized
-        }
-    }
-
-    private var nowLine: String {
-        if let now = tile?.now?.trimmingCharacters(in: .whitespacesAndNewlines), !now.isEmpty {
-            return now
-        }
-        if let detail = row.detail?.trimmingCharacters(in: .whitespacesAndNewlines), !detail.isEmpty {
-            return detail
-        }
-        return row.word.isEmpty ? "Working in worktree…" : row.word
-    }
-
     private var modelLabel: String {
         if let tile {
             return tile.displayAgentLabel
@@ -40,19 +18,14 @@ public struct FleetPeekCard: View {
         return "Agent"
     }
 
-    private var isPaused: Bool {
-        tile?.isPaused ?? false
-    }
-
-    private var isWorking: Bool {
-        if let tile { return tile.isWorking }
-        return row.status == .running
-    }
-
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 7) {
-                StatusChip(tone: isWorking ? .running : (isPaused ? .needs : row.displayTone), label: phaseLabel)
+                if let tile {
+                    FleetStatus(tile: tile)
+                } else {
+                    StatusChip(tone: row.displayTone, label: row.status == .running ? "Task running" : row.word)
+                }
                 Text(modelLabel)
                     .font(.system(size: 10.5))
                     .foregroundStyle(ToolrollPalette.muted)
@@ -61,7 +34,7 @@ public struct FleetPeekCard: View {
 
                 Spacer(minLength: 4)
 
-                Text(FleetElapsedFormat.string(since: tile?.startedAt, fallback: row.age))
+                Text(FleetElapsedFormat.string(since: tile?.endedAt ?? tile?.startedAt, fallback: row.age))
                     .font(.system(size: 10))
                     .foregroundStyle(ToolrollPalette.muted)
             }
@@ -81,22 +54,14 @@ public struct FleetPeekCard: View {
                 }
             }
 
-            Text(nowLine)
-                .font(.callout)
-                .lineLimit(3)
-                .fixedSize(horizontal: false, vertical: true)
+            if let line = tile?.activityText ?? (tile == nil ? row.detail : nil) {
+                Text(verbatim: line)
+                    .textSelection(.enabled)
+                    .font(.callout)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
 
             HStack(spacing: 6) {
-                if isPaused {
-                    peekMetric(icon: "pause.fill", text: "Paused", highlighted: true)
-                }
-                if let why = tile?.why, !why.isEmpty {
-                    peekMetric(
-                        icon: why == "question" ? "questionmark.circle" : "clock",
-                        text: why == "question" ? "Needs answer" : "Quiet",
-                        highlighted: true
-                    )
-                }
                 if let helpers = tile?.subagentCount, helpers > 0 {
                     peekMetric(
                         icon: "arrow.turn.down.right",
@@ -276,43 +241,6 @@ private struct LiveFleetCard: View {
         return tile.isPaused
     }
 
-    private var isWorking: Bool {
-        tile.isWorking && !isPaused
-    }
-
-    private var stateLabel: String {
-        if isPaused { return "Paused" }
-        switch tile.state {
-        case "working": return "Working"
-        case "needs-you": return tile.why == "question" ? "Needs answer" : "Needs you"
-        case "done": return "Done"
-        case "failed": return "Failed"
-        case "stopped": return "Stopped"
-        case "parked": return "Parked"
-        default: return tile.state.capitalized
-        }
-    }
-
-    private var stateTone: TaskStatusTone {
-        if isPaused || tile.isNeedsYou { return .needs }
-        switch tile.state {
-        case "working": return .running
-        case "done": return .finished
-        case "failed": return .failed
-        default: return .unknown
-        }
-    }
-
-    private var nowText: String {
-        if let now = tile.now?.trimmingCharacters(in: .whitespacesAndNewlines), !now.isEmpty {
-            return now
-        }
-        if let why = tile.why, !why.isEmpty {
-            return why == "question" ? "Waiting for your answer." : "Agent has been quiet."
-        }
-        return isWorking ? "Working…" : ""
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 11) {
             HStack(alignment: .center, spacing: 7) {
@@ -329,7 +257,7 @@ private struct LiveFleetCard: View {
 
                 Spacer(minLength: 4)
 
-                Text(FleetElapsedFormat.string(since: tile.startedAt, fallback: ""))
+                Text(FleetElapsedFormat.string(since: tile.endedAt ?? tile.startedAt, fallback: "Time unknown"))
                     .font(.system(size: 10.5))
                     .foregroundStyle(ToolrollPalette.muted)
 
@@ -370,15 +298,19 @@ private struct LiveFleetCard: View {
             }
             .buttonStyle(.plain)
 
-            if !nowText.isEmpty {
-                Text(nowText)
+            FleetStatus(tile: tile)
+            if let line = tile.activityText {
+                Text(verbatim: line)
+                    .textSelection(.enabled)
                     .font(.callout)
                     .foregroundStyle(.secondary)
-                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
+            if let plan = tile.current?.plan, !plan.items.isEmpty {
+                LivePlanDisclosure(checklist: plan)
+            }
             HStack(spacing: 8) {
-                StatusChip(tone: stateTone, label: stateLabel)
                 if let helpers = tile.subagentCount, helpers > 0 {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.turn.down.right")
@@ -500,5 +432,25 @@ private enum FleetElapsedFormat {
         if secs < 60 { return "\(secs)s" }
         if secs < 3600 { return "\(secs / 60)m" }
         return "\(secs / 3600)h \((secs % 3600) / 60)m"
+    }
+}
+
+private struct FleetStatus: View {
+    let tile: LiveFleetTile
+
+    var body: some View {
+        if let label = tile.statusLabel {
+            StatusChip(tone: tile.statusTone, label: label)
+        }
+    }
+}
+
+struct LivePlanDisclosure: View {
+    let checklist: OverviewChecklist
+    var asking = false
+    var startsOpen = false
+
+    var body: some View {
+        PlanProgress(checklist.items.map { PlanProgress.Step(text: $0.text, status: $0.status) }, asking: asking, startsOpen: startsOpen)
     }
 }

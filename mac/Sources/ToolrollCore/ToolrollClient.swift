@@ -2248,10 +2248,10 @@ public actor ToolrollClient {
                     ("run", String(runId)),
                     ("key", key),
                 ],
-                defaultDone: "Steering note delivered."
+                defaultDone: "Note saved. The agent can read it when it next checks for notes."
             )
         }
-        return try await runRemoteCli(argv: ["task", "steer", taskId, "--note", note, "--key", key], defaultDone: "Steering note delivered.")
+        return try await runRemoteCli(argv: ["task", "steer", taskId, "--note", note, "--key", key], defaultDone: "Note saved. The agent can read it when it next checks for notes.")
     }
 
     private func runRemoteCli(argv: [String], defaultDone: String) async throws -> String {

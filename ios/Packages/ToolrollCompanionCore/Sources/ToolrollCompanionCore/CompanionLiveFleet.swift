@@ -55,6 +55,15 @@ public struct PeekSummary: Equatable, Sendable {
     }
 }
 
+public struct LivePlan: Codable, Hashable, Sendable {
+    public struct Item: Codable, Hashable, Sendable {
+        public let text: String
+        public let status: String
+    }
+    public let summary: String?
+    public let items: [Item]
+}
+
 /// One live or recently ended agent from `agents.live` (`GET /agents/live`).
 /// Defensively decoded so older Macs or extra future fields never fail decoding.
 public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiable {
@@ -69,6 +78,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
     public let model: String?
     public let state: String
     public let now: String?
+    public let plan: LivePlan?
     public let subagentCount: Int
     public let changedFiles: Int
     public let insertions: Int?
@@ -95,6 +105,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         model: String? = nil,
         state: String = "working",
         now: String? = nil,
+        plan: LivePlan? = nil,
         subagentCount: Int = 0,
         changedFiles: Int = 0,
         insertions: Int? = nil,
@@ -120,6 +131,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         self.model = model
         self.state = state
         self.now = now
+        self.plan = plan
         self.subagentCount = subagentCount
         self.changedFiles = changedFiles
         self.insertions = insertions
@@ -139,7 +151,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
 
     private enum CodingKeys: String, CodingKey {
         case signalAt, activity, stepStates
-        case runId, id, taskId, title, project, role, provider, agent, model, state, now
+        case runId, id, taskId, title, project, role, provider, agent, model, state, now, current, plan
         case subagentCount, changedFiles, insertions, deletions
         case startedAt, endedAt, why, stuckWhy, quietSince, local, parentRun, taskHref
     }
@@ -166,7 +178,9 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
             ?? ""
         model = try c.decodeIfPresent(String.self, forKey: .model)
         state = try c.decodeIfPresent(String.self, forKey: .state) ?? "working"
-        now = try c.decodeIfPresent(String.self, forKey: .now)
+        plan = try? c.decode(LivePlan.self, forKey: .plan)
+        struct Current: Decodable { let text: String }
+        now = try (try? c.decode(Current.self, forKey: .current))?.text ?? c.decodeIfPresent(String.self, forKey: .now)
         subagentCount = max(0, try c.decodeIfPresent(Int.self, forKey: .subagentCount) ?? 0)
         changedFiles = max(0, try c.decodeIfPresent(Int.self, forKey: .changedFiles) ?? 0)
         insertions = try c.decodeIfPresent(Int.self, forKey: .insertions)
@@ -195,6 +209,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         try c.encodeIfPresent(model, forKey: .model)
         try c.encode(state, forKey: .state)
         try c.encodeIfPresent(now, forKey: .now)
+        try c.encodeIfPresent(plan, forKey: .plan)
         try c.encode(subagentCount, forKey: .subagentCount)
         try c.encode(changedFiles, forKey: .changedFiles)
         try c.encodeIfPresent(insertions, forKey: .insertions)
@@ -212,6 +227,16 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         try c.encodeIfPresent(taskHref, forKey: .taskHref)
     }
 
+    public var isQuietOrOffline: Bool {
+        why == "quiet" || stuckWhy == "quiet" || watchLine?.hasPrefix("Quiet ·") == true || watchLine?.hasPrefix("Worker offline") == true
+    }
+
+    public var watchLine: String? {
+        guard let line = now?.trimmingCharacters(in: .whitespacesAndNewlines), !line.isEmpty,
+              !["working", "work in progress", "building"].contains(line.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".…"))) else { return nil }
+        return line
+    }
+
     public var isPaused: Bool { state == "paused" || state == "parked" }
     public var isActive: Bool { state == "working" || state == "needs-you" || state == "paused" }
 
@@ -226,7 +251,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
             state: state,
             role: role,
             agentLine: agentLabel,
-            now: now ?? stuckWhy ?? why,
+            now: watchLine ?? stuckWhy ?? why,
             subagentCount: subagentCount,
             changedFiles: changedFiles,
             insertions: insertions,

@@ -510,7 +510,8 @@ extension ClientRequestTests {
                 _ = try await client.steerTask(taskId: "tax", note: "Keep cents", liveRun: 9, key: "draft-123")
             }
         }
-        _ = try await client.steerTask(taskId: "tax", note: "Keep cents", liveRun: 9, key: "draft-123")
+        let receipt = try await client.steerTask(taskId: "tax", note: "Keep cents", liveRun: 9, key: "draft-123")
+        #expect(receipt == "Note saved. The agent can read it when it next checks for notes.")
         #expect(server.requests.allSatisfy { $0.form["key"] == "draft-123" && $0.form["run"] == "9" })
     }
 }

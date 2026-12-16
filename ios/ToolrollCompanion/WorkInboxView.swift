@@ -1386,7 +1386,7 @@ struct WorkRowCard: View {
     }
 
     var body: some View {
-        let tone = paused || (offline && row.kind == .running) ? WorkTone.neutral : row.workStatus(steps: steps)
+        let tone = paused || ((offline || liveTile?.isQuietOrOffline == true) && row.kind == .running) ? WorkTone.neutral : row.workStatus(steps: steps)
         HStack(alignment: .center, spacing: 13) {
             if !isArchived {
                 // Passed checks make a result good news, but it still waits for your review: the face asks.
@@ -1404,7 +1404,7 @@ struct WorkRowCard: View {
                 if isArchived {
                     EmptyView()
                 } else if row.kind == .running && !paused && !offline && row.workStatus(steps: steps) == .live {
-                    Text("Working").font(.footnote).foregroundStyle(ToolrollTheme.muted)
+                    Text(verbatim: liveTile?.watchLine ?? summary).font(.footnote).foregroundStyle(ToolrollTheme.muted)
                 } else if (row.kind != .done && row.kind != .queued) || row.checkIssue(steps) != nil || row.problem != nil || row.waiting != nil {
                     Text(verbatim: summary)
                         .font(.footnote)
@@ -1835,8 +1835,10 @@ struct PeekSummaryPreviewCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            StatusLabel(word: liveTile?.isPaused == true ? "Paused" : row.kind.word(for: row),
-                        tone: liveTile?.isPaused == true ? .neutral : row.workStatus(steps: steps), size: .subheadline)
+            if liveTile?.isQuietOrOffline != true {
+                StatusLabel(word: liveTile?.isPaused == true ? "Paused" : row.kind.word(for: row),
+                            tone: liveTile?.isPaused == true ? .neutral : row.workStatus(steps: steps), size: .subheadline)
+            }
             let context = [row.project, summary.agentLine].compactMap { $0 }.joined(separator: " · ")
             if !context.isEmpty {
                 Text(context).font(.footnote).foregroundStyle(.secondary)

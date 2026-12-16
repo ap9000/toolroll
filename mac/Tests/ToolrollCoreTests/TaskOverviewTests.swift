@@ -95,6 +95,7 @@ struct TaskOverviewTests {
         #expect(decoded.state == "done")
         #expect(decoded.runId == 31)
         #expect(decoded.nowDoing == nil)
+        #expect(decoded.now == nil)
 
         let checklist = try #require(decoded.checklist)
         #expect(checklist.done == 4)
@@ -135,6 +136,11 @@ struct TaskOverviewTests {
           "project": "toolroll",
           "state": "running",
           "runId": 44,
+          "now": {
+            "state": "running", "tone": "working", "text": "Run tests · item 3 of 4 · 40 s ago",
+            "reason": { "code": "phase:agent-running", "text": "Ran a command", "since": "2026-12-02T11:39:24.000Z" },
+            "helpers": { "active": null }, "lastSignalAt": "2026-12-02T11:39:24.000Z"
+          },
           "nowDoing": {
             "phase": "building",
             "label": "Running npm test",
@@ -149,6 +155,7 @@ struct TaskOverviewTests {
           "checklist": {
             "done": 2,
             "total": 4,
+            "summary": "Plan · 3 of 4 · Run tests",
             "items": [
               { "text": "Audit screens", "status": "done" },
               { "text": "Add models", "status": "done" },
@@ -163,6 +170,7 @@ struct TaskOverviewTests {
         """
 
         let decoded = try JSONDecoder().decode(TaskOverviewResponse.self, from: Data(json.utf8))
+        #expect(decoded.now?.text == "Run tests · item 3 of 4 · 40 s ago")
         let nowDoing = try #require(decoded.nowDoing)
         #expect(nowDoing.phase == "building")
         #expect(nowDoing.label == "Running npm test")
@@ -176,6 +184,7 @@ struct TaskOverviewTests {
         let checklist = try #require(decoded.checklist)
         #expect(checklist.done == 2)
         #expect(checklist.total == 4)
+        #expect(checklist.summary == "Plan · 3 of 4 · Run tests")
         #expect(checklist.items[2].status == "active")
         #expect(checklist.items[3].status == "todo")
     }

@@ -5,6 +5,19 @@ import ToolrollShared
 
 @Test("LiveFleetResponse decodes full tiles, aliases (id/agent), missing fields, and unknown fields defensively")
 func liveFleetDefensiveDecode() throws {
+    for line in ["Worker offline · 13 min ago", "Quiet · No steps yet · 4 min ago"] {
+        let tile = LiveFleetTile(runId: 5, taskId: "t", now: line)
+        #expect(tile.watchLine == line)
+        #expect(tile.isQuietOrOffline)
+    }
+    let legacy = LiveFleetTile(runId: 5, taskId: "t", now: "Working…")
+    #expect(legacy.watchLine == nil)
+    let wire = Data(#"{"runId":5,"taskId":"t","now":"Old note","current":{"text":"Worker offline · 13 min ago"}}"#.utf8)
+    let updated = try JSONDecoder().decode(LiveFleetTile.self, from: wire)
+    #expect(updated.watchLine == "Worker offline · 13 min ago")
+    #expect(legacy.peekSummary.now == nil)
+    let future = Data(#"{"runId":5,"now":"Quiet · 4 min ago","current":{"future":true}}"#.utf8)
+    #expect(try JSONDecoder().decode(LiveFleetTile.self, from: future).watchLine == "Quiet · 4 min ago")
     let json = """
     {
       "version": 1,
@@ -19,6 +32,9 @@ func liveFleetDefensiveDecode() throws {
           "model": "sonnet",
           "state": "working",
           "now": "Running swift test",
+          "plan": { "done": 1, "total": 2, "summary": "Plan · 2 of 2 · Fix refresh", "items": [
+            { "text": "Check the timer", "status": "done" }, { "text": "Fix refresh", "status": "active" }
+          ] },
           "subagentCount": 2,
           "changedFiles": 4,
           "insertions": 120,
@@ -42,6 +58,10 @@ func liveFleetDefensiveDecode() throws {
     #expect(decoded.tiles.count == 2)
 
     let first = decoded.tiles[0]
+    #expect(first.plan?.summary == "Plan · 2 of 2 · Fix refresh")
+    #expect(first.plan?.items.last?.text == "Fix refresh")
+    #expect(first.plan?.items.last?.status == "active")
+    #expect(decoded.tiles[1].plan == nil)
     #expect(first.runId == 42)
     #expect(first.taskId == "t-live")
     #expect(first.provider == "claude")
