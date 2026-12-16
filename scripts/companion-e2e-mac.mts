@@ -330,6 +330,14 @@ const server = createDecisionServer({
       }
       return { ok: true, answer: { text: "", calls: [{ id: "export-chat", name: "propose_direct_chat", args: { operation: "start", repo: "r1", provider: "codex", prompt: directPrompt } }], tokensIn: 10, tokensOut: 10, reportedCostMicrousd: null } };
     }
+    const said = (text: string, calls: { id: string; name: string; args: Record<string, unknown> }[] = []) =>
+      ({ ok: true as const, answer: { text, calls, tokensIn: 10, tokensOut: 10, reportedCostMicrousd: null } });
+    if (operator === "Two columns") return said("Two columns it is.");
+    if (operator?.includes("Ask me how the footer should look")) {
+      if (last?.role === "tool") return said("Pick a layout below and I'll plan the rest.");
+      await pause(4_000);
+      return said("", [{ id: "footer-ask", name: "ask_owner", args: { question: "How should the footer links be laid out?", options: ["Two columns", "One long row"] } }]);
+    }
     if (slowReply(request.history)) return slowLead(request);
     if (last?.role === "tool") {
       return { ok: true, answer: { text: "I've prepared a pause for **Tidy the footer links**. Confirm the card to keep its next attempt from starting.", calls: [], tokensIn: 10, tokensOut: 10, reportedCostMicrousd: null } };

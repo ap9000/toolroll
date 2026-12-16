@@ -137,6 +137,9 @@ final class LeadChatModel {
     var notice: String?
     /// Cards currently being confirmed or dismissed on the Mac.
     private(set) var actingCards: Set<Int> = []
+    // The question each tapped answer is for, until the Mac's next read says it's answered.
+    private var answeredAsks: [String: Int] = [:]
+    func answered(_ ask: ChatAsk) -> Bool { answeredAsks.values.contains(ask.turn) }
     /// Where "Back to Current Conversation" goes from an earlier conversation: the place it was opened from.
     private(set) var pastReturn: ChatThread = .lead
     /// This person's earlier conversations, newest first, as the Mac last listed them (plus one just moved there).
@@ -1337,11 +1340,27 @@ final class LeadChatModel {
         Task { await deliver(entry.key) }
     }
 
+    /// A tapped choice goes as the person's own message. What they were typing stays in the composer.
+    func answer(_ ask: ChatAsk, with option: String) {
+        guard ask.open, ask.options.contains(option), !answered(ask), canSendNow else { return }
+        ensureBook()
+        let entry = ChatOutboxEntry(key: UUID().uuidString.lowercased(), threadKey: chat?.key ?? thread.key, text: option, createdAt: Date(), attachments: [])
+        answeredAsks[entry.key] = ask.turn
+        book.outbox.append(entry)
+        notice = nil
+        sentCount += 1
+        messageTick += 1
+        flushSave()
+        replyTick += 1
+        Task { await deliver(entry.key) }
+    }
+
     /// Retry after a refusal: a new tap, so a new key (the refused one is never reused).
     func retry(_ key: String) {
         guard let index = book.outbox.firstIndex(where: { $0.key == key }), canSendNow else { return }
         let old = book.outbox.remove(at: index)
         let entry = ChatOutboxEntry(key: UUID().uuidString.lowercased(), threadKey: old.threadKey, text: old.text, createdAt: Date(), attachments: old.attachments)
+        answeredAsks[entry.key] = answeredAsks.removeValue(forKey: key)
         book.outbox.append(entry)
         sentCount += 1
         messageTick += 1
@@ -1353,6 +1372,7 @@ final class LeadChatModel {
     func edit(_ key: String) {
         guard let index = book.outbox.firstIndex(where: { $0.key == key }) else { return }
         let old = book.outbox.remove(at: index)
+        answeredAsks[key] = nil
         draft = old.text
         // Its files go back in the composer as they are on the Mac (uploaded, not sent).
         for file in old.attachments {
@@ -1368,6 +1388,7 @@ final class LeadChatModel {
     }
 
     func remove(_ key: String) {
+        answeredAsks[key] = nil
         book.outbox.removeAll { $0.key == key }
         flushSave()
     }

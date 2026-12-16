@@ -941,7 +941,12 @@ struct LeadChatView: View {
                             onApproveCard: { dismissKeyboard(); chat.approve($0) },
                             cardOutcomes: chat.cardOutcomes,
                             approvalAsksPasskey: chat.approvalAsksPasskey,
-                            askedAt: { if case .message(let message) = item { return askedAt[message.id] } else { return nil } }()
+                            askedAt: { if case .message(let message) = item { return askedAt[message.id] } else { return nil } }(),
+                            canAnswer: chat.canSendNow && !chat.thread.isPast && {
+                                if case .message(let message) = item, let ask = message.ask { return !chat.answered(ask) }
+                                return false
+                            }(),
+                            onAnswer: { dismissKeyboard(); chat.answer($0, with: $1) }
                         )
                         .id(item.id)
                     }

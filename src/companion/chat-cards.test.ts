@@ -152,6 +152,27 @@ describe("what a card's button does on the iPhone (derived on the Mac)", () => {
     expect(saveTrayDraft(store, limited, "alex", `ask:${turn}`, { option: 0 }, T0)).toMatchObject({ ok: false, status: 404 });
   });
 
+  test("the Lead's question reaches the phone with its choices, and closes once its owner answers", () => {
+    const chat = harness(), phone = pairPhone("dev-ask");
+    const turn = store.getLeadProposal(card("control", { control: "task", task: "t-1", taskTitle: "Old title" }))!.turn;
+    const question = "Keep the old API one more release?", options = ["Keep it", "Remove it now"];
+    store.recordLeadAsk({ turn, thread, question, options }, T0);
+    type Read = { messages: { id: number; role: string; ask?: unknown; cards: { label: string }[] }[] };
+    const reply = () => (chat.chatRead(phone, { thread: { kind: "lead" } }) as Read).messages.find(one => one.role === "assistant")!;
+    expect(reply().ask).toEqual({ turn, question, options, open: true });
+    expect(reply().cards[0]!.label).toBe("Tidy the footer"); // a shortcut is named for its task, never "Open control"
+    chat.chatSend(phone, { thread: { kind: "lead" }, text: "Keep it", idempotencyKey: KEY(1) });
+    expect(reply().ask).toEqual({ turn, question, options, open: false });
+  });
+
+  test("a choice too long to send back whole shows its question closed", () => {
+    const chat = harness(), phone = pairPhone("dev-long");
+    const turn = store.getLeadProposal(card("control", { control: "task", task: "t-1", taskTitle: "" }))!.turn;
+    store.recordLeadAsk({ turn, thread, question: "Which?", options: ["x".repeat(400), "Short"] }, T0);
+    const read = chat.chatRead(phone, { thread: { kind: "lead" } }) as { messages: { ask?: { open: boolean } }[] };
+    expect(read.messages.find(one => one.ask)!.ask!.open).toBe(false);
+  });
+
   test("allowlisted cards tap; approvals go to their passkey verb with the card's own binding; the rest wait for the Mac", () => {
     const chat = harness(), phone = pairPhone("dev-a");
     const archive = action("task_archive", { task: "t-1" });

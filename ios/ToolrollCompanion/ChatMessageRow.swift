@@ -32,6 +32,8 @@ struct ChatMessageRow: View {
     var approvalAsksPasskey = true
     // When the person's message this reply answers was sent: "Worked 1 s" is the time between the two.
     var askedAt: String? = nil
+    var canAnswer = false
+    var onAnswer: (ChatAsk, String) -> Void = { _, _ in }
     @State private var selecting = false
     @State private var detailsOpen = false
 
@@ -81,6 +83,9 @@ struct ChatMessageRow: View {
                     let shortcuts = message.visibleCards.filter(\.opensTask)
                     if !shortcuts.isEmpty {
                         ChatTaskList(cards: shortcuts, taskLink: taskLink, onOpenTask: onOpenTask, taskCard: taskCard)
+                    }
+                    if let ask = message.ask {
+                        ChatAskCard(ask: ask, leadName: leadName, enabled: canAnswer) { onAnswer(ask, $0) }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -228,6 +233,45 @@ private struct ReplyHeader: View {
             }
         }
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// The Lead's question, in the same card a task's question uses. Once answered, only its words stay.
+private struct ChatAskCard: View {
+    let ask: ChatAsk
+    let leadName: String
+    let enabled: Bool
+    let answer: (String) -> Void
+
+    var body: some View {
+        if ask.open {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 12) {
+                    AgentFace(agent: leadName, status: .asking, size: 44)
+                    Text("\(leadName) needs your answer").font(.headline)
+                }
+                Text(verbatim: ask.question).font(.title3.bold()).accessibilityAddTraits(.isHeader)
+                QuestionAnswers(ask.options.enumerated().map {
+                    .init(String($0.offset), $0.element, "", recommended: false, irreversible: false)
+                }, direct: true) { id in
+                    if let index = Int(id), ask.options.indices.contains(index) { answer(ask.options[index]) }
+                }
+                .id(ask.turn)
+                .disabled(!enabled)
+                Text("Or type your own answer below.").font(.subheadline).foregroundStyle(Color.primary.opacity(0.74))
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(DesignTokens.surfaceQuestion, in: RoundedRectangle(cornerRadius: DesignTokens.radiusComposerPhone))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("chat.question")
+        } else {
+            Text(verbatim: ask.question)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(ToolrollTheme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 
