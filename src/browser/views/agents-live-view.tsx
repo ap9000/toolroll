@@ -9,7 +9,7 @@ import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, 
 import { Badge, cn } from "../ui/index.js";
 import { useLiveRoom } from "../live.js";
 import { stepLine, fleetLine, type NowCard } from "../../activity-line.js";
-import { useNow } from "../live-task.js";
+import { LivePlan, useNow } from "../live-task.js";
 import { elapsedWords } from "./elapsed-words.js";
 import { applyWindow as applyWorkWindow, emptyConversation, KButton, KTabs, KWorkRecords, type Conversation, type ConversationNote, type WindowAnswer } from "../ui/kit/index.js";
 import { Excerpt } from "./result-view.js";
@@ -363,6 +363,7 @@ function LiveTile({ tile, stream, streamed, now, repairs, streams, streamedIds, 
       </header>
       <p className="flex gap-2 text-[13px]"><span className="min-w-0 flex-1 select-text break-words" data-live-now>{line}</span>
         <span className="shrink-0 text-[12px] tabular-nums text-muted-foreground">{elapsedWords(tile.startedAt, tile.endedAt === null ? now : Date.parse(tile.endedAt))}</span></p>
+      <LivePlan now={tile.current} />
       <RunCounts tile={tile} stream={stream} childrenCount={children.length} />
       <Output tile={tile} stream={stream} streamed={streamed} showLive={() => showLive(tile.runId)} />
       <RunActionButtons tile={tile} actionState={actionStates.get(tile.runId)} onAction={onAction} onInspect={() => openRun(tile.runId)} />
@@ -511,9 +512,9 @@ function InlineSteerComposer({ tile, csrf, onSent }: { tile: Tile; csrf: string;
         headers: keyed({ accept: "application/json" }),
         body: new URLSearchParams({ csrf, run: String(tile.runId), key: actionNonce("live"), note: trimmed, return: "agents" }),
       });
-      if (response.type === "opaqueredirect" || response.ok) {
+      if (response.ok && (await response.json()).ok === true) {
         setNote("");
-        setStatus({ ok: true, text: "Sent to agent." });
+        setStatus({ ok: true, text: "Note saved. The agent can read it when it next checks for notes." });
         onSent();
       } else {
         setStatus({ ok: false, text: "Couldn't send note. Try again." });
@@ -603,10 +604,11 @@ function InspectorDrawer({ runId, tile, stream, streamed, now, lost, csrf, actio
           {tab === "live" && <div role="tabpanel" aria-label="Live" data-inspector-panel="live" className="flex flex-col gap-3">
             {tile !== null && <>
               <p className="flex items-center gap-3 text-[13px]">
-                <span className="min-w-0 flex-1 truncate">{fleetLine(tile, now)}</span>
+                <span className="min-w-0 flex-1 select-text break-words">{fleetLine(tile, now)}</span>
                 <span className="shrink-0 text-[12px] tabular-nums text-muted-foreground">{elapsedWords(tile.startedAt, tile.endedAt === null ? now : Date.parse(tile.endedAt))}</span>
                 {tile.taskHref !== null && <a href={tile.taskHref} className="shrink-0 text-[12.5px] underline decoration-border underline-offset-4 hover:decoration-current phone:inline-flex phone:min-h-11 phone:items-center">Open task</a>}
               </p>
+              <LivePlan now={tile.current} />
               <RunCounts tile={tile} stream={stream} childrenCount={children.length} />
               <RunActionButtons tile={tile} actionState={actionState} onAction={onAction} />
               <Output tile={tile} stream={stream} streamed={streamed} showLive={showLive} tall lost={lost} />

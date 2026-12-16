@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "e8d0c08385c265c2caeaa2c09e79ef7afa4c3f4e37fa86c2e02843927eb7979a";
+    "5f0c56bf63e406bcfced6d865182bc3576119a05a95f080cc6de096270e06226";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -150,6 +150,10 @@ pub enum LiveRecord {
         target: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         once: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        item: Option<i64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         s: Option<i64>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

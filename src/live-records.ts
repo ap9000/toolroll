@@ -15,7 +15,7 @@
  */
 
 import { isAbsolute, relative, resolve, sep } from "node:path";
-import { progressWords, shorten } from "./activity-line.js";
+import { INTENT_MS, progressWords, shorten } from "./activity-line.js";
 import { privateValue } from "./outbound-privacy.js";
 import { scanForSecrets } from "./evidence.js";
 import { topLevelEvent } from "./stream-scope.js";
@@ -40,7 +40,7 @@ export type LiveRecord =
   | { k: "open"; at: string; detail: LiveDetail }
   | { k: "start"; at: string }
   | { k: "say"; at: string; t: string[] }
-  | { k: "step"; at: string; id: string; kind: LiveActivityKind; target?: string; once?: true; checklist?: LiveChecklistItem[] }
+  | { k: "step"; at: string; id: string; kind: LiveActivityKind; target?: string; once?: true; checklist?: LiveChecklistItem[]; why?: string; item?: number }
   | { k: "done"; at: string; id: string; ok: boolean | null; out?: string[] }
   | { k: "cut"; at: string }
   | { k: "cap"; at: string };
@@ -473,7 +473,7 @@ function claudeTarget(name: string, input: Record<string, unknown>, base: string
 /* ---------- the recorder ---------- */
 
 export type LiveRecorderOptions = {
-  tasks?: { items: LiveChecklistItem[]; ids: Map<string, LiveChecklistItem> };
+  tasks?: { items: LiveChecklistItem[]; ids: Map<string, LiveChecklistItem>; intent?: { text: string; at: number; item?: number } };
   /** The run's own checkout; null when it has none (every path is "a file"). */
   base: string | null;
   /** The project's "Show commands in the live view" setting, read at open. */
@@ -581,6 +581,10 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
     const id = `s${++sequence}`;
     const keyed = keyedTarget(!options.commands && target && !safeProgress(target) ? HIDDEN_TARGET : target, keyState);
     if (checklist) { ids.clear(); plan.splice(0, plan.length, ...checklist); }
+    const index = plan.findIndex(item => item.status === "active");
+    const intent = given.tasks?.intent;
+    const current = intent && Date.parse(at) - intent.at < INTENT_MS && (!intent.item || index < 0 || intent.item === index + 1) ? intent : null;
+    const why = kind === "plan" || keyState.inKey ? "" : current?.text ?? plan[index]?.text;
     const step: LiveRecord = {
       k: "step",
       at,
@@ -588,6 +592,8 @@ export function createLiveRecorder(given: LiveRecorderOptions): LiveRecorder {
       kind,
       ...(keyed === null ? {} : { target: keyed }),
       ...(checklist ? { checklist } : {}),
+      ...(why ? { why } : {}),
+      ...(kind === "plan" ? {} : index >= 0 ? { item: index + 1 } : current?.item ? { item: current.item } : {}),
     };
     // Detached: called with no receiver, so it never sees (or changes) the settings above.
     try { if (notifyStep !== undefined) notifyStep(call, id, keyed); } catch { /* observation only */ }
@@ -1008,6 +1014,10 @@ export function parseLiveRecord(line: string, keys: KeyState = { inKey: false },
       // A captured shell command belongs only to the opted-in local transcript. The board keeps the kind alone.
       const shown = target === undefined ? null : keyedTarget(kind === "command" ? liveLine(target, COMMAND_CAP + 4)
         : safeProgress(target, commands, COMMAND_CAP + 4) || (kind === "plan" ? null : HIDDEN_TARGET), keys);
+      const why = record["why"], item = record["item"];
+      if (why !== undefined && (typeof why !== "string" || why.length > SHORT_CAP)) return null;
+      if (item !== undefined && (typeof item !== "number" || !Number.isInteger(item) || item < 1 || item > CHECKLIST_CAP)) return null;
+      const intent = typeof why === "string" ? safeProgress(keyedTarget(why, keys), commands) : "";
       let checklist: LiveChecklistItem[] | undefined;
       if (Array.isArray(record["checklist"])) {
         const items: LiveChecklistItem[] = [];
@@ -1027,6 +1037,8 @@ export function parseLiveRecord(line: string, keys: KeyState = { inKey: false },
         id,
         kind: kind as LiveActivityKind,
         ...(shown === null ? {} : { target: shown }),
+        ...(intent ? { why: intent } : {}),
+        ...(typeof item === "number" ? { item } : {}),
         ...(record["once"] === true ? { once: true as const } : {}),
         ...(checklist ? { checklist } : {}),
       };

@@ -3,8 +3,9 @@
  * again the usual way, and the line is worded here, against this page's clock. */
 import { useEffect, useRef, useState } from "react";
 import { useLiveRoom } from "./live.js";
-import { activityLine, type RunActivity } from "../activity-line.js";
+import { activityLine, type NowCard, type RunActivity } from "../activity-line.js";
 import { cn } from "./ui/index.js";
+import { RowStatusGlyph } from "./ui/kit/index.js";
 import { renderNowMs } from "./render-env.js";
 
 /** The event the workspace listens for: read again now. */
@@ -53,4 +54,33 @@ export function useLiveTask(live: { room: string; at?: string | null } | null | 
     else if (event === "gone" || event === "lost") setPeople([]);
   });
   return people;
+}
+
+/** The agent's plan: how far it is at a glance, and each step with the current one in bold. */
+export function LivePlan({ now, open = false }: { now: NowCard | undefined; open?: boolean }) {
+  const plan = now?.plan;
+  if (!plan?.items.length) return null;
+  const asking = now?.state === "waiting-you";
+  const current = asking ? "needs" : "working";
+  return <details data-live-plan open={open} className="group/plan min-w-0 text-body">
+    <summary className="grid cursor-pointer list-none grid-cols-[auto_1fr] items-center gap-y-2 py-2 phone:min-h-11 [&::-webkit-details-marker]:hidden">
+      <span className="flex items-baseline gap-2"><span className="font-semibold">Plan</span>
+        <span className="ml-auto tabular-nums text-muted-foreground">{plan.done} of {plan.total} done</span>
+        </span>
+      <span aria-hidden="true" className="col-span-2 flex gap-1">{plan.items.map((item, index) => <i key={index} data-plan-segment={item.status}
+        className="h-[5px] flex-1 rounded-full" style={{ background: item.status === "done" ? "var(--tr-status-done)"
+          : item.status === "active" ? `var(--tr-status-${current})` : "var(--tr-surface-raised)" }} />)}</span>
+    </summary>
+    <ol className="mt-1 rounded-[16px] bg-[var(--tr-surface-cell)] px-4">
+      {plan.items.map((item, index) => <li key={index} data-plan-state={item.status}
+        aria-current={item.status === "active" ? "step" : undefined}
+        className={cn("flex min-h-11 items-center gap-3 border-t border-border py-2 first:border-t-0",
+          item.status === "active" && "font-semibold", item.status === "done" && "text-muted-foreground")}>
+        <span aria-hidden="true" className="grid size-5 shrink-0 place-items-center">{item.status === "todo"
+          ? <i className="size-3 rounded-full border-[1.5px] border-[var(--tr-status-neutral)]" />
+          : <RowStatusGlyph tone="" state={item.status === "done" ? "done" : current} small />}</span>
+        <span className="min-w-0 select-text break-words"><span className="sr-only">{item.status === "active" ? asking ? "Waiting for you: " : "Now: " : item.status === "done" ? "Done: " : "To do: "}</span>{item.text}</span>
+      </li>)}
+    </ol>
+  </details>;
 }

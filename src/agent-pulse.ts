@@ -33,7 +33,7 @@ const STATUS_WINDOW = 64 * 1024;
 const STATUS_LINE_CAP = 4 * 1024;
 
 /** One status line, strictly: a known status and its fields, or null. */
-export function parseStatusLine(line: string): StatusLine | null {
+export function parseStatusLine(line: string, commands = false): StatusLine | null {
   if (line.trim() === "" || Buffer.byteLength(line, "utf8") > STATUS_LINE_CAP) return null;
   let value: unknown;
   try { value = JSON.parse(line); } catch { return null; }
@@ -47,14 +47,24 @@ export function parseStatusLine(line: string): StatusLine | null {
   }
   const raw = record["note"];
   const note = safeProgress(raw, false, NOTE_MAX) || (typeof raw === "string" && raw.trim() ? "[a credential-shaped line was redacted]" : null);
-  if (status === "working" || status === "blocked" || status === "done") return { status, note };
+  if (status === "working") {
+    const intent = safeProgress(record["intent"], commands);
+    const item = record["item"];
+    return { status, note, ...(intent ? { intent } : {}),
+      ...(typeof item === "number" && Number.isInteger(item) && item >= 1 && item <= CHECKLIST_CAP ? { item } : {}) };
+  }
+  if (status === "blocked") {
+    const on = record["on"];
+    return { status, note, ...(on === "human" || on === "credential" || on === "dependency" || on === "tool" || on === "other" ? { on } : {}) };
+  }
+  if (status === "done") return { status, note };
   return null;
 }
 
 export type StatusRead = { ok: true; read: StatusIngest } | { ok: false; reason: "missing" | "replaced" | "unreadable" | "full" };
 
 /** The complete lines after `from`, and where the next read starts. */
-export function readStatusFile(path: string, from: number): StatusRead {
+export function readStatusFile(path: string, from: number, commands = false): StatusRead {
   if (!Number.isSafeInteger(from) || from < 0) return { ok: false, reason: "unreadable" };
   let fd: number;
   try {
@@ -83,7 +93,7 @@ export function readStatusFile(path: string, from: number): StatusRead {
       // One line longer than the whole window is never going to parse: step past it.
       return { ok: true, read: { lines: [], nextOffset: got >= STATUS_WINDOW ? from + got : from } };
     }
-    const lines = chunk.subarray(0, lastLf).toString("utf8").split("\n").map(line => parseStatusLine(line)).filter((one): one is StatusLine => one !== null);
+    const lines = chunk.subarray(0, lastLf).toString("utf8").split("\n").map(line => parseStatusLine(line, commands)).filter((one): one is StatusLine => one !== null);
     return { ok: true, read: { lines, nextOffset: from + lastLf + 1 } };
   } catch {
     return { ok: false, reason: "unreadable" };
@@ -113,11 +123,19 @@ export function statusBrief(name: string, steerFolder: string | null): string {
   return [
     "",
     "Status for the person watching (the Agents board):",
+    "- Before editing, use your todo tool for 3 to 8 checkable outcomes. Keep exactly one in progress.",
+    "  Mark done only when true. Update a changed plan and explain why in your next status.",
     `- Append one JSON object per line to ${name} in the worktree root. Never rewrite or delete it; it is never committed.`,
     '  {"status":"working","note":"<what you are doing, one short line>"}',
     '  {"status":"needs-decision","key":"<short-key>","question":"<one question a person must answer>"}',
     '  {"status":"blocked","note":"<what stops you>"}',
     '  {"status":"done","note":"<one-line outcome>"}',
+    "- Say what you are doing and why in 120 characters. Report blockers and decisions immediately. Never include commands or secrets.",
+    "- Before a step over a minute or a change of direction, add intent (why) and item (one-based) to working.",
+    "  Explain what you will prove next. Skip command narration. On blocked, add on (human, credential, dependency, tool or other).",
+    "- Give each helper a one-line job and finish condition. Report what you await, then its result or failure.",
+    "- After three identical attempts, stop and report blocked with what you tried and suspect. Announce silences over five minutes first.",
+    "- Name the check and its result or say 'not run'. Finish with done, the outcome, omissions and uncertainties.",
     "- Use needs-decision only for a real judgement call inside the agreed scope; a key is lowercase letters, digits and",
     "  hyphens, at most 40 characters, and is asked once. Keep working on anything that does not depend on the answer.",
     `- At most ${QUESTIONS_OPEN_MAX} questions can be open at once, and ${QUESTIONS_PER_ATTEMPT} in all; any more reach no one.`,
@@ -153,6 +171,7 @@ export type AgentPulseState = {
   status: string | null;
   base: BaseEntries | null | undefined;
   looking: boolean;
+  tasks?: LiveRecorderOptions["tasks"];
   flush?: () => void;
 };
 
@@ -259,7 +278,9 @@ export function builderLog(store: Store, state: AgentPulseState, options: LiveRe
     const initial = snapshot(store, state);
     const saved = initial?.saved;
     const tasks: NonNullable<LiveRecorderOptions["tasks"]> = { items: saved?.plan ?? [], ids: new Map() };
+    state.tasks = tasks;
     for (const [id, i] of initial?.cursor?.ids ?? []) if (tasks.items[i]) tasks.ids.set(id, tasks.items[i]);
+    if (saved?.intentText && saved.intentAt) tasks.intent = { text: saved.intentText, at: Date.parse(saved.intentAt), ...(saved.intentItem ? { item: saved.intentItem } : {}) };
     let planAt = saved?.planAt ?? null;
     let previous = initial, retired = !adopting && !!initial?.cursor;
     let offset = initial?.offset ?? 0, gen = adopting ? "adopted:" + randomUUID() : "", step: Step | undefined;
@@ -336,11 +357,15 @@ export function pulseAgentBoard(store: Store, state: AgentPulseState, now: Date,
   try { foldLive(store, state, drain); } catch { /* retry the same cursor next beat */ }
   if (state.status !== null) {
     try {
-      const from = store.handle.prepare("SELECT status_offset FROM agent_now WHERE run = ? AND attempt_key = ?").get(state.run, state.attemptKey);
+      const from = store.handle.prepare("SELECT status_offset, commands FROM agent_now LEFT JOIN run_live_detail USING (run) WHERE run = ? AND attempt_key = ?").get(state.run, state.attemptKey);
       if (from !== undefined) {
-        const read = readStatusFile(state.status, Number(from["status_offset"] ?? 0));
+        const read = readStatusFile(state.status, Number(from["status_offset"] ?? 0), from["commands"] === 1);
         if (read.ok) {
-          ingestStatus(store, state.run, state.attemptKey, read.read, now);
+          const { moved } = ingestStatus(store, state.run, state.attemptKey, read.read, now);
+          if (moved && state.tasks) for (const line of read.read.lines) {
+            if (line.status === "working" && line.intent) state.tasks.intent = { text: line.intent, at: now.getTime(), ...(line.item ? { item: line.item } : {}) };
+            else if (line.status === "blocked" || line.status === "done") delete state.tasks.intent;
+          }
         }
       }
     } catch { /* the next beat reads from the same offset */ }

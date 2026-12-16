@@ -74,10 +74,11 @@ function projectNow(run: Pick<Run, "startedAt"> & Partial<Run>, saved: ReturnTyp
     .filter((at): at is string => !!at && Number.isFinite(Date.parse(at)) && Date.parse(at) <= clock.getTime()).sort().at(-1) ?? run.startedAt;
   const step = board?.stepText && board.stepAt && board.stepAt >= activity.at ? prose(board.stepText) || activity.what
     : activity.what === ACTIVITY_WORDS["started"] ? "" : activity.what;
+  const intent = board?.intentItem && plan?.index && board.intentItem !== plan.index ? "" : prose(board?.intentText);
   const make = (state: NowFacts["state"], code: string, text: string, since = lastSignalAt): NowCard => {
-    const reason = { code, text: shorten(text, 120), since };
+    const reason = { code, text: shorten(text, 120), since, ...(code === "agent-blocked" && board?.blockedOn ? { on: board.blockedOn } : {}) };
     const line = nowLineOf({ state, reason, lastSignalAt, now: clock.getTime(), step,
-      ...(plan ? { plan } : {}) });
+      ...(plan ? { plan } : {}), ...(intent && board?.intentAt ? { intent: { text: intent, at: board.intentAt } } : {}) });
     return { ...line, state, reason, lastSignalAt, helpers: { active: null }, ...(board?.diffFiles != null ? { changedFiles: board.diffFiles } : {}), ...(step ? { step } : {}) };
   };
   if (run.finishedAt) {

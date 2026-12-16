@@ -587,6 +587,9 @@ describe("plan of record", () => {
     ]);
     expect(records.at(-1)).toMatchObject({ checklist: [{ text: "Inspect timers", status: "done" }, { text: "Fix clock", status: "active" }] });
     expect(onDisk(records)).not.toContain("created successfully");
+    const acting = recorder(false);
+    acting.observe(tool("a", "TodoWrite", { todos: [{ content: "Fix clock", status: "in_progress" }] }));
+    expect(acting.observe(tool("b", "Bash", { command: "echo hidden" }))[0]).toMatchObject({ why: "Fix clock", item: 1 });
   });
 
   test.each(["todo_list", "plan_update"])("%s updates replace the previous list, including a clear", type => {
@@ -604,4 +607,12 @@ describe("plan of record", () => {
     r.observe(tool("replace", "TodoWrite", { todos: [{ content: "Replacement" }] }));
     expect(r.observe(tool("after", "TaskCreate", { subject: "Finish" }))[0]).toMatchObject({ checklist: [{ text: "Replacement" }, { text: "Finish" }] });
   });
+});
+
+test("step intent and item are bounded on read, including forged plan metadata", () => {
+  const step = { k: "step", kind: "plan", id: "s1", at: T.toISOString(), why: "Inspect timers", item: 2 };
+  const read = (fields: object) => parseLiveRecord(JSON.stringify({ ...step, ...fields }));
+  expect(read({})).toEqual(step);
+  for (const fields of [{ why: "x".repeat(121) }, { item: 0 }, { item: 13 }, { item: "3" }]) expect(read(fields)).toBeNull();
+  expect(JSON.stringify(read({ why: "npm test hidden", target: "echo hidden", checklist: [{ text: "echo hidden", status: "active" }] }))).not.toContain("hidden");
 });

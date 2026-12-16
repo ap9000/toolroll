@@ -367,9 +367,9 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
   /** What the board says after a Reply or a steer, in fixed words (never text from the address). */
   const AGENT_SAID: Record<string, { tone: "info" | "error"; text: string }> = {
     replied: { tone: "info", text: "Reply sent. The agent reads it at its next check." },
-    steered: { tone: "info", text: "Note sent. It shows in the conversation with whether the agent has read it." },
+    steered: { tone: "info", text: "Note saved. The agent can read it when it next checks for notes." },
     "steer-ended": { tone: "error", text: "That attempt ended before your note, so nothing was sent. Your note is kept below." },
-    "steered-next": { tone: "info", text: "Note sent. The task's next attempt reads it before starting." },
+    "steered-next": { tone: "info", text: "Note saved for the task’s next attempt." },
     "steer-next-finished": { tone: "error", text: "This task is finished, so there's no next attempt to send it to. Your note is kept below." },
     "steer-invalid": { tone: "error", text: "That note will not store. Your note is still in the box." },
     "steer-stale": { tone: "error", text: "That form was already used. Your note is still in the box — send it again." },
