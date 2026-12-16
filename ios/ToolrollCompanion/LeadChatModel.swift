@@ -150,6 +150,8 @@ final class LeadChatModel {
 
     // Haptic triggers.
     private(set) var sentCount = 0
+    /// Bumped when you send or retry a message (never for a card): the conversation scrolls to it.
+    private(set) var messageTick = 0
     private(set) var firstTokenCount = 0
     private(set) var errorCount = 0
     /// Bumped when new reply content arrives (the view scrolls or shows "New reply").
@@ -1329,6 +1331,7 @@ final class LeadChatModel {
         composerFiles[thread.key] = []
         notice = nil
         sentCount += 1
+        messageTick += 1
         flushSave()
         replyTick += 1
         Task { await deliver(entry.key) }
@@ -1341,6 +1344,7 @@ final class LeadChatModel {
         let entry = ChatOutboxEntry(key: UUID().uuidString.lowercased(), threadKey: old.threadKey, text: old.text, createdAt: Date(), attachments: old.attachments)
         book.outbox.append(entry)
         sentCount += 1
+        messageTick += 1
         flushSave()
         Task { await deliver(entry.key) }
     }

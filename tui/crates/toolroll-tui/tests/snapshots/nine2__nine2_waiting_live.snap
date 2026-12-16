@@ -10,7 +10,7 @@ expression: shown
 " │                                            │ │                                                                     │ "
 " │ Needs you 1                                │ │ Rename the config loader                                            │ "
 " │                                            │ │ [Change builder  m] Waiting to retry · 40s · after attempt 3        │ "
-" │ ! Add a subtract function          Failed  │ │ ◐ Build · Waiting to retry ── – Checks ──  ! Ready                  │ "
+" │ ? Add a subtract function          Failed  │ │ ◐ Build · Waiting to retry ── – Checks ──  ? Ready                  │ "
 " │   1m ago                                   │ ├─────────────────────────────────────────────────────────────────────┤ "
 " │                                            │ │ Last build failed · A temporary problem on the machine stopped it · │ "
 " │ Up next 2                                  │ │ next try in 1m 40s                                                  │ "

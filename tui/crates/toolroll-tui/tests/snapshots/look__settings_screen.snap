@@ -10,10 +10,10 @@ expression: "text(&draw(&mut app, 110, 36))"
          │       read                                                                              │          
    Needs │                                                                                         │          
          │ › Theme             terminal: its own colours, with dark roles (it didn't say its       │          
-   ! Fix │                     background)                                                         │› Ready   
+   ? Fix │                     background)                                                         │› Ready   
      3m a│   Density           compact                                                             │───────── 
          │   Glyphs            unicode                                                             │          
-   ! Add │   List side         left                                                                │          
+   ? Add │   List side         left                                                                │          
      12m │   Notify: asks      on                                                                  │          
          │   Notify: finished  off                                                                 │          
    Workin│   Notify: failed    on                                                                  │          

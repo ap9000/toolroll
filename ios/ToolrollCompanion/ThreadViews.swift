@@ -66,10 +66,10 @@ struct AgentFace: View {
                 Group {
                     switch status {
                     case .working:
-                        if reduceMotion { Image(systemName: "clock.fill").foregroundStyle(.blue) }
-                        else { ProgressView().controlSize(.small).tint(.blue) }
+                        if reduceMotion { Image(systemName: "clock.fill").foregroundStyle(Color.accentColor) }
+                        else { ProgressView().controlSize(.small).tint(Color.accentColor) }
                     case .fine: Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
-                    case .asking: Image(systemName: "questionmark.circle.fill").foregroundStyle(.orange)
+                    case .asking: StatusGlyph(.needs, animate: false, size: 17)
                     case .stuck: Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.red)
                     case .waiting: Image(systemName: "clock").foregroundStyle(.secondary)
                     case .unknown: EmptyView()

@@ -8,9 +8,9 @@ expression: "themed(ThemeName::Dark, Depth::Ansi256, None)"
    Work  5                                        Live    Steps    Diff    Terminal                 
                                                 Upgrade the test runner                             
    Needs you 2                                  Claude sonnet · $0.31 · attempt 1                   
-   ! Fix the login redirect       Question       ◐ Build · 4m 12s                                   
+   ? Fix the login redirect       Question       ◐ Build · 4m 12s                                   
      3m ago                                       Worked · 3 steps                                  
-   ! Add CSV export                 Result        ✓ Edited vitest.config.ts  +14 −3                 
+   ? Add CSV export                 Result        ✓ Edited vitest.config.ts  +14 −3                 
      12m ago                                      ✓ Asked a helper: Check the CSV export edge       
                                                     cases                                           
    Working 2                                        ┌ Helper: Check the CSV export edge cases       

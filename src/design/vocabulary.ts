@@ -19,9 +19,9 @@ export const VOCABULARY = {
     },
     "needsYou": {
       "word": "Needs you",
-      "sf": "hand.raised.fill",
+      "sf": "questionmark",
       "web": "status-needs",
-      "tui": "!",
+      "tui": "?",
       "role": "status.needs",
       "filled": true
     },
@@ -93,9 +93,9 @@ export const VOCABULARY = {
     },
     "permission": {
       "word": "Permission needed",
-      "sf": "hand.raised.fill",
+      "sf": "questionmark",
       "web": "status-needs",
-      "tui": "✋",
+      "tui": "?",
       "role": "status.needs",
       "filled": true
     },

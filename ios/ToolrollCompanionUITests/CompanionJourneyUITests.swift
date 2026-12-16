@@ -59,6 +59,11 @@ final class CompanionJourneyUITests: JourneyCase {
         let row = element(containing: title)
         if !row.waitForExistence(timeout: 20) { tap("All"); _ = row.waitForExistence(timeout: 10) }
         row.scrollIntoViewIfNeeded(in: app)
+        // A row under the floating tab bar counts as hittable, but the bar takes the tap.
+        let bar = app.tabBars.firstMatch
+        for _ in 0..<3 where bar.exists && row.frame.maxY > bar.frame.minY {
+            app.swipeUp(velocity: .slow)
+        }
         row.tap()
     }
 
@@ -430,6 +435,8 @@ final class CompanionJourneyUITests: JourneyCase {
         back.tap()
         waitFor("Codex is finished")
         send("Ask Codex about refunds in that chat.")
+        XCTAssertTrue(app.staticTexts["Ask Codex about refunds in that chat."].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 10),
+                      "Your own message comes into view when you send it")
         reveal("Can you check refunds separately?")
         let confirm = app.buttons.matching(NSPredicate(format: "label == 'Send' AND enabled == true")).firstMatch
         XCTAssertTrue(confirm.wait(for: \.isHittable, toEqual: true, timeout: 20))

@@ -187,10 +187,7 @@ const circle = (cx: number, cy: number, r: number): IconShape => ["circle", { cx
 /** The icons the kit draws (lucide shapes + filled-circle status glyphs). */
 export const KIT_ICONS = {
   "status-working": [circle(12, 12, 10), circle(7.5, 12, 1.5), circle(12, 12, 1.5), circle(16.5, 12, 1.5)],
-  "status-needs": [
-    circle(12, 12, 10),
-    path("M15.4 11V7.6a.9.9 0 0 0-1.8 0v2.4 M13.6 10V6.8a.9.9 0 0 0-1.8 0V10 M11.8 10V7.4a.9.9 0 0 0-1.8 0v4.2 M10 12.2 8.7 10.9a.9.9 0 0 0-1.3 1.3l2 3.2a3.5 3.5 0 0 0 2.9 1.6h.8a3.2 3.2 0 0 0 3.2-3.2V9.2a.9.9 0 0 0-1.8 0"),
-  ],
+  "status-needs": [circle(12, 12, 10), path("M9.3 9.4a2.7 2.7 0 0 1 5.3.8c0 1.8-2.6 2.4-2.6 3.8"), circle(12, 17, 1.3)],
   "status-error": [circle(12, 12, 10), path("M12 6.8 6.8 16h10.4L12 6.8z"), path("M12 10.2v2.4 M12 14.3h.01")],
   "status-done": [circle(12, 12, 10), path("m8 12.3 2.7 2.7 5.3-5.6")],
   "alert-circle": [circle(12, 12, 10), path("M12 7v6 M12 17h.01")],

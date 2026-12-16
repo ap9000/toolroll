@@ -211,6 +211,8 @@ struct DirectChatView: View {
                 if let message {
                     try await chat.sendDirect(message, thread: id, scope: scope)
                     if !retry, draft == message { chat.setDirectDraft("", thread: id) }
+                    // The next read shows your message: it and the reply come into view, wherever you had scrolled to.
+                    atBottom = true
                 } else {
                     try await app.chatFetch(scope: scope) { [id] in try await $0.directStop(id) }
                 }

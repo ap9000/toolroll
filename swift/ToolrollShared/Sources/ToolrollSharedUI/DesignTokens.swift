@@ -358,7 +358,7 @@ public enum Vocabulary {
     public enum Status {
         public static let queued = Mark(word: "Queued", sf: "clock", web: "clock", tui: "…", role: "status.neutral", filled: false)
         public static let planning = Mark(word: "Planning", sf: "ellipsis", web: "status-working", tui: "◐◓◑◒", role: "status.working", filled: true)
-        public static let needsYou = Mark(word: "Needs you", sf: "hand.raised.fill", web: "status-needs", tui: "!", role: "status.needs", filled: true)
+        public static let needsYou = Mark(word: "Needs you", sf: "questionmark", web: "status-needs", tui: "?", role: "status.needs", filled: true)
         public static let waiting = Mark(word: "Waiting", sf: "clock", web: "clock", tui: "…", role: "status.neutral", filled: false)
         public static let building = Mark(word: "Building", sf: "ellipsis", web: "status-working", tui: "◐◓◑◒", role: "status.working", filled: true)
         public static let ready = Mark(word: "Ready", sf: "checkmark", web: "status-done", tui: "✓", role: "status.done", filled: true)
@@ -369,7 +369,7 @@ public enum Vocabulary {
     }
     public enum Marks {
         public static let unread = Mark(word: "Unread", sf: "circle.fill", web: "circle", tui: "•", role: "tint", filled: true)
-        public static let permission = Mark(word: "Permission needed", sf: "hand.raised.fill", web: "status-needs", tui: "✋", role: "status.needs", filled: true)
+        public static let permission = Mark(word: "Permission needed", sf: "questionmark", web: "status-needs", tui: "?", role: "status.needs", filled: true)
         public static let passed = Mark(word: "Passed", sf: "checkmark", web: "status-done", tui: "✓", role: "status.done", filled: true)
         public static let failed = Mark(word: "Failed", sf: "exclamationmark.triangle", web: "status-error", tui: "✗", role: "status.failed", filled: true)
         public static let running = Mark(word: "Running", sf: "ellipsis", web: "status-working", tui: "◐◓◑◒", role: "status.working", filled: true)

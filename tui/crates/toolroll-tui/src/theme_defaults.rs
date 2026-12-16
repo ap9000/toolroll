@@ -91,7 +91,7 @@ pub struct Mark {
 pub mod status {
     pub const QUEUED: super::Mark = super::Mark { word: "Queued", sf: "clock", web: "clock", tui: "…", role: super::Role::Muted, filled: false };
     pub const PLANNING: super::Mark = super::Mark { word: "Planning", sf: "ellipsis", web: "status-working", tui: "◐◓◑◒", role: super::Role::Running, filled: true };
-    pub const NEEDS_YOU: super::Mark = super::Mark { word: "Needs you", sf: "hand.raised.fill", web: "status-needs", tui: "!", role: super::Role::NeedsYou, filled: true };
+    pub const NEEDS_YOU: super::Mark = super::Mark { word: "Needs you", sf: "questionmark", web: "status-needs", tui: "?", role: super::Role::NeedsYou, filled: true };
     pub const WAITING: super::Mark = super::Mark { word: "Waiting", sf: "clock", web: "clock", tui: "…", role: super::Role::Muted, filled: false };
     pub const BUILDING: super::Mark = super::Mark { word: "Building", sf: "ellipsis", web: "status-working", tui: "◐◓◑◒", role: super::Role::Running, filled: true };
     pub const READY: super::Mark = super::Mark { word: "Ready", sf: "checkmark", web: "status-done", tui: "✓", role: super::Role::Passed, filled: true };
@@ -102,7 +102,7 @@ pub mod status {
 }
 pub mod marks {
     pub const UNREAD: super::Mark = super::Mark { word: "Unread", sf: "circle.fill", web: "circle", tui: "•", role: super::Role::Running, filled: true };
-    pub const PERMISSION: super::Mark = super::Mark { word: "Permission needed", sf: "hand.raised.fill", web: "status-needs", tui: "✋", role: super::Role::NeedsYou, filled: true };
+    pub const PERMISSION: super::Mark = super::Mark { word: "Permission needed", sf: "questionmark", web: "status-needs", tui: "?", role: super::Role::NeedsYou, filled: true };
     pub const PASSED: super::Mark = super::Mark { word: "Passed", sf: "checkmark", web: "status-done", tui: "✓", role: super::Role::Passed, filled: true };
     pub const FAILED: super::Mark = super::Mark { word: "Failed", sf: "exclamationmark.triangle", web: "status-error", tui: "✗", role: super::Role::Failed, filled: true };
     pub const RUNNING: super::Mark = super::Mark { word: "Running", sf: "ellipsis", web: "status-working", tui: "◐◓◑◒", role: super::Role::Running, filled: true };

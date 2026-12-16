@@ -162,14 +162,14 @@ Use the system sheet radius. Groups use 10 on Mac and older iOS, system groups o
 
 | Word or fact | SF Symbol | Web icon | TUI | Treatment |
 |---|---|---|---|---|
-| Needs you (Blocked) | hand.raised.fill (in filled yellow/amber circle) | status-needs | ! | Yellow/amber filled circle; bounces once on Mac when newly needed |
+| Needs you (Blocked) | questionmark (in filled yellow/amber circle) | status-needs | ? | Yellow/amber filled circle; bounces once on Mac when newly needed |
 | Working (Planning or Building) | ellipsis (in filled blue circle) | status-working | ◐◓◑◒ | Blue filled circle |
 | Error (Failed) | exclamationmark.triangle (in filled orange/red circle) | status-error | ✗ | Orange/red filled circle |
 | Done (Ready or Complete) | checkmark (in filled green circle) | status-done | ✓ / ✔ | Green filled circle |
 | Idle (Queued, Waiting, Stopped) | — | — | … / ■ | No glyph |
 | Finished since last open | circle.fill | circle | • | Six-point tint mark on a thread or tab, cleared on open |
 | Check passed, failed or running | checkmark, exclamationmark.triangle, ellipsis | status-done, status-error, status-working | ✓ ✗ ◐ | Show failing, warning, running, then passing facts |
-| Permission needed | hand.raised.fill | status-needs | ✋ | Open Manage Permissions |
+| Permission needed | questionmark (in filled yellow/amber circle) | status-needs | ? | Open Manage Permissions |
 
 Each of the four active status glyphs is drawn as a symbol inside a small filled circle using tokens from `design/tokens.json`; idle shows no glyph. Show static marks with reduced motion. Agent presence uses a 16pt provider mark with a six-point activity ring or the first letter in the TUI. People use 20pt initials. Preserve the actual check outcome when marking a task complete.
 

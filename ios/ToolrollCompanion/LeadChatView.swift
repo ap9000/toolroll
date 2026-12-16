@@ -991,6 +991,11 @@ struct LeadChatView: View {
             .onChange(of: chat.replyTick) { _, _ in
                 if atBottom { scroll(proxy) } else { newReply = true }
             }
+            // Your own message always comes into view, wherever you had scrolled to, and the reply follows it.
+            .onChange(of: chat.messageTick) { _, _ in
+                atBottom = true
+                scroll(proxy)
+            }
             .onChange(of: chat.thread) { _, _ in
                 newReply = false
                 scroll(proxy, animated: false)
