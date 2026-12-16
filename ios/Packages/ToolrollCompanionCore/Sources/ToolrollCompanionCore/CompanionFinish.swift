@@ -126,11 +126,13 @@ public enum FinishOffer: Equatable, Sendable {
     case status(title: String, detail: String?)
     /// A landing commit the Mac kept because the project folder has the branch checked out: brought in on the Mac.
     case handoff(title: String, detail: String, command: String?)
+    /// The branch moved on, so landing would be refused: send the work back to be rebuilt and checked with it.
+    case update(BehindMain)
 
     /// The offer for a task's `finish`, or nil when the page has nothing to add. `review`: the result waiting on review,
     /// when there is one (Accept and open pull request is offered beside Accept only when no reason is owed, as the
     /// console's Accept form asks for one first).
-    public static func from(_ finish: StepFinish?, task: String, review: StepReview?) -> FinishOffer? {
+    public static func from(_ finish: StepFinish?, task: String, review: StepReview?, behind: BehindMain? = nil) -> FinishOffer? {
         guard let finish else { return nil }
         switch finish.step {
         case "open-pr":
@@ -157,6 +159,7 @@ public enum FinishOffer: Equatable, Sendable {
                                 detail: "Your project folder has \(kept.branch) checked out, so Toolroll didn't touch it. Bring it in on your Mac.",
                                 command: kept.command)
             }
+            if finish.canLand == true, let behind { return .update(behind) }
             if finish.canLand == true {
                 return .act(label: finish.branch.map { "Land on \($0)" } ?? "Land it", request: .land(task: task, undo: false),
                             title: "Not on your branch yet", detail: "You see where it lands before anything moves.")

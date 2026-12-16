@@ -133,6 +133,14 @@ describe("Land without a terminal (B5, Codex round-2 corrected)", () => {
       const cookie = login.headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
       const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec((await serverRequest(server, "/settings/general", { cookie })).body)?.[1] ?? "";
 
+      // main moves on, then comes back: while it's ahead the card offers the update that works, never a Land that can't.
+      const before = execFileSync("git", ["rev-parse", "main"], { cwd: repo, encoding: "utf8" }).trim();
+      execFileSync("git", ["commit", "--allow-empty", "-qm", "Someone else's change"], { cwd: repo, encoding: "utf8" });
+      const behind = (await serverRequest(server, `/t/${taskId}`, { cookie })).body;
+      expect(behind).toContain("Update and check again");
+      expect(behind).not.toContain(">Land it<");
+      execFileSync("git", ["reset", "-q", "--hard", before], { cwd: repo, encoding: "utf8" });
+
       // Step 1: preview Land (main is checked out and clean → in-place FF, NO handoff command!)
       const preview = await serverRequest(server, `/t/${taskId}/land`, { cookie, origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" }, {
         method: "POST",

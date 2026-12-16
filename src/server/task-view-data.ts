@@ -1543,6 +1543,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
     canLand: data.landing.canLand && data.csrf !== "",
     canUndo: data.landing.canUndo && data.csrf !== "",
     onBranch: data.landing.onBranch === true,
+    behind: data.landing.canLand && data.csrf !== "" ? data.landing.behind ?? null : null,
     kept: data.landing.landed === null && data.landing.kept != null ? {
       commitShort: data.landing.kept.commit.slice(0, 7),
       branch: data.landing.kept.branch,

@@ -426,7 +426,9 @@ export type TaskLanding = { taskId: string; landed: string | null; canLand: bool
   onBranch?: boolean;
   /** A landing commit Toolroll kept for the person to bring in (their folder had the branch checked out): the exact
    * command, from its record, so the page still shows it after a reload. */
-  kept?: { commit: string; branch: string; command: string | null; words: string } | null };
+  kept?: { commit: string; branch: string; command: string | null; words: string } | null;
+  /** Landing would be refused because the branch moved on: the merge checklist's own row and act (merge-ready-view.ts). */
+  behind?: import("./browser-workspace.js").BrowserTaskLanding["behind"] };
 
 // ---- extracted from render-pages.ts & render-new-task.ts -------------------------------------------------------
 

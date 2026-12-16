@@ -187,7 +187,8 @@ describe("buildHandoffBrief & renderHandoffBrief (v2)", () => {
     expect(wordsOf("Set password=\"two plain words\" then token=opensesame and run")).toBe("Set password=[hidden] then token=[hidden] and run");
     expect(wordsOf("Cookie: session=opensesame; theme=dark")).toBe("Cookie: [hidden]");
     expect(wordsOf("Set password=open&sesame now")).toBe("Set password=[hidden] now");
-    for (const name of ["sig", "signature", "pwd", "code"]) expect(wordsOf(`See https://x.test/a?${name}=plainwords&page=2`)).toBe(`See https://x.test/a?${name}=[hidden]&page=2`);
+    for (const name of ["GITHUB_TOKEN", "DB_PASS", "my.secret"]) expect(wordsOf(`Run ${name}=opensesame npm test`)).toBe(`Run ${name}=[hidden] npm test`);
+    for (const name of ["sig", "signature", "pwd", "code", "refresh_token", "session", "X-Amz-Signature"]) expect(wordsOf(`See https://x.test/a?${name}=plainwords&page=2`)).toBe(`See https://x.test/a?${name}=[hidden]&page=2`);
     expect(wordsOf("The password: opensesame works")).toBe("The password: [hidden] works");
     expect(wordsOf("Set DB_PASSWORD=hunter2 before npm start")).toBe("Set DB_PASSWORD=[hidden] before npm start");
     expect(wordsOf("Fetch https://host/x?token=opensesame now")).toBe("Fetch https://host/x?token=[hidden] now");

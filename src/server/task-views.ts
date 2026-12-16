@@ -1028,6 +1028,11 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
     const paneProject = runtime.restricted() ? runtime.store.lookupRef(taskId)?.repo ?? null : who.via === "cookie" ? who.session.project : null;
     const chrome = runtime.chromeFor(paneProject, "tasks");
     const mergeReady = mergeReadyViewOf(runtime.store, taskId, data.assignment ?? null, who, presentedData.runChecks ?? null, taskHref(taskId), landedOf(presentedData), data.base ?? null);
+    const behind = mergeReady?.rows.find(one => one.key === "up-to-date" && one.mark === "no");
+    if (behind !== undefined && presentedData.landing != null) {
+      presentedData.landing = { ...presentedData.landing, behind: behind.act?.kind === "fix"
+        ? { say: `${behind.say.split(". ")[0]}. Update it to bring those changes in and check both together.`, act: behind.act } : { say: behind.say, act: null } };
+    }
     // A conversation about an older version still follows the current task. Its
     // approval is always read without a nonce, even alongside an open form.
     const focus = taskChatFocus(family?.root.id ?? taskId, runtime.clock(), who, {

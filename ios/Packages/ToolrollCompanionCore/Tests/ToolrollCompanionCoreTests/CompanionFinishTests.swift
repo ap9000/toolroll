@@ -271,6 +271,8 @@ func finishOffers() {
 
     #expect(FinishOffer.from(StepFinish(step: "land", canAct: true, branch: "main", canLand: true, canUndo: false), task: "t-1", review: nil)
             == .act(label: "Land on main", request: .land(task: "t-1", undo: false), title: "Not on your branch yet", detail: "You see where it lands before anything moves."))
+    let behind = BehindMain(run: 8, receipt: "r-1", source: "s", main: "main", behind: 2, note: "main moved on.")
+    #expect(FinishOffer.from(StepFinish(step: "land", canAct: true, branch: "main", canLand: true, canUndo: false), task: "t-1", review: nil, behind: behind) == .update(behind))
     #expect(FinishOffer.from(StepFinish(step: "land", canAct: true, branch: "main", landed: "Landed on main (3f2a1c9)", canLand: false, canUndo: true), task: "t-1", review: nil)
             == .act(label: "Undo landing", request: .land(task: "t-1", undo: true), title: "", detail: "A new commit reverts exactly what it changed."))
     if case .handoff(let title, _, let command) = FinishOffer.from(StepFinish(step: "land", canAct: true, canLand: false, canUndo: false,

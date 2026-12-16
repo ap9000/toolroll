@@ -40,6 +40,8 @@ struct FinishDock: View {
             }
         case .status(let title, let detail):
             header(title, detail)
+        case .update:
+            EmptyView() // FinishUpdateDock draws it
         case .handoff(let title, let detail, let command):
             VStack(alignment: .leading, spacing: 10) {
                 header(title, detail)
@@ -362,10 +364,40 @@ struct FinishSheet: View {
     }
 }
 
+/// Accepted work whose branch moved on: one tap rebuilds and checks it with the newest changes.
+struct FinishUpdateDock: View {
+    let behind: BehindMain
+    let enabled: Bool
+    let problem: String?
+    let onUpdate: () async -> Void
+    @State private var sending = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("\(behind.main) has \(behind.behind == 1 ? "1 newer change" : "\(behind.behind) newer changes")")
+                .font(.subheadline.weight(.semibold)).foregroundStyle(ToolrollTheme.ink)
+            Text(problem ?? "Update to bring them in and check both together. Then you can land it.")
+                .font(.footnote).foregroundStyle(problem == nil ? ToolrollTheme.muted : ToolrollTheme.danger)
+                .fixedSize(horizontal: false, vertical: true)
+            Button {
+                guard !sending else { return }
+                sending = true
+                Task { await onUpdate(); sending = false }
+            } label: {
+                Text(sending ? "Updating…" : "Update and check again").frame(maxWidth: .infinity)
+            }
+            .buttonStyle(ThemeButtonStyle(.primary))
+            .disabled(!enabled || sending)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 extension Optional where Wrapped == FinishOffer {
     /// The offer is an act (a button), not only where it stands.
     var isAct: Bool {
         if case .act? = self { return true }
+        if case .update? = self { return true }
         return false
     }
 }

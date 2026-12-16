@@ -28,6 +28,7 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 - **A project's check finds the same programs your terminal does.** Started in the background, Toolroll had a shorter list, so
   tests could pass for the agent and then fail in the check with "not found".
 - **A failed check shows its real error.** It often showed one of npm's warnings instead.
+- **Work that fell behind main can be updated in one tap,** on the web and iPhone. It used to offer Land it and then refuse.
 - **Land it comes back after you switch to Fast mode** on a result whose git command was already shown.
 - A finished plan's history said it "stopped unexpectedly". It says the plan was written. Agents without a to-do tool no longer
   look for one or report it missing.

@@ -104,6 +104,7 @@ struct TaskDetailView: View {
         return ThreadCard.agentName(tile?.provider) ?? ThreadCard.agentName(thread) ?? ThreadCard.agentName(current?.agent?.provider)
     }
     private var notice: TaskNotice? { appState.notice(for: taskId) }
+    @State private var updateProblem: String?
     private var isDemoDone: Bool { appState.demoDoneTasks.contains(taskId) }
     /// The open question from `task.steps` (preferred, carries `reversible`), or fallback from Work row.
     private var activeQuestion: StepQuestion? {
@@ -121,7 +122,7 @@ struct TaskDetailView: View {
     /// Open pull request, Merge or Land: the console's next step once a result is ready or accepted (FinishViews.swift).
     private var finishOffer: FinishOffer? {
         guard steps.value?.movedToRoadmap == nil && row?.movedToRoadmap == nil else { return nil }
-        return FinishOffer.from(steps.value?.finish, task: taskId, review: steps.value?.review)
+        return FinishOffer.from(steps.value?.finish, task: taskId, review: steps.value?.review, behind: steps.value?.behindMain)
     }
     private var hasDecisionCard: Bool { !isRelease && steps.value?.waitingTerms?.decision != nil }
     /// A release waiting for its person: shown as the Mac's release card (`release.card`), never the plan's Approve.
@@ -2287,6 +2288,23 @@ struct TaskDetailView: View {
         if result.task != taskId { replaceTaskRoute(result.task) }
     }
 
+    /// Update and check again: the same send back, with the Mac's own note about the branch, on the exact result shown.
+    private func bringUpToDate(_ behind: BehindMain) async {
+        guard steps.value?.behindMain == behind else { return }
+        let review = DiffReviews.shared.review(task: taskId, run: behind.run, app: appState)
+        if !review.overallNote.contains(behind.note) {
+            review.overallNote = [behind.note, review.overallNote].filter { !$0.isEmpty }.joined(separator: "\n\n")
+        }
+        guard let result = await review.sendBack(source: behind.source, app: appState) else {
+            updateProblem = review.sendProblem
+            return
+        }
+        updateProblem = nil
+        actionSuccessCount += 1
+        await appState.loadTask(taskId, quiet: true)
+        if result.task != taskId { replaceTaskRoute(result.task) }
+    }
+
     /// The finishing step: its act opens the confirmation sheet (always a live passkey); offline it pauses.
     @ViewBuilder
     private func finishDock(_ offer: FinishOffer) -> some View {
@@ -2294,6 +2312,9 @@ struct TaskDetailView: View {
             pausedBar
         } else if offer.isAct, needsPasskeySetup {
             ApprovalsNeedPasskeyCard(appState: appState)
+        } else if case .update(let behind) = offer {
+            FinishUpdateDock(behind: behind, enabled: canSendBack && !appState.actionInFlight && appState.canRunActions,
+                             problem: updateProblem) { await bringUpToDate(behind) }
         } else {
             FinishDock(offer: offer, enabled: !appState.actionInFlight && appState.canRunActions, hasHandoff: handoffURL != nil,
                        onAct: { dismissKeyboard(); finishItem = FinishSheetItem(request: $0) }, onOpenOnMac: { showOpenOnMac = true })

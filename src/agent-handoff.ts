@@ -254,11 +254,11 @@ const MASKED = "[hidden]";
 /** A value: a quoted run to its closing quote (or the line's end), else up to the next space. */
 const VALUE = String.raw`(?:"[^"]*"?|'[^']*'?|[^\s"',;]+)`;
 const SECRET_NAME = String.raw`(?:pass(?:word|wd|phrase)?|secret|token|auth|api[_-]?key|key|credentials?|private[_-]?key|session(?:[_-]?(?:id|key|token))?|cookie)`;
+const QUERY_SECRET = new RegExp(`([?&#][\\w.-]*(?:${SECRET_NAME}|sig|signature|pwd|code)=)[^&\\s]+`, "gi");
 /** Shapes whose value is a secret whatever it looks like. A header's whole value goes: its scheme and its parts vary. */
 const SECRET_VALUES: readonly RegExp[] = [
   /(\b(?:authorization|(?:set-)?cookie)["']?\s*[:=]\s*)\S.*$/gi,
-  /([?&#](?:access_token|token|key|api_key|apikey|secret|sig|signature|password|pwd|auth|code)=)[^&\s]+/gi,
-  new RegExp(`(?<![?&#])(\\b${SECRET_NAME}["']?=)${VALUE}`, "gi"),
+  new RegExp(`(?<![?&#\\w.-])([\\w.-]*${SECRET_NAME}["']?=)${VALUE}`, "gi"),
   new RegExp(`((?:pass(?:word|wd|phrase)|secret|api[_-]?key|private[_-]?key)["']?\\s*[:=]\\s*)${VALUE}`, "gi"),
   /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@]+(?=@)/gi,
 ];
@@ -276,10 +276,11 @@ const MAYBE_SECRET_VALUES: readonly RegExp[] = [
  */
 function withoutSecrets(line: string): string {
   if (scanForSecrets(line).length > 0 || keyBlockLine(line)) return HIDDEN_LINE;
-  if (!liveSecretHit(line)) return line;
-  let shown = line;
+  // A signed link's parameters ("X-Amz-Signature=") go first: the scanner doesn't know every name one can have.
+  let shown = line.replace(QUERY_SECRET, `$1${MASKED}`);
+  if (shown === line && !liveSecretHit(line)) return line;
   for (const shape of SECRET_VALUES) shown = shown.replace(shape, `$1${MASKED}`);
-  for (const shape of MAYBE_SECRET_VALUES) shown = shown.replace(shape, (whole: string, before: string, value: string) => value !== MASKED && credentialShaped(value.replace(/["']/g, "")) ? `${before}${MASKED}` : whole);
+  for (const shape of MAYBE_SECRET_VALUES) shown = shown.replace(shape, (whole: string, before: string, value: string) => !value.startsWith(MASKED) && credentialShaped(value.replace(/["']/g, "")) ? `${before}${MASKED}` : whole);
   const rest = shown.replaceAll(MASKED, " ");
   return liveSecretHit(rest) && rest.split(/[\s"',;]+/).some(word => word.length >= 12 && credentialShaped(word)) ? HIDDEN_LINE : shown;
 }

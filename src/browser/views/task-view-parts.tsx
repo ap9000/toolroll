@@ -220,8 +220,20 @@ export function TaskLeadCard({ block }: { block: BrowserTaskLeadBlock }) {
       const title = l.landed !== null && !l.canLand ? l.landed : "Not on your branch yet";
       return <section className={cn("card", wrapClass)} id="land" data-landing={l.landed === null ? "no" : "yes"}>
         <strong>{title}</strong>
-        {l.canLand && <p className="meta">You see where it lands before anything moves.</p>}
-        {l.canLand && <PostForm action={`${taskPath}/land`} className="inline">
+        {l.canLand && l.behind != null && <p className="meta">{l.behind.say}</p>}
+        {l.canLand && l.behind?.act != null && <PostForm action={l.behind.act.action} className="inline" data-land-update="">
+          <input type="hidden" name="intent" value="revise" />
+          <input type="hidden" name="approve" value={l.behind.act.buildNow ? "1" : "0"} />
+          <input type="hidden" name="batch" value={l.behind.act.batch} />
+          <input type="hidden" name="source" value={l.behind.act.source} />
+          <input type="hidden" name="request" value={l.behind.act.request} />
+          <input type="hidden" name="return" value={l.behind.act.returnTo} />
+          <input type="hidden" name="context" value={l.behind.act.note} />
+          <input type="hidden" name="note" value="" />
+          <button type="submit">Update and check again</button>
+        </PostForm>}
+        {l.canLand && l.behind == null && <p className="meta">You see where it lands before anything moves.</p>}
+        {l.canLand && l.behind == null && <PostForm action={`${taskPath}/land`} className="inline">
           <button type="submit">Land it</button>
         </PostForm>}
         {!l.canLand && l.canUndo && <PostForm action={`${taskPath}/land`} className="inline">
