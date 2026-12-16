@@ -8,6 +8,7 @@ import { liveInstallOwner } from "../owner-mode.js";
 import { projectName } from "../project.js";
 import { activeRemote } from "../remote-run.js";
 import { parseReviewDiff } from "../result-projection.js";
+import { countsWritesOf, dataVersionThisTurn, writesSoFar } from "../sqlite-telemetry.js";
 import type { LeadProposal } from "../store.js";
 import type { PairedDevicePrincipal as Phone } from "./daemon.js";
 import { renewPasskeyLease, verifyPasskeyLease } from "./passkey-gate.js";
@@ -203,6 +204,9 @@ export function createCompanionDirectChat({ runtime, host, onMutated }: { runtim
     } catch { return hidden; }
   }
 
+  // A proposal can settle after its turn is saved. Reuse only the last version, and only
+  // when both the in-memory inputs and the database are unchanged. Never cache chat text.
+  let previous: { key: string; tag: string } | undefined;
   function read(t: DirectChatThreadRow, version: string | null) {
     const last = store.handle.prepare(`SELECT id, status, byte_offset, created_at, stop_requested_at, finished_at,
       substr(error_text,1,500) AS error FROM direct_chat_turn WHERE thread_id = ? ORDER BY seq DESC LIMIT 1`).get(t.id);
@@ -212,6 +216,18 @@ export function createCompanionDirectChat({ runtime, host, onMutated }: { runtim
     const plan = now.steps && host.progressOf(String(last!["id"]))?.plan;
     const head = { ...summary(t), live: { ...now, steps: plan ? plan.map(step => ({ state: step.state,
       title: publicChatText(phoneChatText(step.title, 1000).replace(/~[\w.-]*[\\/]\S*/g, "[path]"), 120) })) : now.steps } };
+    const carried = new Map<string, string[]>();
+    for (const [request, turn] of host.carriedRequests(t.id)) {
+      const requests = carried.get(turn) ?? [];
+      requests.push(request);
+      carried.set(turn, requests);
+    }
+    const running = host.isTurnRunning(t.id) || (queued !== null && !queued.held);
+    const inputs = [head, t.updatedAt, last, running, queued, [...carried], host.switchedFrom(t.id)];
+    const db = store.handle;
+    const revision = countsWritesOf(db) ? dataVersionThisTurn(db) : null;
+    const key = revision === null ? null : sha256(JSON.stringify([t.owner, inputs, revision, writesSoFar()]));
+    if (previous?.key === key && previous.tag === version) return { unchanged: true };
     const origins = new Map<string, string>();
     const prompts = new Map<string, string>();
     for (const row of store.handle.prepare(`SELECT json_extract(outcome_json, '$.request') AS request, json_extract(payload_json, '$.operation') AS operation,
@@ -223,18 +239,12 @@ export function createCompanionDirectChat({ runtime, host, onMutated }: { runtim
       origins.set(request, origin);
       prompts.set(request, String(row["prompt"] ?? "").trim());
     }
-    const carried = new Map<string, string[]>();
-    for (const [request, turn] of host.carriedRequests(t.id)) {
-      const requests = carried.get(turn) ?? [];
-      requests.push(request);
-      carried.set(turn, requests);
-    }
     function originFor(requests: string[]) {
       const sources = new Set(requests.map(request => origins.get(request) ?? "You"));
       return sources.size > 1 ? "You, directly and through Lead" : sources.values().next().value ?? "You";
     }
-    const running = host.isTurnRunning(t.id) || (queued !== null && !queued.held);
-    const tag = sha256(JSON.stringify([head, t.updatedAt, last, running, queued, [...origins], [...carried]]));
+    const tag = sha256(JSON.stringify([inputs, [...origins], [...prompts]]));
+    if (key !== null) previous = { key, tag };
     if (tag === version) return { unchanged: true };
     const result = { chat: head, version: tag, running, stopping: running && !!last?.["stop_requested_at"],
       activity: running ? head.live.activity ?? null : null,

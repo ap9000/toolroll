@@ -44,34 +44,49 @@ public struct ButtonTheme: Sendable, Equatable {
                   let rgb = UInt32(hex.dropFirst(), radix: 16) else { return nil }
             return ToolrollColor.hex(rgb)
         }
-        func mix(_ a: Color, _ b: Color, _ fraction: Double) -> Color {
-            let x = a.resolve(in: env), y = b.resolve(in: env)
-            func channel(_ x: Float, _ y: Float) -> Double { Double(x) * (1 - fraction) + Double(y) * fraction }
-            return Color(.sRGB, red: channel(x.red, y.red), green: channel(x.green, y.green), blue: channel(x.blue, y.blue))
-        }
-        func light(_ color: Color) -> Double {
+        func luminance(_ color: Color) -> Double {
             let c = color.resolve(in: env)
-            return ToolrollColor.relativeLuminance(r: Double(c.red), g: Double(c.green), b: Double(c.blue)) + 0.05
+            return ToolrollColor.relativeLuminance(r: Double(c.red), g: Double(c.green), b: Double(c.blue))
         }
         let ink = DesignTokens.textPrimary
-        let base = override("fill") ?? accent
+        let customFill = override("fill"), customText = override("text")
         let fill: Color
         let text: Color
         switch role {
         case .primary:
-            fill = style == .soft ? mix(cell, base, 0.18) : base
-            text = style == .soft ? base : DesignTokens.tintOnAction
+            fill = customFill ?? (style == .soft ? ToolrollColor.mix(cell, accent, 0.18, in: env) : accent)
+            text = style == .soft ? accent : .white
         case .secondary:
-            fill = override("fill") ?? mix(cell, ink, 0.09)
+            fill = customFill ?? ToolrollColor.mix(cell, ink, 0.09, in: env)
             text = ink
         case .stop:
-            fill = override("fill") ?? mix(cell, DesignTokens.diffRemoved, 0.12)
-            text = mix(DesignTokens.diffRemoved, ink, 0.32)
+            fill = customFill ?? ToolrollColor.mix(cell, DesignTokens.diffRemoved, 0.12, in: env)
+            text = ToolrollColor.mix(DesignTokens.diffRemoved, ink, 0.32, in: env)
         }
-        let label = override("text") ?? text
-        let a = light(fill), b = light(label)
-        if max(a, b) / min(a, b) >= 4.5 { return (fill, label) }
-        return (fill, a / 0.05 >= 1.05 / a ? .black : .white)
+        let label = customText ?? text
+        let a = luminance(fill), b = luminance(label)
+        if (max(a, b) + 0.05) / (min(a, b) + 0.05) >= 4.5 { return (fill, label) }
+        if role == .primary, style != .soft, customFill == nil, customText == nil {
+            // Keep bright accents like mint and yellow intact. System blue gets a white label in both appearances.
+            if a >= 0.40 { return (fill, .black) }
+            return (darkenedForWhite(fill, in: env), .white)
+        }
+        return (fill, (a + 0.05) / 0.05 >= 1.05 / (a + 0.05) ? .black : .white)
+    }
+
+    // Find the brightest passing shade, scaling all sRGB channels together to preserve hue.
+    private func darkenedForWhite(_ fill: Color, in env: EnvironmentValues) -> Color {
+        let rgb = fill.resolve(in: env)
+        func rounded(_ x: Double) -> Double { (x * 255).rounded() / 255 }
+        var low = 0.0, high = 1.0
+        for _ in 0..<12 {
+            let scale = (low + high) / 2
+            let r = Double(rgb.red) * scale, g = Double(rgb.green) * scale, b = Double(rgb.blue) * scale
+            let exact = ToolrollColor.relativeLuminance(r: r, g: g, b: b)
+            let displayed = ToolrollColor.relativeLuminance(r: rounded(r), g: rounded(g), b: rounded(b))
+            if 1.05 / (max(exact, displayed) + 0.05) >= 4.5 { low = scale } else { high = scale }
+        }
+        return ToolrollColor.mix(.black, fill, low, in: env)
     }
 }
 

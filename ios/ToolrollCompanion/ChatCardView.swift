@@ -53,10 +53,13 @@ struct ChatCardView: View {
     }
 
     private var receipt: some View {
-        let symbol = card.state == "expired" ? "clock" : card.state == "dismissed" ? "xmark.circle" : "checkmark.circle"
+        let symbol = card.state == "expired" || card.direct?.queueState != nil ? "clock" : card.state == "dismissed" ? "xmark.circle" : "checkmark.circle"
         return HStack(spacing: 8) {
             Image(systemName: symbol).accessibilityHidden(true)
-            Text(verbatim: receiptWords).fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(verbatim: receiptWords)
+                if card.state == "confirmed", card.direct?.reply == true, let note = card.note { Text(verbatim: note) }
+            }.fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if card.task != nil || (card.direct?.threadId != nil && onDirect != nil) {
                 Image(systemName: "chevron.right").accessibilityHidden(true)
@@ -76,6 +79,7 @@ struct ChatCardView: View {
         if card.state == "expired" || card.state == "dismissed" {
             return "\(ChatReplyWords.cardState(card.state)) · \(title)"
         }
+        if let state = card.direct?.queueState { return "\(state) · \(title)" }
         var result = card.said
         if card.state == "pending", case .done(let words) = outcome { result = words }
         if let said = result, !said.isEmpty {
@@ -218,8 +222,6 @@ struct ChatCardView: View {
         case "pending": return (ChatReplyWords.cardState("pending"), .needs)
         case "confirming" where card.direct?.stamp != nil: return nil
         case "confirming": return ("Working on it", .live)
-        case "confirmed" where card.direct?.held == true: return ("Held", .neutral)
-        case "confirmed" where card.direct?.queued == true: return ("Waiting", .live)
         case "confirmed" where card.direct?.threadId != nil: return (card.direct?.reply == true ? "Sent" : "Started", .done)
         case "confirmed": return (ChatReplyWords.cardState("confirmed"), .done)
         case "refused": return (ChatReplyWords.cardState("refused"), .failed)

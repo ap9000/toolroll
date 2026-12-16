@@ -19,7 +19,7 @@ struct DirectChatView: View {
     @State private var changes = false
     @State private var visible = false
 
-    private var active: Bool { visible && !changes && phase == .active && app.chatScope == scope && chat.tab == (chat.usesTabs ? .threads : .lead) }
+    private var active: Bool { visible && !changes && phase == .active && app.chatScope == scope && (chat.tab == .threads || (!chat.usesTabs && chat.tab == .lead)) }
     private var draft: String { chat.book.drafts["direct:" + id] ?? "" }
 
     var body: some View {
@@ -53,17 +53,17 @@ struct DirectChatView: View {
                     }.lineLimit(1)
                 }
             }
-            if let url = DirectChat.url(id, consoleUrl: app.consoleUrl) {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    if let url = DirectChat.url(id, consoleUrl: app.consoleUrl) {
                         Button("Copy Mac link", systemImage: "link") { UIPasteboard.general.url = url }
-                        Button("Copy iPhone link", systemImage: "iphone") { UIPasteboard.general.url = CompanionSystemRoute.direct(id).url }
-                    } label: {
-                        AgentFace(agent: snapshot?.chat.agent ?? "", status: snapshot?.chat.live?.status ?? .unknown, size: 34, badge: false)
-                            .frame(width: 44, height: 44)
                     }
-                    .accessibilityLabel("Chat options")
+                    Button("Copy iPhone link", systemImage: "iphone") { UIPasteboard.general.url = CompanionSystemRoute.direct(id).url }
+                } label: {
+                    AgentFace(agent: snapshot?.chat.agent ?? "", status: snapshot?.chat.live?.status ?? .unknown, size: 34, badge: false)
+                        .frame(width: 44, height: 44)
                 }
+                .accessibilityLabel("Chat options")
             }
         }
         .composerBar {
@@ -125,14 +125,14 @@ struct DirectChatView: View {
                                 Text(origin).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
                             }
                             row(turn.prompt, role: .operatorRole, number: turn.id)
-                            if let problem = turn.problem {
+                            if turn.stoppedByUser {
+                                Text("Stopped").font(.footnote).foregroundStyle(ToolrollTheme.muted)
+                            } else if let problem = turn.problem {
                                 Text(problem).font(.footnote).foregroundStyle(ToolrollTheme.danger)
                                 if turn.retryable == true && !value.chat.readOnly && turn.id == value.turns.last?.id && !value.held {
                                     Button("Try again") { write(turn.prompt, retry: true) }
                                         .buttonStyle(ThemeButtonStyle(busy: busy)).disabled(busy || !app.canRunActions || value.running || value.held)
                                 }
-                            } else if turn.receipt == nil && turn.status == "stopped" {
-                                Text("Stopped").font(.footnote)
                             } else {
                                 MessageReceipt(state: turn.receipt, agent: turn.agent ?? value.chat.agent)
                             }
@@ -156,11 +156,14 @@ struct DirectChatView: View {
                             }
                         }.frame(maxWidth: .infinity, alignment: .trailing)
                     }
-                    if let live = value.chat.live {
-                        ThreadSteps(live: live, card: ThreadCard(value.chat), running: value.running && !value.chat.readOnly,
-                                    offline: app.isOffline)
-                    } else if value.running {
-                        Text(value.stopping ? "Stopping…" : value.activity ?? "Working…").font(.footnote)
+                    if value.running && !value.chat.readOnly && !app.isOffline {
+                        if value.stopping {
+                            Text("Stopping…").font(.footnote)
+                        } else if value.chat.live != nil {
+                            ThreadSteps(card: ThreadCard(value.chat))
+                        } else {
+                            Text(value.activity ?? "Working…").font(.footnote)
+                        }
                     }
                     if value.chat.changed > 0 {
                         Button { changes = true } label: {
@@ -185,7 +188,7 @@ struct DirectChatView: View {
             .onChange(of: value.version) { _, _ in
                 if atBottom { proxy.scrollTo("end", anchor: .bottom) } else { newReply = true }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
+            .overlay(alignment: .bottom) {
                 if !atBottom { JumpToLatestButton(newReply: newReply) { proxy.scrollTo("end", anchor: .bottom) } }
             }
             .refreshable { revision += 1 }

@@ -1,4 +1,5 @@
 import Testing
+import SwiftUI
 import ToolrollSharedUI
 
 @Test func contentPalettesAndStatusMarks() {
@@ -16,9 +17,66 @@ import ToolrollSharedUI
     #expect(Set([WorkTone.live, .needs, .failed, .done].compactMap(\.systemImage)).count == 4)
 }
 
+@Test @MainActor func primaryButtonsAndSentMessages() {
+    for scheme in [ColorScheme.light, .dark] {
+        var env = EnvironmentValues()
+        env.colorScheme = scheme
+        func contrast(_ text: Color, _ fill: Color) -> Double {
+            func light(_ color: Color) -> Double {
+                let c = color.resolve(in: env)
+                return ToolrollColor.relativeLuminance(r: Double(c.red), g: Double(c.green), b: Double(c.blue)) + 0.05
+            }
+            let a = light(text), b = light(fill)
+            return max(a, b) / min(a, b)
+        }
+        for theme in Theme.allCases {
+            let colors = theme.colors
+            let accent = AppearancePreference(theme: theme.rawValue).action
+            let pair = colors.buttons.pair(.primary, accent: accent, cell: colors.surfaceCell, in: env)
+            #expect(contrast(pair.text, pair.fill) >= 4.5, "\(theme) \(scheme)")
+            let bubble = theme.sentMessageFill(in: env)
+            #expect(contrast(DesignTokens.textPrimary, bubble) >= 4.5, "\(theme) \(scheme)")
+            if theme == .system {
+                #expect(bubble == DesignTokens.messageSent)
+                #if os(iOS)
+                #expect(pair.text == Color.white)
+                #endif
+            } else {
+                #expect(pair.fill == accent)
+                #expect(pair.text == (scheme == .light ? Color.white : Color.black))
+                #expect(bubble.resolve(in: env) != DesignTokens.messageSent.resolve(in: env))
+            }
+        }
+
+        // Cover iPhone blues even on a Mac with a different system accent.
+        let blue = ToolrollColor.hex(scheme == .light ? 0x007aff : 0x0a84ff)
+        let brighterBlue = ToolrollColor.hex(scheme == .light ? 0x0088ff : 0x0091ff)
+        let yellow = ToolrollColor.hex(0xffcc00)
+        for style in ["solid", "glass"] {
+            let buttons = ButtonTheme(["buttons.style": style])
+            for accent in [blue, brighterBlue] {
+                let pair = buttons.pair(.primary, accent: accent, cell: .white, in: env)
+                #expect(pair.text == Color.white)
+                #expect((4.5...4.55).contains(contrast(pair.text, pair.fill)))
+                let rgb = pair.fill.resolve(in: env), source = accent.resolve(in: env)
+                #expect(abs(rgb.green / rgb.blue - source.green / source.blue) < 0.001)
+                func rounded(_ c: Float) -> Double { (Double(c) * 255).rounded() / 255 }
+                let displayed = Color(.sRGB, red: rounded(rgb.red), green: rounded(rgb.green), blue: rounded(rgb.blue))
+                #expect(contrast(pair.text, displayed) >= 4.5)
+            }
+            let bright = buttons.pair(.primary, accent: yellow, cell: .white, in: env)
+            #expect(bright.fill == yellow && bright.text == Color.black)
+            #expect(contrast(bright.text, bright.fill) >= 4.5)
+        }
+        let fixed = ButtonTheme(["button.primary.fill": "#007aff"]).pair(.primary, accent: yellow, cell: .white, in: env)
+        #expect(fixed.fill == ToolrollColor.hex(0x007aff) && fixed.text == Color.black)
+        let custom = ButtonTheme(["button.primary.text": "#000000"]).pair(.primary, accent: blue, cell: .white, in: env)
+        #expect(custom.fill == blue && custom.text == ToolrollColor.hex(0))
+    }
+}
+
 #if os(macOS)
 import AppKit
-import SwiftUI
 
 @Test @MainActor func contentPalettesHaveResolvedInk() throws {
     let luminance = { (color: NSColor) in
@@ -89,7 +147,6 @@ import ToolrollShared
 
 #if os(iOS)
 import UIKit
-import SwiftUI
 
 @Test @MainActor func composerSurfaces() {
     for theme in Theme.allCases {

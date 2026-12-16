@@ -116,7 +116,7 @@ struct TaskDetailView: View {
                         if let states = tile.stepStates, !states.isEmpty {
                             ReportedSteps(steps: states.map { ThreadStep(title: nil, state: $0) }, active: !appState.isOffline)
                         }
-                        if let start = RelativeTime.date(tile.startedAt) {
+                        if tile.signalAt != nil, let start = RelativeTime.date(tile.startedAt) {
                             Text("Started \(start, style: .relative) ago").font(.footnote).foregroundStyle(.secondary)
                         }
                     }

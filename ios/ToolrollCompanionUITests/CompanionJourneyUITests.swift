@@ -27,9 +27,19 @@ final class CompanionJourneyUITests: JourneyCase {
         shot("03-approvals-policy-choice")
         XCTAssertTrue(button("Ask once, then 1 hour").isSelected, "1 hour is the preselected default")
         tap("Ask once, then 15 minutes")
-        tap("Continue")
-        selectForYou()
+        finishPairing()
         shot("04-paired-work")
+    }
+
+    private func finishPairing() {
+        tap("Continue")
+        // The Mac loads appearance after pairing. A previously paired account can already have a saved choice.
+        let customize = app.staticTexts["Customize the look"]
+        if customize.waitForExistence(timeout: 10) {
+            tap("Later")
+            XCTAssertTrue(customize.waitForNonExistence(timeout: 10))
+        }
+        selectForYou()
     }
 
     /// Launch already paired, approvals NOT unlocked on open (so the journey decides when a passkey is asked for).
@@ -405,6 +415,16 @@ final class CompanionJourneyUITests: JourneyCase {
         shot("47b-lead-finished")
         entry.tap()
         waitFor("matches to the cent")
+        XCTAssertFalse(element(containing: "Compare totals").exists, "A finished turn has no active plan")
+        XCTAssertTrue(tabs["Threads"].isSelected)
+        tabs["Threads"].tap()
+        waitGone("matches to the cent")
+        XCTAssertTrue(app.navigationBars["Threads"].waitForExistence(timeout: 20))
+        XCTAssertTrue(tabs["Threads"].isSelected)
+        tabs["Lead"].tap()
+        waitFor("Codex is finished")
+        entry.tap()
+        waitFor("matches to the cent")
         waitFor("Codex used your message")
         waitFor("1 file changed")
         back.tap()
@@ -445,7 +465,22 @@ final class CompanionJourneyUITests: JourneyCase {
         waitFor("Changes")
         app.navigationBars.buttons.element(boundBy: 0).tap()
         waitFor("1 file changed")
-        app.tabBars.buttons["For you"].tap()
+        tabs["For you"].tap()
+        openTask("Choose the webhook retry policy")
+        waitFor("Ask Lead")
+        XCTAssertTrue(tabs["Threads"].isSelected)
+        XCTAssertTrue(back.label.contains("For you"))
+        back.tap()
+        waitFor("Needs you")
+        XCTAssertTrue(tabs["For you"].isSelected)
+        openTask("Choose the webhook retry policy")
+        waitFor("Ask Lead")
+        XCTAssertTrue(tabs["Threads"].isSelected)
+        tabs["Threads"].tap()
+        XCTAssertTrue(app.navigationBars["Threads"].waitForExistence(timeout: 20))
+        waitFor("Waiting for you")
+        XCTAssertTrue(tabs["Threads"].isSelected)
+        tabs["For you"].tap()
         openTask("Choose the webhook retry policy")
         tap("Ask Lead")
         waitFor("Message")
@@ -582,8 +617,7 @@ final class CompanionJourneyUITests: JourneyCase {
         try onMac { try await console.confirm(pairing.id) }
         tap("Turn on approvals", timeout: 30)
         waitFor("How often should approvals ask?", timeout: 30)
-        tap("Continue")
-        selectForYou()
+        finishPairing()
         waitForMac("Studio B")
         shot("33-second-mac-paired")
         // The first Mac is still paired, one tap away, and so is the way back.

@@ -10,6 +10,16 @@ public struct DirectCard: Codable, Equatable, Sendable {
     public let held: Bool?
     public let stamp: String?
     public let threadId: String?
+
+    public var awaitingReceipt: Bool {
+        reply && threadId != nil && (receipt == nil || receipt == "sent" || receipt == "received" || receipt == "held")
+    }
+
+    public var queueState: String? {
+        if held == true { return "Held" }
+        if queued == true { return "Waiting" }
+        return nil
+    }
 }
 
 public struct DirectChatSummary: Decodable, Identifiable, Sendable {
@@ -33,6 +43,11 @@ public struct DirectTurn: Decodable, Sendable, Identifiable {
     public let retryable: Bool?
     public let status: String
     public let truncated: Bool
+
+    // Older Macs used the problem field for a normal stop. A spending limit is still a problem.
+    public var stoppedByUser: Bool {
+        (receipt == "stopped" || status == "stopped") && (problem == nil || problem == "Stopped")
+    }
 }
 
 public struct DirectSnapshot: Decodable, Sendable {

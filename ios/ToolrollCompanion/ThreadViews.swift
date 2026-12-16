@@ -89,31 +89,7 @@ struct LiveThreadCard: View {
 
     var body: some View {
         Button(action: open) {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 13) {
-                    AgentFace(agent: card.agent, status: offline ? .unknown : card.status)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(card.title).font(.headline).fixedSize(horizontal: false, vertical: true)
-                        Text(offline ? "\(card.agent) · Mac unreachable" : card.summary).font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary).accessibilityHidden(true)
-                }
-                if !offline {
-                    ThreadActivity(card: card)
-                    if !card.steps.isEmpty {
-                        HStack(spacing: 4) {
-                            ForEach(card.steps.indices, id: \.self) { index in
-                                let state = card.steps[index].state
-                                RoundedRectangle(cornerRadius: 2)
-                                    .fill(state == "blocked" ? Color.red : state == "completed" ? Color.accentColor : state == "in_progress" ? .accentColor.opacity(0.45) : Color.secondary.opacity(0.24))
-                            }
-                        }.frame(height: 5).accessibilityHidden(true)
-                    }
-                }
-            }
-            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-            .contentShape(Rectangle())
+            ThreadCardLabel(card: card, offline: offline).equatable()
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
@@ -121,16 +97,64 @@ struct LiveThreadCard: View {
     }
 }
 
+private struct ThreadCardLabel: View, Equatable {
+    let card: ThreadCard
+    let offline: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 13) {
+                AgentFace(agent: card.agent, status: offline ? .unknown : card.status)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(card.title).font(.headline).fixedSize(horizontal: false, vertical: true)
+                    Text(offline ? "\(card.agent) · Mac unreachable" : card.summary).font(.subheadline).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary).accessibilityHidden(true)
+            }
+            if !offline {
+                ThreadActivity(card: card)
+                if !card.steps.isEmpty {
+                    HStack(spacing: 4) {
+                        ForEach(card.steps.indices, id: \.self) { index in
+                            let state = card.steps[index].state
+                            RoundedRectangle(cornerRadius: 2)
+                                .fill(state == "blocked" ? Color.red : state == "completed" ? Color.accentColor : state == "in_progress" ? .accentColor.opacity(0.45) : Color.secondary.opacity(0.24))
+                        }
+                    }.frame(height: 5).accessibilityHidden(true)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+}
+
+/// Wake at the next displayed second, minute or hour, aligned to this signal.
+private struct SignalSchedule: TimelineSchedule {
+    let signal: Date
+
+    func entries(from startDate: Date, mode: TimelineScheduleMode) -> some Sequence<Date> {
+        sequence(first: startDate) { date in
+            let elapsed = date.timeIntervalSince(signal)
+            if elapsed < 0 { return signal }
+            let unit: TimeInterval = elapsed < 60 ? 1 : elapsed < 3600 ? 60 : 3600
+            return signal.addingTimeInterval(((elapsed / unit).rounded(.down) + 1) * unit)
+        }
+    }
+}
+
 struct ThreadActivity: View {
     let card: ThreadCard
     @Environment(\.dynamicTypeSize) private var type
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         if let retry = card.retryAt, card.status == .waiting {
             Text("Retry scheduled for \(retry.formatted(date: .abbreviated, time: .shortened))").font(.footnote).foregroundStyle(.secondary)
         }
-        if card.status == .working, card.signal != nil {
-            TimelineView(.periodic(from: .now, by: 1)) { time in
+        if card.status == .working, let signal = card.signal, phase == .active {
+            TimelineView(SignalSchedule(signal: signal)) { time in
                 let layout = type.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4)) : AnyLayout(HStackLayout(spacing: 8))
                 layout {
                     if let activity = card.activity {
@@ -178,19 +202,34 @@ struct TaskMessages: View {
 struct ThreadsView: View {
     let app: CompanionAppState
     let chat: LeadChatModel
+    var sidebar = false
     @Environment(\.scenePhase) private var phase
     private var page: Loadable<InboxPage> { app.inbox(.all) }
-    private var cards: [ThreadCard] {
-        let chats = (chat.directList ?? []).map(ThreadCard.init)
+    private var groupedCards: [ThreadGroup?: [ThreadCard]] {
+        var groups: [ThreadGroup?: [ThreadCard]] = [:]
+        func add(_ card: ThreadCard) {
+            groups[card.status == .unknown ? nil : card.status.group, default: []].append(card)
+        }
+        for item in chat.directList ?? [] { add(ThreadCard(item)) }
         let legacy = app.macFeatures?.contains(DirectChat.liveFeature) != true
-        let tasks = (page.value?.rows ?? []).filter { legacy || $0.threadAgent != nil || $0.kind == .running || $0.kind == .queued }
-        return chats + tasks.map { ThreadCard($0, tile: app.liveTile(for: $0.id)) }
+        for row in page.value?.rows ?? [] where legacy || row.threadAgent != nil || row.kind == .running || row.kind == .queued {
+            add(ThreadCard(row, tile: app.liveTile(for: row.id)))
+        }
+        return groups
     }
 
     var body: some View {
         NavigationStack(path: Binding(get: { chat.threadPath }, set: { chat.setThreadPath($0) })) {
             List {
-                if app.isOffline {
+                if app.isTerminal {
+                    ContentUnavailableView {
+                        Label(app.pairingFailure.title, systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(app.pairingFailure.body)
+                    } actions: {
+                        Button("For you") { chat.selectTab(.work) }
+                    }
+                } else if app.isOffline {
                     ContentUnavailableView {
                         Label("Mac unreachable", systemImage: "wifi.slash")
                     } actions: {
@@ -206,18 +245,17 @@ struct ThreadsView: View {
                     if let project = app.workProject {
                         Button("Show tasks outside \(project.name)") { app.workProject = nil }.frame(minHeight: 44)
                     }
-                    let items = cards
+                    let items = groupedCards
                     if items.isEmpty && page.value?.next == nil && page.failure == nil && chat.directFailure == nil {
                         if page.phase == .loaded && chat.directList != nil {
                             ContentUnavailableView("No threads yet", systemImage: "bubble.left.and.bubble.right")
                         } else { ProgressView().frame(maxWidth: .infinity) }
                     }
-                    ForEach(items.filter { $0.status == .unknown }) { card in
+                    ForEach(items[nil] ?? []) { card in
                         LiveThreadCard(card: card) { open(card) }
                     }
                     ForEach(ThreadGroup.allCases, id: \.self) { group in
-                        let rows = items.filter { $0.status != .unknown && $0.status.group == group }
-                        if !rows.isEmpty {
+                        if let rows = items[group] {
                             Section {
                                 ForEach(rows) { card in
                                     LiveThreadCard(card: card) { open(card) }
@@ -238,14 +276,14 @@ struct ThreadsView: View {
             .navigationTitle(chat.threadPath.isEmpty ? "Threads" : chat.returnTab.rawValue)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("Ask Lead", systemImage: "plus") { chat.open(.lead) }
+                    if !app.isTerminal { Button("Ask Lead", systemImage: "plus") { chat.open(.lead) } }
                 }
             }
             .refreshable { await reload() }
             .task(id: "\(app.liveWorkTick)-\(chat.tab.rawValue)-\(app.refreshTick)-\(phase)-\(app.workProject?.id ?? "")") {
-                guard phase == .active, chat.tab == .threads, !app.isOffline else { return }
+                guard phase == .active, chat.tab == .threads, !app.isTerminal, !app.isOffline else { return }
                 await app.loadInbox(.all, quiet: page.value != nil)
-                if !Task.isCancelled { await app.loadLiveFleet() }
+                if !sidebar && !Task.isCancelled { await app.loadLiveFleet() }
             }
             .navigationDestination(for: ThreadPage.self) { selection in
                 switch selection {
@@ -272,6 +310,7 @@ struct ThreadsView: View {
     }
 
     private func reload() async {
+        guard !app.isTerminal else { return }
         chat.reloadThreads += 1
         await app.loadInbox(.all)
         await app.loadLiveFleet()
@@ -313,20 +352,17 @@ struct RouteScreen: View {
 }
 
 struct ThreadSteps: View {
-    let live: ThreadLive
     let card: ThreadCard
-    let running: Bool
-    let offline: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let steps = live.steps, !steps.isEmpty {
-                ReportedSteps(steps: steps, active: running && !offline)
+            if !card.steps.isEmpty {
+                ReportedSteps(steps: card.steps, active: true)
             }
-            if running && !offline { ThreadActivity(card: card) }
-            if !running || offline || card.status != .working || card.signal == nil,
-               let start = RelativeTime.date(live.startedAt) {
-                Text("Started \(start, style: .relative) ago").font(.footnote).foregroundStyle(.secondary)
+            if card.signal == nil && card.activity == nil && card.steps.isEmpty {
+                Text(card.summary).font(.footnote).foregroundStyle(.secondary)
+            } else {
+                ThreadActivity(card: card)
             }
         }
     }

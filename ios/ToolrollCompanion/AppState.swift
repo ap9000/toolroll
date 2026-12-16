@@ -131,14 +131,8 @@ final class CompanionAppState {
     /// Bumped when a pushed event says the Work lists changed: Work re-reads them quietly.
     private(set) var liveWorkTick = 0
     private(set) var liveThreadsTick = 0
-    private var watchesThreads = false
-    var pushesThreads: Bool { liveStreamUp && watchesThreads && macFeatures?.contains(DirectChat.liveFeature) == true }
+    private(set) var pushesThreads = false
 
-    func watchThreads(_ visible: Bool) {
-        guard watchesThreads != visible else { return }
-        watchesThreads = visible
-        if liveEventsTask != nil { restartLiveEvents() }
-    }
     /// Bumped when a pushed event says the Roadmap changed: Roadmap re-reads quietly.
     private(set) var liveRoadmapTick = 0
     /// Pre-filled Roadmap draft from Share extension or AddToRoadmapIntent (opens quick-add sheet; never silent-submits).
@@ -516,6 +510,11 @@ final class CompanionAppState {
         }
     }
 
+    var pairingFailure: (title: String, body: String) {
+        if case .refused(let reason) = connection { return CompanionConnectionPolicy.refusedMessage(reason: reason) }
+        return CompanionConnectionPolicy.damagedMessage
+    }
+
     private var cache: CompanionCache {
         get { isDemoMode ? demoCache : liveCache }
         set { if isDemoMode { demoCache = newValue } else { liveCache = newValue } }
@@ -566,7 +565,11 @@ final class CompanionAppState {
         passkeyStatus = DemoCompanionSource.demoPasskeyStatus
         lockState = .open
         demoCache = CompanionCache()
+        stopLiveEvents()
+        macFeatures = nil
+        consoleUrl = nil
         connection = .demo
+        leadChat.macChanged()
     }
 
     func exitDemoMode() {
@@ -579,7 +582,9 @@ final class CompanionAppState {
         roadmapNotice = nil
         clearApprovalState()
         passkeyStatus = nil
+        macFeatures = nil
         connection = pairedRecord == nil ? .unpaired : .connecting
+        leadChat.macChanged()
         if let record = pairedRecord {
             restoreSnapshot(for: record)
             Task { await reconnect(quiet: false) }
@@ -1645,7 +1650,7 @@ final class CompanionAppState {
         let gen = epoch
         // The Lead tab follows its conversation on its own chat watch; the stream carries the workspace and the task.
         let loop = LiveEventsLoop(
-            rooms: LiveEventsPolicy.rooms(task: liveFocusTask, runs: liveRuns, chat: false, threads: watchesThreads && macFeatures?.contains(DirectChat.liveFeature) == true, roadmap: supportsRoadmap, updates: supportsUpdates),
+            rooms: LiveEventsPolicy.rooms(task: liveFocusTask, runs: liveRuns, chat: false, threads: macFeatures?.contains(DirectChat.liveFeature) == true, roadmap: supportsRoadmap, updates: supportsUpdates),
             open: { [weak self] rooms in
                 guard let self else { throw CancellationError() }
                 return try await self.openLiveEvents(ticket: ticket, rooms: rooms, gen: gen)
@@ -1659,6 +1664,7 @@ final class CompanionAppState {
         liveEventsTask?.cancel()
         liveEventsTask = nil
         liveStreamUp = false
+        pushesThreads = false
     }
 
     private func openLiveEvents(ticket: MacSessions.Ticket, rooms: [String], gen: Int) async throws -> AsyncThrowingStream<LiveRoomEvent, Error> {
@@ -1667,8 +1673,9 @@ final class CompanionAppState {
     }
 
     private func liveStateChanged(_ up: Bool, gen: Int) {
-        guard gen == epoch, liveEventsTask != nil else { return }
+        guard !Task.isCancelled, gen == epoch, liveEventsTask != nil else { return }
         liveStreamUp = up
+        if !up { pushesThreads = false }
         if up {
             if unreachableSince != nil {
                 unreachableSince = nil
@@ -1681,10 +1688,12 @@ final class CompanionAppState {
 
     /// A pushed event: read again only what it names.
     private func liveRefresh(_ target: LiveRefreshTarget, gen: Int) {
-        guard gen == epoch, isActive else { return }
+        guard !Task.isCancelled, gen == epoch, isActive else { return }
         switch target {
         case .work: liveWorkTick += 1
-        case .threads: liveThreadsTick += 1
+        case .threads(let pushed):
+            pushesThreads = pushed
+            liveThreadsTick += 1
         case .run(let id): Task { [weak self] in await self?.readLiveRun(id) }
         case .task(let id): liveTaskTicks[id, default: 0] += 1
         case .roadmap: liveRoadmapTick += 1

@@ -65,19 +65,20 @@ final class LeadChatModel {
     }
 
     func selectTab(_ target: RootTab) {
+        if target == .threads && tab == .threads {
+            showThreadList()
+            return
+        }
         direct.openLead()
-        if target == .threads {
-            if tab == .threads {
-                showThreadList()
-            } else if threadPath.isEmpty, let lastThread {
-                returnTab = .threads
-                threadPath = [lastThread]
-            }
+        if target == .threads, threadPath.isEmpty, let lastThread {
+            returnTab = .threads
+            threadPath = [lastThread]
         }
         tab = target
     }
 
     func showThreadList() {
+        direct.openLead()
         returnTab = .threads
         lastThread = nil
         threadPath = []
@@ -103,19 +104,21 @@ final class LeadChatModel {
     }
 
     func readDirectList() async {
-        guard let app, let scope = app.chatScope else { return }
-        guard app.macFeatures?.contains(DirectChat.feature) == true else {
+        guard let app, !app.isTerminal, let scope = app.chatScope else { return }
+        ensureBook()
+        let ticket = fence.ticket()
+        guard !app.isDemoMode, app.macFeatures?.contains(DirectChat.feature) == true else {
             directList = []
             directFailure = nil
             return
         }
         do {
             let list = try await app.chatFetch(scope: scope) { try await $0.directList() }
-            guard !Task.isCancelled, scope == app.chatScope else { return }
+            guard !Task.isCancelled, scope == app.chatScope, fence.admits(ticket) else { return }
             directList = list
             directFailure = nil
         } catch {
-            guard !Task.isCancelled, scope == app.chatScope else { return }
+            guard !Task.isCancelled, scope == app.chatScope, fence.admits(ticket) else { return }
             directList = []
             directFailure = ["not_allowed", "not_approver"].contains((error as? CompanionRPCError)?.code ?? "") ? nil : loadFailureMessage(error)
         }
@@ -1006,6 +1009,7 @@ final class LeadChatModel {
     /// uploads and sends stop: each was addressed to its own Mac).
     func macChanged() {
         flushSave()
+        if bookIdentity == nil { resetThreads() }
         earlierConversations = []
         justMoved = nil
         teamLeads = nil
@@ -1454,7 +1458,7 @@ final class LeadChatModel {
     /// The book for the current pairing (or an in-memory one in the demo), loaded once per pairing.
     private func ensureBook() {
         guard let app else { return }
-        let identity: String? = app.isDemoMode ? "demo" : app.pairedRecord.map { "\($0.machineId)\u{0}\($0.deviceId)" }
+        let identity = app.chatScope
         guard identity != bookIdentity else { return }
         let switching = bookIdentity != nil
         let left = bookIdentity
@@ -1468,7 +1472,6 @@ final class LeadChatModel {
             readGate.invalidate()
             cardOutcomes = [:]
             pendingApproval = nil
-            direct.openLead()
             for task in uploadTasks.values { task.cancel() }
             uploadTasks = [:]
             // The left book's composer files are dropped: their uploads are cancelled on their own Mac when it's back.

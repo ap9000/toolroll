@@ -123,7 +123,15 @@ func workspaceButtons() throws {
         #expect(stop.fill == ToolrollColor.hex(0xffe0e0) && stop.text == ToolrollColor.hex(0x910000))
         let original = Theme.saltAir.colors.buttons
         #expect(original.shape == .capsule && original.style == .solid)
-        #expect(original.pair(.primary, accent: .purple, cell: .white, in: env).fill == Color.purple)
+        let deepPurple = ToolrollColor.hex(0x6140ab)
+        #expect(original.pair(.primary, accent: deepPurple, cell: .white, in: env).fill == deepPurple)
+        let purple = original.pair(.primary, accent: .purple, cell: .white, in: env)
+        let source = Color.purple.resolve(in: env), fill = purple.fill.resolve(in: env)
+        #expect(purple.text == Color.white)
+        #expect(abs(fill.red / fill.blue - source.red / source.blue) < 0.001)
+        #expect(abs(fill.green / fill.blue - source.green / source.blue) < 0.001)
+        let light = ToolrollColor.relativeLuminance(r: Double(fill.red), g: Double(fill.green), b: Double(fill.blue))
+        #expect(1.05 / (light + 0.05) >= 4.5)
         let soft = ButtonTheme(["buttons.style": "soft"]).pair(.primary, accent: .blue, cell: .white, in: env)
         #expect(soft.fill != Color.blue)
     }

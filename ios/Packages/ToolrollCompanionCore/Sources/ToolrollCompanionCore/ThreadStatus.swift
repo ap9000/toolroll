@@ -60,7 +60,7 @@ public struct ThreadLive: Decodable, Sendable {
     }
 }
 
-public struct ThreadCard: Identifiable, Sendable {
+public struct ThreadCard: Identifiable, Equatable, Sendable {
     public enum Destination: Hashable, Sendable { case task(String), direct(String) }
     public let id: Destination
     public let title: String
@@ -100,14 +100,35 @@ public struct ThreadCard: Identifiable, Sendable {
     public init(_ row: WorkRow, tile: LiveFleetTile?) {
         id = .task(row.id)
         title = row.title
-        let active = row.kind == .running && tile?.isActive == true
+        let kind = row.kind
         let known = ["codex": "Codex", "claude": "Claude", "gemini": "Gemini", "openrouter": "OpenRouter"]
         agent = row.threadAgent ?? known[tile?.provider.lowercased() ?? ""] ?? "Agent"
+        // The fleet and work reads can land in either order. A newer answer from the
+        // same run supersedes "Running", never a decision already on the work row.
+        if kind == .running, let tile {
+            let outcome: (ThreadStatus, String)? = switch (tile.state, tile.why) {
+            case ("needs-you", "question"): (.asking, "Has a question")
+            case ("failed", _): (.stuck, "Failed")
+            case ("stopped", _): (.stuck, "Stopped")
+            case ("done", _): (.fine, "Done")
+            default: nil
+            }
+            if let (state, word) = outcome {
+                status = state
+                summary = agent == "Agent" ? word : "\(agent) · \(word)"
+                steps = []
+                signal = nil
+                activity = nil
+                retryAt = nil
+                return
+            }
+        }
+        let active = kind == .running && tile?.isActive == true
         steps = active ? (tile?.stepStates ?? []).map { ThreadStep(title: nil, state: $0) } : []
-        signal = active ? RelativeTime.date(tile?.signalAt ?? tile?.startedAt) : nil
+        signal = active ? RelativeTime.date(tile?.signalAt) : nil
         retryAt = RelativeTime.date(row.waiting?.retryAt)
         activity = active ? tile?.activity : Self.waitReason(row.status.token)
-        switch row.kind {
+        switch kind {
         case .decide, .review: status = .asking
         case .unblock, .stopped, .failed: status = .stuck
         case .queued: status = .waiting
@@ -117,7 +138,7 @@ public struct ThreadCard: Identifiable, Sendable {
         if let progress = ThreadLive.progress(steps), tile?.isPaused != true {
             summary = "\(agent), \(progress)"
         } else {
-            let word = row.kind == .queued ? "Hasn’t started" : tile?.isPaused == true && row.kind == .running ? "Paused" : row.kind.word(for: row)
+            let word = kind == .queued ? "Hasn’t started" : tile?.isPaused == true && kind == .running ? "Paused" : kind.word(for: row)
             summary = agent == "Agent" ? word : "\(agent) · \(word)"
         }
     }

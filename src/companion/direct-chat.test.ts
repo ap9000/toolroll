@@ -111,7 +111,11 @@ test("a complete, unlocked card starts once, streams changes, queues replies, an
   const refresh = vi.spyOn(host, "refreshDiffCache");
   const first = await call("read", { threadId });
   expect(first).toMatchObject({ running: true, turns: [{ prompt }] });
-  expect(await call("read", { threadId, version: first["version"] })).toEqual({ unchanged: true });
+  const queries = vi.spyOn(store.handle, "prepare");
+  try {
+    expect(await call("read", { threadId, version: first["version"] })).toEqual({ unchanged: true });
+    expect(queries.mock.calls.some(([sql]) => sql.includes("FROM lead_proposal"))).toBe(false);
+  } finally { queries.mockRestore(); }
   const turn = host.getThread("alex", String(threadId))!.turns[0]!;
   writeDirectChatLogFixture(turn.logPath, [JSON.stringify({ type: "item.completed", item: { type: "agent_message", id: "answer", text: "Checking /private/notes" } })]);
   host.drainRunningTurnLogs();
@@ -425,7 +429,10 @@ test("a web card never stays on Confirming: a restart or a crash in the host fre
   const created = await web(second.card, request);
   if (!created.ok) throw Error(created.said);
   store.handle.prepare("UPDATE lead_proposal SET state = 'confirming', outcome_json = ? WHERE id = ?").run(JSON.stringify({ via: "web", request }), second.card);
+  const before = await call("read", { threadId: created.threadId });
+  expect(before).toMatchObject({ turns: [{ origin: "You" }] });
   settleInterruptedDirectCards(store, now);
+  expect(await call("read", { threadId: created.threadId, version: before["version"] })).toMatchObject({ turns: [{ origin: "From Lead" }] });
   expect(store.getLeadProposal(second.card)).toMatchObject({ state: "confirmed", outcome: { href: `/direct-chats/${created.threadId}` } });
   expect(launches).toBe(1);
 

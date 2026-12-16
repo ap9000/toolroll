@@ -18,7 +18,6 @@ struct RootTabs: View {
     let appState: CompanionAppState
     @Bindable var chat: LeadChatModel
     @SceneStorage("companion.tab") private var savedTab = RootTab.work.rawValue
-    @Environment(\.scenePhase) private var phase
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -44,7 +43,8 @@ struct RootTabs: View {
                 .tabItem { Label(Vocabulary.Phone.roadmap, systemImage: "rectangle.split.3x1") }
                 .tag(RootTab.roadmap)
         }
-        .background(TabAppearance(tab: chat.tab, reduceMotion: reduceMotion))
+        .background(TabAppearance(tab: chat.tab, reduceMotion: reduceMotion,
+                                  returning: chat.tab == .threads && chat.returnTab != .threads ? chat : nil))
         .onAppear {
             chat.usesTabs = true
             chat.prepareHomeDraft()
@@ -52,43 +52,70 @@ struct RootTabs: View {
                 chat.tab = RootTab(rawValue: savedTab) ?? .work
             }
         }
-        .onDisappear { chat.usesTabs = false; appState.watchThreads(false) }
+        .onDisappear { chat.usesTabs = false }
         .onChange(of: chat.tab) { _, tab in savedTab = tab.rawValue }
-        .onChange(of: followsThreads, initial: true) { _, visible in appState.watchThreads(visible) }
-        .task(id: leadTaskTicket) {
-            guard leadTaskTicket != nil else { return }
-            await appState.loadInbox(.all, quiet: true)
-            if !Task.isCancelled { await appState.loadLiveFleet() }
-        }
-        .task(id: listTicket) {
-            guard listTicket != nil else { return }
-            await chat.readDirectList()
-            if !Task.isCancelled, chat.tab == .lead, chat.chat?.messages.contains(where: { message in
-                message.cards.contains(where: { $0.direct?.reply == true && $0.state == "confirmed" })
-            }) == true { await chat.refresh() }
-        }
+        .modifier(ThreadUpdates(appState: appState, chat: chat, sidebar: false))
+    }
+}
+
+/// Both layouts follow visible cards. On iPad the sidebar already reads the fleet.
+struct ThreadUpdates: ViewModifier {
+    let appState: CompanionAppState
+    let chat: LeadChatModel
+    let sidebar: Bool
+    @Environment(\.scenePhase) private var phase
+
+    func body(content: Content) -> some View {
+        content
+            .task(id: leadTaskTicket) {
+                guard leadTaskTicket != nil else { return }
+                await appState.loadInbox(.all, quiet: true)
+                if !sidebar && !Task.isCancelled { await appState.loadLiveFleet() }
+            }
+            .task(id: listTicket) {
+                guard listTicket != nil else { return }
+                await chat.readDirectList()
+                while !Task.isCancelled, !appState.pushesThreads, appState.macFeatures?.contains(DirectChat.liveFeature) == true {
+                    do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                    guard !Task.isCancelled, !appState.pushesThreads else { return }
+                    await chat.readDirectList()
+                    if !Task.isCancelled { await refreshReceipts() }
+                }
+            }
+            .onChange(of: appState.liveThreadsTick) { _, _ in
+                if listTicket != nil && chat.tab == .lead { Task { await refreshReceipts() } }
+            }
     }
 
-    private var followsThreads: Bool {
-        if chat.tab == .threads, case .route = chat.threadPath.last { return false }
-        if chat.tab == .lead && !showsDirectCard { return false }
-        return phase == .active && chat.tab != .roadmap && appState.macFeatures?.contains(DirectChat.liveFeature) == true
+    private func refreshReceipts() async {
+        guard chat.tab == .lead, listTicket != nil,
+              chat.chat?.messages.contains(where: { message in
+                  message.cards.contains { $0.state == "confirmed" && $0.direct?.awaitingReceipt == true }
+              }) == true else { return }
+        await chat.refresh()
     }
 
-    private var showsDirectCard: Bool {
-        chat.chat?.messages.contains { $0.cards.contains { $0.direct?.threadId != nil } } == true
+    private var available: Bool {
+        phase == .active && !appState.isOffline && !appState.isTerminal
     }
 
     private var leadTaskTicket: String? {
-        guard phase == .active, !appState.isOffline, chat.tab == .lead,
+        guard available, chat.tab == .lead, chat.direct.id == nil,
               chat.chat?.messages.contains(where: { $0.cards.contains(where: { $0.task != nil }) }) == true else { return nil }
         return "\(chat.thread.key)-\(appState.liveWorkTick)-\(appState.refreshTick)"
     }
 
     private var listTicket: String? {
-        guard phase == .active, !appState.isOffline, chat.tab != .roadmap, chat.tab != .lead || showsDirectCard,
-              chat.tab != .threads || chat.threadPath.isEmpty else { return nil }
-        return "\(chat.tab.rawValue)-\(appState.liveThreadsTick)-\(appState.refreshTick)-\(chat.reloadThreads)-\(appState.macFeatures?.contains(DirectChat.feature) == true)"
+        guard available, let scope = appState.chatScope else { return nil }
+        switch chat.tab {
+        case .roadmap: return nil
+        case .work: if sidebar { return nil }
+        case .threads: if !chat.threadPath.isEmpty { return nil }
+        case .lead:
+            guard chat.direct.id == nil,
+                  chat.chat?.messages.contains(where: { $0.cards.contains { $0.direct?.threadId != nil } }) == true else { return nil }
+        }
+        return "\(scope)-\(chat.tab.rawValue)-\(appState.liveThreadsTick)-\(appState.refreshTick)-\(chat.reloadThreads)-\(appState.macFeatures?.contains(DirectChat.feature) == true)-\(appState.pushesThreads)"
     }
 }
 
@@ -96,16 +123,72 @@ struct RootTabs: View {
 private struct TabAppearance: UIViewControllerRepresentable {
     let tab: RootTab
     let reduceMotion: Bool
+    let returning: LeadChatModel?
     func makeUIViewController(context: Context) -> Controller { Controller() }
     func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.selection.chat = returning
         controller.update(tab, reduced: reduceMotion)
     }
 
+    static func dismantleUIViewController(_ controller: Controller, coordinator: ()) {
+        controller.selection.detach()
+    }
+
+    // A native reselect can pop the stack without writing SwiftUI's selection.
+    // Handle it at shouldSelect, before UIKit or SwiftUI can interpret that pop as Back.
+    final class Selection: NSObject, UITabBarControllerDelegate {
+        weak var chat: LeadChatModel?
+        private weak var tabs: UITabBarController?
+        private weak var original: UITabBarControllerDelegate?
+
+        func attach(_ controller: UITabBarController) {
+            guard controller.delegate !== self else { return }
+            detach()
+            tabs = controller
+            original = controller.delegate
+            controller.delegate = self
+        }
+
+        func detach() {
+            if tabs?.delegate === self { tabs?.delegate = original }
+            tabs = nil
+            original = nil
+        }
+
+        private func showList() -> Bool {
+            guard let chat, chat.tab == .threads, !chat.threadPath.isEmpty else { return false }
+            chat.showThreadList()
+            return true
+        }
+
+        func tabBarController(_ controller: UITabBarController, shouldSelect viewController: UIViewController) -> Bool {
+            if controller.selectedViewController === viewController, showList() { return false }
+            return original?.tabBarController?(controller, shouldSelect: viewController) ?? true
+        }
+
+        @available(iOS 18.0, *)
+        func tabBarController(_ controller: UITabBarController, shouldSelectTab tab: UITab) -> Bool {
+            if controller.selectedTab === tab, showList() { return false }
+            return original?.tabBarController?(controller, shouldSelectTab: tab) ?? true
+        }
+
+        override nonisolated func responds(to selector: Selector!) -> Bool {
+            super.responds(to: selector) || MainActor.assumeIsolated { original?.responds(to: selector) == true }
+        }
+
+        override nonisolated func forwardingTarget(for selector: Selector!) -> Any? {
+            MainActor.assumeIsolated { original }
+        }
+    }
+
     final class Controller: UIViewController {
+        let selection = Selection()
         private var previous: RootTab?
 
         func update(_ tab: RootTab, reduced: Bool) {
             defer { previous = tab }
+            if selection.chat == nil { selection.detach() }
+            else if isViewLoaded, view.window != nil { apply() }
             guard let previous, previous != tab, previous == .threads || tab == .threads,
                   let tabs = tabBarController ?? findTabs(),
                   var container = tabs.selectedViewController?.viewIfLoaded,
@@ -132,8 +215,9 @@ private struct TabAppearance: UIViewControllerRepresentable {
         }
 
         func apply() {
-            guard let bar = (tabBarController ?? findTabs())?.tabBar else { return }
-            bar.items?.forEach { $0.badgeColor = .systemGray2 }
+            guard let tabs = tabBarController ?? findTabs() else { return }
+            if selection.chat != nil { selection.attach(tabs) }
+            tabs.tabBar.items?.forEach { $0.badgeColor = .systemGray2 }
         }
 
         private func findTabs() -> UITabBarController? {
@@ -899,7 +983,7 @@ struct LeadChatView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .refreshable { await chat.refresh() }
-            .safeAreaInset(edge: .bottom, spacing: 0) {
+            .overlay(alignment: .bottom) {
                 if !atBottom && !items.isEmpty {
                     JumpToLatestButton(newReply: newReply) { scroll(proxy) }
                 }
@@ -1164,9 +1248,7 @@ struct JumpToLatestButton: View {
         }
         .buttonStyle(.plain)
         .sensoryFeedback(.impact(weight: .light), trigger: taps)
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 4)
-        .background(ToolrollTheme.paper)
+        .padding(.bottom, 4)
         .accessibilityLabel(newReply ? "New reply" : "Jump to latest")
         .accessibilityHint("Scrolls to the newest message")
     }
@@ -1184,8 +1266,7 @@ private struct FloatingGlass: ViewModifier {
     }
 }
 
-/// iOS 18 reads "at the bottom" from the scroll geometry itself; the 1 pt end marker is only a fallback, because
-/// showing the jump button could bring that marker in and out of view and flip the state on every frame.
+/// iOS 18 reads "at the bottom" from the scroll geometry itself. Older systems use the end marker.
 private var tracksScrollGeometry: Bool {
     if #available(iOS 18.0, *) { return true }
     return false

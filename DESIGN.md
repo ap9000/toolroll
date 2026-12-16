@@ -111,7 +111,7 @@ Auto resolves the scheme first. If the theme lacks that variant, take the named 
 
 At the top level, add `"buttons": { "shape": "rounded", "style": "soft" }`. Shapes are `capsule` (default), `rounded` and `square`. Styles are `solid` (default), `soft` for an accent wash and `glass` for system glass. Reduce Transparency and older systems use solid buttons for glass.
 
-Inside either `light` or `dark`, set any of `button.primary.fill`, `button.primary.text`, `button.secondary.fill`, `button.secondary.text`, `button.stop.fill` and `button.stop.text` to a `#RRGGBB` color. The saved accent supplies the primary fill unless overridden. Other defaults use the cell, label and removal colors. Labels below 4.5∶1 contrast switch to black or white.
+Inside either `light` or `dark`, set any of `button.primary.fill`, `button.primary.text`, `button.secondary.fill`, `button.secondary.text`, `button.stop.fill` and `button.stop.text` to a `#RRGGBB` color. By default, solid and glass primary buttons darken the saved accent just enough for white text to reach 4.5∶1. Accents with relative luminance of 0.40 or higher keep their color and use black text. An explicit fill always stays as written. If a custom pair misses 4.5∶1, the label switches to black or white.
 
 The Mac live file accepts the same dotted keys in `[themes.name]` or `[colors]`, for example `buttons.style = "glass"` and `dark.button.primary.fill = "#00626b"`. Omit the appearance prefix to set both.
 

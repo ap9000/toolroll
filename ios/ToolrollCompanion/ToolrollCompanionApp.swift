@@ -88,7 +88,7 @@ private struct RootView: View {
                             RootTabs(appState: appState)
                         }
                     }
-                    .id(appState.activeMacID ?? "none")
+                    .id(appState.chatScope)
                     // A workflow decision opened from Needs you or the deck, on iPhone and iPad alike.
                     .sheet(item: $appState.flowDecision) { read in
                         FlowDecisionView(appState: appState, read: read)
@@ -109,7 +109,7 @@ private struct RootView: View {
                         RootTabs(appState: appState)
                     }
                 }
-                .id(appState.activeMacID ?? "none")
+                .id(appState.chatScope)
                 // A workflow decision opened from Needs you or the deck, on iPhone and iPad alike.
                 .sheet(item: $appState.flowDecision) { read in
                     FlowDecisionView(appState: appState, read: read)

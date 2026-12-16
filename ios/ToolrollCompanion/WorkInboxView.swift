@@ -139,6 +139,7 @@ struct WorkInboxView: View {
                     if filter == .archived { await appState.loadInbox(.needsYou, quiet: true) }
                     if filter != .running { await appState.loadInbox(.running, quiet: true) }
                     await appState.loadLists()
+                    await appState.leadChat.readDirectList()
                     await appState.loadWorkProjects()
                     await appState.loadLiveFleet(quiet: true)
                     if page.phase == .loaded { refreshed += 1 }
@@ -232,7 +233,8 @@ struct WorkInboxView: View {
                 // Changing the order reloads Needs you in AppState. All also uses that order.
                 if filter == .all { Task { await appState.loadInbox(.all) } }
             }
-            .task(id: "\(filter.rawValue)#\(appState.refreshTick)#\(appState.isDemoMode)#\(appState.workProject?.id ?? "")") {
+            .task(id: "\(filter.rawValue)#\(appState.refreshTick)#\(appState.isDemoMode)#\(appState.workProject?.id ?? "")#\(appState.leadChat.tab == .work)") {
+                guard appState.leadChat.tab == .work, !appState.isTerminal else { return }
                 if filter == .archived { await appState.loadInbox(.needsYou, quiet: true) }
                 await appState.loadInbox(filter.view)
                 if filter != .running {
@@ -248,11 +250,11 @@ struct WorkInboxView: View {
                 while !Task.isCancelled {
                     try? await Task.sleep(for: appState.fallbackPoll(legacy: filter == .running ? 5 : 15))
                     guard !Task.isCancelled else { return }
-                    if appState.needsTimedRefresh { await reloadQuietly() }
+                    if appState.leadChat.tab == .work && appState.needsTimedRefresh { await reloadQuietly() }
                 }
             }
             .onChange(of: appState.liveWorkTick) { _, _ in
-                guard appState.canAutoRefresh else { return }
+                guard appState.leadChat.tab == .work, appState.canAutoRefresh else { return }
                 Task { await reloadQuietly() }
             }
             #if DEBUG
@@ -763,12 +765,7 @@ struct WorkInboxView: View {
     }
 
     private var terminalCard: some View {
-        let copy: (title: String, body: String)
-        if case .refused(let reason) = appState.connection {
-            copy = CompanionConnectionPolicy.refusedMessage(reason: reason)
-        } else {
-            copy = CompanionConnectionPolicy.damagedMessage
-        }
+        let copy = appState.pairingFailure
         return VStack(alignment: .leading, spacing: 12) {
             Text(copy.title)
                 .font(.headline)
@@ -988,7 +985,7 @@ struct WorkInboxView: View {
     private var activeChats: [DirectChatSummary] {
         guard !appState.isOffline, filter != .archived, filter != .done, appState.workProject == nil else { return [] }
         return (appState.leadChat.directList ?? []).filter {
-            $0.live?.status == .working || ($0.live?.status == .stuck && filter != .running)
+            !$0.readOnly && ($0.live?.status == .working || ($0.live?.status == .stuck && filter != .running))
         }
     }
 

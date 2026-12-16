@@ -71,6 +71,12 @@ public enum ToolrollColor {
         return 0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
     }
 
+    static func mix(_ a: Color, _ b: Color, _ fraction: Double, in env: EnvironmentValues) -> Color {
+        let x = a.resolve(in: env), y = b.resolve(in: env)
+        func channel(_ x: Float, _ y: Float) -> Double { Double(x) * (1 - fraction) + Double(y) * fraction }
+        return Color(.sRGB, red: channel(x.red, y.red), green: channel(x.green, y.green), blue: channel(x.blue, y.blue))
+    }
+
     public static func signal(for accentHex: String?, fallback: Color) -> Color {
         guard let tokens = SignalAccent.tokens(for: accentHex) else { return fallback }
         return dynamicRGB(tokens.light.signal, tokens.dark.signal)
@@ -84,6 +90,14 @@ public enum ToolrollColor {
     public static func signalSoft(for accentHex: String?, fallback: Color) -> Color {
         guard let tokens = SignalAccent.tokens(for: accentHex) else { return fallback }
         return dynamicRGB(tokens.light.soft, tokens.dark.soft)
+    }
+}
+
+public extension Theme {
+    func sentMessageFill(in env: EnvironmentValues) -> Color {
+        guard self != .system else { return DesignTokens.messageSent }
+        let palette = colors
+        return ToolrollColor.mix(palette.surfaceCell, palette.tint, 0.18, in: env)
     }
 }
 

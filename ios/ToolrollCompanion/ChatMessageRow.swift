@@ -130,6 +130,7 @@ struct ChatMessageRow: View {
 
     @ViewBuilder private func proposal(_ card: PhoneChatCard) -> some View {
         if let direct = card.direct, let id = direct.threadId, let onDirect,
+           !direct.reply || direct.message != nil,
            let item = threads.first(where: { $0.id == id }) {
             if direct.reply, let text = direct.message {
                 OperatorBubble(text: text, status: nil)
@@ -280,17 +281,19 @@ struct DeliveryWords: Equatable {
 struct OperatorBubble: View {
     let text: String
     let status: DeliveryWords?
+    @Environment(\.self) private var env
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
             if !text.isEmpty {
-            Text(text)
-                .font(.body)
-                .foregroundStyle(ToolrollTheme.ink)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .background(DesignTokens.messageSent, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .fixedSize(horizontal: false, vertical: true)
+                Text(text)
+                    .font(.body)
+                    .foregroundStyle(ToolrollTheme.ink)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 10)
+                    .background(env.toolrollAppearance.model.value.palette.sentMessageFill(in: env),
+                                in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .fixedSize(horizontal: false, vertical: true)
             }
             if let status {
                 HStack(spacing: 5) {
