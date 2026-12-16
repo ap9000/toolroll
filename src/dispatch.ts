@@ -20,7 +20,7 @@ import { authPauseOf, authWaitOf, messageCommand, signInReason, type AuthPause }
 import { signInCommandFor } from "./first-run.js";
 import { LOGIN_PROBE, PATH_PROBE } from "./phase-routing.js";
 import { REVIEW_TOKENS, resultStatusOf, reviewFactsOf } from "./workspace-projection.js";
-import { replacedWords } from "./task-status.js";
+import { HIDDEN_TASK, replacedWords } from "./task-status.js";
 import { failedAttemptSentence, latestFinishedAttempt } from "./needs-you.js";
 import { buildReviewOf } from "./review-switch.js";
 import { vanishedStopOf, vanishedStopSentence } from "./vanished-retry.js";
@@ -432,8 +432,10 @@ export function diagnoseTaskDispatch(
   if (task.state === "cancelled") {
     // Replaced, never "Cancelled": a successor carries the work on.
     const successor = store.replacementOf(taskId);
-    return successor === null ? answer("cancelled", "terminal", "Cancelled", "Nothing else will run for this task.")
-      : answer("cancelled", "terminal", replacedWords(successor), `${replacedWords(successor)}. Nothing else will run for this task.`);
+    if (successor === null) return answer("cancelled", "terminal", "Cancelled", "Nothing else will run for this task.");
+    const repo = readableRepos === null ? null : store.lookupRef(successor)?.repo ?? null;
+    const words = replacedWords(readableRepos !== null && (repo === null || !readableRepos.includes(repo)) ? HIDDEN_TASK : successor);
+    return answer("cancelled", "terminal", words, `${words}. Nothing else will run for this task.`);
   }
   if (task.state === "failed") {
     // The family's latest finished attempt's own recorded reason, or that none was recorded: never "review its incident".

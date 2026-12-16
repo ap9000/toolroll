@@ -5,6 +5,7 @@ import { mintApiToken } from "../api-tokens.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
 import { openStore, type Store } from "../store.js";
+import { workIndexTask } from "../work-index.js";
 
 const MINE = "/repo/mine", OTHER = "/repo/other";
 let store: Store, server: Server, base: string, operatorToken: string;
@@ -62,4 +63,22 @@ test("an account limited to this project never reads the blocker's name", async 
   expect(seen.body).toContain("another project");
   expect(seen.body).not.toContain("secret-blocker");
   expect((await read(token, "secret-blocker")).status).toBe(404);
+});
+
+test("a cancelled task replaced from another project never names its replacement to a limited account", async () => {
+  const now = new Date();
+  store.createTask({ id: "old-task", title: "old-task" }, now);
+  store.placeTask(store.refFor("built-in", "old-task").id, MINE);
+  expect(store.setTaskState("old-task", "cancelled", now, {}, undefined, "secret-blocker")).toEqual({ ok: true });
+  expect((await read(tokenFor("operator"), "old-task")).body).toContain("Replaced by secret-blocker");
+  const limited = addApprover(store, "limited", now, { name: "operator", token: operatorToken });
+  if (!limited.ok) throw new Error("limited");
+  expect(store.setAccountProjects("limited", [MINE], "operator", now)).toEqual({ ok: true });
+  const token = tokenFor("limited"), seen = await read(token, "old-task");
+  expect(seen.status).toBe(200);
+  expect(seen.body).toContain("Replaced by a task in another project");
+  expect(seen.body).not.toContain("secret-blocker");
+  const access = { principal: "operator", repos: [MINE] } as const;
+  expect(JSON.stringify(workIndexTask(store, "old-task", now, { principal: "operator", repos: null }))).toContain("Open secret-blocker");
+  expect(JSON.stringify(workIndexTask(store, "old-task", now, access))).not.toContain("secret-blocker");
 });
