@@ -6,6 +6,32 @@
 .badge-note { background: color-mix(in srgb, var(--so-raised) 58%, var(--so-paper)); color: var(--so-neutral-ink); border-color: var(--so-line); }
 .badge-manual-review { background: color-mix(in srgb, var(--so-raised) 58%, var(--so-paper)); color: color-mix(in srgb, var(--so-muted) 80%, var(--so-ink)); border-color: var(--so-line); }
 .badge-running { background: color-mix(in srgb, var(--so-raised) 58%, var(--so-paper)); color: color-mix(in srgb, var(--so-info) 72%, var(--so-ink)); border-color: var(--so-line); }
+/* An agent's question (DESIGN.md): the one yellow card, its answers full width, the recommended one filled.
+ * Tripled class: above the rebuilt views' scoped reset (tailwind.css). */
+.so-question.so-question.so-question { display: grid; gap: 1rem; margin: 0 0 1rem; padding: 1.25rem; border-radius: 1.25rem; background: var(--tr-surface-question); color: var(--so-ink); overflow-wrap: anywhere; }
+.so-question.so-question.so-question p { margin: 0; color: color-mix(in srgb, var(--so-ink) 74%, transparent); }
+.so-question.so-question.so-question h2 { margin: 0 0 .35rem; color: var(--so-ink); font-size: 1.375rem; font-weight: 700; line-height: 1.25; letter-spacing: -.01em; text-wrap: balance; }
+.so-question.so-question.so-question header { display: flex; align-items: center; gap: .85rem; }
+.so-question.so-question.so-question header p { font-size: .875rem; }
+.so-question.so-question.so-question form { display: grid; gap: .5rem; margin: 0; }
+.so-asking-face { flex: none; width: 3.25rem; height: 3.25rem; }
+.so-face { fill: var(--so-muted); }
+.so-asking-face[data-agent=claude] .so-face { fill: var(--tr-face-claude); }
+.so-asking-face[data-agent=codex] .so-face { fill: var(--tr-face-codex); }
+.so-asking-face[data-agent=gemini] .so-face { fill: var(--tr-face-gemini); }
+.so-face-badge { fill: var(--tr-status-needs); stroke: var(--tr-surface-question); stroke-width: 2; }
+.so-face-ask { stroke: #1d1d1f; }
+.so-question.so-question.so-question .so-answer { display: grid; gap: .2rem; width: 100%; min-height: 44px; margin: 0; padding: .8rem 1rem; border: 0; border-radius: 1rem; background: light-dark(#fff, rgb(255 255 255 / .1)); color: var(--so-ink); font: inherit; text-align: left; text-decoration: none; white-space: normal; cursor: pointer; }
+.so-question.so-question.so-question .so-answer span { font-size: .875rem; color: color-mix(in srgb, currentColor 78%, transparent); }
+.so-question.so-question.so-question .so-answer[data-recommended] { background: var(--so-accent); color: var(--so-on-accent); }
+.so-question.so-question.so-question .so-answer[data-recommended] span { color: inherit; }
+.so-question.so-question.so-question .so-answer:focus-visible { outline: 2px solid var(--so-ring); outline-offset: 2px; }
+.so-question.so-question.so-question .so-answer:active { transform: scale(.99); }
+.so-question.so-question.so-question textarea { width: 100%; max-width: none; min-height: 44px; padding: .65rem 1rem; border: 0; border-radius: 1rem; background: transparent; color: var(--so-ink); font: inherit; field-sizing: content; resize: none; }
+.so-question.so-question.so-question textarea::placeholder { color: color-mix(in srgb, var(--so-ink) 74%, transparent); }
+.so-question.so-question.so-question textarea:focus { background: color-mix(in srgb, var(--so-ink) 6%, transparent); outline: 2px solid var(--so-ring); }
+.so-question.so-question.so-question .so-question-more { justify-self: start; padding: 0 1rem; color: color-mix(in srgb, var(--so-ink) 74%, transparent); font-size: .875rem; }
+.so-question.so-question.so-question.so-question-told { display: flex; align-items: center; gap: .85rem; background: var(--so-paper); }
 .decide-card .q { font-weight: 600; margin: 0 0 .25rem; }
 .permission-toggle { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .5rem; margin-top: .5rem; }
 .permission-choice { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: .6rem; align-items: start; margin: 0; padding: .72rem .78rem; border: 1px solid var(--so-line); border-radius: calc(0.625rem - 3px); background: color-mix(in srgb, var(--so-paper) 66%, transparent); cursor: pointer; transition: border-color .15s, background .15s, box-shadow .15s; }
@@ -126,7 +152,6 @@ details.receipt-coverage ul { margin: 0 0 .5rem; }
 .requirement-evidence-group > strong { font-size: .75rem; color: var(--so-muted); }
 .requirement-evidence-group code { white-space: normal; overflow-wrap: anywhere; font-size: .75rem; }
 .requirement-evidence-group a { display: inline-block; padding: .4rem 0; }
-.decide-options { margin-top: .5rem; display: flex; flex-direction: column; gap: .375rem; }
 .acts-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: .75rem 0 .25rem; }
 .acts-bar form.inline { margin: 0; display: inline-flex; align-items: center; gap: .375rem; }
 .acts-bar form.inline button { width: auto; }
@@ -583,10 +608,6 @@ details.result-request-open.result-request-form>summary::-webkit-details-marker 
 .task-live-summary .task-journey h2 { font-size: 1rem; }
 .chat-decisions .chat-section-head { margin-bottom: .5rem; }
 .chat-decisions h2 { font-size: .875rem; font-weight: 550; color: var(--so-muted); }
-.decide-options { display: grid; gap: .5rem; }
-.decide-options .decide-option { margin: 0; padding: .65rem .75rem; border: 1px solid var(--so-line); border-radius: .75rem; background: var(--so-ground); }
-.decide-options .decide-option .meta { display: block; margin-top: .3rem; overflow-wrap: anywhere; }
-.decide-options .decide-option button { min-height: 44px; max-width: 100%; white-space: normal; text-align: left; }
 .result-panel .result-request { border-top: 1px solid var(--so-line); padding-top: 1rem; }
 .result-panel .result-request h3 { color: var(--so-ink); font-size: .875rem; text-transform: none; letter-spacing: 0; }
 .result-panel .result-feedback-actions { display: flex; justify-content: flex-end; align-items: center; flex-wrap: wrap; gap: .5rem; }

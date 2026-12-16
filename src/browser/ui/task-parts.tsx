@@ -2,7 +2,7 @@
  * Shared native React components for tasks, shared by the workspace chat focus
  * card (`app.tsx`) and the full task page (`views/task-view.tsx`).
  */
-import { Fragment, useId, type ReactElement } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type ReactElement } from "react";
 import type { AssignmentCard } from "../../assignment-presentation.js";
 import type {
   BrowserCompletionReceipt,
@@ -22,6 +22,7 @@ import { TEXT_LIMITS } from "../../text-limits.js";
 import { fullWhen, shortWhen } from "../../when.js";
 import { cn } from "./utils.js";
 import { renderNow, renderZone } from "../render-env.js";
+import { AskingFace } from "./agent-face.js";
 import { BeforeAfterProof } from "./before-after-proof.js";
 import { CardBody } from "./chat-card-view.js";
 import { PlanSheet } from "./plan-sheet.js";
@@ -434,47 +435,71 @@ export function DecisionCard({ card, className }: { card: BrowserDecisionCard; c
       <p className="meta"><a href={fullHref}>the full question →</a></p>
     </div>;
   }
-  return <div className={cn("card decide-card", className)} data-decision-id={card.id}>
-    <div className="decide-head">
+  const who = card.agent ?? "The agent";
+  return <QuestionCard card={card} who={who} fullHref={fullHref} retQuery={retQuery} {...(className === undefined ? {} : { className })} />;
+}
+
+function AnswerTaken({ who, told }: { who: string; told: string }) {
+  return <>
+    <svg width="18" height="18" viewBox="0 0 14 14" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M2.5 7.5 5.5 10.5 11.5 3.5" /></svg>
+    <div><strong>{who} has your answer</strong><p>{told}</p></div>
+  </>;
+}
+
+/** The task page's own receipt: an answered question leaves the page with its next read, so the page keeps the words. */
+export function AnswerReceipt({ open }: { open: BrowserDecisionCard | undefined }) {
+  const [taken, setTaken] = useState<{ who: string; told: string } | null>(null);
+  const asking = useRef(open);
+  useEffect(() => { if (open !== undefined) asking.current = open; }, [open]);
+  useEffect(() => {
+    const heard = (event: Event): void => setTaken({ who: asking.current?.agent ?? "The agent", told: (event as CustomEvent<string>).detail });
+    document.addEventListener("decision-answered", heard);
+    return () => document.removeEventListener("decision-answered", heard);
+  }, []);
+  return open !== undefined || taken === null ? null : <section className="k-sec so-question so-question-told" role="status"><AnswerTaken {...taken} /></section>;
+}
+
+/** The question leads: who asks, the question as the headline, and every answer one click away. Once an answer is
+ * taken (work/answer.ts says so on the card), it says what the agent was told until the page's next read. */
+function QuestionCard({ card, who, fullHref, retQuery, className }: { card: BrowserDecisionCard; who: string; fullHref: string; retQuery: string; className?: string }) {
+  const box = useRef<HTMLElement>(null);
+  const [told, setTold] = useState<string | null>(null);
+  useEffect(() => {
+    const at = box.current;
+    const taken = (event: Event): void => { event.preventDefault(); setTold((event as CustomEvent<string>).detail); };
+    at?.addEventListener("decision-answered", taken);
+    return () => at?.removeEventListener("decision-answered", taken);
+  }, []);
+  const title = `question-${card.id}`;
+  if (told !== null) {
+    return <section ref={box} className={cn("so-question so-question-told", className)} data-decision-id={card.id} role="status"><AnswerTaken who={who} told={told} /></section>;
+  }
+  const words = (option: BrowserDecisionCard["options"][number]) => <>
+    <strong>{option.label}</strong>
+    <span>{option.recommended && "Recommended. "}{option.consequence}</span>
+    {!option.reversible && <b>Can&apos;t be undone</b>}
+  </>;
+  return <section ref={box} className={cn("so-question", className)} data-decision-id={card.id} aria-labelledby={title}>
+    <header>
+      <AskingFace agent={card.agent} />
       <div>
-        <span className="eyebrow">decision needed</span>
-        <p className="q">{card.question}</p>
+        <strong>{who} needs your answer</strong>
+        <p>{card.overdue ? "Overdue, asked " : "Asked "}<WhenTime iso={card.askedAt} />{card.project !== null && ` in ${card.project}`}</p>
       </div>
-      {card.overdue && <span className="badge badge-failed">overdue</span>}
+    </header>
+    <div>
+      <h2 id={title}>{card.question}</h2>
+      {card.recap !== card.question && <p>{card.recap}</p>}
     </div>
-    {card.project !== null && <p className="meta">In <span className="mono">{card.project}</span></p>}
-    <p>{card.recap}</p>
-    <div className="decide-options">
-      {card.options.map(option => {
-        const optionHref = `/d/${card.id}?choice=${encodeURIComponent(option.id)}${retQuery === "" ? "" : `&${retQuery}`}`;
-        if (option.reversible) {
-          return <PostForm key={option.id} action={`/d/${card.id}/answer`} className="inline decide-inline">
-            <input type="hidden" name="choice" value={option.id} />
-            {card.returnTo !== null && <input type="hidden" name="return" value={card.returnTo} />}
-            <button type="submit" className={cn("decide-option decide-inline", option.recommended && "recommended")}>
-              <span className="decide-option-head">
-                <strong>{option.label}</strong>
-                {option.recommended && <span className="badge">Recommended</span>}
-              </span>
-              <span className="decide-option-consequence">{option.consequence}</span>
-            </button>
-          </PostForm>;
-        }
-        return <a key={option.id} className={cn("decide-option decide-link", option.recommended && "recommended")} href={optionHref}>
-          <span className="decide-option-head">
-            <strong>{option.label}</strong>
-            {option.recommended && <span className="badge">Recommended</span>}
-            <span className="badge badge-failed">Can&apos;t be undone</span>
-          </span>
-          <span className="decide-option-consequence">{option.consequence}</span>
-        </a>;
-      })}
-    </div>
-    <p className="meta decide-foot">
-      Reversible choices apply immediately (no password).{" "}
-      <a href={fullHref}>Add note or view agent evidence →</a>
-    </p>
-  </div>;
+    <PostForm action={`/d/${card.id}/answer`} className="decide-inline">
+      {card.returnTo !== null && <input type="hidden" name="return" value={card.returnTo} />}
+      {card.options.map(option => option.reversible
+        ? <button key={option.id} type="submit" name="choice" value={option.id} className="so-answer" data-answer={option.label} data-recommended={option.recommended || undefined}>{words(option)}</button>
+        : <a key={option.id} className="so-answer" data-recommended={option.recommended || undefined} href={`/d/${card.id}?choice=${encodeURIComponent(option.id)}${retQuery === "" ? "" : `&${retQuery}`}`}>{words(option)}</a>)}
+      <textarea name="note" rows={1} maxLength={2000} aria-label="Add a note" placeholder="Add a note…" />
+    </PostForm>
+    <a className="so-question-more" href={fullHref}>What {who === "The agent" ? "the agent" : who} looked at</a>
+  </section>;
 }
 
 export function TaskStatusFallbackCard({

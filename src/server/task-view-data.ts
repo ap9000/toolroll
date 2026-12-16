@@ -61,6 +61,7 @@ import { parseExecutionPlanDocument } from "../plan.js";
 import { projectName } from "../project.js";
 import { sandboxTermsWords } from "../project-sandbox.js";
 import { coverageStateWords, dispatchStatusToken, manualReviewOnly, plainReasonWords, reviewConflict, semanticCoverage, type CriterionMatrixRow, type ProofVerdict } from "../proof.js";
+import { providerName } from "../provider-auth.js";
 import { providerCaptures } from "../provider-capture.js";
 import { qualityModeTitle, type QualityMode } from "../quality.js";
 import { RELEASE_CI_RUNNING_WORDS } from "../release-ci-hold.js";
@@ -555,9 +556,12 @@ export function decisionCardData(
   chip: boolean,
   returnTo: string | null = null,
   degraded = false,
+  provider: string | null = null,
 ): BrowserDecisionCard {
   return {
     id: decision.id,
+    agent: provider === null ? null : providerName(provider),
+    askedAt: decision.createdAt,
     taskId: decision.taskId,
     question: decision.question,
     recap: decision.recap,
@@ -1555,7 +1559,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
   const effectiveControl = taskControlData(data.control ?? { kind: "none" }, task.id, "task", false, stopOnBuilding, data.livePause ?? null);
   if (effectiveControl.control.kind !== "none") leadBlocks.push({ key: "control", control: effectiveControl });
   if (data.problem !== null && data.scopeDraft === undefined) leadBlocks.push({ key: "problem", text: data.problem });
-  if (openDecisions.length > 0) leadBlocks.push({ key: "questions", cards: openDecisions.map(one => decisionCardData({ ...one, taskId: task.id, repo: data.repo }, data.now, false, null, degraded)) });
+  if (openDecisions.length > 0) leadBlocks.push({ key: "questions", cards: openDecisions.map(one => decisionCardData({ ...one, taskId: task.id, repo: data.repo }, data.now, false, null, degraded, familyRuns.find(run => run.id === one.run)?.provider ?? null)) });
   if (ledgerData !== null) leadBlocks.push({ key: "plan-revisions", ledger: ledgerData });
   if (data.routeChange != null) leadBlocks.push({ key: "route-change", text: data.routeChange });
   if (data.fastGrown != null && data.csrf !== "") leadBlocks.push({ key: "fast-grown", text: data.fastGrown, action: `${taskHref(task.id)}/keep-grown` });

@@ -10,7 +10,7 @@ import { freshDraft, loadDraft, saveDraft, SteerNote, UnsentNote, type SteerDraf
 import { VOCABULARY } from "../../design/vocabulary.js";
 import { HEADLINES, type Headline } from "../../task-status.js";
 import { PlanSheet, PostForm, StepUpContext } from "../ui/index.js";
-import { CheckProgressLine, CompletionReceiptCard, MilestoneProgress, TaskStatusFallbackCard } from "../ui/task-parts.js";
+import { AnswerReceipt, CheckProgressLine, CompletionReceiptCard, MilestoneProgress, TaskStatusFallbackCard } from "../ui/task-parts.js";
 import type { AssignmentCard } from "../../assignment-presentation.js";
 import type { BrowserPlanSheet, BrowserTaskApproval, BrowserTaskLeadBlock, BrowserTaskMore, BrowserTaskSection, BrowserTaskThreadItem, BrowserTaskView } from "../../browser-workspace.js";
 import { termsOf, type StepItem } from "../../design/kit.js";
@@ -963,15 +963,20 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
   // Approval, the build's control and its live attempt (files changing) to Build; the rest stay under the rows.
   const stuckKey = rows?.find(row => row.state === "stuck")?.key ?? currentKey;
   // A refusal while the approval form is on the page sits with that form, wherever the road stands.
-  // What a person decides sits in the step that waits on it, which is open: the questions, and a plan change that waits
-  // for its yes or no. Plan changes already decided are the build's history.
+  // What a person decides sits in the step that waits on it, which is open: a plan change that waits for its
+  // yes or no. Plan changes already decided are the build's history.
   const decides = view.lead.some(block => block.key === "plan-revisions" && block.ledger.pending !== null);
   const ATTACHED: Readonly<Record<string, string | null>> = { problem: approve !== null ? "approve" : stuckKey, "pull-request": "ready", "needs-scope": "approve", control: "build", attempt: "build",
-    questions: stuckKey, "plan-revisions": decides ? stuckKey : "build" };
+    "plan-revisions": decides ? stuckKey : "build" };
   const leadOf = (key: string) => rows === null ? [] : view.lead.filter(block => ATTACHED[block.key] === key && rows.some(row => row.key === key && row.opens));
   // Work already on its branch: its landing leads the page, above everything else it says (everyday-9 E1).
   const landed = view.lead.filter(block => block.key === "landed");
-  const unattached = view.lead.filter(block => block.key !== "landed" && (rows === null || !rows.some(row => row.key === ATTACHED[block.key] && row.opens)));
+  // An agent's question leads the page too, above the steps: its card says who waits and takes the answer.
+  const asked = view.lead.filter(block => block.key === "questions");
+  const unattached = view.lead.filter(block => block.key !== "landed" && block.key !== "questions" && (rows === null || !rows.some(row => row.key === ATTACHED[block.key] && row.opens)));
+  // The status box would only ask the same thing again.
+  const need = view.status?.status.need?.key;
+  const answering = asked.length > 0 && (need === "answer" || need === "questions");
   const leadCards = (blocks: readonly BrowserTaskLeadBlock[]) => blocks.map(block => <TaskLeadCard key={block.instance === undefined ? block.key : `${block.key}:${block.instance}`} block={block} />);
   // Where the status box goes: the step happening now, else the last one reached.
   const statusKey = currentKey ?? rows?.find(row => row.open)?.key ?? null;
@@ -996,7 +1001,7 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
     // Leading the page, the status and the result are above the steps: the Ready row holds nothing more.
     if (outcomeFirst && row.key === "ready") return null;
     const here = row.key === statusKey && !outcomeFirst;
-    const status = here ? statusBox(row.key) : null;
+    const status = here && !answering ? statusBox(row.key) : null;
     switch (row.key) {
       case "plan":
         // Installed once, and again when what it holds changes: the plan sheet joins it once the plan is approved
@@ -1103,6 +1108,8 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
         </div>}
         terms={view.movedToRoadmap.restore !== null ? "Tracked on the Roadmap. Restoring returns this task to Work and keeps the Roadmap item intact." : "Tracked on the Roadmap. An approver can restore it to Work."} />}
       {landed.length > 0 && <div className="k-sec so-task-landed" data-task-landed="">{leadCards(landed)}</div>}
+      {asked.length > 0 && <div className="k-sec">{leadCards(asked)}</div>}
+      <AnswerReceipt key={`told:${view.id}`} open={asked[0]?.key === "questions" ? asked[0].cards[0] : undefined} />
       {decide !== null && <ApprovalBox key={`decide:${decide.approve.fields["digest"] ?? ""}`} approve={decide.approve} latest={view.approve ?? null} onEdit={null} decide={decide} onApproved={() => setDecideApproved(true)} />}
       {outcomeFirst && <div className="k-sec so-task-outcome" data-task-outcome="">
         {statusBox("ready", true)}

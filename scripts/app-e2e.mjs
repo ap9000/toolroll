@@ -1729,6 +1729,9 @@ await journey("pages", SCRIPTED, "A task with an open question opens in place, o
   }
   await putPhoneDown();
   await shot("task-question-in-place");
+  await page.emulateMedia({ colorScheme: "dark" });
+  await shot("task-question-in-place-dark");
+  await page.emulateMedia({ colorScheme: "light" });
   // The answer: one POST, the page stays, and the question is answered where it stood.
   const posts = [];
   const heard = request => { if (request.method() === "POST") posts.push(new URL(request.url()).pathname); };
@@ -1737,6 +1740,8 @@ await journey("pages", SCRIPTED, "A task with an open question opens in place, o
     await card(page).locator("form.decide-inline button").first().click();
     await until("the answer to be recorded", async () => rows(`SELECT state FROM decision WHERE id = ${asked.id}`)[0]?.state === "answered", { timeoutMs: 15_000, everyMs: 200, seen: () => says(page) });
     // Its receipt replaces the form (the page's next read then moves the question into the conversation).
+    await until("the card to say the agent has the answer", async () => page.locator(".so-question-told").first().isVisible(), { timeoutMs: 5_000, everyMs: 50, seen: () => says(page) });
+    await shot("task-question-answered");
     await until("the answer form to leave the page", async () => (await card(page).locator("form.decide-inline").count()) === 0, { timeoutMs: 15_000, everyMs: 200, seen: () => says(page) });
     if (!(await same(page)) || !at(page, `/t/${id}`)) throw new Error(`answering the question loaded a page: ${page.url()}`);
     const sent = posts.filter(one => one.startsWith("/d/"));

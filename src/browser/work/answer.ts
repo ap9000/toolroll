@@ -22,7 +22,9 @@ export function answerWork(signal: AbortSignal, deps: AnswerDeps = { fetch: (inp
     const page = to.replace(/\/answer$/, "");
     const leave = (): void => { if (!signal.aborted) deps.load(page); };
     // `new FormData(form)` fires `formdata`, so the shell's key fill adds this tab's key as on any form.
-    const body = new URLSearchParams(new FormData(form) as unknown as Record<string, string>).toString();
+    // The pressed answer's own name and value go with the form, as the browser itself would send them.
+    const pressed = (event as SubmitEvent).submitter;
+    const body = new URLSearchParams(new FormData(form, pressed) as unknown as Record<string, string>).toString();
     deps.fetch(to, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/x-www-form-urlencoded" }, body })
       .then(response => response.text().then(text => ({ response, text })))
       .then(({ response, text }) => {
@@ -32,6 +34,9 @@ export function answerWork(signal: AbortSignal, deps: AnswerDeps = { fetch: (inp
         if (!response.ok || landed !== new URL(page, window.location.href).pathname) { leave(); return; }
         const receipt = new DOMParser().parseFromString(text, "text/html").querySelector(".answered");
         if (!card) { leave(); return; }
+        const told = pressed?.getAttribute("data-answer") ?? null;
+        // The card says so itself when it can; a card that doesn't listen is replaced or removed.
+        if (told !== null && !card.dispatchEvent(new CustomEvent("decision-answered", { detail: told, bubbles: true, cancelable: true }))) return;
         if (receipt) card.replaceChildren(document.importNode(receipt, true)); else card.remove();
       }, leave);
   }, { signal });

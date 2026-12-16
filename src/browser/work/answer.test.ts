@@ -60,6 +60,23 @@ describe.each([asApp])("answering a question in place: $name", form => {
     return started;
   };
 
+  test("the pressed answer and the note are sent, and a card that can say so is told the choice", async () => {
+    const calls: Call[] = [];
+    begin((url, init) => { calls.push({ url, init }); return Promise.resolve(answer("/d/7")); },
+      `<input id="qc"><section data-decision-id="7"><form class="decide-inline" method="post" action="/d/7/answer">` +
+      `<button type="submit" name="choice" value="keep" data-answer="Keep it">Keep it</button>` +
+      `<button type="submit" name="choice" value="drop" data-answer="Drop it">Drop it</button>` +
+      `<textarea name="note">because</textarea></form></section>`);
+    const told: string[] = [];
+    document.querySelector("section")!.addEventListener("decision-answered", event => { event.preventDefault(); told.push((event as CustomEvent<string>).detail); });
+    document.querySelector("form")!.dispatchEvent(new SubmitEvent("submit", { bubbles: true, cancelable: true, submitter: document.querySelector<HTMLElement>("button[value=drop]") }));
+    await flush();
+    expect(new URLSearchParams(String(posts(calls)[0]?.init.body)).getAll("choice")).toEqual(["drop"]);
+    expect(String(posts(calls)[0]?.init.body)).toContain("note=because");
+    expect(told).toEqual(["Drop it"]);
+    expect(document.querySelector("[data-decision-id]")).not.toBeNull();
+  });
+
   test("a successful answer swaps only the card for the receipt; typed input survives", async () => {
     const calls: Call[] = [];
     begin((url, init) => { calls.push({ url, init }); return Promise.resolve(answer("/d/7")); });
