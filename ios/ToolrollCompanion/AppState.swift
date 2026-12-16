@@ -4252,8 +4252,13 @@ extension CompanionAppState {
             try await setListItem("task:" + task, to: operation == .restore ? .normal : operation == .delete ? .deleted : .archived)
             return
         }
-        guard let stamp, !actionInFlight else { throw ApprovalLocalRefusal("Refresh Work and try again.") }
+        guard let stamp else { throw ApprovalLocalRefusal("Refresh Work and try again.") }
         let scope = canvasSession
+        // Rows are swiped faster than one is saved. Each waits its turn.
+        while actionInFlight {
+            try await Task.sleep(for: .milliseconds(50))
+            guard scope == canvasSession else { throw CancellationError() }
+        }
         let result = await runWorkControl(task: task, action: .filing(task: task, stamp: stamp, operation: operation),
                                           confirmMessage: operation == .restore ? "Restored." : operation == .delete ? "Deleted." : "Archived.") { source, key in
             try await source.fileTask(task, stamp: stamp, operation: operation, key: key)

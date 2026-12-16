@@ -760,6 +760,7 @@ struct LeadChatView: View {
                             leadName: chat.chat?.leadName ?? "Lead",
                             onOpenTask: { path = [.task($0)] },
                             onOpenOnMac: { task in handoffTask = task; showOpenOnMac = true },
+                            taskLink: { appState.handoffURL(task: $0) },
                             onRetry: { chat.retry($0) },
                             onEdit: { chat.edit($0) },
                             onRemove: { chat.remove($0) },

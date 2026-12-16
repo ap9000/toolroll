@@ -307,6 +307,12 @@ test("task filing actions need the phone window, current family and a distinct r
   expect(await w.call(phone, "task.delete", fields(4))).toMatchObject({ ok: true });
   expect(store.handle.prepare("SELECT reason FROM task_archive").get()).toEqual({ reason: "Deleted from iPhone" });
   expect(store.getTask(task)?.title).toBe("Later");
+  // Restoring can restart work, so it keeps the write limit; putting away doesn't use it up.
+  for (let n = 5; n < 13; n += 2) {
+    expect(await w.call(phone, "task.restore", fields(n))).toMatchObject({ ok: true });
+    expect(await w.call(phone, "task.archive", fields(n + 1))).toMatchObject({ ok: true });
+  }
+  expect(await codeOf(() => w.call(phone, "task.restore", fields(13)))).toBe("rate_limited");
 });
 
 describe("one terminal approval per writer", () => {
