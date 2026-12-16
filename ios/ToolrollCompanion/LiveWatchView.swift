@@ -191,7 +191,8 @@ struct LiveWatchView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 10) {
                     if let tile = appState.liveFleetTiles.first(where: { $0.runId == run && $0.taskId == taskId }), let steps = tile.planSteps {
-                        PlanProgress(steps, asking: tile.state == "needs-you", startsOpen: false)
+                        PlanProgress(steps, agent: ThreadCard.agentName(tile.provider), asking: tile.state == "needs-you",
+                                     paused: tile.isPaused || appState.isOffline, startsOpen: false)
                             .padding(.horizontal, 14).padding(.vertical, 4).card()
                     }
                     if !helperGroups.isEmpty {

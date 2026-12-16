@@ -138,6 +138,19 @@ func inboxStatusEvidence() throws {
     #expect(result(.stale).workStatus(steps: review) == .neutral)
     #expect(result(.unreadable).workStatus(steps: review) == .neutral)
     #expect(result(.other).workStatus(steps: review) == .neutral)
+
+    #expect(ThreadCard.agentName("codex") == "Codex")
+    #expect(ThreadCard.agentName("unknown-model-v1") == nil)
+    let checks = ToolrollCompanionCore.StepCard(key: .checks, label: "Checks", state: .done, mark: .done, sentence: "", needsYou: false, inChain: true)
+    #expect(checks.stage(check: result(.failed).checkIssue(review), paused: true, offline: true) == .failed)
+    #expect(checks.stage(check: .stale, paused: false, offline: false) == .unavailable)
+    #expect(checks.stage(check: nil, paused: false, offline: false) == .finished)
+    let skipped = ToolrollCompanionCore.StepCard(key: .approve, label: "Approval", state: .skipped, mark: .skipped, sentence: "", needsYou: false, inChain: true)
+    #expect(skipped.stage(check: nil, paused: true, offline: true) == .skipped)
+    let build = try #require(running.cards?.first { $0.key == .build })
+    #expect(build.stage(check: .failed, paused: false, offline: false) == .current)
+    #expect(build.stage(check: nil, paused: true, offline: false) == .paused)
+    #expect(build.stage(check: nil, paused: false, offline: true) == .offline)
 }
 
 @Test("Live and demo check summaries need a completed check, and a failure wins over a cached pass")

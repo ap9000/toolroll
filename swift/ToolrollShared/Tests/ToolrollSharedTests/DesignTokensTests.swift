@@ -29,6 +29,16 @@ import ToolrollSharedUI
             let a = light(text), b = light(fill)
             return max(a, b) / min(a, b)
         }
+        let question = DesignTokens.surfaceQuestion
+        #expect(contrast(.primary, question) >= 4.5)
+        let background = question.resolve(in: env)
+        let ink = Color.primary.resolve(in: env)
+        func composite(_ text: Float, _ fill: Float) -> Double {
+            Double(text * 0.74 + fill * 0.26)
+        }
+        let muted = Color(.sRGB, red: composite(ink.red, background.red), green: composite(ink.green, background.green),
+                          blue: composite(ink.blue, background.blue))
+        #expect(contrast(muted, question) >= 4.5)
         for theme in Theme.allCases {
             let colors = theme.colors
             let accent = AppearancePreference(theme: theme.rawValue).action

@@ -343,6 +343,26 @@ public struct StepCard: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+public extension StepCard {
+    enum Stage: Equatable, Sendable {
+        case finished, current, paused, offline, waiting, skipped, failed, unavailable, pending
+    }
+
+    /// A check failure can arrive before an older stage snapshot is replaced.
+    func stage(check: WorkCheck?, paused: Bool, offline: Bool) -> Stage {
+        if key == .checks, check == .failed { return .failed }
+        if key == .checks, check != nil { return .unavailable }
+        if mark == .stuck { return .failed }
+        if state == .skipped || mark == .skipped { return .skipped }
+        if state == .done { return .finished }
+        guard state == .current || state == .stuck || mark == .live else { return .pending }
+        if offline { return .offline }
+        if paused { return .paused }
+        if needsYou || mark == .wait || mark == .needs { return .waiting }
+        return .current
+    }
+}
+
 public struct TaskMessage: Codable, Equatable, Sendable {
     public let answer: Bool
     public let text: String

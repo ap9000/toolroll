@@ -308,7 +308,7 @@ private struct LiveFleetCard: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             if let plan = tile.current?.plan, !plan.items.isEmpty {
-                LivePlanDisclosure(checklist: plan)
+                LivePlanDisclosure(checklist: plan, provider: tile.provider, paused: isPaused, asking: tile.isNeedsYou)
             }
             HStack(spacing: 8) {
                 if let helpers = tile.subagentCount, helpers > 0 {
@@ -447,10 +447,14 @@ private struct FleetStatus: View {
 
 struct LivePlanDisclosure: View {
     let checklist: OverviewChecklist
+    var provider: String?
+    var paused = false
     var asking = false
     var startsOpen = false
 
     var body: some View {
-        PlanProgress(checklist.items.map { PlanProgress.Step(text: $0.text, status: $0.status) }, asking: asking, startsOpen: startsOpen)
+        let agent = AgentChatProvider(rawValue: provider?.lowercased() ?? "")
+        PlanProgress(checklist.items.map { PlanProgress.Step(text: $0.text, status: $0.status) },
+                     agent: agent.isBuiltIn ? agent.displayName : nil, asking: asking, paused: paused, startsOpen: startsOpen)
     }
 }

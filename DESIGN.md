@@ -173,6 +173,14 @@ Use the system sheet radius. Groups use 10 on Mac and older iOS, system groups o
 
 Each of the four active status glyphs is drawn as a symbol inside a small filled circle using tokens from `design/tokens.json`; idle shows no glyph. Show static marks with reduced motion. Agent presence uses a 16pt provider mark with a six-point activity ring or the first letter in the TUI. People use 20pt initials. Preserve the actual check outcome when marking a task complete.
 
+### Task progress
+
+- **Status** describes the task now. Use one filled status circle beside the headline. When the agent needs an answer, put the question badge on its face in the soft yellow `surface.question` card. Lead with the question, keep the task title secondary and hide the stages.
+- **Stages** show the actual path through Plan, Approval, Build, Checks and Review. Mark finished stages with bare checks, bold the current stage and name failures, pauses, skipped stages and offline data. Open the line for notes. Stack it when space is tight.
+- **Steps** are the agent’s reported checklist. Use secondary checkmarks, a tint ring for the current step, a question badge while asking and dots for upcoming steps. Keep progress in tint, with yellow for a question. While waiting, show the paused step and count in one row that opens the list.
+
+Reserve green for checks that passed or a finished job. Finishing an individual stage or step says nothing about the result of the checks.
+
 ## Motion, sound and haptics
 
 | Token | Duration | Curve and use |
@@ -219,7 +227,7 @@ Show measured cost or say it was unmeasured. Never sum missing prices as $0. Sho
 | Empty state | ContentUnavailableView | ContentUnavailableView | KEmpty with one action | Quiet line and key hint |
 | Search | Searchable sidebar and palette | Search tab | Palette and search page | Filter and palette |
 
-Use one icon family with consistent strokes on a 24-unit web grid. Use SF Symbols on Apple and the TUI’s character set in the terminal. Show a recommendation without making it a primary action.
+Use one icon family with consistent strokes on a 24-unit web grid. Use SF Symbols on Apple and the TUI’s character set in the terminal. On a task question, fill the recommended answer and label it Recommended. Keep the consequence and any irreversible confirmation visible. Elsewhere a recommendation alone does not make a primary action.
 
 ### Fields, approvals and overlays
 
