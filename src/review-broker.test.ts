@@ -1053,6 +1053,12 @@ describe("Slice 3: derived invariants, proposal-only closure, custody & incremen
     expect(held(false)).toEqual([]);
     expect(held(true)).toEqual([`${left} Check that yourself, then accept it.`]);
 
+    // The independent final review agreeing doesn't erase what the first left to a person.
+    store.handle.prepare("DELETE FROM review_pass WHERE source_run = ? AND pass_kind = 'final'").run(unresRunId);
+    store.handle.prepare(`INSERT INTO review_pass (source_run, task_id, repo, pass_kind, pass_mode, state, base_head, reviewed_head, scope_digest, queued_at, finished_at)
+      VALUES (?, 't-b3-unres', ?, 'final', 'full', 'reviewed', ?, ?, ?, ?, ?)`).run(unresRunId, repo.dir, baseSha, head1, unresScope, at(5).toISOString(), at(5).toISOString());
+    expect(candidateReviewStanding(store, unresRunId, head1, unresScope)).toMatchObject({ passed: true, unconfirmed: left });
+
     // Case 2b: the same answer about a protected path is never left open.
     const { runId: guardRunId, scopeDigest: guardScope } = setupTaskRun("t-b3-guard", head1, patch1, 5);
     const rGuard = await buildReviewPass(store, {

@@ -57,6 +57,8 @@ export type SrtTerms = {
   keychain?: boolean;
   /** macOS: a project check's launch, whose Chromium may register and reach its own service (SEATBELT_CHROMIUM). */
   browser?: boolean;
+  /** macOS: the launch may run a database server of its own (SEATBELT_LOCAL_DATABASE). */
+  localDatabase?: boolean;
   network: { kind: "open" } | { kind: "proxy"; httpPort: number; socksPort?: number; token?: string; localServices: boolean; unixSockets: string[]; listenPort?: number };
 };
 
@@ -338,6 +340,16 @@ export const SEATBELT_CHROMIUM = [
   "(allow mach-register mach-lookup (global-name-regex #\"^org\\.chromium\\.Chromium\\.MachPortRendezvousServer\\.[0-9]+$\"))",
 ].join("\n");
 
+/**
+ * A database server of the launch's own, in Fast mode only (agent-fence.ts ownToolsInFastMode): Postgres won't start
+ * without one small System V shared memory block and its semaphores. macOS can't limit these to blocks the launch made,
+ * so the residual (blocks this account's other programs made) is written up in SECURITY.md.
+ */
+export const SEATBELT_LOCAL_DATABASE = [
+  "; Toolroll: System V shared memory and semaphores, for a database server the launch starts",
+  "(allow ipc-sysv-shm ipc-sysv-sem)",
+].join("\n");
+
 /** Whether a read deny covers the launch's own terminal devices (/dev/ptmx, /dev/ttys*): then it gets none. */
 function deniesTerminals(deny: string): boolean {
   const glob = deny.search(/[*?[]/);
@@ -375,7 +387,7 @@ export function seatbeltRulesFor(terms: SrtTerms): string {
   }
   const allDenied = [...terms.readConfig.denyOnly, ...terms.readConfig.literalDenyOnly ?? []].map(one => typeof one === "string" ? one : String(one));
   const denied = allDenied.some(one => deniesTerminals(one));
-  return [...listener, ...denied ? [] : [SEATBELT_PTY], ...terms.browser === true ? [SEATBELT_CHROMIUM] : [], SEATBELT_NO_OTHER_TERMINAL,
+  return [...listener, ...denied ? [] : [SEATBELT_PTY], ...terms.browser === true ? [SEATBELT_CHROMIUM] : [], ...terms.localDatabase === true ? [SEATBELT_LOCAL_DATABASE] : [], SEATBELT_NO_OTHER_TERMINAL,
     ...seatbeltUnixSocketDenies(allDenied),
     ...terms.keychain === true ? [] : [SEATBELT_NO_KEYCHAIN]].join("\n");
 }

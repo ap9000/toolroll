@@ -182,7 +182,11 @@ describe("buildHandoffBrief & renderHandoffBrief (v2)", () => {
     // Plain words that only look like a credential stay; a real one is masked where it stands.
     const wordsOf = (objective: string) => buildHandoffBrief({ userWords: null, objective, mode: "build" }).objective;
     for (const plain of ["If there is none, add a basic checkout page with a total.", "Every list must pass: each item shows its price.", "Explain the bearer identity and the remote-oauth: OAuth step."]) expect(wordsOf(plain)).toBe(plain);
-    expect(wordsOf("Call it with Authorization: Bearer abcdefghij1234 and retry")).toBe("Call it with Authorization: Bearer [hidden] and retry");
+    expect(wordsOf("Call it with Authorization: Bearer abcdefghij1234 and retry")).toBe("Call it with Authorization: [hidden]");
+    expect(wordsOf('Send Authorization: Digest username="bob", response="opensesame"')).toBe("Send Authorization: [hidden]");
+    expect(wordsOf("Set password=\"two plain words\" then token=opensesame and run")).toBe("Set password=[hidden] then token=[hidden] and run");
+    expect(wordsOf("Cookie: session=opensesame; theme=dark")).toBe("Cookie: [hidden]");
+    expect(wordsOf("The password: opensesame works")).toBe("The password: [hidden] works");
     expect(wordsOf("Set DB_PASSWORD=hunter2 before npm start")).toBe("Set DB_PASSWORD=[hidden] before npm start");
     expect(wordsOf("Fetch https://host/x?token=opensesame now")).toBe("Fetch https://host/x?token=[hidden] now");
     for (const secret of ["fetch https://bob:swordfish@host/x now", "use sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789 here", "-----BEGIN PRIVATE KEY-----"]) expect(wordsOf(secret)).toBe("[a line was hidden]");

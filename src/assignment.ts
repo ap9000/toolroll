@@ -626,6 +626,8 @@ function acknowledgeCurrent(store: Store, current: AssignmentSnapshot, receiptDi
     if (blockers.length > 0) return { ok: false, reason: "not-ready", message: blockers.map(one => one.message).join(" ") };
     const standing = olderStoreSafe(() => candidateReviewStanding(store, receipt.runId, receipt.head, receipt.scopeDigest), null);
     if (standing !== null) {
+      // A requirement the review left to a person is answered by a person: never by the lead, a coordinator or an API run.
+      if (person === null && standing.unconfirmed !== null) return { ok: false, reason: "person-required", message: `${standing.unconfirmed} A person checks that and accepts it.` };
       const standingBlockers = reviewStandingBlockers(standing, { report: receipt.completionKind === "research-report" });
       if (standingBlockers.length > 0) return { ok: false, reason: "not-ready", message: standingBlockers.map(one => one.message).join(" ") };
     }

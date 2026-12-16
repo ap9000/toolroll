@@ -169,8 +169,9 @@ Known limits:
   their own.
 - On a Mac, a project's checks may register and look up one macOS service
   name pattern so Playwright's Chromium headless shell can start sandboxed:
-  `org.chromium.Chromium.MachPortRendezvousServer.<pid>` (builds and tool
-  servers can't). A flow's "Run a script" zone gets the same rule, and
+  `org.chromium.Chromium.MachPortRendezvousServer.<pid>`. A build's agent
+  gets the same rule in Fast mode only, to look at what it made; a build in
+  Secure mode and tool servers can't. A flow's "Run a script" zone gets the same rule, and
   nothing more, only when the zone says it starts a browser and a person
   approved browser use for the flow with their own password (`toolroll flows
   browser <flow> on`; a lead's or remote run's token can't); changing the
@@ -188,6 +189,12 @@ Known limits:
   was found, but there is no guarantee beyond that, so treat it as
   cross-launch messaging and denial of service you accept by running browser
   checks sandboxed.
+- On a Mac in Fast mode, a build's agent and the commands that check its work
+  may use System V shared memory and semaphores, so a Postgres of their own
+  can start. macOS can't limit them to blocks the build made: a hostile build
+  could attach to or remove a block another of your programs made. A Postgres
+  you run keeps only a small lock there, not its data, but removing it could
+  stop that server. Secure mode refuses both.
 - On a Mac, a build's agent can reach the keychain's services (securityd):
   Claude Code signs in from the keychain. The sandbox runtime allows that to
   every sandboxed process (anthropics/sandbox-runtime#755), so a build's

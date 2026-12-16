@@ -598,9 +598,12 @@ export type FenceGrants = { readOnly: string[]; readable: string[]; lookup: stri
    * its environment, invoke.ts keychainSignIns), never a tool server's (serverGrantsOf). */
   keychain?: true;
   /** macOS: a project check's launch, or a flow script zone's with approved browser use, whose Chromium may start
-   * (sandbox-runtime.ts SEATBELT_CHROMIUM). Only fenceFor sets it: always for kind "check", for kind "flow" only when
-   * its caller proved the approval (flow-browser.ts). */
+   * (sandbox-runtime.ts SEATBELT_CHROMIUM). fenceFor sets it: always for kind "check", for kind "flow" only when
+   * its caller proved the approval (flow-browser.ts). A build's launch gets it in Fast mode only (ownToolsInFastMode). */
   browser?: true;
+  /** macOS: a database server of the launch's own may start (sandbox-runtime.ts SEATBELT_LOCAL_DATABASE). Fast mode only
+   * (ownToolsInFastMode). */
+  localDatabase?: true;
   /** A `sign-ins` check's exact sign-in files, read again inside the home denies (check-access.ts, signInGrants). */
   signIns?: SignInGrants;
   /** Never written, wherever the launch writes (homeWriteDenies): what runs for the operator next or signs them in. */
@@ -1367,6 +1370,7 @@ export function srtTermsOf(fence: readonly string[], grants: FenceGrants = NO_GR
     writeConfig: { allowOnly: [...new Set(allowOnly)].filter(path => path === "/" || !isProtected(path.replace(/\*$/, ""))).sort(), denyWithinAllow: [...denyWrite].sort() },
     allowMachLookup: [...grants.machLookup ?? [], ...grants.signIns?.mach ?? []],
     ...(grants.browser === true ? { browser: true } : {}),
+    ...(grants.localDatabase === true ? { localDatabase: true } : {}),
     ...(grants.keychain === true ? { keychain: true } : {}),
     network: network === undefined || network.mode === "open" ? { kind: "open" } : {
       kind: "proxy", ...(network.listenPort === undefined ? {} : { listenPort: network.listenPort }), httpPort: network.proxyPort, ...(network.brokerPorts[0] === undefined ? {} : { socksPort: network.brokerPorts[0] }),
@@ -1814,12 +1818,16 @@ export function homeWriteDenies(home: string, binding: WorktreeBinding | null, p
   return [...new Set([...paths, ...git].flatMap(path => [path, resolvedPath(path)]))].sort();
 }
 
+/** In Fast mode a builder, and the commands that check its work, can run what proves it: a browser to look at a page and
+ * a database server of their own to try a change on. A Secure launch, a planner, a reviewer and a tool server never do. */
+export const ownToolsInFastMode = (grants: FenceGrants): FenceGrants => ({ ...grants, browser: true, localDatabase: true });
+
 /** A tool server's grants from its build's: never the agent's network or write allowlist (a server keeps its own state
  * where it always has), and never the build's own checkout or launch folder read back (nothing a build wrote loads in a
  * process that holds a tool's secrets). */
 export function serverGrantsOf(grants: FenceGrants): FenceGrants {
   // Never the agent's own Codex home either (its sign-in copy and sessions: runFolders.alsoOwn).
-  const { network: _agentOnly, writes: _agentWrites, keychain: _agentKeychain, browser: _checkOnly, ...rest } = grants;
+  const { network: _agentOnly, writes: _agentWrites, keychain: _agentKeychain, browser: _checkOnly, localDatabase: _fastOnly, ...rest } = grants;
   return {
     ...rest,
     ...(rest.pool === undefined ? {} : { pool: { ...rest.pool, own: null } }),

@@ -2191,7 +2191,7 @@ export function candidateReviewStanding(
     finalRetriesExhausted,
     mismatchReason,
     unreadable,
-    unconfirmed: unconfirmedOf(finalPass?.state === "reviewed" ? finalPass : primary),
+    unconfirmed: [unconfirmedOf(primary), unconfirmedOf(finalPass)].filter(one => one !== null).join(" ") || null,
     passed,
   };
 }

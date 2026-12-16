@@ -22,6 +22,9 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
   while something is left to you, and an uncertain answer about a protected file still holds the result.
 - **The agent gets your request whole.** A handoff could hide an entire line because a phrase like "a basic checkout" looked
   like a password. Now only the secret itself is masked.
+- **In Fast mode on a Mac, a build can prove its own work.** The sandbox stopped it from opening a browser to look at a page, and
+  from starting a Postgres of its own to try a database change. Both now work for the build and for the checks that judge it.
+  Secure mode still refuses them.
 - A finished plan's history said it "stopped unexpectedly". It says the plan was written. Agents without a to-do tool no longer
   look for one or report it missing.
 
