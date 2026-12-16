@@ -267,6 +267,19 @@ describe("chat.proposal.confirm and dismiss", () => {
     expect(shown.lines.length).toBeGreaterThan(0);
   });
 
+  test("a one-tap card whose full words don't fit offers no tap: its short lines don't name every file", () => {
+    const phone = pairPhone("dev-a"), chat = harness();
+    const ownsPaths = Array.from({ length: 80 }, (_, n) => `src/a/long/folder/name/number-${n}.ts`);
+    const terms = { title: "Compare totals", goal: "Include refunds", repo: REPO };
+    const fits = card("task", { ...terms, handoffIntent: { boundaries: { ownsPaths: ownsPaths.slice(0, 2) } } });
+    const long = card("task", { ...terms, handoffIntent: { boundaries: { ownsPaths } } });
+    const shown = new Map(cardsOf(chat, phone).map(one => [one.id, one as Shown & { truncated?: true }] as const));
+    expect(shown.get(fits)).toMatchObject({ canConfirm: true });
+    expect(shown.get(fits)?.display?.lines.join(" ")).toContain("number-1.ts");
+    expect(shown.get(long)).toMatchObject({ truncated: true });
+    expect(shown.get(long)?.canConfirm).toBeUndefined();
+  });
+
   test("an approval card settles only on the exact proof: not before, not for another digest, then done everywhere", () => {
     const chat = harness(), phone = pairPhone("dev-a");
     propose(store, { taskId: "t-1", goal: "Tidy the footer.", now: T0 });

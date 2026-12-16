@@ -251,12 +251,14 @@ function boundedCard(card: PhoneCard): PhoneCard {
   const head = { id: card.id, kind: clip(card.kind, READ_LIMITS.kind), label: clip(card.label, READ_LIMITS.label), state: clip(card.state, READ_LIMITS.state),
     task: card.task === null ? null : clip(card.task, READ_LIMITS.task) };
   const unavailable: PhoneCard = { ...head, lines: [], said: null, note: CARD_UNAVAILABLE, truncated: true };
-  // The fuller layout is extra: one too long to show whole is left out (never cut), and the card keeps its own words and
-  // its action. An approval still shows its exact, full terms before anything is signed.
+  // A layout too long to show whole is left out, never cut. An approval keeps its action: its sheet shows the exact, full
+  // terms before anything is signed. A card confirmed by one tap has no such sheet, and its own lines can say less than
+  // the layout does, so it loses its action instead.
   const wanted = card.display;
   const display = wanted !== undefined && wanted.title.length <= CARD_LINE_CHARS && (wanted.context?.length ?? 0) <= CARD_LINE_CHARS
     && wanted.lines.length <= CARD_LINES && wanted.lines.every(line => line.length <= CARD_LINE_CHARS) ? wanted : undefined;
-  const cut = card.kind.length > READ_LIMITS.kind || card.label.length > READ_LIMITS.label || card.state.length > READ_LIMITS.state
+  const oneTap = card.canConfirm === true;
+  const cut = (oneTap && wanted !== undefined && display === undefined) || card.kind.length > READ_LIMITS.kind || card.label.length > READ_LIMITS.label || card.state.length > READ_LIMITS.state
     || (card.task?.length ?? 0) > READ_LIMITS.task || card.lines.length > CARD_LINES || card.lines.some(line => line.length > (card.direct ? 4000 : CARD_LINE_CHARS))
     || (card.said?.length ?? 0) > CARD_WORDS_CHARS || (card.note?.length ?? 0) > CARD_WORDS_CHARS;
   const actionLabel = typeof card.actionLabel === "string" && card.actionLabel.trim() !== "" ? clip(card.actionLabel.trim(), 60) : undefined;
@@ -274,7 +276,7 @@ function boundedCard(card: PhoneCard): PhoneCard {
         && (card.act.kind !== "accept" || card.act.receiptDigest.length <= 128) ? { act: card.act } : {}),
       ...(card.unlock === true && card.canConfirm === true ? { unlock: true as const } : {}) };
   if (bytesOf(bounded) <= READ_LIMITS.cardBytes) return bounded;
-  if (bounded.display === undefined) return unavailable;
+  if (bounded.display === undefined || oneTap) return unavailable;
   const { display: _extra, ...plain } = bounded;
   return bytesOf(plain) <= READ_LIMITS.cardBytes ? plain : unavailable;
 }
