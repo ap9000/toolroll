@@ -259,7 +259,11 @@ extension View {
     }
 
     func workspaceBackground() -> some View {
-        background { if ToolrollPalette.isThemed { ToolrollPalette.ground } }
+        background { if ToolrollPalette.isThemed { ToolrollPalette.ground.ignoresSafeArea() } }
+    }
+
+    func workspaceStrip(_ color: Color) -> some View {
+        background(color, ignoresSafeAreaEdges: [])
     }
 
     func workspaceList() -> some View {

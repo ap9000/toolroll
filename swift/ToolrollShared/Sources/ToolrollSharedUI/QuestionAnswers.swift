@@ -25,15 +25,18 @@ public struct QuestionAnswers: View {
     let options: [Option]
     let note: Binding<String>?
     let busy: Bool
+    let direct: Bool
+    @Environment(\.self) private var env
     let save: (String) -> Void
     @State private var selected: String?
     @State private var closed = false
     @FocusState private var focused: Bool
 
-    public init(_ options: [Option], note: Binding<String>? = nil, busy: Bool = false, save: @escaping (String) -> Void) {
+    public init(_ options: [Option], note: Binding<String>? = nil, busy: Bool = false, direct: Bool = false, save: @escaping (String) -> Void) {
         self.options = options
         self.note = note
         self.busy = busy
+        self.direct = direct
         self.save = save
     }
 
@@ -44,28 +47,32 @@ public struct QuestionAnswers: View {
             let choice = options.first { $0.id == selected }
             VStack(alignment: .leading, spacing: 8) {
                 ForEach(Array(options.enumerated()), id: \.element.id) { index, option in
-                    Button {
-                        selected = option.id
-                        focused = true
-                    } label: {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text("\(index + 1).").monospacedDigit().foregroundStyle(.secondary)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(verbatim: option.label).font(.headline)
-                                if option.recommended { Text("Recommended").font(.caption) }
-                                if !option.detail.isEmpty { Text(verbatim: option.detail).font(.callout).foregroundStyle(.secondary) }
-                                if option.irreversible { Text("Can’t be undone").font(.callout.bold()) }
+                    if direct {
+                        answerButton(option)
+                    } else {
+                        Button {
+                            selected = option.id
+                            focused = true
+                        } label: {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text("\(index + 1).").monospacedDigit().foregroundStyle(.secondary)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(verbatim: option.label).font(.headline)
+                                    if option.recommended { Text("Recommended").font(.caption) }
+                                    if !option.detail.isEmpty { Text(verbatim: option.detail).font(.callout).foregroundStyle(.secondary) }
+                                    if option.irreversible { Text("Can’t be undone").font(.callout.bold()) }
+                                }
+                                .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 0)
+                                if option.id == selected { Image(systemName: "checkmark").foregroundStyle(.tint) }
                             }
-                            .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 0)
-                            if option.id == selected { Image(systemName: "checkmark").foregroundStyle(.tint) }
+                            .multilineTextAlignment(.leading)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                         }
-                        .multilineTextAlignment(.leading)
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
+                        .accessibilityAddTraits(option.id == selected ? .isSelected : [])
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityAddTraits(option.id == selected ? .isSelected : [])
                 }
             }
             .focusable()
@@ -73,7 +80,7 @@ public struct QuestionAnswers: View {
             .onAppear { focused = true }
             .onKeyPress(phases: .down) { key in
                 guard key.modifiers.intersection([.command, .control, .option, .shift]).isEmpty else { return .ignored }
-                if key.key == .escape { closed = true; return .handled }
+                if key.key == .escape { selected = nil; closed = !direct; return .handled }
                 if let digit = Int(key.characters), (1...9).contains(digit), digit <= options.count {
                     selected = options[digit - 1].id
                     return .handled
@@ -84,18 +91,65 @@ public struct QuestionAnswers: View {
                 }
                 return .ignored
             }
-            if let note {
-                TextField("Add context for the agent…", text: note, axis: .vertical)
-                    .lineLimit(2...5)
-                    .textFieldStyle(.roundedBorder)
+            if direct {
+                if let note {
+                    TextField("Add a note…", text: note,
+                              prompt: Text("Add a note…").foregroundColor(.primary.opacity(0.74)), axis: .vertical)
+                        .textFieldStyle(.plain)
+                        .accessibilityIdentifier("question.note")
+                        .padding(.horizontal, 16)
+                        .frame(minHeight: 44)
+                }
+            } else {
+                if let note {
+                    TextField("Add context for the agent…", text: note, axis: .vertical)
+                        .lineLimit(2...5)
+                        .textFieldStyle(.roundedBorder)
+                }
+                Button(choice?.open == true ? "Open question" : choice?.irreversible == true ? "Review answer" : "Save & next") {
+                    if let choice { save(choice.id) }
+                }
+                .buttonStyle(ThemeButtonStyle(busy: busy))
+                .disabled(choice == nil)
+                .accessibilityIdentifier("question.submit")
             }
-            Button(choice?.open == true ? "Open question" : choice?.irreversible == true ? "Review answer" : "Save & next") {
-                if let choice { save(choice.id) }
-            }
-            .buttonStyle(ThemeButtonStyle(busy: busy))
-            .disabled(choice == nil)
-            .accessibilityIdentifier("question.submit")
         }
+    }
+
+    /// On the task page each choice submits through the same confirmation and passkey flow.
+    private func answerButton(_ option: Option) -> some View {
+        let colors = env.toolrollThemeColors
+        let accent = env.colorScheme == .dark && env.toolrollButtonAccent == DesignTokens.tintAction
+            ? ToolrollColor.mix(DesignTokens.tintAction, .white, 0.5, in: env) : env.toolrollButtonAccent
+        let pair = colors.buttons.pair(.primary, accent: accent, cell: colors.surfaceCell, in: env)
+        let detail = option.recommended ? "Recommended. " + option.detail : option.detail
+        let primary = options.first(where: \.recommended)?.id ?? options.first?.id
+        return Button {
+            save(option.id)
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Text(verbatim: option.label).font(.headline)
+                    if option.id == selected { Image(systemName: "checkmark") }
+                }
+                if !detail.isEmpty {
+                    Text(verbatim: detail).font(.subheadline)
+                        .foregroundStyle(option.recommended ? pair.text : Color.primary.opacity(0.74))
+                }
+                if option.irreversible { Text("Can’t be undone").font(.callout.bold()) }
+            }
+            .multilineTextAlignment(.leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 16).padding(.vertical, 14)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .foregroundStyle(option.recommended ? pair.text : Color.primary)
+            .background(option.recommended ? pair.fill : DesignTokens.surfaceCell,
+                        in: RoundedRectangle(cornerRadius: DesignTokens.radiusXl))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(option.id == selected ? .isSelected : [])
+        .accessibilityIdentifier(option.id == primary ? "question.submit" : "question.option.\(option.id)")
     }
 }
 

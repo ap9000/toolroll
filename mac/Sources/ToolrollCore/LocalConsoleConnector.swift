@@ -114,7 +114,7 @@ public enum LocalConsoleConnector {
         let databasePath: String
     }
 
-    private struct RedeemPayload: Decodable {
+    struct RedeemPayload: Decodable {
         struct CookieObj: Decodable {
             let name: String
             let value: String
@@ -350,33 +350,12 @@ public enum LocalConsoleConnector {
     }
 
     private static func verifyConsoleHello(socketPath: String, secret: String, expectedPort: Int) -> Bool {
-        let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { return false }
-        defer { Darwin.close(fd) }
+        withSocket(socketPath: socketPath) { fd in
+            verifyHello(fd, secret: secret, expectedPort: expectedPort)
+        } ?? false
+    }
 
-        var timeout = timeval(tv_sec: 3, tv_usec: 0)
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-
-        var addr = sockaddr_un()
-        addr.sun_family = sa_family_t(AF_UNIX)
-        let pathBytes = Array(socketPath.utf8)
-        let maxLen = MemoryLayout.size(ofValue: addr.sun_path) - 1
-        guard pathBytes.count <= maxLen else { return false }
-        withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
-            ptr.withMemoryRebound(to: UInt8.self, capacity: maxLen + 1) { dst in
-                for i in 0..<pathBytes.count { dst[i] = pathBytes[i] }
-                dst[pathBytes.count] = 0
-            }
-        }
-
-        let connectResult = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
-                Darwin.connect(fd, sa, socklen_t(MemoryLayout<sockaddr_un>.size))
-            }
-        }
-        guard connectResult == 0 else { return false }
-
+    static func verifyHello(_ fd: Int32, secret: String, expectedPort: Int, console: LoginConsole? = nil) -> Bool {
         var bytes = [UInt8](repeating: 0, count: 32)
         guard SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess else {
             return false
@@ -392,11 +371,18 @@ public enum LocalConsoleConnector {
               port == expectedPort
         else { return false }
 
+        if let console {
+            var peer: pid_t = 0
+            var size = socklen_t(MemoryLayout.size(ofValue: peer))
+            guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &peer, &size) == 0, peer == console.pid,
+                  obj["pid"] as? Int == Int(peer), obj["build"] as? String == console.build,
+                  obj["database"] as? String == console.target.databasePath else { return false }
+        }
         let key = SymmetricKey(data: Data(secret.utf8))
         return HMAC<SHA256>.isValidAuthenticationCode(proofData, authenticating: Data("socket:\(challenge)".utf8), using: key)
     }
 
-    private static func decodeHex(_ hex: String) -> Data? {
+    static func decodeHex(_ hex: String) -> Data? {
         guard hex.count == 64 else { return nil }
         var out = Data(capacity: 32)
         var idx = hex.startIndex

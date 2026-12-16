@@ -4,6 +4,31 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## Unreleased
+
+## 0.9.189 — 2026-12-15
+
+Answer an agent's question at a glance, sign in on your Mac with Touch ID, and see every agent's plan as it works.
+
+### New
+- **Touch ID on your Mac.** The Mac app signs in with the login Toolroll saved on this Mac, once each time it opens.
+  Anything that gives more access asks again. Without Touch ID, use your Mac password.
+- **Questions lead the task page on iPhone.** The question is the headline, with its choices right below. After you
+  answer, your choice and the plan stay on screen while the agent picks the work up.
+- **Plans and reasons.** Agents say what they plan to do and why, and you watch each step on web, iPhone and Mac.
+- **Grok and other agents** that use Toolroll's lead tools read the same status line you do.
+
+### Changed
+- **One terminal setting per iPhone.** In Settings → Phone → Terminals, choose Off, Watch only or Watch and control for
+  all projects, including new ones. Existing project settings stay in Exceptions.
+- **Stages and steps look different.** Stages are one quiet line. The agent's own steps are a list with its progress.
+
+### Fixed
+- **The Mac app's top bar follows your theme** when a message shows at the top of a page.
+
+### Action needed
+- Update Toolroll and the Mac app together. Phone settings in the new Mac app need Toolroll 0.9.189.
+
 ## 0.9.188 — 2026-12-15
 
 See and steer every agent from a new Threads tab on iPhone, with live progress and clearer cards.

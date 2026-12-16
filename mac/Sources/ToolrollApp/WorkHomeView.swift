@@ -14,6 +14,39 @@ func canStopFromKeyboard() -> Bool {
 }
 
 
+struct LocalSignInStrip: View {
+    let method: String?
+    let authenticate: () -> Void
+    let enterPassword: () -> Void
+
+    private var status: some View {
+        HStack {
+            StatusGlyph(tone: .needs)
+            Text("Toolroll is running. Sign in to continue.").font(.callout)
+        }
+    }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) { status.fixedSize(); Spacer(); passwordLink; signIn }
+            VStack(alignment: .leading, spacing: 8) { status; signIn; passwordLink }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .background(ToolrollPalette.paper)
+    }
+
+    private var signIn: some View {
+        Button(method.map { "Sign in with \($0)" } ?? "Sign in", action: method == nil ? enterPassword : authenticate)
+            .buttonStyle(.borderedProminent).fixedSize()
+    }
+
+    @ViewBuilder private var passwordLink: some View {
+        if method != nil { Button("Use Toolroll password", action: enterPassword).buttonStyle(.link).fixedSize() }
+    }
+}
+
 struct WorkHomeView: View {
     @Bindable var store: WorkbenchStore
     @State private var isComposerDropTargeted = false
@@ -57,7 +90,12 @@ struct WorkHomeView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let notice = store.notice {
+            if store.pendingLocalConsole != nil && !store.isAutoConnectingLocal && store.busyLabel == nil {
+                LocalSignInStrip(method: store.isTouchIDEnabled ? store.touchIDLabel : nil,
+                    authenticate: { Task { await store.signInWithTouchID() } },
+                    enterPassword: { store.isSignInSheetOpen = true })
+                    .disabled(store.signInBusy)
+            } else if let notice = store.notice {
                 noticeBar(notice)
             } else if !store.activeProfile.isDemo && store.client == nil {
                 HStack(spacing: 10) {
@@ -65,11 +103,6 @@ struct WorkHomeView: View {
                         ProgressView()
                             .controlSize(.mini)
                         Text(store.busyLabel ?? "Starting Local Toolroll…")
-                            .font(.system(size: 12))
-                            .foregroundStyle(ToolrollPalette.muted)
-                    } else if store.pendingLocalConsole != nil {
-                        StatusGlyph(tone: .needs)
-                        Text("Local Toolroll is running. Sign in with your password.")
                             .font(.system(size: 12))
                             .foregroundStyle(ToolrollPalette.muted)
                     } else {
@@ -80,40 +113,24 @@ struct WorkHomeView: View {
                     }
                     Spacer()
                     if !store.isAutoConnectingLocal && store.busyLabel == nil {
-                        if store.pendingLocalConsole != nil {
-                            Button {
-                                store.isSignInSheetOpen = true
-                            } label: {
-                                Text("Sign in")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(ToolrollPalette.onSignal)
-                                    .padding(.horizontal, 11)
-                                    .padding(.vertical, 5)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: DesignTokens.radiusMd).fill(ToolrollPalette.signal)
-                                    )
-                            }
-                            .buttonStyle(.plain)
-                        } else {
-                            Button {
-                                Task { await store.startLocalEngine(silent: false) }
-                            } label: {
-                                Text("Start Toolroll")
-                                    .font(.system(size: 11.5, weight: .semibold))
-                                    .foregroundStyle(ToolrollPalette.onSignal)
-                                    .padding(.horizontal, 11)
-                                    .padding(.vertical, 5)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: DesignTokens.radiusMd).fill(ToolrollPalette.signal)
-                                    )
-                            }
-                            .buttonStyle(.plain)
+                        Button {
+                            Task { await store.startLocalEngine(silent: false) }
+                        } label: {
+                            Text("Start Toolroll")
+                                .font(.system(size: 11.5, weight: .semibold))
+                                .foregroundStyle(ToolrollPalette.onSignal)
+                                .padding(.horizontal, 11)
+                                .padding(.vertical, 5)
+                                .background(
+                                    RoundedRectangle(cornerRadius: DesignTokens.radiusMd).fill(ToolrollPalette.signal)
+                                )
                         }
+                        .buttonStyle(.plain)
                     }
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
-                .background(ToolrollPalette.paper)
+                .workspaceStrip(ToolrollPalette.paper)
             }
 
             if store.showLeadConversation, let past = store.pastLeadChat {
@@ -477,7 +494,7 @@ struct WorkHomeView: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 8)
-        .background(ToolrollPalette.raised)
+        .workspaceStrip(ToolrollPalette.raised)
     }
 
     private var discoveredReposHomeCard: some View {

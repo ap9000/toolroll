@@ -55,7 +55,12 @@ computer where your projects are; queued work resumes.
 passwords in a row lock a name. Wait, or restart Toolroll to clear
 it. **Audit log** (filter Sign-ins) shows the attempts.
 
-**Forgot your password.** On the computer running Toolroll, your first
+**Forgot your password.** On the Mac running Toolroll, open the Mac app and
+choose **Sign in with Touch ID** or **Sign in with your Mac password**.
+The app uses the login saved by `toolroll up`. If Toolroll refuses that
+login, enter your current Toolroll password.
+
+On the computer running Toolroll, your first
 password is saved in `~/.config/toolroll/.toolroll-secrets/up-login.txt`
 until you change it (the sign-in page, opened on that computer, shows the
 exact path). Changed it and forgot? Run `toolroll password reset` in a

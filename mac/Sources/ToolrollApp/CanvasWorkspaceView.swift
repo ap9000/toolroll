@@ -59,7 +59,7 @@ public struct CanvasWorkspaceView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(ToolrollPalette.raised)
+                .workspaceStrip(ToolrollPalette.raised)
             }
 
             GeometryReader { geo in

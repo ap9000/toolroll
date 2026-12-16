@@ -39,7 +39,8 @@ export function phoneTerminal(store: Store, clock = () => new Date()) {
       write(s) { input.push(s); }, resize() {}, kill() {},
     }),
   });
-  const runtime = { store, clock, liveCeiling: () => ({ repos: [repo, other], roots: [] }), consoleProjects: () => [repo, other],
+  const projects = [repo, other];
+  const runtime = { store, clock, liveCeiling: () => ({ repos: projects, roots: [] }), consoleProjects: () => projects,
     codingActorAllowed: () => true, codingProjectAllowed: () => true, visible: () => true } as unknown as ServerRuntime;
   const access = terminalAccess(runtime, host);
   const handlers = { host, access, store, label: () => "Test" };
@@ -52,6 +53,6 @@ export function phoneTerminal(store: Store, clock = () => new Date()) {
     access.change(p, { project: a.id, principal: a.principal, device: p.deviceId, revision: a.revision, before: a.level,
       previousRelay: a.relay, level, relay }, wider => !wider || confirm);
   }
-  return { handlers, host, repo, other, input, output: (s: string) => output(s), hook, exits, enable, change, project,
+  return { handlers, host, repo, other, projects, input, output: (s: string) => output(s), hook, exits, enable, change, project,
     stop: async () => { for (const end of exits.splice(0)) end(); await host.stop(); } };
 }

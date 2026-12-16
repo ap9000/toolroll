@@ -2,7 +2,7 @@ import XCTest
 
 /// Live end-to-end iPhone interactive terminal journey against a disposable fixture Mac
 /// (`scripts/companion-e2e-macs.mjs` + `--soft-passkey`, default-on `terminals.v1`).
-/// Exercises real Noise transport, real Mac PTY, real Settings → Phone → Terminal access grants,
+/// Exercises real Noise transport, real Mac PTY, real Settings → Phone → Terminals grants,
 /// WebAuthn verification, single-writer fencing, and reconnect recovery without touching any personal workspace.
 @MainActor
 final class PhoneTerminalJourneyUITests: JourneyCase {
@@ -108,7 +108,7 @@ final class PhoneTerminalJourneyUITests: JourneyCase {
         let terminalID = try onMac {
             try await console.signIn()
             let initial = try await console.terminalAccessRows()
-            XCTAssertTrue(initial.enabled, "Settings -> Phone -> Terminal access must be enabled locally")
+            XCTAssertTrue(initial.enabled, "Settings -> Phone -> Terminals must be enabled locally")
             XCTAssertFalse(initial.rows.isEmpty, "Paired phone must appear in Terminal access")
             XCTAssertEqual(initial.rows.first?.before, "off", "Default terminal access must be Off")
             // Widening without password must be rejected (403).
@@ -133,7 +133,7 @@ final class PhoneTerminalJourneyUITests: JourneyCase {
         // First verify Off state on the phone.
         launchPaired()
         openForYouTerminals()
-        waitFor("Allow terminal access in Settings → Phone on Studio A.", timeout: 20)
+        waitFor("Turn on Terminals in Settings → Phone on Studio A.", timeout: 20)
         shot("live-00-access-off-light")
 
         // Grant Watch-only first -> phone can watch the live shell, shows Read-only, and offers NO Take control button.
@@ -152,7 +152,7 @@ final class PhoneTerminalJourneyUITests: JourneyCase {
         XCTAssertFalse(app.buttons["terminal.takeControl"].exists, "Watch-only must not offer Take control")
         XCTAssertFalse(app.keyboards.firstMatch.exists, "Watch-only must keep keyboard closed")
 
-        // Upgrade to Watch and control via Settings -> Phone -> Terminal access (with password).
+        // Upgrade to Watch and control via Settings -> Phone -> Terminals (with password).
         try onMac {
             let status = try await console.setTerminalAccess(level: "control", includePassword: true)
             XCTAssertEqual(status, 200, "Granting Watch and control with password should succeed")

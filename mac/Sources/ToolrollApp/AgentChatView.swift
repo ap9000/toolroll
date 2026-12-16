@@ -139,7 +139,7 @@ public struct AgentChatView: View {
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 8)
-                .background(ToolrollPalette.raised)
+                .workspaceStrip(ToolrollPalette.raised)
                 HairlineDivider()
             }
 
@@ -483,7 +483,7 @@ public struct AgentChatView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 7)
-        .background(ToolrollPalette.raised)
+        .workspaceStrip(ToolrollPalette.raised)
     }
 
     private func gitRepairBanner(_ errorText: String) -> some View {
@@ -504,7 +504,7 @@ public struct AgentChatView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .background(ToolrollPalette.warning.opacity(0.10))
+        .workspaceStrip(ToolrollPalette.warning.opacity(0.10))
     }
 
     private var mainDirtyBanner: some View {
@@ -534,7 +534,7 @@ public struct AgentChatView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 7)
-        .background(ToolrollPalette.raised)
+        .workspaceStrip(ToolrollPalette.raised)
     }
 
     private func shipStatusBanner(_ ship: DirectChatShipSummary) -> some View {

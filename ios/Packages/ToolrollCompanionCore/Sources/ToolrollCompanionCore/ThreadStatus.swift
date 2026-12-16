@@ -105,12 +105,23 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
         }
     }
 
+    public static func agentName(_ provider: String?) -> String? {
+        switch provider?.lowercased() {
+        case "codex": "Codex"
+        case "claude": "Claude"
+        case "gemini": "Gemini"
+        case "openrouter": "OpenRouter"
+        case "pi": "Pi"
+        case "lead": "Lead"
+        default: nil
+        }
+    }
+
     public init(_ row: WorkRow, tile: LiveFleetTile?) {
         id = .task(row.id)
         title = row.title
         let kind = row.kind
-        let known = ["codex": "Codex", "claude": "Claude", "gemini": "Gemini", "openrouter": "OpenRouter"]
-        agent = row.threadAgent ?? known[tile?.provider.lowercased() ?? ""] ?? "Agent"
+        agent = row.threadAgent ?? Self.agentName(tile?.provider) ?? "Agent"
         // The fleet and work reads can land in either order. A newer answer from the
         // same run supersedes "Running", never a decision already on the work row.
         if kind == .running, let tile {

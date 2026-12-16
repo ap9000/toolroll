@@ -15,6 +15,7 @@ public enum DesignTokens {
     public static let faceClaude = asset("faceClaude", light: 0xb4532f, dark: 0xb4532f)
     public static let faceGemini = asset("faceGemini", light: 0x5b42b6, dark: 0x7054c6)
     public static let messageSent = asset("messageSent", light: 0xd6e8ff, dark: 0x16375c)
+    public static let surfaceQuestion = asset("surfaceQuestion", light: 0xfff6d6, dark: 0x2d2714)
     #if os(macOS)
     public static let surfaceWindow = Color(nsColor: .windowBackgroundColor)
     #else

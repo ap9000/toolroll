@@ -63,6 +63,8 @@ public enum ClientTransport: Sendable, Equatable {
 public actor ToolrollClient {
     public private(set) var transport: ClientTransport
     private var pinnedInstall: String?
+    private var savedLogin: SavedLogin?
+    private var renewal: Task<Bool, Never>?
     private enum SetupAttachment { case pending, consumed }
     private var setupTerminals: [String: SetupAttachment] = [:]
     private var terminalRepositories: [String: String] = [:]
@@ -83,7 +85,8 @@ public actor ToolrollClient {
         self.decoder = JSONDecoder()
     }
 
-    public init(localSession: LocalSessionCredentials, session: URLSession = .shared) {
+    public init(localSession: LocalSessionCredentials, session: URLSession = .shared, savedLogin: SavedLogin? = nil) {
+        self.savedLogin = savedLogin
         self.transport = .localSession(localSession)
         self.pinnedInstall = Self.installPath(localSession.databasePath)
         self.session = session
@@ -183,26 +186,37 @@ public actor ToolrollClient {
         return try await send(request, as: AppearancePreference.self)
     }
 
-    func send<T: Decodable>(_ request: URLRequest, as type: T.Type, allowRedirects: Bool = true) async throws -> T {
+    private func formResponse(_ request: URLRequest, fields: [(String, String)],
+                              delegate: (any URLSessionTaskDelegate)? = nil) async throws -> (Data, URLResponse) {
+        if let ticket = fields.first(where: {
+            ($0.0 == "password" || $0.0 == "token") && $0.1.hasPrefix(SavedLogin.prefix)
+        })?.1 {
+            guard case .localSession(let local) = transport, let savedLogin else { throw LoginConsole.failed }
+            return try await savedLogin.submit(request, fields: fields, ticket: ticket, session: local)
+        }
+        do {
+            let result = try await session.data(for: request, delegate: delegate)
+            if (result.1 as? HTTPURLResponse)?.statusCode == 401, case .localSession(let local) = transport,
+               request.value(forHTTPHeaderField: "Cookie") == local.cookieHeader {
+                await savedLogin?.signedOut(local)
+            }
+            return result
+        } catch { throw ToolrollClientError.unreachable(error.localizedDescription) }
+    }
+
+    func send<T: Decodable>(_ request: URLRequest, as type: T.Type, allowRedirects: Bool = true, fields: [(String, String)] = []) async throws -> T {
         let base = try Self.normalizedOrigin(transport.origin)
         let delegate: any URLSessionTaskDelegate = allowRedirects
             ? SameOriginRedirectSessionDelegate(expectedOrigin: base, requireLoopback: transport.isLocalSession)
             : NoRedirectSessionDelegate.shared
-        let (data, response): (Data, URLResponse)
-        do {
-            (data, response) = try await session.data(for: request, delegate: delegate)
-        } catch {
-            throw ToolrollClientError.unreachable(error.localizedDescription)
-        }
+        let (data, response) = try await formResponse(request, fields: fields, delegate: delegate)
         guard let http = response as? HTTPURLResponse else {
             throw ToolrollClientError.unreachable("No HTTP response")
         }
         guard LocalConsoleConnector.matchesOrigin(http.url, expected: base) else {
             throw ToolrollClientError.refused("Refused response from unexpected host.")
         }
-        if http.statusCode == 401 {
-            throw ToolrollClientError.unauthenticated
-        }
+        if http.statusCode == 401 { throw ToolrollClientError.unauthenticated }
         if !(200...299).contains(http.statusCode) {
             let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             let msg = (obj?["words"] as? String)
@@ -277,6 +291,7 @@ public actor ToolrollClient {
         expectedOrigin: String? = nil,
         authMethod: LocalSessionAuthMethod = .passwordSignIn
     ) async throws -> LocalSessionCredentials {
+        guard !password.hasPrefix(SavedLogin.prefix) else { throw LoginConsole.failed }
         guard case .localSession(let current) = transport else {
             throw ToolrollClientError.refused("Sign in with your password on a local workspace.")
         }
@@ -348,6 +363,13 @@ public actor ToolrollClient {
         return upgraded
     }
 
+    public func adoptLogin(_ fresh: LocalSessionCredentials) -> Bool {
+        guard case .localSession(let current) = transport, fresh.fullSignIn, fresh.origin == current.origin,
+              Self.renewalAllowed(pinned: pinnedInstall, current: current, fresh: fresh) else { return false }
+        transport = .localSession(fresh)
+        return true
+    }
+
     static let staleSessionWords = ["Toolroll restarted", "isn't connected to Toolroll"]
 
     static func isStaleSession(_ error: Error) -> Bool {
@@ -356,11 +378,24 @@ public actor ToolrollClient {
     }
 
     private func reconnectLocalSession() async -> Bool {
-        guard case .localSession(let current) = transport, let fresh = await LocalConsoleConnector.discoverAndConnect() else { return false }
-        guard Self.renewalAllowed(pinned: pinnedInstall, current: current, fresh: fresh) else { return false }
-        transport = .localSession(fresh)
-        sessionRenewed?(fresh)
-        return true
+        if let renewal { return await renewal.value }
+        guard case .localSession(let current) = transport else { return false }
+        let task = Task { () -> Bool in
+            let fresh: LocalSessionCredentials?
+            if let savedLogin, await savedLogin.hasSession {
+                fresh = await savedLogin.renew(current)
+            } else {
+                fresh = await LocalConsoleConnector.discoverAndConnect()
+            }
+            guard let fresh, transport == .localSession(current),
+                  Self.renewalAllowed(pinned: pinnedInstall, current: current, fresh: fresh) else { return false }
+            transport = .localSession(fresh)
+            sessionRenewed?(fresh)
+            return true
+        }
+        renewal = task
+        defer { renewal = nil }
+        return await task.value
     }
 
     var permissionDatabase: String? {
@@ -435,12 +470,7 @@ public actor ToolrollClient {
 
         let base = try Self.normalizedOrigin(transport.origin)
         let delegate = SameOriginRedirectSessionDelegate(expectedOrigin: base, requireLoopback: transport.isLocalSession)
-        let (data, response): (Data, URLResponse)
-        do {
-            (data, response) = try await session.data(for: req, delegate: delegate)
-        } catch {
-            throw ToolrollClientError.unreachable(error.localizedDescription)
-        }
+        let (data, response) = try await formResponse(req, fields: [("csrf", s.csrf)] + fields, delegate: delegate)
         guard let http = response as? HTTPURLResponse else {
             throw ToolrollClientError.unreachable("No HTTP response")
         }
@@ -514,6 +544,7 @@ public actor ToolrollClient {
     }
 
     public func fetchWorkRows(view: String? = nil, order: NeedsOrder = .newest) async throws -> WorkRowsResponse {
+        await renewAfterRestart()
         let first = try await send(try makeRequest(path: Self.workRowsPath(view: view, order: order, cursor: nil)), as: WorkRowsResponse.self)
         guard view == nil, first.next != nil, first.rows.last?.rank == 0 else { return first }
         var waiting: [WorkRow] = []
@@ -689,12 +720,7 @@ public actor ToolrollClient {
                 includeMutationKey: true
             )
             req.timeoutInterval = timeoutInterval
-            let (data, response): (Data, URLResponse)
-            do {
-                (data, response) = try await session.data(for: req)
-            } catch {
-                throw ToolrollClientError.unreachable(error.localizedDescription)
-            }
+            let (data, response) = try await formResponse(req, fields: [("csrf", s.csrf)] + fields)
             guard let http = response as? HTTPURLResponse else {
                 throw ToolrollClientError.unreachable("No HTTP response")
             }
@@ -1005,6 +1031,7 @@ public actor ToolrollClient {
         guard case .localSession(let current) = transport else {
             throw ToolrollClientError.refused("Starting terminals requires a local Toolroll session on this Mac.")
         }
+        guard password?.hasPrefix(SavedLogin.prefix) != true else { throw LoginConsole.failed }
         if current.canProveTerminalStartWithoutPassword {
             return (current, password ?? "")
         }
@@ -2606,7 +2633,15 @@ public actor ToolrollClient {
 
     // MARK: - Real-Time SSE Stream (GET /live?room=...)
 
-    public func streamLive(rooms: [String]) -> AsyncStream<LiveSignal> {
+    func renewAfterRestart() async {
+        if let renewal { _ = await renewal.value }
+        else if let savedLogin, case .localSession(let current) = transport, await savedLogin.restarted(current) {
+            _ = await reconnectLocalSession()
+        }
+    }
+
+    public func streamLive(rooms: [String]) async -> AsyncStream<LiveSignal> {
+        await renewAfterRestart()
         let reqResult = Result { () throws -> URLRequest in
             var comps = URLComponents()
             comps.queryItems = rooms.map { URLQueryItem(name: "room", value: $0) }
@@ -2792,12 +2827,7 @@ public actor ToolrollClient {
                 accept: "text/html",
                 includeMutationKey: true
             )
-            let (data, response): (Data, URLResponse)
-            do {
-                (data, response) = try await session.data(for: req)
-            } catch {
-                throw ToolrollClientError.unreachable(error.localizedDescription)
-            }
+            let (data, response) = try await formResponse(req, fields: [("csrf", s.csrf)] + fields)
             guard let http = response as? HTTPURLResponse else {
                 throw ToolrollClientError.unreachable("No HTTP response")
             }
@@ -2941,7 +2971,7 @@ public struct PhoneTerminalAccess: Decodable, Sendable {
         public var label: String {
             switch self {
             case .off: "Off"
-            case .watch: "Watch"
+            case .watch: "Watch only"
             case .control: "Watch and control"
             }
         }
@@ -2950,6 +2980,13 @@ public struct PhoneTerminalAccess: Decodable, Sendable {
         public let account, device, deviceName, name, project, principal: String
         public let revision: Int
         public let before: Level
+        public let inherited: Bool
+        public let connection: String
+        public var isDefault: Bool { project == "all projects" }
+        public func widens(to level: Level, relay: String?) -> Bool {
+            (before == .off && level != .off) || (before == .watch && level == .control) ||
+            (relay != nil && relay != previousRelay)
+        }
         public let previousRelay, approvedRelay: String?
         public var id: String { "\(principal):\(revision):\(deviceName):\(approvedRelay ?? "")" }
     }
@@ -2964,16 +3001,19 @@ extension ToolrollClient {
     }
 
     public func changePhoneTerminalAccess(_ row: PhoneTerminalAccess.Row, level: PhoneTerminalAccess.Level,
-                                          relay: Bool, password: String) async throws {
-        guard case .localSession(let local) = transport, local.account == row.account else { throw ToolrollClientError.unauthenticated }
+                                          relay: Bool, exceptions: [String: String], password: String) async throws {
+        guard case .localSession(let local) = transport, local.account == row.account, row.isDefault else {
+            throw ToolrollClientError.unauthenticated
+        }
+        let choices = String(decoding: try JSONEncoder().encode(exceptions), as: UTF8.self)
         let fields = [("csrf", local.csrf), ("account", row.account), ("device", row.device), ("deviceName", row.deviceName),
             ("project", row.project), ("revision", String(row.revision)), ("principal", row.principal),
             ("before", row.before.rawValue), ("previousRelay", row.previousRelay ?? ""), ("level", level.rawValue),
-            ("relay", relay && level != .off ? row.approvedRelay ?? "" : ""), ("password", password)]
+            ("relay", relay && level != .off ? row.approvedRelay ?? "" : ""), ("exceptions", choices), ("password", password)]
         let request = try makeRequest(path: "/settings/phone/terminals", method: "POST",
             body: Data(Self.formEncoded(fields).utf8), contentType: "application/x-www-form-urlencoded")
         struct Result: Decodable { let saved: Bool }
-        guard try await send(request, as: Result.self, allowRedirects: false).saved else {
+        guard try await send(request, as: Result.self, allowRedirects: false, fields: fields).saved else {
             throw ToolrollClientError.refused("Review terminal access again.")
         }
     }

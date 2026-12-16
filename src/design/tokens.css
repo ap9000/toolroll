@@ -6,6 +6,7 @@
   --tr-face-claude: #b4532f;
   --tr-face-gemini: #5b42b6;
   --tr-message-sent: #d6e8ff;
+  --tr-surface-question: #fff6d6;
   --tr-surface-window: #f2f2f7;
   --tr-surface-cell: #ffffff;
   --tr-surface-raised: #e5e5ea;
@@ -276,6 +277,7 @@
   --tr-face-claude: #b4532f;
   --tr-face-gemini: #7054c6;
   --tr-message-sent: #16375c;
+  --tr-surface-question: #2d2714;
   --tr-surface-window: #1c1c1e;
   --tr-surface-cell: #2c2c2e;
   --tr-surface-raised: #3a3a3c;
@@ -382,6 +384,7 @@
   --tr-face-claude: #b4532f;
   --tr-face-gemini: #7054c6;
   --tr-message-sent: #16375c;
+  --tr-surface-question: #2d2714;
   --tr-surface-window: #1c1c1e;
   --tr-surface-cell: #2c2c2e;
   --tr-surface-raised: #3a3a3c;

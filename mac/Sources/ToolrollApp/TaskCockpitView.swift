@@ -661,7 +661,7 @@ public struct TaskCockpitView: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 8)
-        .background(notice.kind == .refusal ? ToolrollPalette.danger.opacity(0.06) : ToolrollPalette.raised)
+        .workspaceStrip(notice.kind == .refusal ? ToolrollPalette.danger.opacity(0.06) : ToolrollPalette.raised)
     }
 
     private func hasLivingOverviewBody(_ overview: TaskOverviewResponse) -> Bool {
@@ -763,7 +763,7 @@ public struct TaskCockpitView: View {
                 Text(verbatim: line).textSelection(.enabled)
             }
             if showChecklist, let checklist = overview.checklist {
-                LivePlanDisclosure(checklist: checklist, asking: overview.now?.tone == "needs", startsOpen: true)
+                LivePlanDisclosure(checklist: checklist, provider: overview.nowDoing?.agent, asking: overview.now?.tone == "needs", startsOpen: true)
             }
 
             if showCompletionSummary, let summary = overview.summary {

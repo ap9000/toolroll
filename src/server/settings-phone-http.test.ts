@@ -12,6 +12,7 @@ import { phoneTerminal } from "../../test/phone-terminal.js";
 import { activatePendingDevice, loadOrCreateCompanionHostKeys, savePendingDevice } from "../companion/store.js";
 import { mintApiToken } from "../api-tokens.js";
 import { setLimitOverride } from "../request-budget.js";
+import { passwordGuardOf } from "../sign-in-guard.js";
 import { addApprover } from "../scope.js";
 import { createDecisionServer } from "../serve.js";
 import { openStore, type Store } from "../store.js";
@@ -166,4 +167,48 @@ test("only a current local operator review can widen terminal access, while redu
   expect((await save({ password })).status).toBe(409);
   expect((await save({ before: "control", level: "off", revision: "1" })).status).toBe(200);
   expect(await read()).toMatchObject({ before: "off", revision: 2 });
+});
+
+test("one local Save binds the default and exceptions, including password-protected removal", async () => {
+  const device = "dev-batch", account = "operator", deviceName = "Studio phone";
+  savePendingDevice(store.handle, { deviceId: device, accountName: account, deviceName,
+    phoneStaticPub: Buffer.alloc(32, 7), deviceRelayPub: Buffer.alloc(32, 8), devicePsk: Buffer.alloc(32, 9),
+    recoveryGeneration: store.workspaceIdentity().recoveryGeneration, accountGeneration: store.accountOf(account)!.generation,
+    createdAt: new Date().toISOString() });
+  expect(activatePendingDevice(store, device, new Date())).toBe("activated");
+  terminals.enable();
+  const { cookie, csrf } = sessions.operator;
+  const headers = { cookie, accept: "application/json" };
+  const read = async () => {
+    const response = await get("/settings/phone?terminals=1", headers);
+    const { rows } = await response.json() as { rows: import("../browser/views/settings-types.js").PhoneTerminalGrant[] };
+    return rows.filter(row => row.device === device);
+  };
+  const project = terminals.project();
+  const save = (rows: Awaited<ReturnType<typeof read>>, level: string, exceptions: Record<string, string>, secret = "") => {
+    const all = rows.find(r => r.project === "all projects")!;
+    return post("/settings/phone/terminals", headers, { csrf, device, account, deviceName, project: all.project,
+      revision: String(all.revision), principal: all.principal, before: all.before, previousRelay: all.previousRelay ?? "",
+      level, relay: "", exceptions: JSON.stringify(exceptions), password: secret });
+  };
+  const initial = await read();
+  const remote = { ...headers, "x-forwarded-for": "192.0.2.1" };
+  expect(await (await get("/settings/phone?terminals=1", remote)).json()).toMatchObject({ enabled: false, rows: [] });
+  expect((await post("/settings/phone/terminals", remote, { csrf, device, account, deviceName, password,
+    project: "all projects", revision: "0", principal: initial[0]!.principal, before: "off", previousRelay: "", level: "control", relay: "" })).status).toBe(403);
+  const failures = passwordGuardOf(store).size;
+  expect((await save(initial, "control", { [project]: "off" }, "wrong")).status).toBe(403);
+  expect(passwordGuardOf(store).size).toBe(failures + 1);
+  expect(await read()).toEqual(initial);
+  expect((await save(initial, "control", { hidden: "control" }, password)).status).toBe(409);
+  expect((await save(initial, "control", { [project]: "off" }, password)).status).toBe(200);
+  const protectedRows = await read();
+  expect(protectedRows.find(r => r.project === project)).toMatchObject({ before: "off", inherited: false });
+  expect((await save(protectedRows, "watch", { [project]: "inherit" })).status).toBe(403);
+  expect(await read()).toEqual(protectedRows);
+  expect((await save(protectedRows, "control", { [project]: "inherit" }, password)).status).toBe(200);
+  expect((await save(protectedRows, "off", {})).status).toBe(409);
+  const inherited = await read();
+  expect(inherited.find(r => r.project === project)).toMatchObject({ before: "control", inherited: true });
+  expect((await save(inherited, "off", {})).status).toBe(200);
 });

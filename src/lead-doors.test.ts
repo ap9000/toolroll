@@ -118,6 +118,12 @@ describe("the lead's confirm doors (mate arc, ruling 7; slice-2 review)", () => 
     expect(executeLeadTool(ctx, "propose_task_action", { task: "b", operation: "retry", dependency: "private-task" })).toMatchObject({ ok: false });
     expect(executeLeadTool(ctx, "show_control", { control: "https://example.com" })).toMatchObject({ ok: false });
     expect(executeLeadTool(ctx, "show_control", { control: "providers" })).toMatchObject({ ok: true });
+    expect(executeLeadTool(ctx, "get_controls", {})).toMatchObject({ ok: true,
+      body: { existingControls: expect.arrayContaining([expect.objectContaining({ id: "phoneTerminals" })]) } });
+    // Unknown arguments are stripped. Only a navigation card may reach the draft.
+    const draft = vi.fn(() => 1);
+    expect(executeLeadTool({ ...ctx, draft }, "show_control", { control: "phoneTerminals", level: "control" })).toMatchObject({ ok: true });
+    expect(draft).toHaveBeenCalledExactlyOnceWith("control", { control: "phoneTerminals", task: "", taskTitle: "" });
   });
 
   test("stop confirmation commits its receipt before signalling; rollback and replay signal nothing", () => {

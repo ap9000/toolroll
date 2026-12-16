@@ -95,11 +95,16 @@ final class CompanionJourneyUITests: JourneyCase {
         launchLocked()
         openTask("Choose the webhook retry policy")
         waitFor("How should webhook retries back off?")
-        tap("Fixed 5-minute retries")
+        XCTAssertFalse(app.buttons["task.stages"].exists)
+        XCTAssertTrue(app.buttons["question.submit"].exists)
         shot("05-question-reversible")
-        tap("question.submit") // "Save & next"
-        // Answered, the page moves on to the next item waiting (a refused answer keeps the question on screen).
+        tap("Fixed 5-minute retries")
+        waitFor("has your answer")
+        waitFor("Fixed 5-minute retries")
+        waitFor("Next question")
         waitGone("How should webhook retries back off?", timeout: 20)
+        XCTAssertFalse(app.buttons["question.submit"].exists)
+        XCTAssertTrue(app.buttons["task.stages"].waitForExistence(timeout: 10), "the stages stay while the agent picks the answer up")
         shot("06-question-answered")
     }
 
@@ -108,17 +113,25 @@ final class CompanionJourneyUITests: JourneyCase {
         launchLocked(["--soft-passkey-decline-first"])
         openTask("Retire the legacy sessions table")
         waitFor("Drop the legacy sessions table?")
+        let note = app.descendants(matching: .any)["question.note"].firstMatch
+        XCTAssertTrue(note.waitForExistence(timeout: 10))
+        note.tap()
+        let draft = "Keep the export for the audit."
+        note.typeText(draft)
         tap("Drop it now")
-        tap("Review answer")
         waitFor("Confirm and send")
         shot("07-irreversible-confirm")
         tap("Confirm and send")
         // Locked: the Mac refuses the answer until this iPhone's approvals are unlocked; the passkey was declined.
-        waitFor("Review answer", timeout: 20)
+        XCTAssertTrue(button("Drop it now").wait(for: \.isEnabled, toEqual: true, timeout: 20))
+        XCTAssertEqual(note.value as? String, draft)
+        XCTAssertFalse(element(containing: "has your answer").exists)
         shot("08-irreversible-refused-locked")
         XCTAssertTrue(element(containing: "Drop the legacy sessions table?").exists, "the question is still open")
-        tap("Review answer")
+        tap("Drop it now")
         tap("Confirm and send")
+        waitFor("has your answer", timeout: 30)
+        waitFor("Drop it now")
         waitGone("Drop the legacy sessions table?", timeout: 30)
         shot("09-irreversible-allowed-after-unlock")
     }
@@ -166,6 +179,10 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("More")
         tap("Running")
         openTask("Harden webhook delivery")
+        tap("task.stages")
+        waitFor("The project's checks run on the result")
+        tap("task.stages")
+        waitGone("The project's checks run on the result")
         tap("Watch live output")
         tap("Output")
         waitFor("Worker offline")
@@ -655,7 +672,6 @@ final class CompanionJourneyUITests: JourneyCase {
         openTask("Retire the legacy sessions table")
         waitFor("Drop the legacy sessions table?")
         tap("Drop it now")
-        tap("Review answer")
         tap("Confirm and send")
         // B asks for approvals unlocked; the passkey is being asked for (6 s) — switch now.
         RunLoop.current.run(until: Date().addingTimeInterval(1.5))
@@ -665,6 +681,7 @@ final class CompanionJourneyUITests: JourneyCase {
         XCTAssertLessThan(Date().timeIntervalSince(switching), 20, "the switch must finish while B's passkey is still being asked for")
         RunLoop.current.run(until: switching.addingTimeInterval(30))
         shot("35-switch-mid-action-after")
+        XCTAssertFalse(element(containing: "has your answer").exists)
         XCTAssertFalse(element(containing: "Answered: Drop it now").exists, "nothing about B's answer shows on A")
     }
 
