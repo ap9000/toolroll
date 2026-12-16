@@ -75,7 +75,7 @@ function ledgerFor(store: Store, runId: number): LedgerRow[] {
   const lines = resultRowsOf(store)?.ledger.get(runId);
   const rows = lines ? lines.filter(row => row["repo"] === (params[0] ?? null)
     && [CHECKS_REQUESTED, CHECKS_STARTED, CHECKS_FINISHED].includes(String(row["action"])))
-    : store.handle.prepare(`SELECT id, actor, at, outcome, detail, action FROM action_ledger WHERE ${where} AND run_id = ? AND action IN (?, ?, ?) ORDER BY id`)
+    : store.handle.prepare(`SELECT id, actor, at, outcome, detail, action FROM action_ledger INDEXED BY action_ledger_run WHERE ${where} AND run_id = ? AND action IN (?, ?, ?) ORDER BY id`)
     .all(...params, runId, CHECKS_REQUESTED, CHECKS_STARTED, CHECKS_FINISHED);
   return rows.map(row => ({ id: Number(row["id"]), actor: String(row["actor"]), at: String(row["at"]), outcome: String(row["outcome"]),
       detail: row["detail"] === null ? null : String(row["detail"]), action: String(row["action"]) }));

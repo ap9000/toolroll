@@ -6,6 +6,20 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## Unreleased
 
+## 0.9.190 — 2026-12-16
+
+A speed release: the slowest pages open several times faster.
+
+### Changed
+- **Roadmap, For you and the command menu** find each result's history directly instead of reading the whole audit log.
+- **Plans waiting for approval** open without checking every finished task first.
+- **Spend and Settings → Models** look each thing up once per page.
+- **Home, Search, Archive and task pages** build the shared work list with less repeated work.
+- **The audit log** checks its full history in the background, so opening it no longer holds up other pages.
+
+### Fixed
+- **"Next" after an approval** no longer offers a finished task that your Needs you list already shows as complete.
+
 ## 0.9.189 — 2026-12-15
 
 Answer an agent's question at a glance, sign in on your Mac with Touch ID, and see every agent's plan as it works.

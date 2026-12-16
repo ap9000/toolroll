@@ -24,6 +24,7 @@ import {
   ruleHoldOf, trialOrdinalOf, trialPlaceLive, trialPlacesOf, writeSuggestModels, type RuleAct, type RuleDoor, type RuleRefusalReason,
 } from "./route-store.js";
 import { BUILT_IN, type Store } from "./store.js";
+import { workReadsOf } from "./work-reads.js";
 
 // ---- the terms ----------------------------------------------------------------------------------------------------
 
@@ -194,7 +195,9 @@ const sizeWord = (size: "small" | "medium") => size === "small" ? "small" : "rou
 
 /** One cohort's configured builder now (the configured rows alone, never a rule), or null when it can't be read. */
 function configuredBuilder(store: Store, repo: string, size: "small" | "medium"): { provider: string; model: string } | null {
-  const routes = effectiveRoutes(store, repo, { rules: false });
+  const read = () => effectiveRoutes(store, repo, { rules: false });
+  // A page asks this for every model a project could try; the answer is the same until a setting is written.
+  const routes = workReadsOf(store)?.value(`configured-routes|${repo}`, read) ?? read();
   if (!routes.ok) return null;
   const route = routes.routes.find(one => one.label === (size === "small" ? "small" : "routine"))?.route;
   const leg = route === undefined ? null : legOf(route, "build");

@@ -28,6 +28,10 @@ export const V190_INDEXES: readonly (readonly [string, string, string])[] = Obje
   ["notification_delivery_unsettled", "notification_delivery", "CREATE INDEX IF NOT EXISTS notification_delivery_unsettled ON notification_delivery (destination, notification) WHERE delivered_at IS NULL"],
 ] as const);
 
+/** v231: one run's history. Roadmap, For you and the command menu ask it for every card, and without it each question
+ * reads the whole action ledger. */
+export const V231_LEDGER_RUN_INDEX_DDL = "CREATE INDEX action_ledger_run ON action_ledger(run_id, action, id) WHERE run_id IS NOT NULL";
+
 /** Indexes a v190 file no longer has. */
 export const V190_DROPPED_INDEXES: readonly string[] = Object.freeze(["claim_by_task", "idx_direct_chat_ship_thread"]);
 

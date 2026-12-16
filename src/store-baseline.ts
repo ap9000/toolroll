@@ -17,6 +17,7 @@ import { V219_CREDENTIAL_KIND_CHECK } from "./grok-credential-schema.js";
 import { V213_ROADMAP_ITEM_TASK_RELATION_CHECK, V220_ROADMAP_ITEM_TASK_RELATION_CHECK, V220_TASK_ARCHIVE_DDL } from "./move-to-roadmap-schema.js";
 import { V225_TABLES, V225_INDEXES } from "./computer-use/schema.js";
 import { V229_TABLES } from "./terminal-schema.js";
+import { V231_LEDGER_RUN_INDEX_DDL } from "./query-index-schema.js";
 import { V228_LIST_DDL } from "./list-preference-schema.js";
 import { V224_APPEARANCE_DDL } from "./appearance-schema.js";
 import { V226_ALL_ADDED_DDL } from "./chat-timeline-schema.js";
@@ -35,10 +36,10 @@ import type { Database } from "./store.js";
  * come from acp-providers-schema.ts and every-agent-schema.ts, the lists the
  * v195 and v196 migrations widen to.
  */
-export const BASELINE_SCHEMA_VERSION = 230;
+export const BASELINE_SCHEMA_VERSION = 231;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "1b0de2a0360400803a88ea50af09ccb2be37ba916755143d252f8673ac441178";
+export const BASELINE_SHAPE_SHA256 = "d9303674d7ebc2ba218211929817b034ed98727faf27e0ad8e1a77f54e4fa256";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {
@@ -4487,6 +4488,7 @@ BEGIN
   SELECT RAISE(ABORT, 'workspace identity cannot be deleted');
 END;
 CREATE INDEX action_ledger_action ON action_ledger(action, id) WHERE action = 'checks recovery held';
+${V231_LEDGER_RUN_INDEX_DDL};
 CREATE TABLE "phase_config" (
   scope      TEXT NOT NULL,
   phase      TEXT NOT NULL CHECK (phase IN ('plan','build','repair','review')),

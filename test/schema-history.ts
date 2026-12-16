@@ -29,6 +29,7 @@ import { V226_ALL_ADDED_DDL } from "../src/chat-timeline-schema.js";
 import { V223_ALL_ADDED_DDL } from "../src/library-schema.js";
 import { V221_ALL_ADDED_DDL } from "../src/plan-committee-schema.js";
 import { BASELINE_SCHEMA, V230_COLUMNS } from "../src/store-baseline.js";
+import { V231_LEDGER_RUN_INDEX_DDL } from "../src/query-index-schema.js";
 import { V203_CRASH_RECOVERIES_COLUMN } from "../src/run-host-schema.js";
 import { V195_WIDENED } from "../src/acp-providers-schema.js";
 import { V196_DIRECT_CHAT_CUSTODY_DDL, V196_DIRECT_CHAT_SPEND_DDL, V196_DIRECT_CHAT_TOOLS_DDL, V196_PI_IMPORT_DDL, V196_WIDENED } from "../src/every-agent-schema.js";
@@ -60,7 +61,9 @@ function withoutAdded(schema: string, added: string): string {
 export const V224_SHAPE_SHA256 = "226a182de051580feb63fa3972dfd26133b8e5029b5452edca55125c626a3970";
 /** The v226 baseline (Chat v2 timeline), before v227 let passkey_challenges record 'flow' challenges. */
 export const V229_SHAPE_SHA256 = "75388cc954e366ac832182c18de51bb65770ca1983c3e07b32732c23604c7da2";
-export const v229Schema = (): string => BASELINE_SCHEMA.replace(`, ${V230_COLUMNS.join(", ")}`, "");
+export const V230_SHAPE_SHA256 = "1b0de2a0360400803a88ea50af09ccb2be37ba916755143d252f8673ac441178";
+export const v230Schema = (): string => withoutAdded(BASELINE_SCHEMA, V231_LEDGER_RUN_INDEX_DDL);
+export const v229Schema = (): string => v230Schema().replace(`, ${V230_COLUMNS.join(", ")}`, "");
 export const V228_SHAPE_SHA256 = "b37b99bb31ad52842d0bc5252cbe8bffc945dc2be53e61b19fa1e6aaf532f075";
 export const v228Schema = (): string => Object.values(V229_TABLES).reduce(withoutAdded, narrowSchema(v229Schema(), V229_WIDENED));
 export const V227_SHAPE_SHA256 = "69ddaeb25ca043572dc67822c0e8951143dea9877e1c2a38edbca9cb5ecba15e";

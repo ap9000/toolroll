@@ -1,4 +1,4 @@
-import { describe, test, expect, beforeEach, afterEach } from "vitest";
+import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
 import { carriedChatDailyTurns, chatDailyCapReached, databasePath, isLifecycleNotification, LIFT_OLD_SUBSCRIPTION_TURN_DEFAULT_FACT, liftOldSubscriptionTurnDefault, openStore, resolveChatDailyTurns, BUILT_IN, type Capability, type Store } from "./store.js";
 import { acquire } from "./claim.js";
 import { register } from "./runner.js";
@@ -49,7 +49,13 @@ describe("same task revision identity (read projection)", () => {
         store.startRun({ taskRef: ref, leaseId: `orphan-${i}`, runner: "fixture", branch: "fixture", worktree: "/fixture", now: T0, ...bareLegacy("build") });
       }
       make("secret", "/hidden");
+      const prepared = vi.spyOn(store.handle, "prepare");
       expect(store.taskFamilyOf("child", ["/visible"], false)?.versions.map(one => one.id)).toEqual(["root", "child"]);
+      const sql = prepared.mock.calls.find(([text]) => text.includes("WITH RECURSIVE descendants"))![0];
+      prepared.mockRestore();
+      const plan = store.handle.prepare("EXPLAIN QUERY PLAN " + sql).all(root, BUILT_IN, "/visible", root).map(row => row["detail"]);
+      expect(plan).toContainEqual(expect.stringMatching(/SEARCH child .*work_family_parent .*revision_of=/));
+      expect(plan).not.toContainEqual(expect.stringMatching(/^SCAN task\b/));
       expect(store.taskFamilyOf("secret", ["/visible"], false)).toBeNull();
       expect(store.taskFamiliesAdmitted(["/visible"], false, { limit: 3 })).toHaveLength(3);
       expect(store.taskFamiliesAdmitted(["/visible"], false, { states: ["done"], limit: 1 })[0]?.versions).toHaveLength(2);

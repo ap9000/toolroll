@@ -306,6 +306,11 @@ test("wire budgets: what the browser receives today stays within its committed c
     ["alex", "operator", "/engine/roadmap"],
     ["sam", "project-limited viewer", "/engine/roadmap"],
     ["alex", "operator", "/engine/roadmap/items/rm-1"],
+    // Each once asked the same question per model, project or finished task (0.9.190): their read counts stay bounded.
+    ["alex", "operator", "/engine/decide/deck"],
+    ["alex", "operator", "/engine/models"],
+    ["alex", "operator", "/engine/commands"],
+    ["alex", "operator", "/spend?format=workspace"],
   ];
   const ENGINE_SERVER_MS = 300;
   const ENGINE_NAMES: Record<string, string> = {
@@ -313,6 +318,10 @@ test("wire budgets: what the browser receives today stays within its committed c
     "/work/rows?view=completed": "completed work rows",
     "/engine/roadmap": "roadmap board",
     "/engine/roadmap/items/rm-1": "roadmap item detail",
+    "/engine/decide/deck": "decision cards",
+    "/engine/models": "model settings",
+    "/engine/commands": "command menu",
+    "/spend?format=workspace": "spend page",
     steps: "step cards",
     diff: "result files",
     file: "one result file",
@@ -322,7 +331,8 @@ test("wire budgets: what the browser receives today stays within its committed c
     const name = ENGINE_NAMES[path] ?? (path.includes("file=0") ? ENGINE_NAMES["file"]! : path.endsWith("/diff") ? ENGINE_NAMES["diff"]! : path.endsWith("/steps") ? ENGINE_NAMES["steps"]! : ENGINE_NAMES["live"]!);
     const scenario = `${label} · Engine · ${name}`;
     bump();
-    const answer = await send(path, { cookie: cookies[who]!, accept: "application/json" });
+    const headers = { cookie: cookies[who]!, accept: "application/json", ...(path.startsWith("/spend") ? { "x-toolroll-read": "navigate", ...APP_WORK } : {}) };
+    const answer = await send(path, headers);
     expect(answer.status, `${scenario} (${answer.body.slice(0, 200)})`).toBe(200);
     // Work's Completed rows include landed work (the wire world seeds it): its landing words are inside the budget.
     if (path === "/work/rows?view=completed") expect(answer.body).toContain('"landed":"Landed on main (');
@@ -333,8 +343,9 @@ test("wire budgets: what the browser receives today stays within its committed c
     // Server time, gated for the engine's own reads (the plan's 300 ms bar): the better of this read and one more, so a
     // busy runner's one slow turn doesn't fail it. Work's rows are the Work projection's own cost (reported, not gated
     // here: B2a gates Work's server time).
-    if (!path.startsWith("/work/rows")) {
-      const again = await send(path, { cookie: cookies[who]!, accept: "application/json" });
+    // The decision cards, command menu and Spend carry that projection too: their reads are gated, their time reported.
+    if (!["/work/rows", "/engine/decide/deck", "/engine/commands", "/spend"].some(one => path.startsWith(one))) {
+      const again = await send(path, headers);
       const best = Math.min(answer.ms, again.ms);
       info(scenario, "server time, better of two", "ms", best);
       if (best > ENGINE_SERVER_MS) slowEngine.push(`${scenario}: ${Math.round(best)} ms (bar ${ENGINE_SERVER_MS} ms)`);

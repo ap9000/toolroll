@@ -41,6 +41,7 @@ import { agentlessCommand, NO_AGENT_TITLE, noAgentWords, retryWhenWords, signInA
 import { notInstalledWords } from './agent-detect.js';
 import { INSTALLATION_SCOPE, reviewAgentName } from './agentconfig.js';
 import { releaseTaskOf } from './release-approval.js';
+import { baseStoreOf } from './sqlite-telemetry.js';
 import { WORK_HEARTBEAT_MS } from "./workspace-revision.js";
 import { LEAD_CLAIM_SQL, LEAD_CLAIMED, LEAD_IDLE_MS } from './lead-voice.js';
 import { RELEASE_CHECK_RUNNING_SQL } from './release-quiet.js';
@@ -211,14 +212,9 @@ const ASCENDING = `($oldest=1 AND rank=0)`;
 const LIST_ORDER = `${ORDER},CASE WHEN ${ASCENDING} THEN list_at END,CASE WHEN ${ASCENDING} THEN root_ref END,list_at DESC,root_ref DESC`;
 /** A row whose build may still be running (the store's reading, custodyReadings): Waiting, not Needs you. */
 const CUSTODY_WAITS = `(custody_unresolved AND code IN ('process-needs-attention','result-needs-attention') AND ref_id IN (SELECT value FROM json_each($waitingCustody)))`;
-/** ONE_READ: every CTE of the projection is read once by the CTE after it, never twice. SQLite copies a CTE's whole
- * body, its own CTE references included, into every place that names it, and from SQLite 3.54 (its fix of
- * 2026-10-04; bundled from Node 22.23, 24.22 and 26.13 on) it refuses a statement once those copies have opened
- * SQLITE_LIMIT_EXPR_DEPTH (1000) cursors: "VIEWs and/or subqueries nested too deep". Read as a DAG this projection
- * opened about 1,350 cursors and the Tasks page about 4,000. So a family's facts ride on each version (window functions
- * over the family) with the family's versions as JSON lists built once per family (`versions`, which reads only
- * `admitted` and `lineage` again), and the page's totals ride on its rows; nothing reads `members`, `ordered`, `ready`
- * or `ranked` a second time. src/sqlite-compat.test.ts holds every read to a third of the limit. */
+/** ONE_READ: SQLite expands every CTE reference, including references inside it, toward its cursor limit.
+ * Group the materialized members once, then join only the current member to its family. From facts on,
+ * each CTE is referenced once. sqlite-compat.test.ts checks the resulting statements at a third of the limit. */
 /** A free builder for the task's project (the `available_count` read, as dispatch.ts buildersFor decides). */
 const FREE_WORKER = `w.repo=c.repo AND (c.assigned_runner IS NULL OR w.name=c.assigned_runner) AND w.heartbeat_at>$alive AND w.watching AND w.occupied<w.capacity`;
 const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
@@ -258,22 +254,16 @@ const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
       AND a.ref_id NOT IN (SELECT value FROM json_each($settledCustody)) custody_unresolved
   FROM admitted a LEFT JOIN lineage l ON l.ref_id=a.ref_id
   LEFT JOIN questions q ON q.task_ref=a.ref_id LEFT JOIN custody cu ON cu.task_ref=a.ref_id
-), ordered AS MATERIALIZED (
-  -- Every version carries its family's facts (window functions over the family: see ONE_READ).
-  SELECT o.*,CASE WHEN o.ref_id=o.current_ref THEN 1 ELSE 2 END version_rank FROM (
-    SELECT m.*,COUNT(*) OVER family fam_version_count,MAX(updated_at) OVER family fam_updated,
-      CAST(substr(MAX((CASE WHEN ref_id=root_ref THEN '0' ELSE '1' END)||created_at||printf('%020d',ref_id)) OVER family,-20) AS INTEGER) current_ref,
-      -- A put-away version (v145) is history: it never counts as an earlier active version or brings its question along.
-      SUM(NOT member_archived AND (state IN ('queued','running') OR live_lease IS NOT NULL OR unfinished IS NOT NULL OR custody_unresolved)) OVER family fam_active_count,
-      MIN(CASE WHEN NOT member_archived AND (state IN ('queued','running') OR live_lease IS NOT NULL OR unfinished IS NOT NULL OR custody_unresolved) THEN ref_id END) OVER family fam_first_active,
-      MAX(CASE WHEN NOT member_archived AND (state IN ('queued','running') OR live_lease IS NOT NULL OR unfinished IS NOT NULL OR custody_unresolved) THEN ref_id END) OVER family fam_last_active,
-      MAX(live_lease IS NOT NULL) OVER family fam_running,MIN(CASE WHEN NOT member_archived THEN decision_id END) OVER family fam_question_id
-    FROM members m WINDOW family AS (PARTITION BY root_ref)) o
-), versions AS MATERIALIZED (
-  -- Each family's versions as JSON lists, ordered by task_ref, built once per family (never on every version), for the
-  -- later reads that look across a family. Members' own family: admitted joined to its lineage, as members reads it.
-  SELECT COALESCE(l.root_ref,a.ref_id) root_ref,json_group_array(a.ref_id ORDER BY a.ref_id) fam_refs,json_group_array(a.id ORDER BY a.ref_id) fam_ids
-  FROM admitted a LEFT JOIN lineage l ON l.ref_id=a.ref_id GROUP BY COALESCE(l.root_ref,a.ref_id)
+), families AS MATERIALIZED (
+  SELECT root_ref,COUNT(*) version_count,MAX(updated_at) family_updated,
+    CAST(substr(MAX((CASE WHEN ref_id=root_ref THEN '0' ELSE '1' END)||created_at||printf('%020d',ref_id)),-20) AS INTEGER) current_ref,
+    -- A put-away version (v145) is history: it never counts as an earlier active version or brings its question along.
+    SUM(NOT member_archived AND (state IN ('queued','running') OR live_lease IS NOT NULL OR unfinished IS NOT NULL OR custody_unresolved)) active_count,
+    MIN(CASE WHEN NOT member_archived AND (state IN ('queued','running') OR live_lease IS NOT NULL OR unfinished IS NOT NULL OR custody_unresolved) THEN ref_id END) first_active,
+    MAX(CASE WHEN NOT member_archived AND (state IN ('queued','running') OR live_lease IS NOT NULL OR unfinished IS NOT NULL OR custody_unresolved) THEN ref_id END) last_active,
+    MAX(live_lease IS NOT NULL) family_running,MIN(CASE WHEN NOT member_archived THEN decision_id END) fam_question_id,
+    json_group_array(ref_id ORDER BY ref_id) fam_refs,json_group_array(id ORDER BY ref_id) fam_ids
+  FROM members GROUP BY root_ref
 ), workers AS MATERIALIZED (
   SELECT r.name,r.capacity,r.heartbeat_at,j.value repo,
     -- Self-healing (dispatch.ts watchingProject): its loop for the project runs (a live watch lease), or it never watched it.
@@ -282,9 +272,9 @@ const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
       AND c.lease_generation=(SELECT MAX(newest.lease_generation) FROM claim newest WHERE newest.task_ref=c.task_ref)) occupied
   FROM runner r,json_each(CASE WHEN json_valid(r.repos) THEN r.repos ELSE '[]' END) j WHERE r.retired_at IS NULL
 ), facts AS MATERIALIZED (
-  SELECT c.*,c.fam_version_count version_count,c.fam_updated family_updated,
-    c.fam_active_count-(NOT c.member_archived AND (c.state IN ('queued','running') OR c.live_lease IS NOT NULL OR c.unfinished IS NOT NULL OR c.custody_unresolved)) earlier_active,
-    earlier.id earlier_id,c.fam_running family_running,COALESCE(c.decision_id,c.fam_question_id) question_id,
+  SELECT c.*,fam.version_count,fam.family_updated,
+    fam.active_count-(NOT c.member_archived AND (c.state IN ('queued','running') OR c.live_lease IS NOT NULL OR c.unfinished IS NOT NULL OR c.custody_unresolved)) earlier_active,
+    earlier.id earlier_id,fam.family_running,COALESCE(c.decision_id,fam.fam_question_id) question_id,
     root.id root_id,root.title root_title,fam.fam_refs,fam.fam_ids,
     result.role result_role,result.outcome result_outcome,result.head_revision,result.scope_digest,result.finished_at,
     CASE WHEN c.live_lease IS NULL THEN NULL ELSE (SELECT id FROM run WHERE task_ref=c.ref_id AND lease_id=c.live_lease AND outcome IS NULL ORDER BY id DESC LIMIT 1) END live_run,
@@ -355,12 +345,12 @@ const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
     ${HELD_FINDINGS} held_findings,
     ${REVIEW_PENDING} review_pending,
     pub.pr_url publication_url
-  FROM ordered c JOIN admitted root ON root.ref_id=c.root_ref JOIN versions fam ON fam.root_ref=c.root_ref
-  LEFT JOIN admitted earlier ON earlier.ref_id=CASE WHEN c.fam_first_active=c.current_ref THEN c.fam_last_active ELSE c.fam_first_active END
+  FROM families fam JOIN members c ON c.root_ref=fam.root_ref AND c.ref_id=fam.current_ref
+  JOIN admitted root ON root.ref_id=c.root_ref
+  LEFT JOIN admitted earlier ON earlier.ref_id=CASE WHEN fam.first_active=fam.current_ref THEN fam.last_active ELSE fam.first_active END
   LEFT JOIN run result INDEXED BY work_result ON result.task_ref=c.ref_id AND result.id=c.result_id
     AND result.finished_at IS NOT NULL AND result.role IN ('builder','scout') LEFT JOIN hold h ON h.id=c.hold_id
   LEFT JOIN task_scope sc ON sc.task_id=c.id LEFT JOIN publication pub ON pub.run=c.result_id
-  WHERE c.version_rank=1
 ), ready AS MATERIALIZED (
   SELECT f.*,state='done' AND broken=0 AND earlier_active=0 AND unfinished IS NULL AND live_lease IS NULL
     AND question_id IS NULL AND hold_id IS NULL AND stop_run IS NULL AND custody_unresolved=0 AND scope_valid AND approved
@@ -377,23 +367,15 @@ const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
     AND length(a.outcome)=64 AND a.outcome NOT GLOB '*[^a-f0-9]*'
     AND a.at>=f.family_updated AND a.at>=f.finished_at AND a.at>=f.approved_at AND a.at>=f.proposed_at
     AND (a.actor GLOB 'operator:?*' OR a.actor GLOB 'coordinator:?*' OR a.actor GLOB 'lead:?*' OR a.actor='${LANDED_ACTOR}' OR a.actor='${AUTO_FINISH_ACTOR}')
-    AND (f.completion_changed IS NULL OR a.id>=f.completion_changed) AND (f.completion_artifact_at IS NULL OR a.at>=f.completion_artifact_at)
+    -- Check for changes across the family only for a matching handoff. Follow-up checks don't change the work.
+    AND a.id>=COALESCE((SELECT MAX(newer.id) FROM json_each(f.fam_ids) m JOIN action_ledger newer ON newer.task_id=m.value
+      AND newer.action IN ('task state changed','scope approved','task placed','run started','run finished')),a.id)
+    AND NOT EXISTS(SELECT 1 FROM json_each(f.fam_refs) m JOIN run r ON r.task_ref=m.value JOIN artifact ar ON ar.run=r.id
+      WHERE ar.created_at>a.at AND NOT (ar.kind='structured-output' AND ar.capture IN ('${FOLLOW_UP_LOG}','${FOLLOW_UP_RECEIPT}')))
     AND NOT EXISTS(SELECT 1 FROM proof_verdict p WHERE p.run=f.result_id AND p.decided_at>a.at)
     AND NOT EXISTS(SELECT 1 FROM proof_acceptance p WHERE p.run=f.result_id AND p.accepted_at>a.at)
     ORDER BY a.id DESC LIMIT 1) checked_id
-  FROM (
-    -- A ready family whose handoff was checked: the newest change and artifact of any of its versions, which a check must postdate.
-    SELECT f.*,CASE WHEN f.ready AND EXISTS(SELECT 1 FROM action_ledger a
-        WHERE a.task_id=f.root_id AND a.run_id=f.result_id AND a.action='assignment handoff checked' AND a.source='work')
-      THEN (SELECT MAX(a.id) FROM json_each(f.fam_ids) m JOIN action_ledger a ON a.task_id=m.value
-        AND a.action IN ('task state changed','scope approved','task placed','run started','run finished')) END completion_changed,
-      CASE WHEN f.ready AND EXISTS(SELECT 1 FROM action_ledger a
-        WHERE a.task_id=f.root_id AND a.run_id=f.result_id AND a.action='assignment handoff checked' AND a.source='work')
-      THEN (SELECT MAX(ar.created_at) FROM json_each(f.fam_refs) m JOIN run r ON r.task_ref=m.value JOIN artifact ar ON ar.run=r.id
-        -- A follow-up check's own log and receipt (Run checks after accepting) are a separate check fact, never changed
-        -- work: assignment.ts reads the completion with the checks as they read then, so the list does too.
-        WHERE NOT (ar.kind='structured-output' AND ar.capture IN ('${FOLLOW_UP_LOG}','${FOLLOW_UP_RECEIPT}'))) END completion_artifact_at
-    FROM ready f) f
+  FROM ready f
 ), classified AS MATERIALIZED (
   SELECT f.*,CASE
     WHEN broken THEN 'history-problem'
@@ -477,16 +459,19 @@ type Statement = ReturnType<Store['handle']['prepare']>;
 const statements = new WeakMap<object, Map<string, Statement>>();
 /** The page query is long and has one text per view filter: compile each once per connection. */
 function prepared(store: Store, sql: string): Statement {
-  let cache = statements.get(store.handle);
-  if (cache === undefined) statements.set(store.handle, cache = new Map());
+  const db = baseStoreOf(store).handle;
+  let cache = statements.get(db);
+  if (cache === undefined) statements.set(db, cache = new Map());
   let statement = cache.get(sql);
-  if (statement === undefined) cache.set(sql, statement = store.handle.prepare(sql));
+  if (statement === undefined) cache.set(sql, statement = db.prepare(sql));
   return statement;
 }
 /** Connection-local pure parsing, with exactly the authoritative stored-scope
  * validator. The callback cannot query, inspect files or grant authority. */
 function registerValidators(store: Store): string {
-  const db = store.handle as Store['handle'] & { function(name: string, options: { deterministic: boolean }, callback: (...values: unknown[]) => number): void };
+  // A result page wraps this connection per request. Re-registering the functions on each wrapper
+  // would discard both the pure parsing cache and SQLite's compiled statements.
+  const db = baseStoreOf(store).handle as Store['handle'] & { function(name: string, options: { deterministic: boolean }, callback: (...values: unknown[]) => number): void };
   const cached = registered.get(db);
   if (cached !== undefined) return cached;
   if (typeof db.function !== 'function') throw new Error('Work summaries require the native SQLite scalar-function API.');
@@ -854,7 +839,9 @@ export type WorkStateRow = { repo: string | null; rootId: string; code: string; 
   /** The agent its ask is about: the live one, or the one whose question or decision it parked on. */
   askRun: number | null;
   /** Every task_ref of the family (its versions), for counting each of its live attempts. */
-  members: number[] };
+  members: number[];
+  /** The family's newest version. */
+  taskId: string };
 export function workStateRows(store: Store, now: Date, access: WorkSummaryAccess): WorkStateRow[] {
   const held = prefetchedPage<WorkStateRow[]>(store, access, {}, 'states');
   if (held !== undefined) return held;
@@ -863,10 +850,10 @@ export function workStateRows(store: Store, now: Date, access: WorkSummaryAccess
       code||':'||COALESCE(question_id,'')||':'||COALESCE(agent_ask,'')||':'||COALESCE(hold_id,'')||':'||COALESCE(result_id,'')||':'||COALESCE(stop_run,'')||':'||COALESCE(digest,'')||':'||COALESCE(scope_digest,'') version,
       ${ASK_AT} ask_at,
       COALESCE(live_run,(SELECT run FROM decision WHERE id=question_id),(SELECT run FROM agent_question WHERE id=agent_ask)) ask_run,
-      fam_refs members FROM ranked WHERE archived=0` }))
+      fam_refs members,id task_id FROM ranked WHERE archived=0` }))
     .map(row => ({ repo: s(row, 'repo'), rootId: String(row['root_id']), code: String(row['code']), needs: n(row, 'needs') === 1, personNeed: n(row, 'person_need') === 1,
       leadClaim: n(row, 'lead_claim') === 1, liveRun: row['live_run'] == null ? null : n(row, 'live_run'), unfinished: row['unfinished'] == null ? null : n(row, 'unfinished'),
-      resultRun: row['result_id'] == null ? null : n(row, 'result_id'), waits: Number(row['rank']) === 2, version: String(row['version']), at: String(row['ask_at'] ?? ''), askRun: row['ask_run'] == null ? null : n(row, 'ask_run'), members: (JSON.parse(String(row['members'] ?? '[]')) as unknown[]).map(Number) }));
+      resultRun: row['result_id'] == null ? null : n(row, 'result_id'), waits: Number(row['rank']) === 2, version: String(row['version']), at: String(row['ask_at'] ?? ''), askRun: row['ask_run'] == null ? null : n(row, 'ask_run'), members: (JSON.parse(String(row['members'] ?? '[]')) as unknown[]).map(Number), taskId: String(row['task_id']) }));
 }
 
 /** Activity uses the Tasks list's exact family admission and saved completion rules.
@@ -1101,7 +1088,7 @@ export function prefetchResultRuns(store: Store, runIds: readonly number[], read
     const level = own.filter(row => row['action'] === RUN_LEVEL_ACTION).at(-1);
     reads.seed(`SELECT actor, at, outcome FROM action_ledger WHERE ${where} AND run_id = ? AND action = ? ORDER BY id DESC LIMIT 1`, 'get',
       [[[...params, id, RUN_LEVEL_ACTION], level === undefined ? undefined : picked(level, ['actor', 'at', 'outcome'])]]);
-    reads.seed(`SELECT id, actor, at, outcome, detail, action FROM action_ledger WHERE ${where} AND run_id = ? AND action IN (?, ?, ?) ORDER BY id`, 'all',
+    reads.seed(`SELECT id, actor, at, outcome, detail, action FROM action_ledger INDEXED BY action_ledger_run WHERE ${where} AND run_id = ? AND action IN (?, ?, ?) ORDER BY id`, 'all',
       [[[...params, id, CHECKS_REQUESTED, CHECKS_STARTED, CHECKS_FINISHED], own.filter(row => row['action'] !== RUN_LEVEL_ACTION).map(row => picked(row, ['id', 'actor', 'at', 'outcome', 'detail', 'action']))]]);
   }
   // Batch-seed every query `candidateReviewStanding` reads so Work pages stay constant-SQL regardless of row or history count.
