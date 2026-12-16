@@ -946,9 +946,9 @@ struct RoadmapPromoteSheet: View {
                 Text("Review and approve the plan with your passkey before work starts.")
                     .font(.footnote).foregroundStyle(.secondary)
                 Button(action: promote) {
-                    if submitting { ProgressView() } else { Text("Create task") }
+                    Text("Create task")
                 }
-                .buttonStyle(SignalButtonStyle(compact: true))
+                .buttonStyle(SignalButtonStyle(compact: true, busy: submitting))
                 .disabled(submitting || repo.isEmpty || (preview.requiresAdditionalAck && !allowAdditional))
                 .accessibilityIdentifier("roadmap.promote.confirm")
             }

@@ -512,12 +512,9 @@ struct CanvasPinView: View {
                         Button {
                             Task { await createTask() }
                         } label: {
-                            HStack(spacing: 8) {
-                                if busy { ProgressView().tint(appearance.onSignal) }
-                                Text(busy ? "Creating task…" : "Create task")
-                            }
+                            Text("Create task")
                         }
-                        .buttonStyle(InkButtonStyle())
+                        .buttonStyle(InkButtonStyle(busy: busy))
                         .disabled(busy)
                         Text("Files a planned task on your Mac. Nothing builds until you approve its plan.")
                             .font(.footnote)

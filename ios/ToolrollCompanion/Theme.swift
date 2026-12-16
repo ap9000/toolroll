@@ -272,13 +272,15 @@ struct CardMenu<Items: View>: View {
 
 /// A round 44pt icon button on paper (Settings, Back, Open on Mac).
 struct RoundIconButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.body.weight(.medium))
             .foregroundStyle(ToolrollTheme.ink)
             .frame(width: 44, height: 44)
             .background(Circle().fill(ToolrollTheme.ink.opacity(0.09)))
-            .opacity(configuration.isPressed ? 0.75 : 1)
+            .opacity(!isEnabled ? 0.48 : configuration.isPressed ? 0.75 : 1)
             .contentShape(Circle())
     }
 }

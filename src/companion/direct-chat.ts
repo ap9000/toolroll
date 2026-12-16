@@ -225,7 +225,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated }: { runtim
     const running = host.isTurnRunning(t.id) || (queued !== null && !queued.held);
     const inputs = [head, t.updatedAt, last, running, queued, [...carried], host.switchedFrom(t.id)];
     const db = store.handle;
-    const revision = countsWritesOf(db) ? dataVersionThisTurn(db) : null;
+    const revision = countsWritesOf(db) ? dataVersionThisTurn(db, true) : null;
     const key = revision === null ? null : sha256(JSON.stringify([t.owner, inputs, revision, writesSoFar()]));
     if (previous?.key === key && previous.tag === version) return { unchanged: true };
     const origins = new Map<string, string>();

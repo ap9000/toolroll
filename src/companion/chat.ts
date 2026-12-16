@@ -251,10 +251,12 @@ function boundedCard(card: PhoneCard): PhoneCard {
   const head = { id: card.id, kind: clip(card.kind, READ_LIMITS.kind), label: clip(card.label, READ_LIMITS.label), state: clip(card.state, READ_LIMITS.state),
     task: card.task === null ? null : clip(card.task, READ_LIMITS.task) };
   const unavailable: PhoneCard = { ...head, lines: [], said: null, note: CARD_UNAVAILABLE, truncated: true };
-  const display = card.display;
-  const cut = (display !== undefined && (display.title.length > CARD_LINE_CHARS || (display.context?.length ?? 0) > CARD_LINE_CHARS
-    || display.lines.length > CARD_LINES || display.lines.some(line => line.length > CARD_LINE_CHARS)))
-    || card.kind.length > READ_LIMITS.kind || card.label.length > READ_LIMITS.label || card.state.length > READ_LIMITS.state
+  // The fuller layout is extra: one too long to show whole is left out (never cut), and the card keeps its own words and
+  // its action. An approval still shows its exact, full terms before anything is signed.
+  const wanted = card.display;
+  const display = wanted !== undefined && wanted.title.length <= CARD_LINE_CHARS && (wanted.context?.length ?? 0) <= CARD_LINE_CHARS
+    && wanted.lines.length <= CARD_LINES && wanted.lines.every(line => line.length <= CARD_LINE_CHARS) ? wanted : undefined;
+  const cut = card.kind.length > READ_LIMITS.kind || card.label.length > READ_LIMITS.label || card.state.length > READ_LIMITS.state
     || (card.task?.length ?? 0) > READ_LIMITS.task || card.lines.length > CARD_LINES || card.lines.some(line => line.length > (card.direct ? 4000 : CARD_LINE_CHARS))
     || (card.said?.length ?? 0) > CARD_WORDS_CHARS || (card.note?.length ?? 0) > CARD_WORDS_CHARS;
   const actionLabel = typeof card.actionLabel === "string" && card.actionLabel.trim() !== "" ? clip(card.actionLabel.trim(), 60) : undefined;
@@ -271,7 +273,10 @@ function boundedCard(card: PhoneCard): PhoneCard {
       ...(card.act !== undefined && card.act.task.length <= READ_LIMITS.task && (card.act.kind !== "approve" || card.act.digest.length <= 128)
         && (card.act.kind !== "accept" || card.act.receiptDigest.length <= 128) ? { act: card.act } : {}),
       ...(card.unlock === true && card.canConfirm === true ? { unlock: true as const } : {}) };
-  return bytesOf(bounded) <= READ_LIMITS.cardBytes ? bounded : unavailable;
+  if (bytesOf(bounded) <= READ_LIMITS.cardBytes) return bounded;
+  if (bounded.display === undefined) return unavailable;
+  const { display: _extra, ...plain } = bounded;
+  return bytesOf(plain) <= READ_LIMITS.cardBytes ? plain : unavailable;
 }
 
 /** A message with every field but its text capped (the text is cut, last, only when one message alone is too big). */

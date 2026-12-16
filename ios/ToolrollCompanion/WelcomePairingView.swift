@@ -600,13 +600,9 @@ struct TurnOnApprovalsView: View {
                 Button {
                     Task { await appState.turnOnApprovals() }
                 } label: {
-                    if running {
-                        ProgressView().tint(ToolrollTheme.onInk)
-                    } else {
-                        Label(failure == nil ? "Turn on approvals" : "Try again", systemImage: "faceid")
-                    }
+                    Label(failure == nil ? "Turn on approvals" : "Try again", systemImage: "faceid")
                 }
-                .buttonStyle(SignalButtonStyle())
+                .buttonStyle(SignalButtonStyle(busy: running))
                 .disabled(running)
                 Button("Not now") { appState.skipApprovalsSetup() }
                     .buttonStyle(OutlineButtonStyle())
@@ -665,9 +661,9 @@ struct ApprovalPolicyChoiceView: View {
                 saving = true
                 Task { await appState.finishApprovalsSetup(minutes: minutes); saving = false }
             } label: {
-                if saving { ProgressView().tint(ToolrollTheme.onInk) } else { Text("Continue") }
+                Text("Continue")
             }
-            .buttonStyle(SignalButtonStyle())
+            .buttonStyle(SignalButtonStyle(busy: saving))
             .disabled(saving)
             .padding(.horizontal, 24)
             .padding(.vertical, problem == nil ? 12 : 6)

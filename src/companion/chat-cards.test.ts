@@ -253,6 +253,20 @@ describe("chat.proposal.confirm and dismiss", () => {
     expect(ledgerCount()).toBe(before);
   });
 
+  test.each([
+    ["one very long line of files", { touches: Array.from({ length: 80 }, (_, n) => `src/a/long/folder/name/number-${n}.ts`) }],
+    ["a long goal", { goal: "Keep every cent in the totals. ".repeat(90) }],
+  ])("a plan with %s keeps its approval on the phone, and shows no part of the long text", (_why, long) => {
+    const phone = pairPhone("dev-a"), chat = harness();
+    propose(store, { taskId: "t-1", goal: "Keep cents.", now: T0, ...long } as Parameters<typeof propose>[1]);
+    const approval = action("scope_approve", { task: "t-1" });
+    const shown = cardsOf(chat, phone).find(one => one.id === approval) as Shown & { truncated?: true };
+    expect(shown.act).toMatchObject({ kind: "approve", task: "t-1", digest: store.getScope("t-1")!.digest });
+    expect(shown.truncated).toBeUndefined();
+    expect(shown.display).toBeUndefined();
+    expect(shown.lines.length).toBeGreaterThan(0);
+  });
+
   test("an approval card settles only on the exact proof: not before, not for another digest, then done everywhere", () => {
     const chat = harness(), phone = pairPhone("dev-a");
     propose(store, { taskId: "t-1", goal: "Tidy the footer.", now: T0 });

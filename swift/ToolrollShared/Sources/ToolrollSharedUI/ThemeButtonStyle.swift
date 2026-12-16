@@ -123,7 +123,7 @@ public struct ThemeButtonStyle: PrimitiveButtonStyle {
             #if os(iOS)
             .font(compact ? .subheadline.weight(.semibold) : .body.weight(.semibold))
             .padding(.horizontal, 12)
-            .frame(maxWidth: expand && !(role == .secondary && env.inlineCardActions) ? .infinity : nil, minHeight: compact ? 44 : 52)
+            .frame(minWidth: 44, maxWidth: expand && !(role == .secondary && env.inlineCardActions) ? .infinity : nil, minHeight: compact ? 44 : 52)
             #else
             .font(.system(size: compact ? 11.5 : 12.5, weight: role == .primary ? .semibold : .medium))
             .padding(.horizontal, compact ? 9 : 12)
@@ -134,8 +134,9 @@ public struct ThemeButtonStyle: PrimitiveButtonStyle {
             .foregroundStyle(plain ? DesignTokens.textPrimary : pair.text)
             .contentShape(shape)
             .accessibilityValue(busy ? "In progress" : "")
-        if #available(iOS 26, macOS 26, *), theme.style == .glass, !env.accessibilityReduceTransparency, !plain {
-            Button(role: configuration.role, action: configuration.trigger) { label }
+        if #available(iOS 26, macOS 26, *), theme.style == .glass, env.isEnabled, !env.accessibilityReduceTransparency, !plain {
+            // The colors already say "destructive": passing the role too would repaint the glass system red under them.
+            Button(action: configuration.trigger) { label }
                 .buttonStyle(.glassProminent)
                 .buttonBorderShape(theme.shape == .capsule ? .capsule : .roundedRectangle(radius: theme.radius))
                 .tint(pair.fill)

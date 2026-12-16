@@ -169,7 +169,7 @@ struct DirectChatView: View {
                         Button { changes = true } label: {
                             HStack(spacing: 6) {
                                 Text(value.chat.changed == 1 ? "1 file changed" : "\(value.chat.changed) files changed")
-                                Image(systemName: "chevron.right").font(.footnote).foregroundStyle(ToolrollTheme.muted).accessibilityHidden(true)
+                                Image(systemName: "chevron.right").font(.footnote).opacity(0.7).accessibilityHidden(true)
                             }
                         }
                         .buttonStyle(ThemeButtonStyle(.secondary))

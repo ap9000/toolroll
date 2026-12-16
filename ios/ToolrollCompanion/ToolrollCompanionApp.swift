@@ -165,13 +165,9 @@ private struct UnlockCover: View {
                 Button {
                     Task { await appState.unlock() }
                 } label: {
-                    if appState.lockState == .unlocking {
-                        ProgressView().tint(ToolrollTheme.onInk)
-                    } else {
-                        Label("Unlock", systemImage: "faceid")
-                    }
+                    Label("Unlock", systemImage: "faceid")
                 }
-                .buttonStyle(SignalButtonStyle())
+                .buttonStyle(SignalButtonStyle(busy: appState.lockState == .unlocking))
                 .disabled(appState.lockState == .unlocking)
                 Text(appState.workspaceLabel)
                     .font(.system(size: 12.5))
