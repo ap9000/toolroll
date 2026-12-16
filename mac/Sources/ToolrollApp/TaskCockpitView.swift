@@ -1886,7 +1886,6 @@ public struct TaskCockpitView: View {
         (try? Date(iso, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true))) ?? (try? Date(iso, strategy: .iso8601))
     }
 
-    /// Who is asking: the agent of the latest step that has one.
     private var askingAgent: String? {
         latestAgent.map { AgentChatProvider(rawValue: $0.provider).displayName }
     }

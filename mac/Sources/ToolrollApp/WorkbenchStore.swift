@@ -5241,8 +5241,6 @@ public final class WorkbenchStore {
         }
     }
 
-    /// Answers the selected task's question. `advance` opens the next task that needs you; the task page stays and
-    /// shows what the agent was told.
     @discardableResult
     public func answerQuestion(questionId: Int, optionId: String, note: String = "", advance: Bool = true) async -> Bool {
         guard busyLabel == nil, let task = selectedTaskId,
