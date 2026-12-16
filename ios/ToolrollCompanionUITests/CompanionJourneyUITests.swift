@@ -478,7 +478,8 @@ final class CompanionJourneyUITests: JourneyCase {
         XCTAssertTrue(tabs["Threads"].isSelected)
         XCTAssertTrue(back.label.contains("For you"))
         back.tap()
-        waitFor("Needs you")
+        // The list comes back where you left it, which can be below its first heading.
+        XCTAssertTrue(app.buttons["work.task.pick-retry-policy"].waitForExistence(timeout: 20))
         XCTAssertTrue(tabs["For you"].isSelected)
         openTask("Choose the webhook retry policy")
         waitFor("Ask Lead")
@@ -846,7 +847,10 @@ final class CompanionJourneyUITests: JourneyCase {
         countButton.tap()
         let roadmapOption = button("Show elapsed timer in Deck undo bar") // the count menu lists its cards as menu items
         // A long deck's menu scrolls.
-        for _ in 0..<4 where !roadmapOption.waitForExistence(timeout: 3) { app.swipeUp() }
+        let menu = app.collectionViews.containing(.button, identifier: "checkmark").firstMatch
+        for _ in 0..<4 where !roadmapOption.waitForExistence(timeout: 3) || !roadmapOption.isHittable {
+            if menu.exists { menu.swipeUp(velocity: .slow) } else { app.swipeUp() }
+        }
         XCTAssertTrue(roadmapOption.exists)
         roadmapOption.tap()
         waitFor("Show elapsed timer in Deck undo bar", timeout: 10)

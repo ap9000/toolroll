@@ -44,6 +44,8 @@ struct DirectChatView: View {
                 ProgressView()
             }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .themedGroupedSurface()
         .softTopScrollEdge()
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -241,21 +243,25 @@ private struct DirectChanges: View {
 
     var body: some View {
         List {
-            if let diff {
-                Section {
-                    ForEach(diff.files, id: \.file) { file in
-                        NavigationLink(file.path) { DiffFileView(appState: app, direct: file) }
-                    }
-                    if diff.files.isEmpty { Text("No preview available.") }
-                    if diff.truncated { Text("Only part of the changes could be shown.") }
-                } footer: { Text("Ship or keep the branch on your Mac.") }
-            } else if let problem {
-                Text(problem)
-                Button("Try again") { retry += 1 }.buttonStyle(PillButtonStyle(filled: true))
-            } else {
-                ProgressView()
+            Group {
+                if let diff {
+                    Section {
+                        ForEach(diff.files, id: \.file) { file in
+                            NavigationLink(file.path) { DiffFileView(appState: app, direct: file) }
+                        }
+                        if diff.files.isEmpty { Text("No preview available.") }
+                        if diff.truncated { Text("Only part of the changes could be shown.") }
+                    } footer: { Text("Ship or keep the branch on your Mac.") }
+                } else if let problem {
+                    Text(problem)
+                    Button("Try again") { retry += 1 }.buttonStyle(PillButtonStyle(filled: true))
+                } else {
+                    ProgressView()
+                }
             }
+            .themedRowSurface()
         }
+        .themedGroupedSurface()
         .navigationTitle("Changes")
         .task(id: retry) {
             do { diff = try await app.chatFetch(scope: scope) { [id] in try await $0.directDiff(id) } }

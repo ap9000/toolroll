@@ -228,58 +228,62 @@ struct ThreadsView: View {
     var body: some View {
         NavigationStack(path: Binding(get: { chat.threadPath }, set: { chat.setThreadPath($0) })) {
             List {
-                if app.isTerminal {
-                    ContentUnavailableView {
-                        Label(app.pairingFailure.title, systemImage: "exclamationmark.triangle")
-                    } description: {
-                        Text(app.pairingFailure.body)
-                    } actions: {
-                        Button("For you") { chat.selectTab(.work) }
-                    }
-                } else if app.isOffline {
-                    ContentUnavailableView {
-                        Label("Mac unreachable", systemImage: "wifi.slash")
-                    } actions: {
-                        Button("Try again") { Task { _ = await app.reconnect(quiet: false) } }
-                    }
-                } else {
-                    if let problem = chat.directFailure ?? page.failure ?? page.value?.moreFailure {
-                        VStack(alignment: .leading) {
-                            Text(problem)
-                            Button("Try again") { Task { await reload() } }.frame(minHeight: 44)
+                Group {
+                    if app.isTerminal {
+                        ContentUnavailableView {
+                            Label(app.pairingFailure.title, systemImage: "exclamationmark.triangle")
+                        } description: {
+                            Text(app.pairingFailure.body)
+                        } actions: {
+                            Button("For you") { chat.selectTab(.work) }
                         }
-                    }
-                    if let project = app.workProject {
-                        Button("Show tasks outside \(project.name)") { app.workProject = nil }.frame(minHeight: 44)
-                    }
-                    let items = groupedCards
-                    if items.isEmpty && page.value?.next == nil && page.failure == nil && chat.directFailure == nil {
-                        if page.phase == .loaded && chat.directList != nil {
-                            ContentUnavailableView("No threads yet", systemImage: "bubble.left.and.bubble.right")
-                        } else { ProgressView().frame(maxWidth: .infinity) }
-                    }
-                    ForEach(items[nil] ?? []) { card in
-                        LiveThreadCard(card: card) { open(card) }
-                    }
-                    ForEach(ThreadGroup.allCases, id: \.self) { group in
-                        if let rows = items[group] {
-                            Section {
-                                ForEach(rows) { card in
-                                    LiveThreadCard(card: card) { open(card) }
-                                    .listRowInsets(EdgeInsets(top: 13, leading: 14, bottom: 13, trailing: 14))
-                                }
-                            } header: {
-                                Text(group.rawValue).font(.headline).foregroundStyle(.primary).textCase(nil)
+                    } else if app.isOffline {
+                        ContentUnavailableView {
+                            Label("Mac unreachable", systemImage: "wifi.slash")
+                        } actions: {
+                            Button("Try again") { Task { _ = await app.reconnect(quiet: false) } }
+                        }
+                    } else {
+                        if let problem = chat.directFailure ?? page.failure ?? page.value?.moreFailure {
+                            VStack(alignment: .leading) {
+                                Text(problem)
+                                Button("Try again") { Task { await reload() } }.frame(minHeight: 44)
                             }
                         }
-                    }
-                    if page.value?.next != nil {
-                        Button("Load more") { Task { await app.loadMore(.all) } }.frame(minHeight: 44)
+                        if let project = app.workProject {
+                            Button("Show tasks outside \(project.name)") { app.workProject = nil }.frame(minHeight: 44)
+                        }
+                        let items = groupedCards
+                        if items.isEmpty && page.value?.next == nil && page.failure == nil && chat.directFailure == nil {
+                            if page.phase == .loaded && chat.directList != nil {
+                                ContentUnavailableView("No threads yet", systemImage: "bubble.left.and.bubble.right")
+                            } else { ProgressView().frame(maxWidth: .infinity) }
+                        }
+                        ForEach(items[nil] ?? []) { card in
+                            LiveThreadCard(card: card) { open(card) }
+                        }
+                        ForEach(ThreadGroup.allCases, id: \.self) { group in
+                            if let rows = items[group] {
+                                Section {
+                                    ForEach(rows) { card in
+                                        LiveThreadCard(card: card) { open(card) }
+                                        .listRowInsets(EdgeInsets(top: 13, leading: 14, bottom: 13, trailing: 14))
+                                    }
+                                } header: {
+                                    Text(group.rawValue).font(.headline).foregroundStyle(.primary).textCase(nil)
+                                }
+                            }
+                        }
+                        if page.value?.next != nil {
+                            Button("Load more") { Task { await app.loadMore(.all) } }.frame(minHeight: 44)
+                        }
                     }
                 }
+                .themedRowSurface()
             }
             .listStyle(.insetGrouped)
             .listSectionSpacing(16)
+            .themedGroupedSurface()
             .navigationTitle(chat.threadPath.isEmpty ? "Threads" : chat.returnTab.rawValue)
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
