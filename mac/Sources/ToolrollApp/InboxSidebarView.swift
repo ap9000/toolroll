@@ -218,7 +218,7 @@ public struct InboxSidebarView: View {
         }
         .background {
             if WorkspaceThemeEngine.shared.config.sidebarVibrancy { SidebarVibrancyBackground() }
-            else if ToolrollPalette.isThemed { ToolrollPalette.ground }
+            else if ToolrollPalette.isThemed { ToolrollPalette.ground.ignoresSafeArea() }
         }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             guard !store.activeProfile.isDemo else { return false }

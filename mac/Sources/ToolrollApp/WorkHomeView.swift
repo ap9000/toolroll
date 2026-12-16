@@ -113,7 +113,7 @@ struct WorkHomeView: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
-                .background(ToolrollPalette.paper)
+                .workspaceStrip(ToolrollPalette.paper)
             }
 
             if store.showLeadConversation, let past = store.pastLeadChat {
@@ -477,7 +477,7 @@ struct WorkHomeView: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 8)
-        .background(ToolrollPalette.raised)
+        .workspaceStrip(ToolrollPalette.raised)
     }
 
     private var discoveredReposHomeCard: some View {

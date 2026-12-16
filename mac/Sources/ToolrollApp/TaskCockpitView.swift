@@ -661,7 +661,7 @@ public struct TaskCockpitView: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 8)
-        .background(notice.kind == .refusal ? ToolrollPalette.danger.opacity(0.06) : ToolrollPalette.raised)
+        .workspaceStrip(notice.kind == .refusal ? ToolrollPalette.danger.opacity(0.06) : ToolrollPalette.raised)
     }
 
     private func hasLivingOverviewBody(_ overview: TaskOverviewResponse) -> Bool {

@@ -259,7 +259,12 @@ extension View {
     }
 
     func workspaceBackground() -> some View {
-        background { if ToolrollPalette.isThemed { ToolrollPalette.ground } }
+        background { if ToolrollPalette.isThemed { ToolrollPalette.ground.ignoresSafeArea() } }
+    }
+
+    /// A strip that can sit first on a page. A plain `.background(color)` there also paints the window's top bar.
+    func workspaceStrip(_ color: Color) -> some View {
+        background(color, ignoresSafeAreaEdges: [])
     }
 
     func workspaceList() -> some View {

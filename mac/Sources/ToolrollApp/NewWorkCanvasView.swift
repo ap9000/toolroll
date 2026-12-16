@@ -64,7 +64,7 @@ public struct NewWorkCanvasView: View {
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 8)
-                .background(ToolrollPalette.raised)
+                .workspaceStrip(ToolrollPalette.raised)
                 HairlineDivider()
             }
 

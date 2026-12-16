@@ -109,7 +109,7 @@ public struct SetPasswordBanner: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(ToolrollPalette.raised)
+        .workspaceStrip(ToolrollPalette.raised)
     }
 }
 
