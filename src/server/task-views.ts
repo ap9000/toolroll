@@ -1024,7 +1024,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
     presentedData.failure = failureOf(presentedData.family?.runs ?? data.runs, data.assignment ?? null);
     presentedData.runChecks = runChecksHere(data.assignment?.receipt?.runId ?? null, who, taskHref(taskId));
     const liveRun = data.liveRunId == null ? undefined : data.runs.find(one => one.id === data.liveRunId);
-    if (liveRun !== undefined) presentedData.activity = runActivityOf(runtime.store, liveRun, runtime.clock());
+    if (liveRun !== undefined) presentedData.activity = runActivityOf(runtime.store, liveRun, runtime.clock(), who.via === "cookie" && who.authority === "local-owner");
     const paneProject = runtime.restricted() ? runtime.store.lookupRef(taskId)?.repo ?? null : who.via === "cookie" ? who.session.project : null;
     const chrome = runtime.chromeFor(paneProject, "tasks");
     const mergeReady = mergeReadyViewOf(runtime.store, taskId, data.assignment ?? null, who, presentedData.runChecks ?? null, taskHref(taskId), landedOf(presentedData), data.base ?? null);

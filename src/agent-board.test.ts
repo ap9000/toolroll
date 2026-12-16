@@ -10,6 +10,7 @@ import { agentNowForTask, agentTurnHistory, answerAgentQuestion, attemptKeyOf, h
   noteOpenTool, noteTranscript, openAgentQuestions, pageQuestions, QUESTION_PAGE_EVERY_MS, QUESTIONS_OVERFLOW_NOTE, recordAgentTurn, releaseAgentView,
   STUCK_AFTER_MS, TOOL_STUCK_AFTER_MS, VIEW_LEASE_MS,
   watchedPing, watchingAgent, type AgentTurn } from "./agent-board.js";
+import { taskFingerprint } from "./task-live.js";
 import { taskOverviewOf } from "./task-overview.js";
 import { builderLog, taskLog, parseStatusLine, pulseAgentBoard, readStatusFile, type AgentPulseState } from "./agent-pulse.js";
 import { OPEN_TOOLS_CAP, toolCallsOf, turnSignalOf, withAgentTurns } from "./agent-turns.js";
@@ -808,6 +809,18 @@ test("overview follows a plan beyond 80 KiB and resumes at complete records afte
   pulse();
   expect(current()).toBeUndefined();
   expect(store.handle.prepare("SELECT plan_json, live_offset FROM agent_now").get()).toMatchObject({ plan_json: null, live_offset: null });
+});
+
+test("plan-only and status-only writes change the task stream fingerprint", () => {
+  const run = start("refresh"), attemptKey = keyOf(run);
+  recordAgentTurn(store, { run, attemptKey, state: "busy", at: T0 });
+  const fingerprint = () => taskFingerprint(store, "t-1", T0);
+  const initial = fingerprint();
+  store.handle.prepare("UPDATE agent_now SET plan_json=? WHERE run=?").run(JSON.stringify([{ text: "Check", status: "todo" }]), run);
+  const changed = fingerprint();
+  expect.soft(changed).not.toBe(initial);
+  ingestStatus(store, run, attemptKey, { nextOffset: 1, lines: [{ status: "blocked", note: "Waiting for access" }] }, T0);
+  expect(fingerprint()).not.toBe(changed);
 });
 
 test("an adopted host can tick a task created before handoff without reopening the live file", () => {

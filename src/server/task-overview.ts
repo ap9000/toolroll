@@ -26,7 +26,7 @@ function decodeSegment(raw: string | undefined): string | null {
 }
 
 export function createTaskOverviewHandlers(runtime: ServerRuntime) {
-  const { store, clock, liveCeiling, evidenceRoot } = runtime;
+  const { store, clock, evidenceRoot } = runtime;
 
   /** Whether this caller may see the task: its account's projects, the live ceiling, and an API token's own project limit
    * (runtime.visible reads the request's token projects). */
@@ -45,12 +45,8 @@ export function createTaskOverviewHandlers(runtime: ServerRuntime) {
     const data = taskOverviewOf(store, taskId, {
       evidenceRoot: evidenceRoot ?? "",
       now: clock(),
-      access: {
-        principal: "operator",
-        repos: liveCeiling().repos,
-        includeUnplaced: true,
-        viewer: ctx.who.name,
-      },
+      // The caller's own projects and token limit, so a blocker in another project is never named.
+      access: runtime.workAccess(),
     });
     if (data === null) {
       json(ctx.response, 404, { ok: false, error: "Task not found." });

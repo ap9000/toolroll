@@ -38,7 +38,7 @@ const savedLoginOf = state => existsSync(join(state, ".toolroll-secrets", "up-lo
  * many of its scripted ones another group runs too (checked at the end of every run). Every journey that isn't
  * real-model is scripted: it tests Toolroll's own behaviour with the model scripted. */
 const GROUPS = {
-  watch: { journeys: 2, about: "Follow the current step and plan on a running build" },
+  watch: { journeys: 4, about: "Follow the current step and plan on a running build" },
   console: { journeys: 16, about: "Sign-in and its hardening, sessions and tokens, approval rules and audit, monitoring, spend, the command line, putting old tasks away, projects and their network, knowledge, skills, tools, models, old routine links" },
   pages: { journeys: 11, about: "Every main page on desktop and phone, settings, search, pages changing in place, a task with a question opened and answered in place and its result reviewed in place, identity provider, the demo and its scripted lead, the release approval sheet, a running release check, signing out" },
   task: { journeys: 5, about: "A task from an idea to an accepted result, then sent back twice; the same by keyboard alone" },
@@ -1094,8 +1094,68 @@ async function watchBuild(id, stream, inspect) {
   }
 }
 
+async function watchScreens(id, run, expected, inspect) {
+  for (const [width, height] of [[1440, 900], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    await page.emulateMedia({ colorScheme: width === 390 ? "dark" : "light", reducedMotion: "reduce" });
+    for (const [path, selector] of [["/agents?view=live", `[data-live-tile="${run}"] [data-live-now]`], ["/t/" + id, "[data-task-status] [data-activity]"]]) {
+      await page.goto(base + path);
+      const line = page.locator(selector).first();
+      await line.waitFor();
+      const text = await line.innerText();
+      if (!expected.test(text) || text.length > 140 || !/(just now|ago)$/.test(text) || /hidden-watch-input|Work in progress|^Working$/.test(text)) throw new Error(path + " " + text);
+      if (path.startsWith("/t/")) {
+        const bare = page.getByText(/^(?:Working|Building)(?:\.{1,3}|…)?$/i).filter({ visible: true });
+        const matches = await bare.evaluateAll(elements => elements.map(el => {
+          let owner = el;
+          while (owner && !Object.keys(owner.dataset).length) owner = owner.parentElement;
+          const { x, y, width, height } = el.getBoundingClientRect();
+          const data = owner?.getAttributeNames().filter(key => key.startsWith("data-")).map(key => [key, owner.getAttribute(key)]);
+          return { tag: el.localName, class: el.getAttribute("class"), text: el.textContent.trim(), data, x, y, width, height };
+        }));
+        if (matches.length) throw new Error("Bare task status at " + width + " " + JSON.stringify(matches));
+        if (await page.locator("[data-activity]:visible").count() !== 1) throw new Error("Expected one task activity line");
+      }
+      if (await line.evaluate(el => el.scrollWidth > el.clientWidth + 1)) throw new Error("Clipped status at " + width);
+      if (inspect) await inspect(line, path);
+      await shot(`${id}-${width}-${path.startsWith("/t/") ? "task" : "tile"}`);
+    }
+  }
+}
+
+await journey("watch", SCRIPTED, "The Now line names the active plan item", [], async () =>
+  watchBuild("watch-plan", [watchPlan(2), { status: JSON.stringify({ status: "working", intent: "Checking whether the flake is timing-related", item: 2 }) }, watchCommand], async run => {
+    await watchScreens("watch-plan", run, /Check the refresh test.*2 of 4/);
+  }));
+
+await journey("watch", SCRIPTED, "A blocker reaches the tile, task and push preview", [], async () =>
+  watchBuild("watch-blocked", [{ status: JSON.stringify({ status: "blocked", on: "credential", note: "waiting on CI token" }) }, watchCommand], async run => {
+    await watchScreens("watch-blocked", run, /Blocked: waiting on CI token/);
+    const { openStore } = await import("../dist/store.js");
+    const { runAlertOf } = await import("../dist/companion/push.js");
+    const { ApnsSender } = await import("../dist/apns-push.js");
+    const store = openStore(w.db);
+    const bodies = [];
+    try {
+      const sender = new ApnsSender({
+        config: { teamId: "TESTTEAM01", keyId: "TESTKEY001", bundleId: "test.watch", showTitles: true,
+          privateKeyPem: generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey.export({ type: "pkcs8", format: "pem" }) },
+        transport: async request => {
+          bodies.push(JSON.parse(request.body).aps.alert.body);
+          return { status: 200, apnsId: "watch", reason: null };
+        },
+      });
+      for (const row of store.handle.prepare("SELECT id FROM notification WHERE source_run=?").all(run)) {
+        const alert = runAlertOf(store, store.notificationById(row.id), new Date());
+        if (alert) await sender.sendAlert("a".repeat(64), { notificationId: String(row.id), ...alert });
+      }
+    } finally { store.close(); }
+    if (!bodies.some(body => body.startsWith("Blocked: waiting on CI token · ")) || bodies.some(body => /Work in progress/.test(body))) throw new Error(JSON.stringify(bodies));
+    return { bodies };
+  }));
+
 await journey("watch", SCRIPTED, "A builder command reaches the live tile", [], async () =>
-  watchBuild("watch-command", [watchPlan(2), watchCommand], async run => {
+  watchBuild("watch-command", [watchPlan(0), watchCommand], async run => {
     await page.goto(base + "/agents?view=live");
     const line = page.locator(`[data-live-tile="${run}"] [data-live-now]`).first();
     await line.filter({ hasText: "Ran a command" }).waitFor();
@@ -1108,6 +1168,7 @@ await journey("watch", SCRIPTED, "The plan follows the end of a long run", [], a
     if (bytes <= 80 * 1024) throw new Error("The stream did not cross the first window");
     const overview = await json("/api/tasks/watch-long/overview");
     if (overview.checklist?.items[2]?.status !== "active" || overview.checklist.items[0].status !== "done") throw new Error(JSON.stringify(overview.checklist));
+    await watchScreens("watch-long", run, /Fix the timer.*3 of 4/);
     return { run, bytes, active: overview.checklist.items[2].text };
   }));
 

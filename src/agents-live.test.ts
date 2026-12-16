@@ -30,6 +30,13 @@ test("no cutoff before the viewer's filter: one visible agent behind 200 others 
       return run;
     };
     const mine = start("mine", "/b", false);
+    const { markStuck, attemptKeyOf, recordAgentTurn } = await import("./agent-board.js");
+    const now = new Date(Date.now() + 300_000);
+    store.touchRunner("mac", now);
+    const attemptKey = attemptKeyOf(store, mine)!;
+    recordAgentTurn(store, { run: mine, attemptKey, state: "busy", at: new Date(now.getTime() - 300_000) });
+    markStuck(store, mine, attemptKey, now);
+    expect(agentsLiveOf(store, now, { canSee: () => true, localRunner: "mac" })[0]).toMatchObject({ state: "working", why: "quiet", current: { text: expect.stringMatching(/^Quiet .*5 min ago$/), tone: "neutral" } });
     for (let n = 0; n < 200; n += 1) start(`other-${n}`, "/a", true);
     const tiles = agentsLiveOf(store, new Date(), { canSee: run => run.repo === "/b", localRunner: "mac" });
     expect(tiles.map(tile => tile.runId)).toEqual([mine]);

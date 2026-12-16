@@ -8,10 +8,12 @@
  * checkpoint, and asks the runner's heartbeat whether the worker still
  * answers. Neither side reads or stats a live-log file.
  */
-import { ACTIVITY_WORDS, type RunActivity } from "./activity-line.js";
+import { ACTIVITY_WORDS, nowLineOf, phaseOf, shorten, type NowCard, type NowFacts, type RunActivity } from "./activity-line.js";
 import { liveActivityKind, type LiveActivityKind } from "./live.js";
 import { isAlive } from "./runner.js";
-import type { Store } from "./store.js";
+import { safeProgress } from "./live-records.js";
+import { wasInterrupted } from "./run-ending.js";
+import type { Run, Store } from "./store.js";
 
 /** At most one write per run this often while the kind stays the same: the age is in seconds, not milliseconds. */
 const SAME_KIND_EVERY_MS = 5_000;
@@ -24,27 +26,77 @@ export function withRunActivity(liveLog: Observer | null, store: Pick<Store, "re
   let last: { kind: LiveActivityKind; at: number } | null = null;
   return {
     observe(event) {
-      liveLog?.observe(event);
-      const kind = liveActivityKind(event);
-      if (kind === null) return;
+      // Timestamp the kind first so it cannot hide a more specific step from the same event.
       try {
+        const kind = liveActivityKind(event);
+        if (kind === null) return;
         const now = clock();
         if (last !== null && last.kind === kind && now.getTime() - last.at < SAME_KIND_EVERY_MS) return;
         store.recordRunActivity(run, kind, now);
         last = { kind, at: now.getTime() };
       } catch { /* display state: the next event tries again */ }
+      finally { liveLog?.observe(event); }
     },
     close() { liveLog?.close(); },
   };
 }
 
-/** A live run's last activity: the newer of its recorded kind and its latest progress checkpoint, else when it
- * started; and "offline" only when its registered worker's heartbeat has lapsed. */
-export function runActivityOf(store: Store, run: { id: number; runner: string; startedAt: string }, now: Date): RunActivity {
+/** Read the display snapshot with the existing activity query. No task page reads a live file. */
+export function runActivityOf(store: Store, run: Pick<Run, "id" | "runner" | "startedAt"> & Partial<Run>, now: Date, localLive = false): RunActivity {
   const recorded = store.runActivity(run.id);
   let what = ACTIVITY_WORDS["started"]!, at = run.startedAt;
   if (recorded.kind !== null && recorded.at !== null && recorded.at >= at) { what = ACTIVITY_WORDS[recorded.kind] ?? ACTIVITY_WORDS["tool"]!; at = recorded.at; }
   if (recorded.progressAt !== null && recorded.progressAt > at) { what = ACTIVITY_WORDS["progress"]!; at = recorded.progressAt; }
-  const worker = store.getRunner(run.runner)?.runner;
-  return { what, at, worker: worker === undefined || isAlive(worker, now) ? "online" : "offline" };
+  const worker = run.finishedAt ? undefined : store.getRunner(run.runner)?.runner;
+  const activity: RunActivity = { what, at, worker: worker === undefined || isAlive(worker, now) ? "online" : "offline" };
+  // Earlier writers could leave a note without a status. Old fleet clients read that field verbatim.
+  if (recorded.snapshot?.said == null && recorded.snapshot?.saidNote) {
+    const note = safeProgress(recorded.snapshot.saidNote);
+    if (note) activity.legacyNote = note;
+  }
+  if (run.role || recorded.snapshot) activity.now = projectNow(run, recorded, activity, now, localLive);
+  return activity;
+}
+
+function projectNow(run: Pick<Run, "startedAt"> & Partial<Run>, saved: ReturnType<Store["runActivity"]>, activity: RunActivity, clock: Date, localLive: boolean): NowCard {
+  const board = saved.snapshot;
+  const prose = (raw?: string | null) => safeProgress(raw, localLive && saved.commands);
+  const items = board?.plan.map(item => ({
+    status: run.finishedAt && item.status === "active" ? "todo" as const : item.status,
+    text: prose(item.text) || "Plan item",
+  })) ?? [];
+  const index = items.findIndex(item => item.status === "active");
+  const plan = items.length ? { done: items.filter(item => item.status === "done").length, total: items.length, items,
+    ...(index < 0 ? {} : { active: items[index]!.text, index: index + 1 }) } : null;
+  const phase = phaseOf(saved.phase);
+  const role = saved.role;
+  let lastSignalAt = [activity.at, board?.stateAt, board?.transcriptAt, board?.saidAt, board?.toolAt, board?.stepAt]
+    .filter((at): at is string => !!at && Number.isFinite(Date.parse(at)) && Date.parse(at) <= clock.getTime()).sort().at(-1) ?? run.startedAt;
+  const step = board?.stepText && board.stepAt && board.stepAt >= activity.at ? prose(board.stepText) || activity.what
+    : activity.what === ACTIVITY_WORDS["started"] ? "" : activity.what;
+  const make = (state: NowFacts["state"], code: string, text: string, since = lastSignalAt): NowCard => {
+    const reason = { code, text: shorten(text, 120), since };
+    const line = nowLineOf({ state, reason, lastSignalAt, now: clock.getTime(), step,
+      ...(plan ? { plan } : {}) });
+    return { ...line, state, reason, lastSignalAt, helpers: { active: null }, ...(board?.diffFiles != null ? { changedFiles: board.diffFiles } : {}), ...(step ? { step } : {}) };
+  };
+  if (run.finishedAt) {
+    lastSignalAt = run.finishedAt;
+    if (run.outcome === "parked") return make("waiting-you", "question", "Waiting for an answer");
+    if (run.outcome === "built" || run.outcome === "no-change") return make("done", run.outcome,
+      prose(run.handoff) || (run.outcome === "built" ? "Saved the result for review" : "No changes needed"));
+    if (wasInterrupted({ outcome: run.outcome ?? null, reason: run.reason ?? null })) return make("stopped", "interrupted", saved.stopping ? "Stopped by request" : "The run was interrupted");
+    return make("failed", "failed", "Failed: " + (prose(run.reason) || "The agent could not finish"));
+  }
+  if (saved.question) return make("waiting-you", "question", prose(saved.question) || "Waiting for an answer");
+  if (saved.stopping) return make("stopping", "stop-requested", "Waiting for the agent to stop", saved.stopping);
+  if (activity.worker === "offline") return make("blocked", "worker-offline", "Worker offline" + (step ? " · " + step : ""));
+  if (phase && saved.phase !== "agent-running") return make("running", "phase:" + saved.phase, phase.live);
+  if (board?.said === "blocked") return make("blocked", "agent-blocked", "Blocked: " + (prose(board.saidNote) || "the agent needs help"), board.saidAt ?? lastSignalAt);
+  if (board?.stuckAt) return make("blocked", "quiet", "Quiet · " + (step || "No steps yet"), board.stuckAt);
+  if (saved.paused) return make("paused", "paused-by-you", "Paused by request", saved.paused);
+  if (board?.toolAt && clock.getTime() - Date.parse(board.toolAt) >= 60_000)
+    return make("running", "tool-open", board.toolKind === "command" ? "Running a command" : "Waiting on a tool", board.toolAt);
+  const start = role === "planner" ? "Drafting the plan" : role === "reviewer" ? "Reviewing the result" : role === "scout" ? "Investigating the task" : "No steps yet";
+  return make("running", "phase:agent-running", step || activity.legacyNote || start);
 }

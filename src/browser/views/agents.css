@@ -53,9 +53,6 @@
 #agents-view .agents-live { padding: var(--so-space-lg) var(--so-space-2xl); }
 
 /* Live tile pills & quick actions (token-only, signal palette). */
-.agents-live-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-[data-view] .agents-live-pill, .agents-live-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border: 1px solid var(--so-line); border-radius: var(--so-radius-full); background: var(--so-raised); color: var(--so-ink); font: 500 11px/1.4 var(--so-font-sans); font-variant-numeric: tabular-nums; }
-[data-view] .agents-live-pill--signal, .agents-live-pill--signal { border-color: var(--so-signal); background: var(--so-signal-soft); color: var(--so-signal); }
 .agents-live-tile-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 8px; border-top: 1px solid var(--so-line); }
 [data-view] .agents-live-act-btn, .agents-live-act-btn { display: inline-flex; align-items: center; justify-content: center; height: 26px; padding: 0 10px; border: 1px solid var(--so-line); border-radius: var(--so-radius-sm); background: var(--so-paper); color: var(--so-ink); font: 500 11.5px/1 var(--so-font-sans); cursor: pointer; }
 [data-view] .agents-live-act-btn:hover:not(:disabled), .agents-live-act-btn:hover:not(:disabled) { background: var(--so-raised); border-color: var(--so-field-line); }

@@ -10,6 +10,8 @@
  *   APNs responds with `410 Unregistered` / `400 BadDeviceToken`.
  */
 
+import { previewLine } from "../activity-line.js";
+import { runActivityOf } from "../task-activity.js";
 import type { Notification, Store } from "../store.js";
 import { checkProgressState, isLifecycleNotification, readNotification } from "../notification-rows.js";
 import { releasePushOf, releaseReadyObsolete } from "../release-approval.js";
@@ -33,20 +35,30 @@ import {
 import type { PairedDevicePrincipal } from "./daemon.js";
 
 // These updates carry no stored attention class. An explicit decision or alert always wins.
-const routineUpdates = new Map([
-  ["check-progress", "Checks updated"],
-  ["run-started", "Work started"],
-  ["run-phase", "Work in progress"],
-  ["run-finished", "Work finished"],
-  ["turn-finished", "Reply ready"],
-]);
-function routineLine(row: Notification) {
-  if (row.pushClass !== null && row.pushClass !== "progress") return undefined;
-  // A saved task result is Ready for inspection, unlike a conversational reply.
-  if (row.kind === "run-finished" && isLifecycleNotification(row)) return undefined;
+const runUpdates = new Set(["run-started", "run-phase", "run-finished"]);
+const routineUpdates = new Set(["check-progress", "turn-finished", ...runUpdates]);
+
+function isRoutineUpdate(row: Notification) {
+  return (row.pushClass === null || row.pushClass === "progress") && routineUpdates.has(row.kind)
+    && !(row.kind === "run-finished" && isLifecycleNotification(row));
+}
+
+/** Re-read the same run at delivery, including after a presence hold. Only opted-in previews get prose. */
+export function runAlertOf(store: Store, row: Notification, now: Date) {
+  if (!runUpdates.has(row.kind) || (row.pushClass !== null && row.pushClass !== "progress")) return null;
+  const run = row.run === null ? null : store.getRun(row.run);
+  const matches = run && run.taskRef === row.taskRef && row.project !== null && store.refForId(run.taskRef)?.repo === row.project;
+  const current = matches && run ? runActivityOf(store, run, now).now : undefined;
+  const body = previewLine(row.kind, row.createdAt, now.getTime(), matches && run ? run.phase : null, current);
+  return { body, detailedBody: current?.text ?? body };
+}
+
+function routineLine(row: Notification, now: Date) {
+  if (!isRoutineUpdate(row)) return undefined;
   const checks = checkProgressState(row);
-  const body = checks === "finished" ? "Checks finished" : checks === "running" ? "Checks in progress" : routineUpdates.get(row.kind);
-  return body ? { body, url: row.taskRef === null ? "/" : `/n/${row.taskRef}` } : undefined;
+  const body = checks === "finished" ? "Checks finished" : checks === "running" ? "Checks in progress" :
+    row.kind === "turn-finished" ? "Reply ready" : row.kind === "check-progress" ? "Checks updated" : previewLine(row.kind, row.createdAt, now.getTime(), null);
+  return { body, url: row.taskRef === null ? "/" : `/n/${row.taskRef}` };
 }
 
 // Alert registrations have one delivery category per device. Live Activity
@@ -408,19 +420,20 @@ export class ApnsPushCoordinator {
     if (live === undefined) return;
     const notif = this.store.notificationById(item.notificationId);
     if (notif === null || notif.resolvedAt !== null) return;
-    if (live.onlyWhenNeeded && routineLine(notif) !== undefined) return;
+    if (live.onlyWhenNeeded && isRoutineUpdate(notif)) return;
     if (notif.recipient !== null && notif.recipient !== live.accountName) return;
     if (!this.store.accountCanAccess(live.accountName, notif.project) || !this.store.pingAllowed(notif, live.accountName)) return;
 
     const now = new Date(this.clock());
     const badge = this.badgeFor(live.accountName, now);
+    const update = runAlertOf(this.store, notif, now);
     const res = await this.sender.sendAlert(
       item.tokenHex,
       {
         notificationId: String(item.notificationId),
-        body: item.body,
+        body: update?.body ?? item.body,
         detailedTitle: item.detailedTitle,
-        detailedBody: item.detailedBody,
+        detailedBody: update?.detailedBody ?? item.detailedBody,
         timeSensitive: item.timeSensitive,
         badge,
         url: item.url,
@@ -503,7 +516,7 @@ export class ApnsPushCoordinator {
            AND resolved_at IS NULL AND created_at >= ? AND id < ? ORDER BY id DESC LIMIT ?`
       : `SELECT * FROM notification WHERE push_class IS NOT NULL
            AND resolved_at IS NULL AND created_at >= ? AND id > ? ORDER BY id ASC LIMIT ?`);
-    const kinds = routine ? [JSON.stringify([...routineUpdates.keys()])] : [];
+    const kinds = routine ? [JSON.stringify([...routineUpdates])] : [];
     let cursor = routine ? Number.MAX_SAFE_INTEGER : 0;
     const alerts: { notif: Notification; recipients: CompanionPushTokenRow[] }[] = [];
     while (alerts.length < limit) {
@@ -518,7 +531,7 @@ export class ApnsPushCoordinator {
           const key = `${notif.id}:${token.tokenHex}`;
           if (this.seenPairs.has(key)) return false;
           if (!this.store.accountCanAccess(token.accountName, notif.project) || !this.store.pingAllowed(notif, token.accountName)) return false;
-          if (!token.onlyWhenNeeded || routineLine(notif) === undefined) return true;
+          if (!token.onlyWhenNeeded || !isRoutineUpdate(notif)) return true;
           // Changing preferences later should not replay progress the phone chose to skip.
           this.seenPairs.set(key, notif.createdAt);
           return false;
@@ -576,7 +589,7 @@ export class ApnsPushCoordinator {
 
       for (const { notif, recipients } of rows) {
         const release = releasePushOf(this.store, notif);
-        const line = routineLine(notif) ?? alertLineOf(notif.pushClass === null ? { ...notif, pushClass: "attention" } : notif, release);
+        const line = routineLine(notif, now) ?? alertLineOf(notif.pushClass === null ? { ...notif, pushClass: "attention" } : notif, release);
         const timeSensitive = isTimeSensitiveNotification({
           pushClass: release !== null ? "release" : notif.pushClass,
           kind: notif.kind,

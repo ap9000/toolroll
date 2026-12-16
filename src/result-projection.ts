@@ -1,3 +1,4 @@
+import { phaseOf } from "./activity-line.js";
 import { resultRowsOf } from "./sqlite-telemetry.js";
 /**
  * Pure non-HTML result, proof-bundle, diff, and completion-receipt projections shared
@@ -372,26 +373,16 @@ export type TaskPullRequest = { taskId: string; view: PullRequestView | null; of
   /** The same pull request as the shared status's detail row reads it. */
   fact?: PullRequestFact | null };
 
-const PHASE_WORDS: Record<string, string> = {
-  "agent-running": "agent working",
-  "validating-handoff": "checking the handoff",
-  "correcting-proof": "correcting its report",
-  "capturing-evidence": "saving its files",
-  committing: "committing",
-};
-
 /** An agent's phase on the home card, from the machine's own vocabulary. */
 export function homePhaseWords(run: Pick<Run, "role" | "phase">): string {
   if (run.role === "planner") return "Planning";
   if (run.role === "reviewer") return "Reviewing";
   if (run.role === "scout") return "Investigating";
-  const words: Record<string, string> = { "agent-running": "Writing the change", "validating-handoff": "Checking its handoff", "capturing-evidence": "Saving its files",
-    committing: "Committing", "verifying-proof": "Running the checks", "correcting-proof": "Correcting its report" };
-  return run.phase === null ? "Starting" : words[run.phase] ?? "Working";
+  return phaseOf(run.phase)?.live ?? "Starting";
 }
 
 export function phaseWords(phase: string): string {
-  return PHASE_WORDS[phase] ?? "the agent is working";
+  return phaseOf(phase)?.subject ?? "the agent is working";
 }
 
 /** A recorded reason in one plain line; machine output (a stack trace, a path, "Error:" text) waits on the run record. */

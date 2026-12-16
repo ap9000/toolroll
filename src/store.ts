@@ -77,7 +77,8 @@ import type { DecisionOption } from "./contracts/decision.js";
 import { parseStoreColumn, readStoreColumn, readStoreStringifiedList, readStoreTextList, type StoreColumn, type SavedToolAction, type SavedToolRule } from "./contracts/store-json.js";
 import { assessmentFromSavedEvidence, verificationEvidence } from "./verification-evidence.js";
 import { queueLearning } from "./project-learning.js";
-import { closeRunQuestions, mintAttemptKey, watchedPing } from "./agent-board.js";
+import { PHASE_WORDS, shorten } from "./activity-line.js";
+import { closeRunQuestions, mintAttemptKey, readNow, watchedPing } from "./agent-board.js";
 import { validateTaskText } from "./task-text.js";
 import { flowDefinitionForStore, flowDefinitionFromStore } from "./flows.js";
 import type { FlowCardChange, FlowCardFields } from "./contracts/flow-card.js";
@@ -866,18 +867,8 @@ function lifecycleWords(value: string, cap: number): string {
     .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u206f]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-  return text.length <= cap ? text : `${text.slice(0, cap - 1).replace(/[\uD800-\uDBFF]$/, "")}…`;
+  return shorten(text, cap);
 }
-
-/** The phase words a phone reads: what the machine is doing to the attempt now. */
-const LIFECYCLE_PHASE_WORDS: Record<RunPhase, { subject: string; body: string }> = {
-  "agent-running": { subject: "agent working", body: "The agent is working in its own checkout. Nothing is finished yet." },
-  "validating-handoff": { subject: "checking the handoff", body: "The agent finished its turn; what it handed back is being checked." },
-  "capturing-evidence": { subject: "saving its files", body: "The diff, checks and report are being saved." },
-  "committing": { subject: "committing", body: "The work is being committed on the task branch." },
-  "verifying-proof": { subject: "checking the report", body: "The report is being checked against the approved requirements." },
-  "correcting-proof": { subject: "correcting the report", body: "The report didn't match the saved result; one short correction turn is running." },
-};
 
 /** An operator's cancellation as one closed sentence: the reason, if any,
  * scrubbed like every phone string and ended with a full stop unless it
@@ -10269,7 +10260,7 @@ export class Store {
       const taskRef = Number(prior["task_ref"]);
       const taskId = this.externalIdFor(taskRef);
       if (taskId === null) return;
-      const words = LIFECYCLE_PHASE_WORDS[phase];
+      const words = PHASE_WORDS[phase];
       this.noteLifecycle({ taskRef, run: id, kind: "run-phase", identity: `r${id}`, subject: `Build #${id}: ${words.subject}`, body: words.body, link: chatControlHref("task", taskId) }, now);
     });
   }
@@ -10499,10 +10490,20 @@ export class Store {
   }
 
   /** A run's last recorded activity and its newest progress checkpoint's time, in one read. */
-  runActivity(run: number): { kind: LiveActivityKind | null; at: string | null; progressAt: string | null } {
-    const row = this.getOne(`SELECT (SELECT kind FROM run_activity WHERE run = ?1) AS kind, (SELECT at FROM run_activity WHERE run = ?1) AS at, (SELECT created_at FROM run_checkpoint WHERE run = ?1 ORDER BY id DESC LIMIT 1) AS progress_at`, run) as Record<string, unknown>;
+  runActivity(run: number) {
+    const row = this.getOne(`SELECT n.*, a.kind, a.at, r.phase, r.role, d.commands,
+      (SELECT created_at FROM run_checkpoint WHERE run = r.id ORDER BY id DESC LIMIT 1) AS progress_at,
+      (SELECT question FROM agent_question WHERE run = r.id AND attempt_key = r.attempt_key AND closed_at IS NULL ORDER BY id LIMIT 1) AS question,
+      (SELECT paused_at FROM run_pause WHERE run = r.id AND resumed_at IS NULL AND ended_at IS NULL ORDER BY id DESC LIMIT 1) AS paused,
+      (SELECT requested_at FROM run_stop WHERE run = r.id) AS stopping
+      FROM run r LEFT JOIN run_activity a ON a.run = r.id
+      LEFT JOIN run_live_detail d ON d.run=r.id
+      LEFT JOIN agent_now n ON n.task_ref=r.task_ref AND n.run=r.id AND n.attempt_key=r.attempt_key
+      WHERE r.id = ?`, run) ?? {};
     const kind = typeof row["kind"] === "string" && (LIVE_ACTIVITY_KINDS as readonly string[]).includes(row["kind"]) ? row["kind"] as LiveActivityKind : null;
-    return { kind, at: kind === null ? null : String(row["at"]), progressAt: optStr(row["progress_at"]) };
+    return { kind, at: kind === null ? null : String(row["at"]), progressAt: optStr(row["progress_at"]),
+      commands: row["commands"] === 1, snapshot: row["run"] == null ? null : readNow(row), question: optStr(row["question"]), paused: optStr(row["paused"]),
+      stopping: optStr(row["stopping"]), phase: optStr(row["phase"]) as RunPhase | null, role: optStr(row["role"]) };
   }
 
   /** The live log's own retention: a finished run's activity goes once older than `retainMs`, and beyond the newest

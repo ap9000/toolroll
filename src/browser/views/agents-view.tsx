@@ -44,7 +44,7 @@ const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one :
 
 /** Finished and unread are independent. Only a connected worker can report live progress. */
 function chipOf({ group, label }: Pick<BrowserAgentRow, "group" | "label">): { word: string; tone: ChipTone } {
-  const word = label === "Working" ? "Building" : label === "Done" ? "Finished" : label;
+  const word = label === "Done" ? "Finished" : label;
   const tone = label === "Failed" ? "failed" : group === "needs-you" ? "ask" : group === "working" ? "live"
     : label === "Done" || label === "No changes" ? "done" : "";
   return { word, tone };
@@ -78,12 +78,14 @@ function AgentListRow({ row }: { row: BrowserAgentRow }) {
     : finished ? <KLinkButton sm href={`/r/${row.runId}`} label="Open record" /> : <KLinkButton sm href={row.href} label="Watch" />;
   const { word, tone } = chipOf(row);
   const note = row.line ?? (finished && row.diff !== word ? row.diff : null);
-  const continues = note !== null && note.startsWith(word + " ");
+  const continues = word !== "Working" && note !== null && note.startsWith(word + " ");
   const line = [continues ? note.slice(word.length + 1) : note, row.agent].filter(Boolean).join(" · ");
+  const activity = <span data-agent-line title={row.line ?? undefined}>{line}</span>;
   return <div data-agent-row={row.runId} data-agent-group={row.group}>
     <KRow href={row.href} wait={row.group === "needs-you"} chip={<RowStatusGlyph tone={tone} word={word} />} title={row.title}
       aria-label={row.group === "done" ? `${row.title}, unread` : undefined}
-      desc={<><span data-agent-state={row.label}><KChip word={word} tone={tone} /></span>{continues ? " " : " · "}<span data-agent-line title={row.line ?? undefined}>{line}</span></>}
+      desc={word === "Working" ? <span data-agent-state={row.label}>{activity}</span>
+        : <><span data-agent-state={row.label}><KChip word={word} tone={tone} /></span>{continues ? " " : " · "}{activity}</>}
       meta={<>{row.project && <span>{row.project}</span>}{!row.quiet && <Elapsed row={row} />}{row.diff !== null && !finished && <span className="k-num" data-agent-diff>{row.diff}</span>}</>}
       action={action} />
   </div>;
@@ -349,8 +351,8 @@ function StatusBox({ detail }: { detail: BrowserAgentDetail }) {
       acts={acts} terms={controls?.pause?.state === "paused" ? "Paused" : controls?.words} />;
     const paused = controls?.pause?.state === "paused";
     const { word, tone } = paused ? { word: "Paused", tone: "" as const } : chipOf(detail);
-    return <KSlots status={<><KChip word={word} tone={tone} /><h2>{timeWords(detail, now)}</h2></>}
-      text={<span data-agent-line>{detail.line ?? "Working."}</span>} acts={acts}
+    return <KSlots status={<>{word !== "Working" && <KChip word={word} tone={tone} />}<h2>{timeWords(detail, now)}</h2></>}
+      text={<span data-agent-line>{detail.line}</span>} acts={acts}
       terms={controls === null ? "" : <span data-agent-capability>{controls.words}</span>} />;
   }
   const { word, tone } = chipOf(detail);
