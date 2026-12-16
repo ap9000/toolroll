@@ -1,0 +1,144 @@
+import SwiftUI
+
+public struct ButtonTheme: Sendable, Equatable {
+    public enum Shape: String, Sendable { case capsule, rounded, square }
+    public enum Style: String, Sendable { case solid, soft, glass }
+    public enum Role: String, Sendable { case primary, secondary, stop }
+
+    private var values: [String: String] = [:]
+    public var shape: Shape { values["buttons.shape"].flatMap(Shape.init) ?? .capsule }
+    public var style: Style { values["buttons.style"].flatMap(Style.init) ?? .solid }
+
+    var radius: CGFloat { shape == .square ? 0 : DesignTokens.radiusMd }
+    var outline: AnyShape { shape == .capsule ? AnyShape(Capsule()) : AnyShape(RoundedRectangle(cornerRadius: radius)) }
+
+    public init(_ settings: [String: String] = [:]) {
+        for (key, value) in settings { set(key, value) }
+    }
+
+    public mutating func merge(_ overrides: Self) {
+        values.merge(overrides.values) { _, new in new }
+    }
+
+    public mutating func set(_ key: String, _ value: String) {
+        switch key {
+        case "buttons.shape" where Shape(rawValue: value) != nil,
+             "buttons.style" where Style(rawValue: value) != nil:
+            values[key] = value
+        default:
+            guard key.wholeMatch(of: /(?:(?:light|dark)\.)?button\.(?:primary|secondary|stop)\.(?:fill|text)/) != nil,
+                  value.wholeMatch(of: /#[0-9a-fA-F]{6}/) != nil else { return }
+            if key.hasPrefix("button.") {
+                values["light." + key] = value
+                values["dark." + key] = value
+            } else { values[key] = value }
+        }
+    }
+
+    // Resolve after the accent and appearance are known. Composite washes on an
+    // opaque cell so the label's contrast doesn't depend on what scrolls behind it.
+    public func pair(_ role: Role, accent: Color, cell: Color, in env: EnvironmentValues) -> (fill: Color, text: Color) {
+        func override(_ part: String) -> Color? {
+            let mode = env.colorScheme == .dark ? "dark" : "light"
+            guard let hex = values["\(mode).button.\(role.rawValue).\(part)"],
+                  let rgb = UInt32(hex.dropFirst(), radix: 16) else { return nil }
+            return ToolrollColor.hex(rgb)
+        }
+        func mix(_ a: Color, _ b: Color, _ fraction: Double) -> Color {
+            let x = a.resolve(in: env), y = b.resolve(in: env)
+            func channel(_ x: Float, _ y: Float) -> Double { Double(x) * (1 - fraction) + Double(y) * fraction }
+            return Color(.sRGB, red: channel(x.red, y.red), green: channel(x.green, y.green), blue: channel(x.blue, y.blue))
+        }
+        func light(_ color: Color) -> Double {
+            let c = color.resolve(in: env)
+            return ToolrollColor.relativeLuminance(r: Double(c.red), g: Double(c.green), b: Double(c.blue)) + 0.05
+        }
+        let ink = DesignTokens.textPrimary
+        let base = override("fill") ?? accent
+        let fill: Color
+        let text: Color
+        switch role {
+        case .primary:
+            fill = style == .soft ? mix(cell, base, 0.18) : base
+            text = style == .soft ? base : DesignTokens.tintOnAction
+        case .secondary:
+            fill = override("fill") ?? mix(cell, ink, 0.09)
+            text = ink
+        case .stop:
+            fill = override("fill") ?? mix(cell, DesignTokens.diffRemoved, 0.12)
+            text = mix(DesignTokens.diffRemoved, ink, 0.32)
+        }
+        let label = override("text") ?? text
+        let a = light(fill), b = light(label)
+        if max(a, b) / min(a, b) >= 4.5 { return (fill, label) }
+        return (fill, a / 0.05 >= 1.05 / a ? .black : .white)
+    }
+}
+
+public extension EnvironmentValues {
+    @Entry var toolrollButtonAccent = DesignTokens.tintAction
+    @Entry var inlineCardActions = false
+}
+
+/// A native button in both paths, including keyboard activation and focus.
+public struct ThemeButtonStyle: PrimitiveButtonStyle {
+    private let role: ButtonTheme.Role
+    private let compact, plain, expand, busy: Bool
+    @Environment(\.self) private var env
+
+    public init(_ role: ButtonTheme.Role = .primary, compact: Bool = true, plain: Bool = false,
+                expand: Bool = true, busy: Bool = false) {
+        self.role = role
+        self.compact = compact
+        self.plain = plain
+        self.expand = expand
+        self.busy = busy
+    }
+
+    public func makeBody(configuration: Configuration) -> some View {
+        let colors = env.toolrollThemeColors
+        let theme = colors.buttons
+        let pair = theme.pair(configuration.role == .destructive ? .stop : role,
+                              accent: env.toolrollButtonAccent, cell: colors.surfaceCell, in: env)
+        let shape = theme.outline
+        let label = configuration.label
+            .lineLimit(nil)
+            .multilineTextAlignment(.center)
+            .fixedSize(horizontal: false, vertical: true)
+            #if os(iOS)
+            .font(compact ? .subheadline.weight(.semibold) : .body.weight(.semibold))
+            .padding(.horizontal, 12)
+            .frame(maxWidth: expand && !(role == .secondary && env.inlineCardActions) ? .infinity : nil, minHeight: compact ? 44 : 52)
+            #else
+            .font(.system(size: compact ? 11.5 : 12.5, weight: role == .primary ? .semibold : .medium))
+            .padding(.horizontal, compact ? 9 : 12)
+            .padding(.vertical, compact ? 4.5 : 6)
+            #endif
+            .opacity(busy ? 0 : 1)
+            .overlay { if busy { ProgressView().controlSize(.small).tint(pair.text) } }
+            .foregroundStyle(plain ? DesignTokens.textPrimary : pair.text)
+            .contentShape(shape)
+            .accessibilityValue(busy ? "In progress" : "")
+        if #available(iOS 26, macOS 26, *), theme.style == .glass, !env.accessibilityReduceTransparency, !plain {
+            Button(role: configuration.role, action: configuration.trigger) { label }
+                .buttonStyle(.glassProminent)
+                .buttonBorderShape(theme.shape == .capsule ? .capsule : .roundedRectangle(radius: theme.radius))
+                .tint(pair.fill)
+        } else {
+            Button(role: configuration.role, action: configuration.trigger) {
+                label.background(plain ? Color.clear : pair.fill, in: shape)
+            }
+            .buttonStyle(PressFeedback())
+            .opacity(env.isEnabled || busy ? 1 : 0.48)
+        }
+    }
+}
+
+private struct PressFeedback: ButtonStyle {
+    @State private var hovered = false
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.72 : hovered ? 0.91 : 1)
+            .onHover { hovered = $0 }
+    }
+}

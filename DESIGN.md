@@ -92,6 +92,7 @@ Use WCAG AA contrast of at least 4.5:1 for normal text on its actual surface. In
 A theme is a layer on the native language. **System** is the default with no overrides. Apricot Press and Orchard Blush are warm, Fern Print is green, Salt Air is cool, Night Ferry is deep blue and Violet Index is violet. A theme can change only these values.
 
 - Accent tint for actions, links and selection when Theme is selected.
+- Button colors, shape and finish on iPhone and Mac.
 - Opaque content tint for threads, canvases and editors.
 - Terminal background, foreground, cursor, selection and the 16 ANSI slots in order from black through bright white.
 - Syntax colors for keywords, strings, numbers, comments and functions.
@@ -103,8 +104,16 @@ Auto resolves the scheme first. If the theme lacks that variant, take the named 
 ### Adding a theme
 
 1. Add `design/themes/<id>.json` using a stable lowercase kebab id and a distinct display name. Start from [Salt Air](design/themes/salt-air.json). Provide `light` and/or `dark`. For a missing scheme set `pair` to an id that supplies it directly.
-2. Each supplied variant must match [the themeable token schema](design/theme.schema.json). Provide every listed value, including exactly 16 ANSI colors. Leave protected roles out. Use six-digit sRGB values in the source.
+2. Each supplied variant must match [the themeable token schema](design/theme.schema.json). Provide every required value, including exactly 16 ANSI colors. Leave protected roles out. Use six-digit sRGB values in the source.
 3. Run `node scripts/design-tokens.mjs`, the sync and contrast tests, and `npm run check:clean`. Inspect both variants in the gallery and verify system tint, Classic, reduced transparency and color-off output before adopting a palette in a client.
+
+#### Optional Apple button settings
+
+At the top level, add `"buttons": { "shape": "rounded", "style": "soft" }`. Shapes are `capsule` (default), `rounded` and `square`. Styles are `solid` (default), `soft` for an accent wash and `glass` for system glass. Reduce Transparency and older systems use solid buttons for glass.
+
+Inside either `light` or `dark`, set any of `button.primary.fill`, `button.primary.text`, `button.secondary.fill`, `button.secondary.text`, `button.stop.fill` and `button.stop.text` to a `#RRGGBB` color. The saved accent supplies the primary fill unless overridden. Other defaults use the cell, label and removal colors. Labels below 4.5∶1 contrast switch to black or white.
+
+The Mac live file accepts the same dotted keys in `[themes.name]` or `[colors]`, for example `buttons.style = "glass"` and `dark.button.primary.fill = "#00626b"`. Omit the appearance prefix to set both.
 
 ### Settings → Appearance (specification)
 

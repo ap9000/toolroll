@@ -28,13 +28,20 @@ final class CompanionJourneyUITests: JourneyCase {
         XCTAssertTrue(button("Ask once, then 1 hour").isSelected, "1 hour is the preselected default")
         tap("Ask once, then 15 minutes")
         tap("Continue")
-        waitFor("Needs you", timeout: 30)
+        selectForYou()
         shot("04-paired-work")
     }
 
     /// Launch already paired, approvals NOT unlocked on open (so the journey decides when a passkey is asked for).
     func launchLocked(_ extra: [String] = []) {
         launch(["-approvals.unlockOnOpen.v1", "<false/>"] + extra)
+        selectForYou()
+    }
+
+    private func selectForYou() {
+        let tab = app.tabBars.buttons["For you"]
+        XCTAssertTrue(tab.waitForExistence(timeout: 30))
+        if !tab.isSelected { tab.tap() }
         waitFor("Needs you", timeout: 30)
     }
 
@@ -51,7 +58,7 @@ final class CompanionJourneyUITests: JourneyCase {
         // No `-approvals.unlockOnOpen.v1` argument: the default is what's under test. A passkey asked on open would be
         // declined here and leave the cover up.
         launch(["--soft-passkey-decline-first"])
-        waitFor("Needs you", timeout: 30)
+        selectForYou()
         XCTAssertFalse(element(containing: "Unlock to see your work.").exists, "opening asks for nothing")
         openTask("Choose the webhook retry policy")
         waitFor("How should webhook retries back off?")
@@ -189,7 +196,7 @@ final class CompanionJourneyUITests: JourneyCase {
         waitForWaitingCards(5)
         shot("19-lead-cards")
         // A tap card: this iPhone's own tap, through the Mac's shared door.
-        tap("Put away task: Put away Tidy the footer links")
+        tap("Put away task: Tidy the footer links")
         waitForWaitingCards(4)
         shot("20-card-confirmed")
         // Dismiss, from the card's More menu.
@@ -200,7 +207,7 @@ final class CompanionJourneyUITests: JourneyCase {
         // Stop takes one tap: the card has already said what happens.
         waitFor("Stops when the agent confirms")
         shot("22-stop-card")
-        tap("Stop task: Stop task?")
+        tap("Stop task: Speed up CSV exports")
         waitForWaitingCards(2)
         shot("23-stop-card-done")
     }
@@ -228,8 +235,8 @@ final class CompanionJourneyUITests: JourneyCase {
     func test09ApproveCardWithPasskey() throws {
         launchLocked()
         openLeadTab()
-        reveal("Approve with passkey: Approve work", timeout: 30)
-        tap("Approve with passkey: Approve work")
+        reveal("Approve with passkey: Improve the payouts empty state", timeout: 30)
+        tap("Approve with passkey: Improve the payouts empty state")
         // The Mac's own wording and bound facts, beside the lead's card, before anything is signed.
         waitFor("Your Mac would do exactly this", timeout: 30)
         shot("24-approve-card-terms")
@@ -237,7 +244,7 @@ final class CompanionJourneyUITests: JourneyCase {
         // The sheet's own button (the card's reads "Approve with passkey: …").
         app.buttons.matching(NSPredicate(format: "label == %@", "Approve with passkey")).firstMatch.tap()
         waitGone("Your Mac would do exactly this", timeout: 30)
-        waitGone("Approve with passkey: Approve work", timeout: 30)
+        waitGone("Approve with passkey: Improve the payouts empty state", timeout: 30)
         shot("25-approve-card-done")
     }
 
@@ -265,15 +272,15 @@ final class CompanionJourneyUITests: JourneyCase {
     func test10ResumeCardWithPasskey() throws {
         launchLocked()
         openLeadTab()
-        reveal("Resume with passkey: Resume task", timeout: 30)
-        tap("Resume with passkey: Resume task")
+        reveal("Resume with passkey: Rotate the payment API keys", timeout: 30)
+        tap("Resume with passkey: Rotate the payment API keys")
         waitFor("Your Mac would do exactly this", timeout: 30)
         shot("26-resume-card-terms")
         dump("26-resume-card-terms")
         // The sheet's own button (the card's reads "Resume with passkey: …").
         app.buttons.matching(NSPredicate(format: "label == %@", "Resume with passkey")).firstMatch.tap()
         waitGone("Your Mac would do exactly this", timeout: 30)
-        waitGone("Resume with passkey: Resume task", timeout: 30)
+        waitGone("Resume with passkey: Rotate the payment API keys", timeout: 30)
         shot("27-resume-card-done")
     }
 
@@ -357,12 +364,12 @@ final class CompanionJourneyUITests: JourneyCase {
     func test11dDirectChat() throws {
         launchLocked()
         openLeadTab()
-        func send(_ text: String) {
+        func send(_ text: String, action: String = "Send") {
             let field = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
             XCTAssertTrue(field.waitForExistence(timeout: 20))
             field.tap()
             field.typeText(text)
-            tap("Send")
+            tap(action)
         }
         send("Ask Codex to check exports.")
         reveal("Start a chat with Codex", timeout: 45)
@@ -414,7 +421,7 @@ final class CompanionJourneyUITests: JourneyCase {
         XCTAssertTrue(tabs["Lead"].isSelected)
         receipt.tap()
         waitFor("Checking refunds now.")
-        send("Include the last two weeks.")
+        send("Include the last two weeks.", action: "Queue message")
         waitFor("Sent to Codex")
         tap("Stop")
         waitFor("Stopped")
@@ -560,7 +567,9 @@ final class CompanionJourneyUITests: JourneyCase {
     // MARK: Two Macs (scripts/companion-e2e-mac.ts "b", named "Studio B")
 
     /// Pairs Mac "b" next to "a": codes compared, its own passkey set up, the approvals choice kept.
-    func test13PairASecondMac() throws {
+    func test13PairASecondMac() throws { try pairSecondMac() }
+
+    private func pairSecondMac() throws {
         let console = MacConsole(try E2EMac.named("b"))
         let payload = try onMac { try await console.signIn(); return try await console.startPairing() }
         launch(["--pair-payload", payload, "-approvals.unlockOnOpen.v1", "<false/>"])
@@ -574,7 +583,7 @@ final class CompanionJourneyUITests: JourneyCase {
         tap("Turn on approvals", timeout: 30)
         waitFor("How often should approvals ask?", timeout: 30)
         tap("Continue")
-        waitFor("Needs you", timeout: 30)
+        selectForYou()
         waitForMac("Studio B")
         shot("33-second-mac-paired")
         // The first Mac is still paired, one tap away, and so is the way back.
@@ -751,7 +760,7 @@ final class CompanionJourneyUITests: JourneyCase {
 
         // A passing check (the demo result) is said once, and still opens to its command.
         launch(["--demo"])
-        waitFor("Needs you", timeout: 30)
+        selectForYou()
         openTask("Cap message size and pace large replies")
         let passed = button("All 42 checks passed")
         XCTAssertTrue(passed.waitForExistence(timeout: 20), "the passed line is the check's openable row")
@@ -853,6 +862,10 @@ final class CompanionJourneyUITests: JourneyCase {
     /// and multi-Mac pre-filled Share/Intent draft disambiguation (never silent-submits).
     func test19RoadmapTabBoardQuickAddPromoteAndDraft() throws {
         launchLocked()
+        // A filtered run and the Roadmap shard start with A only. test16 removes B in a single shard.
+        if !showsMac("Studio A") && !showsMac("Studio B") { try pairSecondMac() }
+        if !showsMac("Studio A") { switchToMac("Studio A") }
+        waitForMac("Studio A")
         app.tabBars.buttons["Roadmap"].tap()
         waitFor("Show elapsed timer in Deck undo bar", timeout: 30)
         shot("54-iphone-roadmap-list")

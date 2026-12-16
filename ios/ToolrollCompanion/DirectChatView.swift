@@ -28,7 +28,7 @@ struct DirectChatView: View {
                 ContentUnavailableView {
                     Label("Mac unreachable", systemImage: "wifi.slash")
                 } actions: {
-                    Button("Try again") { Task { _ = await app.reconnect(quiet: false) } }
+                    Button("Try again") { Task { _ = await app.reconnect(quiet: false) } }.buttonStyle(PillButtonStyle(filled: true))
                 }
             } else if let snapshot {
                 conversation(snapshot)
@@ -36,13 +36,13 @@ struct DirectChatView: View {
                 ContentUnavailableView {
                     Label("Chat unavailable", systemImage: "bubble.left")
                 } description: { Text(readError) } actions: {
-                    Button("Try again") { revision += 1 }
+                    Button("Try again") { revision += 1 }.buttonStyle(PillButtonStyle(filled: true))
                 }
             } else {
                 ProgressView()
             }
         }
-        .background(ToolrollTheme.paper.ignoresSafeArea())
+        .softTopScrollEdge()
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if let info = snapshot?.chat {
@@ -71,18 +71,19 @@ struct DirectChatView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     if app.isOffline {
                         Text("Mac unreachable. Your draft is saved.")
-                        Button("Try again") { Task { _ = await app.reconnect(quiet: false) } }.buttonStyle(CardTextButtonStyle())
+                        Button("Try again") { Task { _ = await app.reconnect(quiet: false) } }.buttonStyle(ThemeButtonStyle(.secondary))
                     } else if let readError {
                         HStack {
                             Text(readError)
-                            Button("Retry") { revision += 1 }.buttonStyle(CardTextButtonStyle())
+                            Button("Retry") { revision += 1 }.buttonStyle(ThemeButtonStyle(.secondary))
                         }
                     }
                     if let writeError { Text(writeError).foregroundStyle(ToolrollTheme.danger) }
                     if !snapshot.chat.readOnly {
                         ChatComposer(text: Binding(get: { draft }, set: { chat.setDirectDraft($0, thread: id) }),
                                      canSend: !busy && app.canRunActions, placeholder: snapshot.running ? "Queue a message" : "Message \(snapshot.chat.agent)",
-                                     onStop: snapshot.running && snapshot.chat.live == nil ? { write(nil) } : nil, stopping: snapshot.stopping, focusRequest: focusRequest,
+                                     onStop: snapshot.running ? { write(nil) } : nil, stopping: snapshot.stopping,
+                                     canStop: !busy && app.canRunActions, focusRequest: focusRequest,
                                      onSend: { write(draft) })
                     }
                 }
@@ -128,7 +129,7 @@ struct DirectChatView: View {
                                 Text(problem).font(.footnote).foregroundStyle(ToolrollTheme.danger)
                                 if turn.retryable == true && !value.chat.readOnly && turn.id == value.turns.last?.id && !value.held {
                                     Button("Try again") { write(turn.prompt, retry: true) }
-                                        .buttonStyle(CardTextButtonStyle()).disabled(busy || !app.canRunActions || value.running || value.held)
+                                        .buttonStyle(ThemeButtonStyle(busy: busy)).disabled(busy || !app.canRunActions || value.running || value.held)
                                 }
                             } else if turn.receipt == nil && turn.status == "stopped" {
                                 Text("Stopped").font(.footnote)
@@ -148,7 +149,7 @@ struct DirectChatView: View {
                             if value.held {
                                 Text("\(value.holdReason ?? "Message on hold.") It goes out with your next message.")
                                     .font(.footnote).foregroundStyle(ToolrollTheme.muted)
-                                Button("Add a message") { focusRequest += 1 }.buttonStyle(CardTextButtonStyle())
+                                Button("Add a message") { focusRequest += 1 }.buttonStyle(ThemeButtonStyle(.secondary))
                             } else {
                                 MessageReceipt(state: "sent", agent: value.chat.agent)
                                 Text("Waiting for the current reply").font(.footnote).foregroundStyle(.secondary)
@@ -157,7 +158,7 @@ struct DirectChatView: View {
                     }
                     if let live = value.chat.live {
                         ThreadSteps(live: live, card: ThreadCard(value.chat), running: value.running && !value.chat.readOnly,
-                                    stopping: value.stopping, offline: app.isOffline, disabled: busy || !app.canRunActions) { write(nil) }
+                                    offline: app.isOffline)
                     } else if value.running {
                         Text(value.stopping ? "Stopping…" : value.activity ?? "Working…").font(.footnote)
                     }
@@ -168,7 +169,7 @@ struct DirectChatView: View {
                                 Image(systemName: "chevron.right").font(.footnote).foregroundStyle(ToolrollTheme.muted).accessibilityHidden(true)
                             }
                         }
-                        .buttonStyle(CardTextButtonStyle())
+                        .buttonStyle(ThemeButtonStyle(.secondary))
                     }
                     Color.clear.frame(height: 1).id("end")
                 }
@@ -184,7 +185,7 @@ struct DirectChatView: View {
             .onChange(of: value.version) { _, _ in
                 if atBottom { proxy.scrollTo("end", anchor: .bottom) } else { newReply = true }
             }
-            .overlay(alignment: .bottom) {
+            .safeAreaInset(edge: .bottom, spacing: 0) {
                 if !atBottom { JumpToLatestButton(newReply: newReply) { proxy.scrollTo("end", anchor: .bottom) } }
             }
             .refreshable { revision += 1 }
@@ -239,7 +240,7 @@ private struct DirectChanges: View {
                 } footer: { Text("Ship or keep the branch on your Mac.") }
             } else if let problem {
                 Text(problem)
-                Button("Try again") { retry += 1 }
+                Button("Try again") { retry += 1 }.buttonStyle(PillButtonStyle(filled: true))
             } else {
                 ProgressView()
             }

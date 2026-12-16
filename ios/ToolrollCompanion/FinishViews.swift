@@ -1,5 +1,6 @@
 import SwiftUI
 import ToolrollCompanionCore
+import ToolrollSharedUI
 
 /// How a confirmed finishing act ended, for the sheet that asked.
 enum FinishOutcome: Equatable {
@@ -32,9 +33,9 @@ struct FinishDock: View {
             VStack(spacing: 10) {
                 header(title, detail)
                 Button { onAct(request) } label: {
-                    Label(label, systemImage: "faceid").lineLimit(1).minimumScaleFactor(0.85)
+                    Label(label, systemImage: "faceid")
                 }
-                .buttonStyle(Self.isUndo(request) ? AnyButtonStyle(OutlineButtonStyle()) : AnyButtonStyle(DeliberateButtonStyle()))
+                .buttonStyle(ThemeButtonStyle(Self.isUndo(request) ? .stop : .primary))
                 .disabled(!enabled)
             }
         case .status(let title, let detail):
@@ -60,7 +61,7 @@ struct FinishDock: View {
         }
     }
 
-    private static func isUndo(_ request: FinishRequest) -> Bool {
+    static func isUndo(_ request: FinishRequest) -> Bool {
         if case .land(_, true) = request { return true }
         return false
     }
@@ -83,17 +84,6 @@ struct FinishDock: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
     }
-}
-
-/// Type-erased button style, so one button can take the outline or the deliberate style.
-struct AnyButtonStyle: ButtonStyle {
-    private let make: (Configuration) -> AnyView
-
-    init<S: ButtonStyle>(_ style: S) {
-        make = { AnyView(style.makeBody(configuration: $0)) }
-    }
-
-    func makeBody(configuration: Configuration) -> some View { make(configuration) }
 }
 
 // MARK: - Confirmation sheet
@@ -298,13 +288,9 @@ struct FinishSheet: View {
                 EmptyView()
             case .ready(let prepared):
                 Button { Task { await confirm(prepared) } } label: {
-                    if appState.actionInFlight {
-                        ProgressView().tint(ToolrollTheme.muted)
-                    } else {
-                        Label(request.confirmLabel, systemImage: "faceid").lineLimit(1).minimumScaleFactor(0.85)
-                    }
+                    Label(request.confirmLabel, systemImage: "faceid")
                 }
-                .buttonStyle(DeliberateButtonStyle())
+                .buttonStyle(ThemeButtonStyle(FinishDock.isUndo(request) ? .stop : .primary, busy: appState.actionInFlight))
                 .disabled(appState.actionInFlight || !appState.canRunActions)
                 Text("Always asks for your passkey.")
                     .font(.system(size: 12.5))
@@ -313,15 +299,16 @@ struct FinishSheet: View {
                 Button("Review again") { Task { await prepare() } }
                     .buttonStyle(SignalButtonStyle())
             case .failed:
-                if hasHandoff {
-                    Button {
-                        dismiss()
-                        onOpenOnMac()
-                    } label: { Label("Open on your Mac", systemImage: "arrow.up.right") }
-                        .buttonStyle(OutlineButtonStyle())
+                CardActionRow {
+                    Button("Try again") { Task { await prepare() } }
+                    if hasHandoff {
+                        Button {
+                            dismiss()
+                            onOpenOnMac()
+                        } label: { Label("Open on your Mac", systemImage: "arrow.up.right") }
+                        .buttonStyle(ThemeButtonStyle(.secondary))
+                    }
                 }
-                Button("Try again") { Task { await prepare() } }
-                    .buttonStyle(OutlineButtonStyle())
             }
         }
         .padding(.horizontal, 20)

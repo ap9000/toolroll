@@ -16,6 +16,7 @@ struct ToolrollCompanionApp: App {
                 .background(appearance.model.value.palette.colors.surfaceWindow.ignoresSafeArea())
                 .environment(\.toolrollAppearance, appearance)
                 .environment(\.toolrollInterface, appearance.model.value.style(reduced: reduced))
+                .environment(\.toolrollButtonAccent, appearance.signal)
                 .environment(\.toolrollThemeColors, appearance.model.value.palette.colors)
                 .preferredColorScheme(appearance.model.value.colorScheme)
                 .tint(appearance.signalText)

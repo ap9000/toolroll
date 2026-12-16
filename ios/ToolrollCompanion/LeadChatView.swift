@@ -267,15 +267,6 @@ struct LeadChatView: View {
                             editingQueue = true
                         }
                     }
-                    if chat.live?.done == false {
-                        Button("Stop") {
-                            let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-                            guard !scenes.contains(where: { $0.keyWindow?.composingText == true }) else { return }
-                            Task { await chat.stopTurn() }
-                        }
-                            .keyboardShortcut(.cancelAction)
-                            .frame(minHeight: 44)
-                    }
                     composerArea
                 }
                 }
@@ -754,10 +745,8 @@ struct LeadChatView: View {
                 chat.backToCurrent()
             } label: {
                 Text("Back to Current Conversation")
-                    .themedProminentForeground()
             }
-            .buttonStyle(.borderedProminent)
-            .frame(minHeight: 44)
+            .buttonStyle(PillButtonStyle(filled: true))
             .accessibilityIdentifier("lead.backToCurrent")
         }
         .frame(maxWidth: .infinity)
@@ -780,7 +769,7 @@ struct LeadChatView: View {
         case .notApprover:
             EmptyChatState(symbol: "person.crop.circle.badge.questionmark", title: "Only approvers chat with the lead",
                            message: "Ask an operator to change your role.") {
-                Button("People on Mac") { openOnMac("People", "/people") }.buttonStyle(RecoveryButtonStyle())
+                Button("People on Mac") { openOnMac("People", "/people") }.buttonStyle(PillButtonStyle(filled: true))
             }
         case .unsupported:
             EmptyChatState(symbol: "arrow.down.circle", title: "Update Toolroll on your Mac",
@@ -788,7 +777,7 @@ struct LeadChatView: View {
                 Button("Check for updates") {
                     if appState.supportsUpdates { appState.updateSheetMac = appState.activeMacID }
                     else { openOnMac("Settings → Updates", "/settings/updates") }
-                }.buttonStyle(RecoveryButtonStyle())
+                }.buttonStyle(PillButtonStyle(filled: true))
             }
         case .failed(let message) where chat.chat == nil:
             EmptyChatState(symbol: "exclamationmark.bubble", title: "Couldn't open this conversation", message: message) {
@@ -910,17 +899,10 @@ struct LeadChatView: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .refreshable { await chat.refresh() }
-            .overlay(alignment: .bottom) {
-                let showJump = !atBottom && !items.isEmpty
-                ZStack {
-                    if showJump {
-                        JumpToLatestButton(newReply: newReply) { scroll(proxy) }
-                            .transition(reduceMotion ? .opacity : .scale(scale: 0.6).combined(with: .opacity))
-                    }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if !atBottom && !items.isEmpty {
+                    JumpToLatestButton(newReply: newReply) { scroll(proxy) }
                 }
-                .padding(.bottom, 10)
-                .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82), value: showJump)
-                .animation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82), value: newReply)
             }
             .onChange(of: chat.replyTick) { _, _ in
                 if atBottom { scroll(proxy) } else { newReply = true }
@@ -1006,14 +988,6 @@ struct LeadChatView: View {
 
     // MARK: Composer
 
-    private struct RecoveryButtonStyle: ButtonStyle {
-        func makeBody(configuration: Configuration) -> some View {
-            configuration.label.foregroundStyle(Color.accentColor)
-                .frame(minHeight: 44).contentShape(Rectangle())
-                .opacity(configuration.isPressed ? 0.6 : 1)
-        }
-    }
-
     private var modelProject: String {
         if case .project(let id) = chat.thread { return id }
         return "all"
@@ -1046,7 +1020,19 @@ struct LeadChatView: View {
         }
         .font(.callout.weight(.medium))
         .fixedSize(horizontal: false, vertical: true)
-        .buttonStyle(RecoveryButtonStyle())
+        .buttonStyle(PillButtonStyle(filled: true))
+    }
+
+    @State private var stoppingReply = false
+
+    private func stopReply() {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        guard !scenes.contains(where: { $0.keyWindow?.composingText == true }) else { return }
+        stoppingReply = true
+        Task {
+            await chat.stopTurn()
+            stoppingReply = false
+        }
     }
 
     @ViewBuilder
@@ -1070,6 +1056,8 @@ struct LeadChatView: View {
                     onAttach: { attach($0) },
                     onRemoveAttachment: { chat.removeAttachment($0) },
                     onRetryAttachment: { chat.retryAttachment($0) },
+                    onStop: chat.live?.done == false ? { stopReply() } : nil,
+                    stopping: stoppingReply,
                     onSend: { chat.send() }
                 )
                 if let caption = chat.composerCaption {
@@ -1170,12 +1158,15 @@ struct JumpToLatestButton: View {
             }
             .foregroundStyle(ToolrollTheme.ink)
             .padding(.horizontal, newReply ? 16 : 0)
-            .frame(minWidth: 40, minHeight: 40)
+            .frame(minWidth: 44, minHeight: 44)
             .modifier(FloatingGlass())
             .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .sensoryFeedback(.impact(weight: .light), trigger: taps)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 4)
+        .background(ToolrollTheme.paper)
         .accessibilityLabel(newReply ? "New reply" : "Jump to latest")
         .accessibilityHint("Scrolls to the newest message")
     }

@@ -72,8 +72,59 @@ func workspaceContrast() throws {
                     #expect(contrast(text, surface) >= 4.5, "\(theme) \(scheme)")
                 }
             }
+            for role in [ButtonTheme.Role.primary, .secondary, .stop] {
+                let pair = shared.buttons.pair(role, accent: ToolrollPalette.signal, cell: shared.surfaceCell, in: environment)
+                #expect(contrast(pair.text, pair.fill) >= 4.5)
+                if role == .stop {
+                    let red = pair.text.resolve(in: environment)
+                    #expect(red.red > red.green && red.red > red.blue)
+                }
+            }
             #expect(contrast(ToolrollPalette.onSignal, ToolrollPalette.signal) >= 4.5)
             #expect(contrast(ToolrollPalette.chatBubbleInk, ToolrollPalette.chatBubble) >= 4.5)
         }
+    }
+}
+
+@MainActor
+@Test("Live button settings merge by scheme, reject invalid entries and correct contrast after applying the saved accent")
+func workspaceButtons() throws {
+    let config = WorkspaceThemeStore.parse(toml: """
+    theme = "studio"
+    [themes.studio]
+    buttons.shape = "rounded"
+    buttons.style = "glass"
+    button.primary.fill = "#ffffff"
+    button.primary.text = "#ededed"
+    dark.button.primary.fill = "#000000"
+    dark.button.primary.text = "#111111"
+    button.secondary.fill = "#222222"
+    button.secondary.text = "#fafafa"
+    button.stop.fill = "#ffe0e0"
+    button.stop.text = "#910000"
+    [colors]
+    buttons.shape = "square"
+    buttons.style = "glossy"
+    button.secondary.fill = "#123"
+    """)
+    let palette = try #require(config.effectiveCustomPalette)
+    let buttons = ToolrollPalette.applying(palette, to: Theme.system.colors).buttons
+    #expect(buttons.shape == .square && buttons.style == .glass)
+    #expect(ButtonTheme(["buttons.shape": "circle", "buttons.style": "satin", "button.stop.fill": "#GG0000"]) == ButtonTheme())
+    for scheme in [ColorScheme.light, .dark] {
+        var env = EnvironmentValues()
+        env.colorScheme = scheme
+        let primary = buttons.pair(.primary, accent: .blue, cell: .white, in: env)
+        #expect(primary.fill == ToolrollColor.hex(scheme == .dark ? 0 : 0xffffff))
+        #expect(primary.text == (scheme == .dark ? Color.white : Color.black))
+        let quiet = buttons.pair(.secondary, accent: .blue, cell: .white, in: env)
+        #expect(quiet.fill == ToolrollColor.hex(0x222222) && quiet.text == ToolrollColor.hex(0xfafafa))
+        let stop = buttons.pair(.stop, accent: .blue, cell: .white, in: env)
+        #expect(stop.fill == ToolrollColor.hex(0xffe0e0) && stop.text == ToolrollColor.hex(0x910000))
+        let original = Theme.saltAir.colors.buttons
+        #expect(original.shape == .capsule && original.style == .solid)
+        #expect(original.pair(.primary, accent: .purple, cell: .white, in: env).fill == Color.purple)
+        let soft = ButtonTheme(["buttons.style": "soft"]).pair(.primary, accent: .blue, cell: .white, in: env)
+        #expect(soft.fill != Color.blue)
     }
 }

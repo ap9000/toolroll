@@ -111,11 +111,8 @@ struct WelcomePairingView: View {
                     Label("Pair with your Mac", systemImage: "qrcode.viewfinder")
                         .font(.body.weight(.semibold))
                         .frame(maxWidth: .infinity)
-                        .themedProminentForeground()
                 }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .controlSize(.large)
+                .buttonStyle(SignalButtonStyle(compact: false))
 
                 Button {
                     appState.enterDemoMode()
@@ -124,9 +121,7 @@ struct WelcomePairingView: View {
                         .font(.body.weight(.semibold))
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                .controlSize(.large)
+                .buttonStyle(OutlineButtonStyle())
             }
             .padding(.horizontal, 24)
             .padding(.top, 12)

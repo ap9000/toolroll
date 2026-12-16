@@ -137,7 +137,7 @@ struct DecideDeckView: View {
                         Button("Try again") {
                             Task { await appState.loadDecideDeck() }
                         }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(ThemeButtonStyle())
                     }
                     .padding(16)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -274,9 +274,7 @@ struct DecideDeckView: View {
                 Button("Open card") {
                     open()
                 }
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(ToolrollTheme.ink)
-                .frame(minHeight: 36)
+                .buttonStyle(ThemeButtonStyle(.secondary, expand: false))
                 .accessibilityIdentifier("deck.openCard")
             }
         }
@@ -327,11 +325,7 @@ struct DecideDeckView: View {
                 Button("Undo") {
                     undoHeldAct()
                 }
-                .font(.footnote.weight(.semibold))
-                .foregroundStyle(ToolrollTheme.ink)
-                .padding(.horizontal, 12)
-                .frame(minHeight: 36)
-                .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .buttonStyle(ThemeButtonStyle(.secondary, expand: false))
                 .accessibilityIdentifier("deck.undo")
             }
 
@@ -490,56 +484,32 @@ struct DecideDeckView: View {
                 }
             } else {
                 // Explicit buttons: accessible at all times and primary controls under Reduce Motion.
-                HStack(spacing: 10) {
-                    if let leftLabel {
-                        Button(leftLabel) {
-                            triggerDirection(card: card, direction: .left)
-                        }
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(ToolrollTheme.ink)
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 44)
-                        .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .accessibilityIdentifier("deck.act.left")
-                    }
-
-                    if let upChoice = card.upChoice {
-                        Button(upChoice.label) {
-                            triggerDirection(card: card, direction: .up)
-                        }
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(ToolrollTheme.ink)
-                        .padding(.horizontal, 14)
-                        .frame(minHeight: 44)
-                        .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                        .accessibilityIdentifier("deck.act.up")
-                    }
-
-                    Spacer(minLength: 4)
-
+                CardActionRow {
                     if let main = card.mainChoice {
                         let isPasskey = main.blockCode == "auth-required" && (main.opensPrompt == "passkey" || main.requiresAuth == "passkey")
                         let canTrigger = (main.swipeAllowed && !main.destructive) || isPasskey
                         if canTrigger {
-                            Button(isPasskey ? "\(main.label) (passkey)" : main.label) {
-                                triggerDirection(card: card, direction: .right)
+                            Button { triggerDirection(card: card, direction: .right) } label: {
+                                if isPasskey { Label(main.label, systemImage: "faceid") }
+                                else { Text(main.label) }
                             }
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(appearance.onSignal)
-                            .padding(.horizontal, 16)
-                            .frame(minHeight: 44)
-                            .background(appearance.signal, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                            .buttonStyle(ThemeButtonStyle(main.destructive ? .stop : .primary, busy: sendingLabel == "\(main.label) · \(card.title)"))
+                            .accessibilityLabel(isPasskey ? "\(main.label) (passkey)" : main.label)
                             .accessibilityIdentifier("deck.act.main")
                         } else if let open = opener(card) {
-                            Button("Open card") {
-                                open()
-                            }
-                            .font(.subheadline.weight(.medium))
-                            .foregroundStyle(ToolrollTheme.ink)
-                            .padding(.horizontal, 14)
-                            .frame(minHeight: 44)
-                            .background(ToolrollTheme.surface, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                            .accessibilityIdentifier("deck.act.open")
+                            Button("Open card", action: open)
+                                .accessibilityIdentifier("deck.act.open")
+                        }
+                    }
+                    if let leftLabel {
+                        Button(leftLabel) { triggerDirection(card: card, direction: .left) }
+                            .buttonStyle(ThemeButtonStyle(card.otherChoices.count == 1 && card.otherChoices.first?.destructive == true ? .stop : .secondary))
+                            .accessibilityIdentifier("deck.act.left")
+                    }
+                    if let upChoice = card.upChoice {
+                        CardMenu(label: "More choices") {
+                            Button(upChoice.label) { triggerDirection(card: card, direction: .up) }
+                                .accessibilityIdentifier("deck.act.up")
                         }
                     }
                 }
@@ -609,7 +579,7 @@ struct DecideDeckView: View {
                             choicesPrompt = nil
                             applyIntent(card: card, intent: DecideDeckPolicy.evaluateChoice(card: card, choice: choice))
                         }
-                        .frame(minHeight: 44)
+                        .buttonStyle(ThemeButtonStyle(.secondary))
                     } else {
                         HStack {
                             Text(choice.label).fontWeight(.medium)
@@ -619,7 +589,7 @@ struct DecideDeckView: View {
                                     choicesPrompt = nil
                                     onOpenTask(taskId)
                                 }
-                                .frame(minHeight: 44)
+                                .buttonStyle(ThemeButtonStyle(.secondary, expand: false))
                             }
                         }
                     }

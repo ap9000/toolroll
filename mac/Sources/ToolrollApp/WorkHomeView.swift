@@ -991,7 +991,7 @@ struct WorkHomeView: View {
                               metadata: WorkMetadata(changes, project: row.project, age: row.age, pr: decision.pr),
                               tone: failed || row.status == .failed ? .failed : .needs, ready: review, figure: details?.figure,
                               ink: ToolrollPalette.ink, muted: ToolrollPalette.muted,
-                              paper: ToolrollPalette.paper, tint: ToolrollPalette.signal, onTint: ToolrollPalette.onSignal)
+                              paper: ToolrollPalette.paper)
         }
         .buttonStyle(.plain)
         .contextMenu { TaskRowMenuItems(store: store, row: row) }

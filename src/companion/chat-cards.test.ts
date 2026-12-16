@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { acquire, finalize } from "../claim.js";
 import { prepareSharedAction, type ChatAction } from "../chat-actions.js";
+import { setTaskCheckLevel } from "../check-levels.js";
 import { chatTaskStamp } from "../chat-task-actions.js";
 import { declareNewInstallSolo } from "../install-mode.js";
 import { phoneCardActOf, provedCardOf } from "../lead-doors.js";
@@ -70,7 +71,7 @@ function stopped(): number {
   finalize(store, "lease-1", { kind: "interrupted", runId: run, taskId: "t-1", stopRun: run, now: T0 });
   return run;
 }
-type Shown = { id: number; state: string; said: string | null; canConfirm?: boolean; act?: { kind: string; label: string; task?: string; digest?: string; runId?: number } };
+type Shown = { display?: import("../engine-chat.js").PhoneCardDisplay; lines: string[]; id: number; state: string; said: string | null; canConfirm?: boolean; act?: { kind: string; label: string; task?: string; digest?: string; runId?: number } };
 const cardsOf = (chat: ReturnType<typeof harness>, phone: PairedDevicePrincipal): Shown[] =>
   ((chat.chatRead(phone, { thread: { kind: "lead" } }) as { messages: { cards: Shown[] }[] }).messages.flatMap(one => one.cards));
 const codeOf = (work: () => unknown): string => {
@@ -116,6 +117,7 @@ describe("what a card's button does on the iPhone (derived on the Mac)", () => {
     expect.soft(noteLeadPlanApproved(store, "alex", "t-2", "other", T0)).toBe(false);
     expect(noteLeadPlanApproved(store, "alex", "t-1", "same", T0)).toBe(true);
     if (view === "phone") {
+      card("task_action", { task: "t-2", operation: "stop", run: 7 });
       const read = harness().chatRead(pairPhone("limited"), { thread: { kind: "lead" } });
       expect(JSON.stringify(read)).not.toContain("Private plan");
     } else {
@@ -162,6 +164,25 @@ describe("what a card's button does on the iPhone (derived on the Mac)", () => {
     expect(shown.get(approval)).toMatchObject({ act: { kind: "approve", task: "t-1", digest } });
     expect(shown.get(unhold)?.canConfirm).toBeUndefined();
     expect(shown.get(unhold)?.act).toBeUndefined();
+  });
+
+  test("phone previews keep decision facts, the exact plan binding and the old card lines", () => {
+    const phone = pairPhone("dev-a"), chat = harness();
+    const task = card("task", { title: "Compare totals", goal: "Include refunds", repo: REPO, not: "Invoices", checks: "off",
+      touches: ["src/footer.ts"], builderAgent: { provider: "codex", model: "default" } });
+    const stop = card("task_action", { task: "t-1", operation: "stop", run: 7 });
+    setTaskCheckLevel(store, "t-1", "off", "alex", T0);
+    propose(store, { taskId: "t-1", goal: "Keep cents.", outOfScope: "Invoices", touches: ["src/footer.ts"], budgetMicrousd: 2000000, now: T0 });
+    const approve = action("scope_approve", { task: "t-1" });
+    const shown = new Map(cardsOf(chat, phone).map(one => [one.id, one] as const));
+    expect(shown.get(task)?.display).toMatchObject({ title: "Compare totals", context: expect.stringContaining("Cards") });
+    const words = (id: number) => shown.get(id)?.display?.lines.join(" ");
+    for (const value of ["Include refunds", "Invoices", "src/footer.ts", "Checks off", "codex"]) expect(words(task)).toContain(value);
+    expect(shown.get(stop)?.display).toMatchObject({ title: "Tidy the footer", stop: true });
+    expect(words(stop)).not.toMatch(/t-1|#7/);
+    expect(shown.get(stop)?.lines.join(" ")).toContain("t-1 · Run #7");
+    expect(shown.get(approve)?.act?.digest).toBe(store.getScope("t-1")!.digest);
+    for (const value of ["Keep cents.", "Invoices", "src/footer.ts", "Checks off", "$2.00", "Network", "Tools", "Agent"]) expect(words(approve)).toContain(value);
   });
 
   test("a reply in progress holds an approval card's action back, and the card still opens its task on the phone", () => {

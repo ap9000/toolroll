@@ -772,11 +772,11 @@ private struct IPadSidebar: View {
         return VStack(alignment: .leading, spacing: 12) {
             Text(copy.title).font(.headline).foregroundStyle(ToolrollTheme.ink).accessibilityAddTraits(.isHeader)
             Text(copy.body).font(.callout).foregroundStyle(ToolrollTheme.body).fixedSize(horizontal: false, vertical: true)
-            Button("Pair again", action: pairAgain).buttonStyle(SignalButtonStyle(compact: true))
-            Button("Remove from this iPad", action: remove)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(ToolrollTheme.danger)
-                .frame(maxWidth: .infinity, minHeight: 40)
+            CardActionRow(stacked: true) {
+                Button("Pair again", action: pairAgain)
+                Button("Remove from this iPad", action: remove)
+                    .buttonStyle(ThemeButtonStyle(.stop))
+            }
         }
         .padding(16)
         .card()

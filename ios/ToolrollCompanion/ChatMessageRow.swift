@@ -112,19 +112,13 @@ struct ChatMessageRow: View {
                             }
                         }
                     if entry.isRefused {
-                        HStack(spacing: 16) {
-                            Button("Edit") { onEdit(entry.key) }
+                        CardActionRow {
+                            Button("Edit") { onEdit(entry.key) }.buttonStyle(ThemeButtonStyle(.secondary))
                             Button("Retry") { onRetry(entry.key) }
                                 .accessibilityHint("Sends this message again")
                         }
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(ToolrollTheme.ink)
-                        .frame(minHeight: 44)
                     } else if entry.state == .unconfirmed {
-                        Button("Remove") { onRemove(entry.key) }
-                            .font(.footnote.weight(.semibold))
-                            .foregroundStyle(ToolrollTheme.ink)
-                            .frame(minHeight: 44)
+                        Button("Remove") { onRemove(entry.key) }.buttonStyle(ThemeButtonStyle(.stop))
                     }
                 }
             }
@@ -143,7 +137,7 @@ struct ChatMessageRow: View {
                 if direct.receipt == nil || ["held", "failed", "stopped"].contains(direct.receipt ?? "") {
                     if let problem = card.note { Text(problem).font(.footnote) }
                     else { MessageReceipt(state: direct.receipt, agent: direct.agent ?? item.agent) }
-                    Button("Open thread") { onDirect(id) }.buttonStyle(CardTextButtonStyle())
+                    Button("Open thread") { onDirect(id) }.buttonStyle(ThemeButtonStyle(.secondary))
                 } else {
                     Button { onDirect(id) } label: {
                         MessageReceipt(state: direct.receipt, agent: direct.agent ?? item.agent).frame(minHeight: 44)
@@ -152,13 +146,8 @@ struct ChatMessageRow: View {
             } else {
                 LiveThreadCard(card: ThreadCard(item), offline: offline) { onDirect(id) }
                     .padding(14)
-                    .background(DesignTokens.surfaceCell, in: RoundedRectangle(cornerRadius: 22))
+                    .card(radius: 22)
             }
-        } else if card.kind == "task", card.state == "confirmed", !card.truncated,
-                  let id = card.task, let live = taskCard(id) {
-            LiveThreadCard(card: live, offline: offline) { onOpenTask(id) }
-                .padding(14)
-                .background(DesignTokens.surfaceCell, in: RoundedRectangle(cornerRadius: 22))
         } else {
             ChatCardView(card: card, canAct: canActOnCards, inFlight: actingCards.contains(card.id),
                          outcome: cardOutcomes[card.id], approvalAsksPasskey: approvalAsksPasskey,
@@ -415,7 +404,7 @@ struct StreamingReply: View {
             HStack(spacing: 8) {
                 LivePulseBars(color: appearance.signal, height: 11)
                 TimelineView(.periodic(from: .now, by: 1)) { tick in
-                    Text(ChatReplyWords.timedStatus(statusWords, started: snapshot?.stepStartedAt, now: tick.date))
+                    Text(ChatReplyWords.timedStatus(statusWords, started: snapshot?.stepStartedAt, now: tick.date, minimumSeconds: 3))
                         .font(.subheadline)
                         .monospacedDigit()
                         .foregroundStyle(ToolrollTheme.muted)
@@ -449,7 +438,7 @@ struct StreamingReply: View {
 
     private var statusWords: String {
         guard let snapshot else { return "Thinking…" }
-        if !snapshot.status.isEmpty { return snapshot.status }
+        if !snapshot.status.isEmpty { return snapshot.status.replacingOccurrences(of: #" · Step [0-9]+$"#, with: "", options: .regularExpression) }
         return snapshot.phase == "writing" ? "Writing…" : "Thinking…"
     }
 

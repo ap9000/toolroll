@@ -359,7 +359,7 @@ export class DirectChatHost {
     const found = this.lookupOwned(owner, threadId);
     return "error" in found ? { ok: false, ...found } : { ok: true, diff: this.refreshDiffCache(found.thread), running: this.isTurnRunning(found.thread.id) };
   }
-  private notifyOwnerLeadThread(thread: DirectChatThreadRow, turnId: string, finalStatus: DirectChatTurnStatus, assistantText: string, errorText: string | null, diff: DirectChatDiffSummary | null, now: Date): void {
+  private notifyOwnerLeadThread(thread: DirectChatThreadRow, turnId: string, finalStatus: DirectChatTurnStatus, errorText: string | null, diff: DirectChatDiffSummary | null, now: Date): void {
     if ((finalStatus !== "completed" && finalStatus !== "failed" && finalStatus !== "interrupted") || this.leadNotifiedTurnIds.has(turnId)) return;
     this.leadNotifiedTurnIds.add(turnId);
     const openLead = this.store.liveLeadThreadFor(thread.owner);
@@ -367,9 +367,10 @@ export class DirectChatHost {
     const providerLabel = directChatProviderLabel(thread.provider), proj = projectName(thread.repo), title = sanitizeLine(thread.title).slice(0, 80) || "Direct Chat";
     let text: string;
     if (finalStatus === "completed") {
-      const changed = diff?.changedFiles.length ?? 0, snippet = sanitizeLine(assistantText).slice(0, 160);
-      const diffPart = changed > 0 ? `${changed} ${changed === 1 ? "file" : "files"} changed. [Review it](/direct-chats/${thread.id})` : `no file changes yet. [Open it](/direct-chats/${thread.id})`;
-      text = snippet ? `Direct Chat finished — "${title}" (${providerLabel}, ${proj}): ${diffPart}\n${snippet}${assistantText.trim().length > 160 ? "…" : ""}` : `Direct Chat finished — "${title}" (${providerLabel}, ${proj}): ${diffPart}`;
+      const changed = diff?.changedFiles.length ?? 0;
+      const result = !diff || diff.unread ? "Changes unavailable" : changed ? `${changed} ${changed === 1 ? "file" : "files"} changed` : "No files changed";
+      const link = changed ? "Review it" : "Open it";
+      text = `${providerLabel} finished “${title}” in ${proj}. ${result}. [${link}](/direct-chats/${thread.id}).`;
     } else text = `Direct Chat ${finalStatus} — "${title}" (${providerLabel}, ${proj}): ${sanitizeLine(errorText ?? "Ended without completing.").slice(0, 180)} [Open it](/direct-chats/${thread.id})`;
     this.store.appendLeadNote(openLead, thread.repo, text, now);
   }
@@ -1102,7 +1103,7 @@ export class DirectChatHost {
     if (settled.status !== "running") endDirectChatCharge(this.store, turn.id, "unknown", settled.status === "stopped" ? "Stopped before the agent said what it used." : "Ended before the agent said what it used.", this.now());
     if (captureArtifacts) { const preImages = this.preTurnImages.get(turn.id), sinceMs = Date.parse(turn.createdAt); captureNewWorkspaceArtifacts(this.store, { stateRoot: this.stateRoot, threadId: thread.id, turnId: turn.id, clonePath: thread.clonePath, ...(preImages !== undefined ? { before: preImages } : Number.isFinite(sinceMs) ? { sinceMs } : {}), now: this.now() }); }
     this.captureTurnDiff(thread, turn.id); const diff = diffOverride !== undefined ? diffOverride : this.refreshDiffCache(thread);
-    if (notifyLead) this.notifyOwnerLeadThread(thread, turn.id, settled.status, settled.assistantText, settled.errorText, diff, this.now());
+    if (notifyLead) this.notifyOwnerLeadThread(thread, turn.id, settled.status, settled.errorText, diff, this.now());
     this.qRun("UPDATE direct_chat_custody SET settled_at = ? WHERE turn_id = ? AND settled_at IS NULL", this.now().toISOString(), turn.id);
     this.cleanupTurnState(turn.id);
     const queuedSwitch = this.queuedSwitchByThread.get(thread.id);
@@ -1299,6 +1300,7 @@ export class DirectChatHost {
       for (const ev of events) {
         changed = true;
         switch (ev.kind) {
+          case "session_id": case "completed": case "failed": break;
           case "plan": case "started": case "text_delta": case "text_replace": case "message_start": case "tool": case "tool_status": case "usage": {
             // A host notice is not a signal from the agent.
             if (ev.kind !== "tool" || ev.name !== "Note") {
@@ -1311,6 +1313,7 @@ export class DirectChatHost {
           }
         }
         switch (ev.kind) {
+          case "plan": case "started": break; // Already reflected in progress.
           case "session_id": nextSessionId = ev.sessionId; break;
           case "message_start": if (assistantText !== "") this.resetOnNextTextDelta.add(turn.id); break;
           case "text_delta": if (this.resetOnNextTextDelta.has(turn.id)) { assistantText = ""; this.resetOnNextTextDelta.delete(turn.id); } assistantText = sanitizeDisplay(assistantText + ev.delta); break;

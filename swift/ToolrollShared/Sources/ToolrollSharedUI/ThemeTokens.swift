@@ -103,7 +103,7 @@ public extension ThemeColors {
              terminalCursor: terminalCursor, terminalSelection: terminalSelection, terminalAnsi: terminalAnsi,
              syntaxKeyword: syntaxKeyword, syntaxString: syntaxString, syntaxNumber: syntaxNumber,
              syntaxComment: syntaxComment, syntaxFunction: syntaxFunction,
-             surfaceWindow: window, surfaceCell: cell, surfaceRaised: raised, surfaceField: field)
+             surfaceWindow: window, surfaceCell: cell, surfaceRaised: raised, surfaceField: field, buttons: buttons)
     }
 }
 

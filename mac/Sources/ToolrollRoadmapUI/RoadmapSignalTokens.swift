@@ -13,8 +13,7 @@ public enum RoadmapSignal {
     public static let live = DesignTokens.statusWorking
 }
 
-public struct RoadmapButtonStyle: ButtonStyle {
-    @Environment(\.toolrollThemeColors) private var colors
+public struct RoadmapButtonStyle: PrimitiveButtonStyle {
     public enum Variant {
         case primary
         case outline
@@ -30,26 +29,8 @@ public struct RoadmapButtonStyle: ButtonStyle {
     }
 
     public func makeBody(configuration: Configuration) -> some View {
-        let fg: Color = {
-            switch variant {
-            case .primary: return RoadmapSignal.inverseInk
-            case .outline, .ghost: return RoadmapSignal.ink
-            }
-        }()
-        let bg: Color = {
-            switch variant {
-            case .primary: return DesignTokens.tintAction.opacity(configuration.isPressed ? 0.85 : 1)
-            case .outline: return configuration.isPressed ? RoadmapSignal.selection : colors.surfaceRaised
-            case .ghost: return configuration.isPressed ? RoadmapSignal.selection : Color.clear
-            }
-        }()
-        return configuration.label
-            .font(.system(size: compact ? 11.5 : 12.5, weight: variant == .primary ? .semibold : .medium))
-            .foregroundStyle(fg)
-            .padding(.horizontal, compact ? 8 : 12)
-            .padding(.vertical, compact ? 4 : 6)
-            .background(bg, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous))
+        Button(configuration).buttonStyle(ThemeButtonStyle(
+            variant == .primary ? .primary : .secondary, compact: compact, plain: variant == .ghost))
     }
 }
 

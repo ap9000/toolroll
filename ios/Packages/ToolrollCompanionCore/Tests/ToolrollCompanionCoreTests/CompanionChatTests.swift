@@ -657,3 +657,20 @@ func threadLinks() {
     #expect(!LiveEventsPolicy.rooms(task: nil, chat: false).contains("threads"))
     #expect(LiveEventsPolicy.refresh(for: .gone(room: "threads")) == .threads)
 }
+
+@Test("Optional phone card facts survive a cache round trip without changing the action or rescuing a cut card")
+func phoneCardDisplay() throws {
+    func decode(_ extra: String) throws -> PhoneChatCard {
+        let json = #"{"id":2,"lines":["Original terms"],"canConfirm":true,"actionLabel":"Stop task"\#(extra)}"#
+        return try JSONDecoder().decode(PhoneChatCard.self, from: Data(json.utf8))
+    }
+    let legacy = try decode("")
+    #expect(legacy.display == nil && legacy.canConfirm)
+    let display = #","display":{"title":"Export totals","lines":["Checks off","May touch footer.ts"],"stop":true}"#
+    let card = try decode(display)
+    let saved = try JSONDecoder().decode(PhoneChatCard.self, from: JSONEncoder().encode(card))
+    #expect(saved.display?.lines == ["Checks off", "May touch footer.ts"])
+    #expect(saved.lines == legacy.lines && saved.actionLabel == legacy.actionLabel && saved.canConfirm)
+    let cut = try decode(display + #","truncated":true"#)
+    #expect(cut.display == nil && !cut.canConfirm && cut.actionLabel == nil)
+}

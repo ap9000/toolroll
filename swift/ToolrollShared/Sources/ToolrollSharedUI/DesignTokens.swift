@@ -188,6 +188,7 @@ public struct ThemeColors: Sendable {
     public let surfaceCell: Color
     public let surfaceRaised: Color
     public let surfaceField: Color
+    public var buttons = ButtonTheme()
 }
 
 public enum Theme: String, CaseIterable, Sendable {

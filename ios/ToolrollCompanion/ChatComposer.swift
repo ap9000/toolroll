@@ -28,6 +28,7 @@ struct ChatComposer: View {
     var onRetryAttachment: (UUID) -> Void = { _ in }
     var onStop: (() -> Void)?
     var stopping = false
+    var canStop = true
     var focusRequest = 0
     let onSend: () -> Void
     @State private var voice = VoiceInputController()
@@ -59,13 +60,23 @@ struct ChatComposer: View {
                         .padding(.vertical, 11)
                         .accessibilityLabel("Message")
                     VoiceInputButton(controller: voice, text: $text)
-                    if let onStop, count == 0 {
+                    if let onStop, count == 0, attachments.isEmpty {
                         Button(action: onStop) {
-                            Image(systemName: "stop.circle.fill").font(.title)
+                            Image(systemName: "stop.fill")
+                                .font(.system(size: min(arrowSize, 56) * 0.43))
+                                .opacity(stopping ? 0 : 1)
+                                .overlay { if stopping { ProgressView().tint(ToolrollTheme.onInk) } }
+                                .foregroundStyle(ToolrollTheme.onInk)
+                                .frame(width: min(arrowSize, 56), height: min(arrowSize, 56))
+                                .background(ToolrollTheme.ink, in: Circle())
                                 .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .padding(.trailing, 2)
                         .accessibilityLabel(stopping ? "Stopping" : "Stop")
-                        .disabled(stopping || !canSend)
+                        .disabled(stopping || !canStop)
+                        .keyboardShortcut(.cancelAction)
                     } else {
                         Button(action: send) {
                             Group {
@@ -143,6 +154,7 @@ struct ChatComposer: View {
     private func send() {
         guard sendable else { return }
         if voice.isListening { voice.stop() }
+        focused = false
         onSend()
     }
 }
@@ -202,19 +214,19 @@ struct InlineComposer: View {
                     cancelButton(cancel)
                     Spacer()
                 }
-                Button(action: submit) {
-                    Group {
-                        if busy {
-                            ProgressView()
-                        } else if cancel == nil {
+                Group {
+                    if cancel == nil {
+                        Button(action: submit) {
                             Image(systemName: "arrow.up.circle.fill").font(.title)
-                        } else {
-                            Text(action).font(.callout.weight(.semibold)).lineLimit(1)
+                                .opacity(busy ? 0 : 1)
+                                .overlay { if busy { ProgressView() } }
+                                .frame(minWidth: 44, minHeight: 44)
+                                .contentShape(Rectangle())
                         }
+                    } else {
+                        Button(action, action: submit)
+                            .buttonStyle(ThemeButtonStyle(expand: false, busy: busy))
                     }
-                    .padding(.horizontal, 10)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(Rectangle())
                 }
                 .layoutPriority(1)
                 .disabled(!enabled)
@@ -278,13 +290,11 @@ private struct SoftTopScrollEdge: ViewModifier {
     @Environment(\.toolrollThemeColors) private var colors
 
     func body(content: Content) -> some View {
-        content
-            .background(colors.surfaceWindow.ignoresSafeArea())
-            .overlay(alignment: .top) {
-                colors.surfaceWindow.frame(height: 1)
-                    .background(colors.surfaceWindow.ignoresSafeArea(.container, edges: .top))
-                    .allowsHitTesting(false)
-            }
-            .toolbarBackground(.hidden, for: .navigationBar)
+        if #available(iOS 26, *) {
+            content.scrollEdgeEffectStyle(.soft, for: .top)
+                .background(colors.surfaceWindow.ignoresSafeArea())
+        } else {
+            content.background(colors.surfaceWindow.ignoresSafeArea())
+        }
     }
 }

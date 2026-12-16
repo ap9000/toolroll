@@ -778,12 +778,11 @@ struct WorkInboxView: View {
                 .font(.callout)
                 .foregroundStyle(ToolrollTheme.body)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Pair again") { promptFocused = false; showScanner = true }
-                .buttonStyle(SignalButtonStyle(compact: true))
-            Button("Remove from this \(CompanionDeviceName.current)") { confirmRemove = true }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(ToolrollTheme.danger)
-                .frame(maxWidth: .infinity, minHeight: 40)
+            CardActionRow(stacked: true) {
+                Button("Pair again") { promptFocused = false; showScanner = true }
+                Button("Remove from this \(CompanionDeviceName.current)") { confirmRemove = true }
+                    .buttonStyle(ThemeButtonStyle(.stop))
+            }
         }
         .padding(16)
         .card()
@@ -960,7 +959,7 @@ struct WorkInboxView: View {
                               metadata: row.metadata(steps: steps, diff: diff, tile: tile, offline: appState.isOffline, pr: decision.pr),
                               tone: failed || failedTask ? .failed : .needs, ready: row.kind == .review,
                               figure: leadFigure?.key == key ? leadFigure?.image : nil,
-                              paper: ToolrollTheme.surface, tint: appearance.signal, onTint: appearance.onSignal,
+                              paper: ToolrollTheme.surface,
                               raised: ToolrollTheme.raised)
         }
         .task(id: visible ? deckKey([.task(row)]) : []) {
@@ -1314,13 +1313,9 @@ struct ApprovalsNeedPasskeyCard: View {
                 Button {
                     Task { _ = await appState.enrollPasskey() }
                 } label: {
-                    if appState.actionInFlight {
-                        ProgressView().tint(ToolrollTheme.onInk)
-                    } else {
-                        Label("Set up passkey", systemImage: "faceid")
-                    }
+                    Label("Set up passkey", systemImage: "faceid")
                 }
-                .buttonStyle(SignalButtonStyle(compact: true))
+                .buttonStyle(ThemeButtonStyle(busy: appState.actionInFlight))
                 .disabled(appState.actionInFlight || !appState.canRunActions)
             }
             if let message = appState.passkeyMessage, message.isError {
@@ -1673,14 +1668,14 @@ struct NeedOnlyRow: View {
                 .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
             if let onDismiss, need.id.hasPrefix("harness-problem:") {
-                Button(dismissal == .loading ? "Dismissing…" : "Dismiss") {
+                Button("Dismiss") {
                     dismissal = .loading
                     Task {
                         let result = await onDismiss(need.id)
                         dismissal = result.ok ? .idle : .failed(result.message)
                     }
                 }
-                .buttonStyle(OutlineButtonStyle(compact: true))
+                .buttonStyle(ThemeButtonStyle(.secondary, busy: dismissal == .loading))
                 .padding(.horizontal, 16)
                 .disabled(dismissal == .loading)
                 if case .failed(let message) = dismissal {

@@ -316,10 +316,7 @@ struct ThreadSteps: View {
     let live: ThreadLive
     let card: ThreadCard
     let running: Bool
-    let stopping: Bool
     let offline: Bool
-    let disabled: Bool
-    let stop: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -327,15 +324,9 @@ struct ThreadSteps: View {
                 ReportedSteps(steps: steps, active: running && !offline)
             }
             if running && !offline { ThreadActivity(card: card) }
-            HStack {
-                if let start = RelativeTime.date(live.startedAt) {
-                    Text("Started \(start, style: .relative) ago").font(.footnote).foregroundStyle(.secondary)
-                }
-                Spacer()
-                if running {
-                    Button(stopping ? "Stopping…" : "Stop", action: stop)
-                        .buttonStyle(.bordered).controlSize(.large).disabled(disabled || stopping)
-                }
+            if !running || offline || card.status != .working || card.signal == nil,
+               let start = RelativeTime.date(live.startedAt) {
+                Text("Started \(start, style: .relative) ago").font(.footnote).foregroundStyle(.secondary)
             }
         }
     }

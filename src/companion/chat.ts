@@ -32,14 +32,18 @@ import { sipsThumbnail, ThumbnailPool } from "../canvas-reads.js";
 import { verifyResultImage } from "../chat-evidence.js";
 import { resolveChannelLead } from "../chat-channel.js";
 import { isDirectChatProvider } from "../converse.js";
-import { leadChatOf } from "../engine-chat.js";
+import { taskResultOf } from "../engine-reads.js";
+import { effectiveCheckLevel } from "../check-levels.js";
+import { publicChatText } from "../chat-display.js";
+import { sharedActionPayload } from "../chat-actions.js";
+import { leadChatOf, phoneCardDisplay, type PhoneCardDisplay } from "../engine-chat.js";
 import { scanForSecrets } from "../evidence.js";
 import { leadNameOf } from "../lead-identity.js";
 import { CARD_SUPERSEDED, confirmLeadProposal, dismissLeadProposal, phoneCardActOf, phoneCardSuperseded, phoneConfirmable, provedCardOf, settleProvedCard, type PhoneCardAct } from "../lead-doors.js";
 import { LEAD_MESSAGE_MAX_CHARS } from "../lead.js";
 import type { LeadQueueContext, LeadQueueRow, PersonalQueue } from "../lead-queue.js";
 import type { VerifiedApprover } from "../principal.js";
-import { ActLimits, deviceActors, deviceReceipts, EngineError, idempotencyKeyOf, onlyKeys, refuse, TASK_ID } from "../engine-service.js";
+import { ActLimits, deviceActors, deviceReceipts, EngineError, idempotencyKeyOf, onlyKeys, refuse, resultRunOf, TASK_ID } from "../engine-service.js";
 import { chatSnapshot } from "../server/live.js";
 import { chatRecovery, decisionsFor, type LiveTurn } from "../server/chat-projection.js";
 import type { ServerRuntime } from "../server/runtime.js";
@@ -83,7 +87,7 @@ export interface CompanionChatHandlers {
   };
 }
 
-type CompanionChatRuntime = Pick<ServerRuntime, "store" | "clock" | "familyOf" | "visible" | "managedRepos" | "chatEnablement">;
+type CompanionChatRuntime = Pick<ServerRuntime, "store" | "clock" | "familyOf" | "visible" | "managedRepos" | "chatEnablement"> & Partial<Pick<ServerRuntime, "runVisible">>;
 
 export interface CompanionChatDeps {
   directChat?: import("./direct-chat.js").CompanionDirectChat;
@@ -217,7 +221,7 @@ export function chatTurnRecord(key: string, seq: number, turn: number, snapshot:
 
 /** An approval card's road on the phone (lead-doors.ts phoneCardActOf): the passkey verb, bound to the card's own terms. */
 type PhoneApprovalAct = Extract<PhoneCardAct, { kind: "approve" | "accept" | "resume" }>;
-type PhoneCard = { direct?: { receipt?: string; message?: string; agent?: string; reply: boolean; queued?: boolean; held?: boolean; stamp?: string; threadId?: string }; id: number; kind: string; label: string; state: string; lines: string[]; said: string | null; note: string | null; task: string | null; truncated?: true; canConfirm?: boolean; actionLabel?: string;
+type PhoneCard = { display?: PhoneCardDisplay; direct?: { receipt?: string; message?: string; agent?: string; reply: boolean; queued?: boolean; held?: boolean; stamp?: string; threadId?: string }; id: number; kind: string; label: string; state: string; lines: string[]; said: string | null; note: string | null; task: string | null; truncated?: true; canConfirm?: boolean; actionLabel?: string;
   /** An approval card: which passkey verb and exactly what it binds (task and plan digest; task, run and receipt; task and
    * stopped attempt). The card settles on the Mac once a proof for exactly that exists. */
   act?: PhoneApprovalAct;
@@ -247,7 +251,10 @@ function boundedCard(card: PhoneCard): PhoneCard {
   const head = { id: card.id, kind: clip(card.kind, READ_LIMITS.kind), label: clip(card.label, READ_LIMITS.label), state: clip(card.state, READ_LIMITS.state),
     task: card.task === null ? null : clip(card.task, READ_LIMITS.task) };
   const unavailable: PhoneCard = { ...head, lines: [], said: null, note: CARD_UNAVAILABLE, truncated: true };
-  const cut = card.kind.length > READ_LIMITS.kind || card.label.length > READ_LIMITS.label || card.state.length > READ_LIMITS.state
+  const display = card.display;
+  const cut = (display !== undefined && (display.title.length > CARD_LINE_CHARS || (display.context?.length ?? 0) > CARD_LINE_CHARS
+    || display.lines.length > CARD_LINES || display.lines.some(line => line.length > CARD_LINE_CHARS)))
+    || card.kind.length > READ_LIMITS.kind || card.label.length > READ_LIMITS.label || card.state.length > READ_LIMITS.state
     || (card.task?.length ?? 0) > READ_LIMITS.task || card.lines.length > CARD_LINES || card.lines.some(line => line.length > (card.direct ? 4000 : CARD_LINE_CHARS))
     || (card.said?.length ?? 0) > CARD_WORDS_CHARS || (card.note?.length ?? 0) > CARD_WORDS_CHARS;
   const actionLabel = typeof card.actionLabel === "string" && card.actionLabel.trim() !== "" ? clip(card.actionLabel.trim(), 60) : undefined;
@@ -256,6 +263,7 @@ function boundedCard(card: PhoneCard): PhoneCard {
     ? { ...head, lines: card.lines.slice(0, CARD_LINES).map(line => clip(line, CARD_LINE_CHARS)), said: card.said === null ? null : clip(card.said, CARD_WORDS_CHARS),
       note: card.note === null ? null : clip(card.note, CARD_WORDS_CHARS), truncated: true }
     : { ...head, lines: card.lines, said: card.said, note: card.note,
+      ...(display ? { display } : {}),
       ...(card.direct ? { direct: card.direct } : {}),
       ...(card.canConfirm === true ? { canConfirm: true } : {}),
       ...(actionLabel === undefined ? {} : { actionLabel }),
@@ -376,6 +384,20 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
   const gate = deviceActors(runtime, { sameWorkspace: true });
   const { admit } = gate;
   const asAccount = gate.as;
+  // Reuse task.result's family and run checks. Never substitute the newest attempt for the one on the card.
+  function resultSummary(principal: PairedDevicePrincipal, task: string, runId: number): string | undefined {
+    return asAccount(principal, () => {
+      const { runVisible } = runtime;
+      if (!deps.evidenceRoot || !runVisible) return;
+      const family = runtime.familyOf(task);
+      if (!family || family.problem !== null || !runtime.visible(family.current.repo) || !runtime.visible(family.root.repo)) return;
+      const run = resultRunOf(store, family, runVisible, runId)?.run;
+      if (!run) return;
+      const summary = taskResultOf(store, deps.evidenceRoot, family, run).summary;
+      return summary ? publicChatText(summary, 300) : undefined;
+    });
+  }
+
   /** The account as an approver over the projects the console admits for it now, or `not_approver`. */
   const approverOf = (principal: PairedDevicePrincipal): VerifiedApprover => gate.approver(principal, CHAT_NOT_APPROVER);
   const receipts = deviceReceipts(store, runtime.clock, admit, {
@@ -520,21 +542,35 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
               ...(direct.stamp && !readOnly && !pending ? { stamp: direct.stamp } : {}) } };
           const act = proposal === undefined || card.data ? null : phoneCardActOf(proposal);
           // The card's own task opens here even while a reply holds its action back: the Mac is never the only way on.
-          const task = card.links.find(link => link.task !== null)?.task ?? (card.primary?.kind === "link" ? card.primary.task : null)
+          const originalTask = card.links.find(link => link.task !== null)?.task ?? (card.primary?.kind === "link" ? card.primary.task : null)
             ?? (act !== null && "task" in act ? act.task : null);
+          const named = originalTask ?? (proposal?.kind === "action" && !card.data ? sharedActionPayload(proposal.payload)?.state["task"] : proposal?.payload["task"]);
+          const ref = typeof named === "string" ? store.lookupRef(named) : null;
+          const visible = ref?.repo && who.repos.includes(ref.repo) && asAccount(principal, () => runtime.visible(ref.repo)) ? ref : null;
+          const task = originalTask ?? (card.state !== "pending" || act?.kind === "tap" ? visible?.externalId ?? null : null);
+          const title = visible ? store.getTask(visible.externalId)?.title : undefined;
+          const scope = act?.kind === "approve" && visible?.externalId === act.task ? store.getScope(act.task) : null;
+          const exact = act?.kind === "approve" && scope?.digest === act.digest ? scope : undefined;
+          const display = proposal && !card.data ? phoneCardDisplay(proposal, card, {
+            title: title && publicChatText(title, Number.MAX_SAFE_INTEGER),
+            scope: exact,
+            checksOff: !!exact && !!visible && effectiveCheckLevel(store, visible.repo, exact.taskId).level === "off",
+            result: act?.kind === "accept" && visible?.externalId === act.task ? resultSummary(principal, act.task, act.runId) : undefined,
+          }) : undefined;
+          const base = { ...(display ? { display } : {}), id: card.id, kind: card.kind, label: card.label, state: card.state, lines: card.lines, said: card.said, note: card.note, task };
           // An approval card whose exact act a passkey verb already did reads as done, before its settle reaches the Mac.
           if (act !== null && (act.kind === "approve" || act.kind === "accept" || act.kind === "resume")) {
             // A plan rewritten since the card: it says so, offers nothing, and never reads as Approved (Codex final #5).
-            if (phoneCardSuperseded(store, act)) return { id: card.id, kind: card.kind, label: card.label, state: "expired", lines: card.lines, said: null, note: CARD_SUPERSEDED, task };
+            if (phoneCardSuperseded(store, act)) return { ...base, state: "expired", said: null, note: CARD_SUPERSEDED };
             const done = provedCardOf(store, act);
-            if (done !== null) return { id: card.id, kind: card.kind, label: card.label, state: "confirmed", lines: card.lines, said: done, note: null, task };
-            return { id: card.id, kind: card.kind, label: card.label, state: card.state, lines: card.lines, said: card.said, note: card.note, task, ...(pending === null && !readOnly ? { act } : {}) };
+            if (done !== null) return { ...base, state: "confirmed", said: done, note: null };
+            return { ...base, ...(pending === null && !readOnly ? { act } : {}) };
           }
           const canConfirm = !readOnly && card.state === "pending" && proposal !== undefined && phoneConfirmable(proposal.kind, proposal.payload);
           // A control only opens a page: its words ("Open result") name the row the phone opens the task from.
           const actionLabel = card.primary?.kind === "confirm" || (card.kind === "control" && task !== null) ? card.primary?.label : undefined;
           return {
-            id: card.id, kind: card.kind, label: card.label, state: card.state, lines: card.lines, said: card.said, note: card.note, task,
+            ...base,
             ...(canConfirm ? { canConfirm: true } : {}),
             ...(actionLabel === undefined ? {} : { actionLabel }),
             ...(canConfirm && proposal!.kind === "steer" && proposal!.payload["mode"] === "resume" ? { unlock: true as const } : {}),
