@@ -978,7 +978,7 @@ await journey("task", SCRIPTED, "Keyboard only: n opens New task, a sleeps on th
     "test/greet.test.js": ["import test from 'node:test';", "import assert from 'node:assert/strict';", "import { greet } from '../src/greet.js';", "", "test('greets', () => assert.equal(greet('Ada'), 'Hello, Ada'));", ""].join("\n"),
   }, conclusion: "Added greet(name) to src/greet.js, with a test." } });
   // ? lists the shortcuts from the one table; Escape closes it.
-  await page.goto(`${base}/tasks`);
+  await gotoSettled(page, `${base}/tasks`);
   await pressKey("Shift+?");
   const list = await page.locator(".kbd-help").innerText();
   if (!/Approve or Accept/.test(list) || !/Send back/.test(list) || !/Retry/.test(list)) throw new Error(`the shortcuts list says: ${list.slice(0, 300)}`);

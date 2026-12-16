@@ -442,8 +442,10 @@ function buildWaiting(view: BrowserTaskView) {
  * slots). A live build says the step it is on, or the step it is stuck on with the act that helps; Pause, Resume and
  * Stop sit beside it. A failed task says what it missed and offers Retry with its note. The recorded reasons sit
  * under More. */
-function StatusBox({ view, card, csrf, approved, watch = null, checksElsewhere = false, resultHere = false, unsent = true, lead = false, outcome }: { view: BrowserTaskView; card: AssignmentCard; csrf: string; approved: BrowserTaskView["approved"];
+function StatusBox({ view, card, csrf, approved, watch = null, checksElsewhere = false, resultHere = false, unsent = true, lead = false, outcome, asked = false }: { view: BrowserTaskView; card: AssignmentCard; csrf: string; approved: BrowserTaskView["approved"];
   lead?: boolean;
+  /** The question's own card says what waits: only what else is worth knowing shows (an unsent note, a builder that went away). */
+  asked?: boolean;
   /** Only the outcome belonging to the mounted result. A newer result waits for Reload. */
   outcome?: string | null;
   /** An unsent note shows here (the work panel, when open, shows it instead: one place at a time). */
@@ -483,7 +485,7 @@ function StatusBox({ view, card, csrf, approved, watch = null, checksElsewhere =
   const showNow = view.activity?.now != null && pausedLine === null && !failed && stuck === null && !waits;
   const why = statusWhyLines(card.status, [...card.reasons, ...card.diagnostics.map(one => `${one.label} · ${one.detail}`), ...(card.notices?.lines ?? [])]);
   return <div className="k-sec" data-task-status data-work-status={card.token} data-headline={card.status.headline} aria-label="Task status">
-    <KSlots wait={waits && heading !== "Ready"} status={heading === "Building" ? null : <>
+    {!asked && <KSlots wait={waits && heading !== "Ready"} status={heading === "Building" ? null : <>
       {heading !== "Ready" && heading !== card.status.headline && card.status.headline !== "Building" && <KHeadlineChip headline={card.status.headline} />}
       <h2>{heading}</h2></>}
       text={<>
@@ -499,7 +501,7 @@ function StatusBox({ view, card, csrf, approved, watch = null, checksElsewhere =
         <LivePlan now={view.activity?.now} open />
         {lead && <StatusFacts card={card} runChecks={view.runChecks ?? null} />}
       </> } : {})}
-      acts={acts} terms={terms} />
+      acts={acts} terms={terms} />}
     {pause !== null && steering && <PauseSteerForm key={pause.run} pause={pause} onCancel={() => setSteering(false)} />}
     {/* A note written for an attempt that ended before it went: shown, with a way to send it to the next one. The note
         box itself is the work panel's (Watch the work). */}
@@ -1077,7 +1079,8 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
           <KButton ref={detailsButton} variant="ghost" sm label="Details" aria-haspopup="dialog" onClick={event => setDetails(event.currentTarget)} data-open-details="" />
           <MoreMenu items={[...(view.more ?? []), ...(view.everyTime ? [{ group: "share" as const, label: "Do this every time…", kind: "link" as const, href: view.everyTime.href }] : [])]} show={show} onMoveToRoadmap={openMoveDialog} />
         </nav>} />
-      {asked.length > 0 && <div className="k-sec">{leadCards(asked)}</div>}
+      {asked.length > 0 && <div className="k-sec">{leadCards(asked)}
+        {answering && view.status !== null && <StatusBox view={view} card={view.status} csrf={csrf} approved={null} unsent={!activity} checksElsewhere asked />}</div>}
       <AnswerReceipt key={`told:${view.id}`} open={asked[0]?.key === "questions" ? asked[0].cards[0] : undefined} />
       <TaskVitals details={view.details} hasPr={outcomeFirst && view.status?.status.details.some(one => one.key === "pull-request" && !routineDetail(one)) === true} />
       <TaskMultiplayerBar taskId={view.id} csrf={csrf} presence={workspacePresence} />

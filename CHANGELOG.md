@@ -13,16 +13,10 @@ Questions you can't miss, on every screen.
 ### New
 - **Questions on Mac and web** use the iPhone's yellow card: who is asking, the question in large type, and one-click
   answers with room for a note. It sits at the top of the task's page.
-- **Claude has your answer** stays on the task's page after you answer, with the choice you made.
+- **"Has your answer"**, with the agent's name, stays on the task's page after you answer, with the choice you made.
 
 ### Fixed
 - **The web task page on a phone** no longer puts "Answer the question" on top of the message box.
-
-## 0.9.191 — 2026-12-16
-
-A cleaner first start.
-
-### Fixed
 - **Starting Toolroll** no longer says "database is locked" when two parts of it save something in the same moment.
 - **Stopping a chat on Linux** can no longer stop another agent's work that started just after it.
 
