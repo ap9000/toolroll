@@ -566,25 +566,32 @@ function sentenceOf(text: string): string {
   return text === "" ? text : `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
 }
 
-/** The line a failing check ended on: the last line of its error output that
- * names an error, else the last line it printed, with its 1-based number in
- * the saved log. Null when the log printed nothing. */
+/** Lines that are never why a check failed: npm's and pnpm's warnings and notices, and a stack's frames. */
+const CHECK_NOISE = /^\s*(?:(?:npm|pnpm)\s+(?:warn|notice)\b|(?:WARN|\[?WARN(?:ING)?\]?)\s|at\s+\S.*(?:\(|:[0-9]+:[0-9]+))/i;
+
+/** The line a failing check ended on: the last line of its error output that names an error, else the last such line
+ * of its output, else the last line it printed, with its 1-based number in the saved log. Null when the log printed
+ * nothing. */
 export function lastErrorLineOf(log: string): { line: number; text: string } | null {
   const lines = log.split("\n");
   const printed = (text: string): boolean => text.trim() !== "" && !text.startsWith("$ ") && !/^\(exit -?[0-9]+\)$/.test(text.trim()) && !/^--- (stdout|stderr) ---$/.test(text.trim())
     // A section's own header ("=== Project check · attempt 1 ===") is the log's, never the check's output.
     && !/^=== .* ===$/.test(text.trim());
   const stderr = lines.findIndex(text => text.trim() === "--- stderr ---");
-  const pick = (from: number, to: number): { line: number; text: string } | null => {
-    let last: number | null = null;
+  const pick = (from: number, to: number, names: (text: string) => boolean): { line: number; text: string } | null => {
     for (let index = to - 1; index >= from; index -= 1) {
-      if (!printed(lines[index]!)) continue;
-      if (/error|fail|✗|✕|×|assert|exception|panic|cannot|not found/i.test(lines[index]!)) return { line: index + 1, text: lines[index]!.trim() };
-      last ??= index;
+      if (printed(lines[index]!) && names(lines[index]!)) return { line: index + 1, text: lines[index]!.trim() };
     }
-    return last === null ? null : { line: last + 1, text: lines[last]!.trim() };
+    return null;
   };
-  return (stderr >= 0 ? pick(stderr + 1, lines.length) : null) ?? pick(0, stderr >= 0 ? stderr : lines.length);
+  const out = stderr >= 0 ? stderr : lines.length;
+  const failure = (text: string) => !CHECK_NOISE.test(text) && /error|fail|✗|✕|✖|×|assert|exception|panic|cannot|not found/i.test(text);
+  const said = (text: string) => !CHECK_NOISE.test(text);
+  for (const names of [failure, said, () => true]) {
+    const found = (stderr >= 0 ? pick(stderr + 1, lines.length, names) : null) ?? pick(0, out, names);
+    if (found !== null) return found;
+  }
+  return null;
 }
 
 /** The result page's own sentence when the decision is on it. */

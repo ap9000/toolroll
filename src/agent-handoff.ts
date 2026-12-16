@@ -252,12 +252,13 @@ export type ExecuteTaskHandoffResult =
 const credentialShaped = (word: string): boolean => word.length >= 6 && (/[0-9]/.test(word) || (word.length >= 8 && /[a-z]/.test(word) && /.[A-Z]/.test(word)));
 const MASKED = "[hidden]";
 /** A value: a quoted run to its closing quote (or the line's end), else up to the next space. */
-const VALUE = String.raw`(?:"[^"]*"?|'[^']*'?|[^\s"',;&]+)`;
+const VALUE = String.raw`(?:"[^"]*"?|'[^']*'?|[^\s"',;]+)`;
 const SECRET_NAME = String.raw`(?:pass(?:word|wd|phrase)?|secret|token|auth|api[_-]?key|key|credentials?|private[_-]?key|session(?:[_-]?(?:id|key|token))?|cookie)`;
 /** Shapes whose value is a secret whatever it looks like. A header's whole value goes: its scheme and its parts vary. */
 const SECRET_VALUES: readonly RegExp[] = [
   /(\b(?:authorization|(?:set-)?cookie)["']?\s*[:=]\s*)\S.*$/gi,
-  new RegExp(`(${SECRET_NAME}["']?=)${VALUE}`, "gi"),
+  /([?&#](?:access_token|token|key|api_key|apikey|secret|sig|signature|password|pwd|auth|code)=)[^&\s]+/gi,
+  new RegExp(`(?<![?&#])(\\b${SECRET_NAME}["']?=)${VALUE}`, "gi"),
   new RegExp(`((?:pass(?:word|wd|phrase)|secret|api[_-]?key|private[_-]?key)["']?\\s*[:=]\\s*)${VALUE}`, "gi"),
   /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@]+(?=@)/gi,
 ];
@@ -280,7 +281,7 @@ function withoutSecrets(line: string): string {
   for (const shape of SECRET_VALUES) shown = shown.replace(shape, `$1${MASKED}`);
   for (const shape of MAYBE_SECRET_VALUES) shown = shown.replace(shape, (whole: string, before: string, value: string) => value !== MASKED && credentialShaped(value.replace(/["']/g, "")) ? `${before}${MASKED}` : whole);
   const rest = shown.replaceAll(MASKED, " ");
-  return liveSecretHit(rest) && rest.split(/[\s"',;]+/).some(word => word.length >= 12 && credentialShaped(word) && !/[/.]/.test(word)) ? HIDDEN_LINE : shown;
+  return liveSecretHit(rest) && rest.split(/[\s"',;]+/).some(word => word.length >= 12 && credentialShaped(word)) ? HIDDEN_LINE : shown;
 }
 
 function sanitizePlainLine(raw: unknown): string {

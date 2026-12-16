@@ -1353,9 +1353,10 @@ export function handoffsOf(store: Store, repo: string, taskId?: string): Handoff
 }
 /** The newest landing commit Toolroll made and kept for this task's accepted result (`candidate`), for the person to
  * bring in themselves: the branch it is for and the exact command (handoffWords: the recorded folder, the kept commit),
- * or null. Display only: the task page reads it after a Land (redirect-after-POST); it lands and decides nothing. */
+ * or null. Display only: the task page reads it after a Land (redirect-after-POST); it lands and decides nothing. None
+ * in Fast mode, which lands in the folder itself: a commit handed over before the switch would only hide Land. */
 export function keptHandoffOf(store: Store, repo: string, rootId: string, candidate: string | null): { commit: string; branch: string; command: string | null; words: string } | null {
-  if (candidate === null || !OID.test(candidate)) return null;
+  if (candidate === null || !OID.test(candidate) || ownerMode(store) === "fast") return null;
   const one = handoffsOf(store, repo, rootId).find(row => row.candidate === candidate);
   if (one === undefined) return null;
   const command = handoffCommand(one.folder, one.commit);

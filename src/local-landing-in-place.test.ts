@@ -19,7 +19,7 @@ import { setOwnerMode } from "./owner-mode.js";
 import { acceptAndCompleteAsOperator, assignmentOf } from "./assignment.js";
 import { verifyApproverStanding } from "./principal.js";
 import { asLocalOwner } from "./local-owner.js";
-import { land, LAND_INTENT, pendingLocalLandOf, queueLandWhenClean, readLanding, reconcileUnfinishedLandings, resolveUnresolvedLanding, runPendingLocalLands, unresolvedLandingOf } from "./local-landing.js";
+import { keptHandoffOf, land, LAND_INTENT, pendingLocalLandOf, queueLandWhenClean, readLanding, reconcileUnfinishedLandings, resolveUnresolvedLanding, runPendingLocalLands, unresolvedLandingOf } from "./local-landing.js";
 import { recordActionWhole } from "./action-ledger.js";
 import type { Runner } from "./backend.js";
 import { run as execRun } from "./exec.js";
@@ -157,6 +157,26 @@ describe("Land without a terminal (B5, Codex round-2 corrected)", () => {
       await new Promise<void>(resolve => server.close(() => resolve()));
       store.close();
     }
+  });
+
+  test("a commit handed over in Secure mode doesn't hide Land after a switch to Fast", async () => {
+    const { repo, evidenceRoot, store, taskId, head } = setupCompletedTask("so-land-switch-");
+    try {
+      setOwnerMode(store, "secure", "alex", NOW);
+      const verified = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [repo]);
+      if (!verified.ok) throw new Error("standing");
+      const access = { repos: [repo] }, options = { root: evidenceRoot };
+      const land1 = async () => {
+        const look = await readLanding(store, taskId, access, NOW, options);
+        if (!look.ok || !("plan" in look)) throw new Error("nothing to land");
+        return land(store, taskId, { key: look.plan.key }, { kind: "person", who: verified.who }, access, NOW, options);
+      };
+      expect(await land1()).toMatchObject({ ok: true, mode: "handoff" });
+      expect(keptHandoffOf(store, repo, taskId, head)).not.toBeNull();
+      setOwnerMode(store, "fast", "alex", NOW);
+      expect(keptHandoffOf(store, repo, taskId, head)).toBeNull();
+      expect(await land1()).toMatchObject({ ok: true, mode: "files" });
+    } finally { store.close(); }
   });
 
   test("diverged main refuses to create an unchecked merge and directs to Send back (revision catch-up)", async () => {

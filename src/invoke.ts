@@ -955,7 +955,8 @@ export async function invokeAgent(
   if (fence.length > 0 && (spec.provider === "antigravity" || (fastMode && invocation.phase !== "review")) && process.platform === "darwin") {
     grants.machLookup = [...new Set([...grants.machLookup ?? [], "com.apple.trustd.agent"])];
   }
-  if (fence.length > 0 && fastMode && (invocation.phase === "build" || invocation.phase === "repair")) Object.assign(grants, ownToolsInFastMode(grants));
+  // By the run's recorded role: a planner fixing its own plan's format also launches in the repair phase.
+  if (fence.length > 0 && fastMode && !readOnlyWorkspace && (run.role === "builder" || run.role === "repair")) Object.assign(grants, ownToolsInFastMode(grants));
   // Operator home defaults on non-review phases: model applies only when spec.model is null, while effort and
   // alwaysThinking apply even on sealed models whenever not already sealed on the invocation.
   const inherited = invocation.phase !== "review" ? inheritedDefaults(spec.provider, { ...process.env, ...runOptions.env }, keyHome ?? homedir()) : undefined;

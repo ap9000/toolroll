@@ -25,6 +25,10 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 - **In Fast mode on a Mac, a build can prove its own work.** The sandbox stopped it from opening a browser to look at a page, and
   from starting a Postgres of its own to try a database change. Both now work for the build and for the checks that judge it.
   Secure mode still refuses them.
+- **A project's check finds the same programs your terminal does.** Started in the background, Toolroll had a shorter list, so
+  tests could pass for the agent and then fail in the check with "not found".
+- **A failed check shows its real error.** It often showed one of npm's warnings instead.
+- **Land it comes back after you switch to Fast mode** on a result whose git command was already shown.
 - A finished plan's history said it "stopped unexpectedly". It says the plan was written. Agents without a to-do tool no longer
   look for one or report it missing.
 
