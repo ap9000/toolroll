@@ -200,6 +200,24 @@ private struct ThemedSheetBackground: ViewModifier {
     }
 }
 
+/// Keeps a conversation at the width its scroll view offers, so one row that is too wide can't widen the rest. On iPad
+/// that is the column beside the sidebar; a container's width would run under it.
+private struct OfferedWidth: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let view = subviews.first else { return .zero }
+        let fitted = view.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: proposal.width ?? fitted.width, height: fitted.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: nil))
+    }
+}
+
+extension View {
+    func fitsScrollWidth() -> some View { OfferedWidth { self } }
+}
+
 /// Applies the active theme's window surface behind grouped Lists and Forms; System keeps native grouped styling.
 private struct ThemedGroupedSurface: ViewModifier {
     @Environment(\.toolrollAppearance) private var appearance

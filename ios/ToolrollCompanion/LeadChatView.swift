@@ -961,8 +961,7 @@ struct LeadChatView: View {
                 .padding(.horizontal, 20)
                 .padding(.top, 4)
                 .padding(.bottom, 12)
-                // Rows are laid out at the screen's width: one that is too wide can't widen the whole conversation.
-                .containerRelativeFrame(.horizontal)
+                .fitsScrollWidth()
             }
             .defaultScrollAnchor(.bottom)
             .modifier(BottomTracker(atBottom: $atBottom, newReply: $newReply))

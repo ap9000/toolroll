@@ -1389,8 +1389,10 @@ struct WorkRowCard: View {
         let tone = paused || (offline && row.kind == .running) ? WorkTone.neutral : row.workStatus(steps: steps)
         HStack(alignment: .center, spacing: 13) {
             if !isArchived {
-                AgentFace(agent: ThreadCard.face(agent: ThreadCard(row, tile: liveTile).agent, status: face(tone)), status: face(tone),
-                          badge: tone != .neutral && notificationPreferences.showsListBadge(for: tone))
+                // Passed checks make a result good news, but it still waits for your review: the face asks.
+                let asks = tone == .done && row.kind.isNeedsYou ? WorkTone.needs : tone
+                AgentFace(agent: ThreadCard.face(agent: ThreadCard(row, tile: liveTile).agent, status: face(asks)), status: face(asks),
+                          badge: asks != .neutral && notificationPreferences.showsListBadge(for: asks))
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: row.title)
