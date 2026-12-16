@@ -945,7 +945,7 @@ describe("self-healing: the watch survives a busy storm", () => {
     const waitSpy = vi.spyOn(DispatchCoordinator.prototype, "waitForRepo").mockRejectedValueOnce(new Error("waitForRepo failed"));
     const channel = memoryChannel("worker");
     const build = buildIdentity(PACKAGE_VERSION, fileURLToPath(new URL("./operate.ts", import.meta.url)));
-    const ready = new Promise<void>(done => channel.parent.onMessage(m => { if (m.type === "ready") done(); }));
+    const ready = new Promise<void>(done => channel.parent.onMessage(m => { if (m.type === "ready") done(); else lines.push(`[worker] ${JSON.stringify(m)}`); })); // why it ended, if it ends early
     const workerRun = runOperate("up", [], line => lines.push(line), {
       databaseFile: db, agentRunner: agent, watchHeartbeatMs: 60,
       openDatabase: file => {

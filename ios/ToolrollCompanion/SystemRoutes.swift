@@ -13,7 +13,7 @@ extension View {
         modifier(RootSystemRoutes(app: app, chat: app.leadChat))
     }
 
-    /// On the Work tab: picks the filter and opens the task.
+    /// Selects the requested filter in For you.
     func systemInboxRoutes(filter: Binding<WorkFilter>, path: Binding<[Route]>) -> some View {
         modifier(InboxSystemRoutes(filter: filter, path: path))
     }
@@ -22,6 +22,7 @@ extension View {
 private struct RootSystemRoutes: ViewModifier {
     let app: CompanionAppState
     let chat: LeadChatModel
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @Bindable private var router = SystemRouter.shared
 
     func body(content: Content) -> some View {
@@ -137,11 +138,26 @@ private struct RootSystemRoutes: ViewModifier {
                 fill(texts)
             }
         }
+        let opened = router.take {
+            switch $0 {
+            case .direct, .threads: return true
+            case .task: return sizeClass != .regular
+            default: return false
+            }
+        }
         switch latest {
         case .lead: chat.tab = .lead
         case .roadmap, .roadmapPendingDraft, .roadmapItem, .macRoadmapItem: chat.tab = .roadmap
         case .updates, .macUpdates: break
-        case .needsYou, .running, .task, .macTask: chat.tab = .work
+        case .needsYou, .running: chat.tab = .work
+        case .macTask(_, let id):
+            if opened.last == .task(id) { chat.openThread(.route(.task(id)), from: .threads) }
+        case .task(let id):
+            if sizeClass != .regular { chat.openThread(.route(.task(id)), from: .threads) }
+        case .direct(let id):
+            if sizeClass == .regular { chat.open(.lead); chat.direct.id = id }
+            else { chat.openThread(.direct(id), from: .threads) }
+        case .threads: chat.showThreadList()
         }
     }
 }
@@ -240,10 +256,11 @@ private struct InboxSystemRoutes: ViewModifier {
     }
 
     private func handle() {
-        // Several may have queued behind the cover: the last one decides where the Work tab ends up.
+        // Several may have queued behind the cover: the last one decides which filter For you shows.
         let route = router.take {
             switch $0 {
-            case .needsYou, .running, .task: return true
+            case .needsYou, .running: return true
+            case .direct, .threads, .task: return false
             case .lead, .macTask, .roadmap, .roadmapPendingDraft, .roadmapItem, .macRoadmapItem, .updates, .macUpdates: return false
             }
         }.last
@@ -254,8 +271,7 @@ private struct InboxSystemRoutes: ViewModifier {
         case .running:
             filter = .running
             path = []
-        case .task(let id):
-            path = [.task(id)]
+        case .direct, .threads, .task: break
         case .lead, .macTask, .roadmap, .roadmapPendingDraft, .roadmapItem, .macRoadmapItem, .updates, .macUpdates, .none:
             break
         }

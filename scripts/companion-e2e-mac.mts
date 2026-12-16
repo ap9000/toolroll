@@ -280,6 +280,7 @@ const { FakeCustody } = await import("../src/agent-thread/_test-kit.js");
 const { fakePid } = await import("../test/fake-pid.js");
 const custody = new FakeCustody();
 let directTurns = 0;
+let finishExport: (() => void) | undefined;
 const directPrompt = "Check the export totals.\nCompare the footer with the rows above it.\nKeep the currency format.\nCheck refunds too.\nExplain any rounding differences.";
 const server = createDecisionServer({
   directChatSeams: {
@@ -290,13 +291,17 @@ const server = createDecisionServer({
       const pid = fakePid(++directTurns);
       custody.add(pid);
       const line = (text: string) => JSON.stringify({ type: "item.completed", item: { type: "agent_message", id: "answer", text } }) + "\n";
-      writeFileSync(logPath, line(directTurns === 1 ? "I checked the rows." : "Checking refunds now."), { mode: 0o600 });
+      const plan = JSON.stringify({ type: "item.updated", item: { type: "todo_list", items: [
+        { text: "Check rows", completed: true }, { text: "Compare totals", completed: false },
+      ] } }) + "\n";
+      writeFileSync(logPath, directTurns === 1 ? plan + line("I checked the rows.") : line("Checking refunds now."), { mode: 0o600 });
+      // Advance the synthetic agent only after the journey is back in Lead, independent of simulator speed.
       if (directTurns === 1) {
-        setTimeout(() => {
+        finishExport = () => {
           if (!custody.rows.has(pid)) return;
           appendFileSync(logPath, line("I checked the rows. The footer matches to the cent.") + '{"type":"turn.completed"}\n');
           custody.kill(pid);
-        }, 6000);
+        };
       }
       return { pid, pgid: pid, startIdentity: "s1764028800" };
     },
@@ -307,10 +312,22 @@ const server = createDecisionServer({
   subscriptionChatRunner: async request => {
     replies++;
     const last = request.history[request.history.length - 1];
-    if (request.history.filter(one => one.role === "operator").at(-1)?.text?.includes("Ask Codex to check exports")) {
+    const operator = request.history.filter(one => one.role === "operator").at(-1)?.text;
+    if (operator?.includes("How is the export check going?")) {
+      finishExport?.();
+      finishExport = undefined;
+      return { ok: true, answer: { text: "Here’s the latest.", calls: [], tokensIn: 10, tokensOut: 10, reportedCostMicrousd: null } };
+    }
+    const followUp = operator?.includes("Ask Codex about refunds in that chat.");
+    if (operator?.includes("Ask Codex to check exports") || followUp) {
       // Like the real lead: find the tool, then call it in the next step.
       if (last?.role !== "tool") return { ok: true, answer: { text: "", calls: [{ id: "find-chat", name: "find_tools", args: { query: "start a direct chat" } }], tokensIn: 10, tokensOut: 10, reportedCostMicrousd: null } };
       if (last.name !== "find_tools") return { ok: true, answer: { text: "Here’s the export check.", calls: [], tokensIn: 10, tokensOut: 10, reportedCostMicrousd: null } };
+      if (followUp) {
+        const chat = store.handle.prepare("SELECT id FROM direct_chat_thread WHERE owner=? AND archived_at IS NULL ORDER BY updated_at DESC LIMIT 1").get(name)?.["id"];
+        if (typeof chat !== "string") throw Error("The export thread is missing");
+        return { ok: true, answer: { text: "", calls: [{ id: "refund-chat", name: "propose_direct_chat", args: { operation: "reply", chat, prompt: "Can you check refunds separately?" } }], tokensIn: 10, tokensOut: 10, reportedCostMicrousd: null } };
+      }
       return { ok: true, answer: { text: "", calls: [{ id: "export-chat", name: "propose_direct_chat", args: { operation: "start", repo: "r1", provider: "codex", prompt: directPrompt } }], tokensIn: 10, tokensOut: 10, reportedCostMicrousd: null } };
     }
     if (slowReply(request.history)) return slowLead(request);

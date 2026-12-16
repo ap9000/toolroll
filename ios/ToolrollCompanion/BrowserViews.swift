@@ -153,11 +153,9 @@ struct BrowserHomeView: View {
                                 Button {
                                     openProfile("work", url: quickUrl)
                                 } label: {
-                                    Text("Go").themedProminentForeground()
+                                    Text("Go")
                                 }
-                                .buttonStyle(.borderedProminent)
-                                    .buttonBorderShape(.capsule)
-                                    .controlSize(.large)
+                                .buttonStyle(PillButtonStyle(filled: true))
                                     .fontWeight(.semibold)
                                     .disabled(quickUrl.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || openingProfile != nil)
                             }

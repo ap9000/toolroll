@@ -91,13 +91,12 @@ public struct HomeDecisionLabel: View {
     private let muted: Color
     private let paper: Color?
     private let raised: Color?
-    private let tint: Color
-    private let onTint: Color
+    @Environment(\.self) private var env
 
     public init(title: String, decision: HomeDecision, action: String?, metadata: WorkMetadata, tone: WorkTone,
                 ready: Bool = false, figure: HomeFigure? = nil,
                 ink: Color = DesignTokens.textPrimary, muted: Color = DesignTokens.textSecondary,
-                paper: Color? = nil, tint: Color = DesignTokens.tintAction, onTint: Color = DesignTokens.tintOnAction,
+                paper: Color? = nil,
                 raised: Color? = nil) {
         self.title = title
         self.decision = decision
@@ -110,8 +109,6 @@ public struct HomeDecisionLabel: View {
         self.muted = muted
         self.paper = paper
         self.raised = raised
-        self.tint = tint
-        self.onTint = onTint
     }
 
     public var body: some View {
@@ -135,16 +132,23 @@ public struct HomeDecisionLabel: View {
                 Text(verbatim: check).font(.footnote).foregroundStyle(DesignTokens.statusFailed)
             }
             if let action {
-                Text(action)
+                let theme = themeColors.buttons
+                let pair = theme.pair(.primary, accent: env.toolrollButtonAccent, cell: themeColors.surfaceCell, in: env)
+                let label = Text(action)
                     .font(.subheadline.weight(.semibold))
+                    .multilineTextAlignment(.center)
                     .padding(.horizontal, 16)
                     #if os(iOS)
-                    .frame(minHeight: 44)
+                    .frame(maxWidth: .infinity, minHeight: 44)
                     #else
                     .frame(minHeight: 32)
                     #endif
-                    .foregroundStyle(onTint)
-                    .background(tint, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm))
+                    .foregroundStyle(pair.text)
+                if #available(iOS 26, macOS 26, *), theme.style == .glass, !env.accessibilityReduceTransparency {
+                    label.glassEffect(.regular.tint(pair.fill), in: theme.outline)
+                } else {
+                    label.background(pair.fill, in: theme.outline)
+                }
             }
         }
         .foregroundStyle(ink)

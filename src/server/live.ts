@@ -266,6 +266,8 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
   const liveTokenProjects = new Map<string, readonly string[] | null>();
   // A paired phone's lead conversation (deviceStream): keyed by account and thread, read as the phone's chat watch reads it.
   const deviceChats = new Map<string, () => string | null>();
+  const deviceThreadRooms = createLiveRooms<string, Viewer>(key => deviceChats.get(key)?.() ?? null, null,
+    { bus: live.bus, readSettleMs: 250, minIntervalMs: 400, onEmpty: key => { deviceChats.delete(key as string); } });
   const deviceChatRooms = createLiveRooms<string, Viewer>(key => deviceChats.get(key)?.() ?? null, null,
     { bus: live.bus, onEmpty: key => { deviceChats.delete(key as string); } });
   const agentsLive = createAgentsLiveRooms<Viewer>({ store, bus: live.bus, evidenceRoot: runtime.evidenceRoot, localRunner: runtime.options.localRunner, clock, visible,
@@ -686,7 +688,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
   function deviceStream(device: LiveDevice, names: readonly string[], onRecord: (record: LiveDeviceRecord) => void, onEnd: () => void):
     { ok: true; close: () => void } | { ok: false; code: "invalid_params" | "not_found" | "not_approver" | "standing_revoked"; message: string } {
     if (names.length === 0 || names.length > LIVE_ROOMS_PER_PAGE || new Set(names).size !== names.length) return { ok: false, code: "invalid_params", message: `Ask for 1 to ${LIVE_ROOMS_PER_PAGE} different rooms.` };
-    const rooms = names.map(name => ({ name, room: parseLiveRoom(name) }));
+    const rooms = names.map(name => ({ name, room: name === "threads" ? { kind: "threads" as const } : parseLiveRoom(name) }));
     if (rooms.some(one => one.room === null || !LIVE_DEVICE_ROOMS.has(one.room.kind))) return { ok: false, code: "invalid_params", message: "Unknown room." };
     for (const kind of ["workspace", "summary", "chat", "roadmap", "update"]) if (rooms.filter(one => one.room?.kind === kind).length > 1) return { ok: false, code: "invalid_params", message: "Ask for each room once." };
     if (rooms.filter(one => one.room?.kind === "agent").length > AGENT_ROOMS_PER_STREAM) return { ok: false, code: "invalid_params", message: `Ask for at most ${AGENT_ROOMS_PER_STREAM} runs.` };
@@ -695,8 +697,16 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
     const joins: Array<(connection: LiveConnection) => void> = [];
     /** Rooms asked for that this phone can't have now: each hears `gone` once the stream opens. */
     const gone: string[] = [];
-    for (const { name, room } of rooms as Array<{ name: string; room: LiveRoom }>) {
-      if (room.kind === "workspace") {
+    for (const { name, room } of rooms as Array<{ name: string; room: LiveRoom | { kind: "threads" } }>) {
+      if (room.kind === "threads") {
+        const watch = device.threads?.();
+        if (!watch) { gone.push(name); continue; }
+        const key = JSON.stringify(["threads", device.name, watch.key]);
+        joins.push(connection => {
+          deviceChats.set(key, watch.fingerprint);
+          deviceThreadRooms.join(key, { name: device.name, room: name, connection, valid: () => device.stands() && watch.valid() });
+        });
+      } else if (room.kind === "workspace") {
         joins.push(connection => workspaceRooms.join("workspace", { name: device.name, room: name, connection, valid: device.stands }));
       } else if (room.kind === "summary") {
         const scope = live.projectScopeFor(device.name);
@@ -790,6 +800,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
       directChatRooms.close();
       roadmapRooms.close();
       roadmapScopes.clear();
+      deviceThreadRooms.close();
       deviceChatRooms.close();
       agentsLive.rooms.close();
       for (const viewer of [...chatViewers]) viewer.connection.close();

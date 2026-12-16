@@ -115,6 +115,15 @@ struct WorkInboxView: View {
                     }
                     if !appState.isTerminal {
                         content
+                        if !activeChats.isEmpty {
+                            Section("Threads") {
+                                ForEach(activeChats) { item in
+                                    LiveThreadCard(card: ThreadCard(item)) {
+                                        appState.leadChat.openThread(.direct(item.id), from: .work)
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 .listStyle(.insetGrouped)
@@ -130,6 +139,7 @@ struct WorkInboxView: View {
                     if filter == .archived { await appState.loadInbox(.needsYou, quiet: true) }
                     if filter != .running { await appState.loadInbox(.running, quiet: true) }
                     await appState.loadLists()
+                    await appState.leadChat.readDirectList()
                     await appState.loadWorkProjects()
                     await appState.loadLiveFleet(quiet: true)
                     if page.phase == .loaded { refreshed += 1 }
@@ -212,32 +222,7 @@ struct WorkInboxView: View {
             }
             .onChange(of: appState.isOffline) { _, offline in if offline { showActivity = false } }
             .navigationDestination(for: Route.self) { route in
-                switch route {
-                case .task(let id):
-                    TaskDetailView(appState: appState, taskId: id)
-                        .id(id)
-                case .diff(let diff):
-                    DiffFileView(appState: appState, route: diff)
-                case .terminals(let project):
-                    TerminalsListView(store: appState.phoneTerminals, initialProjectName: project)
-                case .taskTerminal(let target):
-                    TaskTerminalsView(
-                        store: appState.phoneTerminals,
-                        taskID: target.taskID,
-                        taskTitle: target.taskTitle,
-                        projectName: target.projectName,
-                        runNumber: target.runNumber,
-                        commitShort: target.commitShort,
-                        commitFull: target.commitFull,
-                        commitIsResult: target.commitIsResult
-                    )
-                case .terminalSession(let id, let direction):
-                    InteractiveTerminalScreen(
-                        store: appState.phoneTerminals,
-                        sessionID: id,
-                        direction: direction
-                    )
-                }
+                RouteScreen(appState: appState, route: route)
             }
             .onChange(of: SystemRouter.shared.generation) { _, _ in
                 showAllMacs = false
@@ -248,7 +233,8 @@ struct WorkInboxView: View {
                 // Changing the order reloads Needs you in AppState. All also uses that order.
                 if filter == .all { Task { await appState.loadInbox(.all) } }
             }
-            .task(id: "\(filter.rawValue)#\(appState.refreshTick)#\(appState.isDemoMode)#\(appState.workProject?.id ?? "")") {
+            .task(id: "\(filter.rawValue)#\(appState.refreshTick)#\(appState.isDemoMode)#\(appState.workProject?.id ?? "")#\(appState.leadChat.tab == .work)") {
+                guard appState.leadChat.tab == .work, !appState.isTerminal else { return }
                 if filter == .archived { await appState.loadInbox(.needsYou, quiet: true) }
                 await appState.loadInbox(filter.view)
                 if filter != .running {
@@ -264,11 +250,11 @@ struct WorkInboxView: View {
                 while !Task.isCancelled {
                     try? await Task.sleep(for: appState.fallbackPoll(legacy: filter == .running ? 5 : 15))
                     guard !Task.isCancelled else { return }
-                    if appState.needsTimedRefresh { await reloadQuietly() }
+                    if appState.leadChat.tab == .work && appState.needsTimedRefresh { await reloadQuietly() }
                 }
             }
             .onChange(of: appState.liveWorkTick) { _, _ in
-                guard appState.canAutoRefresh else { return }
+                guard appState.leadChat.tab == .work, appState.canAutoRefresh else { return }
                 Task { await reloadQuietly() }
             }
             #if DEBUG
@@ -287,7 +273,7 @@ struct WorkInboxView: View {
                         appState: appState,
                         onOpenTask: { taskId in
                             showDeck = false
-                            path.append(.task(taskId))
+                            openTask(taskId)
                         },
                         onOpenFlow: { href in
                             showDeck = false
@@ -304,7 +290,7 @@ struct WorkInboxView: View {
                     }
                 }) { made in
                     guard filingScope == appState.chatScope else { return }
-                    path = [.task(made.task)]
+                    openTask(made.task)
                     Task { await appState.loadInbox(filter.view, quiet: true) }
                 }
             }
@@ -469,7 +455,7 @@ struct WorkInboxView: View {
     }
 
     private func activityButton(_ row: WorkRow, item: WorkActivity) -> some View {
-        let open = { showActivity = false; path.append(.task(row.id)) }
+        let open = { showActivity = false; openTask(row.id) }
         return Button(action: open) {
             HStack {
                 WorkStatusSymbol(item.tone)
@@ -697,7 +683,10 @@ struct WorkInboxView: View {
             if section.id == .decide { waitingCount = entries.count + pinned.count }
             if !entries.isEmpty { groups.append(WorkSection(name: section.id.rawValue, waiting: section.id == .decide, entries: entries)) }
         }
-        if !pinned.isEmpty { groups.insert(WorkSection(name: "Pinned", entries: pinned), at: 0) }
+        if !pinned.isEmpty {
+            let at = groups.first?.waiting == true ? 1 : 0
+            groups.insert(WorkSection(name: "Pinned", entries: pinned), at: at)
+        }
         if waitingCount > 1 { groups[0].reviewAll = true }
         return groups
     }
@@ -776,12 +765,7 @@ struct WorkInboxView: View {
     }
 
     private var terminalCard: some View {
-        let copy: (title: String, body: String)
-        if case .refused(let reason) = appState.connection {
-            copy = CompanionConnectionPolicy.refusedMessage(reason: reason)
-        } else {
-            copy = CompanionConnectionPolicy.damagedMessage
-        }
+        let copy = appState.pairingFailure
         return VStack(alignment: .leading, spacing: 12) {
             Text(copy.title)
                 .font(.headline)
@@ -791,12 +775,11 @@ struct WorkInboxView: View {
                 .font(.callout)
                 .foregroundStyle(ToolrollTheme.body)
                 .fixedSize(horizontal: false, vertical: true)
-            Button("Pair again") { promptFocused = false; showScanner = true }
-                .buttonStyle(SignalButtonStyle(compact: true))
-            Button("Remove from this \(CompanionDeviceName.current)") { confirmRemove = true }
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(ToolrollTheme.danger)
-                .frame(maxWidth: .infinity, minHeight: 40)
+            CardActionRow(stacked: true) {
+                Button("Pair again") { promptFocused = false; showScanner = true }
+                Button("Remove from this \(CompanionDeviceName.current)") { confirmRemove = true }
+                    .buttonStyle(ThemeButtonStyle(.stop))
+            }
         }
         .padding(16)
         .card()
@@ -863,7 +846,7 @@ struct WorkInboxView: View {
     private var content: some View {
         if let value = page.value {
             let sections = visibleSections(value)
-            if sections.isEmpty && value.next == nil {
+            if sections.isEmpty && value.next == nil && activeChats.isEmpty {
                 if let failure = page.failure {
                     failedState(failure)
                 } else if page.phase == .loaded {
@@ -968,12 +951,12 @@ struct WorkInboxView: View {
         let showFigure = visible && row.kind == .review && !appState.isOffline && appState.supportsResultEvidence
             && diff?.current != false
         let key = ResultEvidenceDisplay.loadKey(scope: scope, task: row.id, run: run, latestRun: steps?.latestRun, supported: showFigure)
-        return Button { path.append(.task(row.id)) } label: {
+        return Button { openTask(row.id) } label: {
             HomeDecisionLabel(title: row.title, decision: decision, action: action,
                               metadata: row.metadata(steps: steps, diff: diff, tile: tile, offline: appState.isOffline, pr: decision.pr),
                               tone: failed || failedTask ? .failed : .needs, ready: row.kind == .review,
                               figure: leadFigure?.key == key ? leadFigure?.image : nil,
-                              paper: ToolrollTheme.surface, tint: appearance.signal, onTint: appearance.onSignal,
+                              paper: ToolrollTheme.surface,
                               raised: ToolrollTheme.raised)
         }
         .task(id: visible ? deckKey([.task(row)]) : []) {
@@ -994,24 +977,39 @@ struct WorkInboxView: View {
         .accessibilityIdentifier("work.task.\(row.id)")
         .modifier(WorkRowPeekContextMenu(
             appState: appState, row: row, steps: steps, liveTile: tile,
-            onOpen: { path.append(.task(row.id)) },
+            onOpen: { openTask(row.id) },
             onWatchLive: { runId in watchTarget = LiveWatchTarget(taskId: row.id, run: runId, title: row.title) }
         ))
+    }
+
+    private var activeChats: [DirectChatSummary] {
+        guard !appState.isOffline, filter != .archived, filter != .done, appState.workProject == nil else { return [] }
+        return (appState.leadChat.directList ?? []).filter {
+            !$0.readOnly && ($0.live?.status == .working || ($0.live?.status == .stuck && filter != .running))
+        }
+    }
+
+    private func openTask(_ id: String) {
+        appState.leadChat.openThread(.route(.task(id)), from: .work)
     }
 
     private func rowLink(_ row: WorkRow) -> some View {
         let steps = appState.steps(row.id).value
         let tile = appState.liveTile(for: row.id)
-        return NavigationLink(value: Route.task(row.id)) {
-            WorkRowCard(
-                row: row,
-                steps: steps,
-                diff: appState.diff(row.id).value,
-                liveTile: tile,
-                offline: appState.isOffline,
-                archived: filter == .archived,
-                notificationPreferences: appState.notificationPreferences
-            )
+        return HStack {
+            if row.kind == .running && filter != .archived {
+                LiveThreadCard(card: ThreadCard(row, tile: tile), offline: appState.isOffline) { openTask(row.id) }
+            } else {
+                Button { openTask(row.id) } label: {
+                    HStack {
+                        WorkRowCard(row: row, steps: steps, diff: appState.diff(row.id).value, liveTile: tile,
+                                    offline: appState.isOffline, archived: filter == .archived,
+                                    notificationPreferences: appState.notificationPreferences)
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").foregroundStyle(.tertiary).accessibilityHidden(true)
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain)
+            }
             RowPin(filter != .archived && appState.lists["task:" + row.id] == .pinned)
         }
         .listRowBackground(ToolrollTheme.surface)
@@ -1021,7 +1019,7 @@ struct WorkInboxView: View {
             row: row,
             steps: steps,
             liveTile: tile,
-            onOpen: { path.append(.task(row.id)) },
+            onOpen: { openTask(row.id) },
             onWatchLive: { runId in
                 watchTarget = LiveWatchTarget(taskId: row.id, run: runId, title: row.title)
             }
@@ -1312,13 +1310,9 @@ struct ApprovalsNeedPasskeyCard: View {
                 Button {
                     Task { _ = await appState.enrollPasskey() }
                 } label: {
-                    if appState.actionInFlight {
-                        ProgressView().tint(ToolrollTheme.onInk)
-                    } else {
-                        Label("Set up passkey", systemImage: "faceid")
-                    }
+                    Label("Set up passkey", systemImage: "faceid")
                 }
-                .buttonStyle(SignalButtonStyle(compact: true))
+                .buttonStyle(ThemeButtonStyle(busy: appState.actionInFlight))
                 .disabled(appState.actionInFlight || !appState.canRunActions)
             }
             if let message = appState.passkeyMessage, message.isError {
@@ -1393,9 +1387,12 @@ struct WorkRowCard: View {
 
     var body: some View {
         let tone = paused || (offline && row.kind == .running) ? WorkTone.neutral : row.workStatus(steps: steps)
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            if !isArchived && notificationPreferences.showsListBadge(for: tone) {
-                StatusGlyph(tone: tone, size: 18)
+        HStack(alignment: .center, spacing: 13) {
+            if !isArchived {
+                // Passed checks make a result good news, but it still waits for your review: the face asks.
+                let asks = tone == .done && row.kind.isNeedsYou ? WorkTone.needs : tone
+                AgentFace(agent: ThreadCard.face(agent: ThreadCard(row, tile: liveTile).agent, status: face(asks)), status: face(asks),
+                          badge: asks != .neutral && notificationPreferences.showsListBadge(for: asks))
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: row.title)
@@ -1421,6 +1418,16 @@ struct WorkRowCard: View {
         .accessibilityElement(children: .combine)
         .accessibilityValue(accessibilityDetails)
         .accessibilityHint("Opens the task")
+    }
+
+    private func face(_ tone: WorkTone) -> ThreadStatus {
+        switch tone {
+        case .needs: .asking
+        case .live: .working
+        case .done: .fine
+        case .failed: .stuck
+        case .neutral: .waiting
+        }
     }
 
     private var accessibilityDetails: String {
@@ -1603,9 +1610,8 @@ struct NeedOnlyRow: View {
                     opening = refused.map(LoadPhase.failed) ?? .idle
                 }
             } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    StatusGlyph(tone: .needs)
-                        .font(.title3)
+                HStack(alignment: .center, spacing: 13) {
+                    AgentFace(agent: "Lead", status: .asking)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(verbatim: need.title)
                             .font(.body.weight(.medium))
@@ -1671,14 +1677,14 @@ struct NeedOnlyRow: View {
                 .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
             }
             if let onDismiss, need.id.hasPrefix("harness-problem:") {
-                Button(dismissal == .loading ? "Dismissing…" : "Dismiss") {
+                Button("Dismiss") {
                     dismissal = .loading
                     Task {
                         let result = await onDismiss(need.id)
                         dismissal = result.ok ? .idle : .failed(result.message)
                     }
                 }
-                .buttonStyle(OutlineButtonStyle(compact: true))
+                .buttonStyle(ThemeButtonStyle(.secondary, busy: dismissal == .loading))
                 .padding(.horizontal, 16)
                 .disabled(dismissal == .loading)
                 if case .failed(let message) = dismissal {

@@ -5,9 +5,10 @@ import Foundation
 // card's state in the one vocabulary.
 public enum ChatReplyWords {
     /// The Mac timestamps a model step once. Each screen ticks independently.
-    public static func timedStatus(_ words: String, started: Double?, now: Date) -> String {
+    public static func timedStatus(_ words: String, started: Double?, now: Date, minimumSeconds: Double = 0) -> String {
         guard let started, started.isFinite, started > 0 else { return words }
         let seconds = max(0, now.timeIntervalSince1970 - started / 1000)
+        guard seconds >= minimumSeconds else { return words }
         return "\(words) · \(Int(seconds))s"
     }
 

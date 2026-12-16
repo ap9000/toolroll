@@ -105,3 +105,22 @@ test("shared type roles include a platform style and both web scales", () => {
     expect(typography[name].phone).toBeGreaterThanOrEqual(typography[name].desktop);
   }
 });
+
+test("optional button roles validate independently in either palette and preserve legacy themes", async () => {
+  const { loadThemes } = await import("../scripts/design-tokens.mjs");
+  const sample = JSON.parse(readFileSync(new URL("design/themes/salt-air.json", root), "utf8"));
+  const load = (patch: object) => loadThemes([{ ...sample, ...patch }])[1]!;
+  expect(load({})).toMatchObject({ ...sample, buttons: { shape: "capsule", style: "solid" } });
+  for (const shape of ["capsule", "rounded", "square"]) for (const style of ["solid", "soft", "glass"]) {
+    expect(load({ buttons: { shape, style } }).buttons).toEqual({ shape, style });
+  }
+  for (const buttons of [{ style: "clear" }, { shape: "circle" }, { opacity: 1 }, { shape: null }]) {
+    expect(() => load({ buttons })).toThrow();
+  }
+  for (const mode of ["light", "dark"] as const) for (const role of ["primary", "secondary", "stop"]) for (const part of ["fill", "text"]) {
+    const key = `button.${role}.${part}`;
+    const withColor = (color: string) => load({ [mode]: { ...sample[mode], [key]: color } });
+    expect(withColor("#123aBC")[mode][key]).toBe("#123aBC");
+    for (const invalid of ["123456", "#abc", "#gggggg", "#12345678"]) expect(() => withColor(invalid)).toThrow();
+  }
+});

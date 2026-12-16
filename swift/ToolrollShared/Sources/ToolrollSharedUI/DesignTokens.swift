@@ -10,6 +10,11 @@ public enum DesignTokens {
         return Color(name, bundle: .module)
         #endif
     }
+    public static let faceLead = asset("faceLead", light: 0x2b2f77, dark: 0x5259ba)
+    public static let faceCodex = asset("faceCodex", light: 0x0c6b58, dark: 0x107964)
+    public static let faceClaude = asset("faceClaude", light: 0xb4532f, dark: 0xb4532f)
+    public static let faceGemini = asset("faceGemini", light: 0x5b42b6, dark: 0x7054c6)
+    public static let messageSent = asset("messageSent", light: 0xd6e8ff, dark: 0x16375c)
     #if os(macOS)
     public static let surfaceWindow = Color(nsColor: .windowBackgroundColor)
     #else
@@ -183,6 +188,7 @@ public struct ThemeColors: Sendable {
     public let surfaceCell: Color
     public let surfaceRaised: Color
     public let surfaceField: Color
+    public var buttons = ButtonTheme()
 }
 
 public enum Theme: String, CaseIterable, Sendable {
@@ -352,7 +358,7 @@ public enum Vocabulary {
     public enum Status {
         public static let queued = Mark(word: "Queued", sf: "clock", web: "clock", tui: "…", role: "status.neutral", filled: false)
         public static let planning = Mark(word: "Planning", sf: "ellipsis", web: "status-working", tui: "◐◓◑◒", role: "status.working", filled: true)
-        public static let needsYou = Mark(word: "Needs you", sf: "hand.raised.fill", web: "status-needs", tui: "!", role: "status.needs", filled: true)
+        public static let needsYou = Mark(word: "Needs you", sf: "questionmark", web: "status-needs", tui: "?", role: "status.needs", filled: true)
         public static let waiting = Mark(word: "Waiting", sf: "clock", web: "clock", tui: "…", role: "status.neutral", filled: false)
         public static let building = Mark(word: "Building", sf: "ellipsis", web: "status-working", tui: "◐◓◑◒", role: "status.working", filled: true)
         public static let ready = Mark(word: "Ready", sf: "checkmark", web: "status-done", tui: "✓", role: "status.done", filled: true)
@@ -363,10 +369,19 @@ public enum Vocabulary {
     }
     public enum Marks {
         public static let unread = Mark(word: "Unread", sf: "circle.fill", web: "circle", tui: "•", role: "tint", filled: true)
-        public static let permission = Mark(word: "Permission needed", sf: "hand.raised.fill", web: "status-needs", tui: "✋", role: "status.needs", filled: true)
+        public static let permission = Mark(word: "Permission needed", sf: "questionmark", web: "status-needs", tui: "?", role: "status.needs", filled: true)
         public static let passed = Mark(word: "Passed", sf: "checkmark", web: "status-done", tui: "✓", role: "status.done", filled: true)
         public static let failed = Mark(word: "Failed", sf: "exclamationmark.triangle", web: "status-error", tui: "✗", role: "status.failed", filled: true)
         public static let running = Mark(word: "Running", sf: "ellipsis", web: "status-working", tui: "◐◓◑◒", role: "status.working", filled: true)
+    }
+    public enum Phone {
+        public static let forYou = "For you"
+        public static let lead = "Lead"
+        public static let threads = "Threads"
+        public static let roadmap = "Roadmap"
+        public static let waiting = "Waiting for you"
+        public static let busy = "Busy"
+        public static let finished = "Finished"
     }
     public enum Groups {
         public static let blocked = "Blocked"

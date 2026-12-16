@@ -15,7 +15,23 @@
     "syntax.comment",
     "syntax.function"
   ],
+  "$defs": {
+    "buttons": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "shape": { "enum": ["capsule", "rounded", "square"], "default": "capsule" },
+        "style": { "enum": ["solid", "soft", "glass"], "default": "solid" }
+      }
+    }
+  },
   "properties": {
+    "button.primary.fill": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+    "button.primary.text": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+    "button.secondary.fill": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+    "button.secondary.text": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+    "button.stop.fill": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
+    "button.stop.text": { "type": "string", "pattern": "^#[0-9a-fA-F]{6}$" },
     "tint": {
       "type": "string",
       "pattern": "^#[0-9a-fA-F]{6}$"

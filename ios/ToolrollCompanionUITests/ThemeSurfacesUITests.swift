@@ -1,6 +1,6 @@
 import XCTest
 
-/// Verifies consistent themed surfaces across Work, Task Detail, Lead (incl. composer band), Roadmap,
+/// Verifies consistent themed surfaces across For you, Task Detail, Lead (incl. composer band), Roadmap,
 /// Terminals, Settings, and sheets in dark and light mode for every built-in theme (demo mode).
 @MainActor
 final class ThemeSurfacesUITests: JourneyCase {
@@ -16,7 +16,7 @@ final class ThemeSurfacesUITests: JourneyCase {
 
     private func captureCoreScreens(theme: String, mode: String, extras: Bool = false) {
         launch(["--demo", "--theme", theme])
-        XCTAssertTrue(app.segmentedControls.firstMatch.waitForExistence(timeout: 20), "\(theme) \(mode): Work never appeared")
+        XCTAssertTrue(app.segmentedControls.firstMatch.waitForExistence(timeout: 20), "\(theme) \(mode): For you never appeared")
         let task = app.descendants(matching: .any)["work.task.t-frame-limits"].firstMatch
         XCTAssertTrue(app.descendants(matching: .any)["work.task.t-auth-refresh"].firstMatch.waitForExistence(timeout: 10))
         shot("\(theme)-work-\(mode)")

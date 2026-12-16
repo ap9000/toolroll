@@ -16,6 +16,7 @@ struct ToolrollCompanionApp: App {
                 .background(appearance.model.value.palette.colors.surfaceWindow.ignoresSafeArea())
                 .environment(\.toolrollAppearance, appearance)
                 .environment(\.toolrollInterface, appearance.model.value.style(reduced: reduced))
+                .environment(\.toolrollButtonAccent, appearance.signal)
                 .environment(\.toolrollThemeColors, appearance.model.value.palette.colors)
                 .preferredColorScheme(appearance.model.value.colorScheme)
                 .tint(appearance.signalText)
@@ -87,7 +88,7 @@ private struct RootView: View {
                             RootTabs(appState: appState)
                         }
                     }
-                    .id(appState.activeMacID ?? "none")
+                    .id(appState.chatScope)
                     // A workflow decision opened from Needs you or the deck, on iPhone and iPad alike.
                     .sheet(item: $appState.flowDecision) { read in
                         FlowDecisionView(appState: appState, read: read)
@@ -108,7 +109,7 @@ private struct RootView: View {
                         RootTabs(appState: appState)
                     }
                 }
-                .id(appState.activeMacID ?? "none")
+                .id(appState.chatScope)
                 // A workflow decision opened from Needs you or the deck, on iPhone and iPad alike.
                 .sheet(item: $appState.flowDecision) { read in
                     FlowDecisionView(appState: appState, read: read)
@@ -164,13 +165,9 @@ private struct UnlockCover: View {
                 Button {
                     Task { await appState.unlock() }
                 } label: {
-                    if appState.lockState == .unlocking {
-                        ProgressView().tint(ToolrollTheme.onInk)
-                    } else {
-                        Label("Unlock", systemImage: "faceid")
-                    }
+                    Label("Unlock", systemImage: "faceid")
                 }
-                .buttonStyle(SignalButtonStyle())
+                .buttonStyle(SignalButtonStyle(busy: appState.lockState == .unlocking))
                 .disabled(appState.lockState == .unlocking)
                 Text(appState.workspaceLabel)
                     .font(.system(size: 12.5))

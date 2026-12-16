@@ -73,7 +73,7 @@ struct WorkGlanceWidget: Widget {
             WorkGlanceView(entry: entry)
                 .containerBackground(for: .widget) { WidgetPalette.paper }
         }
-        .configurationDisplayName("Toolroll")
+        .configurationDisplayName("For you")
         .description("What needs you, what's running and the last result. Tap to open; decisions happen in the app.")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge, .accessoryCircular, .accessoryRectangular, .accessoryInline])
     }

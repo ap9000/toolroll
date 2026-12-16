@@ -13,11 +13,13 @@ const camel = key => key.replace(/[.-](\w)/g, (_, c) => c.toUpperCase());
 const kebab = key => key.replaceAll(".", "-").replace(/[A-Z]/g, c => "-" + c.toLowerCase());
 const variants = ["light", "dark"];
 const schema = read("design/theme.schema.json");
-const themeable = Object.keys(schema.properties);
+const themeable = schema.required;
+const buttonKeys = Object.keys(schema.properties).filter(key => key.startsWith("button."));
 const variant = z.fromJSONSchema(schema);
 const themeId = z.string().regex(/^[a-z]+(?:-[a-z]+)*$/);
 const themeSpec = z.strictObject({
   id: themeId, name: z.string().regex(/^[A-Z][a-zA-Z ]+$/),
+  buttons: z.fromJSONSchema(schema.$defs.buttons).optional(),
   light: variant.optional(), dark: variant.optional(), pair: themeId.optional(),
 });
 
@@ -112,7 +114,8 @@ function themeSources() {
 
 export function loadThemes(sources = themeSources()) {
   // Even a schema edit must not let a theme redefine a chrome or status role.
-  for (const key of themeable) {
+  for (const key of Object.keys(schema.properties)) {
+    if (/^button\.(primary|secondary|stop)\.(fill|text)$/.test(key)) continue;
     if (!/^(?:tint|surface\.content|(?:terminal|syntax)\.[a-z]+)$/.test(key) || !tokens.colors[key]) throw new Error("Protected role " + key);
   }
   const specs = sources.map(source => themeSpec.parse(source));
@@ -132,7 +135,8 @@ export function loadThemes(sources = themeSources()) {
       checkTheme(spec.name, mode, value);
       return value;
     };
-    return {id:spec.id, name:spec.name, light:resolveVariant("light"), dark:resolveVariant("dark")};
+    const buttons = { shape: "capsule", style: "solid", ...spec.buttons };
+    return {id:spec.id, name:spec.name, buttons, light:resolveVariant("light"), dark:resolveVariant("dark")};
   });
 }
 
@@ -282,6 +286,16 @@ function swift(themes) {
     const b = derivedSurfaceKeys.includes(key) ? derivedSurfaces(theme.dark, "dark")[key] : theme.dark[key];
     return Array.isArray(a) ? "[" + a.map((v,i) => dynamic(v,b[i])).join(", ") + "]" : dynamic(a,b);
   }
+  function buttons(theme) {
+    const settings = [];
+    for (const [key, value] of Object.entries(theme.buttons)) {
+      if (value !== "solid" && value !== "capsule") settings.push(quote("buttons."+key)+": "+quote(value));
+    }
+    for (const mode of variants) for (const key of buttonKeys) {
+      if (theme[mode][key]) settings.push(quote(mode+"."+key)+": "+quote(theme[mode][key]));
+    }
+    return settings.length ? ",\n            buttons: ButtonTheme([" + settings.join(", ") + "])" : "";
+  }
   const groups = Object.entries(vocabulary).map(([group,items]) => [
     "    public enum "+camel("-"+group)+" {",
     ...Object.entries(items).map(([key,item]) => {
@@ -315,6 +329,7 @@ function swift(themes) {
     "    }", "}", "",
     "public struct ThemeColors: Sendable {",
     ...swiftThemeKeys.map(key => `    public let ${camel(key)}: ${key === "terminal.ansi" ? "[Color]" : "Color"}`),
+    "    public var buttons = ButtonTheme()",
     "}", "",
     "public enum Theme: String, CaseIterable, Sendable {",
     ...themes.map(t => `    case ${camel(t.id)} = "${t.id}"`),
@@ -329,7 +344,7 @@ function swift(themes) {
     "        }",
     "    }",
     "    public var colors: ThemeColors {", "        switch self {",
-    ...themes.map(t => `        case .${camel(t.id)}: ThemeColors(\n`+swiftThemeKeys.map(key => "            "+camel(key)+": "+value(t,key)).join(",\n")+"\n        )"),
+    ...themes.map(t => `        case .${camel(t.id)}: ThemeColors(\n`+swiftThemeKeys.map(key => "            "+camel(key)+": "+value(t,key)).join(",\n")+buttons(t)+"\n        )"),
     "        }", "    }", "}", "",
     "public enum Vocabulary {", "    public struct Mark: Sendable {",
     "        public let word, sf, web, tui, role: String", "        public let filled: Bool", "    }",

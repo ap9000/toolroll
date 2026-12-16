@@ -2,7 +2,7 @@
   "status": {
     "queued": {"word": "Queued", "sf": "clock", "web": "clock", "tui": "…", "role": "status.neutral", "filled": false},
     "planning": {"word": "Planning", "sf": "ellipsis", "web": "status-working", "tui": "◐◓◑◒", "role": "status.working", "filled": true},
-    "needsYou": {"word": "Needs you", "sf": "hand.raised.fill", "web": "status-needs", "tui": "!", "role": "status.needs", "filled": true},
+    "needsYou": {"word": "Needs you", "sf": "questionmark", "web": "status-needs", "tui": "?", "role": "status.needs", "filled": true},
     "waiting": {"word": "Waiting", "sf": "clock", "web": "clock", "tui": "…", "role": "status.neutral", "filled": false},
     "building": {"word": "Building", "sf": "ellipsis", "web": "status-working", "tui": "◐◓◑◒", "role": "status.working", "filled": true},
     "ready": {"word": "Ready", "sf": "checkmark", "web": "status-done", "tui": "✓", "role": "status.done", "filled": true},
@@ -13,10 +13,19 @@
   },
   "marks": {
     "unread": {"word": "Unread", "sf": "circle.fill", "web": "circle", "tui": "•", "role": "tint", "filled": true},
-    "permission": {"word": "Permission needed", "sf": "hand.raised.fill", "web": "status-needs", "tui": "✋", "role": "status.needs", "filled": true},
+    "permission": {"word": "Permission needed", "sf": "questionmark", "web": "status-needs", "tui": "?", "role": "status.needs", "filled": true},
     "passed": {"word": "Passed", "sf": "checkmark", "web": "status-done", "tui": "✓", "role": "status.done", "filled": true},
     "failed": {"word": "Failed", "sf": "exclamationmark.triangle", "web": "status-error", "tui": "✗", "role": "status.failed", "filled": true},
     "running": {"word": "Running", "sf": "ellipsis", "web": "status-working", "tui": "◐◓◑◒", "role": "status.working", "filled": true}
+  },
+  "phone": {
+    "forYou": "For you",
+    "lead": "Lead",
+    "threads": "Threads",
+    "roadmap": "Roadmap",
+    "waiting": "Waiting for you",
+    "busy": "Busy",
+    "finished": "Finished"
   },
   "groups": {
     "blocked": "Blocked",

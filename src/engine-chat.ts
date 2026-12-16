@@ -4,6 +4,9 @@
  * raw HTML. Every internal task link is parsed from Toolroll's own fixed routes so a terminal client can jump its Peek
  * inspector straight to that task and tab without ever guessing from model prose.
  */
+import { approvalSummaryOf } from "./approval-summary.js";
+import { publicChatText } from "./chat-display.js";
+import type { Scope } from "./scope.js";
 import { projectName } from "./project.js";
 import { displayLeadMessages, proposalsFor } from "./lead-display.js";
 import { CHAT_ACTIONS, sharedActionNeedsReview, sharedActionPayload, sharedActionReviewPath } from "./chat-actions.js";
@@ -233,6 +236,105 @@ function proposalLinesOf(
   }
 
   return { label: presentation.label, action: presentation.action, lines, irreversible };
+}
+
+/** Optional phone layout only. The original lines, approval terms and action bindings stay intact. */
+export type PhoneCardDisplay = { title: string; context?: string; lines: string[]; stop?: true };
+
+export function phoneCardDisplay(proposal: LeadProposal, card: LeadChatCard, preview: {
+  title: string | undefined; scope: Scope | undefined; checksOff: boolean; result: string | undefined;
+}): PhoneCardDisplay | undefined {
+  const { title: taskTitle, scope, checksOff, result } = preview;
+  const payload = proposal.payload;
+  const text = (key: string) => typeof payload[key] === "string" ? payload[key].trim() : "";
+  const clean = (value: string) => publicChatText(value, Number.MAX_SAFE_INTEGER);
+  const title = taskTitle || text("taskTitle") || "This task";
+  const project = sentence(projectName(text("repo")));
+  const inProject = (label: string) => project ? label + " in " + project : label;
+  const scopeLines = (paths?: unknown) => {
+    const lines = text("not") ? ["Out of scope · " + text("not")] : [];
+    const files = [payload["touches"], paths].flatMap(list => Array.isArray(list) ? list.map(String) : []);
+    if (files.length) lines.push("May touch " + [...new Set(files)].join(", "));
+    return lines;
+  };
+  if (proposal.kind === "task") {
+    const intent = payload["handoffIntent"] as { mode?: unknown; boundaries?: { ownsPaths?: unknown } } | undefined;
+    const report = payload["report"] === true || intent?.mode === "investigate";
+    const context = inProject(report ? "New investigation" : "New task") + (report ? " · Report only" : " · Branch");
+    const lines = [text("goal")].filter(goal => goal && goal !== text("title"));
+    const checks = payload["checks"];
+    if (isCheckLevel(checks)) lines.push({ quick: "Quick checks", full: "Full checks", off: "Checks off — built, not checked" }[checks]);
+    lines.push(...scopeLines(intent?.boundaries?.ownsPaths));
+    for (const key of ["builderAgent", "reviewerAgent"]) {
+      const agent = payload[key] as { provider?: unknown; model?: unknown } | undefined;
+      if (typeof agent?.provider === "string" && typeof agent.model === "string")
+        lines.push((key === "builderAgent" ? "Builder" : "Reviewer") + " · " + clean(agent.provider + " " + agent.model));
+    }
+    return { context, title: text("title") || card.label, lines };
+  }
+  if (proposal.kind === "task_action" && isChatTaskAction(payload["operation"])) {
+    const op = payload["operation"];
+    return { context: card.label, title, lines: [CHAT_TASK_ACTIONS[op].detail, text("dependencyTitle")].filter(Boolean),
+      ...(op === "stop" || op === "stop_waiting" ? { stop: true } : {}) };
+  }
+  if (taskTitle || text("taskTitle")) {
+    const context = inProject(card.label);
+    switch (proposal.kind) {
+      case "next": return { context, title, lines: [`Currently ${payload["position"] ?? "?"} of ${payload["of"] ?? "?"}`] };
+      case "reserve": return { context, title, lines: [payload["worker"] === null ? "Return to the shared queue" : "Reserve for " + text("worker")] };
+      case "hold": case "unhold": case "cancel": return { context, title, lines: [text("reason")].filter(Boolean) };
+      case "scope": return { context, title, lines: [text("goal"), ...scopeLines()].filter(Boolean) };
+      case "steer": {
+        const mode = payload["mode"];
+        const label = mode === "pause" ? "Pause work" : mode === "resume" ? "Resume work" : mode === "pause-and-steer" ? "Pause and send a note" : card.label;
+        return { context: inProject(label), title, lines: [text("note")].filter(Boolean) };
+      }
+      case "review": return { context, title, lines: card.lines.slice(1) };
+      case "answer": return card.label === "Decision answer" ? { context, title, lines: card.lines.slice(1) } : undefined;
+      case "agents": {
+        const role = text("role"), now = text("before");
+        const change = role && payload["clear"] !== true ? [role, text("provider"), text("model")].filter(Boolean).join(" · ") : "";
+        return { context, title, lines: [change, text("why"), now && "Current agents · " + now].filter(Boolean) };
+      }
+      case "repair": {
+        const blocker = text("blockerTitle") || text("blocker");
+        const replacement = text("replacementTitle") || text("replacement");
+        const op = text("operation");
+        const detail = op === "retry" ? "Try " + blocker + " again" : op === "replace" ? "Wait for " + replacement + " instead" : "Continue without " + blocker;
+        return { context, title, lines: [detail] };
+      }
+      case "action": case "control": case "task_action": break;
+    }
+  }
+  if (proposal.kind !== "action") return undefined;
+  const action = sharedActionPayload(payload);
+  if (!action) return undefined;
+  const context = CHAT_ACTIONS[action.operation].label;
+  if (action.operation === "task_start") return { title: action.title, lines: [] };
+  if (action.operation === "task_archive") return { context, title: taskTitle ?? card.label, lines: card.lines, stop: true };
+  if (action.operation === "task_resume") return { context, title: taskTitle ?? card.label, lines: ["Resume saved work. Other holds and approval requirements still apply."] };
+  if (action.operation === "scope_approve") {
+    const lines: string[] = [];
+    if (scope) {
+      const summary = approvalSummaryOf(scope);
+      for (const row of [...summary.decisions, ...summary.differs]) {
+        if (row.label === "Goal" && row.words === taskTitle) continue;
+        if (row.label === "Done when" && !scope.acceptance.length) continue;
+        lines.push((row.label === "Goal" ? "" : row.label + " · ") + row.words, ...row.lines ?? []);
+      }
+      lines.push(...summary.warnings.map(one => one.words));
+      if (checksOff) lines.push("Checks off — built, not checked");
+    }
+    return { context, title: taskTitle ?? card.label, lines: lines.map(clean) };
+  }
+  if (action.operation === "result_accept" && taskTitle) {
+    const lines = action.terms.map(clean);
+    if (result && result !== taskTitle) lines.unshift(result);
+    return { context, title: taskTitle, lines };
+  }
+  // Protected terms can include private content. Never forward them as a preview.
+  if (sharedActionNeedsReview(action)) return { title: card.label, lines: [] };
+  return undefined;
 }
 
 export function projectLeadCard(proposal: LeadProposal, inert: boolean, decision: Decision | null): LeadChatCard {

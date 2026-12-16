@@ -98,6 +98,7 @@ private final class PayloadPull: @unchecked Sendable {
 public enum LiveRefreshTarget: Hashable, Sendable {
     /// The Work lists (and the running fleet): the workspace or the project summary changed.
     case work
+    case threads(pushed: Bool)
     /// One task's steps.
     case task(String)
     /// One run on the Agents board.
@@ -131,8 +132,9 @@ public enum LiveEventsPolicy {
     /// The rooms the phone joins: the workspace always, the task on screen, the lead conversation for an approver, then
     /// the running runs (Running), as many as fit. A run's room hears its log grow, which no workspace write says.
     /// The project summary is the web's sidebar; the phone's Work lists already follow `workspace`.
-    public static func rooms(task: String?, runs: [Int] = [], chat: Bool, roadmap: Bool = false, updates: Bool = false) -> [String] {
+    public static func rooms(task: String?, runs: [Int] = [], chat: Bool, threads: Bool = false, roadmap: Bool = false, updates: Bool = false) -> [String] {
         var rooms = ["workspace"]
+        if threads { rooms.append("threads") }
         if updates { rooms.append(UpdateFeature.room) }
         if roadmap { rooms.append("roadmap") }
         if let task, !task.isEmpty, let encoded = task.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_.~"))) {
@@ -160,6 +162,8 @@ public enum LiveEventsPolicy {
         case .tick, .other: return nil
         case .reload: return .everything
         case .updateChange(let status): return .update(status)
+        case .change(room: "threads"): return .threads(pushed: true)
+        case .gone(room: "threads"): return .threads(pushed: false)
         case .change(let room), .gone(let room): return target(of: room)
         }
     }
@@ -183,7 +187,7 @@ public enum LiveEventsPolicy {
 /// The phone's one room stream: opens `workspace.events`, hands each event's read-again target on, and reopens the
 /// stream (with backoff) when it ends, fails, or goes quiet past the tick timeout. `onState(true)` once a stream is
 /// open, `onState(false)` while it is down: screens poll slowly only then. A room the Mac says is `gone` (a deleted
-/// task, a run this phone can't see) is left out when the stream opens again, so one stale room never costs the rest;
+/// task, a run this phone can't see) is left out when the stream opens again. Workspace and threads rejoin;
 /// an older Mac that refuses the whole set (`not_found`) is asked again for only the essential rooms.
 public struct LiveEventsLoop: Sendable {
     public typealias Open = @Sendable ([String]) async throws -> AsyncThrowingStream<LiveRoomEvent, Error>
@@ -212,8 +216,8 @@ public struct LiveEventsLoop: Sendable {
         private var rooms: [String]
         init(_ rooms: [String]) { self.rooms = rooms }
         func current() -> [String] { rooms }
-        /// The workspace stays: its `gone` means this phone lost standing, which the next open hears as a refusal.
-        func drop(_ room: String) { if room != "workspace" { rooms.removeAll { $0 == room } } }
+        /// Workspace and threads describe the current account, not a possibly deleted task or run.
+        func drop(_ room: String) { if room != "workspace" && room != "threads" { rooms.removeAll { $0 == room } } }
         func narrow() { rooms = LiveEventsPolicy.essential(rooms) }
     }
 
@@ -245,12 +249,18 @@ public struct LiveEventsLoop: Sendable {
                 try await withThrowingTaskGroup(of: Void.self) { group in
                     group.addTask {
                         var joined = Set<String>()
+                        var threadsGone = false
                         for try await event in stream {
                             await heard.touch()
-                            if case .gone(let room) = event { await kept.drop(room) }
+                            if case .gone(let room) = event {
+                                if room == "threads" { threadsGone = true }
+                                await kept.drop(room)
+                            }
+                            if threadsGone, event == .change(room: "threads") { continue }
                             if case .change(let room) = event, !joined.contains(room) {
                                 joined.insert(room)
-                                if skipJoin { continue }
+                                // Only a threads event proves this stream joined that room.
+                                if skipJoin && room != "threads" { continue }
                             }
                             if let target = LiveEventsPolicy.refresh(for: event) { await onRefresh(target) }
                             if event == .reload { return }

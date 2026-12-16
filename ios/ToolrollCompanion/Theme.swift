@@ -182,10 +182,6 @@ extension View {
     func themedRowSurface() -> some View {
         modifier(ThemedRowSurface())
     }
-
-    func themedProminentForeground() -> some View {
-        modifier(ThemedProminentForeground())
-    }
 }
 
 /// Applies the active theme's window surface to presented sheets; System keeps native sheet elevation.
@@ -202,6 +198,24 @@ private struct ThemedSheetBackground: ViewModifier {
                 }
             }
     }
+}
+
+/// Keeps a conversation at the width its scroll view offers, so one row that is too wide can't widen the rest. On iPad
+/// that is the column beside the sidebar; a container's width would run under it.
+private struct OfferedWidth: Layout {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard let view = subviews.first else { return .zero }
+        let fitted = view.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+        return CGSize(width: proposal.width ?? fitted.width, height: fitted.height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: bounds.width, height: nil))
+    }
+}
+
+extension View {
+    func fitsScrollWidth() -> some View { OfferedWidth { self } }
 }
 
 /// Applies the active theme's window surface behind grouped Lists and Forms; System keeps native grouped styling.
@@ -228,102 +242,63 @@ private struct ThemedRowSurface: ViewModifier {
     }
 }
 
-/// Keeps prominent button labels at AA+ contrast on bright dark-mode theme accents; System keeps native white-on-blue.
-private struct ThemedProminentForeground: ViewModifier {
-    @Environment(\.toolrollAppearance) private var appearance
-    @Environment(\.isEnabled) private var isEnabled
+typealias SignalButtonStyle = ThemeButtonStyle
+typealias DeliberateButtonStyle = ThemeButtonStyle
 
-    @ViewBuilder func body(content: Content) -> some View {
-        if !isEnabled || appearance.model.value.accentChoice == .system {
-            content
-        } else {
-            content.foregroundStyle(appearance.onSignal)
-        }
-    }
-}
-
-/// Primary act: system tint or saved accent, 52pt tall (44 compact), 12pt corners.
-struct SignalButtonStyle: ButtonStyle {
+struct OutlineButtonStyle: PrimitiveButtonStyle {
     var compact = false
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.toolrollAppearance) private var appearance
-
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(compact ? .subheadline.weight(.semibold) : .body.weight(.semibold))
-            .frame(maxWidth: .infinity, minHeight: compact ? 44 : 52)
-            .padding(.horizontal, 16)
-            .foregroundStyle(isEnabled ? appearance.onSignal : ToolrollTheme.muted)
-            .background(isEnabled ? appearance.signal : ToolrollTheme.disabledFill, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
-            .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
-            .opacity(configuration.isPressed ? 0.88 : 1)
-            .animation(interactionSpring, value: configuration.isPressed)
+        Button(configuration).buttonStyle(ThemeButtonStyle(.secondary, compact: compact))
     }
 }
 
-/// Protected work and exceptions still require a passkey.
-struct DeliberateButtonStyle: ButtonStyle {
-    var compact = false
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.toolrollAppearance) private var appearance
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(compact ? .subheadline.weight(.semibold) : .body.weight(.semibold))
-            .frame(maxWidth: .infinity, minHeight: compact ? 44 : 52)
-            .padding(.horizontal, 12)
-            .foregroundStyle(isEnabled ? ToolrollTheme.ink : ToolrollTheme.subtle)
-            .background(isEnabled ? appearance.signalSoft : ToolrollTheme.disabledFill, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
-            .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
-            .opacity(configuration.isPressed ? 0.84 : 1)
-            .animation(interactionSpring, value: configuration.isPressed)
-    }
-}
-
-/// Secondary actions use a quiet fill.
-struct OutlineButtonStyle: ButtonStyle {
-    var compact = false
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(compact ? .subheadline.weight(.semibold) : .body.weight(.semibold))
-            .frame(maxWidth: .infinity, minHeight: compact ? 44 : 52)
-            .padding(.horizontal, 16)
-            .foregroundStyle(isEnabled ? ToolrollTheme.ink : ToolrollTheme.subtle)
-            .background(ToolrollTheme.ink.opacity(0.09), in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
-            .scaleEffect(configuration.isPressed ? 0.98 : 1.0)
-            .opacity(configuration.isPressed ? 0.84 : 1)
-            .animation(interactionSpring, value: configuration.isPressed)
-    }
-}
-
-/// A small pill button ("Lock now", "Paste", "Done").
-struct PillButtonStyle: ButtonStyle {
+struct PillButtonStyle: PrimitiveButtonStyle {
     var filled = false
-    @Environment(\.toolrollAppearance) private var appearance
-
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.subheadline.weight(filled ? .semibold : .medium))
-            .padding(.horizontal, 14)
-            .frame(minHeight: 44)
-            .foregroundStyle(filled ? appearance.onSignal : ToolrollTheme.ink)
-            .background(RoundedRectangle(cornerRadius: DesignTokens.radiusMd).fill(filled ? appearance.signal : ToolrollTheme.ink.opacity(0.09)))
-            .opacity(configuration.isPressed ? 0.8 : 1)
-            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radiusMd))
+        Button(configuration).buttonStyle(ThemeButtonStyle(filled ? .primary : .secondary, expand: false))
+    }
+}
+
+/// Keep the original buttons (and their own disabled rules) in both layouts.
+struct CardActionRow<Actions: View>: View {
+    @Environment(\.dynamicTypeSize) private var size
+    var stacked = false
+    @ViewBuilder let actions: () -> Actions
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            if !stacked && !size.isAccessibilitySize {
+                HStack(spacing: 8) { actions() }.environment(\.inlineCardActions, true)
+            }
+            VStack(alignment: .trailing, spacing: 8) { actions() }
+        }
+        .buttonStyle(ThemeButtonStyle())
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct CardMenu<Items: View>: View {
+    let label: String
+    @ViewBuilder let items: () -> Items
+
+    var body: some View {
+        Menu(content: items) { Image(systemName: "ellipsis") }
+            .buttonStyle(RoundIconButtonStyle())
+            .accessibilityLabel(label)
     }
 }
 
 /// A round 44pt icon button on paper (Settings, Back, Open on Mac).
 struct RoundIconButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.body.weight(.medium))
             .foregroundStyle(ToolrollTheme.ink)
             .frame(width: 44, height: 44)
             .background(Circle().fill(ToolrollTheme.ink.opacity(0.09)))
-            .opacity(configuration.isPressed ? 0.75 : 1)
+            .opacity(!isEnabled ? 0.48 : configuration.isPressed ? 0.75 : 1)
             .contentShape(Circle())
     }
 }

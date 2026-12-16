@@ -1,6 +1,7 @@
 import SwiftUI
 import ToolrollCompanionCore
 import ToolrollShared
+import ToolrollSharedUI
 
 /// A workflow card's decision on iPhone: approve or send back, pick an option, or reply — each signed with Face ID for
 /// exactly this card. A subagent's question and allowing browser use stay on the Mac (Codex review, parity plan).
@@ -9,6 +10,7 @@ struct FlowDecisionView: View {
     let read: FlowCardRead
     @Environment(\.dismiss) private var dismiss
     @State private var note = ""
+    @State private var sending: FlowDecisionChoice?
     @State private var problem: String?
     @State private var doneText: String?
     @FocusState private var noteFocused: Bool
@@ -107,37 +109,18 @@ struct FlowDecisionView: View {
             switch read.kind {
             case .decide:
                 noteField("Note for the workflow (optional)")
-                HStack(spacing: 10) {
-                    Button("Send back") { send(.sendBack) }
-                        .buttonStyle(.bordered)
-                        .buttonBorderShape(.capsule)
-                        .controlSize(.large)
+                CardActionRow {
+                    Button { send(.approve) } label: { Label("Approve", systemImage: "faceid") }
+                        .buttonStyle(ThemeButtonStyle(busy: sending == .approve))
+                        .accessibilityIdentifier("flow.approve")
+                    Button { send(.sendBack) } label: { Label("Send back", systemImage: "faceid") }
+                        .buttonStyle(ThemeButtonStyle(.secondary, busy: sending == .sendBack))
                         .accessibilityIdentifier("flow.sendBack")
-                    Button {
-                        send(.approve)
-                    } label: {
-                        Label("Approve", systemImage: "faceid")
-                            .fontWeight(.semibold)
-                            .frame(maxWidth: .infinity)
-                            .themedProminentForeground()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.large)
-                    .accessibilityIdentifier("flow.approve")
                 }
             case .choose:
                 ForEach(card.choose?.options ?? []) { option in
-                    Button {
-                        send(.option(option))
-                    } label: {
-                        Text(option.label)
-                            .fontWeight(.medium)
-                            .frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.bordered)
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.large)
+                    Button { send(.option(option)) } label: { Label(option.label, systemImage: "faceid") }
+                        .buttonStyle(ThemeButtonStyle(.secondary, busy: sending == .option(option)))
                 }
                 if card.choose?.reply ?? true {
                     replyRow(placeholder: "Or reply in your own words")
@@ -178,11 +161,9 @@ struct FlowDecisionView: View {
             Button {
                 send(.reply(note))
             } label: {
-                Image(systemName: "arrow.up.circle.fill")
-                    .font(.system(size: 32))
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(.white, empty ? ToolrollTheme.disabledFill : ToolrollTheme.ink)
+                Label("Send", systemImage: "faceid")
             }
+            .buttonStyle(ThemeButtonStyle(expand: false, busy: sending == .reply(note)))
             .disabled(empty)
             .accessibilityLabel("Send reply")
         }
@@ -191,7 +172,9 @@ struct FlowDecisionView: View {
     private func send(_ choice: FlowDecisionChoice) {
         problem = nil
         noteFocused = false
+        sending = choice
         Task {
+            defer { sending = nil }
             let noteForAct: String? = { if case .reply = choice { return nil } else { return note } }()
             switch await appState.decideFlow(read, choice: choice, note: noteForAct) {
             case .done(let said):

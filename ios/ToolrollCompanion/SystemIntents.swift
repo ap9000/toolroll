@@ -11,7 +11,7 @@ struct WhatNeedsMeIntent: AppIntent {
     static let title: LocalizedStringResource = "What needs me?"
     static let description = IntentDescription(
         "Says what waits on you in Toolroll, as of the app's last update. Read-only: nothing is approved from here.",
-        categoryName: "Work"
+        categoryName: "For you"
     )
 
     @MainActor
@@ -26,7 +26,7 @@ struct WhatsRunningIntent: AppIntent {
     static let title: LocalizedStringResource = "What's running?"
     static let description = IntentDescription(
         "Says which Toolroll tasks are running, as of the app's last update. Read-only.",
-        categoryName: "Work"
+        categoryName: "For you"
     )
 
     @MainActor
@@ -122,7 +122,7 @@ struct AddToRoadmapIntent: AppIntent {
 
 struct OpenTaskIntent: OpenIntent {
     static let title: LocalizedStringResource = "Open task"
-    static let description = IntentDescription("Opens a Toolroll task in the app.", categoryName: "Work")
+    static let description = IntentDescription("Opens a Toolroll task in the app.", categoryName: "For you")
 
     @Parameter(title: "Task")
     var target: ToolrollTaskEntity

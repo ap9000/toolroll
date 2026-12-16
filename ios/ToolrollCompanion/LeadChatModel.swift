@@ -4,11 +4,16 @@ import SwiftUI
 import UIKit
 import ToolrollCompanionCore
 
-/// The app's three tabs.
-enum RootTab: Hashable {
-    case work
-    case lead
-    case roadmap
+enum RootTab: String, Hashable {
+    case work = "For you"
+    case lead = "Lead"
+    case threads = "Threads"
+    case roadmap = "Roadmap"
+}
+
+enum ThreadPage: Hashable {
+    case direct(String)
+    case route(Route)
 }
 
 /// The Lead tab: one conversation on screen (the central thread, a project or a task), its live reply, and this phone's sends.
@@ -43,6 +48,81 @@ final class LeadChatModel {
 
     var tab: RootTab = .work
     var direct = DirectChat.Selection()
+    var usesTabs = false
+    var threadPath: [ThreadPage] = []
+    var returnTab: RootTab = .threads
+    var lastThread: ThreadPage?
+    var directList: [DirectChatSummary]?
+    var directFailure: String?
+    var reloadThreads = 0
+
+    func openThread(_ page: ThreadPage, from origin: RootTab) {
+        direct.openLead()
+        returnTab = origin
+        lastThread = page
+        threadPath = [page]
+        tab = .threads
+    }
+
+    func selectTab(_ target: RootTab) {
+        if target == .threads && tab == .threads {
+            showThreadList()
+            return
+        }
+        direct.openLead()
+        if target == .threads, threadPath.isEmpty, let lastThread {
+            returnTab = .threads
+            threadPath = [lastThread]
+        }
+        tab = target
+    }
+
+    func showThreadList() {
+        direct.openLead()
+        returnTab = .threads
+        lastThread = nil
+        threadPath = []
+        tab = .threads
+    }
+
+    func setThreadPath(_ path: [ThreadPage]) {
+        let popped = path.isEmpty && !threadPath.isEmpty
+        threadPath = path
+        guard popped else { return }
+        if returnTab == .threads { lastThread = nil }
+        else if tab == .threads { tab = returnTab }
+        returnTab = .threads
+    }
+
+    private func resetThreads() {
+        direct.openLead()
+        directList = nil
+        directFailure = nil
+        threadPath = []
+        lastThread = nil
+        returnTab = .threads
+    }
+
+    func readDirectList() async {
+        guard let app, !app.isTerminal, let scope = app.chatScope else { return }
+        ensureBook()
+        let ticket = fence.ticket()
+        guard !app.isDemoMode, app.macFeatures?.contains(DirectChat.feature) == true else {
+            directList = []
+            directFailure = nil
+            return
+        }
+        do {
+            let list = try await app.chatFetch(scope: scope) { try await $0.directList() }
+            guard !Task.isCancelled, scope == app.chatScope, fence.admits(ticket) else { return }
+            directList = list
+            directFailure = nil
+        } catch {
+            guard !Task.isCancelled, scope == app.chatScope, fence.admits(ticket) else { return }
+            directList = []
+            directFailure = ["not_allowed", "not_approver"].contains((error as? CompanionRPCError)?.code ?? "") ? nil : loadFailureMessage(error)
+        }
+    }
     private(set) var thread: ChatThread = .lead
     private(set) var threadTitle = "Lead"
     private(set) var chat: PhoneChat?
@@ -70,6 +150,8 @@ final class LeadChatModel {
 
     // Haptic triggers.
     private(set) var sentCount = 0
+    /// Bumped when you send or retry a message (never for a card): the conversation scrolls to it.
+    private(set) var messageTick = 0
     private(set) var firstTokenCount = 0
     private(set) var errorCount = 0
     /// Bumped when new reply content arrives (the view scrolls or shows "New reply").
@@ -384,7 +466,11 @@ final class LeadChatModel {
                         try await app.chatFetch(scope: scope) { try await $0.directStart(card: cardId, stamp: stamp, key: key) }
                     }
                     guard self.fence.admits(owner.book), app.isCurrent(owner.session) else { return }
-                    self.direct.started(id, at: selection)
+                    if self.usesTabs {
+                        if self.tab == .lead && selection == self.direct.generation {
+                            self.openThread(.direct(id), from: .lead)
+                        }
+                    } else { self.direct.started(id, at: selection) }
                     await self.refresh()
                     return
                 }
@@ -925,6 +1011,7 @@ final class LeadChatModel {
     /// uploads and sends stop: each was addressed to its own Mac).
     func macChanged() {
         flushSave()
+        if bookIdentity == nil { resetThreads() }
         earlierConversations = []
         justMoved = nil
         teamLeads = nil
@@ -972,6 +1059,7 @@ final class LeadChatModel {
         justMoved = nil
         teamLeads = nil
         stream = ChatStreamState(threadKey: "lead")
+        resetThreads()
         tab = .work
         inFlight = []
         cardOutcomes = [:]
@@ -1243,6 +1331,7 @@ final class LeadChatModel {
         composerFiles[thread.key] = []
         notice = nil
         sentCount += 1
+        messageTick += 1
         flushSave()
         replyTick += 1
         Task { await deliver(entry.key) }
@@ -1255,6 +1344,7 @@ final class LeadChatModel {
         let entry = ChatOutboxEntry(key: UUID().uuidString.lowercased(), threadKey: old.threadKey, text: old.text, createdAt: Date(), attachments: old.attachments)
         book.outbox.append(entry)
         sentCount += 1
+        messageTick += 1
         flushSave()
         Task { await deliver(entry.key) }
     }
@@ -1372,7 +1462,7 @@ final class LeadChatModel {
     /// The book for the current pairing (or an in-memory one in the demo), loaded once per pairing.
     private func ensureBook() {
         guard let app else { return }
-        let identity: String? = app.isDemoMode ? "demo" : app.pairedRecord.map { "\($0.machineId)\u{0}\($0.deviceId)" }
+        let identity = app.chatScope
         guard identity != bookIdentity else { return }
         let switching = bookIdentity != nil
         let left = bookIdentity
@@ -1380,12 +1470,12 @@ final class LeadChatModel {
         // A new generation: every send, upload and drop ticket of the previous book is stale from here on.
         if let identity { fence.enter(identity) } else { fence.retire() }
         if switching {
+            resetThreads()
             // Another pairing (or the demo) took over: nothing of the old one stays on screen (its cards' outcomes and a
             // card approval waiting on its sheet included).
             readGate.invalidate()
             cardOutcomes = [:]
             pendingApproval = nil
-            direct.openLead()
             for task in uploadTasks.values { task.cancel() }
             uploadTasks = [:]
             // The left book's composer files are dropped: their uploads are cancelled on their own Mac when it's back.

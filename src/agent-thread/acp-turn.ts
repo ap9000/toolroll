@@ -39,6 +39,7 @@ const short = (text: unknown, cap = 160): string => typeof text === "string" ? t
 /** The turn log's lines for one live session update (acp-client's `{acp: update}`), keeping each step's name. */
 export function acpTurnLines(update: Record<string, unknown>, steps: Map<string, { name: string; detail: string }>): Line[] {
   const kind = update["sessionUpdate"], id = typeof update["toolCallId"] === "string" ? update["toolCallId"] : null;
+  if (kind === "plan") return [{ kind: "plan", entries: update["entries"] }];
   if (kind === "agent_message_chunk") {
     const content = update["content"];
     const text = content !== null && typeof content === "object" && (content as Line)["type"] === "text" ? (content as Line)["text"] : null;

@@ -28,6 +28,7 @@ import { admitDirectChatTurn, directChatBillingOf, directChatCapArgs, directChat
 import { acpChatDefaultModel, admitAcpChat, removeAcpTurnOwned, type AcpTurnSpec } from "./acp-chat.js";
 import { admitOpenRouterChat, openRouterChatDefaultModel } from "./openrouter-chat.js";
 import { readOpenRouterKey } from "../openrouter-key.js";
+import { toolActivity, type DirectProgress } from "./direct-progress.js";
 import { livePlanLogin } from "../plan-login.js";
 import { directChatCredentialHolds, directChatCredentialOf, type DirectChatCredential, type PlanLoginProof } from "./chat-credential.js";
 import { OPENROUTER_ENV_KEY } from "../provider.js";
@@ -358,7 +359,7 @@ export class DirectChatHost {
     const found = this.lookupOwned(owner, threadId);
     return "error" in found ? { ok: false, ...found } : { ok: true, diff: this.refreshDiffCache(found.thread), running: this.isTurnRunning(found.thread.id) };
   }
-  private notifyOwnerLeadThread(thread: DirectChatThreadRow, turnId: string, finalStatus: DirectChatTurnStatus, assistantText: string, errorText: string | null, diff: DirectChatDiffSummary | null, now: Date): void {
+  private notifyOwnerLeadThread(thread: DirectChatThreadRow, turnId: string, finalStatus: DirectChatTurnStatus, errorText: string | null, diff: DirectChatDiffSummary | null, now: Date): void {
     if ((finalStatus !== "completed" && finalStatus !== "failed" && finalStatus !== "interrupted") || this.leadNotifiedTurnIds.has(turnId)) return;
     this.leadNotifiedTurnIds.add(turnId);
     const openLead = this.store.liveLeadThreadFor(thread.owner);
@@ -366,9 +367,10 @@ export class DirectChatHost {
     const providerLabel = directChatProviderLabel(thread.provider), proj = projectName(thread.repo), title = sanitizeLine(thread.title).slice(0, 80) || "Direct Chat";
     let text: string;
     if (finalStatus === "completed") {
-      const changed = diff?.changedFiles.length ?? 0, snippet = sanitizeLine(assistantText).slice(0, 160);
-      const diffPart = changed > 0 ? `${changed} ${changed === 1 ? "file" : "files"} changed. [Review it](/direct-chats/${thread.id})` : `no file changes yet. [Open it](/direct-chats/${thread.id})`;
-      text = snippet ? `Direct Chat finished — "${title}" (${providerLabel}, ${proj}): ${diffPart}\n${snippet}${assistantText.trim().length > 160 ? "…" : ""}` : `Direct Chat finished — "${title}" (${providerLabel}, ${proj}): ${diffPart}`;
+      const changed = diff?.changedFiles.length ?? 0;
+      const result = !diff || diff.unread ? "Changes unavailable" : changed ? `${changed} ${changed === 1 ? "file" : "files"} changed` : "No files changed";
+      const link = changed ? "Review it" : "Open it";
+      text = `${providerLabel} finished “${title}” in ${proj}. ${result}. [${link}](/direct-chats/${thread.id}).`;
     } else text = `Direct Chat ${finalStatus} — "${title}" (${providerLabel}, ${proj}): ${sanitizeLine(errorText ?? "Ended without completing.").slice(0, 180)} [Open it](/direct-chats/${thread.id})`;
     this.store.appendLeadNote(openLead, thread.repo, text, now);
   }
@@ -399,12 +401,14 @@ export class DirectChatHost {
   }
   listThreads(owner: string, projectFilter?: string | null): Array<DirectChatThreadRow & { running: boolean; lastStatus: DirectChatTurnStatus | null; changedFilesCount: number }> {
     const out: Array<DirectChatThreadRow & { running: boolean; lastStatus: DirectChatTurnStatus | null; changedFilesCount: number }> = [];
-    for (const raw of this.qAll("SELECT * FROM direct_chat_thread WHERE owner = ? AND archived_at IS NULL ORDER BY updated_at DESC LIMIT 80", owner)) {
+    for (const raw of this.qAll(`SELECT th.*,
+        (SELECT status FROM direct_chat_turn WHERE thread_id = th.id ORDER BY seq DESC LIMIT 1) AS last_status,
+        EXISTS (SELECT 1 FROM direct_chat_turn t WHERE thread_id = th.id AND (status = 'running' OR
+          EXISTS (SELECT 1 FROM direct_chat_custody c WHERE c.turn_id = t.id AND c.settled_at IS NULL))) AS busy
+      FROM direct_chat_thread th WHERE owner = ? AND archived_at IS NULL ORDER BY updated_at DESC LIMIT 80`, owner)) {
       const thread = this.mapThread(raw);
       if (projectFilter && projectFilter !== "" && thread.project.toLowerCase() !== projectFilter.toLowerCase() && thread.repo !== projectFilter) continue;
-      const last = this.qGet("SELECT status FROM direct_chat_turn WHERE thread_id = ? ORDER BY seq DESC LIMIT 1", thread.id);
-      const lastStatus = typeof last?.["status"] === "string" ? (last["status"] as DirectChatTurnStatus) : null;
-      out.push({ ...thread, running: this.isTurnRunning(thread.id), lastStatus, changedFilesCount: thread.diffCache.changedFiles.length });
+      out.push({ ...thread, running: raw["busy"] === 1, lastStatus: raw["last_status"] as DirectChatTurnStatus | null, changedFilesCount: thread.diffCache.changedFiles.length });
     }
     return out;
   }
@@ -1099,7 +1103,7 @@ export class DirectChatHost {
     if (settled.status !== "running") endDirectChatCharge(this.store, turn.id, "unknown", settled.status === "stopped" ? "Stopped before the agent said what it used." : "Ended before the agent said what it used.", this.now());
     if (captureArtifacts) { const preImages = this.preTurnImages.get(turn.id), sinceMs = Date.parse(turn.createdAt); captureNewWorkspaceArtifacts(this.store, { stateRoot: this.stateRoot, threadId: thread.id, turnId: turn.id, clonePath: thread.clonePath, ...(preImages !== undefined ? { before: preImages } : Number.isFinite(sinceMs) ? { sinceMs } : {}), now: this.now() }); }
     this.captureTurnDiff(thread, turn.id); const diff = diffOverride !== undefined ? diffOverride : this.refreshDiffCache(thread);
-    if (notifyLead) this.notifyOwnerLeadThread(thread, turn.id, settled.status, settled.assistantText, settled.errorText, diff, this.now());
+    if (notifyLead) this.notifyOwnerLeadThread(thread, turn.id, settled.status, settled.errorText, diff, this.now());
     this.qRun("UPDATE direct_chat_custody SET settled_at = ? WHERE turn_id = ? AND settled_at IS NULL", this.now().toISOString(), turn.id);
     this.cleanupTurnState(turn.id);
     const queuedSwitch = this.queuedSwitchByThread.get(thread.id);
@@ -1127,7 +1131,7 @@ export class DirectChatHost {
         const keep = (why: string) => {
           const now = this.queuedFollowUp(thread.id);
           if (now !== null && !now.held) this.setQueuedFollowUp(thread.id, { ...now, held: why });
-          this.onNotify({ threadId: thread.id, turnId: turn.id, event: "change" });
+          this.touchAndNotify(thread.id, turn.id);
         };
         this.trackCleanup(
           // Its own request id: each queued message's id stays free until a turn really carries it (consumeQueued).
@@ -1263,6 +1267,14 @@ export class DirectChatHost {
     const settled = this.settleTurnRows(thread.id, turn.id, finalStatus, errorText, stamp, "?");
     this.finalizeSettledTurn(thread, turn, { ...latest, status: finalStatus, errorText }, true, Number(settled.changes) === 1, finalStatus === "completed" ? undefined : null);
   }
+  // Display only. Key by turn, never by thread. A restarted host waits for another agent signal.
+  private readonly progress = new Map<string, DirectProgress>();
+  progressOf(turn: string) { return this.progress.get(turn); }
+  /** The agent that answered so far, when a switch waits for its first message. */
+  switchedFrom(thread: string) { return this.pendingSwitchFrom.get(thread); }
+  carriedRequests(thread: string) { return Object.entries(this.absorbedRequests()[thread] ?? {}); }
+  carriedTurn(thread: string, request: string) { return this.absorbedRequests()[thread]?.[request]; }
+
   private drainTurnLog(thread: DirectChatThreadRow, turn: DirectChatTurnRow, flushPartial = false): boolean {
     if (!existsSync(turn.logPath)) return false;
     let fileSize: number; try { fileSize = statSync(turn.logPath).size; } catch { return false; }
@@ -1278,6 +1290,7 @@ export class DirectChatHost {
     const readings: DirectChatUsage[] = [];
     let stopForBudget = false;
     let usageUpdated = false, terminalNow = false, nextStatus = turn.status, errorText = turn.errorText, finishedAt = turn.finishedAt, nextSessionId: string | null = null, ordCounter = turn.tools.length;
+    let progress = this.progress.get(turn.id);
     for (const line of slice.subarray(0, consumed).toString("utf8").split("\n")) {
       if (line.trim() === "") continue;
       for (const img of extractBase64ImagesFromLine(line, thread.provider)) { saveDirectChatArtifact(this.store, { stateRoot: this.stateRoot, threadId: thread.id, turnId: turn.id, kind: "output", filename: img.filename, bytes: img.bytes, now: this.now() }); changed = true; }
@@ -1287,6 +1300,20 @@ export class DirectChatHost {
       for (const ev of events) {
         changed = true;
         switch (ev.kind) {
+          case "session_id": case "completed": case "failed": break;
+          case "plan": case "started": case "text_delta": case "text_replace": case "message_start": case "tool": case "tool_status": case "usage": {
+            // A host notice is not a signal from the agent.
+            if (ev.kind !== "tool" || ev.name !== "Note") {
+              const activity = ev.kind === "usage" && progress ? progress.activity
+                : ev.kind === "tool" && ev.status === "running" ? toolActivity(ev.name)
+                : ev.kind === "plan" ? "Updated the plan" : ev.kind.startsWith("text") ? "Wrote an update" : "Working";
+              progress = { at: stamp, activity, plan: ev.kind === "plan" ? ev.steps : progress?.plan ?? [] };
+            }
+            break;
+          }
+        }
+        switch (ev.kind) {
+          case "plan": case "started": break; // Already reflected in progress.
           case "session_id": nextSessionId = ev.sessionId; break;
           case "message_start": if (assistantText !== "") this.resetOnNextTextDelta.add(turn.id); break;
           case "text_delta": if (this.resetOnNextTextDelta.has(turn.id)) { assistantText = ""; this.resetOnNextTextDelta.delete(turn.id); } assistantText = sanitizeDisplay(assistantText + ev.delta); break;
@@ -1334,6 +1361,10 @@ export class DirectChatHost {
         this.qRun(`UPDATE direct_chat_thread SET ${[...sets, "updated_at = ?"].join(", ")} WHERE id = ?`, ...vals, stamp, thread.id);
       };
       if ((terminalNow || usageUpdated) && hasOpenDirectChatCharge(this.store, turn.id)) this.store.transact(write); else write();
+      if (progress) {
+        this.progress.set(turn.id, progress);
+        if (this.progress.size > 512) this.progress.delete(this.progress.keys().next().value!);
+      }
       if (stopForBudget && turn.stopRequestedAt === null) {
         const stopped = this.qRun("UPDATE direct_chat_turn SET error_text=?, stop_requested_at=? WHERE id=? AND status='running' AND stop_requested_at IS NULL",
           "This turn reached its spending allowance. Check the monthly budget in Spend.", stamp, turn.id);
@@ -1392,10 +1423,10 @@ export class DirectChatHost {
    * The queue as the page shows it: one that is neither riding a running turn nor on its way out was left behind (Toolroll
    * restarted before it went out), so it is held and goes out with the next message.
    */
-  queuedFollowUpShown(threadId: string): DirectChatQueuedFollowUp | null {
+  queuedFollowUpShown(threadId: string, running?: boolean): DirectChatQueuedFollowUp | null {
     const queued = this.queuedFollowUp(threadId);
     if (queued === null || (queued.held !== null && queued.held !== undefined)) return queued;
-    if (this.isTurnRunning(threadId) || this.dispatchingFollowUps.has(threadId)) return queued;
+    if ((running ?? this.isTurnRunning(threadId)) || this.dispatchingFollowUps.has(threadId)) return queued;
     return { ...queued, held: "Toolroll restarted before your queued message went out. It goes out with your next message." };
   }
   /** The turn a request id started, or the turn that carried it out of the queue (absorbedRequests). */

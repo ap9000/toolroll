@@ -34,6 +34,7 @@
 		AA0000340000000000000001 /* ChatMessageRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000340000000000000001 /* ChatMessageRow.swift */; };
 		AA0000330000000000000001 /* ChatComposer.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000330000000000000001 /* ChatComposer.swift */; };
 		AADC00330000000000000001 /* DirectChatView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBDC00330000000000000001 /* DirectChatView.swift */; };
+		AADC00340000000000000001 /* ThreadViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBDC00340000000000000001 /* ThreadViews.swift */; };
 		AA00AF330000000000000001 /* ListActions.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB00AF330000000000000001 /* ListActions.swift */; };
 		AA0000F50000000000000001 /* VoiceInputController.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000F50000000000000001 /* VoiceInputController.swift */; };
 		AA0000360000000000000001 /* ChatAttachments.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000360000000000000001 /* ChatAttachments.swift */; };
@@ -153,6 +154,7 @@
 		BB0000340000000000000001 /* ChatMessageRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatMessageRow.swift; sourceTree = "<group>"; };
 		BB0000330000000000000001 /* ChatComposer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatComposer.swift; sourceTree = "<group>"; };
 		BBDC00330000000000000001 /* DirectChatView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectChatView.swift; sourceTree = "<group>"; };
+		BBDC00340000000000000001 /* ThreadViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThreadViews.swift; sourceTree = "<group>"; };
 		BB00AF330000000000000001 /* ListActions.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ListActions.swift; sourceTree = "<group>"; };
 		BB0000F50000000000000001 /* VoiceInputController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceInputController.swift; sourceTree = "<group>"; };
 		BB0000360000000000000001 /* ChatAttachments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChatAttachments.swift; sourceTree = "<group>"; };
@@ -289,6 +291,7 @@
 				BB0000340000000000000001 /* ChatMessageRow.swift */,
 				BB0000330000000000000001 /* ChatComposer.swift */,
 				BBDC00330000000000000001 /* DirectChatView.swift */,
+				BBDC00340000000000000001 /* ThreadViews.swift */,
 				BB00AF330000000000000001 /* ListActions.swift */,
 				BB0000F50000000000000001 /* VoiceInputController.swift */,
 				BB0000360000000000000001 /* ChatAttachments.swift */,
@@ -574,6 +577,7 @@
 				AA0000340000000000000001 /* ChatMessageRow.swift in Sources */,
 				AA0000330000000000000001 /* ChatComposer.swift in Sources */,
 				AADC00330000000000000001 /* DirectChatView.swift in Sources */,
+				AADC00340000000000000001 /* ThreadViews.swift in Sources */,
 				AA00AF330000000000000001 /* ListActions.swift in Sources */,
 				AA0000F50000000000000001 /* VoiceInputController.swift in Sources */,
 				AA0000360000000000000001 /* ChatAttachments.swift in Sources */,

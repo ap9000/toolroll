@@ -16,6 +16,9 @@
 import { IncomingMessage, ServerResponse } from "node:http";
 import { Socket } from "node:net";
 import { defaults, parseAppearance, savedAppearance, writeAppearance } from "../appearance.js";
+import { directChatProviderLabel, isDirectChatProvider } from "../agent-thread/direct-host.js";
+import { directThreadRoom, phoneChatText } from "./direct-chat.js";
+import { ACTIVITY_WORDS } from "../activity-line.js";
 import { agentsLiveOf } from "../agents-live.js";
 import type { WorkRows } from "../contracts/engine-api.js";
 import { checkEngineResponse, ENGINE_API_VERSION } from "../contracts/engine-api.js";
@@ -27,6 +30,7 @@ import { resultDiffContextOf, resultDiffFileOf, resultDiffOf, runDiffContextOf, 
 import { lastErrorLineOf } from "../workspace-projection.js";
 import { deviceActors, EngineError, liveWindowOf, onlyKeys, refuse, resultRunOf, stringOf, TASK_ID } from "../engine-service.js";
 import { DIFF_CONTEXT_MAX } from "../contracts/engine-api.js";
+import { wasInterrupted } from "../run-ending.js";
 import { revisionSourceOf } from "../result-review.js";
 import { boundedContext, phoneDiffPart } from "./diff-parts.js";
 import { readChildWindow } from "../live-children-read.js";
@@ -59,7 +63,7 @@ export type CompanionReadRuntime = Pick<ServerRuntime, "store" | "clock" | "evid
 export interface CompanionReadDeps {
   runtime: CompanionReadRuntime;
   /** pages.ts readWorkRows: Work's own view and rows for a context. */
-  readWorkRows: (ctx: HandlerContext) => Promise<WorkRows | null>;
+  readWorkRows: (ctx: HandlerContext, threadRuns?: Map<string, number>) => Promise<WorkRows | null>;
   /** The workspace's live bus (live-bus.ts): a wake-up when anything changes; the watch re-reads on it. */
   subscribeBus?: (listener: () => void) => () => void;
   /** A label for this Mac in the phone's header. */
@@ -70,6 +74,25 @@ export interface CompanionReadDeps {
   /** The console's room stream (server/live.ts deviceStream) for workspace.events; absent: the route is unsupported. */
   joinLive?: (principal: PairedDevicePrincipal, device: LiveDevice, rooms: readonly string[], onRecord: (record: LiveDeviceRecord) => void, onEnd: () => void) =>
     { ok: true; close: () => void } | { ok: false; code: string; message: string };
+}
+
+// Checkpoints were validated against the signed plan on write. Send states only, never ids, notes or plan text.
+export function checkpointStates(raw: unknown): string[] | null {
+  if (typeof raw !== "string" || raw.length > 8192) return null;
+  try {
+    const steps = JSON.parse(raw)?.milestones;
+    if (!Array.isArray(steps) || !steps.length || steps.length > 32) return null;
+    const states = steps.map(step => step?.state === "current" ? "in_progress" : step?.state);
+    return states.every(state => ["pending", "in_progress", "blocked", "completed"].includes(state)) ? states : null;
+  } catch { return null; }
+}
+
+function taskReceipt(run: Record<string, unknown> | undefined, reached: boolean) {
+  const outcome = run?.["outcome"];
+  if (run && wasInterrupted({ outcome: outcome as string | null, reason: run["reason"] as string | null })) return "stopped";
+  if (outcome === "built" || outcome === "no-change") return "used";
+  if (outcome === "failed" || outcome === "refused") return "failed";
+  return reached ? "received" : "sent";
 }
 
 const RUN_ID = /^[1-9][0-9]{0,14}$/;
@@ -304,7 +327,8 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         if (projectId !== null && projectInView(principal, projectId) !== project) refuse("not_found", "No such project.");
         return true;
       };
-      const rows = await deps.readWorkRows(ctx);
+      const threadRuns = new Map<string, number>();
+      const rows = await deps.readWorkRows(ctx, threadRuns);
       ctx.proveWork();
       if (rows === null) {
         if (response.statusCode === 403) refuse("standing_revoked", "Your access changed.");
@@ -315,7 +339,17 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       // The web's `next` is a link to the next page; the phone gets that page's cursor itself.
       const nextCursor = rows.next === null ? null : new URL(rows.next, "http://companion.invalid").searchParams.get("cursor");
       const stamp = (task: string) => familyStamp(store, task, repo => gate.canSee(principal, repo));
-      const tasks = rows.rows.map(row => account.role === "approver" ? { ...row, familyStamp: stamp(row.id) } : row);
+      // Use the work index's chosen attempt, including a revision whose task id differs from the row's.
+      const providers = store.handle.prepare(`SELECT r.id,r.provider,t.repo FROM json_each(?) j
+        JOIN run r ON r.id=j.value JOIN task_ref t ON t.id=r.task_ref`).all(JSON.stringify([...threadRuns.values()]));
+      const admitted = new Set([...new Set(providers.map(r => r["repo"]))].filter(repo => typeof repo === "string" && gate.canSee(principal, repo)));
+      const agents = new Map(providers.filter(r => admitted.has(r["repo"])).map(r => [r["id"], r["provider"]]));
+      const tasks = rows.rows.map(row => {
+        const threadRun = threadRuns.get(row.id);
+        const provider = threadRun && agents.get(threadRun);
+        return { ...row, ...(account.role === "approver" ? { familyStamp: stamp(row.id) } : {}),
+          ...(isDirectChatProvider(provider) ? { threadRun, threadAgent: directChatProviderLabel(provider) } : {}) };
+      });
       // A flow may be held on its current or primary task. Never infer the task from the displayed text.
       const needs = rows.needs.map(group => ({ ...group, rows: group.rows.map(need => {
         if (account.role !== "approver" || !/^flow:[1-9][0-9]*$/.test(need.id)) return need;
@@ -390,7 +424,8 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       const passkey = passkeyHintsOf(family);
       const finish = phoneFinishOf(store, family, principal.accountName, { now, access: runtime.workAccess(), evidenceRoot: runtime.evidenceRoot, git: finishGit });
       // Open blocking question for this task (with per-option reversibility so the phone can arm irreversible choices).
-      const openDecision = store.decisionsForTask(family.current.refId).find(d => d.state !== "answered" && d.answeredAt === null && d.supersededReason === null) ?? null;
+      const decisions = store.decisionsForTask(family.current.refId);
+      const openDecision = decisions.find(d => d.state !== "answered" && d.answeredAt === null && d.supersededReason === null) ?? null;
       const question = openDecision === null ? null : {
         id: openDecision.id,
         text: openDecision.question,
@@ -403,6 +438,30 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
           reversible: one.reversible,
         })),
       };
+      // Only the author's own latest answer and note. A later, unrelated run is never delivery.
+      const messages = [];
+      const ref = family.current.refId;
+      if (gate.canSee(principal, family.current.repo)) {
+        const answer = decisions.find(d => d.answeredBy === principal.accountName && d.choice !== null && d.supersededReason === null);
+        const label = answer?.options.find(o => o.id === answer.choice)?.label;
+        if (answer && label) {
+          const attempt = store.handle.prepare(`SELECT r.provider, r.outcome, r.reason, a.at AS signal FROM run_decision d
+            JOIN run r ON r.id=d.run LEFT JOIN run_activity a ON a.run=r.id
+            WHERE d.decision=? AND d.choice=? AND d.note IS ? AND r.task_ref=? ORDER BY r.id DESC LIMIT 1`)
+            .get(answer.id, answer.choice, answer.note, ref);
+          const provider = attempt?.["provider"] ?? store.getRun(answer.run)?.provider;
+          messages.push({ answer: true, text: phoneChatText([label, answer.note].filter(Boolean).join("\n"), 500),
+            agent: isDirectChatProvider(provider) ? directChatProviderLabel(provider) : null,
+            receipt: taskReceipt(attempt, !!attempt?.["signal"]) });
+        }
+        const note = store.handle.prepare(`SELECT s.note, s.delivered_at, r.outcome, r.reason, r.provider FROM task_steer s
+          LEFT JOIN run r ON r.id=s.attached_run AND r.task_ref=s.task_ref
+          WHERE s.task_ref=? AND s.author=? AND s.authorship_state='verified' AND s.superseded_at IS NULL
+          ORDER BY s.id DESC LIMIT 1`).get(ref, principal.accountName);
+        if (note) messages.push({ answer: false, text: phoneChatText(String(note["note"]), 500),
+          agent: isDirectChatProvider(note["provider"]) ? directChatProviderLabel(note["provider"]) : null,
+          receipt: note["delivered_at"] ? taskReceipt(note, true) : "sent" });
+      }
       // Live steering availability for the current running attempt (display only; task.steer re-proves it).
       const steer = cards.liveRun === null ? null : (() => {
         const cap = steerCapabilityOf(store, cards.liveRun, now);
@@ -410,7 +469,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       })();
       familyInView(params);
       // `passkey`, `finish`, `question`, and `steer` are the phone's own additions (not the Engine API's).
-      return { ...checkEngineResponse("stepCards", cards), passkey, finish, question, steer };
+      return { ...checkEngineResponse("stepCards", cards), passkey, finish, question, steer, ...(messages.length ? { messages } : {}) };
     }),
 
     taskDiff: (principal, params) => asDevice(principal, () => {
@@ -566,9 +625,20 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         const repo = run === null ? null : runtime.taskRepoOf(run.taskRef);
         return run !== null && repo !== null && runtime.runVisible(run) && runtime.visible(repo) && store.accountCanAccess(principal.accountName, repo);
       });
+      const signals = store.handle.prepare(`SELECT j.value AS run, a.kind, a.at,
+        c.created_at AS checkpoint, substr(c.snapshot_json,1,8193) AS snapshot
+        FROM json_each(?) j LEFT JOIN run_activity a ON a.run=j.value LEFT JOIN run_checkpoint c
+        ON c.id=(SELECT id FROM run_checkpoint WHERE run=j.value ORDER BY id DESC LIMIT 1)`).all(JSON.stringify(shown.map(tile => tile.runId)));
+      const activity = new Map(signals.map(row => {
+        const checkpoint = String(row["checkpoint"] ?? ""), at = String(row["at"] ?? "");
+        const kind = checkpoint > at ? "progress" : String(row["kind"]);
+        return [row["run"], { stepStates: checkpointStates(row["snapshot"]), signalAt: (checkpoint > at ? checkpoint : at) || null,
+          activity: Object.hasOwn(ACTIVITY_WORDS, kind) ? ACTIVITY_WORDS[kind] : null }];
+      }));
       return {
         version: ENGINE_API_VERSION,
         tiles: shown.map(tile => ({
+          ...activity.get(tile.runId),
           runId: tile.runId,
           taskId: tile.taskId,
           role: tile.role,
@@ -729,7 +799,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
       }
       if (!stands(principal)) return { ok: false, code: "standing_revoked", message: "This iPhone is no longer paired." };
       let joined: { close: () => void } | null = null, ended = false;
-      const device: LiveDevice = { name: principal.accountName, stands: () => stands(principal), as: read => inContext(principal, read) };
+      const device: LiveDevice = { threads: () => directThreadRoom(runtime, principal), name: principal.accountName, stands: () => stands(principal), as: read => inContext(principal, read) };
       const result = deps.joinLive(principal, device, rooms as string[], record => {
         if (!ended) emit(Buffer.from(JSON.stringify(record), "utf8"));
       }, () => {

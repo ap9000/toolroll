@@ -17,6 +17,7 @@ struct TaskDetailView: View {
     @State private var finishItem: FinishSheetItem?
     @State private var answerNote = ""
     @State private var decisionNote = ""
+    @State private var changingPlan = false
     @State private var approvedFlash = false
     @State private var doneToast = "Approved"
     @State private var confirmIrreversibleOption: StepQuestion.Option?
@@ -111,6 +112,15 @@ struct TaskDetailView: View {
                         StaleDataBanner(lastUpdated: appState.lastUpdated)
                     }
 
+                    if let run = steps.value?.liveRun, let tile = appState.threadTile(run: run), tile.isActive {
+                        if let states = tile.stepStates, !states.isEmpty {
+                            ReportedSteps(steps: states.map { ThreadStep(title: nil, state: $0) }, active: !appState.isOffline)
+                        }
+                        if tile.signalAt != nil, let start = RelativeTime.date(tile.startedAt) {
+                            Text("Started \(start, style: .relative) ago").font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    if let messages = steps.value?.messages { TaskMessages(messages: messages) }
                     bodyContent
                     if !pinTaskActions && sendBackTarget == nil && !writingRetry { dock(proxy: proxy) }
                 }
@@ -159,7 +169,7 @@ struct TaskDetailView: View {
         .discardingLinks()
         .navigationTitle(headerMeta)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden, for: .tabBar)
+        .toolbar(appState.leadChat.tab == .threads ? .visible : .hidden, for: .tabBar)
         .toolbar {
             if handoffURL != nil {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -171,6 +181,7 @@ struct TaskDetailView: View {
         }
         .task(id: "\(taskId)#\(appState.refreshTick)") {
             await appState.loadTask(taskId)
+            if steps.value?.liveRun != nil { await appState.loadLiveFleet() }
             if appState.passkeyStatus == nil {
                 await appState.refreshPasskeyStatus()
             }
@@ -412,7 +423,7 @@ struct TaskDetailView: View {
                 Text("Open \(moved.itemId)")
                     .font(.subheadline.weight(.medium))
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(ThemeButtonStyle(.secondary))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
@@ -654,7 +665,7 @@ struct TaskDetailView: View {
         }
 
         if !isDemoDone {
-            let more = Menu {
+            let more = CardMenu(label: "More choices") {
                 Button("Decline", systemImage: "xmark", role: .destructive) {
                     let note = decisionNote
                     Task {
@@ -671,16 +682,8 @@ struct TaskDetailView: View {
                     }
                 }
                 .accessibilityHint("Declines or stops this task")
-            } label: {
-                Image(systemName: "ellipsis.circle")
-                    .font(.title3)
-                    .foregroundStyle(ToolrollTheme.muted)
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.borderless)
             .disabled(appState.actionInFlight || !appState.canRunActions)
-            .accessibilityLabel("More choices")
             HStack(alignment: .bottom, spacing: 6) {
                 TextField("Anything to add?", text: $decisionNote, axis: .vertical)
                     .lineLimit(1...4)
@@ -694,9 +697,6 @@ struct TaskDetailView: View {
                     .accessibilityIdentifier("decision.note")
                     .accessibilityLabel("Anything to add?")
                     .accessibilityHint("Optional note sent with the button you press")
-                if !appState.isOffline && !needsPasskeySetup {
-                    more
-                }
             }
 
             if appState.isOffline {
@@ -722,13 +722,9 @@ struct TaskDetailView: View {
                         }
                     }
                 } label: {
-                    approveAndBuildLabel(recommended: decision.recommended == .approve, glyph: until == nil)
-                        .frame(maxWidth: .infinity)
-                        .themedProminentForeground()
+                    actionLabel("Approve and build", glyph: until == nil)
                 }
-                .buttonStyle(.borderedProminent)
-                .buttonBorderShape(.capsule)
-                .controlSize(.large)
+                .buttonStyle(ThemeButtonStyle(busy: appState.actionInFlight && !changingPlan))
                 .disabled(appState.actionInFlight || !appState.canRunActions)
                 .accessibilityLabel(decision.recommended == .approve ? "Approve and build, Recommended" : "Approve and build")
                 .accessibilityHint(approveCaption(alwaysAsks: alwaysAsks, unlocked: until != nil))
@@ -736,6 +732,8 @@ struct TaskDetailView: View {
                 let replan = Button("Change plan") {
                     let note = decisionNote
                     Task {
+                        changingPlan = true
+                        defer { changingPlan = false }
                         if await appState.planDifferently(taskId: taskId, cards: cards, note: note) {
                             decisionNote = ""
                             actionSuccessCount += 1
@@ -743,34 +741,13 @@ struct TaskDetailView: View {
                         }
                     }
                 }
-                .buttonStyle(.bordered)
-                .buttonBorderShape(.capsule)
-                .controlSize(.large)
-                .lineLimit(1)
-                .fixedSize()
+                .buttonStyle(ThemeButtonStyle(.secondary, busy: changingPlan))
                 .disabled(appState.actionInFlight || !appState.canRunActions)
                 .accessibilityHint("Sends the plan back to the planner with your note")
 
 
-                if dynamicTypeSize >= .xxLarge {
-                    VStack(spacing: 8) { approve; replan }
-                } else {
-                    HStack(spacing: 10) { replan; approve }
-                }
+                CardActionRow { approve; replan; more }
             }
-        }
-    }
-
-    @ViewBuilder
-    private func approveAndBuildLabel(recommended: Bool, glyph: Bool) -> some View {
-        if appState.actionInFlight {
-            ProgressView().tint(ToolrollTheme.muted)
-        } else {
-            HStack(spacing: 6) {
-                if glyph { Image(systemName: "faceid") }
-                Text("Approve and build").lineLimit(1)
-            }
-            .font(.body.weight(.semibold))
         }
     }
 
@@ -1749,7 +1726,7 @@ struct TaskDetailView: View {
 
             QuestionAnswers(question.options.map {
                 .init($0.id, $0.label, $0.consequence, recommended: $0.recommended, irreversible: !$0.reversible)
-            }) { id in
+            }, busy: appState.actionInFlight) { id in
                 guard let option = question.options.first(where: { $0.id == id }) else { return }
                 if option.reversible { sendAnswer(question, option: option, confirm: false) }
                 else { dismissKeyboard(); confirmIrreversibleOption = option }
@@ -1804,7 +1781,7 @@ struct TaskDetailView: View {
                 } label: {
                     actionLabel(until == nil ? "Resume with passkey" : "Resume", glyph: until == nil)
                 }
-                .modifier(PrimaryStyle(deliberate: false))
+                .buttonStyle(ThemeButtonStyle(busy: appState.actionInFlight))
                 .disabled(appState.actionInFlight || !appState.canRunActions)
                 caption("Picks up where the stopped attempt left off.")
             }
@@ -1814,10 +1791,9 @@ struct TaskDetailView: View {
                     if await appState.unholdTask(taskId: taskId, holdId: held.id) { actionSuccessCount += 1 }
                 }
             } label: {
-                if appState.actionInFlight { ProgressView().tint(ToolrollTheme.muted) }
-                else { Text("Release hold") }
+                Text("Release hold")
             }
-            .buttonStyle(SignalButtonStyle())
+            .buttonStyle(ThemeButtonStyle(busy: appState.actionInFlight))
             .disabled(appState.actionInFlight || !appState.canRunActions)
             caption("Lifts the hold so this task can return to the queue.")
         } else if let stopped = cards.planStopped {
@@ -1826,21 +1802,19 @@ struct TaskDetailView: View {
                     if await appState.planTaskAgain(taskId: taskId, incident: stopped.incident) { actionSuccessCount += 1 }
                 }
             } label: {
-                if appState.actionInFlight { ProgressView().tint(ToolrollTheme.muted) }
-                else { Text("Plan again") }
+                Text("Plan again")
             }
-            .buttonStyle(SignalButtonStyle())
+            .buttonStyle(ThemeButtonStyle(busy: appState.actionInFlight))
             .disabled(appState.actionInFlight || !appState.canRunActions)
             caption("Clears the planner stop and tries planning again.")
         } else if cards.retry != nil || cards.failure != nil {
-            HStack(spacing: 10) {
+            CardActionRow {
                 Button("With note") {
                     retryTarget = cards.retry
                     writingRetry = true
                 }
-                    .buttonStyle(OutlineButtonStyle())
-                    .frame(maxWidth: 132)
-                    .disabled(appState.actionInFlight || !appState.canRunActions)
+                .buttonStyle(ThemeButtonStyle(.secondary))
+                .disabled(appState.actionInFlight || !appState.canRunActions)
                 Button {
                     Task {
                         if await appState.requeueTask(taskId: taskId, run: cards.retry?.run, digest: cards.retry?.digest, note: nil) {
@@ -1848,10 +1822,9 @@ struct TaskDetailView: View {
                         }
                     }
                 } label: {
-                    if appState.actionInFlight { ProgressView().tint(ToolrollTheme.muted) }
-                    else { Text("Retry build") }
+                    Text("Retry build")
                 }
-                .buttonStyle(SignalButtonStyle())
+                .buttonStyle(ThemeButtonStyle(busy: appState.actionInFlight))
                 .disabled(appState.actionInFlight || !appState.canRunActions)
             }
             .fixedSize(horizontal: false, vertical: true)
@@ -1958,7 +1931,7 @@ struct TaskDetailView: View {
                 } label: {
                     actionLabel(ReleaseApprovalCopy.action, glyph: true)
                 }
-                .modifier(PrimaryStyle(deliberate: true))
+                .buttonStyle(ThemeButtonStyle(busy: appState.actionInFlight))
                 .disabled(appState.actionInFlight || !appState.canRunActions)
                 caption(AlwaysAsksReason.release.caption)
             }
@@ -1994,7 +1967,7 @@ struct TaskDetailView: View {
                         glyph: until == nil
                     )
                 }
-                .modifier(PrimaryStyle(deliberate: alwaysAsks != nil))
+                .buttonStyle(ThemeButtonStyle(busy: appState.actionInFlight))
                 .disabled(appState.actionInFlight || !appState.canRunActions)
                 if notice?.kind != .changed {
                     caption(approveCaption(alwaysAsks: alwaysAsks, unlocked: until != nil))
@@ -2025,20 +1998,17 @@ struct TaskDetailView: View {
         // No passkey yet: say how to finish instead of an Accept that would fail.
         let setupFirst = !isDemoDone && steps.value?.review != nil && !cannotAccept && !appState.isOffline && needsPasskeySetup
         if setupFirst { ApprovalsNeedPasskeyCard(appState: appState) }
-        let stacked = dynamicTypeSize >= .xLarge || alwaysAsks != nil
-        let layout = stacked ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
-        layout {
+        CardActionRow(stacked: dynamicTypeSize >= .xLarge || alwaysAsks != nil) {
             Group {
                 if let first = firstFileRoute {
                     Button("Review diff") { openRoute(.diff(first)) }
-                        .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.large)
+                        .buttonStyle(ThemeButtonStyle(.secondary))
                 } else {
                     Button("Review diff") { jumpToChanges(proxy) }
-                        .buttonStyle(.bordered).buttonBorderShape(.capsule).controlSize(.large)
+                        .buttonStyle(ThemeButtonStyle(.secondary))
                         .disabled(diff.value?.files.isEmpty ?? true)
                 }
             }
-            .frame(maxWidth: stacked || isDemoDone || steps.value?.review == nil || setupFirst ? .infinity : 150)
             if isDemoDone || setupFirst {
                 EmptyView()
             } else if let review = steps.value?.review {
@@ -2064,13 +2034,8 @@ struct TaskDetailView: View {
                         }
                     } label: {
                         actionLabel(alwaysAsks != nil ? "Accept with passkey" : "Accept result", glyph: until == nil)
-                            .font(.body.weight(.semibold))
-                            .frame(maxWidth: .infinity)
-                            .themedProminentForeground()
                     }
-                    .buttonStyle(.borderedProminent)
-                    .buttonBorderShape(.capsule)
-                    .controlSize(.large)
+                    .buttonStyle(ThemeButtonStyle(busy: appState.actionInFlight))
                     .disabled(appState.actionInFlight || !appState.canRunActions)
                 }
             }
@@ -2091,7 +2056,7 @@ struct TaskDetailView: View {
                 }
                 Spacer(minLength: 0)
                 if (canSendBack && steps.value?.review != nil && !cannotAccept) || prOffer != nil {
-                    Menu {
+                    CardMenu(label: "More choices") {
                         if canSendBack, !cannotAccept, let review = steps.value?.review {
                             Button("Send back", systemImage: "arrow.uturn.backward") {
                                 sendBackTarget = SendBackTarget(run: review.run, source: review.source)
@@ -2103,16 +2068,8 @@ struct TaskDetailView: View {
                                 dismissKeyboard(); finishItem = FinishSheetItem(request: prOffer.1)
                             }
                         }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                            .font(.title3)
-                            .foregroundStyle(ToolrollTheme.muted)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.borderless)
                     .disabled(appState.actionInFlight || !appState.canRunActions)
-                    .accessibilityLabel("More choices")
                 }
             }
         }
@@ -2121,23 +2078,16 @@ struct TaskDetailView: View {
     /// The act for a result that can't be accepted: the main one when its checks failed, quiet while they run or wait.
     @ViewBuilder
     private func sendBackButton(_ review: StepReview) -> some View {
-        let button = Button {
+        Button {
             sendBackTarget = SendBackTarget(run: review.run, source: review.source)
         } label: {
             Text(review.checksFailed ? "Send back to fix" : "Send back")
                 .font(.body.weight(.semibold))
                 .frame(maxWidth: .infinity)
-                .modifier(SendBackForeground(prominent: review.checksFailed))
         }
-        .buttonBorderShape(.capsule)
-        .controlSize(.large)
+        .buttonStyle(ThemeButtonStyle(review.checksFailed ? .primary : .secondary))
         .disabled(appState.actionInFlight || !appState.canRunActions)
         .accessibilityHint("Sends this result back with your note, as one revision")
-        if review.checksFailed {
-            button.buttonStyle(.borderedProminent)
-        } else {
-            button.buttonStyle(.bordered)
-        }
     }
 
     /// Send back goes to a Mac that takes it (work.v1), never offline; the demo refuses it in plain words when sent.
@@ -2209,9 +2159,7 @@ struct TaskDetailView: View {
 
     @ViewBuilder
     private func actionLabel(_ text: String, glyph: Bool) -> some View {
-        if appState.actionInFlight {
-            ProgressView().tint(ToolrollTheme.muted)
-        } else if glyph {
+        if glyph {
             Label(text, systemImage: "faceid").fixedSize(horizontal: false, vertical: true)
         } else {
             Text(text).fixedSize(horizontal: false, vertical: true)
@@ -2297,19 +2245,6 @@ struct TaskDetailView: View {
 
     private func projectName(_ path: String) -> String {
         (path as NSString).lastPathComponent
-    }
-}
-
-/// Ink fill for routine acts; an ink outline for acts that always ask for the passkey.
-private struct PrimaryStyle: ViewModifier {
-    let deliberate: Bool
-
-    func body(content: Content) -> some View {
-        if deliberate {
-            content.buttonStyle(DeliberateButtonStyle())
-        } else {
-            content.buttonStyle(SignalButtonStyle())
-        }
     }
 }
 
@@ -2530,7 +2465,7 @@ private struct ExceptionAcceptSheet: View {
                     } label: {
                         Label("Accept with passkey", systemImage: "faceid")
                     }
-                    .buttonStyle(DeliberateButtonStyle())
+                    .buttonStyle(DeliberateButtonStyle(busy: inFlight))
                     .disabled(trimmed.isEmpty || inFlight)
                     Text(trimmed.isEmpty
                          ? "Write why it's OK to accept first. Always asks for your passkey."
@@ -2913,15 +2848,6 @@ private struct ResultSummaryText: View {
                     .accessibilityHint(open ? "Shortens the summary" : "Shows the whole summary")
             }
         }
-    }
-}
-
-private struct SendBackForeground: ViewModifier {
-    let prominent: Bool
-
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if prominent { content.themedProminentForeground() } else { content }
     }
 }
 

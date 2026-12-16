@@ -24,14 +24,16 @@ public struct QuestionAnswers: View {
 
     let options: [Option]
     let note: Binding<String>?
+    let busy: Bool
     let save: (String) -> Void
     @State private var selected: String?
     @State private var closed = false
     @FocusState private var focused: Bool
 
-    public init(_ options: [Option], note: Binding<String>? = nil, save: @escaping (String) -> Void) {
+    public init(_ options: [Option], note: Binding<String>? = nil, busy: Bool = false, save: @escaping (String) -> Void) {
         self.options = options
         self.note = note
+        self.busy = busy
         self.save = save
     }
 
@@ -90,7 +92,7 @@ public struct QuestionAnswers: View {
             Button(choice?.open == true ? "Open question" : choice?.irreversible == true ? "Review answer" : "Save & next") {
                 if let choice { save(choice.id) }
             }
-            .buttonStyle(.borderedProminent)
+            .buttonStyle(ThemeButtonStyle(busy: busy))
             .disabled(choice == nil)
             .accessibilityIdentifier("question.submit")
         }

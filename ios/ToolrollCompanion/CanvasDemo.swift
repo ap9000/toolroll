@@ -79,7 +79,7 @@ struct DemoCanvasSource: CanvasDataSource {
     }
 
     private static let appScreens: [Mock] = [
-        Mock(id: "app:ios/inbox", title: "Work · needs you", lines: ["Approve plan", "Refresh auth tokens", "Review result", "Frame limits"], web: false),
+        Mock(id: "app:ios/inbox", title: "For you · needs you", lines: ["Approve plan", "Refresh auth tokens", "Review result", "Frame limits"], web: false),
         Mock(id: "app:ios/task-decide", title: "Task · needs you", lines: ["Refresh auth tokens", "Plan · 3 steps", "Approve"], web: false),
         Mock(id: "app:ios/live", title: "Live watch", lines: ["Building", "npm test", "41 passed"], web: false),
         Mock(id: "app:ios/settings", title: "Settings", lines: ["Paired Mac", "Passkey approvals", "Appearance"], web: false),
@@ -203,7 +203,7 @@ enum DemoCanvasPainter {
                 context.fill(CGRect(x: 0, y: 0, width: 110, height: size.height))
                 line.setFill()
                 context.fill(CGRect(x: 110, y: 0, width: 1, height: size.height))
-                for (index, word) in ["Work", "Flows", "Agents", "Settings"].enumerated() {
+                for (index, word) in ["For you", "Lead", "Threads", "Roadmap"].enumerated() {
                     (word as NSString).draw(at: CGPoint(x: 16, y: 22 + CGFloat(index) * 20), withAttributes: [.font: bodyFont, .foregroundColor: index == 0 ? ink : muted])
                 }
                 x = 130

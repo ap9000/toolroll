@@ -249,13 +249,9 @@ struct UpdateSheet: View {
             Button {
                 Task { await appState.performUpdateAction(action, forMac: targetMacID) }
             } label: {
-                if appState.actionInFlight {
-                    ProgressView().tint(appearance.onSignal)
-                } else {
-                    label
-                }
+                label
             }
-            .buttonStyle(SignalButtonStyle())
+            .buttonStyle(SignalButtonStyle(busy: appState.actionInFlight))
             .disabled(!isTargetMacActive || appState.actionInFlight || !appState.canRunActions)
             .accessibilityLabel(action.title)
         } else {

@@ -1,5 +1,6 @@
 import Foundation
 import ToolrollShared
+import struct ToolrollSharedUI.ButtonTheme
 
 public struct CustomThemePalette: Sendable, Equatable, Identifiable {
     public var id: String { name }
@@ -20,6 +21,7 @@ public struct CustomThemePalette: Sendable, Equatable, Identifiable {
     public var success: String?
     public var warning: String?
     public var danger: String?
+    public var buttons = ButtonTheme()
 
     public init(
         name: String,
@@ -133,6 +135,7 @@ public struct WorkspaceAppearanceConfig: Sendable, Equatable {
             if let v = ov.live { merged.live = v }
             if let v = ov.success { merged.success = v }
             if let v = ov.warning { merged.warning = v }
+            merged.buttons.merge(ov.buttons)
             if let v = ov.danger { merged.danger = v }
         }
         return merged
@@ -316,7 +319,7 @@ public enum WorkspaceThemeStore {
         case "success", "ok", "green": pal.success = value
         case "warning", "warn", "amber": pal.warning = value
         case "danger", "error", "red": pal.danger = value
-        default: break
+        default: pal.buttons.set(key, value)
         }
     }
 

@@ -12,7 +12,7 @@ expression: shown
 " │ ✓ OpenCode                           Install  npm install -g @google/gemini-cli   Install  i                       │ "
 " │                                      Sign in  gemini                                                               │ "
 " │ Needs sign-╭ Install ─────────────────────────────────────────────────────────────────────────────────╮th gemini   │ "
-" │ ! Codex    │                                                                                          │mini <      │ "
+" │ ? Codex    │                                                                                          │mini <      │ "
 " │            │ Install Gemini CLI? This runs:                                                           │).          │ "
 " │ Not install│                                                                                          │finish in   │ "
 " │ – Gemini CL│   npm install -g @google/gemini-cli                                                      │            │ "

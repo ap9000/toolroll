@@ -137,6 +137,13 @@ public enum ChatRole: String, Codable, Equatable, Sendable {
 
 /// One of the lead's proposals; allowlisted reversible cards can be confirmed inline on `chat.cards.v1` Macs.
 public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
+    public struct Display: Codable, Equatable, Sendable {
+        public let context: String?
+        public let title: String
+        public let lines: [String]
+        public let stop: Bool?
+    }
+    public let display: Display?
     public let direct: DirectCard?
     public var showsTapRefusal: Bool { state == "pending" || (state == "confirming" && direct != nil) }
     public let id: Int
@@ -162,6 +169,7 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
     public init(id: Int, kind: String, label: String, state: String, lines: [String] = [], said: String? = nil,
                 note: String? = nil, task: String? = nil, truncated: Bool = false, canConfirm: Bool = false, actionLabel: String? = nil,
                 approval: PhoneApprovalAct? = nil, needsUnlock: Bool = false) {
+        self.display = nil
         self.direct = nil
         self.approval = truncated ? nil : approval
         self.needsUnlock = !truncated && needsUnlock
@@ -178,7 +186,7 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
         self.actionLabel = truncated ? nil : actionLabel
     }
 
-    private enum CodingKeys: String, CodingKey { case id, kind, label, state, lines, said, note, task, truncated, canConfirm, actionLabel, act, unlock, direct }
+    private enum CodingKeys: String, CodingKey { case id, kind, label, state, lines, said, note, task, truncated, canConfirm, actionLabel, act, unlock, direct, display }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -192,6 +200,7 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
         task = try? c.decodeIfPresent(String.self, forKey: .task)
         let isTruncated = (try? c.decodeIfPresent(Bool.self, forKey: .truncated)) ?? false
         truncated = isTruncated
+        display = isTruncated ? nil : try? c.decodeIfPresent(Display.self, forKey: .display)
         direct = isTruncated ? nil : try c.decodeIfPresent(DirectCard.self, forKey: .direct)
         canConfirm = isTruncated ? false : ((try? c.decodeIfPresent(Bool.self, forKey: .canConfirm)) ?? false)
         actionLabel = isTruncated ? nil : (try? c.decodeIfPresent(String.self, forKey: .actionLabel))
@@ -206,6 +215,7 @@ public struct PhoneChatCard: Codable, Equatable, Sendable, Identifiable {
         try c.encode(lines, forKey: .lines); try c.encodeIfPresent(said, forKey: .said); try c.encodeIfPresent(note, forKey: .note)
         try c.encodeIfPresent(task, forKey: .task); try c.encode(truncated, forKey: .truncated); try c.encode(canConfirm, forKey: .canConfirm)
         try c.encodeIfPresent(actionLabel, forKey: .actionLabel); try c.encodeIfPresent(approval, forKey: .act)
+        try c.encodeIfPresent(display, forKey: .display)
         try c.encodeIfPresent(direct, forKey: .direct)
         if needsUnlock { try c.encode(true, forKey: .unlock) }
     }

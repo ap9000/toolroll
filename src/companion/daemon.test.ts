@@ -210,7 +210,7 @@ describe("lead chat routes (ADR 0006)", () => {
     const { engine, pair } = engineOf({}, { directChat: { card: () => null, replyStatus: () => ({}), call: async (p, method) => ({ kind: p.kind, method }) } });
     const phone = await pair();
     const s = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
-    expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: ["chat.direct.v1"] } });
+    expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: ["chat.direct.v1", "threads.live.v1"] } });
     for (const operation of ["start", "list", "read", "stop", "send", "diff"]) {
       const method = "chat.direct." + operation;
       expect(await s.call(method)).toMatchObject({ ok: true, result: { kind: "paired-device", method } });

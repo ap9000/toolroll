@@ -183,10 +183,12 @@ public enum ToolrollPalette {
     }
 
     nonisolated static func applying(_ custom: CustomThemePalette, to base: ThemeColors) -> ThemeColors {
-        base.withSurfaces(window: themed(custom, \.ground, base.surfaceWindow),
+        var colors = base.withSurfaces(window: themed(custom, \.ground, base.surfaceWindow),
                           cell: themed(custom, \.paper, base.surfaceCell),
                           raised: themed(custom, \.raised, base.surfaceRaised),
                           field: themed(custom, \.fill, base.surfaceField))
+        colors.buttons.merge(custom.buttons)
+        return colors
     }
 
     private static var theme: ToolrollSharedUI.Theme {
@@ -251,6 +253,7 @@ public enum ToolrollPalette {
 extension View {
     func workspaceTheme() -> some View {
         environment(\.toolrollThemeColors, ToolrollPalette.colors)
+            .environment(\.toolrollButtonAccent, ToolrollPalette.signal)
             .environment(\.toolrollThemedSurfaces, ToolrollPalette.isThemed)
             .environment(\.toolrollSecondary, ToolrollPalette.muted)
     }
@@ -336,7 +339,7 @@ public enum KitButtonVariant {
     case danger
 }
 
-public struct KitButtonStyle: ButtonStyle {
+public struct KitButtonStyle: PrimitiveButtonStyle {
     public let variant: KitButtonVariant
     public let compact: Bool
 
@@ -346,53 +349,8 @@ public struct KitButtonStyle: ButtonStyle {
     }
 
     public func makeBody(configuration: Configuration) -> some View {
-        KitButtonBody(configuration: configuration, variant: variant, compact: compact)
-    }
-}
-
-private struct KitButtonBody: View {
-    @Environment(\.isEnabled) private var isEnabled
-    @State private var isHovered: Bool = false
-    let configuration: ButtonStyleConfiguration
-    let variant: KitButtonVariant
-    let compact: Bool
-
-    var body: some View {
-        configuration.label
-            .lineLimit(1)
-            .fixedSize(horizontal: true, vertical: false)
-            .font(.system(size: compact ? 11.5 : 12.5, weight: variant == .primary ? .semibold : .medium))
-            .padding(.horizontal, compact ? 9 : 12)
-            .padding(.vertical, compact ? 4.5 : 6)
-            .foregroundStyle(foreground)
-            .background(background, in: RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous))
-            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.radiusSm, style: .continuous))
-            .opacity(isEnabled ? (configuration.isPressed ? 0.85 : 1.0) : 0.36)
-            .onHover { hovering in
-                isHovered = hovering
-            }
-    }
-
-    private var foreground: Color {
-        switch variant {
-        case .primary: return ToolrollPalette.onSignal
-        case .ghost: return ToolrollPalette.ink
-        case .danger: return ToolrollPalette.danger
-        }
-    }
-
-    private var background: Color {
-        switch variant {
-        case .primary:
-            if configuration.isPressed { return ToolrollPalette.signal.opacity(0.85) }
-            if isHovered && isEnabled { return ToolrollPalette.signal.opacity(0.92) }
-            return ToolrollPalette.signal
-        case .ghost:
-            if configuration.isPressed { return ToolrollPalette.selection }
-            return ToolrollPalette.ink.opacity(isHovered && isEnabled ? 0.14 : 0.09)
-        case .danger:
-            return configuration.isPressed ? ToolrollPalette.danger.opacity(0.18) : ToolrollPalette.danger.opacity(isHovered && isEnabled ? 0.13 : 0.08)
-        }
+        Button(configuration).buttonStyle(ThemeButtonStyle(
+            variant == .primary ? .primary : variant == .danger ? .stop : .secondary, compact: compact))
     }
 }
 

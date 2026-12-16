@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import ToolrollShared
 @testable import ToolrollCompanionCore
 
 // MARK: - device.hello features
@@ -567,6 +568,15 @@ func directCardDecoding() throws {
     let held = try decode(#"{"id":7,"state":"confirmed","direct":{"reply":true,"held":true,"threadId":"chat"}}"#)
     #expect(held.direct?.held == true && held.direct?.queued != true)
     #expect(!held.showsTapRefusal)
+    #expect(held.direct?.queueState == "Held")
+    let queued = try decode(#"{"id":7,"state":"confirmed","note":"Queued on Mac","direct":{"reply":true,"queued":true,"threadId":"chat"}}"#)
+    #expect(queued.direct?.message == nil && queued.direct?.queueState == "Waiting" && queued.note == "Queued on Mac")
+    #expect(queued.direct?.awaitingReceipt == true)
+    for state in ["sent", "received", "held", "used", "failed", "stopped"] {
+        let card = try decode(#"{"id":7,"state":"confirmed","direct":{"reply":true,"receipt":"\#(state)","threadId":"chat"}}"#)
+        #expect(card.direct?.awaitingReceipt == ["sent", "received", "held"].contains(state))
+        #expect(ThreadReceipt.words(state, agent: "Codex") != nil)
+    }
     let key = DirectChat.cardKey(7, stamp: "saved")
     #expect(UUID(uuidString: key) != nil)
     #expect(DirectChat.cardKey(7, stamp: "saved") == key)
@@ -598,6 +608,10 @@ func directCardDecoding() throws {
                                 update: { _ in }, wait: { visible = false })
     #expect(reads == 1)
 
+    try await DirectChat.follow(pushed: true, visible: { true }, read: { _ in reads += 1; return try read(true) },
+                                update: { _ in }, wait: { Issue.record("A live stream must replace polling") })
+    #expect(reads == 2)
+
     var attempts = 0
     updates = []
     try await DirectChat.follow(visible: { true }, read: { _ in
@@ -615,4 +629,97 @@ func directCardDecoding() throws {
             throw CompanionRPCError(code: "not_allowed", message: "No")
         }, update: { _ in }, wait: {})
     }
+}
+
+@Test("Thread progress keeps reported positions, drops stale plans and ages locally")
+func threadFacts() throws {
+    func card(_ live: String) throws -> ThreadCard {
+        let json = #"{"id":"test","agent":"Codex","title":"Check totals","project":"Shop","changed":0,"readOnly":false,"live":\#(live)}"#
+        return try ThreadCard(JSONDecoder().decode(DirectChatSummary.self, from: Data(json.utf8)))
+    }
+    let working = try card(#"{"state":"running","signalAt":"2026-03-14T01:02:03.000Z","steps":[{"state":"completed"},{"state":"in_progress"}]}"#)
+    let start = try #require(working.signal)
+    #expect(working.steps.allSatisfy { $0.title == nil })
+    #expect(working.summary == "Codex, step 2 of 2")
+    let waiting = try card(#"{"state":"running","startedAt":"2026-03-14T00:02:03Z","signalAt":null}"#)
+    #expect(waiting.summary == "Waiting for Codex")
+    #expect(waiting.age(at: start) == nil && !waiting.quiet(at: start))
+    let stopped = try card(#"{"state":"stopped","problem":null,"steps":[{"state":"in_progress"}]}"#)
+    #expect(stopped.steps.isEmpty && stopped.activity == nil && stopped.age(at: start) == nil)
+    #expect(working.status.group == .busy)
+    #expect(working.steps.map(\.state) == ["completed", "in_progress"])
+    #expect(working.age(at: start.addingTimeInterval(-1)) == nil)
+    #expect(!working.quiet(at: start.addingTimeInterval(299)))
+    #expect(working.quiet(at: start.addingTimeInterval(300)))
+    let active = try card(#"{"state":"running","activity":"Reading a file"}"#)
+    #expect(active.steps.isEmpty && active.signal == nil)
+    let held = try card(#"{"state":"held","steps":[{"state":"in_progress"}]}"#)
+    #expect(held.status.group == .waiting && held.steps.isEmpty)
+    #expect(try card(#"{"state":"completed"}"#).status.group == .finished)
+    #expect(ThreadReceipt.words("unknown", agent: "Codex") == nil)
+}
+
+@Test("A stopped receipt is neutral unless the Mac reported a real problem")
+func directStoppedTurn() throws {
+    func turn(_ extra: String) throws -> DirectTurn {
+        let json = #"{"id":1,"prompt":"Check totals","reply":"","status":"stopped","truncated":false,\#(extra)}"#
+        return try JSONDecoder().decode(DirectTurn.self, from: Data(json.utf8))
+    }
+    #expect(try turn(#""receipt":"stopped","problem":null"#).stoppedByUser)
+    #expect(try turn(#""problem":"Stopped""#).stoppedByUser)
+    #expect(try !turn(#""receipt":"stopped","problem":"The agent reached its spending limit.""#).stoppedByUser)
+}
+
+@Test("A task's start is not a signal, and the fleet can already have a question or outcome")
+func taskThreadFacts() throws {
+    let row = WorkRow(id: "t", title: "Export", href: "/t/t", age: "", status: .init(label: "Running", tone: .live, token: "running"),
+                      word: .init(word: "Running", tone: .live), group: .building, rank: 1)
+    let start = "2026-03-14T01:02:03Z"
+    let now = try #require(RelativeTime.date(start)).addingTimeInterval(600)
+    func card(_ state: String, why: String? = nil, signal: String? = nil, steps: [String]? = nil) -> ThreadCard {
+        ThreadCard(row, tile: LiveFleetTile(runId: 1, taskId: "t", provider: "codex", state: state,
+                                           startedAt: start, why: why, stepStates: steps, signalAt: signal))
+    }
+    let old = card("working")
+    #expect(old.status == .working && old.signal == nil && old.age(at: now) == nil && !old.quiet(at: now))
+    #expect(card("working", signal: start).quiet(at: now))
+    let question = card("needs-you", why: "question", signal: start, steps: ["in_progress"])
+    #expect(question.status == .asking && question.steps.isEmpty && question.age(at: now) == nil)
+    for (state, expected) in [("failed", ThreadStatus.stuck), ("stopped", .stuck), ("done", .fine), ("parked", .waiting)] {
+        let ended = card(state, signal: start, steps: ["in_progress"])
+        #expect(ended.status == expected && ended.steps.isEmpty && ended.age(at: now) == nil)
+    }
+}
+
+@Test("A thread push has the same strict route and room budget as a link")
+func threadLinks() {
+    let id = String(repeating: "b", count: 32)
+    let route = CompanionSystemRoute.direct(id)
+    #expect(CompanionSystemRoute(url: route.url) == route)
+    #expect(CompanionPushWithdrawal.route(from: ["url": route.url.absoluteString]) == route)
+    #expect(CompanionPushWithdrawal.route(from: ["url": "/direct-chats/" + id]) == route)
+    for invalid in [id + "/extra", id + "?draft=go", "../" + id, id.uppercased(), ""] {
+        #expect(CompanionPushWithdrawal.route(from: ["url": "/direct-chats/" + invalid]) == .needsYou)
+    }
+    let rooms = LiveEventsPolicy.rooms(task: "one", runs: [1, 2, 3, 4], chat: true, threads: true, roadmap: true, updates: true)
+    #expect(rooms.count == LiveEventsPolicy.maxRooms && rooms.contains("threads"))
+    #expect(!LiveEventsPolicy.rooms(task: nil, chat: false).contains("threads"))
+    #expect(LiveEventsPolicy.refresh(for: .gone(room: "threads")) == .threads(pushed: false))
+}
+
+@Test("Optional phone card facts survive a cache round trip without changing the action or rescuing a cut card")
+func phoneCardDisplay() throws {
+    func decode(_ extra: String) throws -> PhoneChatCard {
+        let json = #"{"id":2,"lines":["Original terms"],"canConfirm":true,"actionLabel":"Stop task"\#(extra)}"#
+        return try JSONDecoder().decode(PhoneChatCard.self, from: Data(json.utf8))
+    }
+    let legacy = try decode("")
+    #expect(legacy.display == nil && legacy.canConfirm)
+    let display = #","display":{"title":"Export totals","lines":["Checks off","May touch footer.ts"],"stop":true}"#
+    let card = try decode(display)
+    let saved = try JSONDecoder().decode(PhoneChatCard.self, from: JSONEncoder().encode(card))
+    #expect(saved.display?.lines == ["Checks off", "May touch footer.ts"])
+    #expect(saved.lines == legacy.lines && saved.actionLabel == legacy.actionLabel && saved.canConfirm)
+    let cut = try decode(display + #","truncated":true"#)
+    #expect(cut.display == nil && !cut.canConfirm && cut.actionLabel == nil)
 }

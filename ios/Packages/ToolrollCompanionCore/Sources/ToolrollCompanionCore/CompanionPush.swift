@@ -120,6 +120,18 @@ public enum CompanionPushWithdrawal {
         if let rawUrl = userInfo["url"] as? String, let taskId = CompanionTaskId.fromHref(rawUrl) {
             return .task(taskId)
         }
+        if let raw = userInfo["url"] as? String {
+            let prefix = "/direct-chats/"
+            if raw.hasPrefix(prefix) {
+                let id = String(raw.dropFirst(prefix.count))
+                if CompanionSystemRoute.validChat(id) { return .direct(id) }
+            } else if let url = URL(string: raw), let route = CompanionSystemRoute(url: url) {
+                switch route {
+                case .threads, .direct, .task: return route
+                default: break
+                }
+            }
+        }
         return .needsYou
     }
 }

@@ -11,6 +11,7 @@ import UniformTypeIdentifiers
 enum IPadSelection: Hashable {
     case task(String)
     case thread(ChatThread)
+    case threads
     case roadmap
     case deck
     case allMacs
@@ -106,7 +107,7 @@ struct IPadRootView: View {
     var body: some View {
         NavigationSplitView(columnVisibility: $columns) {
             IPadSidebar(
-                appState: appState, chat: chat, selection: $selection, filter: $filter,
+                appState: appState, chat: chat, selection: Binding(get: { selection }, set: { if let next = $0 { select(next) } }), filter: $filter,
                 newTask: { dismissKeyboard(); showNewTask = true }, canvas: { showCanvas = true }, browser: { showBrowser = true }, settings: { dismissKeyboard(); showSettings = true },
                 jump: { showJump = true }, pairAnother: { dismissKeyboard(); showScanner = true }, pairAgain: { dismissKeyboard(); showScanner = true },
                 remove: { confirmRemove = true },
@@ -162,9 +163,12 @@ struct IPadRootView: View {
         }
         .onChange(of: commands.generation) { _, _ in handle(commands.last) }
         .onChange(of: router.generation) { _, _ in takeRoutes() }
-        .onChange(of: chat.tab) { _, tab in
+        .modifier(ThreadUpdates(appState: appState, chat: chat, sidebar: true))
+        .onChange(of: chat.tab, initial: true) { _, tab in
             // Siri's "Ask the lead" and the Lead/Roadmap routes pick the tab on iPhone; here they open the view.
             if tab == .lead, !isThread { select(.thread(chat.thread)) }
+            if tab == .threads, selection != .threads { select(.threads) }
+            if tab == .work, selection == .threads { selection = nil }
             if tab == .roadmap, selection != .roadmap { select(.roadmap) }
         }
         .onChange(of: chat.thread) { _, thread in
@@ -192,6 +196,8 @@ struct IPadRootView: View {
     @ViewBuilder
     private var detail: some View {
         switch selection {
+        case .threads:
+            ThreadsView(app: appState, chat: chat, sidebar: true)
         case .thread:
             // The conversation keeps its own navigation; files dropped on it go into the composer.
             // A readable measure on a wide window; the paper runs edge to edge.
@@ -252,6 +258,8 @@ struct IPadRootView: View {
         path = []
         selection = next
         switch next {
+        case .threads:
+            chat.tab = .threads
         case .thread(let thread):
             if chat.thread != thread { chat.open(thread) }
             chat.tab = .lead
@@ -288,7 +296,7 @@ struct IPadRootView: View {
         let route = router.take {
             switch $0 {
             case .needsYou, .running, .task: return true
-            case .lead, .macTask, .roadmap, .roadmapPendingDraft, .roadmapItem, .macRoadmapItem, .updates, .macUpdates: return false
+            case .threads, .direct, .lead, .macTask, .roadmap, .roadmapPendingDraft, .roadmapItem, .macRoadmapItem, .updates, .macUpdates: return false
             }
         }.last
         switch route {
@@ -724,6 +732,11 @@ private struct IPadSidebar: View {
         VStack(alignment: .leading, spacing: 6) {
             SectionLabel("Lead").padding(.horizontal, 4)
             threadRow(.lead, title: "Lead", symbol: "bubble.left.and.bubble.right")
+            sidebarRow(selected: selection == .threads) { chat.showThreadList() } content: {
+                Label(Vocabulary.Phone.threads, systemImage: "bubble.left.and.bubble.right")
+                    .font(.subheadline.weight(.medium)).foregroundStyle(ToolrollTheme.ink)
+                Spacer(minLength: 0)
+            }
             ForEach(chat.recents) { recent in
                 threadRow(recent.thread, title: recent.title, symbol: "text.bubble")
             }
@@ -763,20 +776,15 @@ private struct IPadSidebar: View {
     // MARK: Terminal
 
     private var terminalCard: some View {
-        let copy: (title: String, body: String)
-        if case .refused(let reason) = appState.connection {
-            copy = CompanionConnectionPolicy.refusedMessage(reason: reason)
-        } else {
-            copy = CompanionConnectionPolicy.damagedMessage
-        }
+        let copy = appState.pairingFailure
         return VStack(alignment: .leading, spacing: 12) {
             Text(copy.title).font(.headline).foregroundStyle(ToolrollTheme.ink).accessibilityAddTraits(.isHeader)
             Text(copy.body).font(.callout).foregroundStyle(ToolrollTheme.body).fixedSize(horizontal: false, vertical: true)
-            Button("Pair again", action: pairAgain).buttonStyle(SignalButtonStyle(compact: true))
-            Button("Remove from this iPad", action: remove)
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(ToolrollTheme.danger)
-                .frame(maxWidth: .infinity, minHeight: 40)
+            CardActionRow(stacked: true) {
+                Button("Pair again", action: pairAgain)
+                Button("Remove from this iPad", action: remove)
+                    .buttonStyle(ThemeButtonStyle(.stop))
+            }
         }
         .padding(16)
         .card()

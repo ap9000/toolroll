@@ -12,7 +12,7 @@ expression: shown
 " │ ✓ OpenCode                           Sign in  claude auth login  [Sign in again  s]                                │ "
 " │                                      Note     Flexible threads (off for now) need `claude setup-token`.            │ "
 " │ Needs sign-in 1                                                                                                    │ "
-" │ ! Codex                              y copies every command to your terminal's scrollback. Toolroll never reads an │ "
+" │ ? Codex                              y copies every command to your terminal's scrollback. Toolroll never reads an │ "
 " │                                      agent's own sign-in.                                                          │ "
 " │ Not installed 6                                                                                                    │ "
 " │ – Gemini CLI                                                                                                       │ "

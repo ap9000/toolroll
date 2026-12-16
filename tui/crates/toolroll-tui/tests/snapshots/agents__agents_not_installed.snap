@@ -12,7 +12,7 @@ expression: shown
 " │ ✓ OpenCode                           Install  npm install -g @google/gemini-cli   Install  i                       │ "
 " │                                      Sign in  gemini                                                               │ "
 " │ Needs sign-in 1                      Key      Or run it on an API key: switch it with `toolroll keys auth gemini   │ "
-" │ ! Codex                                       api-key`, then pipe the key in with `toolroll keys set gemini <      │ "
+" │ ? Codex                                       api-key`, then pipe the key in with `toolroll keys set gemini <      │ "
 " │                                               key.txt` (or paste it in Settings → Agents in the browser).          │ "
 " │ Not installed 6                      Note     Its sign-in starts Gemini CLI: choose Login with Google, finish in   │ "
 " │ – Gemini CLI                                  the browser, then type /quit.                                        │ "

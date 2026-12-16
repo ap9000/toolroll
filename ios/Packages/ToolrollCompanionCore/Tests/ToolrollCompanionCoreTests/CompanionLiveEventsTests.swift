@@ -138,6 +138,34 @@ func goneRoomDroppedOnReopen() async throws {
     #expect(await asked.sets[1] == ["workspace", "agent:9"])
 }
 
+@Test("Losing threads restores polling while workspace stays up, then the next stream rejoins threads")
+func threadsRejoin() async throws {
+    let seen = Seen(), asked = Asked()
+    let first = AsyncThrowingStream<LiveRoomEvent, Error>.makeStream()
+    let second = AsyncThrowingStream<LiveRoomEvent, Error>.makeStream()
+    let rooms = LiveEventsPolicy.rooms(task: nil, chat: false, threads: true)
+    let loop = LiveEventsLoop(rooms: rooms, open: { rooms in
+        await asked.ask(rooms) == 1 ? first.stream : second.stream
+    }, delay: { _ in .zero }, onState: { await seen.state($0) }, onRefresh: { await seen.refresh($0) })
+    let running = Task { await loop.run() }
+    defer { running.cancel() }
+    first.continuation.yield(.change(room: "workspace"))
+    first.continuation.yield(.change(room: "threads"))
+    first.continuation.yield(.gone(room: "threads"))
+    first.continuation.yield(.change(room: "threads")) // A late frame cannot rejoin a dropped room.
+    first.continuation.yield(.change(room: "workspace"))
+    try await waitUntil("workspace still pushes", timeout: .seconds(2)) { await seen.refreshes.last == .work }
+    #expect(await seen.states == [true])
+    #expect(await seen.refreshes == [.threads(pushed: true), .threads(pushed: false), .work])
+    first.continuation.finish()
+    second.continuation.yield(.change(room: "workspace"))
+    try await waitUntil("workspace rejoined", timeout: .seconds(2)) { await seen.refreshes.count == 4 }
+    #expect(await asked.sets == [rooms, rooms])
+    #expect(await seen.refreshes.last == .work)
+    second.continuation.yield(.change(room: "threads"))
+    try await waitUntil("threads push again", timeout: .seconds(2)) { await seen.refreshes.last == .threads(pushed: true) }
+}
+
 @Test("an older Mac that refuses the whole set as not_found is asked again for only the workspace and chat")
 func notFoundFallsBack() async throws {
     let seen = Seen(), asked = Asked()

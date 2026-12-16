@@ -70,7 +70,7 @@ struct ToolrollWorkAttributes: ActivityAttributes {
 final class SystemRouter {
     static let shared = SystemRouter()
 
-    /// Routes not yet handled by the Work tab or the Lead tab, in order (bounded; drafts kept over navigation).
+    /// Routes the app hasn’t opened yet, in order (bounded; drafts kept over navigation).
     private(set) var pending = CompanionRouteQueue()
     /// The last route asked for, kept after it's handled (which tab to show).
     private(set) var latest: CompanionSystemRoute?
@@ -114,18 +114,20 @@ final class SystemRouter {
     }
 }
 
-/// The places "Open Toolroll" can land on (the Control Center control uses Needs you).
+/// The Control Center control opens For you.
 enum ToolrollPlace: String, AppEnum {
     case needsYou
     case running
     case lead
+    case threads
     case roadmap
 
     static let typeDisplayRepresentation: TypeDisplayRepresentation = "Toolroll place"
     static let caseDisplayRepresentations: [ToolrollPlace: DisplayRepresentation] = [
-        .needsYou: DisplayRepresentation(title: "Needs you", image: .init(systemName: "tray.full")),
+        .needsYou: DisplayRepresentation(title: "For you", image: .init(systemName: "tray.full")),
         .running: DisplayRepresentation(title: "Running", image: .init(systemName: "circle.dashed")),
         .lead: DisplayRepresentation(title: "Lead", image: .init(systemName: "bubble.left.and.bubble.right")),
+        .threads: DisplayRepresentation(title: "Threads", image: .init(systemName: "bubble.left.and.bubble.right")),
         .roadmap: DisplayRepresentation(title: "Roadmap", image: .init(systemName: "rectangle.split.3x1")),
     ]
 
@@ -134,6 +136,7 @@ enum ToolrollPlace: String, AppEnum {
         case .needsYou: return .needsYou
         case .running: return .running
         case .lead: return .lead(draft: nil)
+        case .threads: return .threads
         case .roadmap: return .roadmap(draft: nil)
         }
     }
@@ -142,7 +145,7 @@ enum ToolrollPlace: String, AppEnum {
 /// Opens the app on a place. In both targets so the Control Center control can run it; it only navigates.
 struct OpenToolrollIntent: OpenIntent {
     static let title: LocalizedStringResource = "Open Toolroll"
-    static let description = IntentDescription("Opens Toolroll on what needs you, what's running, or the Lead tab.")
+    static let description = IntentDescription("Opens For you, Running, Lead, Threads or Roadmap.")
 
     @Parameter(title: "Place", default: .needsYou)
     var target: ToolrollPlace

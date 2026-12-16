@@ -472,54 +472,18 @@ struct LiveWatchView: View {
 
             // Quick lifecycle controls: Pause/Resume alongside Stop.
             if phase == .watching || isPaused {
-                HStack(spacing: 8) {
-                    Button {
-                        Task { await togglePause() }
-                    } label: {
-                        HStack(spacing: 6) {
-                            if pauseInFlight {
-                                ProgressView().controlSize(.mini).tint(ToolrollTheme.terminalInk)
-                            } else {
-                                Image(systemName: isPaused ? "play.fill" : "pause.fill")
-                                    .font(.caption.weight(.semibold))
-                            }
-                            Text(isPaused ? "Resume" : "Pause")
-                                .font(.caption.weight(.semibold))
-                        }
-                        .foregroundStyle(ToolrollTheme.terminalInk)
-                        .padding(.horizontal, 12)
-                        .frame(minHeight: 34)
-                        .background(ToolrollTheme.terminalBg, in: Capsule())
-                        .overlay(Capsule().strokeBorder(ToolrollTheme.terminalBorder, lineWidth: 1))
+                CardActionRow {
+                    Button { Task { await togglePause() } } label: {
+                        Label(isPaused ? "Resume" : "Pause", systemImage: isPaused ? "play.fill" : "pause.fill")
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(ThemeButtonStyle(busy: pauseInFlight))
                     .disabled(pauseInFlight || !appState.canRunActions)
 
                     if appState.supportsWorkV2 && !stopRequested {
-                        Button {
-                            showStopConfirm = true
-                        } label: {
-                            HStack(spacing: 6) {
-                                if stopInFlight {
-                                    ProgressView().controlSize(.mini).tint(ToolrollTheme.terminalRed)
-                                } else {
-                                    Image(systemName: "stop.fill")
-                                        .font(.caption.weight(.semibold))
-                                }
-                                Text("Stop")
-                                    .font(.caption.weight(.semibold))
-                            }
-                            .foregroundStyle(ToolrollTheme.terminalRed)
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 34)
-                            .background(ToolrollTheme.terminalBg, in: Capsule())
-                            .overlay(Capsule().strokeBorder(ToolrollTheme.terminalRed.opacity(0.4), lineWidth: 1))
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(stopInFlight || !appState.canRunActions)
+                        Button { showStopConfirm = true } label: { Label("Stop", systemImage: "stop.fill") }
+                            .buttonStyle(ThemeButtonStyle(.stop, busy: stopInFlight))
+                            .disabled(stopInFlight || !appState.canRunActions)
                     }
-
-                    Spacer(minLength: 0)
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, controlFeedback == nil && steerFeedback == nil ? 6 : 0)
@@ -589,7 +553,7 @@ struct LiveWatchView: View {
         do {
             _ = try await appState.steerTask(taskId: taskId, run: run, note: note)
             steerDraft = ""
-            steerFeedback = (appState.usesDemoData ? "Demo note recorded." : "Delivered to run #\(run).", false)
+            steerFeedback = (appState.usesDemoData ? "Demo note recorded." : "Sent to your Mac", false)
         } catch {
             steerFeedback = ((error as? CompanionRPCError)?.message ?? loadFailureMessage(error), true)
         }

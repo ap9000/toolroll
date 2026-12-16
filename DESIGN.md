@@ -16,15 +16,23 @@ This is the design contract for Mac, iPhone, web and the Rust ratatui TUI. See [
 
 | Destination | Contents | Desktop route | Phone and terminal |
 |---|---|---|---|
-| Home | Needs you, Working, Done, then Roadmap and Archive | `/`, `/roadmap`, `/archive` | Home tab and the default list pane |
-| Library | Pages, Decks, Canvases, Reports, References, Files. Filter by project, kind, author, state or update time. | `/library` | Library tab and a searchable list with Open in editor |
-| Chat | Lead, team, direct and run threads | `/chat`, with `/term` for the terminal view | Chat tab and thread pane |
-| Agents | Fleet, flows, schedules and project model choices | `/agents`, `/agents/live`, `/flows` | Agents tab and live fleet |
+| Home | Needs you, Working, Done, then Roadmap and Archive | `/`, `/roadmap`, `/archive` | For you on iPhone and the default terminal list pane |
+| Library | Pages, Decks, Canvases, Reports, References, Files. Filter by project, kind, author, state or update time. | `/library` | Searchable terminal list with Open in editor |
+| Chat | Lead, team, direct and run threads | `/chat`, with `/term` for the terminal view | Lead and Threads on iPhone and the terminal thread pane |
+| Agents | Fleet, flows, schedules and project model choices | `/agents`, `/agents/live`, `/flows` | Threads on iPhone and the terminal live fleet |
 | Settings | General, Projects, Agents and models, Computers, Integrations, People, Approvals, Notifications, Appearance, About | Settings scene or `/settings/*` | Toolbar sheet and palette command |
 
 **Projects filter Home, Library and Chat.** Put the filter in the desktop sidebar and the phone title menu. Manage projects from Settings or the command palette. Chat is the destination. A thread is one conversation. Chat and Terminal show the same thread and preserve its identity when switching views.
 
-Mac and iPad use a split view. Desktop web follows the Mac. On iPhone and narrow web, keep a stack for each of Home, Library, Chat and Agents, give Search a tab for the palette, and open Settings from the toolbar. In the TUI use a list, a thread and an optional inspector. Ink classic remains the screen-reader fallback.
+Mac and iPad use a split view. Desktop web follows the Mac. On narrow web, keep a stack for each of Home, Library, Chat and Agents, give Search a tab for the palette, and open Settings from the toolbar. In the TUI use a list, a thread and an optional inspector. Ink classic remains the screen-reader fallback.
+
+### iPhone tabs
+
+Use the system tab bar in this order — **For you**, **Lead**, **Threads**, **Roadmap**. For you keeps decisions first, the count of items needing attention, the task filters and Settings. Lead keeps its conversation and draft. Threads groups Direct Chats and agent tasks under **Waiting for you**, **Busy** and **Finished**.
+
+A thread card is one button. The face, status in words and last signal stay together in all three places. Show a segmented bar only for reported steps. Keep untrusted tool details off the card. An answer is sent when the Mac accepts it, received when its turn reaches the agent and used when that turn finishes successfully.
+
+Opening a thread moves the system selection to Threads. Back names the source tab and restores it, as does the edge swipe. Returning to Threads keeps the open thread. Select Threads again for the list. Cross-fade with Reduce Motion.
 
 ### Shared keyboard model — target, rebinds land with Home
 
@@ -84,6 +92,7 @@ Use WCAG AA contrast of at least 4.5:1 for normal text on its actual surface. In
 A theme is a layer on the native language. **System** is the default with no overrides. Apricot Press and Orchard Blush are warm, Fern Print is green, Salt Air is cool, Night Ferry is deep blue and Violet Index is violet. A theme can change only these values.
 
 - Accent tint for actions, links and selection when Theme is selected.
+- Button colors, shape and finish on iPhone and Mac.
 - Opaque content tint for threads, canvases and editors.
 - Terminal background, foreground, cursor, selection and the 16 ANSI slots in order from black through bright white.
 - Syntax colors for keywords, strings, numbers, comments and functions.
@@ -95,8 +104,16 @@ Auto resolves the scheme first. If the theme lacks that variant, take the named 
 ### Adding a theme
 
 1. Add `design/themes/<id>.json` using a stable lowercase kebab id and a distinct display name. Start from [Salt Air](design/themes/salt-air.json). Provide `light` and/or `dark`. For a missing scheme set `pair` to an id that supplies it directly.
-2. Each supplied variant must match [the themeable token schema](design/theme.schema.json). Provide every listed value, including exactly 16 ANSI colors. Leave protected roles out. Use six-digit sRGB values in the source.
+2. Each supplied variant must match [the themeable token schema](design/theme.schema.json). Provide every required value, including exactly 16 ANSI colors. Leave protected roles out. Use six-digit sRGB values in the source.
 3. Run `node scripts/design-tokens.mjs`, the sync and contrast tests, and `npm run check:clean`. Inspect both variants in the gallery and verify system tint, Classic, reduced transparency and color-off output before adopting a palette in a client.
+
+#### Optional Apple button settings
+
+At the top level, add `"buttons": { "shape": "rounded", "style": "soft" }`. Shapes are `capsule` (default), `rounded` and `square`. Styles are `solid` (default), `soft` for an accent wash and `glass` for system glass. Reduce Transparency and older systems use solid buttons for glass.
+
+Inside either `light` or `dark`, set any of `button.primary.fill`, `button.primary.text`, `button.secondary.fill`, `button.secondary.text`, `button.stop.fill` and `button.stop.text` to a `#RRGGBB` color. By default, solid and glass primary buttons darken the saved accent just enough for white text to reach 4.5∶1. Accents with relative luminance of 0.40 or higher keep their color and use black text. An explicit fill always stays as written. If a custom pair misses 4.5∶1, the label switches to black or white.
+
+The Mac live file accepts the same dotted keys in `[themes.name]` or `[colors]`, for example `buttons.style = "glass"` and `dark.button.primary.fill = "#00626b"`. Omit the appearance prefix to set both.
 
 ### Settings → Appearance (specification)
 
@@ -145,14 +162,14 @@ Use the system sheet radius. Groups use 10 on Mac and older iOS, system groups o
 
 | Word or fact | SF Symbol | Web icon | TUI | Treatment |
 |---|---|---|---|---|
-| Needs you (Blocked) | hand.raised.fill (in filled yellow/amber circle) | status-needs | ! | Yellow/amber filled circle; bounces once on Mac when newly needed |
+| Needs you (Blocked) | questionmark (in filled yellow/amber circle) | status-needs | ? | Yellow/amber filled circle; bounces once on Mac when newly needed |
 | Working (Planning or Building) | ellipsis (in filled blue circle) | status-working | ◐◓◑◒ | Blue filled circle |
 | Error (Failed) | exclamationmark.triangle (in filled orange/red circle) | status-error | ✗ | Orange/red filled circle |
 | Done (Ready or Complete) | checkmark (in filled green circle) | status-done | ✓ / ✔ | Green filled circle |
 | Idle (Queued, Waiting, Stopped) | — | — | … / ■ | No glyph |
 | Finished since last open | circle.fill | circle | • | Six-point tint mark on a thread or tab, cleared on open |
 | Check passed, failed or running | checkmark, exclamationmark.triangle, ellipsis | status-done, status-error, status-working | ✓ ✗ ◐ | Show failing, warning, running, then passing facts |
-| Permission needed | hand.raised.fill | status-needs | ✋ | Open Manage Permissions |
+| Permission needed | questionmark (in filled yellow/amber circle) | status-needs | ? | Open Manage Permissions |
 
 Each of the four active status glyphs is drawn as a symbol inside a small filled circle using tokens from `design/tokens.json`; idle shows no glyph. Show static marks with reduced motion. Agent presence uses a 16pt provider mark with a six-point activity ring or the first letter in the TUI. People use 20pt initials. Preserve the actual check outcome when marking a task complete.
 
