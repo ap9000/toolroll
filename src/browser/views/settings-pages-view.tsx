@@ -3847,7 +3847,7 @@ function TerminalPermission({ initial }: { initial: readonly PhoneTerminalGrant[
   }
 
   return (
-    <HiddenPostForm className="phone-terminals" action="/settings/phone/terminals" onSubmit={save} hiddenFields={{
+    <HiddenPostForm className="phone-terminals" action="/settings/phone/terminals" onSubmit={event => { void save(event); }} hiddenFields={{
       device: all.device, deviceName: all.deviceName, account: all.account, project: all.project, principal: all.principal,
       revision: String(all.revision), before: all.before, previousRelay: all.previousRelay ?? "",
       level, relay: next.relay ?? "", exceptions: JSON.stringify(edits),
