@@ -37,8 +37,6 @@ struct LoginConsole: Equatable, Sendable {
 
     static let failed = ToolrollClientError.refused("Couldn’t verify Toolroll on this Mac. Enter your Toolroll password.")
 
-    // A second URLSession request could reconnect to a replacement listener. Prove and
-    // use one direct TCP connection, without proxies, redirects or automatic retries.
     func post(_ request: URLRequest, valid: @MainActor @Sendable () -> Bool) async throws -> (Data, HTTPURLResponse) {
         guard LocalConsoleConnector.withSocket(socketPath: socket, body: {
                   LocalConsoleConnector.verifyHello($0, secret: secret, expectedPort: port, console: self)
@@ -76,7 +74,6 @@ struct LoginConsole: Equatable, Sendable {
               let bytes = LocalConsoleConnector.decodeHex(proof),
               HMAC<SHA256>.isValidAuthenticationCode(bytes, authenticating: Data("http:\(challenge) 127.0.0.1 \(port)".utf8),
                                                      using: SymmetricKey(data: Data(secret.utf8))) else { throw Self.failed }
-        // HTTP/1.0 with close gives a length or EOF, never chunked encoding.
         var headers = "POST \(url.path(percentEncoded: true)) HTTP/1.0\r\n" + host
         for (key, value) in request.allHTTPHeaderFields ?? [:] {
             guard !value.contains("\r"), !value.contains("\n") else { throw Self.failed }
@@ -84,7 +81,6 @@ struct LoginConsole: Equatable, Sendable {
         }
         headers += "Connection: close\r\nContent-Length: \(body.count)\r\n\r\n"
         guard await valid(), !Task.isCancelled else { throw Self.failed }
-        // Once sent, a slow answer isn't a failed check: a merge can take longer than the probe may.
         var wait = timeval(tv_sec: Int(max(5, min(request.timeoutInterval, 120))), tv_usec: 0)
         guard setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size)) == 0 else { throw Self.failed }
         do { return try Self.exchange(fd, url, Data(headers.utf8) + body, probe: false) }

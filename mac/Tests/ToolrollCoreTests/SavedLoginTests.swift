@@ -150,7 +150,6 @@ struct SavedLoginTests {
         }
     }
 
-    /// Terminal starts sign in with the typed password. A confirmation reference sent there would count as a wrong one.
     @Test func referenceIsNeverSentAsAPassword() async throws {
         try setup()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -222,7 +221,6 @@ struct SavedLoginTests {
         #expect(f.posts == 2)
     }
 }
-
 
 extension SavedLoginTests {
     @Test(arguments: ["valid", "replacement", "relay", "redirect", "changed"])

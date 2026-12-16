@@ -103,7 +103,6 @@ struct LoginFile {
         return (console, file.id)
     }
 
-    // Existing forms pass strings. Give them a single-use reference, never the file contents.
     nonisolated static let prefix = "toolroll-\(UUID().uuidString)-"
     public func authorize(_ target: LocalConsoleDescriptor, reason: String) async throws -> String {
         let (console, id) = try await confirm(target, reason: reason)
@@ -139,7 +138,6 @@ struct LoginFile {
     func signedOut(_ session: LocalSessionCredentials) {
         guard let held, held.target.account == session.account, held.target.databasePath == session.databasePath,
               held.epoch == session.epoch else { return }
-        // An old request can return 401 while the next console is starting.
         if let current = record(held.target), current.epoch != session.epoch { return }
         clear()
     }
@@ -178,8 +176,6 @@ struct LoginFile {
         return session
     }
 
-    /// Only a wrong password counts against the saved login. A lockout, a request for a newer confirmation or a
-    /// "set a password first" says nothing about whether the saved one is right.
     static func saysWrongPassword(_ words: String) -> Bool {
         let said = ["&#39;", "&#x27;", "’"].reduce(words.lowercased()) { $0.replacingOccurrences(of: $1, with: "'") }
         return ["wrong username or password", "wrong password\"", "password didn't match", "password isn't right",
@@ -208,7 +204,6 @@ struct LoginFile {
         let words = feedback ?? (response.statusCode >= 400 ? String(decoding: data, as: UTF8.self) : "")
         if Self.saysWrongPassword(words) {
             refused.insert(file.id)
-            // Only sign-in itself settles it for later launches. Another refusal holds until the app is reopened.
             if signingIn { defaults?.set(Array(refused), forKey: refusalKey) }
             if generation == current {
                 clear()
@@ -220,7 +215,6 @@ struct LoginFile {
             let said = (try? JSONDecoder().decode([String: String].self, from: data))?["error"]
             throw ToolrollClientError.refused(said ?? "Couldn’t sign in. Try again.")
         }
-        // Some settings return a 303 with feedback. Parse it locally, never follow it.
         let feedbackOnly = !signingIn && response.statusCode == 303 && redirect?.hasPrefix("/") == true && redirect?.hasPrefix("//") == false
         if response.statusCode == 401 && generation == current { clear() }
         guard generation == current, record(console.target) == console,

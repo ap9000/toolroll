@@ -291,7 +291,6 @@ public actor ToolrollClient {
         expectedOrigin: String? = nil,
         authMethod: LocalSessionAuthMethod = .passwordSignIn
     ) async throws -> LocalSessionCredentials {
-        // A Touch ID confirmation is only a reference. Sent as a password, it would count as a wrong one.
         guard !password.hasPrefix(SavedLogin.prefix) else { throw LoginConsole.failed }
         guard case .localSession(let current) = transport else {
             throw ToolrollClientError.refused("Sign in with your password on a local workspace.")
