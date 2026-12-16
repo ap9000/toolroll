@@ -256,15 +256,17 @@ describe("chat.proposal.confirm and dismiss", () => {
   test.each([
     ["one very long line of files", { touches: Array.from({ length: 80 }, (_, n) => `src/a/long/folder/name/number-${n}.ts`) }],
     ["a long goal", { goal: "Keep every cent in the totals. ".repeat(90) }],
-  ])("a plan with %s keeps its approval on the phone, and shows no part of the long text", (_why, long) => {
+  ])("a plan with %s is never approved from the card unread: it opens its task on the phone", (_why, long) => {
     const phone = pairPhone("dev-a"), chat = harness();
     propose(store, { taskId: "t-1", goal: "Keep cents.", now: T0, ...long } as Parameters<typeof propose>[1]);
     const approval = action("scope_approve", { task: "t-1" });
     const shown = cardsOf(chat, phone).find(one => one.id === approval) as Shown & { truncated?: true };
-    expect(shown.act).toMatchObject({ kind: "approve", task: "t-1", digest: store.getScope("t-1")!.digest });
-    expect(shown.truncated).toBeUndefined();
+    expect(shown.act).toBeUndefined();
+    expect(shown.canConfirm).toBeUndefined();
     expect(shown.display).toBeUndefined();
-    expect(shown.lines.length).toBeGreaterThan(0);
+    // Not "open on your Mac": the card names its task, which opens here with every term and its own Approve.
+    expect(shown.truncated).toBeUndefined();
+    expect(shown).toMatchObject({ task: "t-1", note: "Open the task to read the whole plan and approve it." });
   });
 
   test("a one-tap card whose full words don't fit offers no tap: its short lines don't name every file", () => {

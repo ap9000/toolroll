@@ -243,6 +243,8 @@ const boundedFile = (file: PhoneFile): PhoneFile => ({
   ...(file.caption === undefined ? {} : { caption: clip(file.caption, READ_LIMITS.caption) }), ...(file.unavailable === true ? { unavailable: true as const } : {}),
 });
 /** What a card that can't be shown here whole says instead of its terms (it never has an action on the phone). */
+const CARD_OPEN_PLAN = "Open the task to read the whole plan and approve it.";
+const CARD_OPEN_RESULT = "Open the task to read the whole result and accept it.";
 export const CARD_UNAVAILABLE = "Too long to show here. Open it on your Mac.";
 
 /** A card, bounded: every field capped. A card cut anywhere says so (the phone then offers only "Open on your Mac"); a
@@ -251,9 +253,9 @@ function boundedCard(card: PhoneCard): PhoneCard {
   const head = { id: card.id, kind: clip(card.kind, READ_LIMITS.kind), label: clip(card.label, READ_LIMITS.label), state: clip(card.state, READ_LIMITS.state),
     task: card.task === null ? null : clip(card.task, READ_LIMITS.task) };
   const unavailable: PhoneCard = { ...head, lines: [], said: null, note: CARD_UNAVAILABLE, truncated: true };
-  // A layout too long to show whole is left out, never cut. An approval keeps its action: its sheet shows the exact, full
-  // terms before anything is signed. A card confirmed by one tap has no such sheet, and its own lines can say less than
-  // the layout does, so it loses its action instead.
+  // A layout too long to show whole is left out, never cut, and an action never stands without the words it acts on: the
+  // approval sheet names the task and digest only, so a plan or result whose terms aren't on the card opens its task
+  // instead, where they're all shown. A one-tap card loses its action the same way.
   const wanted = card.display;
   const display = wanted !== undefined && wanted.title.length <= CARD_LINE_CHARS && (wanted.context?.length ?? 0) <= CARD_LINE_CHARS
     && wanted.lines.length <= CARD_LINES && wanted.lines.every(line => line.length <= CARD_LINE_CHARS) ? wanted : undefined;
@@ -261,6 +263,11 @@ function boundedCard(card: PhoneCard): PhoneCard {
   const cut = (oneTap && wanted !== undefined && display === undefined) || card.kind.length > READ_LIMITS.kind || card.label.length > READ_LIMITS.label || card.state.length > READ_LIMITS.state
     || (card.task?.length ?? 0) > READ_LIMITS.task || card.lines.length > CARD_LINES || card.lines.some(line => line.length > (card.direct ? 4000 : CARD_LINE_CHARS))
     || (card.said?.length ?? 0) > CARD_WORDS_CHARS || (card.note?.length ?? 0) > CARD_WORDS_CHARS;
+  const unread = (shown: PhoneCard["display"]) => (card.act?.kind === "approve" || card.act?.kind === "accept") && !shown?.lines.length;
+  const opensTask = (kept: PhoneCard): PhoneCard => {
+    const { display: _display, act: _act, ...rest } = kept;
+    return { ...rest, note: card.act?.kind === "accept" ? CARD_OPEN_RESULT : CARD_OPEN_PLAN };
+  };
   const actionLabel = typeof card.actionLabel === "string" && card.actionLabel.trim() !== "" ? clip(card.actionLabel.trim(), 60) : undefined;
   // ADR 0006 F7: a cut/truncated card NEVER carries an action on the phone.
   const bounded: PhoneCard = cut || card.truncated === true
@@ -275,7 +282,9 @@ function boundedCard(card: PhoneCard): PhoneCard {
       ...(card.act !== undefined && card.act.task.length <= READ_LIMITS.task && (card.act.kind !== "approve" || card.act.digest.length <= 128)
         && (card.act.kind !== "accept" || card.act.receiptDigest.length <= 128) ? { act: card.act } : {}),
       ...(card.unlock === true && card.canConfirm === true ? { unlock: true as const } : {}) };
+  if (!cut && card.truncated !== true && unread(display)) return boundedCard(opensTask(bounded));
   if (bytesOf(bounded) <= READ_LIMITS.cardBytes) return bounded;
+  if (unread(undefined) && bounded.display !== undefined) return boundedCard(opensTask(bounded));
   if (bounded.display === undefined || oneTap) return unavailable;
   const { display: _extra, ...plain } = bounded;
   return bytesOf(plain) <= READ_LIMITS.cardBytes ? plain : unavailable;

@@ -1387,9 +1387,10 @@ struct WorkRowCard: View {
 
     var body: some View {
         let tone = paused || (offline && row.kind == .running) ? WorkTone.neutral : row.workStatus(steps: steps)
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            if !isArchived && notificationPreferences.showsListBadge(for: tone) {
-                StatusGlyph(tone: tone, size: 18)
+        HStack(alignment: .center, spacing: 13) {
+            if !isArchived {
+                AgentFace(agent: ThreadCard.face(agent: ThreadCard(row, tile: liveTile).agent, status: face(tone)), status: face(tone),
+                          badge: tone != .neutral && notificationPreferences.showsListBadge(for: tone))
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text(verbatim: row.title)
@@ -1415,6 +1416,16 @@ struct WorkRowCard: View {
         .accessibilityElement(children: .combine)
         .accessibilityValue(accessibilityDetails)
         .accessibilityHint("Opens the task")
+    }
+
+    private func face(_ tone: WorkTone) -> ThreadStatus {
+        switch tone {
+        case .needs: .asking
+        case .live: .working
+        case .done: .fine
+        case .failed: .stuck
+        case .neutral: .waiting
+        }
     }
 
     private var accessibilityDetails: String {
@@ -1597,9 +1608,8 @@ struct NeedOnlyRow: View {
                     opening = refused.map(LoadPhase.failed) ?? .idle
                 }
             } label: {
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    StatusGlyph(tone: .needs)
-                        .font(.title3)
+                HStack(alignment: .center, spacing: 13) {
+                    AgentFace(agent: "Lead", status: .asking)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(verbatim: need.title)
                             .font(.body.weight(.medium))

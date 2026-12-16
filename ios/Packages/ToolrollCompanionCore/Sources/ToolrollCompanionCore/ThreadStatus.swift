@@ -67,6 +67,14 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
     public let agent: String
     public let status: ThreadStatus
     public let summary: String
+
+    /// Whose face it wears: the agent on the work or, before one has started, the lead that brings it to you.
+    public var face: String { Self.face(agent: agent, status: status) }
+
+    public static func face(agent: String?, status: ThreadStatus) -> String {
+        let known = agent.flatMap { $0 == "Agent" ? nil : $0 }
+        return known ?? (status == .asking ? "Lead" : "Agent")
+    }
     public let activity: String?
     public let signal: Date?
     public let steps: [ThreadStep]
@@ -130,7 +138,8 @@ public struct ThreadCard: Identifiable, Equatable, Sendable {
         activity = active ? tile?.activity : Self.waitReason(row.status.token)
         switch kind {
         case .decide, .review: status = .asking
-        case .unblock, .stopped, .failed: status = .stuck
+        case .unblock: status = row.workStatus(steps: nil) == .failed ? .stuck : .asking
+        case .stopped, .failed: status = .stuck
         case .queued: status = .waiting
         case .running: status = steps.contains { $0.state == "blocked" } ? .stuck : tile?.isPaused == true ? .waiting : .working
         case .done: status = .fine

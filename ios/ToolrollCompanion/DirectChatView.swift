@@ -16,6 +16,8 @@ struct DirectChatView: View {
     @State private var focusRequest = 0
     @State private var atBottom = true
     @State private var newReply = false
+    /// Bumped when your message has gone: the chat scrolls to it, whatever was read meanwhile.
+    @State private var sentTick = 0
     @State private var changes = false
     @State private var visible = false
 
@@ -188,6 +190,11 @@ struct DirectChatView: View {
             .onChange(of: value.version) { _, _ in
                 if atBottom { proxy.scrollTo("end", anchor: .bottom) } else { newReply = true }
             }
+            .onChange(of: sentTick) { _, _ in
+                atBottom = true
+                newReply = false
+                proxy.scrollTo("end", anchor: .bottom)
+            }
             .overlay(alignment: .bottom) {
                 if !atBottom { JumpToLatestButton(newReply: newReply) { proxy.scrollTo("end", anchor: .bottom) } }
             }
@@ -211,8 +218,7 @@ struct DirectChatView: View {
                 if let message {
                     try await chat.sendDirect(message, thread: id, scope: scope)
                     if !retry, draft == message { chat.setDirectDraft("", thread: id) }
-                    // The next read shows your message: it and the reply come into view, wherever you had scrolled to.
-                    atBottom = true
+                    sentTick += 1
                 } else {
                     try await app.chatFetch(scope: scope) { [id] in try await $0.directStop(id) }
                 }

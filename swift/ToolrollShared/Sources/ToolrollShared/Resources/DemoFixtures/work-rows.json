@@ -8,7 +8,7 @@
   ],
   "rows": [
     {
-      "id": "t-auth-refresh", "title": "Make the refresh cookie strict", "href": "/t/t-auth-refresh",
+      "threadAgent": "Claude", "id": "t-auth-refresh", "title": "Make the refresh cookie strict", "href": "/t/t-auth-refresh",
       "project": "api-gateway", "age": "4m ago",
       "status": {"label": "Needs you", "tone": "attention", "token": "assignment-needs-decision"},
       "word": {"word": "Plan", "tone": "ask"}, "ask": "decide", "chip": "Plan", "group": "decide", "rank": 0,
@@ -22,7 +22,7 @@
       "waiting": null
     },
     {
-      "id": "t-frame-limits", "title": "Cap message size and pace large replies", "href": "/t/t-frame-limits",
+      "threadAgent": "Codex", "id": "t-frame-limits", "title": "Cap message size and pace large replies", "href": "/t/t-frame-limits",
       "project": "toolroll", "age": "12m ago",
       "status": {"label": "Needs you", "tone": "attention", "token": "assignment-needs-decision"},
       "word": {"word": "Result", "tone": "ask"}, "ask": "review", "chip": "Result", "group": "review", "rank": 0,
@@ -43,7 +43,7 @@
       "detail": "An agent is running the tests.", "problem": null, "need": null, "waiting": null
     },
     {
-      "id": "t-restore-wipe", "title": "Remove paired phones after a backup restore", "href": "/t/t-restore-wipe",
+      "threadAgent": "Gemini", "id": "t-restore-wipe", "title": "Remove paired phones after a backup restore", "href": "/t/t-restore-wipe",
       "project": "toolroll", "age": "1h ago",
       "status": {"label": "Done", "tone": "done", "token": "assignment-complete"},
       "word": {"word": "Done", "tone": "done"}, "ask": null, "chip": null, "group": "rest", "rank": 3,

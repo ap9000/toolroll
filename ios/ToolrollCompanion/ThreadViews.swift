@@ -53,7 +53,12 @@ struct AgentFace: View {
                 }
             }
             if status == .asking {
-                face.addEllipse(in: CGRect(x: 21.5, y: 26, width: 3, height: 3))
+                // Questioning: one brow up, and a small mouth pulled to that side.
+                face.move(to: CGPoint(x: 25, y: 15.5))
+                face.addQuadCurve(to: CGPoint(x: 31, y: 14.5), control: CGPoint(x: 28, y: 12))
+                face.move(to: CGPoint(x: 15.5, y: 16.5))
+                face.addLine(to: CGPoint(x: 20, y: 16.5))
+                face.addEllipse(in: CGRect(x: 23, y: 26.5, width: 3.2, height: 3.2))
             } else {
                 face.move(to: CGPoint(x: 19, y: 27))
                 face.addQuadCurve(to: CGPoint(x: 27, y: 27), control: CGPoint(x: 23, y: status == .fine ? 33 : status == .stuck ? 21 : 27))
@@ -75,6 +80,8 @@ struct AgentFace: View {
                     case .unknown: EmptyView()
                     }
                 }.font(.system(size: 16, weight: .bold)).frame(width: 21, height: 21)
+                    // The badge is drawn on the face, which keeps its size: the symbol in it does too.
+                    .dynamicTypeSize(.large)
                     .background(DesignTokens.surfaceCell, in: Circle()).offset(x: 4, y: 4)
             }
         }
@@ -104,7 +111,7 @@ private struct ThreadCardLabel: View, Equatable {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 13) {
-                AgentFace(agent: card.agent, status: offline ? .unknown : card.status)
+                AgentFace(agent: card.face, status: offline ? .unknown : card.status)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(card.title).font(.headline).fixedSize(horizontal: false, vertical: true)
                     Text(offline ? "\(card.agent) · Mac unreachable" : card.summary).font(.subheadline).foregroundStyle(.secondary)
