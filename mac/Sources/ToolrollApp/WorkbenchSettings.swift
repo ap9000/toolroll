@@ -119,7 +119,7 @@ struct WorkbenchSettings: View {
             KeyboardSettings(store: store)
         case .phone:
             if let client = store.client, !store.activeProfile.isDemo {
-                PhoneAccessSettings(client: client).id(ObjectIdentifier(client))
+                PhoneAccessSettings(store: store, client: client).id(ObjectIdentifier(client))
             } else {
                 Text("Sign in on this Mac to manage phone access.")
             }
@@ -328,6 +328,7 @@ private struct FastApprovalSettings: View {
 }
 
 private struct PhoneAccessSettings: View {
+    let store: WorkbenchStore
     let client: ToolrollClient
     @State private var access: PhoneTerminalAccess?
     @State private var failed = false
@@ -347,7 +348,7 @@ private struct PhoneAccessSettings: View {
                     let groups = Dictionary(grouping: access.rows, by: \.device)
                     ForEach(groups.keys.sorted(), id: \.self) { device in
                         if let rows = groups[device], let all = rows.first(where: \.isDefault) {
-                            PhoneTerminalSettings(client: client, all: all, projects: rows.filter { !$0.isDefault }) {
+                            PhoneTerminalSettings(store: store, client: client, all: all, projects: rows.filter { !$0.isDefault }) {
                                 refresh = UUID()
                             }
                             .id(all.id)
@@ -367,6 +368,8 @@ private struct PhoneAccessSettings: View {
 private struct PhoneTerminalSettings: View {
     typealias Level = PhoneTerminalAccess.Level
     typealias Row = PhoneTerminalAccess.Row
+    let store: WorkbenchStore
+    @State private var typing = false
     let client: ToolrollClient
     let all: Row
     let projects: [Row]
@@ -378,8 +381,9 @@ private struct PhoneTerminalSettings: View {
     @State private var saving = false
     @State private var errorMessage: String?
 
-    init(client: ToolrollClient, all: Row, projects: [Row], reload: @escaping () -> Void) {
+    init(store: WorkbenchStore, client: ToolrollClient, all: Row, projects: [Row], reload: @escaping () -> Void) {
         self.client = client
+        self.store = store
         self.all = all
         self.projects = projects
         self.reload = reload
@@ -455,7 +459,11 @@ private struct PhoneTerminalSettings: View {
                     Text("Terminal output can include secrets.")
                 }
                 if level != all.before || relay != wasAway || !edits.isEmpty {
-                    if widening { SecureField("Your Toolroll password", text: $password).textFieldStyle(.roundedBorder) }
+                    let deviceAuth = widening && store.isTouchIDEnabled && !typing
+                    if widening && !deviceAuth {
+                        SecureField("Your Toolroll password", text: $password).textFieldStyle(.roundedBorder)
+                            .onSubmit { save(confirm: false) }
+                    }
                     if let errorMessage { Text(errorMessage) }
                     HStack {
                         Spacer()
@@ -467,8 +475,17 @@ private struct PhoneTerminalSettings: View {
                             if errorMessage != nil { reload() }
                             errorMessage = nil
                         }
-                        Button("Save", action: save).buttonStyle(.borderedProminent)
-                            .disabled(widening && password.isEmpty)
+                        if deviceAuth {
+                            Button("Confirm with \(store.touchIDLabel)") { save(confirm: true) }
+                                .buttonStyle(.borderedProminent).fixedSize()
+                        } else {
+                            Button("Save") { save(confirm: false) }.buttonStyle(.borderedProminent)
+                                .disabled(widening && password.isEmpty)
+                        }
+                    }
+                    if deviceAuth {
+                        Button("Use password instead") { typing = true }
+                            .buttonStyle(.link).frame(maxWidth: .infinity, alignment: .trailing)
                     }
                 }
             }.fixedSize(horizontal: false, vertical: true)
@@ -483,17 +500,28 @@ private struct PhoneTerminalSettings: View {
     }
 
     private func resetProof() {
+        typing = false
         password = ""
         errorMessage = nil
     }
 
-    private func save() {
-        guard !saving else { return }
+    private func save(confirm: Bool) {
+        guard !saving, confirm || !widening || !password.isEmpty else { return }
         saving = true
-        let secret = password
+        let typed = widening ? password : ""
         resetProof()
-        Task {
+        Task { [level, relay, edits] in
             defer { saving = false }
+            let secret: String
+            if confirm {
+                guard store.client === client, let proof = await store.unlockPasswordWithTouchID(
+                    reason: "Change terminal access for \(all.deviceName)"
+                ) else { return }
+                secret = proof
+            } else {
+                secret = typed
+            }
+            guard !Task.isCancelled, store.client === client, self.level == level, self.relay == relay, self.edits == edits else { return }
             do {
                 try await client.changePhoneTerminalAccess(all, level: level, relay: relay, exceptions: edits, password: secret)
                 reload()

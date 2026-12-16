@@ -77,7 +77,7 @@ struct StepUpConfirmationSheet: View {
                         HStack(spacing: 5) {
                             Image(systemName: store.touchIDSystemImage)
                                 .font(.system(size: 11.5))
-                            Text(store.touchIDLabel)
+                            Text("Confirm with \(store.touchIDLabel)").fixedSize()
                         }
                     }
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
@@ -100,7 +100,7 @@ struct StepUpConfirmationSheet: View {
             }
         }
         .padding(18)
-        .frame(width: 400)
+        .frame(minWidth: 460)
         .background(ToolrollPalette.paper)
         .onDisappear {
             passwordDraft = ""

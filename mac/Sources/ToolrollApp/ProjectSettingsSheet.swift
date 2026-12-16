@@ -133,7 +133,7 @@ public struct ProjectSettingsSheet: View {
                         Text("Select a connected project to manage its settings.").foregroundStyle(.secondary)
                     }
                     standingDirectionsSection
-                    touchIDSection
+                    if !store.usesSavedLogin { touchIDSection }
                     backgroundServiceSection
                 }
             }
@@ -193,7 +193,7 @@ public struct ProjectSettingsSheet: View {
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: store.touchIDSystemImage).font(.system(size: 11))
-                                Text(store.touchIDLabel)
+                                Text("Confirm with \(store.touchIDLabel)").fixedSize()
                             }
                         }
                         .buttonStyle(KitButtonStyle(.primary, compact: true))
@@ -270,7 +270,7 @@ public struct ProjectSettingsSheet: View {
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: store.touchIDSystemImage).font(.system(size: 11))
-                                Text(store.touchIDLabel)
+                                Text("Confirm with \(store.touchIDLabel)").fixedSize()
                             }
                         }
                         .buttonStyle(KitButtonStyle(.primary, compact: true))
@@ -319,7 +319,7 @@ public struct ProjectSettingsSheet: View {
                         } label: {
                             HStack(spacing: 4) {
                                 Image(systemName: store.touchIDSystemImage).font(.system(size: 11))
-                                Text(store.touchIDLabel)
+                                Text("Confirm with \(store.touchIDLabel)").fixedSize()
                             }
                         }
                         .buttonStyle(KitButtonStyle(.primary, compact: true))

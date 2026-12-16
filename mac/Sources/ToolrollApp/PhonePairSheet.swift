@@ -240,9 +240,7 @@ struct PhonePairSheet: View {
                         Text("Generate a one-time pairing code valid for 10 minutes.")
                             .font(.system(size: 11.5))
                             .foregroundStyle(ToolrollPalette.muted)
-                        passwordEntryRow(buttonTitle: "Generate Pairing Code") {
-                            Task { await mintCode() }
-                        }
+                        passwordEntryRow(buttonTitle: "Generate Pairing Code", action: mintCode)
                     }
                 }
             }
@@ -269,9 +267,7 @@ struct PhonePairSheet: View {
                             Text("Unpairing revokes existing approval buttons from this chat immediately.")
                                 .font(.system(size: 11))
                                 .foregroundStyle(ToolrollPalette.muted)
-                            passwordEntryRow(buttonTitle: "Unpair \(selectedChannel.title)") {
-                                Task { await unpairCurrentChannel() }
-                            }
+                            passwordEntryRow(buttonTitle: "Unpair \(selectedChannel.title)", action: unpairCurrentChannel)
                         }
                         .padding(.top, 6)
                     }
@@ -306,9 +302,7 @@ struct PhonePairSheet: View {
                 SecureField("Bot token (e.g. 123456:ABC-DEF…)", text: $telegramBotToken)
                     .toolrollField()
                     .font(.system(size: 12, design: .monospaced))
-                passwordEntryRow(buttonTitle: "Connect Telegram Bot") {
-                    Task { await connectTelegram() }
-                }
+                passwordEntryRow(buttonTitle: "Connect Telegram Bot", action: connectTelegram)
             }
         case .slack:
             VStack(alignment: .leading, spacing: 9) {
@@ -331,9 +325,7 @@ struct PhonePairSheet: View {
                 SecureField("Bot token (xoxb-…)", text: $slackBotToken)
                     .toolrollField()
                     .font(.system(size: 12, design: .monospaced))
-                passwordEntryRow(buttonTitle: "Connect Slack") {
-                    Task { await connectSlack() }
-                }
+                passwordEntryRow(buttonTitle: "Connect Slack", action: connectSlack)
             }
         case .discord:
             VStack(alignment: .leading, spacing: 9) {
@@ -353,9 +345,7 @@ struct PhonePairSheet: View {
                 SecureField("Discord bot token", text: $discordBotToken)
                     .toolrollField()
                     .font(.system(size: 12, design: .monospaced))
-                passwordEntryRow(buttonTitle: "Connect Discord") {
-                    Task { await connectDiscord() }
-                }
+                passwordEntryRow(buttonTitle: "Connect Discord", action: connectDiscord)
             }
         case .teams:
             VStack(alignment: .leading, spacing: 9) {
@@ -381,9 +371,7 @@ struct PhonePairSheet: View {
                 SecureField("Client secret", text: $teamsSecret)
                     .toolrollField()
                     .font(.system(size: 12, design: .monospaced))
-                passwordEntryRow(buttonTitle: "Connect Teams") {
-                    Task { await connectTeams() }
-                }
+                passwordEntryRow(buttonTitle: "Connect Teams", action: connectTeams)
             }
         case .mobileWeb:
             EmptyView()
@@ -433,18 +421,17 @@ struct PhonePairSheet: View {
         }
     }
 
-    private func passwordEntryRow(buttonTitle: String, action: @escaping () -> Void) -> some View {
+    private func passwordEntryRow(buttonTitle: String, action: @escaping (String) async -> Void) -> some View {
         HStack(spacing: 8) {
             SecureField("Toolroll password", text: $passwordInput)
                 .toolrollField()
                 .font(.system(size: 12))
-                .onSubmit(action)
+                .onSubmit { Task { await action(passwordInput) } }
             if store.isTouchIDEnabled {
                 Button {
                     Task {
-                        if let unlocked = await store.unlockPasswordWithTouchID(reason: "Authorize phone pairing in Toolroll") {
-                            passwordInput = unlocked
-                            action()
+                        if let unlocked = await store.unlockPasswordWithTouchID(reason: buttonTitle) {
+                            await action(unlocked)
                         }
                     }
                 } label: {
@@ -452,11 +439,11 @@ struct PhonePairSheet: View {
                         .font(.system(size: 13))
                 }
                 .buttonStyle(KitButtonStyle(.ghost, compact: true))
-                .help("Fill password with \(store.touchIDLabel)")
+                .help("Confirm with \(store.touchIDLabel)")
             }
-            Button(isSubmitting ? "Working…" : buttonTitle, action: action)
+            Button(isSubmitting ? "Working…" : buttonTitle) { Task { await action(passwordInput) } }
                 .buttonStyle(KitButtonStyle(.primary, compact: true))
-                .disabled(isSubmitting || resolvedPassword().isEmpty)
+                .disabled(isSubmitting || passwordInput.isEmpty)
         }
     }
 
@@ -597,10 +584,6 @@ struct PhonePairSheet: View {
         }
     }
 
-    private func resolvedPassword() -> String {
-        passwordInput
-    }
-
     private func refreshAllChannels() async {
         guard !store.activeProfile.isDemo, let client = store.client else { return }
         isLoadingStatus = true
@@ -654,7 +637,7 @@ struct PhonePairSheet: View {
         }
     }
 
-    private func connectTelegram() async {
+    private func connectTelegram(_ password: String) async {
         guard let client = store.client else { return }
         let token = telegramBotToken.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !token.isEmpty else {
@@ -666,7 +649,7 @@ struct PhonePairSheet: View {
         feedbackMessage = nil
         defer { isSubmitting = false }
         do {
-            let status = try await client.saveTelegramBotToken(token: token, password: resolvedPassword())
+            let status = try await client.saveTelegramBotToken(token: token, password: password)
             channelStatuses[.telegram] = status
             telegramBotToken = ""
             feedbackIsError = false
@@ -677,7 +660,7 @@ struct PhonePairSheet: View {
         }
     }
 
-    private func connectSlack() async {
+    private func connectSlack(_ password: String) async {
         guard let client = store.client else { return }
         isSubmitting = true
         feedbackMessage = nil
@@ -686,7 +669,7 @@ struct PhonePairSheet: View {
             let status = try await client.connectSlackApp(
                 appToken: slackAppToken.trimmingCharacters(in: .whitespacesAndNewlines),
                 botToken: slackBotToken.trimmingCharacters(in: .whitespacesAndNewlines),
-                password: resolvedPassword()
+                password: password
             )
             channelStatuses[.slack] = status
             slackAppToken = ""
@@ -699,7 +682,7 @@ struct PhonePairSheet: View {
         }
     }
 
-    private func connectDiscord() async {
+    private func connectDiscord(_ password: String) async {
         guard let client = store.client else { return }
         isSubmitting = true
         feedbackMessage = nil
@@ -707,7 +690,7 @@ struct PhonePairSheet: View {
         do {
             let status = try await client.connectDiscordBot(
                 botToken: discordBotToken.trimmingCharacters(in: .whitespacesAndNewlines),
-                password: resolvedPassword()
+                password: password
             )
             channelStatuses[.discord] = status
             discordBotToken = ""
@@ -719,7 +702,7 @@ struct PhonePairSheet: View {
         }
     }
 
-    private func connectTeams() async {
+    private func connectTeams(_ password: String) async {
         guard let client = store.client else { return }
         isSubmitting = true
         feedbackMessage = nil
@@ -729,7 +712,7 @@ struct PhonePairSheet: View {
                 appId: teamsAppId.trimmingCharacters(in: .whitespacesAndNewlines),
                 tenant: teamsTenant.trimmingCharacters(in: .whitespacesAndNewlines),
                 secret: teamsSecret.trimmingCharacters(in: .whitespacesAndNewlines),
-                password: resolvedPassword()
+                password: password
             )
             channelStatuses[.teams] = status
             teamsSecret = ""
@@ -741,13 +724,13 @@ struct PhonePairSheet: View {
         }
     }
 
-    private func mintCode() async {
+    private func mintCode(_ password: String) async {
         guard let client = store.client else { return }
         isSubmitting = true
         feedbackMessage = nil
         defer { isSubmitting = false }
         do {
-            let status = try await client.mintPhonePairingCode(channel: selectedChannel, password: resolvedPassword())
+            let status = try await client.mintPhonePairingCode(channel: selectedChannel, password: password)
             channelStatuses[selectedChannel] = status
             if status.pairingCode != nil {
                 startPairingPoll(for: selectedChannel)
@@ -758,13 +741,13 @@ struct PhonePairSheet: View {
         }
     }
 
-    private func unpairCurrentChannel() async {
+    private func unpairCurrentChannel(_ password: String) async {
         guard let client = store.client else { return }
         isSubmitting = true
         feedbackMessage = nil
         defer { isSubmitting = false }
         do {
-            let status = try await client.unpairPhoneChannel(channel: selectedChannel, password: resolvedPassword())
+            let status = try await client.unpairPhoneChannel(channel: selectedChannel, password: password)
             channelStatuses[selectedChannel] = status
             pairPollTask?.cancel()
             feedbackIsError = false

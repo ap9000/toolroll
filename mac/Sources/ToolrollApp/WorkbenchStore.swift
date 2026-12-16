@@ -179,6 +179,7 @@ public final class WorkbenchStore {
     public private(set) var profiles: [ConnectionProfile] = []
     public private(set) var activeProfile: ConnectionProfile {
         didSet {
+            if oldValue != activeProfile { savedLogin.clear() }
             if oldValue.isDemo != activeProfile.isDemo {
                 approvalSecuritySettings = activeProfile.isDemo ? .default : ApprovalSecuritySettingsStore.load()
                 if !activeProfile.isDemo { loadChatPreferences() }
@@ -465,6 +466,26 @@ public final class WorkbenchStore {
     public private(set) var touchIDLabel: String = TouchIDVault.biometryLabel()
     public private(set) var touchIDSystemImage: String = TouchIDVault.biometrySystemImage()
     public private(set) var isTouchIDEnabled: Bool = false
+    private(set) var usesSavedLogin = false
+    private var promptedAtLaunch = false
+    private let savedLogin: SavedLogin
+    private var loginTarget: LocalConsoleDescriptor? {
+        guard isLocalSession, !activeProfile.isDemo, activeProfile.name == "local",
+              activeProfile.token.isEmpty, let db = localDatabasePath else { return nil }
+        return .init(origin: activeProfile.origin, databasePath: db, account: activeProfile.account)
+    }
+
+    private var canPrompt: Bool {
+        loginTarget != nil && NSApp?.isActive == true && Bundle.main.bundleURL.pathExtension == "app"
+            && ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+    }
+
+    func promptForLocalSignIn() async {
+        guard canPrompt, !promptedAtLaunch, !signInBusy, pendingLocalConsole != nil,
+              usesSavedLogin, isTouchIDEnabled, !isSignInSheetOpen else { return }
+        promptedAtLaunch = true
+        _ = await signInWithTouchID()
+    }
     public private(set) var backgroundServiceStatus: BackgroundServiceStatus? = nil
     public private(set) var isUpdatingBackgroundService: Bool = false
     public private(set) var geminiSubscription: GeminiSubscriptionStatus? = nil
@@ -760,6 +781,7 @@ public final class WorkbenchStore {
     private(set) var client: ToolrollClient? {
         didSet {
             if oldValue !== client {
+                if oldValue != nil { savedLogin.clear() }
                 computerUse.reset()
                 cancelQueuedReplies()
             }
@@ -771,6 +793,7 @@ public final class WorkbenchStore {
     private var demoApprovedTasks: Set<String> = []
 
     public init(profileStore: ProfileStore = ProfileStore(), demoMode: Bool = CommandLine.arguments.contains("--demo"), preferences: UserDefaults = .standard) {
+        self.savedLogin = SavedLogin(preferences: preferences)
         self.profileStore = profileStore
         self.preferences = preferences
         self.onlyWhenNeeded = preferences.bool(forKey: "toolroll.onlyWhenNeeded")
@@ -4047,6 +4070,7 @@ public final class WorkbenchStore {
         authMethod: LocalSessionAuthMethod = .passwordSignIn
     ) async -> Bool {
         signInProblem = nil
+        guard !signInBusy else { return false }
         guard !password.isEmpty else {
             signInProblem = "Enter your password."
             return false
@@ -4120,6 +4144,7 @@ public final class WorkbenchStore {
                 signInProblem = Self.reconnectedWords
                 return false
             }
+            savedLogin.clear()
             adoptRenewedSession(upgraded)
             passwordSet = upgraded.passwordSet ?? true
             var touchMsg = ""
@@ -4143,6 +4168,35 @@ public final class WorkbenchStore {
 
     @discardableResult
     public func signInWithTouchID() async -> Bool {
+        guard canPrompt, !signInBusy, let target = loginTarget else { return false }
+        promptedAtLaunch = true
+        if usesSavedLogin {
+            signInBusy = true
+            defer { signInBusy = false }
+            let generation = terminalStore.sessionGeneration
+            do {
+                let creds = try await savedLogin.signIn(target)
+                guard loginTarget == target, terminalStore.sessionGeneration == generation else { return false }
+                if let client {
+                    guard await client.adoptLogin(creds), self.client === client else { return false }
+                    adoptRenewedSession(creds)
+                    isSignInSheetOpen = false
+                    signInProblem = nil
+                    await refreshAll()
+                } else {
+                    await adoptConnectedLocalSession(creds, silent: true)
+                }
+                return true
+            } catch TouchIDVaultError.cancelled {
+                return false
+            } catch {
+                guard loginTarget == target, terminalStore.sessionGeneration == generation else { return false }
+                refreshTouchIDState()
+                signInProblem = error.localizedDescription
+                isSignInSheetOpen = true
+                return false
+            }
+        }
         guard let pw = await unlockPasswordWithTouchID(reason: "Sign in to Toolroll") else { return false }
         return await signInWithPassword(pw, saveToTouchID: false, authMethod: .keychainSignIn)
     }
@@ -4217,11 +4271,21 @@ public final class WorkbenchStore {
         self.isLocalSession = true
         self.localDatabasePath = creds.databasePath
         self.missingRuntimeInstallCommand = nil
-        let fresh = ToolrollClient(localSession: creds)
-        self.client = fresh
-        await fresh.onSessionRenewed { [weak self] renewed in
-            Task { @MainActor in self?.adoptRenewedSession(renewed) }
+        let fresh = ToolrollClient(localSession: creds, savedLogin: savedLogin)
+        savedLogin.onRefusal = { [weak self, weak fresh] in
+            guard let self, let fresh, self.client === fresh else { return }
+            self.refreshTouchIDState()
+            self.signInProblem = SavedLogin.refusal
+            self.isSignInSheetOpen = true
         }
+        self.client = fresh
+        await fresh.onSessionRenewed { [weak self, weak fresh] renewed in
+            Task { @MainActor in
+                guard let fresh, self?.client === fresh else { return }
+                self?.adoptRenewedSession(renewed)
+            }
+        }
+        guard client === fresh else { return }
         self.passwordSet = creds.passwordSet
         syncRoadmapAndDecideClient()
         refreshTouchIDState()
@@ -4274,7 +4338,15 @@ public final class WorkbenchStore {
                     return
                 }
                 if let creds = await LocalConsoleConnector.discoverAndConnect() {
+                    guard !Task.isCancelled, self.client == nil else { return }
+                    self.localReconnectTask = nil
                     await self.adoptConnectedLocalSession(creds, silent: true)
+                    return
+                }
+                if !Task.isCancelled, self.client == nil, let target = LocalConsoleConnector.discoverPasswordProtectedConsole() {
+                    self.localReconnectTask = nil
+                    self.resetWorkspaceForPendingLocalSignIn(target)
+                    await self.promptForLocalSignIn()
                     return
                 }
             }
@@ -4285,12 +4357,16 @@ public final class WorkbenchStore {
     public func connectToLocalConsoleIfAvailable(silent: Bool = false) async -> Bool {
         if silent && activeProfile.isDemo { return false }
         leavePreviewForLocalWorkspace()
-        if let creds = await LocalConsoleConnector.discoverAndConnect(), !activeProfile.isDemo {
+        let generation = terminalStore.sessionGeneration
+        let discovered = await LocalConsoleConnector.discoverAndConnect()
+        guard !activeProfile.isDemo, generation == terminalStore.sessionGeneration, !Task.isCancelled else { return false }
+        if let creds = discovered {
             await adoptConnectedLocalSession(creds, silent: silent)
             return true
         }
         if let descriptor = LocalConsoleConnector.discoverPasswordProtectedConsole() {
             resetWorkspaceForPendingLocalSignIn(descriptor)
+            await promptForLocalSignIn()
             return true
         }
         if !silent {
@@ -4300,6 +4376,7 @@ public final class WorkbenchStore {
     }
 
     private func resetWorkspaceForPendingLocalSignIn(_ descriptor: LocalConsoleDescriptor) {
+        savedLogin.clear()
         sseTask?.cancel()
         sseTask = nil
         sseConnected = false
@@ -4344,10 +4421,13 @@ public final class WorkbenchStore {
         passwordSet = true
         signInProblem = nil
         syncRoadmapAndDecideClient()
-        isSignInSheetOpen = true
+        refreshTouchIDState()
+        isSignInSheetOpen = !usesSavedLogin || !isTouchIDEnabled
+        if savedLogin.wasRefused(descriptor) { signInProblem = SavedLogin.refusal }
     }
 
     public func switchProfile(name: String) async {
+        savedLogin.clear()
         if name == "local" {
             _ = await connectToLocalConsoleIfAvailable(silent: false)
             return
@@ -7367,15 +7447,19 @@ public final class WorkbenchStore {
     }
 
     public func refreshTouchIDState() {
-        guard !activeProfile.isDemo else { isTouchIDEnabled = false; return }
+        usesSavedLogin = false
+        guard let target = loginTarget else { isTouchIDEnabled = false; return }
         isTouchIDAvailable = TouchIDVault.isAuthenticationAvailable()
         touchIDLabel = TouchIDVault.biometryLabel()
         touchIDSystemImage = TouchIDVault.biometrySystemImage()
-        isTouchIDEnabled = isTouchIDAvailable && TouchIDVault.hasStoredPassword(account: activeProfile.account, origin: activeProfile.origin)
+        usesSavedLogin = savedLogin.available(target)
+        isTouchIDEnabled = isTouchIDAvailable && (usesSavedLogin ||
+            (!savedLogin.wasRefused(target) && TouchIDVault.hasStoredPassword(account: target.account, origin: target.origin)))
     }
 
     @discardableResult
     public func enableTouchID(password: String) -> (ok: Bool, message: String) {
+        guard let target = loginTarget, !savedLogin.available(target) else { return (false, "Use the login saved on this Mac.") }
         let trimmed = password
         guard !trimmed.isEmpty else {
             return (false, "Enter your Toolroll password to enable \(touchIDLabel).")
@@ -7390,16 +7474,25 @@ public final class WorkbenchStore {
     }
 
     public func disableTouchID() {
+        guard let target = loginTarget, !savedLogin.available(target) else { return }
         TouchIDVault.deletePassword(account: activeProfile.account, origin: activeProfile.origin)
         refreshTouchIDState()
         notice = WorkbenchNotice(kind: .info, message: "\(touchIDLabel) password removed from Keychain.")
     }
 
     public func unlockPasswordWithTouchID(reason: String) async -> String? {
-        let bound = connectionBinding
+        guard canPrompt, isTouchIDEnabled, let target = loginTarget else { return nil }
+        let generation = terminalStore.sessionGeneration
+        let task = selectedTaskId, digest = approvalCard?.digest, receipt = stepCards?.review?.receipt
         do {
-            let unlocked = try await TouchIDVault.unlockPassword(account: bound.account, origin: bound.origin, reason: reason)
-            guard connectionBinding == bound else {
+            let unlocked: String
+            if usesSavedLogin {
+                unlocked = try await savedLogin.authorize(target, reason: reason)
+            } else {
+                unlocked = try await TouchIDVault.unlockPassword(account: target.account, origin: target.origin, reason: reason)
+            }
+            guard loginTarget == target, generation == terminalStore.sessionGeneration, selectedTaskId == task,
+                  approvalCard?.digest == digest, stepCards?.review?.receipt == receipt else {
                 notice = WorkbenchNotice(kind: .refusal, message: Self.reconnectedWords)
                 return nil
             }

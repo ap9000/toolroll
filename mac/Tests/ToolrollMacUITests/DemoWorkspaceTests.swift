@@ -184,3 +184,11 @@ func paletteViewContext() async {
     #expect(firstGroup() == .roadmap)
     #expect(store.selectedTaskId == "t-handoff-rebase")
 }
+
+@MainActor
+@Test func demoNeverPromptsForSavedLogin() async {
+    let store = WorkbenchStore(demoMode: true)
+    await store.promptForLocalSignIn()
+    #expect(!store.isSignInSheetOpen)
+    #expect(await store.unlockPasswordWithTouchID(reason: "test") == nil)
+}

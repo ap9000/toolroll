@@ -7,7 +7,7 @@ public struct SetPasswordSheet: View {
     @Bindable var store: WorkbenchStore
     @State private var password = ""
     @State private var again = ""
-    @State private var saveToTouchID = true
+    @State private var saveToTouchID = false
 
     public init(store: WorkbenchStore) { self.store = store }
 
@@ -47,7 +47,7 @@ public struct SetPasswordSheet: View {
                 .foregroundStyle(ToolrollPalette.muted)
                 .fixedSize(horizontal: false, vertical: true)
 
-            if store.isTouchIDAvailable {
+            if store.isTouchIDAvailable && !store.usesSavedLogin {
                 Toggle(isOn: $saveToTouchID) {
                     Text("Save in macOS Keychain for 1-tap \(store.touchIDLabel) approvals")
                         .font(.system(size: 11.5))
@@ -70,14 +70,14 @@ public struct SetPasswordSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 400)
+        .frame(width: 460)
         .workspaceBackground()
     }
 
     private func submit() {
         guard !store.setPasswordBusy else { return }
         let typed = password, repeated = again
-        let enableBiometry = saveToTouchID
+        let enableBiometry = saveToTouchID && !store.usesSavedLogin
         Task {
             if await store.setFirstPassword(typed, again: repeated, saveToTouchID: enableBiometry) {
                 password = ""
@@ -162,7 +162,7 @@ public struct ForgotPasswordLink: View {
 public struct SignInPasswordSheet: View {
     @Bindable var store: WorkbenchStore
     @State private var password = ""
-    @State private var saveToTouchID = true
+    @State private var saveToTouchID = false
 
     public init(store: WorkbenchStore) { self.store = store }
 
@@ -172,28 +172,24 @@ public struct SignInPasswordSheet: View {
                 Image(systemName: "lock.shield")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.ink)
-                Text("Sign in with your password")
+                Text("Sign in as \(store.activeProfile.account)")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(ToolrollPalette.ink)
                 Spacer()
             }
 
-            Text("This action requires a password-verified session for \(store.activeProfile.account). Your password stays on this Mac.")
-                .font(.system(size: 12))
-                .foregroundStyle(ToolrollPalette.muted)
-                .fixedSize(horizontal: false, vertical: true)
-
             HairlineDivider()
 
             VStack(alignment: .leading, spacing: 6) {
                 HStack {
-                    Text("Password")
+                    Text("Toolroll password")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(ToolrollPalette.ink)
                     Spacer()
                     ForgotPasswordLink()
                 }
-                SecureField("Enter your Toolroll password", text: $password)
+                SecureField("", text: $password)
+                    .accessibilityLabel("Toolroll password")
                     .toolrollField()
                     .onSubmit { submit() }
             }
@@ -201,11 +197,11 @@ public struct SignInPasswordSheet: View {
             if let problem = store.signInProblem {
                 Text(problem)
                     .font(.system(size: 12))
-                    .foregroundStyle(ToolrollPalette.danger)
+                    .foregroundStyle(ToolrollPalette.ink)
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            if store.isTouchIDAvailable && !store.isTouchIDEnabled {
+            if store.isTouchIDAvailable && !store.isTouchIDEnabled && store.signInProblem == nil {
                 Toggle(isOn: $saveToTouchID) {
                     Text("Save in macOS Keychain for 1-tap \(store.touchIDLabel) approvals")
                         .font(.system(size: 11.5))
@@ -227,7 +223,7 @@ public struct SignInPasswordSheet: View {
                         HStack(spacing: 5) {
                             Image(systemName: store.touchIDSystemImage)
                                 .font(.system(size: 11.5))
-                            Text(store.touchIDLabel)
+                            Text("Sign in with \(store.touchIDLabel)")
                         }
                     }
                     .buttonStyle(KitButtonStyle(.primary, compact: true))
@@ -248,14 +244,14 @@ public struct SignInPasswordSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 400)
+        .frame(width: 460)
         .workspaceBackground()
     }
 
     private func submit() {
         guard !store.signInBusy, !password.isEmpty else { return }
         let typed = password
-        let enableBiometry = saveToTouchID && !store.isTouchIDEnabled
+        let enableBiometry = saveToTouchID && !store.isTouchIDEnabled && store.signInProblem == nil
         Task {
             if await store.signInWithPassword(typed, saveToTouchID: enableBiometry) {
                 password = ""

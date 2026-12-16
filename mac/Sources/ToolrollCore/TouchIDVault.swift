@@ -44,33 +44,12 @@ public enum TouchIDVault {
     public static func biometryLabel() -> String {
         let context = LAContext()
         var error: NSError?
-        _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
-        switch context.biometryType {
-        case .touchID:
-            return "Touch ID"
-        case .faceID:
-            return "Face ID"
-        case .opticID:
-            return "Optic ID"
-        default:
-            return "Mac Auth"
-        }
+        return context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
+            && context.biometryType == .touchID ? "Touch ID" : "your Mac password"
     }
 
     public static func biometrySystemImage() -> String {
-        let context = LAContext()
-        var error: NSError?
-        _ = context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: &error)
-        switch context.biometryType {
-        case .touchID:
-            return "touchid"
-        case .faceID:
-            return "faceid"
-        case .opticID:
-            return "opticid"
-        default:
-            return "lock.shield"
-        }
+        biometryLabel() == "Touch ID" ? "touchid" : "lock.shield"
     }
 
     public static func hasStoredPassword(account: String, origin: String) -> Bool {
@@ -138,24 +117,7 @@ public enum TouchIDVault {
         guard hasStoredPassword(account: account, origin: origin) else {
             throw TouchIDVaultError.notStored
         }
-        let context = LAContext()
-        var authError: NSError?
-        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else {
-            throw TouchIDVaultError.notAvailable
-        }
-
-        do {
-            let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
-            guard ok else { throw TouchIDVaultError.cancelled }
-        } catch let laError as LAError {
-            if laError.code == .userCancel || laError.code == .systemCancel || laError.code == .appCancel {
-                throw TouchIDVaultError.cancelled
-            }
-            throw TouchIDVaultError.authenticationFailed(laError.localizedDescription)
-        } catch {
-            throw TouchIDVaultError.authenticationFailed(error.localizedDescription)
-        }
-
+        try await authenticate(reason: reason)
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
@@ -173,5 +135,25 @@ public enum TouchIDVault {
             throw status == errSecItemNotFound ? TouchIDVaultError.notStored : TouchIDVaultError.keychainFailure(status)
         }
         return password
+    }
+
+    @MainActor public static func authenticate(reason: String) async throws {
+        let context = LAContext()
+        var authError: NSError?
+        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &authError) else {
+            throw TouchIDVaultError.notAvailable
+        }
+
+        do {
+            let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
+            guard ok else { throw TouchIDVaultError.cancelled }
+        } catch let laError as LAError {
+            if laError.code == .userCancel || laError.code == .systemCancel || laError.code == .appCancel {
+                throw TouchIDVaultError.cancelled
+            }
+            throw TouchIDVaultError.authenticationFailed(laError.localizedDescription)
+        } catch {
+            throw TouchIDVaultError.authenticationFailed(error.localizedDescription)
+        }
     }
 }

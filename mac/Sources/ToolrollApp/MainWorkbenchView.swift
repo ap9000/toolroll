@@ -170,6 +170,7 @@ public struct MainWorkbenchView: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in
+            if phase == .active { Task { await store.promptForLocalSignIn() } }
             if phase == .active && !store.isSetupOpen {
                 Task { await WorkspaceThemeEngine.shared.synchronize(store.client, firstRun: false) }
             }

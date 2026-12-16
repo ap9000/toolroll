@@ -7,6 +7,7 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 ## Unreleased
 
 ### Changed
+- **Mac sign-in.** Use Touch ID or your Mac password to sign in and confirm changes with the login saved by `toolroll up`.
 - **One terminal setting per iPhone.** In Settings → Phone → Terminals on your Mac, set access for all projects,
   including new ones. Existing project settings stay in Exceptions.
 
