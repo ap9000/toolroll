@@ -4,6 +4,29 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.188 — 2026-12-15
+
+See and steer every agent from a new Threads tab on iPhone, with live progress and clearer cards.
+
+### New
+- **Threads on iPhone.** Every chat and task in one tab, grouped by waiting for you, busy and finished. Tap one in Lead
+  to slide straight into it, and go back to where you were.
+- **Live progress.** Lead and Threads show each agent's current step and when it last moved, and say when the agent has
+  your answer and when it has used it.
+- **Agents have faces.** The agent on a task looks at you with a question when something needs you, on iPhone and iPad.
+
+### Changed
+- **Real buttons on cards,** which follow your theme. Agents and theme files can restyle them.
+- **One question mark** for everything waiting on you, on iPhone, Mac, web and the terminal app.
+- **One status line.** The live view, the task page and notifications describe an agent in the same words, and name what
+  is blocked.
+
+### Fixed
+- **The plan keeps up on long runs** instead of staying on its first step.
+- **A plan or result too long for its card opens its task,** where you read all of it before you approve.
+- **Sending always shows your message,** even when you had scrolled up.
+- **Lead chat on iPad** no longer runs under the sidebar.
+
 ## 0.9.187 — 2026-12-15
 
 Use your Direct Chats from iPhone.
