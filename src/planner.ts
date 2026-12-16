@@ -55,7 +55,7 @@ import {
 import { gitFailureWords, type Runner } from "./builder.js";
 import { MARKER as LEASE_MARKER } from "./worktree.js";
 import { liveLogContext } from "./live-detail.js";
-import { openLiveLog } from "./live.js";
+import { taskLog } from "./agent-pulse.js";
 import { withRunActivity } from "./task-activity.js";
 import { proveTreeUntouched, snapshotIgnored } from "./tree-proof.js";
 import { CLAUDE_LIMITS, ACCEPTANCE_LIMITS } from "./scope.js";
@@ -918,7 +918,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
 
   // The live window (peek): the same transcript file the builder keeps,
   // so `toolroll peek` and the run page can watch this session too.
-  const liveLog = withRunActivity(openLiveLog(root, request.runId, liveLogContext(store, request.runId, taskRef, worktree, clock())), store, request.runId, clock);
+  const liveLog = withRunActivity(taskLog(store, root, request.runId, liveLogContext(store, request.runId, taskRef, worktree, clock()), adopting), store, request.runId, clock);
   // The durable run row, not a caller's duplicate options, is the route
   // every correction inherits.
   const provider = logicalRun.provider;

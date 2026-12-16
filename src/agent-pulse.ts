@@ -14,11 +14,14 @@
  * of these shapes is skipped, and every word goes through the live view's
  * sanitizer (a credential-shaped line is replaced whole).
  */
+import { randomUUID } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { ingestStatus, markStuck, noteDiff, noteTranscript, NOTE_MAX, pageQuestions, QUESTION_KEY, QUESTION_MAX, QUESTIONS_OPEN_MAX, QUESTIONS_PER_ATTEMPT, type StatusIngest, type StatusLine } from "./agent-board.js";
+import { agentNowForRun, attemptKeyOf, readNow, recordAgentTurn, ingestStatus, markStuck, noteDiff, noteTranscript, NOTE_MAX, pageQuestions, QUESTION_KEY, QUESTION_MAX, QUESTIONS_OPEN_MAX, QUESTIONS_PER_ATTEMPT, type StatusIngest, type StatusLine } from "./agent-board.js";
 import { readVerifiedArtifact } from "./evidence.js";
-import { legacyLiveLogPath, liveLogPath, sanitizeTranscriptLine } from "./live.js";
+import { ACTIVITY_WORDS, shorten, stepLine } from "./activity-line.js";
+import { createLiveRecorder, type LiveRecorderOptions, type LiveRecord, CHECKLIST_CAP, safeProgress, validKeyTail, type KeyState, type LiveChecklistItem } from "./live-records.js";
+import { LIVE_FILE_CAP, openLiveLog, type LiveLog, legacyLiveLogPath, liveLogPath, liveWindowRecords, readLiveWindow } from "./live.js";
 import { observeWorktree, parseBaseTreeSnapshot, PEEK_LIMITS, type BaseTreeEntry } from "./peek.js";
 import type { Store } from "./store.js";
 
@@ -28,13 +31,6 @@ const STATUS_FILE_CAP = 256 * 1024;
 const STATUS_WINDOW = 64 * 1024;
 /** A line longer than this is skipped, never cut. */
 const STATUS_LINE_CAP = 4 * 1024;
-
-const clean = (value: unknown, cap: number): string | null => {
-  if (typeof value !== "string") return null;
-  const one = sanitizeTranscriptLine(value.replace(/\s+/g, " ").trim());
-  if (one === "") return null;
-  return one.length > cap ? `${one.slice(0, cap - 1).trimEnd()}…` : one;
-};
 
 /** One status line, strictly: a known status and its fields, or null. */
 export function parseStatusLine(line: string): StatusLine | null {
@@ -46,10 +42,12 @@ export function parseStatusLine(line: string): StatusLine | null {
   const status = record["status"];
   if (status === "needs-decision") {
     const key = typeof record["key"] === "string" ? record["key"].trim().toLowerCase() : "";
-    const question = clean(record["question"], QUESTION_MAX);
+    const question = safeProgress(record["question"], false, QUESTION_MAX) || null;
     return QUESTION_KEY.test(key) && question !== null ? { status, key, question } : null;
   }
-  if (status === "working" || status === "blocked" || status === "done") return { status, note: clean(record["note"], NOTE_MAX) };
+  const raw = record["note"];
+  const note = safeProgress(raw, false, NOTE_MAX) || (typeof raw === "string" && raw.trim() ? "[a credential-shaped line was redacted]" : null);
+  if (status === "working" || status === "blocked" || status === "done") return { status, note };
   return null;
 }
 
@@ -85,7 +83,7 @@ export function readStatusFile(path: string, from: number): StatusRead {
       // One line longer than the whole window is never going to parse: step past it.
       return { ok: true, read: { lines: [], nextOffset: got >= STATUS_WINDOW ? from + got : from } };
     }
-    const lines = chunk.subarray(0, lastLf).toString("utf8").split("\n").map(parseStatusLine).filter((one): one is StatusLine => one !== null);
+    const lines = chunk.subarray(0, lastLf).toString("utf8").split("\n").map(line => parseStatusLine(line)).filter((one): one is StatusLine => one !== null);
     return { ok: true, read: { lines, nextOffset: from + lastLf + 1 } };
   } catch {
     return { ok: false, reason: "unreadable" };
@@ -155,26 +153,195 @@ export type AgentPulseState = {
   status: string | null;
   base: BaseEntries | null | undefined;
   looking: boolean;
+  flush?: () => void;
 };
+
+type LiveCursor = { gen: string; keys: KeyState; ids?: [string, number][] };
+type Step = Extract<LiveRecord, { k: "step" }>;
+
+function cursorOf(raw: unknown): LiveCursor | null {
+  try {
+    const c = JSON.parse(String(raw));
+    if (typeof c?.gen !== "string" || typeof c.keys?.inKey !== "boolean" ||
+        (c.keys.tail !== undefined && (typeof c.keys.tail !== "string" || !validKeyTail(c.keys.tail)))) return null;
+    if (c.ids && (!Array.isArray(c.ids) || c.ids.length > CHECKLIST_CAP || !c.ids.every((pair: unknown) =>
+      Array.isArray(pair) && typeof pair[0] === "string" && pair[0].length > 0 && safeProgress(pair[0], false, 200) === pair[0] && Number.isInteger(pair[1]) && pair[1] >= 0 && pair[1] < CHECKLIST_CAP))) return null;
+    return c;
+  } catch { return null; }
+}
+
+function planJson(items: LiveChecklistItem[], commands: boolean): string {
+  const bounded = items.map(item => ({ status: item.status, text: safeProgress(item.text, commands) || "Plan item" }));
+  while (Buffer.byteLength(JSON.stringify(bounded)) > 2048) {
+    for (const item of bounded) if (item.text.length > 4) item.text = shorten(item.text, Math.floor(item.text.length / 2));
+  }
+  return JSON.stringify(bounded);
+}
+
+function stepText(step: Step): string {
+  const word = ACTIVITY_WORDS[step.kind]!;
+  if (step.kind === "plan" || step.kind === "command" || !safeProgress(step.target)) return word;
+  return safeProgress(stepLine(step)) || word;
+}
+
+function snapshot(store: Store, state: AgentPulseState) {
+  const row = store.handle.prepare(`SELECT n.*, d.commands FROM run r JOIN agent_now n
+    ON n.task_ref=r.task_ref AND n.run=r.id AND n.attempt_key=r.attempt_key
+    LEFT JOIN run_live_detail d ON d.run=r.id WHERE r.id=? AND r.attempt_key=?`).get(state.run, state.attemptKey);
+  if (!row) return null;
+  const cursor = cursorOf(row["live_cursor"]);
+  const saved = readNow(row);
+  return {
+    saved, cursor, commands: row["commands"] === 1,
+    offset: Number(row["live_offset"] ?? 0),
+    damaged: row["live_cursor"] !== null && !cursor,
+    save(offset: number, next: LiveCursor, items: LiveChecklistItem[], planAt: string | null, step: Step | undefined, reset = false) {
+      const plan = planAt ? planJson(items, row["commands"] === 1) : null;
+      const token = JSON.stringify(next);
+      const moved = store.handle.prepare(`UPDATE agent_now SET live_offset=?, live_cursor=?, plan_json=?, plan_at=?, step_text=?, step_at=?,
+          transcript_at=max(transcript_at, coalesce(?, '')), stuck_at=CASE WHEN ? > transcript_at THEN NULL ELSE stuck_at END
+        WHERE task_ref=? AND run=? AND attempt_key=? AND live_offset IS ? AND live_cursor IS ?`)
+        .run(offset, token, plan, planAt, step ? stepText(step) : reset ? null : saved.stepText,
+          step?.at ?? (reset ? null : saved.stepAt), step?.at ?? null, step?.at ?? null, saved.taskRef, state.run, state.attemptKey, row["live_offset"], row["live_cursor"]).changes > 0;
+      if (moved) { row["live_offset"] = offset; row["live_cursor"] = token; }
+      return moved;
+    },
+  };
+}
+
+/** Recovery and legacy writers only. A normal beat takes three windows. At handoff and exit the
+ * 4 MiB writer cap fits in 128 windows even if the last line straddles each boundary. */
+function foldLive(store: Store, state: AgentPulseState, drain = false): void {
+  if (state.flush) return state.flush();
+  const previous = snapshot(store, state);
+  if (!previous || previous.damaged || previous.cursor?.gen.startsWith("adopted:")) return;
+  let { offset, cursor } = previous;
+  let { plan, planAt } = previous.saved;
+  let step: Step | undefined, reset = false;
+  for (let i = 0; i < (drain ? 128 : 3) && offset < LIVE_FILE_CAP; i++) {
+    const win = readLiveWindow(state.root, state.run, offset, false, 128 * 1024);
+    if (!win.ok && win.reason !== "replaced") return;
+    if (!win.ok || (cursor && cursor.gen !== win.gen)) {
+      if (i !== 0) return;
+      reset = true;
+      cursor = null;
+      offset = 0;
+      plan = [];
+      planAt = null;
+      continue;
+    }
+    cursor ??= { gen: win.gen, keys: { inKey: false } };
+    if (win.nextOffset === offset) break;
+    for (const record of liveWindowRecords(win, previous.commands, cursor.keys)) {
+      if (record.k !== "step") continue;
+      step = record;
+      if (record.checklist) {
+        plan = record.checklist;
+        planAt = record.at;
+        delete cursor.ids; // A file-only replacement cannot inherit another plan's bindings.
+      }
+    }
+    offset = win.nextOffset;
+    if (win.eof) break;
+  }
+  if (cursor && (reset || offset !== previous.offset)) previous.save(offset, cursor, plan, planAt, step, reset);
+}
+
+/** Only the recorder has the provider IDs. Checkpoint its complete plan at the byte position of
+ * that same event, including result-only IDs. An adopter never reopens the earlier writer's file. */
+export function builderLog(store: Store, state: AgentPulseState, options: LiveRecorderOptions, adopting: boolean): LiveLog | null {
+  try {
+    const claim = (at: Date) => recordAgentTurn(store, { run: state.run, attemptKey: state.attemptKey, state: "busy", at });
+    if (adopting) {
+      if (!agentNowForRun(store, state.run, state.attemptKey)) claim(options.clock?.() ?? new Date());
+      foldLive(store, state, true);
+    }
+    const initial = snapshot(store, state);
+    const saved = initial?.saved;
+    const tasks: NonNullable<LiveRecorderOptions["tasks"]> = { items: saved?.plan ?? [], ids: new Map() };
+    for (const [id, i] of initial?.cursor?.ids ?? []) if (tasks.items[i]) tasks.ids.set(id, tasks.items[i]);
+    let planAt = saved?.planAt ?? null;
+    let previous = initial, retired = !adopting && !!initial?.cursor;
+    let offset = initial?.offset ?? 0, gen = adopting ? "adopted:" + randomUUID() : "", step: Step | undefined;
+    const keys = initial?.cursor?.keys ?? { inKey: false };
+    let dirty = adopting, retry = 0, nextWrite = 0, bound = tasks.ids.size;
+    const flush = () => {
+      if (retired || !dirty || Date.now() < retry) return;
+      try {
+        if (!previous && step) {
+          previous = snapshot(store, state);
+          if (!previous && claim(new Date(step.at))) previous = snapshot(store, state);
+          if (previous?.cursor) previous = null; // Another recorder got there first.
+        }
+        if (!previous) { retired = true; return; }
+        const ids: [string, number][] = Array.from(tasks.ids, ([id, item]) => [id, tasks.items.indexOf(item)]);
+        retired = !previous.save(offset, { gen, keys, ids }, tasks.items, planAt, step);
+        dirty = false;
+        if (step) nextWrite = Date.parse(step.at) + 5000;
+      } catch { retry = Date.now() + 5000; }
+    };
+    const observe = (records: LiveRecord[], written: number, generation: string, final = false) => {
+      if (retired) return;
+      let changed = bound !== tasks.ids.size, moved = changed;
+      for (const record of records) if (record.k === "step") {
+        step = record;
+        moved = true;
+        if (record.checklist) { planAt = record.at; changed = true; }
+      }
+      if (moved) {
+        dirty = true;
+        offset = written;
+        gen = generation;
+        bound = tasks.ids.size;
+        if (changed || (step && Date.parse(step.at) >= nextWrite)) flush();
+      }
+      if (final) flush();
+    };
+    const context = { ...options, tasks, keyState: keys };
+    if (!adopting) {
+      const log = openLiveLog(state.root, state.run, context, observe);
+      if (log) state.flush = flush;
+      return log;
+    }
+    state.flush = flush;
+    flush();
+    const recorder = createLiveRecorder(context);
+    return {
+      observe(event) { try { observe(recorder.observe(event), offset, gen); } catch { /* display only */ } },
+      close() { try { observe(recorder.end(), offset, gen, true); } catch { /* display only */ } },
+    };
+  } catch { return null; }
+}
+
+export function taskLog(store: Store, root: string, run: number, options: LiveRecorderOptions, adopting: boolean) {
+  try {
+    const attemptKey = attemptKeyOf(store, run);
+    if (attemptKey) return builderLog(store, { run, attemptKey, root, worktree: "", status: null, base: null, looking: true }, options, adopting);
+  } catch { /* the log still works without a snapshot */ }
+  return openLiveLog(root, run, options);
+}
 
 /**
  * One beat for the board. Each part is its own fail-soft step: a status file
  * that cannot be read, or a checkout that cannot be looked at, costs only
  * its own line on the board, never the build.
  */
-export function pulseAgentBoard(store: Store, state: AgentPulseState, now: Date): void {
+export function pulseAgentBoard(store: Store, state: AgentPulseState, now: Date, drain = false): void {
   try {
     // The records file every run writes now, else a legacy text file.
     let bytes: number;
     try { bytes = statSync(liveLogPath(state.root, state.run)).size; } catch { bytes = statSync(legacyLiveLogPath(state.root, state.run)).size; }
     noteTranscript(store, state.run, state.attemptKey, bytes, now);
   } catch { /* no live log: the activity row still counts */ }
+  try { foldLive(store, state, drain); } catch { /* retry the same cursor next beat */ }
   if (state.status !== null) {
     try {
       const from = store.handle.prepare("SELECT status_offset FROM agent_now WHERE run = ? AND attempt_key = ?").get(state.run, state.attemptKey);
       if (from !== undefined) {
         const read = readStatusFile(state.status, Number(from["status_offset"] ?? 0));
-        if (read.ok) ingestStatus(store, state.run, state.attemptKey, read.read, now);
+        if (read.ok) {
+          ingestStatus(store, state.run, state.attemptKey, read.read, now);
+        }
       }
     } catch { /* the next beat reads from the same offset */ }
     // Questions asked inside the page window go out once it ends, with or without a new line.

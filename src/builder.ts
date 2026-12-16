@@ -136,7 +136,7 @@ import {
   SCREENSHOT_BYTE_CAP, boundStreamHeadTail } from "./evidence.js";
 import { deliverCodeMap } from "./code-map-admission.js";
 import { attemptKeyOf, closeRunQuestions, noteOpenTool, recordAgentTurn } from "./agent-board.js";
-import { openStatusFile, pulseAgentBoard, removeStatusFile, statusBrief, type AgentPulseState } from "./agent-pulse.js";
+import { builderLog, openStatusFile, pulseAgentBoard, removeStatusFile, statusBrief, type AgentPulseState } from "./agent-pulse.js";
 import { withAgentTurns } from "./agent-turns.js";
 import { PROOF_LIMITS, parseProof, serializeProof, adjudicate, sameDiffStatFacts, type DiffStatFacts, type ScreenshotOutcome, type VerifyCommandFacts } from "./proof.js";
 import { parseHandoffArtifact, readHandoffResult, type HandoffArtifact, type HandoffResult } from "./contracts/handoff.js";
@@ -1601,7 +1601,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
     const last = agentPulse;
     agentPulse = null;
     // One last read of what the agent wrote, then its status file goes, like the steering folder.
-    try { pulseAgentBoard(store, { ...last, looking: true }, clock()); } catch { /* display state */ }
+    try { pulseAgentBoard(store, { ...last, looking: true }, clock(), true); } catch { /* display state */ }
     removeStatusFile(last.status);
     // Its questions close unanswered: a reply now could only reach a later attempt, as ordinary steering does.
     try { closeRunQuestions(store, last.run, clock()); } catch { /* the run's ending closes them too */ }
@@ -1820,7 +1820,10 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   // Every streaming transport emits events now (peek); a file that cannot
   // open is a null, and a null never costs a build.
   // What the agent did last rides the same stream into one row (live tasks).
-  const liveLog = withAgentTurns(withRunActivity(openLiveLog(root, request.runId, liveLogContext(store, request.runId, taskRef, worktree, clock())), store, request.runId, clock),
+  const context = liveLogContext(store, request.runId, taskRef, worktree, clock());
+  const board: AgentPulseState | null = attemptKey === null ? null : { run: request.runId, attemptKey, root, worktree, status: statusPath, base: undefined, looking: false };
+  const log = board ? builderLog(store, board, context, adopting) : openLiveLog(root, request.runId, context);
+  const liveLog = withAgentTurns(withRunActivity(log, store, request.runId, clock),
     (state, at) => { if (attemptKey !== null) recordAgentTurn(store, { run: request.runId, attemptKey, state, at }); }, clock,
     (open, at) => { if (attemptKey !== null) noteOpenTool(store, request.runId, attemptKey, open, at); });
   // The retry base (steering fix for run 1465's proof): the SAME pinned
@@ -1956,7 +1959,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   catch { selfCheckMain = { ok: false, state: "unavailable", reason: "Toolroll couldn't read the project's main" }; }
   let invoked: InvokeResult;
   let spawned = false;
-  if (attemptKey !== null && statusPath !== null) agentPulse = { run: request.runId, attemptKey, root, worktree, status: statusPath, base: undefined, looking: false };
+  agentPulse = board;
   try {
     agentLive = true;
     const invokeBuild = (briefArg: string, resumeArg: string | null) => invokeAgent(
@@ -2103,6 +2106,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   } catch (error) {
     agentLive = false;
     if (error instanceof RunHostHandedOff) {
+      if (agentPulse) pulseAgentBoard(store, { ...agentPulse, looking: true }, clock(), true);
       if (pulseTimer !== undefined) clearInterval(pulseTimer);
       if (liveTimer !== undefined) clearInterval(liveTimer);
       liveLog?.close();
@@ -2124,7 +2128,7 @@ export async function build(store: Store, request: BuildRequest): Promise<BuildR
   // protocol files. Anything unread stays pending for the next attempt.
   agentLive = false;
   // A process that ended mid-turn, without its result, crashed (the board says so; the outcome is settlement's).
-  if (spawned) liveLog.ended();
+  if (spawned) liveLog.ended(invoked.kind === "refused" ? null : invoked.outcome.acp?.stop);
   closeSteering();
   closeAgentPulse();
 

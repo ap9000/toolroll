@@ -27,6 +27,8 @@
  * Display state, never evidence: nothing here changes a run's outcome.
  */
 import { randomBytes } from "node:crypto";
+import { safeProgress, type LiveChecklistItem } from "./live-records.js";
+import { V230_COLUMNS } from "./store-baseline.js";
 import type { Store } from "./store.js";
 
 export type AgentTurn = "busy" | "idle" | "crashed";
@@ -66,7 +68,7 @@ export function attemptKeyOf(store: Store, run: number): string | null {
 }
 
 /** The task's newest build attempt: a repair mends its parent and never stands in for it. */
-const NEWEST_BUILDER = (task: string) => `(SELECT MAX(id) FROM run n WHERE n.task_ref = ${task} AND n.role = 'builder')`;
+const newestRun = (task: string, roles = "'builder'") => `(SELECT MAX(id) FROM run n WHERE n.task_ref = ${task} AND n.role IN (${roles}))`;
 
 /** The build attempt a run belongs to on the board: a repair's parent, otherwise itself. */
 export function boardRunOf(store: Store, run: number): number {
@@ -76,7 +78,7 @@ export function boardRunOf(store: Store, run: number): number {
 
 /** The writer's own run, proved: it exists, carries exactly this key, and is the task's newest build attempt. */
 function provedRun(store: Store, run: number, attemptKey: string): { taskRef: number; newest: boolean } | null {
-  const row = store.handle.prepare(`SELECT r.task_ref, r.attempt_key, ${NEWEST_BUILDER("r.task_ref")} AS newest
+  const row = store.handle.prepare(`SELECT r.task_ref, r.attempt_key, ${newestRun("r.task_ref", "'builder','planner','scout'")} AS newest
     FROM run r WHERE r.id = ?`).get(run);
   if (row === undefined || row["attempt_key"] === null || String(row["attempt_key"]) !== attemptKey) return null;
   return { taskRef: Number(row["task_ref"]), newest: Number(row["newest"]) === run };
@@ -103,10 +105,14 @@ export function recordAgentTurn(store: Store, fact: TurnFact): boolean {
         VALUES (?1, ?2, ?3, ?4, ?5, ?5)
       ON CONFLICT (task_ref) DO UPDATE SET
         state = excluded.state, state_at = excluded.state_at,
-        stuck_at = CASE WHEN excluded.state = 'busy' AND agent_now.state = 'busy' THEN agent_now.stuck_at ELSE NULL END,
+        stuck_at = CASE WHEN ${SAME_ATTEMPT} AND excluded.state = 'busy' AND agent_now.state = 'busy' THEN agent_now.stuck_at ELSE NULL END,
         run = excluded.run, attempt_key = excluded.attempt_key,
         transcript_at = CASE WHEN ${SAME_ATTEMPT} THEN agent_now.transcript_at ELSE excluded.transcript_at END,
         transcript_bytes = CASE WHEN ${SAME_ATTEMPT} THEN agent_now.transcript_bytes ELSE 0 END,
+        ${V230_COLUMNS.map(column => {
+          const name = column.split(" ")[0];
+          return `${name} = CASE WHEN ${SAME_ATTEMPT} THEN agent_now.${name} END`;
+        }).join(", ")},
         said = CASE WHEN ${SAME_ATTEMPT} THEN agent_now.said END,
         said_note = CASE WHEN ${SAME_ATTEMPT} THEN agent_now.said_note END,
         said_at = CASE WHEN ${SAME_ATTEMPT} THEN agent_now.said_at END,
@@ -134,6 +140,9 @@ export type AgentNow = {
   taskRef: number; run: number; attemptKey: string; state: AgentTurn; stateAt: string;
   transcriptBytes: number; transcriptAt: string; stuckAt: string | null;
   said: AgentSaid | null; saidNote: string | null; saidAt: string | null;
+  plan: LiveChecklistItem[]; planAt: string | null;
+  stepText: string | null; stepAt: string | null;
+  intentText: string | null; intentAt: string | null;
   statusOffset: number; diffFiles: number | null; diffAt: string | null;
   /** The oldest tool call still open (a command, or any other tool), and when it started; null when none is. */
   toolKind: ToolKind | null; toolAt: string | null;
@@ -144,11 +153,21 @@ export type AgentNow = {
 };
 export type ToolKind = "command" | "tool";
 
-function readNow(row: Row): AgentNow {
+export function readNow(row: Row): AgentNow {
+  let plan: LiveChecklistItem[] = [];
+  const json = text(row["plan_json"]);
+  if (json && json.length <= 2048) {
+    try {
+      const items = JSON.parse(json);
+      if (Array.isArray(items) && items.length <= 12 && items.every(item => typeof item?.text === "string" && ["todo", "active", "done"].includes(item.status))) plan = items;
+    } catch { /* corrupt display state */ }
+  }
   return {
     taskRef: Number(row["task_ref"]), run: Number(row["run"]), attemptKey: String(row["attempt_key"]), state: String(row["state"]) as AgentTurn,
     stateAt: String(row["state_at"]), transcriptBytes: Number(row["transcript_bytes"] ?? 0), transcriptAt: String(row["transcript_at"]),
     stuckAt: text(row["stuck_at"]), said: text(row["said"]) as AgentSaid | null, saidNote: text(row["said_note"]), saidAt: text(row["said_at"]),
+    plan, planAt: text(row["plan_at"]), stepText: text(row["step_text"]), stepAt: text(row["step_at"]),
+    intentText: text(row["intent_text"]), intentAt: text(row["intent_at"]),
     statusOffset: Number(row["status_offset"] ?? 0), diffFiles: row["diff_files"] == null ? null : Number(row["diff_files"]), diffAt: text(row["diff_at"]),
     toolKind: text(row["tool_kind"]) as ToolKind | null, toolAt: text(row["tool_at"]),
     questionNote: text(row["question_note"]), pagedAt: text(row["paged_at"]), pagedUpto: Number(row["paged_upto"] ?? 0),
@@ -261,14 +280,14 @@ export function ingestStatus(store: Store, run: number, attemptKey: string, read
         const count = counts.get(run, attemptKey)!;
         if (Number(count["open"]) >= QUESTIONS_OPEN_MAX || Number(count["total"]) >= QUESTIONS_PER_ATTEMPT) { overflow = true; continue; }
         store.handle.prepare(`INSERT INTO agent_question (run, task_ref, attempt_key, key, question, asked_at)
-          VALUES (?, ?, ?, ?, ?, ?)`).run(run, now.taskRef, attemptKey, line.key, line.question, iso);
+          VALUES (?, ?, ?, ?, ?, ?)`).run(run, now.taskRef, attemptKey, line.key, safeProgress(line.question, false, QUESTION_MAX) || "The agent needs a decision", iso);
         asked.push(line.key);
       } else {
         said = line;
       }
     }
     updateOwned(store, run, attemptKey, said === null ? "status_offset = ?" : "status_offset = ?, said = ?, said_note = ?, said_at = ?",
-      said === null ? [read.nextOffset] : [read.nextOffset, said.status, said.note, iso]);
+      said === null ? [read.nextOffset] : [read.nextOffset, said.status, safeProgress(said.note, false, NOTE_MAX) || null, iso]);
     const noted = overflow && now.questionNote === null && updateOwned(store, run, attemptKey, "question_note = ?", [QUESTIONS_OVERFLOW_NOTE]);
     pageQuestions(store, run, attemptKey, at);
     return { asked, moved: said !== null || asked.length > 0 || noted };
@@ -365,7 +384,7 @@ export function answerAgentQuestion(store: Store, reply: { question: number; ans
     const answer = reply.answer.trim();
     if (answer === "" || answer.length > ANSWER_MAX) return { ok: false as const, reason: "invalid-answer" as const, problem: `Write an answer of up to ${ANSWER_MAX} characters.` };
     const row = store.handle.prepare(`SELECT q.*, r.outcome, r.attempt_key AS run_key, tr.external_id AS task_id,
-        ${NEWEST_BUILDER("q.task_ref")} AS newest
+        ${newestRun("q.task_ref")} AS newest
       FROM agent_question q JOIN run r ON r.id = q.run JOIN task_ref tr ON tr.id = q.task_ref WHERE q.id = ?`).get(reply.question);
     if (row === undefined) return { ok: false as const, reason: "no-question" as const };
     if (row["closed_at"] !== null) return { ok: false as const, reason: "closed" as const };

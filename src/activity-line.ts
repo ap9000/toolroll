@@ -50,3 +50,20 @@ export function activityLine(activity: RunActivity, now: number): { text: string
   if (since >= QUIET_AFTER_MS) return { text: `Last update ${agoWords(since)}`, quiet: false, stale: true };
   return { text: `${activity.what} · ${agoWords(since)}`, quiet: false, stale: false };
 }
+
+export function progressWords(text: string): string {
+  const line = text.trim();
+  if (/^(?:working|building|work in progress)[.!…]*$/i.test(line)) return "";
+  if (/\bETA(?:\s*[:=]?\s*\d|\s+soon\b)|\b(?:seconds?|minutes?|hours?|mins?|hrs?) (?:left|remaining)\b/i.test(line)) return "";
+  return /^(?:progress[: ]+)?\d+(?:\.\d+)?\s*(?:%|percent)[.!…]*$|\d\s*(?:%|percent)\s*(?:done|finished|completed?|through)\b/i.test(line) ? "" : line;
+}
+
+export function stepLine(one: { kind?: string; target?: string }): string {
+  const kind = one.kind ?? "tool";
+  if (!one.target) return ACTIVITY_WORDS[kind] ?? ACTIVITY_WORDS["tool"]!;
+  const verb = kind === "read" ? "Reading" : kind === "edit" ? "Editing" : kind === "command" ? "Running"
+    : kind === "search" ? "Searching for" : kind === "lookup" ? "Looking up" : kind === "delegate" ? "Asked a helper to" : ACTIVITY_WORDS[kind];
+  return `${verb ?? ACTIVITY_WORDS["tool"]} ${one.target}`;
+}
+
+export const shorten = (s: string, max: number) => s.length <= max ? s : s.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, "").trimEnd() + "…";

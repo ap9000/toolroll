@@ -27,6 +27,8 @@ export function turnSignalOf(event: Record<string, unknown>): Exclude<AgentTurn,
   // A subagent's events are not the parent's turn: its result never marks the parent idle or clears its open tools,
   // and its init or words never mark it busy (stream-scope.ts).
   if (!topLevelEvent(event)) return null;
+  const update = object(event["acp"])?.["sessionUpdate"];
+  if (update === "tool_call" || update === "tool_call_update" || update === "plan" || update === "agent_message_chunk") return "busy";
   switch (type) {
     // Claude stream-json: the session starts, the assistant speaks or calls a tool, a tool answers; then one result.
     case "system": return event["subtype"] === "init" ? "busy" : null;
@@ -48,11 +50,16 @@ const COMMAND_TOOLS = new Set(["Bash", "BashOutput"]);
 const object = (value: unknown): Record<string, unknown> | null => value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
 const callId = (value: unknown): string | null => typeof value === "string" && value !== "" && value.length <= 200 ? value : null;
 
-/** The tool calls one stream event opens and closes, by id: only Claude's and Codex's known shapes. */
+/** The tool calls one stream event opens and closes, by id: Claude, Codex and ACP. */
 export function toolCallsOf(event: Record<string, unknown>): { opened: { id: string; kind: ToolKind }[]; closed: string[] } {
   const opened: { id: string; kind: ToolKind }[] = [], closed: string[] = [];
   const type = event["type"];
-  if (type === "assistant" || type === "user") {
+  const acp = object(event["acp"]);
+  if (acp && (acp["sessionUpdate"] === "tool_call" || acp["sessionUpdate"] === "tool_call_update")) {
+    const id = callId(acp["toolCallId"]);
+    if (id && (acp["status"] === "completed" || acp["status"] === "failed")) closed.push(id);
+    else if (id) opened.push({ id, kind: acp["kind"] === "execute" ? "command" : "tool" });
+  } else if (type === "assistant" || type === "user") {
     const content = object(event["message"])?.["content"];
     for (const part of Array.isArray(content) ? content : []) {
       const block = object(part);
@@ -77,7 +84,7 @@ export type OpenTool = { kind: ToolKind; at: Date } | null;
 
 export type TurnRecorder = Observer & {
   /** The agent process is gone: a turn still open ended without its result. */
-  ended(): void;
+  ended(acpStop?: string | null): void;
   /** The last state recorded (null: nothing yet). */
   readonly state: AgentTurn | null;
 };
@@ -122,8 +129,9 @@ export function withAgentTurns(inner: Observer | null, record: (state: AgentTurn
       if (signal === "busy") { try { tools(event); } catch { /* an unreadable call: the turn's result closes it */ } }
     },
     close() { inner?.close(); },
-    ended() {
+    ended(acpStop) {
       if (state === "crashed") return;
+      if (acpStop) return move("idle");
       // A process that never spoke, or whose last turn never reported its result, ended without one.
       if (!spoke || state !== "idle") move("crashed");
     },

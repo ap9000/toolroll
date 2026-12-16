@@ -163,7 +163,7 @@ function displayOf(one: StreamState, entry: Record<string, unknown> | null, comm
     const local = childStep(one.s).exec(id)?.[1];
     if (local === undefined) continue;
     const keys: KeyState = { inKey: one.inKey || one.unknown > 0, tail: one.tail };
-    const parsed = parseLiveRecord(JSON.stringify({ k: "step", at: at ?? "", id: local, kind, ...(target === undefined ? {} : { target }) }), keys);
+    const parsed = parseLiveRecord(JSON.stringify({ k: "step", at: at ?? "", id: local, kind, ...(target === undefined ? {} : { target }) }), keys, commands);
     // Under the run's own "Show commands" answer, like every other record.
     const [shown] = parsed === null ? [] : withholdCommands([parsed], commands);
     if (shown !== undefined && shown.k === "step") views.push({ ...shown, id, s: one.s } as ChildView);
@@ -254,10 +254,10 @@ function apply(state: ReadState, text: string, commands: boolean): ChildView[] |
   const body = JSON.stringify(local === undefined ? rest : { ...rest, id: local });
   // Read on a copy of the key state; it is kept only if the record passes every check below.
   const keys: KeyState = { inKey: stream.inKey || stream.unknown > 0, tail: stream.tail };
-  const parsed = parseLiveRecord(body, keys);
+  const parsed = parseLiveRecord(body, keys, commands);
   // The block as actually observed (not forced by uncertainty): the same record read under the observed state.
   const observed: KeyState = { inKey: stream.inKey, tail: stream.tail };
-  parseLiveRecord(body, observed);
+  parseLiveRecord(body, observed, commands);
   if (parsed === null || parsed.k === "open") return null;
   if (parsed.k === "step" && parsed.once !== true) {
     const total = state.streams.reduce((sum, one) => sum + one.open.length, 0);
