@@ -1077,6 +1077,8 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
           <KButton ref={detailsButton} variant="ghost" sm label="Details" aria-haspopup="dialog" onClick={event => setDetails(event.currentTarget)} data-open-details="" />
           <MoreMenu items={[...(view.more ?? []), ...(view.everyTime ? [{ group: "share" as const, label: "Do this every time…", kind: "link" as const, href: view.everyTime.href }] : [])]} show={show} onMoveToRoadmap={openMoveDialog} />
         </nav>} />
+      {asked.length > 0 && <div className="k-sec">{leadCards(asked)}</div>}
+      <AnswerReceipt key={`told:${view.id}`} open={asked[0]?.key === "questions" ? asked[0].cards[0] : undefined} />
       <TaskVitals details={view.details} hasPr={outcomeFirst && view.status?.status.details.some(one => one.key === "pull-request" && !routineDetail(one)) === true} />
       <TaskMultiplayerBar taskId={view.id} csrf={csrf} presence={workspacePresence} />
       {view.version !== null && <KInfoLine>{view.version.label} · <a className="k-link" href={view.version.current.href}>{view.version.current.label}</a></KInfoLine>}
@@ -1108,8 +1110,6 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
         </div>}
         terms={view.movedToRoadmap.restore !== null ? "Tracked on the Roadmap. Restoring returns this task to Work and keeps the Roadmap item intact." : "Tracked on the Roadmap. An approver can restore it to Work."} />}
       {landed.length > 0 && <div className="k-sec so-task-landed" data-task-landed="">{leadCards(landed)}</div>}
-      {asked.length > 0 && <div className="k-sec">{leadCards(asked)}</div>}
-      <AnswerReceipt key={`told:${view.id}`} open={asked[0]?.key === "questions" ? asked[0].cards[0] : undefined} />
       {decide !== null && <ApprovalBox key={`decide:${decide.approve.fields["digest"] ?? ""}`} approve={decide.approve} latest={view.approve ?? null} onEdit={null} decide={decide} onApproved={() => setDecideApproved(true)} />}
       {outcomeFirst && <div className="k-sec so-task-outcome" data-task-outcome="">
         {statusBox("ready", true)}
@@ -1144,7 +1144,7 @@ export function TaskView({ view, chat = null, csrf = "", result }: { view: Brows
         onMoved={() => { setMoveOpen(false); window.location.assign(window.location.href); }}
       />
     )}
-    {primary !== null && <KDock>{primary}</KDock>}
+    {primary !== null && !answering && <KDock>{primary}</KDock>}
   </div>;
 }
 

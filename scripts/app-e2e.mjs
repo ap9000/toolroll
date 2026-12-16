@@ -1723,6 +1723,7 @@ await journey("pages", SCRIPTED, "A task with an open question opens in place, o
     await until(`the question on ${id}'s page, in place (${who})`, async () => await same(on) && await card(on).locator("form.decide-inline button").first().isVisible().catch(() => false)
       && await on.evaluate(() => !document.getElementById("workspace-main")?.hasAttribute("data-so-provisional")), { timeoutMs: 15_000, everyMs: 200, seen: () => says(on) });
     if (who === "phone") {
+      await on.screenshot({ path: join(w.out, "task-question-phone.png") });
       await on.goBack();
       await until("Back to return to Work in place (phone)", async () => at(on, "/") && await same(on), { timeoutMs: 10_000, everyMs: 200 });
     }
