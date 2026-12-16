@@ -201,8 +201,21 @@ describe("lead chat routes (ADR 0006)", () => {
     const phone = await pair();
     const s = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
     expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: [] } });
+    expect(await s.call("chat.direct.start")).toMatchObject({ ok: false, code: "route_not_allowed" });
     expect(await s.call("chat.read", { thread: { kind: "lead" } })).toMatchObject({ ok: false, code: "route_not_allowed" });
     expect(await s.call("chat.send", { thread: { kind: "lead" }, text: "hi", idempotencyKey: "x" })).toMatchObject({ ok: false, code: "route_not_allowed" });
+  });
+
+  test("Direct Chat advertises one capability, dispatches only six paired calls and never ships", async () => {
+    const { engine, pair } = engineOf({}, { directChat: { card: () => null, replyStatus: () => ({}), call: async (p, method) => ({ kind: p.kind, method }) } });
+    const phone = await pair();
+    const s = await PhoneSession.connect(phone, EngineWire.open(engine, "device", phone.deviceId));
+    expect(await s.call("device.hello")).toMatchObject({ ok: true, result: { features: ["chat.direct.v1"] } });
+    for (const operation of ["start", "list", "read", "stop", "send", "diff"]) {
+      const method = "chat.direct." + operation;
+      expect(await s.call(method)).toMatchObject({ ok: true, result: { kind: "paired-device", method } });
+    }
+    expect(await s.call("chat.direct.ship")).toMatchObject({ ok: false, code: "route_not_allowed" });
   });
 
   test("with them: hello says chat.v1, a refusal keeps its code, and a chat watch shares the four-watch cap with run watches", async () => {

@@ -1,4 +1,4 @@
-import { executeSharedAction, isChatAction, sharedActionPayload, sharedActionAllowsChallenge, sharedActionNeedsReview, startFromTerminalWords, typedStartOpens, phoneSharedActionAllowed, PHONE_CARDS_LIVE, PHONE_CARDS_LATER, PHONE_NOT_CONFIRMABLE, type SharedActionOptions } from './chat-actions.js';
+import { currentDirectCard, executeSharedAction, isChatAction, sharedActionPayload, sharedActionAllowsChallenge, sharedActionNeedsReview, startFromTerminalWords, typedStartOpens, phoneSharedActionAllowed, PHONE_CARDS_LIVE, PHONE_CARDS_LATER, PHONE_NOT_CONFIRMABLE, type SharedActionOptions } from './chat-actions.js';
 import { TYPED_START_REFUSED, typedStartCard, typedStartOf } from "./typed-start.js";
 /**
  * The confirm doors (mate arc §2, ruling 7; v3 §9): a pending proposal —
@@ -105,6 +105,8 @@ export type DoorOptions = {
   binding?: number;
   /** A paired iPhone's device id (ADR 0006 Slice 3): verified for solo seat standing inside the confirm transaction. */
   deviceId?: string;
+  /** Only the dedicated, unlocked Direct Chat dispatch. Never a chat.card.confirm tap. */
+  directChatRequest?: string;
   /** A typed yes to a Start card on Telegram (one-step-chat.md C5), set only by confirmTypedStart: the one new way past
    * the "confirm this" gate, for `task_start` alone. It is not `confirm`, mints no review and changes no `via`. */
   typedStart?: { provider: string; event: string };
@@ -278,10 +280,20 @@ export function confirmLeadProposal(store: Store, who: VerifiedApprover, proposa
       if (proposal.kind === "control") return { ok: false, kind: proposal.kind, reason: "not-confirmable", said: "Open the linked control to complete this action." } as const;
       // The iPhone app (ADR 0006), before the CAS: only an allowlisted card, never with a person's flags; the card stays pending.
       if (options.via === "phone") {
-        const refusal = phoneDoorRefusal(proposal.kind, proposal.payload, options);
-        if (refusal !== null) return { ok: false, kind: proposal.kind, reason: "not-confirmable", said: refusal } as const;
         const seat = soloChatSeatRefusal(store, { provider: "phone", binding: undefined, deviceId: options.deviceId, approver: who.name });
         if (seat !== null) return { ok: false, kind: proposal.kind, reason: "standing", said: seat } as const;
+        if (options.directChatRequest !== undefined) {
+          const card = proposal.kind === "action" && proposal.state === "pending" && !shared && !store.isDemo()
+            && options.deviceId && options.authority === "full" && store.isInstanceOperator(who.name)
+            ? currentDirectCard(store, who, proposalId, "pending", now) : null;
+          if (!card || !options.deviceId || !verifyPasskeyLease(store, { accountName: who.name, repo: card.repo, proof: { kind: "lease", deviceId: options.deviceId }, now }).ok)
+            return { ok: false, kind: proposal.kind, reason: "refused", said: "This chat card is no longer available." } as const;
+          if (!store.casLeadProposal(proposalId, "pending", "confirming", who.name, { via: "phone", deviceId: options.deviceId, request: options.directChatRequest }, now))
+            return { ok: false, kind: proposal.kind, reason: "not-pending", said: "This card was already used." } as const;
+          return { ok: true, kind: proposal.kind, said: "Confirmed.", taskId: null } as const;
+        }
+        const refusal = phoneDoorRefusal(proposal.kind, proposal.payload, options);
+        if (refusal !== null) return { ok: false, kind: proposal.kind, reason: "not-confirmable", said: refusal } as const;
         const target = typeof proposal.payload["task"] === "string" ? store.lookupRef(proposal.payload["task"]) : null;
         const locked = phoneUnlockRefusal(store, proposal.kind, proposal.payload, who, options.deviceId, target?.repo ?? null, now);
         if (locked !== null) return { ok: false, kind: proposal.kind, reason: "needs-unlock", said: locked } as const;

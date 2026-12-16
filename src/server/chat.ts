@@ -1,3 +1,4 @@
+import { dispatchDirectCard } from "../direct-chat-card.js";
 import { chatMicrousd } from "../reported-usage.js";
 import { freshFacts, freshnessFor, spendingOnlyOnSuccess, withFreshness } from "../scope.js";
 import { forgetOpenRouterKey, saveOpenRouterKey } from "../openrouter-key.js";
@@ -981,62 +982,24 @@ export function createChatHandlers(
     }
     // A scope approval's re-check is spent only if the whole confirmation commits (one transaction: the proposal's
     // settlement included). Any other action spends it whatever comes of it (its effects aren't all in the database).
-    const confirmIt = () => confirmLeadProposal(store, principal, id, now, { authority: who.authority, chatProvider: teamChatProvider, confirm: body.get("confirm") === "yes", via: "web", person: who.via === "cookie", evidenceRoot, ...(body.has("nonce") ? {actionReview:{nonce:body.get("nonce")??"",password:body.get("token")??""}} : {}) });
+    const options = { authority: who.authority, chatProvider: teamChatProvider, confirm: body.get("confirm") === "yes", via: "web" as const, person: who.via === "cookie", evidenceRoot,
+      ...(body.has("nonce") ? { actionReview: { nonce: body.get("nonce") ?? "", password: body.get("token") ?? "" } } : {}) };
+    const confirmIt = () => confirmLeadProposal(store, principal, id, now, options);
     const proposed = store.getLeadProposal(id);
     const proposedAction = proposed?.kind === "action" ? sharedActionPayload(proposed.payload) : null;
     const approving = proposedAction?.operation === "scope_approve";
-    const outcome = approving ? spendingOnlyOnSuccess(confirmIt, result => !result.ok || ("already" in result && result.already === true)) : confirmIt();
-    if (outcome.ok && proposedAction !== null && (proposedAction.operation === "direct_chat_start" || proposedAction.operation === "direct_chat_reply")) {
+    let outcome: ReturnType<typeof confirmLeadProposal>;
+    if (proposedAction?.operation === "direct_chat_start" || proposedAction?.operation === "direct_chat_reply") {
       const host = extras?.directChatHost?.() ?? null;
-      if (host === null) {
-        const msg = "Direct Chat host is not available on this server.";
-        store.handle.prepare("UPDATE lead_proposal SET state = 'refused', outcome_json = ? WHERE id = ?")
-          .run(JSON.stringify({ ok: false, kind: "action", reason: "refused", said: msg, via: "web" }), id);
-        return cardJson ? cardAnswer(503, false, msg) : refuse(response, who, 503, msg, back);
+      const result = await dispatchDirectCard(store, host, principal, id, now, options,
+        randomBytes(16).toString("hex"), who.authority === "local-owner" ? who.session.localGeneration : null);
+      if (result.ok || !result.door) {
+        if (cardJson) return cardAnswer(result.ok ? 200 : result.status, result.ok, result.said);
+        if (!result.ok && host === null) return refuse(response, who, 503, result.said, back);
+        return redirect(response, chatReturnWithLatest(back));
       }
-      const req = proposedAction.request;
-      if (proposedAction.operation === "direct_chat_start") {
-        const created = await host.createThread({
-          owner: who.name,
-          localGeneration: who.authority === "local-owner" ? who.session.localGeneration : null,
-          accountGeneration: who.session.generation,
-          requestId: randomBytes(16).toString("hex"),
-          repo: proposedAction.repo,
-          provider: String(req["provider"]) as import("../agent-thread/direct-host.js").DirectChatProvider,
-          modelId: String(req["model"] ?? ""),
-          ...(typeof req["effort"] === "string" && req["effort"] !== "" ? { effort: req["effort"] } : {}),
-          prompt: String(req["prompt"] ?? ""),
-        });
-        if (!created.ok) {
-          store.handle.prepare("UPDATE lead_proposal SET state = 'refused', outcome_json = ? WHERE id = ?")
-            .run(JSON.stringify({ ok: false, kind: "action", reason: "refused", said: created.error, via: "web" }), id);
-          return cardJson ? cardAnswer(created.status, false, created.error) : redirect(response, chatReturnWithLatest(back));
-        }
-        const said = `Started Direct Chat "${created.thread.title}".`;
-        const href = `/direct-chats/${encodeURIComponent(created.thread.id)}`;
-        store.handle.prepare("UPDATE lead_proposal SET outcome_json = ? WHERE id = ?")
-          .run(JSON.stringify({ ok: true, kind: "action", taskId: null, said, href, via: "web" }), id);
-        return cardJson ? cardAnswer(200, true, said, null) : redirect(response, chatReturnWithLatest(back));
-      } else {
-        const chatId = String(req["chat"] ?? "");
-        const sent = await host.sendMessage({
-          owner: who.name,
-          threadId: chatId,
-          requestId: randomBytes(16).toString("hex"),
-          prompt: String(req["prompt"] ?? ""),
-        });
-        if (!sent.ok) {
-          store.handle.prepare("UPDATE lead_proposal SET state = 'refused', outcome_json = ? WHERE id = ?")
-            .run(JSON.stringify({ ok: false, kind: "action", reason: "refused", said: sent.error, via: "web" }), id);
-          return cardJson ? cardAnswer(sent.status, false, sent.error) : redirect(response, chatReturnWithLatest(back));
-        }
-        const said = "Sent follow-up message to Direct Chat.";
-        const href = `/direct-chats/${encodeURIComponent(chatId)}`;
-        store.handle.prepare("UPDATE lead_proposal SET outcome_json = ? WHERE id = ?")
-          .run(JSON.stringify({ ok: true, kind: "action", taskId: null, said, href, via: "web" }), id);
-        return cardJson ? cardAnswer(200, true, said, null) : redirect(response, chatReturnWithLatest(back));
-      }
-    }
+      outcome = result.door;
+    } else outcome = approving ? spendingOnlyOnSuccess(confirmIt, result => !result.ok || ("already" in result && result.already === true)) : confirmIt();
     if (cardJson) {
       if (!outcome.ok) return cardAnswer(outcome.reason === "standing" ? 403 : outcome.reason === "not-yours" ? 404 : 409, false, outcome.said);
       return cardAnswer(200, true, outcome.said, outcome.taskId);

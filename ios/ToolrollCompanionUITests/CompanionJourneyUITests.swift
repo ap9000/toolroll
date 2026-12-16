@@ -348,6 +348,56 @@ final class CompanionJourneyUITests: JourneyCase {
         XCTAssertTrue(composer.waitForExistence(timeout: 20), "the current conversation takes messages again")
     }
 
+    func test11dDirectChat() throws {
+        launchLocked()
+        openLeadTab()
+        func send(_ text: String) {
+            let field = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
+            XCTAssertTrue(field.waitForExistence(timeout: 20))
+            field.tap()
+            field.typeText(text)
+            tap("Send")
+        }
+        send("Ask Codex to check exports.")
+        reveal("Start a chat with Codex", timeout: 45)
+        tap("direct.prompt.more")
+        waitFor("Explain any rounding differences.")
+        shot("46-direct-card")
+        tap("Start chat")
+        waitFor("I checked the rows.", timeout: 30)
+        XCTAssertFalse(element(containing: "matches to the cent").exists)
+        shot("47-direct-growing")
+        waitFor("matches to the cent")
+        waitFor("1 file changed")
+        send("Can you check refunds separately?")
+        waitFor("Checking refunds now.")
+        tap("Stop")
+        waitFor("Stopped")
+        shot("48-direct-stopped")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        waitFor("Open chat")
+        tap("Conversations")
+        let entry = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Check the export totals")).firstMatch
+        XCTAssertTrue(entry.waitForExistence(timeout: 20))
+        entry.tap()
+        waitFor("Can you check refunds separately?")
+        waitFor("Stopped")
+        tap("1 file changed")
+        waitFor("footer.txt").tap()
+        waitFor("Export total")
+        shot("49-direct-diff")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        waitFor("Changes")
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        waitFor("1 file changed")
+        app.tabBars.buttons["Work"].tap()
+        openTask("Choose the webhook retry policy")
+        tap("Ask Lead")
+        waitFor("Message")
+        waitGone("1 file changed")
+        waitFor("Choose the webhook retry policy")
+    }
+
     func openSettings() {
         tap("Settings")
         waitFor("Approvals and safety")

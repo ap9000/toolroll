@@ -455,6 +455,8 @@ public enum WorkAction: Hashable, Sendable {
     /// Pausing or resuming a running build (`task.pause` / `task.resume` with `{task, run, idempotencyKey}`).
     case pause(task: String, run: Int)
     case liveResume(task: String, run: Int)
+    case directStart(card: Int, stamp: String)
+    case directSend(thread: String, message: String)
     case cardConfirm(card: Int)
     case cardDismiss(card: Int)
     /// Settling an approval card whose passkey act went through.

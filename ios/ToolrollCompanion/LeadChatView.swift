@@ -84,6 +84,9 @@ struct LeadChatView: View {
     @State private var queueOrder: [Int] = []
     @State private var queueText: [Int: String] = [:]
     @State private var path: [Route] = []
+    @State private var directChats: [DirectChatSummary] = []
+    @State private var listFailure: String?
+    private var supportsDirect: Bool { appState.macFeatures?.contains(DirectChat.feature) == true }
     @State private var diffOptions: [DiffRoute] = []
     @State private var showingFiles = false
     @State private var missingDiff = false
@@ -152,7 +155,7 @@ struct LeadChatView: View {
             .toolbarTitleMenu { conversationMenu }
             .sheet(isPresented: $showConversations) { conversationList }
             .toolbar {
-                if appState.supportsLists {
+                if appState.supportsLists || supportsDirect {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("Conversations", systemImage: "list.bullet") {
                             dismissKeyboard()
@@ -197,6 +200,9 @@ struct LeadChatView: View {
                     composerArea
                 }
                 }
+            }
+            .navigationDestination(item: $chat.direct.id) { id in
+                DirectChatView(app: appState, chat: chat, id: id, scope: appState.chatScope).id(id)
             }
             .navigationDestination(isPresented: $configureLead) {
                 AgentsModelsView(appState: appState, project: modelProject, leadOnly: true, focus: "lead")
@@ -343,7 +349,7 @@ struct LeadChatView: View {
                 showThreads = false
             }
         }
-        .onChange(of: appState.chatScope) { _, _ in configureLead = false }
+        .onChange(of: appState.chatScope) { _, _ in configureLead = false; chat.direct.openLead(); directChats = []; listFailure = nil }
         .onChange(of: showOpenOnMac) { _, showing in if !showing { macDestination = nil } }
         .onChange(of: chat.thread) { _, _ in
             if !path.isEmpty { path = [] }
@@ -555,17 +561,40 @@ struct LeadChatView: View {
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets())
                 }
-                if choices.isEmpty {
+                if choices.isEmpty && (showArchived || (directChats.isEmpty && listFailure == nil)) {
                     Section {
                         ContentUnavailableView(showArchived ? "Nothing archived" : "No conversations", systemImage: "bubble.left.and.bubble.right")
                             .listRowBackground(Color.clear)
                             .listRowSeparator(.hidden)
                     }
-                } else {
+                } else if !choices.isEmpty {
                     Section {
                         ForEach(choices, id: \.thread) { choice in
                             conversationRow(choice)
                                 .themedRowSurface()
+                        }
+                    }
+                }
+                if supportsDirect && !showArchived && (!directChats.isEmpty || listFailure != nil) {
+                    Section("Direct chats") {
+                        ForEach(directChats) { item in
+                            Button {
+                                showConversations = false
+                                chat.direct.id = item.id
+                            } label: {
+                                VStack(alignment: .leading) {
+                                    Text(item.title).lineLimit(2)
+                                    Text("\(item.agent) · \(item.project)").font(.footnote).foregroundStyle(.secondary)
+                                }
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .themedRowSurface()
+                        }
+                        if let listFailure {
+                            Text(listFailure)
+                            Button("Try again") { Task { await loadDirectChats() } }
                         }
                     }
                 }
@@ -577,8 +606,24 @@ struct LeadChatView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { showConversations = false } }
             .task { await appState.loadLists() }
+            .task(id: appState.chatScope) { await loadDirectChats() }
         }
         .themedSheetBackground()
+    }
+
+    private func loadDirectChats() async {
+        let scope = appState.chatScope
+        directChats = []
+        listFailure = nil
+        guard supportsDirect else { return }
+        do {
+            let list = try await appState.chatFetch(scope: scope) { try await $0.directList() }
+            if appState.chatScope == scope { directChats = list }
+        } catch {
+            if !Task.isCancelled, appState.chatScope == scope, !["not_allowed", "not_approver"].contains((error as? CompanionRPCError)?.code ?? "") {
+                listFailure = loadFailureMessage(error)
+            }
+        }
     }
 
     private func conversationRow(_ choice: ThreadChoice) -> some View {
@@ -769,6 +814,7 @@ struct LeadChatView: View {
                             onOpenAttachment: { open($0) },
                             canActOnCards: chat.canActOnCards && !chat.thread.isPast,
                             actingCards: chat.actingCards,
+                            onDirect: supportsDirect ? { chat.direct.id = $0 } : nil,
                             onConfirmCard: { chat.confirmCard($0) },
                             onDismissCard: { chat.dismissCard($0) },
                             onApproveCard: { dismissKeyboard(); chat.approve($0) },
@@ -1054,7 +1100,7 @@ struct AskLeadButton: View {
 
 /// The round arrow that brings a scrolled-up conversation back to the newest message. It says "New reply" when one
 /// arrived while you were reading back.
-private struct JumpToLatestButton: View {
+struct JumpToLatestButton: View {
     let newReply: Bool
     let action: () -> Void
     @State private var taps = 0
@@ -1103,7 +1149,7 @@ private var tracksScrollGeometry: Bool {
     return false
 }
 
-private struct BottomTracker: ViewModifier {
+struct BottomTracker: ViewModifier {
     @Binding var atBottom: Bool
     @Binding var newReply: Bool
 
@@ -1141,7 +1187,7 @@ private struct LeadNavigationSubtitle: ViewModifier {
 /// When the conversation gets shorter under a scroll view at its end (a row collapses, the keyboard resizes it), the scroll
 /// view can be left past the end of its content, showing nothing but background. Once it is at rest past its end, this
 /// brings it back to the newest message.
-private struct EndOvershootFix: ViewModifier {
+struct EndOvershootFix: ViewModifier {
     let fix: () -> Void
 
     func body(content: Content) -> some View {
@@ -1179,7 +1225,7 @@ private struct EndOvershootFix18: ViewModifier {
 
 /// The keyboard and the composer either deepen the bottom inset or shrink the visible viewport. When either happens
 /// while the end of the conversation was in view, this scrolls the end back into view above it, as Messages does.
-private struct KeepsEndInView: ViewModifier {
+struct KeepsEndInView: ViewModifier {
     let scrollToEnd: () -> Void
     @State private var keyboardPinned = false
 

@@ -1033,6 +1033,32 @@ describe("shared chat action lifecycle", () => {
       ),
     ).toThrow("payload: unknown key 'run'");
   });
+  test("Direct Chat forms return to review for confirmation errors and to the card for host failures", async () => {
+    const id = proposal("direct_chat_start", { repo, provider: "gemini", model: "unavailable-model", prompt: "Review /src/app.ts" });
+    const host = "127.0.0.1:46123";
+    const server = createDecisionServer({ allowedHosts: [host], store, evidenceRoot: root, repos: [repo], clock: () => now });
+    try {
+      const headers = { host, origin: `http://${host}`, "content-type": "application/x-www-form-urlencoded" };
+      const login = await serverRequest(server, "/login", headers, { method: "POST", body: new URLSearchParams({ name: who.name, token: password }).toString() });
+      const cookie = login.headers.get("set-cookie")!.split(";")[0]!;
+      const review = `/chat/action/${id}`;
+      const { body } = await serverRequest(server, review, { host, cookie });
+      const nonce = /name="nonce" value="([^"]+)"/.exec(body)![1]!, csrf = /name="csrf" value="([^"]+)"/.exec(body)![1]!;
+      const post = (fields: Record<string, string>) => serverRequest(server, `/chat/proposal/${id}/confirm`, { ...headers, cookie },
+        { method: "POST", body: new URLSearchParams({ csrf, ...fields }).toString() });
+      const missing = await post({ nonce });
+      expect(missing.status).toBe(409);
+      expect(missing.body).toContain(review);
+      const refused = await post({ nonce, confirm: "yes" });
+      expect(store.getLeadProposal(id)?.state).toBe("refused");
+      expect(refused.headers.get("location")).toBe("/chat#latest");
+      expect((await post({ nonce, confirm: "yes" })).headers.get("location")).toBe(review);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
+
   test.each([false, true])("secure HTTP review preserves owner, CSRF and receipt checks (All projects: %s)", async (multiple) => {
     const repos = [repo];
     if (multiple) {

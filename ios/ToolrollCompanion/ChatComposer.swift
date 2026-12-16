@@ -26,6 +26,8 @@ struct ChatComposer: View {
     var onAttach: (ChatAttachSource) -> Void = { _ in }
     var onRemoveAttachment: (UUID) -> Void = { _ in }
     var onRetryAttachment: (UUID) -> Void = { _ in }
+    var onStop: (() -> Void)?
+    var stopping = false
     let onSend: () -> Void
     @State private var voice = VoiceInputController()
     @FocusState private var focused: Bool
@@ -56,29 +58,38 @@ struct ChatComposer: View {
                         .padding(.vertical, 11)
                         .accessibilityLabel("Message")
                     VoiceInputButton(controller: voice, text: $text)
-                    Button(action: send) {
-                        Group {
-                            if uploading && canSend {
-                                ProgressView().controlSize(.small).tint(ToolrollTheme.muted)
-                            } else {
-                                Image(systemName: "arrow.up")
-                                    .font(.system(size: min(arrowSize, 56) * 0.47, weight: .bold))
-                                    .foregroundStyle(sendable ? ToolrollTheme.onInk : ToolrollTheme.muted)
-                            }
+                    if let onStop, count == 0 {
+                        Button(action: onStop) {
+                            Image(systemName: "stop.circle.fill").font(.title)
+                                .frame(minWidth: 44, minHeight: 44)
                         }
-                        .frame(width: min(arrowSize, 56), height: min(arrowSize, 56))
-                        .background(Circle().fill(sendable ? ToolrollTheme.ink : colors.surfaceRaised))
-                        .frame(minWidth: 44, minHeight: 44)
-                        .contentShape(Rectangle())
+                        .accessibilityLabel(stopping ? "Stopping" : "Stop")
+                        .disabled(stopping || !canSend)
+                    } else {
+                        Button(action: send) {
+                            Group {
+                                if uploading && canSend {
+                                    ProgressView().controlSize(.small).tint(ToolrollTheme.muted)
+                                } else {
+                                    Image(systemName: "arrow.up")
+                                        .font(.system(size: min(arrowSize, 56) * 0.47, weight: .bold))
+                                        .foregroundStyle(sendable ? ToolrollTheme.onInk : ToolrollTheme.muted)
+                                }
+                            }
+                            .frame(width: min(arrowSize, 56), height: min(arrowSize, 56))
+                            .background(Circle().fill(sendable ? ToolrollTheme.ink : colors.surfaceRaised))
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(!sendable)
+                        // ⌘↵ sends from a hardware keyboard (iPad, or an iPhone with one): a deliberate keypress, like a tap,
+                        // and only while typing in this composer (never from another screen, never on an approval).
+                        .keyboardShortcut(focused ? KeyboardShortcut(.return, modifiers: .command) : nil)
+                        .hoverEffect(.highlight)
+                        .padding(.trailing, 2)
+                        .accessibilityLabel(uploading ? "Send, waiting for attachments to upload" : onStop == nil ? "Send" : "Queue message")
                     }
-                    .buttonStyle(.plain)
-                    .disabled(!sendable)
-                    // ⌘↵ sends from a hardware keyboard (iPad, or an iPhone with one): a deliberate keypress, like a tap,
-                    // and only while typing in this composer (never from another screen, never on an approval).
-                    .keyboardShortcut(focused ? KeyboardShortcut(.return, modifiers: .command) : nil)
-                    .hoverEffect(.highlight)
-                    .padding(.trailing, 2)
-                    .accessibilityLabel(uploading ? "Send, waiting for attachments to upload" : "Send")
                 }
             }
             .composerFill()

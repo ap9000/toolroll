@@ -66,6 +66,7 @@ import type { CompanionActionHandlers } from "./actions.js";
 import { cancelPhoneWork, PHONE_ORIGIN_GONE } from "./chat-origin.js";
 import type { CompanionChatHandlers } from "./chat.js";
 import type { CompanionRoadmapHandlers } from "./roadmap.js";
+import { DIRECT_ROUTES, type CompanionDirectChat } from "./direct-chat.js";
 import type { CompanionWorkHandlers } from "./work.js";
 import {
   activatePendingDevice,
@@ -563,6 +564,7 @@ export interface CompanionDaemonOptions {
   chat?: CompanionChatHandlers;
   /** New task and send-back from the phone (companion/work.ts): PAIRED_DEVICE_WORK_ROUTES answer only when given. */
   work?: CompanionWorkHandlers;
+  directChat?: import("./direct-chat.js").CompanionDirectChat;
   /** Roadmap Slice 3 reads & writes (companion/roadmap.ts): PAIRED_DEVICE_ROADMAP_*_ROUTES answer when given. */
   roadmap?: CompanionRoadmapHandlers;
   /** Shared browser control & remote takeover (ADR 0007): PAIRED_DEVICE_BROWSER_ROUTES answer only when given. */
@@ -605,6 +607,7 @@ export class CompanionDaemonEngine {
   private readonly handlers: CompanionReadHandlers;
   readonly actions: CompanionActionHandlers | null;
   private readonly chat: CompanionChatHandlers | null;
+  private readonly directChat: CompanionDirectChat | null;
   private readonly work: CompanionWorkHandlers | null;
   private readonly roadmap: CompanionRoadmapHandlers | null;
   private readonly browser: CompanionBrowserHandlers | null;
@@ -638,6 +641,7 @@ export class CompanionDaemonEngine {
     this.handlers = opts.handlers;
     this.actions = opts.actions ?? null;
     this.chat = opts.chat ?? null;
+    this.directChat = opts.directChat ?? null;
     this.work = opts.work ?? null;
     this.roadmap = opts.roadmap ?? null;
     this.browser = opts.browser ?? null;
@@ -1534,11 +1538,12 @@ export class CompanionDaemonEngine {
       || (this.chat.teamLeads !== undefined && (method === "team.leads.v1" || method === "team.lead.create.v1")));
     const isCanvas = this.handlers.canvas !== undefined && PAIRED_DEVICE_CANVAS_ROUTES.has(method);
     const isRoadmap = this.roadmap !== null && (PAIRED_DEVICE_ROADMAP_READ_ROUTES.has(method) || PAIRED_DEVICE_ROADMAP_WRITE_ROUTES.has(method));
+    const isDirect = this.directChat !== null && DIRECT_ROUTES.has(method);
     const isWork = this.work !== null && PAIRED_DEVICE_WORK_ROUTES.has(method);
     const isBrowser = this.browser !== null && PAIRED_DEVICE_BROWSER_ROUTES.has(method);
     const isPush = this.push !== null && PAIRED_DEVICE_PUSH_ROUTES.has(method);
     const isUpdate = this.update !== null && PAIRED_DEVICE_UPDATE_ROUTES.has(method);
-    if (!isAppearance && !isGate1 && !isGate2 && !isChat && !isCanvas && !isRoadmap && !isWork && !isBrowser && !isPush && !isUpdate) {
+    if (!isAppearance && !isGate1 && !isGate2 && !isChat && !isCanvas && !isRoadmap && !isDirect && !isWork && !isBrowser && !isPush && !isUpdate) {
       this.sendRpcError(peer, frame.streamId, "route_not_allowed", `Method '${method}' is not on the paired-device allowlist`);
       return;
     }
@@ -1717,6 +1722,7 @@ export class CompanionDaemonEngine {
           const call = calls[method]
             ?? (r.canvas !== undefined && PAIRED_DEVICE_CANVAS_ROUTES.has(method) ? () => r.canvas!.call(p, method, params)
               : this.roadmap !== null && (PAIRED_DEVICE_ROADMAP_READ_ROUTES.has(method) || PAIRED_DEVICE_ROADMAP_WRITE_ROUTES.has(method)) ? () => this.roadmap!.call(p, method, params)
+                : this.directChat !== null && DIRECT_ROUTES.has(method) ? () => this.directChat!.call(p, method, params)
                 : this.work !== null && PAIRED_DEVICE_WORK_ROUTES.has(method) ? () => this.work!.call(p, method, params)
                   : this.browser !== null && PAIRED_DEVICE_BROWSER_ROUTES.has(method) ? () => this.browser!.call(p, method, params)
                     : this.push !== null && method === "push.register.v1" ? () => this.push!.register(p, params)
@@ -1757,6 +1763,7 @@ export class CompanionDaemonEngine {
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_FEATURE)) features.push(CANVAS_FEATURE);
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_WRITE_FEATURE)) features.push(CANVAS_WRITE_FEATURE);
     if (this.handlers.canvas !== undefined && !features.includes(CANVAS_CAPTURE_FEATURE)) features.push(CANVAS_CAPTURE_FEATURE);
+    if (this.directChat !== null && !features.includes("chat.direct.v1")) features.push("chat.direct.v1");
     if (this.work !== null && !features.includes(WORK_FEATURE)) features.push(WORK_FEATURE);
     if (this.work !== null && !features.includes(WORK_V2_FEATURE)) features.push(WORK_V2_FEATURE);
     if (this.work !== null && !features.includes("lists.v1")) features.push("lists.v1");

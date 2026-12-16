@@ -206,7 +206,11 @@ extension CompanionRPCError {
 public enum CompanionCopy {
     /// User-facing words for a failed read.
     public static func loadFailure(_ error: Error) -> String {
-        if let rpc = error as? CompanionRPCError { return loadFailure(code: rpc.code) }
+        if let local = error as? ApprovalLocalRefusal { return local.message }
+        if let rpc = error as? CompanionRPCError {
+            if ["not_allowed", "not_approver", "passkey_step_up_required"].contains(rpc.code), !rpc.message.isEmpty { return rpc.message }
+            return loadFailure(code: rpc.code)
+        }
         if let connection = error as? CompanionConnectionError {
             switch connection {
             case .refused: return "Your Mac removed this \(CompanionDeviceName.current)."

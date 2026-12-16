@@ -86,6 +86,7 @@ export interface CompanionChatHandlers {
 type CompanionChatRuntime = Pick<ServerRuntime, "store" | "clock" | "familyOf" | "visible" | "managedRepos" | "chatEnablement">;
 
 export interface CompanionChatDeps {
+  directChat?: import("./direct-chat.js").CompanionDirectChat;
   runtime: CompanionChatRuntime;
   /** The personal queue every send waits in, and a way to have it look now. */
   queue: { queue: PersonalQueue; kick: () => void };
@@ -216,7 +217,7 @@ export function chatTurnRecord(key: string, seq: number, turn: number, snapshot:
 
 /** An approval card's road on the phone (lead-doors.ts phoneCardActOf): the passkey verb, bound to the card's own terms. */
 type PhoneApprovalAct = Extract<PhoneCardAct, { kind: "approve" | "accept" | "resume" }>;
-type PhoneCard = { id: number; kind: string; label: string; state: string; lines: string[]; said: string | null; note: string | null; task: string | null; truncated?: true; canConfirm?: boolean; actionLabel?: string;
+type PhoneCard = { direct?: { reply: boolean; queued?: boolean; held?: boolean; stamp?: string; threadId?: string }; id: number; kind: string; label: string; state: string; lines: string[]; said: string | null; note: string | null; task: string | null; truncated?: true; canConfirm?: boolean; actionLabel?: string;
   /** An approval card: which passkey verb and exactly what it binds (task and plan digest; task, run and receipt; task and
    * stopped attempt). The card settles on the Mac once a proof for exactly that exists. */
   act?: PhoneApprovalAct;
@@ -247,7 +248,7 @@ function boundedCard(card: PhoneCard): PhoneCard {
     task: card.task === null ? null : clip(card.task, READ_LIMITS.task) };
   const unavailable: PhoneCard = { ...head, lines: [], said: null, note: CARD_UNAVAILABLE, truncated: true };
   const cut = card.kind.length > READ_LIMITS.kind || card.label.length > READ_LIMITS.label || card.state.length > READ_LIMITS.state
-    || (card.task?.length ?? 0) > READ_LIMITS.task || card.lines.length > CARD_LINES || card.lines.some(line => line.length > CARD_LINE_CHARS)
+    || (card.task?.length ?? 0) > READ_LIMITS.task || card.lines.length > CARD_LINES || card.lines.some(line => line.length > (card.direct ? 4000 : CARD_LINE_CHARS))
     || (card.said?.length ?? 0) > CARD_WORDS_CHARS || (card.note?.length ?? 0) > CARD_WORDS_CHARS;
   const actionLabel = typeof card.actionLabel === "string" && card.actionLabel.trim() !== "" ? clip(card.actionLabel.trim(), 60) : undefined;
   // ADR 0006 F7: a cut/truncated card NEVER carries an action on the phone.
@@ -255,6 +256,7 @@ function boundedCard(card: PhoneCard): PhoneCard {
     ? { ...head, lines: card.lines.slice(0, CARD_LINES).map(line => clip(line, CARD_LINE_CHARS)), said: card.said === null ? null : clip(card.said, CARD_WORDS_CHARS),
       note: card.note === null ? null : clip(card.note, CARD_WORDS_CHARS), truncated: true }
     : { ...head, lines: card.lines, said: card.said, note: card.note,
+      ...(card.direct ? { direct: card.direct } : {}),
       ...(card.canConfirm === true ? { canConfirm: true } : {}),
       ...(actionLabel === undefined ? {} : { actionLabel }),
       // An approval act carries ids and digests only: one too long to be what the Mac makes is left off (never cut).
@@ -512,6 +514,10 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
         cards: message.cards.map(card => {
           const proposal = proposalById.get(card.id);
           const task = card.links.find(link => link.task !== null)?.task ?? (card.primary?.kind === "link" ? card.primary.task : null) ?? null;
+          const direct = proposal && !card.data ? deps.directChat?.card(principal, proposal) : null;
+          if (direct) return { id: card.id, kind: card.kind, label: direct.label, state: card.state, lines: direct.lines, task: null,
+            said: null, note: direct.problem ?? null, direct: { reply: direct.reply, ...(direct.queued ? { queued: true } : {}), ...(direct.held ? { held: true } : {}), ...(direct.threadId ? { threadId: direct.threadId } : {}),
+              ...(direct.stamp && !readOnly && !pending ? { stamp: direct.stamp } : {}) } };
           const act = proposal === undefined || card.data ? null : phoneCardActOf(proposal);
           // An approval card whose exact act a passkey verb already did reads as done, before its settle reaches the Mac.
           if (act !== null && (act.kind === "approve" || act.kind === "accept" || act.kind === "resume")) {
@@ -818,7 +824,13 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
   function threadFingerprint(thread: number, approver: string): string {
     const last = store.handle.prepare("SELECT max(id) AS id, count(*) AS n, total(length(text)) AS chars FROM lead_message WHERE thread = ?").get(thread);
     const queue = store.handle.prepare("SELECT message, status, revision FROM lead_queue WHERE thread = ? ORDER BY message").all(thread);
-    const proposals = store.handle.prepare("SELECT id, state FROM lead_proposal WHERE thread = ? ORDER BY id").all(thread);
+    // A reply card stays confirmed when its message leaves the queue or is held.
+    const proposals = store.handle.prepare(`SELECT id, state,
+      CASE WHEN state='confirmed' AND kind='action' AND json_extract(payload_json, '$.operation')='direct_chat_reply'
+        THEN json_extract(payload_json, '$.request.chat') END AS chat,
+      CASE WHEN state='confirmed' AND kind='action' THEN json_extract(outcome_json, '$.request') END AS request
+      FROM lead_proposal WHERE thread = ? ORDER BY id`).all(thread).map(({ id, state, chat, request }) =>
+        typeof chat === "string" && typeof request === "string" ? { id, state, ...deps.directChat?.replyStatus(chat, request) } : { id, state });
     const live = store.liveLeadTurnFor(approver);
     return JSON.stringify([last, queue, proposals, live !== null && live.thread === thread ? [live.id, live.state] : null]);
   }

@@ -21,6 +21,7 @@ struct ChatMessageRow: View {
     var onOpenAttachment: (PhoneChatAttachment) -> Void = { _ in }
     var canActOnCards = false
     var actingCards: Set<Int> = []
+    var onDirect: ((String) -> Void)?
     var onConfirmCard: (Int) -> Void = { _ in }
     var onDismissCard: (Int) -> Void = { _ in }
     var onApproveCard: (PhoneChatCard) -> Void = { _ in }
@@ -81,6 +82,7 @@ struct ChatMessageRow: View {
                             onOpenTask: onOpenTask,
                             onOpenOnMac: onOpenOnMac,
                             taskLink: taskLink,
+                            onDirect: onDirect,
                             onConfirm: { onConfirmCard(card.id) },
                             onDismiss: { onDismissCard(card.id) },
                             onApprove: { onApproveCard(card) }

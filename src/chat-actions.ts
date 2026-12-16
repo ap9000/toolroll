@@ -2089,6 +2089,14 @@ function savedActionContext(
   requireActor(store, who, payload.repo, payload.operation);
   return payload;
 }
+export function currentDirectCard(store: Store, who: VerifiedApprover, id: number, state: "pending" | "confirming", now: Date) {
+  try {
+    const saved = savedActionContext(store, who, id, state);
+    if (saved.operation !== "direct_chat_start" && saved.operation !== "direct_chat_reply") return null;
+    const live = prepareSharedAction(store, who, saved.operation, saved.request, undefined, now);
+    return sameSharedAction(store, who, id, live, saved) && !sharedActionNeedsReview(live) ? saved : null;
+  } catch { return null; }
+}
 /** An action's terms alone, without whose proposal it was (actor, generation, ceiling). */
 const termsStampOf = (action: Pick<SharedAction, "operation" | "request" | "repo" | "state" | "terms">): string =>
   hash({ operation: action.operation, request: action.request, repo: action.repo, state: action.state, terms: action.terms });
