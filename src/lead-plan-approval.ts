@@ -407,7 +407,7 @@ export function approvePlanForOwner(
     return needs("releases and prepared candidates always wait for a person");
   }
   if (!eligible) {
-    return needs("the plan amended the filed contract or could not be verified");
+    return needs("the plan amended the filed contract, left a choice to you, or could not be verified");
   }
   const reason = "Fast mode: verified unchanged build plan within project settings";
   const detail = JSON.stringify({ v: 1, via: "lead", owner, digest: scope.digest, reason });

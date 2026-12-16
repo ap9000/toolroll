@@ -11,7 +11,7 @@ import { hasForbiddenControls } from "./decision.js";
 import { parseAcceptanceCriteria, type AcceptanceCriterion } from "./scope.js";
 import { TEXT_LIMITS } from "./text-limits.js";
 import { contractProblemOf, type ContractIssue } from "./contracts/contract.js";
-import { planPayloadBody, readPlanPayload } from "./contracts/plan.js";
+import { planPayloadBody, readPlanPayload, type PlanOwnerQuestion } from "./contracts/plan.js";
 import type { HarnessProblem } from "./contracts/harness-problem.js";
 
 export type PlanProblem = { reason: string; message: string };
@@ -34,6 +34,8 @@ export type ParsedPlan = {
   amendment: string | null;
   /** Structured task ids this plan waits on to land on main (deduped, max 8). */
   waitsOn?: string[];
+  /** Choices only the owner can make that the plan guesses at; absent when the planner didn't say. */
+  ownerQuestions?: PlanOwnerQuestion[];
   /** Optional harness-level problems reported by the planner (rm-157); advisory only, never fails planning. */
   harnessProblems?: HarnessProblem[];
 };
@@ -328,6 +330,7 @@ export function parsePlan(raw: string): PlanParseResult {
       plan: payload.plan,
       amendment: payload.amendment === undefined || payload.amendment === null || payload.amendment === "" ? null : payload.amendment,
       waitsOn: [...new Set(payload.waitsOn ?? [])],
+      ...(payload.ownerQuestions === undefined ? {} : { ownerQuestions: payload.ownerQuestions }),
       ...(payload.harnessProblems !== undefined && payload.harnessProblems.length > 0
         ? { harnessProblems: payload.harnessProblems }
         : {}),

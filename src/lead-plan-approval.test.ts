@@ -1,3 +1,4 @@
+import type { PlanOwnerQuestion } from "./contracts/plan.js";
 import { describe, expect, test, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -78,6 +79,8 @@ function finalizePlannedTask(
     proposedVia?: "mate" | "coordinator" | "scout" | "lead" | null;
     filedBy?: { name: string; kind: "person" | "coordinator" };
     amendGoal?: boolean;
+    /** The owner choices the plan lists: none by default, "unsaid" when the planner left the field out. */
+    ownerQuestions?: PlanOwnerQuestion[] | "unsaid";
     missingPlan?: boolean;
     tamperPlan?: boolean;
     candidate?: string | null;
@@ -165,6 +168,7 @@ function finalizePlannedTask(
       goal: options.amendGoal ? "Rewrite billing completely" : initial.goal,
       amendment: options.amendGoal ? "Needed a rewrite" : null,
       plan: VALID_PLAN_DOC,
+      ...(options.ownerQuestions === "unsaid" ? {} : { ownerQuestions: options.ownerQuestions ?? [] }),
     },
     artifact: options.missingPlan ? null : artifact,
     source: sourced.source,
@@ -351,6 +355,8 @@ describe("lead-for-owner plan auto-approval", () => {
     ["coordinator-author", { mode: "fast" as const, expected: false }],
     ["scout-author", { mode: "fast" as const, expected: false }],
     ["second-approver", { mode: "fast" as const, expected: false }],
+    ["open-owner-choice", { mode: "fast" as const, expected: false }],
+    ["owner-choices-unsaid", { mode: "fast" as const, expected: false }],
   ])("policy wall matrix: %s", (scenario, { mode, expected }) => {
     const { store, token } = setupStore(mode);
     try {
@@ -384,6 +390,10 @@ describe("lead-for-owner plan auto-approval", () => {
                 : null,
         ...(scenario === "requester-rule" ? { filedBy: { name: "alex", kind: "person" as const } } : {}),
         amendGoal: scenario === "amended-contract",
+        ...(scenario === "owner-choices-unsaid" ? { ownerQuestions: "unsaid" as const } : scenario !== "open-owner-choice" ? {} : { ownerQuestions: [{
+          recap: "Orders need a fee.", question: "What share do you keep?", recommendation: "ten",
+          options: [{ id: "ten", label: "10%", consequence: "You keep 10%", reversible: true }, { id: "twenty", label: "20%", consequence: "You keep 20%", reversible: true }],
+        }] }),
         missingPlan: scenario === "missing-plan",
         tamperPlan: scenario === "tampered-plan",
         beforeFinalize: (id) => {

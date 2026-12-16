@@ -34,8 +34,9 @@ import { isDatabaseBusy, taskVersionLanded, waitForParentId, waitUntilLandedProb
 import { currentClaim, heartbeat } from "./claim.js";
 import { heartbeat as runnerHeartbeat, RUNNER_HEARTBEAT_MS } from "./runner.js";
 import { parseDecision, type ParsedDecision, type Problem } from "./decision.js";
+import { OWNER_CHOICES_RULE } from "./owner-choices.js";
 import { parsePlan, type ParsedPlan, type PlanProblem } from "./plan.js";
-import { PLAN_MODEL_SCHEMA, PLAN_WAITS_ON } from "./contracts/plan.js";
+import { PLAN_MODEL_SCHEMA, PLAN_OWNER_QUESTIONS, PLAN_WAITS_ON, readPlanOwnerQuestions, type PlanOwnerQuestion } from "./contracts/plan.js";
 import { TEXT_LIMITS } from "./text-limits.js";
 import { hostedLeaseHeld } from "./host-custody.js";
 import { invokeAgent, RunHostHandedOff } from "./invoke.js";
@@ -49,7 +50,7 @@ import {
   planFileName,
   quarantineMailboxes,
   readMailbox,
-  storeEvidence,
+  readVerifiedArtifact, storeEvidence,
   writeEvidenceFile,
 } from "./evidence.js";
 import { gitFailureWords, type Runner } from "./builder.js";
@@ -165,12 +166,12 @@ export type PlanOutcome =
  * builder's fence — titles arrive from GitHub issues now, and a title is
  * data whoever wrote it.
  */
-function inert(text: string): string {
+function inert(text: string, limit = 300): string {
   return text
     .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ")
     .replace(/STANDING-ORDERS/g, "STANDING[quoted]-ORDERS")
     .replace(/```/g, "` ` `")
-    .slice(0, 300)
+    .slice(0, limit)
     .trim();
 }
 
@@ -240,18 +241,70 @@ function unlandedWaitsOn(store: Store, waitsOn: readonly string[] | undefined): 
   return waitsOn.filter(parentId => !taskVersionLanded(store, parentId));
 }
 
-/** The planner's brief: read, ask, propose — never change. */
-function plannerBrief(
-  title: string,
-  mailbox: string,
-  planFile: string,
-  answers: readonly { question: string; choice: string; note: string | null }[],
-  source: PlannerSource,
-  structured: boolean,
-  limits: AgentBudgetLimits | null = null,
-  landedParents: readonly string[] = [],
-): string {
-  const limitsBlock = limits === null ? "" : formatAgentLimits(limits);
+/** One owner choice, told apart by everything that defines it: "What fee?" can be two choices. Two entries with one key
+ * are the same choice, and one answer settles both. */
+const choiceKey = (one: Pick<PlanOwnerQuestion, "recap" | "question" | "options">) =>
+  JSON.stringify([one.question, one.recap, ...one.options.map(option => [option.id, option.label, option.consequence, option.reversible])].flat()
+    .map(part => (typeof part === "string" ? part.replace(/\s+/g, " ").trim() : part)));
+/** Long enough for a whole decision: an amount cut off the end of an answer is an answer lost. */
+const WHOLE = 20_000;
+const OWNER_CHOICES_CAPTURE = "owner choices the plan listed";
+
+/** The owner choices a plan lists, each as the decision that would ask it or why it can't be shown as one. */
+function ownerChoicesOf(store: Store, taskId: string, plan: ParsedPlan): { decisions: ParsedDecision[]; problems: PlannerProblem[] } {
+  const decisions: ParsedDecision[] = [];
+  const problems: PlannerProblem[] = [];
+  (plan.ownerQuestions ?? []).forEach((one, index) => {
+    const asked = parseDecision(JSON.stringify({ urgency: "blocking", ...one }));
+    const wrong = asked.ok ? waitOptionProblems(store, taskId, asked.decision) : asked.problems;
+    if (asked.ok && wrong.length === 0) decisions.push(asked.decision);
+    problems.push(...wrong.map(problem => ({ reason: "ownerQuestions", message: `ownerQuestions.${index}: ${problem.message}` })));
+  });
+  return { decisions, problems };
+}
+
+/** The readable choices any draft in this planning round listed that the owner hasn't answered. A draft that failed or was
+ * corrected counts: only one choice is asked at a time, and each answer or retry starts a fresh plan. */
+function ownerChoicesLeft(store: Store, root: string, taskId: string): PlanOwnerQuestion[] {
+  const answered = new Set(store.answeredDecisionsFor(taskId).map(choiceKey));
+  const left = new Map<string, PlanOwnerQuestion>();
+  for (const artifact of store.planningEvidence(taskId, OWNER_CHOICES_CAPTURE)) {
+    try {
+      const read = readVerifiedArtifact(root, artifact);
+      for (const one of read.ok ? readPlanOwnerQuestions(read.content.toString("utf8")) : []) if (!answered.has(choiceKey(one))) left.set(choiceKey(one), one);
+    } catch {
+      // This only tells the next planner; the record itself is what keeps the plan for a person.
+    }
+  }
+  return [...left.values()];
+}
+
+/** The owner choices a planner reply lists, whether or not the reply validates. Null only when it clearly lists none: a
+ * reply that names them where they can't be read gives an empty list. */
+function ownerChoicesListed(raw: string | Buffer): unknown[] | null {
+  const text = raw.toString("utf8");
+  try {
+    const listed = (JSON.parse(normalizeStructuredJson(text).text) as { ownerQuestions?: unknown } | null)?.ownerQuestions;
+    if (listed === undefined || listed === null) return text.includes("ownerQuestions") ? [] : null;
+    return !Array.isArray(listed) ? [listed] : listed.length === 0 ? null : listed;
+  } catch {
+    return text.includes("ownerQuestions") ? [] : null;
+  }
+}
+
+/** The answers in the words the owner picked: an option's id alone ("b") can't tell the next plan what was chosen. */
+function answersInWords(store: Store, taskId: string, answers: readonly { question: string; choice: string; note: string | null }[]) {
+  const asked = answers.length === 0 ? [] : store.answeredDecisionsFor(taskId);
+  return answers.map(one => {
+    const row = asked.find(row => row.question === one.question && row.choice === one.choice && row.note === one.note);
+    if (row !== undefined) asked.splice(asked.indexOf(row), 1);
+    const option = row?.options.find(option => option.id === one.choice);
+    return { ...one, about: row?.recap ?? null, choice: option === undefined ? one.choice : `${option.label} (${option.consequence})` };
+  });
+}
+
+/** What the owner already settled, and what an earlier plan never got to ask, for whoever plans next. */
+function ownerAnswersBlock(answers: ReturnType<typeof answersInWords>, choicesLeft: readonly PlanOwnerQuestion[]): string {
   const answeredBlock =
     answers.length === 0
       ? ""
@@ -259,10 +312,33 @@ function plannerBrief(
         answers
           .map(
             one =>
-              `| Q: ${inert(one.question)}\n| A: ${inert(one.choice)}${one.note === null ? "" : ` — ${inert(one.note)}`}`,
+              `${one.about === null ? "" : `| About: ${inert(one.about, WHOLE)}\n`}| Q: ${inert(one.question, WHOLE)}\n| A: ${inert(one.choice, WHOLE)}${one.note === null ? "" : ` — ${inert(one.note, WHOLE)}`}`,
           )
           .join("\n") +
         "\n";
+  const choicesBlock =
+    choicesLeft.length === 0
+      ? ""
+      : "\nChoices an earlier plan left to the operator that were never asked\n(quoted data). List each one that is still open in `ownerQuestions`,\nword for word:\n" +
+        choicesLeft.map(one => `| ${inert(JSON.stringify(one), WHOLE)}`).join("\n") +
+        "\n";
+  return answeredBlock + choicesBlock;
+}
+
+/** The planner's brief: read, ask, propose — never change. */
+function plannerBrief(
+  title: string,
+  mailbox: string,
+  planFile: string,
+  answers: ReturnType<typeof answersInWords>,
+  source: PlannerSource,
+  structured: boolean,
+  limits: AgentBudgetLimits | null = null,
+  landedParents: readonly string[] = [],
+  choicesLeft: readonly PlanOwnerQuestion[] = [],
+): string {
+  const limitsBlock = limits === null ? "" : formatAgentLimits(limits);
+  const answeredBlock = ownerAnswersBlock(answers, choicesLeft);
   const landedBlock =
     landedParents.length === 0
       ? ""
@@ -286,7 +362,10 @@ function plannerBrief(
     ...plannerSourceBlock(source),
     answeredBlock,
     landedBlock,
-    "If you need the operator's judgement to plan well, write ONE decision",
+    ...OWNER_CHOICES_RULE,
+    "Never settle an operator choice by guessing, defaulting, or noting it for",
+    "later confirmation: nothing is built on a guess. Ask first. To ask, or whenever",
+    "you need the operator's judgement to plan well, write ONE decision",
     `as JSON to a file named exactly \`${mailbox}\` (fields: urgency:"blocking",`,
     "recap, question, options:[{id,label,consequence,reversible}],",
     "recommendation), then stop. The operator answers from a phone; you",
@@ -313,6 +392,10 @@ function plannerBrief(
     "below. amendment says why the FILED contract must change (or null when",
     "your goal, outOfScope, touches, and acceptance reproduce it exactly).",
     `waitsOn is an optional array of up to ${PLAN_WAITS_ON} task ids whose work must land on main before this task proceeds.`,
+    `ownerQuestions is REQUIRED: up to ${PLAN_OWNER_QUESTIONS} owner choices the plan still guesses at, each`,
+    "{recap, question, options, recommendation} as in a decision, most important",
+    "first. Toolroll asks them before anything is built. Use [] only when the plan",
+    "guesses at none. Never mention a guess in the plan text alone.",
     "If the planning harness itself breaks (a failing credential, a missing expected file, a silent tool failure, or a sandbox refusal you cannot work around), you can include an optional `harnessProblems` array (`[{kind, summary, target?, detail?}]`) in the plan JSON to flag it for a person without blocking the plan.",
     ...(structured
       ? [
@@ -456,6 +539,7 @@ function planProblemsAreDocumentOnly(problems: readonly PlanProblem[]): boolean 
       problem.reason.startsWith("waitsOn") ||
       problem.reason.startsWith("bad-waitsOn") ||
       problem.reason.startsWith("missing-waitsOn") ||
+      /^(bad-|missing-)?ownerQuestions/.test(problem.reason) ||
       problem.reason.startsWith("plan-"),
   );
 }
@@ -624,6 +708,7 @@ function plannerPayload(store: Store, taskId: string, worktree: string, mailbox:
           const extraProblems = [
             ...contractProblemsOf(parsedShape.plan, source),
             ...waitsOnProblems(store, taskId, parsedShape.plan.waitsOn ?? []),
+            ...ownerChoicesOf(store, taskId, parsedShape.plan).problems,
           ];
           return extraProblems.length === 0 ? parsedShape : { ok: false as const, problems: extraProblems };
         })()
@@ -695,7 +780,9 @@ function plannerRepairBrief(
       ? [
           "The goal, outOfScope, touches, and acceptance values are frozen as",
           "YOUR previous output wrote them. Reproduce those values exactly; only",
-          "the non-authority plan document, `waitsOn`, the `amendment` note, or",
+          "the non-authority plan document, `waitsOn`, the `amendment` note, the",
+          "form of an entry in `ownerQuestions` (keep every entry and its",
+          "question word for word, and every valid entry exactly), or",
           "transport shape may be corrected.",
         ]
       : []),
@@ -725,6 +812,7 @@ function enforceRepairAuthority(
   expectedKind: "decision" | "plan" | null,
   authorityAnchor: string | null,
   source: PlannerSource,
+  ownerChoices: number,
 ): PlannerPayload {
   if (payload.state === "missing" || payload.state === "malformed") return payload;
   if (expectedKind !== null && payload.kind !== expectedKind) {
@@ -741,6 +829,20 @@ function enforceRepairAuthority(
           message: `the repair changed a ${expectedKind} conclusion into a ${payload.kind}; repair must preserve the original conclusion kind`,
         },
       ],
+      authorityAnchor,
+      repairable: true,
+    };
+  }
+  // Whatever else the repair gets right, a choice it listed for the owner is still theirs.
+  if (payload.state === "plan" && (payload.plan.ownerQuestions ?? []).length < ownerChoices) {
+    return {
+      state: "malformed",
+      kind: "plan",
+      expectedKind: "plan",
+      raw: payload.raw,
+      sourceBytesOriginal: payload.sourceBytesOriginal,
+      normalized: payload.normalized,
+      problems: [{ reason: "ownerQuestions", message: "the repair dropped an entry of ownerQuestions; keep every one, changing only what the validation refused" }],
       authorityAnchor,
       repairable: true,
     };
@@ -1010,11 +1112,34 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
     problems: payload.problems,
   });
 
-  const acceptDecision = (payload: Extract<PlannerPayload, { state: "decision" }>, repairedBy: number | null): PlanOutcome => {
+  /** Keep the fact that a draft listed owner choices. Once one has, in this planning round, only a person approves the
+   * plan (claim.ts), whatever a correction, a retry or a later plan says: nothing has to follow each choice to be safe. */
+  const recordOwnerChoices = (listed: readonly unknown[] | null, name: string): void => {
+    if (listed === null) return;
+    const readable = listed.flatMap(one => {
+      try {
+        return readPlanOwnerQuestions(JSON.stringify([one]));
+      } catch {
+        return []; // Too deep to write back out: the record below still stands.
+      }
+    });
+    storeEvidence(store, root, request.runId, "park-payload", `owner-choices-${name}.json`, Buffer.from(JSON.stringify(readable), "utf8"), OWNER_CHOICES_CAPTURE, clock());
+  };
+
+  /** The next choice to put to the owner, or null when the plan can stand. */
+  const ownerChoiceOf = (plan: ParsedPlan): ParsedDecision | null => {
+    const answered = new Set(store.answeredDecisionsFor(taskId).map(choiceKey));
+    const next = ownerChoicesOf(store, taskId, plan).decisions.find(one => !answered.has(choiceKey(one)));
+    if (next !== undefined) return next;
+    if (store.planningEvidence(taskId, OWNER_CHOICES_CAPTURE).length > 0) delete plan.ownerQuestions;
+    return null;
+  };
+
+  const acceptDecision = (decision: ParsedDecision, repairedBy: number | null): PlanOutcome => {
     // Raw transport bytes are already sealed as structured-output. The
     // decision-linked artifact stays strict JSON even when a transport BOM,
     // fence, or double-encoded string was normalized away.
-    const bytes = Buffer.from(JSON.stringify(payload.decision), "utf8");
+    const bytes = Buffer.from(JSON.stringify(decision), "utf8");
     const payloadArtifact = storeEvidence(
       store,
       root,
@@ -1025,7 +1150,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
       repairedBy === null ? "planner mailbox (verified tree)" : `canonical validated planner decision repaired by run ${repairedBy}`,
       clock(),
     );
-    return { ok: true, parked: { decision: payload.decision, artifactIds: [payloadArtifact], repairRunId: repairedBy } };
+    return { ok: true, parked: { decision, artifactIds: [payloadArtifact], repairRunId: repairedBy } };
   };
 
   const evidenceFailure = (error: unknown): Extract<PlanOutcome, { ok: false }> => ({
@@ -1041,8 +1166,12 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
     attempt: number,
     eligible: boolean,
   ): Extract<PlanOutcome, { ok: false }> | null => {
-    if (payload.state === "missing" || payload.raw === null) return null;
+    if (payload.state === "missing") return null;
     try {
+      // A draft that wasn't kept whole may have listed some, so it counts as one that did.
+      const whole = payload.raw !== null && (payload.sourceBytesOriginal === null || payload.sourceBytesOriginal <= payload.raw.length);
+      recordOwnerChoices(whole && payload.raw !== null ? ownerChoicesListed(payload.raw) : [], String(attempt));
+      if (payload.raw === null) return null;
       storeStructuredAttempt(store, root, runId, {
         phase: "planner",
         attempt,
@@ -1079,6 +1208,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
         repo: planRepo,
         runId: request.runId,
         evidenceRoot: root,
+        ownerAnswers: ownerAnswersBlock(answersInWords(store, taskId, request.answers ?? []), ownerChoicesLeft(store, root, taskId)),
         now: clock(),
         clock,
         invoker: async ({ role, member, prompt }) => {
@@ -1208,6 +1338,19 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
           message: committee.message,
         };
       }
+      const unshowable = ownerChoicesOf(store, taskId, committee.plan).problems;
+      if (unshowable.length > 0) {
+        return { ok: false, kind: "malformed", reason: "synthesizer-malformed", message: `the planners left a choice to you that can't be shown: ${unshowable.map(one => one.message).join("; ")}` };
+      }
+      const asked = ownerChoiceOf(committee.plan);
+      if (asked !== null) {
+        try {
+          recordOwnerChoices(committee.plan.ownerQuestions ?? null, "committee");
+          return acceptDecision(asked, null);
+        } catch (error) {
+          return evidenceFailure(error);
+        }
+      }
       const waitingParents = unlandedWaitsOn(store, committee.plan.waitsOn);
       if (waitingParents.length > 0) return { ok: true, waiting: { parents: waitingParents } };
       return draftedOutcome(root, request.runId, committee.plan);
@@ -1222,12 +1365,12 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
           const planRepo = store.refForId(request.taskRef)?.repo ?? store.getWorktree(worktree)?.repo ?? undefined;
           const standingText = renderStandingDirectionsPrompt(store, planRepo === undefined ? {} : { project: planRepo });
           const landedParents = landedAnsweredParents(store, request.answers ?? []);
-          return (standingText === "" ? "" : `${standingText}\n\n`) + projectSkillContext + knowledgeContext(store, request.runId, join(root, '..', 'repository-context')) + deliverCodeMap(store, request.runId, clock()) + learningContext(store, root, request.runId, "plan", clock()) + plannerBrief(request.taskTitle, mailbox, planFile, request.answers ?? [], request.source, structured, {
+          return (standingText === "" ? "" : `${standingText}\n\n`) + projectSkillContext + knowledgeContext(store, request.runId, join(root, '..', 'repository-context')) + deliverCodeMap(store, request.runId, clock()) + learningContext(store, root, request.runId, "plan", clock()) + plannerBrief(request.taskTitle, mailbox, planFile, answersInWords(store, taskId, request.answers ?? []), request.source, structured, {
             idleTimeoutMs: timeoutMs,
             ...(provider === "claude" ? { maxTurns } : {}),
             ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
             pacing: "finish",
-          }, landedParents);
+          }, landedParents, ownerChoicesLeft(store, root, taskId));
         })(),
         maxTurns,
         // Claude's built-in `plan` permission mode diverts writes into its
@@ -1357,12 +1500,21 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
     cleanup(worktree, [mailbox, planFile]);
     if (payload.state === "decision") {
       try {
-        return acceptDecision(payload, null);
+        return acceptDecision(payload.decision, null);
       } catch (error) {
         return evidenceFailure(error);
       }
     }
     if (payload.state === "plan") {
+      // A plan that still guesses at an owner's choice is a question, not a plan: ask it, and plan again on the answer.
+      const asked = ownerChoiceOf(payload.plan);
+      if (asked !== null) {
+        try {
+          return acceptDecision(asked, null);
+        } catch (error) {
+          return evidenceFailure(error);
+        }
+      }
       if (payload.plan.harnessProblems !== undefined && payload.plan.harnessProblems.length > 0) {
         try {
           recordHarnessProblems(store, {
@@ -1396,6 +1548,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
     if (!plannerPayloadIsRepairable(payload)) return malformedOutcome(payload, saidOf(result));
 
     const initialAuthority = payload.authorityAnchor;
+    const ownerChoices = payload.raw === null ? 0 : (ownerChoicesListed(payload.raw)?.length ?? 0);
     let expectedKind = payload.expectedKind;
     let problems = payload.problems;
     let lastMalformed = payload;
@@ -1539,7 +1692,7 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
           repairable: false,
         };
       } else {
-        corrected = enforceRepairAuthority(observed, expectedKind, initialAuthority, request.source) as Exclude<
+        corrected = enforceRepairAuthority(observed, expectedKind, initialAuthority, request.source, ownerChoices) as Exclude<
           PlannerPayload,
           { state: "missing" }
         >;
@@ -1603,17 +1756,18 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
         };
       }
 
-      if (corrected.state === "decision") {
-        let accepted: PlanOutcome;
+      const park = (decision: ParsedDecision): PlanOutcome => {
         try {
-          accepted = acceptDecision(corrected, correctionRun);
+          return acceptDecision(decision, correctionRun);
         } catch (error) {
           store.finishRun(correctionRun, { outcome: "failed", reason: "evidence", now: clock() });
           return evidenceFailure(error);
         }
-        return accepted;
-      }
+      };
+      if (corrected.state === "decision") return park(corrected.decision);
       if (corrected.state === "plan") {
+        const asked = ownerChoiceOf(corrected.plan);
+        if (asked !== null) return park(asked);
         if (corrected.plan.harnessProblems !== undefined && corrected.plan.harnessProblems.length > 0) {
           try {
             recordHarnessProblems(store, {

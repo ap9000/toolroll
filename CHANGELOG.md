@@ -6,6 +6,16 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## Unreleased
 
+## 0.9.195 — 2026-12-16
+
+You're asked before anything is built on a guess.
+
+### Changed
+- **Choices only you can make** (fees, prices, payouts, refunds, what customers are promised) now come to you as a
+  question before the plan is finished. Agents no longer pick a number and ask you to check it later.
+- **The lead approves a plan for you** only when no draft of it listed such a choice. Any other plan waits for you.
+- **The next plan gets your whole answer**, in the words you picked, and the questions nobody has asked you yet.
+
 ## 0.9.194 — 2026-12-16
 
 Claude can use your project's own helpers.

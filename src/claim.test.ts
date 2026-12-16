@@ -858,7 +858,7 @@ describe("sealing a park", () => {
     } finally { rmSync(evidenceRoot, { recursive: true, force: true }); }
   });
 
-  test.each(["unchanged", "amended", "revoked", "expired", "renewed", "tampered-plan", "missing-plan", "wrong-source", "changed-terms", "legacy-mode", "different-actor", "no-paths", "mate", "fenced", "rollback"])("bounded plan auto-approval: %s", scenario => {
+  test.each(["unchanged", "amended", "revoked", "expired", "renewed", "tampered-plan", "missing-plan", "wrong-source", "changed-terms", "legacy-mode", "different-actor", "no-paths", "mate", "fenced", "rollback", "owner-choice-unsaid"])("bounded plan auto-approval: %s", scenario => {
     const evidenceRoot = mkdtempSync(join(tmpdir(), "so-plan-auto-"));
     try {
       const initial = propose(store, { taskId: "t-1", goal: "Keep every filed term", outOfScope: "No billing changes", touches: scenario === "no-paths" ? [] : ["src/example.ts"], budgetMicrousd: 1_500_000, qualityMode: "strict", acceptance: [{ id: "c1", statement: "Tests pass", how: null, evidence: ["check"] }], now: T0 });
@@ -888,7 +888,7 @@ describe("sealing a park", () => {
         release(store, "lease-a", later(10));
         acquire(store, task, "runner-b", { token: tok("runner-b"), now: later(20), newLeaseId: ids("lease-b") });
       }
-      const seal = () => finalize(store, "lease-a", { kind: "plan", runId: root, taskId: "t-1", plan: { ...initial, goal: scenario === "amended" ? "Wider goal" : initial.goal, amendment: scenario === "amended" ? "Request a larger change" : null, plan: document }, artifact: scenario === "missing-plan" ? null : artifact, repairRunId: child, source: sourced.source, sourceArtifact, evidenceRoot, now: later(scenario === "expired" ? 61_000 : 1_000) });
+      const seal = () => finalize(store, "lease-a", { kind: "plan", runId: root, taskId: "t-1", plan: { ...initial, goal: scenario === "amended" ? "Wider goal" : initial.goal, amendment: scenario === "amended" ? "Request a larger change" : null, plan: document, ...(scenario === "owner-choice-unsaid" ? {} : { ownerQuestions: [] }) }, artifact: scenario === "missing-plan" ? null : artifact, repairRunId: child, source: sourced.source, sourceArtifact, evidenceRoot, now: later(scenario === "expired" ? 61_000 : 1_000) });
       if (scenario === "rollback") {
         expect(() => store.transact(() => { expect(seal().ok).toBe(true); expect(store.scopeSealed("t-1")).toBe(true); throw new Error("rollback"); })).toThrow("rollback");
         expect(store.raw().prepare("SELECT 1 FROM plan_authorization").get()).toBeDefined();
