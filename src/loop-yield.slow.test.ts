@@ -111,17 +111,19 @@ describe("the worker's reconcile passes never hold the event loop", () => {
     const other = new DatabaseSync(file);
     const mine = store;
     other.exec("BEGIN IMMEDIATE");
-    setTimeout(() => other.exec("ROLLBACK"), 40);
-    // Another pass on this connection meets a second brief write just after the waiting one finds the lock free: its
-    // busy mark is cleared (any age), and it has handed the loop one turn before going on.
+    // Once the pass has met that write, the write ends. Another pass on this connection then meets a second brief one
+    // just after the waiting one finds the lock free: its busy mark is cleared (any age), and it has handed the loop one
+    // turn before going on.
+    let ended = false;
     let met = false;
     const ever = Number.POSITIVE_INFINITY;
-    const meet = (): void => {
-      if (writerRecentlyBusy(mine, ever)) { setImmediate(meet); return; }
-      met = true;
-      markWriterBusy(mine);
+    const watch = (): void => {
+      const busy = writerRecentlyBusy(mine, ever);
+      if (busy && !ended) { ended = true; other.exec("ROLLBACK"); }
+      if (ended && !busy) { met = true; markWriterBusy(mine); return; }
+      setImmediate(watch);
     };
-    setTimeout(meet, 10);
+    setImmediate(watch);
     try {
       await awaitWriter(mine);
       expect(met).toBe(true);
