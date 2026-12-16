@@ -156,6 +156,18 @@
     "Live change · all four pages | re-read SQL statements": 919,
     "Live change · Roadmap · fingerprint | SQL statements": 6,
     "Browser bundle · workspace.js | gzip bytes": 91055,
-    "Browser bundle · chunk-roadmap-view.js | gzip bytes": 13077
+    "Browser bundle · chunk-roadmap-view.js | gzip bytes": 13077,
+    "operator · Engine · decision cards | bytes": 124763,
+    "operator · Engine · decision cards | SQL statements": 327,
+    "operator · Engine · decision cards | projection calls": 2,
+    "operator · Engine · model settings | bytes": 6510,
+    "operator · Engine · model settings | SQL statements": 511,
+    "operator · Engine · model settings | projection calls": 2,
+    "operator · Engine · command menu | bytes": 55875,
+    "operator · Engine · command menu | SQL statements": 1956,
+    "operator · Engine · command menu | projection calls": 19,
+    "operator · Engine · spend page | bytes": 25630,
+    "operator · Engine · spend page | SQL statements": 240,
+    "operator · Engine · spend page | projection calls": 12
   }
 }

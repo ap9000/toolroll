@@ -5,6 +5,7 @@ import { routeFromJson } from "./phase-routing.js";
 import { approvalOf, type Scope } from "./scope.js";
 import { planProblemsOf, type Store } from "./store.js";
 import { taskArchived } from "./task-archive.js";
+import { workStateRows } from "./work-index.js";
 import { taskWorkSummaryOf, type WorkSummaryAccess } from "./work-summary.js";
 
 export type DecisionReadContext = {
@@ -74,7 +75,12 @@ function decisionAndDeck(store: Store, taskId: string, scope: Scope, now: Date, 
     }
   }
   // The deck is oldest first, with only the current, visible version of each task that needs this person's attention.
-  const waiting = store.listTasks().filter(task => {
+  // The shared Work projection names the families that need someone in one read; only those take the exact checks below.
+  const asking = workStateRows(store, now, read.access).flatMap(row => {
+    const task = row.needs ? store.getTask(row.taskId) : null;
+    return task === null ? [] : [task];
+  });
+  const waiting = asking.filter(task => {
     // The deck is decisions waiting on a person (a plan to approve, a task to define): a task whose plan is already
     // approved is not in it, and is ruled out before the costlier family, archive and Work reads below.
     const pending = store.getScope(task.id);

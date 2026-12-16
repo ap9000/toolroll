@@ -363,6 +363,15 @@ export function spendItems(db: Database, from: string, to: string, readMode: (pr
 }
 
 const canonicalRepoPath = (value: string): string => { try { return realpathSync(value); } catch { return value; } };
+/** The same lookup, asking the disk once per path. For one calculation only: a project folder can move later. */
+export function rememberedRepoPaths(): (value: string) => string {
+  const known = new Map<string, string>();
+  return value => {
+    const path = known.get(value) ?? canonicalRepoPath(value);
+    known.set(value, path);
+    return path;
+  };
+}
 
 /** One debit per team turn. Each project in its fixed scope has a say in admission. */
 export function chatProjects(row: Record<string, unknown> | undefined): Pick<SpendItem, "project" | "teamProjects"> {
@@ -372,10 +381,10 @@ export function chatProjects(row: Record<string, unknown> | undefined): Pick<Spe
 }
 
 /** Whether a piece of spend counts toward a budget. */
-export function countsToward(item: Pick<SpendItem, "project" | "teamProjects" | "person" | "subagent">, budget: Pick<Budget, "scope" | "key">): boolean {
+export function countsToward(item: Pick<SpendItem, "project" | "teamProjects" | "person" | "subagent">, budget: Pick<Budget, "scope" | "key">, pathOf = canonicalRepoPath): boolean {
   if (budget.scope === "installation") return true;
   if (budget.scope === "project") {
-    const matches = (project: string) => project === budget.key || canonicalRepoPath(project) === canonicalRepoPath(budget.key);
+    const matches = (project: string) => project === budget.key || pathOf(project) === pathOf(budget.key);
     return item.project !== null ? matches(item.project) : item.teamProjects?.some(matches) ?? false;
   }
   if (budget.scope === "person") return item.person === budget.key;
@@ -401,9 +410,9 @@ export function budgetHoldWords(hold: BudgetHold, month: string, subagentName?: 
 }
 
 /** Each budget's month so far: what counted toward it, and how many pieces of work had no price. */
-export function budgetStates(budgets: readonly Budget[], items: readonly SpendItem[]): BudgetState[] {
+export function budgetStates(budgets: readonly Budget[], items: readonly SpendItem[], pathOf = rememberedRepoPaths()): BudgetState[] {
   return budgets.map(budget => {
-    const mine = items.filter(item => countsToward(item, budget));
+    const mine = items.filter(item => countsToward(item, budget, pathOf));
     const spent = mine.reduce((sum, item) => sum + (item.microusd ?? 0), 0);
     return { ...budget, spentMicrousd: spent, ...(mine.some(item => item.source === "estimated" && item.microusd) ? { estimated: true } : {}),
       unpriced: mine.filter(item => item.microusd === null && item.source === "unpriced" && (item.tokensIn !== null || item.kind !== "run")).length,

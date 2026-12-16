@@ -206,7 +206,7 @@ import { approvalFactsNow } from "./screen.js";
 import { spendReport,spendReportCsv,spendRows } from "../spend-report.js";
 import { notEnoughWords, pricesWords, savingsReportOrError, sideWords } from "../route-savings.js";
 import { notePlanLimitsViewed } from "../plan-limits-demand.js";
-import { budgetStates,monthNamed,spendItems,usd as spendUsd,subagentNames as subagentNamesOf } from "../spend.js";
+import { budgetStates,monthNamed,rememberedRepoPaths,spendItems,usd as spendUsd,subagentNames as subagentNamesOf } from "../spend.js";
 import { removeSsoSettings,saveSsoSettings,SSO_CALLBACK,ssoChangeWords } from "../sso-settings.js";
 import type { OidcSettings } from "../oidc.js";
 import { appFolderCheck, appFolderRevision, deepCheckAppFolders, recordAppFolderCheck, storageRefusalOf } from "../protected-storage.js";
@@ -262,12 +262,13 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     // Limits read what the budget gate counts today (spend.ts spendItems): always this month's, whichever month is shown.
     const items = spendItems(store.handle, current.from, current.to);
     const saved = store.budgets();
-    const budgets = budgetStates(saved, items);
+    const pathOf = rememberedRepoPaths();
+    const budgets = budgetStates(saved, items, pathOf);
     const canonicalRepoKey = (value: string): string => { try { return realpathSync(value); } catch { return value; } };
     const has = (scope: string, key: string) => saved.some(one => one.scope === scope && (scope === "project" ? canonicalRepoKey(one.key) === canonicalRepoKey(key) : one.key === key));
     // Everything and each project with no limit yet, with what it spent this month (counted as a limit would count it).
     const spentFor = (scope: "installation" | "project", key: string) => {
-      const { spentMicrousd, estimated } = budgetStates([{ id: 0, scope, key, limitMicrousd: 1, hardStop: false, updatedBy: "", updatedAt: "" }], items)[0]!;
+      const { spentMicrousd, estimated } = budgetStates([{ id: 0, scope, key, limitMicrousd: 1, hardStop: false, updatedBy: "", updatedAt: "" }], items, pathOf)[0]!;
       return { spentMicrousd, ...(estimated ? { estimated } : {}) };
     };
     const unlimited: LimitRowView[] = [

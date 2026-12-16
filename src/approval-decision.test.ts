@@ -82,3 +82,21 @@ test("estimates from at least three finished similar tasks on this project, summ
   expect(read("t-current").estimateMinutes).toBe(25);
 });
 
+
+test("opening one decision reads only the tasks that need someone, however many are finished", () => {
+  for (const id of ["w-one", "w-two"]) { task(id); scope(id); }
+  const reads = (): number => {
+    const handle = store.handle, prepare = handle.prepare.bind(handle);
+    let count = 0;
+    handle.prepare = ((sql: string) => { count++; return prepare(sql); }) as typeof handle.prepare;
+    try { expect(read("w-one").waiting).toEqual({ index: 1, total: 2 }); } finally { handle.prepare = prepare; }
+    return count;
+  };
+  const before = reads();
+  for (let i = 0; i < 40; i++) {
+    const id = `old-${i}`;
+    task(id); scope(id);
+    store.handle.prepare("UPDATE task SET state = 'cancelled' WHERE id = ?").run(id);
+  }
+  expect(reads() - before).toBeLessThan(20);
+});

@@ -854,7 +854,9 @@ export type WorkStateRow = { repo: string | null; rootId: string; code: string; 
   /** The agent its ask is about: the live one, or the one whose question or decision it parked on. */
   askRun: number | null;
   /** Every task_ref of the family (its versions), for counting each of its live attempts. */
-  members: number[] };
+  members: number[];
+  /** The family's newest version. */
+  taskId: string };
 export function workStateRows(store: Store, now: Date, access: WorkSummaryAccess): WorkStateRow[] {
   const held = prefetchedPage<WorkStateRow[]>(store, access, {}, 'states');
   if (held !== undefined) return held;
@@ -863,10 +865,10 @@ export function workStateRows(store: Store, now: Date, access: WorkSummaryAccess
       code||':'||COALESCE(question_id,'')||':'||COALESCE(agent_ask,'')||':'||COALESCE(hold_id,'')||':'||COALESCE(result_id,'')||':'||COALESCE(stop_run,'')||':'||COALESCE(digest,'')||':'||COALESCE(scope_digest,'') version,
       ${ASK_AT} ask_at,
       COALESCE(live_run,(SELECT run FROM decision WHERE id=question_id),(SELECT run FROM agent_question WHERE id=agent_ask)) ask_run,
-      fam_refs members FROM ranked WHERE archived=0` }))
+      fam_refs members,id task_id FROM ranked WHERE archived=0` }))
     .map(row => ({ repo: s(row, 'repo'), rootId: String(row['root_id']), code: String(row['code']), needs: n(row, 'needs') === 1, personNeed: n(row, 'person_need') === 1,
       leadClaim: n(row, 'lead_claim') === 1, liveRun: row['live_run'] == null ? null : n(row, 'live_run'), unfinished: row['unfinished'] == null ? null : n(row, 'unfinished'),
-      resultRun: row['result_id'] == null ? null : n(row, 'result_id'), waits: Number(row['rank']) === 2, version: String(row['version']), at: String(row['ask_at'] ?? ''), askRun: row['ask_run'] == null ? null : n(row, 'ask_run'), members: (JSON.parse(String(row['members'] ?? '[]')) as unknown[]).map(Number) }));
+      resultRun: row['result_id'] == null ? null : n(row, 'result_id'), waits: Number(row['rank']) === 2, version: String(row['version']), at: String(row['ask_at'] ?? ''), askRun: row['ask_run'] == null ? null : n(row, 'ask_run'), members: (JSON.parse(String(row['members'] ?? '[]')) as unknown[]).map(Number), taskId: String(row['task_id']) }));
 }
 
 /** Activity uses the Tasks list's exact family admission and saved completion rules.
@@ -1101,7 +1103,7 @@ export function prefetchResultRuns(store: Store, runIds: readonly number[], read
     const level = own.filter(row => row['action'] === RUN_LEVEL_ACTION).at(-1);
     reads.seed(`SELECT actor, at, outcome FROM action_ledger WHERE ${where} AND run_id = ? AND action = ? ORDER BY id DESC LIMIT 1`, 'get',
       [[[...params, id, RUN_LEVEL_ACTION], level === undefined ? undefined : picked(level, ['actor', 'at', 'outcome'])]]);
-    reads.seed(`SELECT id, actor, at, outcome, detail, action FROM action_ledger WHERE ${where} AND run_id = ? AND action IN (?, ?, ?) ORDER BY id`, 'all',
+    reads.seed(`SELECT id, actor, at, outcome, detail, action FROM action_ledger INDEXED BY action_ledger_run WHERE ${where} AND run_id = ? AND action IN (?, ?, ?) ORDER BY id`, 'all',
       [[[...params, id, CHECKS_REQUESTED, CHECKS_STARTED, CHECKS_FINISHED], own.filter(row => row['action'] !== RUN_LEVEL_ACTION).map(row => picked(row, ['id', 'actor', 'at', 'outcome', 'detail', 'action']))]]);
   }
   // Batch-seed every query `candidateReviewStanding` reads so Work pages stay constant-SQL regardless of row or history count.
