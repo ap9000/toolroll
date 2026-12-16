@@ -25,7 +25,6 @@ export const phoneChatText = (text: string, limit: number) => clip(publicChatBod
   .replace(/\bpid\s*[:=#]?\s*\d+\b/gi, "[private]")
   .replace(/\bsession(?:[_ -]?id)?\s*[:=#]\s*[\w-]+|\bsession[_ -]?id\s+[\w-]+|\bsession\s+(?:sess[-_]|thr[-_]|(?=[\w-]*\d))[\w-]+/gi, "[private]")
   .replace(/\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b/gi, "[private]"), limit);
-const safe = phoneChatText;
 const summary = (t: DirectChatThreadRow) => ({
   id: t.id, title: phoneChatText(t.title, 160), agent: directChatProviderLabel(t.provider), project: phoneChatText(t.project, 160),
   changed: t.diffCache.changedFiles.length, readOnly: t.isLegacy,
