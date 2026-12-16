@@ -79,6 +79,7 @@ import { stopRequestedFor, stopWords, underStopWatch } from "./task-control.js";
 import { witnessedRunner } from "./process-custody.js";
 import { runWithIsolatedDatabase } from "./child-database.js";
 import { recordWorktreeProcess, saveWorkPatch } from "./worktree.js";
+import { OWNER_CHOICES_RULE } from "./owner-choices.js";
 import type { Decision, RunCheckSuite, SteerNote, Store } from "./store.js";
 import { clearUnstartedResume, isDatabaseBusy, recordRunAcpCapabilities, runAcpCapabilities } from "./store.js";
 import { freshSessionNote, selectBuilderResume, type BuilderResumeCause } from "./send-back-resume.js";
@@ -5324,6 +5325,9 @@ export function brief(
     "  and \"checkedSurfaces\" (at least one entry) in your handoff JSON. Missing",
     "  either on a bug-fix task is recorded as a review finding. Your",
     "  declarations are not verification — the reviewer still checks the diff.",
+    ...OWNER_CHOICES_RULE.map((line, index) => (index === 0 ? `- ${line}` : `  ${line}`)),
+    "  If the scope, the plan or an earlier answer doesn't settle one, park it as below",
+    "  before you build on it. Never pick a default and flag it afterwards.",
     "- If the goal needs work outside the scope above, or you reach a judgement",
     "  call somebody else must make — an irreversible choice, a tradeoff the",
     "  scope does not settle — do not guess and do not widen the scope. Park it:",

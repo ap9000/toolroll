@@ -338,6 +338,7 @@ describe("rm-88: two independent drafters + third synthesizer + disagreement + n
       taskId: "hard-plan",
       repo: REPO,
       runId,
+      ownerAnswers: "| A: 20% (You keep 20%)",
       evidenceRoot: root,
       now: now(),
       invoker,
@@ -351,6 +352,7 @@ describe("rm-88: two independent drafters + third synthesizer + disagreement + n
     // 3 invocations: Drafter A, Drafter B, Synthesizer — Drafters A and B NEVER see each other's output!
     expect(prompts.map(p => p.role)).toEqual(["drafter-a", "drafter-b", "synthesizer"]);
     expect(prompts[0]!.provider).not.toBe(prompts[1]!.provider);
+    for (const one of prompts) expect(one.prompt).toContain("| A: 20% (You keep 20%)");
     expect(prompts[0]!.prompt).not.toContain("Approach B");
     expect(prompts[1]!.prompt).not.toContain("Approach A");
     expect(prompts[2]!.prompt).toContain("Approach A");

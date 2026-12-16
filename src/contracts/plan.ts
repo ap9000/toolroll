@@ -10,12 +10,38 @@ import { ACCEPTANCE_LIMITS, EVIDENCE_KINDS, type EvidenceKind } from "../scope.j
 import { limited, pickKnown, readVersioned, toModelSchema, versioned, type ContractResult } from "./contract.js";
 import { HARNESS_PROBLEMS_MAX, harnessProblemSchema, sanitizeHarnessProblems } from "./harness-problem.js";
 import { isRecord } from "../is-record.js";
+import { decisionSchema } from "./decision.js";
 
 /** How many paths a plan may say it touches. */
 export const PLAN_TOUCHES = 32;
 
 /** How many unlanded parent task ids a plan may wait on. */
 export const PLAN_WAITS_ON = 8;
+
+/** How many choices only the owner can make a plan may leave open. */
+export const PLAN_OWNER_QUESTIONS = 6;
+
+/** A choice only the owner can make, as the question that settles it: a parked decision's own fields (decision.ts). */
+const planOwnerQuestionSchema = z.strictObject({
+  recap: decisionSchema.shape.recap,
+  question: decisionSchema.shape.question,
+  options: decisionSchema.shape.options,
+  recommendation: decisionSchema.shape.recommendation,
+});
+export type PlanOwnerQuestion = z.infer<typeof planOwnerQuestionSchema>;
+
+/** The owner choices in a saved or unchecked list that read as ones; anything else in it is left out. */
+export function readPlanOwnerQuestions(text: string): PlanOwnerQuestion[] {
+  try {
+    const listed: unknown = JSON.parse(text);
+    return (Array.isArray(listed) ? listed : []).flatMap(one => {
+      const parsed = planOwnerQuestionSchema.safeParse(one);
+      return parsed.success ? [parsed.data] : [];
+    });
+  } catch {
+    return [];
+  }
+}
 
 /** Strict task id syntax for waitsOn entries (never prose or control characters). */
 const PLAN_WAIT_TASK_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
@@ -40,6 +66,9 @@ export const planSchema = versioned(PLAN_VERSION, {
   waitsOn: z.array(
     limited("waitsOn task id", "taskRef").min(1).regex(PLAN_WAIT_TASK_ID, { error: "must be a task id: letters, digits, ., _ or -, starting with a letter or digit" }),
   ).max(PLAN_WAITS_ON).optional(),
+  /** Owner-only choices this plan still guesses at. Empty says there are none; absent says nothing, and only a person
+   * approves such a plan (claim.ts). */
+  ownerQuestions: z.array(planOwnerQuestionSchema).max(PLAN_OWNER_QUESTIONS).optional(),
   harnessProblems: z.array(harnessProblemSchema).max(HARNESS_PROBLEMS_MAX).optional(),
 });
 
@@ -48,7 +77,7 @@ export type PlanPayload = z.infer<typeof planSchema>;
 /** What the planner's `--json-schema` is: the plan schema, exactly. */
 export const PLAN_MODEL_SCHEMA: Readonly<Record<string, unknown>> = toModelSchema(planSchema);
 
-const PLAN_FIELDS = ["goal", "outOfScope", "touches", "acceptance", "plan", "amendment", "waitsOn", "harnessProblems"] as const;
+const PLAN_FIELDS = ["goal", "outOfScope", "touches", "acceptance", "plan", "amendment", "waitsOn", "ownerQuestions", "harnessProblems"] as const;
 const CRITERION_FIELDS = ["id", "statement", "how", "evidence"] as const;
 
 const pick = (body: Record<string, unknown>, fields: readonly string[]) => pickKnown(body, fields);

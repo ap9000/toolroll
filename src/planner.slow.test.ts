@@ -22,6 +22,7 @@ import { run as exec } from "./exec.js";
 import { agentSaidOf, openStore, planProblemsOf } from "./store.js";
 import { planBackoffFor, waitingOf } from "./engine-reads.js";
 import { register } from "./runner.js";
+import { setOwnerMode } from "./owner-mode.js";
 import { approve, propose, type AcceptanceCriterion } from "./scope.js";
 import type { Runner } from "./builder.js";
 import { createDecisionServer } from "./serve.js";
@@ -554,6 +555,59 @@ describe("planning mode, against real git", () => {
     expect(payload().dispatched).toContainEqual(expect.objectContaining({ id: "limiter", outcome: "parked" }));
     const store = openStore(db);
     expect(store.listDecisions("unanswered")[0]?.question).toBe("Per-user or per-tenant?");
+    expect(store.getScope("limiter")).toBeNull();
+    store.close();
+  });
+
+  test("a plan that guesses at a choice only the owner can make is asked first, and planned again on the answer", async () => {
+    const { runnerToken, approverToken } = await setup();
+    await run(["task", "plan", "limiter", "--as", "alex", "--token", approverToken, "--json"], planningAgent);
+    const ask = (question: string) => ({
+      recap: "Every order needs a fee and nothing says how much.", question, recommendation: "ten",
+      options: [
+        { id: "ten", label: "10%", consequence: "You keep 10% of each order", reversible: true },
+        { id: "twenty", label: "20%", consequence: "You keep 20% of each order", reversible: true },
+      ],
+    });
+    const prompts: string[] = [];
+    const planning = (ownerQuestions: unknown[]): Runner => async (_file, args) => {
+      prompts.push(String(args[args.indexOf("-p") + 1] ?? ""));
+      return { ...OK, stdout: JSON.stringify({ result: "planning", session_id: "fee-session", structured_output: { version: 1, ...validPlanPayload(), ownerQuestions } }) };
+    };
+    expect(await tick(runnerToken, planning([ask("What share of each order do you keep?")]))).toBe(EXIT.ok);
+    expect(payload().dispatched).toContainEqual(expect.objectContaining({ id: "limiter", outcome: "parked" }));
+    expect(prompts[0]).toContain("nothing is built on a guess");
+    let store = openStore(db);
+    const asked = store.listDecisions("unanswered");
+    expect(asked.map(one => one.question)).toEqual(["What share of each order do you keep?"]);
+    // No plan was saved from the guess, so there is nothing to approve.
+    expect(store.getScope("limiter")).toBeNull();
+    store.close();
+    const later = new Date(T0.getTime() + 60_000);
+    await run(["decide", String(asked[0]!.id), "--choose", "twenty", "--as", "alex", "--token", approverToken, "--json"], planningAgent, later);
+    // The planner lists the answered question again: it isn't asked twice.
+    expect(await tick(runnerToken, planning([ask("What share of each order do  you keep?")]), later)).toBe(EXIT.ok);
+    expect(prompts.at(-1)).toContain("What share of each order do you keep?");
+    expect(payload().dispatched).toContainEqual(expect.objectContaining({ id: "limiter", outcome: "planned" }));
+    store = openStore(db);
+    expect(store.listDecisions("unanswered")).toEqual([]);
+    expect(store.getScope("limiter")).toMatchObject({ goal: validPlanPayload().goal });
+    store.close();
+  });
+
+  test("a correction may reword an owner choice, never drop it", async () => {
+    const { runnerToken, approverToken } = await setup();
+    await run(["task", "plan", "limiter", "--as", "alex", "--token", approverToken, "--json"], planningAgent);
+    let calls = 0;
+    const agent: Runner = async () => {
+      calls += 1;
+      const ownerQuestions = calls === 1 ? [{ recap: "A fee is needed.", question: "What fee?", options: [], recommendation: "ten" }] : [];
+      return { ...OK, stdout: JSON.stringify({ result: "planning", session_id: "drop-session", structured_output: { version: 1, ...validPlanPayload(), ownerQuestions } }) };
+    };
+    await tick(runnerToken, agent);
+    expect(calls).toBeGreaterThan(1);
+    expect(payload().dispatched).not.toContainEqual(expect.objectContaining({ id: "limiter", outcome: "planned" }));
+    const store = openStore(db);
     expect(store.getScope("limiter")).toBeNull();
     store.close();
   });
@@ -1372,6 +1426,116 @@ describe("the filed contract reaches planning and survives it", () => {
     return { page, post, close: async () => { await new Promise<void>(resolve => (server as Server).close(() => resolve())); server = null; store.close(); } };
   };
 
+  const ownerChoice = (question: string, recommendation = "ten") => ({
+    recap: "Nothing filed says how much.", question, recommendation,
+    options: [
+      { id: "ten", label: "10%", consequence: "Ten in every hundred", reversible: true },
+      { id: "twenty", label: "20%", consequence: "Twenty in every hundred", reversible: true },
+    ],
+  });
+  const fast = () => withStore(store => setOwnerMode(store, "fast", "alex", T0));
+  const planListing = (...ownerQuestions: unknown[]) => () => ({ file: "plan" as const, body: { ...preservingPlan(), ownerQuestions } });
+  const openQuestions = () => withStore(store => store.listDecisions("unanswered").map(one => one.question));
+  const approvedAt = () => withStore(store => store.getScope("dark")!.approvedAt);
+
+  test("in Fast mode a plan that leaves no choice to its owner is approved", async () => {
+    const { runnerToken } = await setup();
+    fast();
+    await tick(runnerToken, replying([planListing()]));
+    expect(approvedAt()).not.toBeNull();
+  });
+
+  test("a correction that drops an owner choice is refused even when it returns exactly the filed terms", async () => {
+    const { runnerToken } = await setup();
+    fast();
+    await tick(runnerToken, replying([planListing(ownerChoice("What fee?", "none-such")), planListing()]));
+    expect(prompts[1]).toContain("ownerQuestions.0");
+    expect(payload().dispatched).not.toContainEqual(expect.objectContaining({ id: "dark", outcome: "planned" }));
+    expect(approvedAt()).toBeNull();
+  });
+
+  test("a correction that keeps the owner choice asks it", async () => {
+    const { runnerToken } = await setup();
+    await tick(runnerToken, replying([planListing(ownerChoice("What fee?", "none-such")), planListing(ownerChoice("What fee?"))]));
+    expect(payload().dispatched).toContainEqual(expect.objectContaining({ id: "dark", outcome: "parked" }));
+    expect(openQuestions()).toEqual(["What fee?"]);
+  });
+
+  // Once any draft lists an owner choice, no later draft talks its way to an automatic approval.
+  const about = (recap: string, recommendation = "ten", question = "What fee?") => ({ ...ownerChoice(question, recommendation), recap });
+  const deep = (): unknown => JSON.parse(`${'{"a":'.repeat(4_000)}1${"}".repeat(4_000)}`);
+  test.each<[string, unknown[], unknown[] | null]>([
+    ["swapped for another", [about("Domestic orders.", "none-such")], [about("Domestic orders.", "ten", "What refund?")]],
+    ["merged with one in the same words", [about("Domestic orders."), about("International orders.", "none-such")], [about("Domestic orders."), about("Domestic orders.")]],
+    ["lost with a correction that fails", [about("Domestic orders."), about("International orders.", "none-such")], null],
+    ["beside an entry too deep to read", [about("Domestic orders."), { ...about("International orders."), recap: deep() }], null],
+  ])("an owner choice %s still keeps the plan for a person", async (_how, first, corrected) => {
+    const { runnerToken, approverToken } = await setup();
+    fast();
+    const correcting = replying([planListing(...first), corrected === null ? () => null : planListing(...corrected)]);
+    let calls = 0;
+    await tick(runnerToken, async (file, args, options) => {
+      calls += 1;
+      const said = await correcting(file, args, options);
+      return corrected === null && calls > 1 ? { ...said, code: 1 } : said;
+    });
+    expect(approvedAt()).toBeNull();
+    let at = new Date(T0.getTime() + 60_000);
+    for (const asked of withStore(store => store.listDecisions("unanswered"))) {
+      await run(["decide", String(asked.id), "--choose", "ten", "--as", "alex", "--token", approverToken, "--json"], replying([]), at);
+    }
+    at = new Date(T0.getTime() + 6 * 60 * 60_000);
+    prompts = [];
+    await tick(runnerToken, replying([planListing()]), at);
+    expect(payload().dispatched).toContainEqual(expect.objectContaining({ id: "dark", outcome: "planned" }));
+    expect(approvedAt()).toBeNull();
+  });
+
+  test.each(["beside a question", "too big to keep"])("a plan %s counts as one that listed a choice", async how => {
+    const { runnerToken } = await setup();
+    const body = { ...preservingPlan(), ownerQuestions: [about("Domestic orders.")] };
+    await tick(runnerToken, async (_file, args, options) => {
+      const prompt = String(args[args.indexOf("-p") + 1] ?? "");
+      const cwd = options?.cwd ?? "";
+      await writeFile(join(cwd, PLAN_FILE.exec(prompt)![0]), how === "too big to keep" ? JSON.stringify({ padding: "x".repeat(400_000), ...body }) : JSON.stringify(body));
+      if (how === "beside a question") await writeFile(join(cwd, PARK_FILE.exec(prompt)![0]), "{}");
+      return { ...OK, stdout: saidInSession("planner-session-c") };
+    });
+    // The record every later plan in this round is checked against.
+    expect(withStore(store => store.planningEvidence("dark", "owner choices the plan listed"))).not.toEqual([]);
+  });
+
+  test("two choices asked in the same words are two questions", async () => {
+    const { runnerToken, approverToken } = await setup();
+    const plan = replying([planListing(about("Domestic orders."), about(`International orders. ${"Long. ".repeat(60)}`))]);
+    await tick(runnerToken, plan);
+    const first = withStore(store => store.listDecisions("unanswered")[0]!);
+    expect(first.recap).toBe("Domestic orders.");
+    const later = new Date(T0.getTime() + 60_000);
+    await run(["decide", String(first.id), "--choose", "ten", "--as", "alex", "--token", approverToken, "--json"], replying([]), later);
+    prompts = [];
+    await tick(runnerToken, plan, later);
+    expect(prompts[0]).toContain('"recap":"International orders.');
+    expect(withStore(store => store.listDecisions("unanswered").map(one => one.recap.slice(0, 13)))).toEqual(["International"]);
+  });
+
+  test.each(["relisted", "dropped"])("a second owner choice outlives the answer to the first: %s", async second => {
+    const { runnerToken, approverToken } = await setup();
+    fast();
+    await tick(runnerToken, replying([planListing(ownerChoice("What fee?"), ownerChoice("What refund?"))]));
+    expect(openQuestions()).toEqual(["What fee?"]);
+    const asked = withStore(store => store.listDecisions("unanswered")[0]!);
+    const later = new Date(T0.getTime() + 60_000);
+    await run(["decide", String(asked.id), "--choose", "twenty", "--as", "alex", "--token", approverToken, "--json"], replying([]), later);
+    prompts = [];
+    await tick(runnerToken, replying([second === "relisted" ? planListing(ownerChoice("What refund?")) : planListing()]), later);
+    // The next plan hears what was chosen, not just the option's id, and what was never asked.
+    expect(prompts[0]).toContain("| A: 20% (Twenty in every hundred)");
+    expect(prompts[0]).toContain('"question":"What refund?"');
+    expect(openQuestions()).toEqual(second === "relisted" ? ["What refund?"] : []);
+    expect(approvedAt()).toBeNull();
+  });
+
   test("v126: a task from an outside event gives its planner the reference, quoted as data inside the filed request", async () => {
     const { runnerToken } = await setup();
     withStore(store => store.recordTaskSource("dark", { flow: 1, card: 1, entry: 1 },
@@ -1670,7 +1834,7 @@ describe("the filed contract reaches planning and survives it", () => {
     expect(prompts[0]).toContain(`Its source identity is ${firstIdentity}.`);
     expect(prompts[0]).toContain(rubric[0]!.how!);
     expect(prompts[0]).toContain("Account preferences or local storage?");
-    expect(prompts[0]).toContain("| A: account");
+    expect(prompts[0]).toContain("| A: Account (Roams.)");
     withStore(store => {
       const ref = store.refFor("built-in", "dark");
       const runs = store.runsFor(ref.id).filter(one => one.role === "planner").sort((a, b) => a.id - b.id);

@@ -10567,12 +10567,18 @@ export class Store {
     return this.mapOne(`SELECT artifact.* FROM artifact JOIN run ON run.id = artifact.run WHERE run.task_ref = ? AND run.role = 'scout' AND artifact.kind = 'report' ORDER BY artifact.id DESC LIMIT 1`, (row) => readArtifact(row as Record<string, unknown>), taskRef);
   }
 
+  /** Evidence under one capture label from every planner run of the task's current planning generation, failed ones too. */
+  planningEvidence(taskId: string, capture: string): Artifact[] {
+    return this.mapAll(`SELECT artifact.* FROM artifact JOIN run ON run.id = artifact.run JOIN task_ref ON task_ref.id = run.task_ref WHERE task_ref.backend = ? AND task_ref.external_id = ? AND
+                         run.role = 'planner' AND run.planning_generation = task_ref.planning_generation AND artifact.capture = ? ORDER BY artifact.id`, row => readArtifact(row as Record<string, unknown>), BUILT_IN, taskId, capture);
+  }
+
   /** Answered questions for one task, newest first — the planner's memory. Only real answers from its current
    * planning generation (v119): a question closed unanswered, or asked about a scope since rewritten, is history. */
-  answeredDecisionsFor(taskId: string, limit?: number): { question: string; choice: string | null; note: string | null }[] {
-    return this.mapAll(`SELECT decision.question, decision.choice, decision.note FROM decision JOIN run ON run.id = decision.run JOIN task_ref ON task_ref.id = run.task_ref WHERE task_ref.backend = ? AND
+  answeredDecisionsFor(taskId: string, limit?: number): Decision[] {
+    return this.mapAll(`SELECT decision.* FROM decision JOIN run ON run.id = decision.run JOIN task_ref ON task_ref.id = run.task_ref WHERE task_ref.backend = ? AND
                          task_ref.external_id = ? AND decision.answered_at IS NOT NULL AND decision.superseded_reason IS NULL AND run.planning_generation = task_ref.planning_generation ORDER BY decision.answered_at
-                         DESC, decision.id DESC LIMIT ?`, row => ({ question: String(row["question"]), choice: optStr(row["choice"]), note: optStr(row["note"]) }), BUILT_IN, taskId, limit === undefined ? -1 : Math.max(1, Math.min(Math.floor(limit), 20)));
+                         DESC, decision.id DESC LIMIT ?`, readDecision, BUILT_IN, taskId, limit === undefined ? -1 : Math.max(1, Math.min(Math.floor(limit), 20)));
   }
 
   listDecisions(only: "open" | "unanswered" | "all" = "unanswered"): (Decision & { taskId: string })[] {
