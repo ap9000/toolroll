@@ -1,0 +1,266 @@
+import { currentActor } from "../actor.js";
+import { directChatProviderLabel, isDirectChatProvider, type DirectChatHost, type DirectChatThreadRow } from "../agent-thread/direct-host.js";
+import { currentDirectCard, sharedActionPayload } from "../chat-actions.js";
+import { publicChatBody, publicChatText } from "../chat-display.js";
+import { dispatchDirectCard } from "../direct-chat-card.js";
+import { ActLimits, deviceActors, deviceReceipts, idempotencyKeyOf, onlyKeys, refuse, sha256, stringOf, type DeviceRuntime } from "../engine-service.js";
+import { liveInstallOwner } from "../owner-mode.js";
+import { projectName } from "../project.js";
+import { activeRemote } from "../remote-run.js";
+import { parseReviewDiff } from "../result-projection.js";
+import type { LeadProposal } from "../store.js";
+import type { PairedDevicePrincipal as Phone } from "./daemon.js";
+import { renewPasskeyLease, verifyPasskeyLease } from "./passkey-gate.js";
+import { settleDeviceIdempotency } from "./store.js";
+import { noSecrets, WORK_LIMITS } from "./work.js";
+
+export const DIRECT_ROUTES = new Set(["chat.direct.list", "chat.direct.read", "chat.direct.diff", "chat.direct.start", "chat.direct.send", "chat.direct.stop"]);
+export type CompanionDirectChat = ReturnType<typeof createCompanionDirectChat>;
+const unavailable = (): never => refuse("not_found", "This chat is unavailable.");
+const budget = 500 * 1024;
+const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+const hex = /^[0-9a-f]{32}$/;
+const clip = (text: string, limit: number) => text.slice(0, limit).replace(/[\uD800-\uDBFF]$/, "");
+const safe = (text: string, limit: number) => clip(publicChatBody(text)
+  .replace(/\bpid\s*[:=#]?\s*\d+\b/gi, "[private]")
+  .replace(/\bsession(?:[_ -]?id)?\s*[:=#]\s*[\w-]+|\bsession[_ -]?id\s+[\w-]+|\bsession\s+(?:sess[-_]|thr[-_]|(?=[\w-]*\d))[\w-]+/gi, "[private]")
+  .replace(/\b[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}\b/gi, "[private]"), limit);
+const summary = (t: DirectChatThreadRow) => ({
+  id: t.id, title: safe(t.title, 160), agent: directChatProviderLabel(t.provider), project: safe(t.project, 160),
+  changed: t.diffCache.changedFiles.length, readOnly: t.isLegacy,
+});
+const HIDDEN = "[sensitive text hidden]";
+// A private key spans lines and only its first one is recognizable, so a file holding one shows none of its text. A
+// change inside a key may not include that first line: long runs of key characters are hidden too.
+const holdsPrivateKey = (text: string) => /-----(?:BEGIN|END) [A-Z ]*PRIVATE KEY-----|PuTTY-User-Key-File-\d+:|^Private-Lines:/m.test(text);
+const keyBody = (line: string) => /^\s*["']?[A-Za-z0-9+/]{60,}={0,2}(?:\\n)?["',]*\s*$/.test(line);
+// Host failures can contain paths and process details. Only send a known explanation.
+function holdReason(held: string) {
+  if (held.startsWith("You stopped")) return "You stopped the agent before this message went out.";
+  if (held.startsWith("Toolroll restarted")) return "Toolroll restarted before this message went out.";
+  if (held.startsWith("Your queued agent switch")) return "The agent couldn't switch models.";
+  if (held.includes("Your access changed")) return "Your access changed before this message went out.";
+  if (held.startsWith("The agent hit an error")) return "The agent stopped with an error.";
+  return "The agent couldn't take this message.";
+}
+type DirectCard = { queued?: boolean; held?: boolean; label: string; lines: string[]; reply: boolean; stamp?: string; threadId?: string; problem?: string };
+type Runtime = DeviceRuntime & { clock: () => Date };
+
+export function createCompanionDirectChat({ runtime, host, onMutated }: { runtime: Runtime; host: DirectChatHost; onMutated: () => void }) {
+  const { store, clock } = runtime;
+  const gate = deviceActors(runtime, { sameWorkspace: true });
+  const limits = new ActLimits(WORK_LIMITS);
+  const inFlight = new Map<string, Promise<Record<string, unknown>>>();
+  function admit(p: Phone) {
+    if (p.kind !== "paired-device" || p.requestFromThisComputer !== false || currentActor()?.lead || currentActor()?.grok || activeRemote() !== null)
+      refuse("not_allowed", "Use your paired iPhone.");
+    gate.admit(p);
+    const who = gate.approver(p, "An approver account is required.");
+    // Fast mode also requires this live solo owner, even when explicitly selected (owner-mode.ts).
+    const owner = liveInstallOwner(store, clock());
+    if (store.isDemo() || !owner.ok || owner.owner !== who.name || !store.isInstanceOperator(who.name))
+      refuse("not_allowed", "Direct Chat is available only to the owner of a solo workspace.");
+    return who;
+  }
+  const receipts = deviceReceipts(store, clock, admit, {
+    conflict: "That request was already used.", unknown: "Try this message again.", full: "This iPhone has reached its saved request limit.",
+  }, onMutated);
+  const canSee = (p: Phone, repo: string) => gate.canSee(p, repo) && gate.as(p, () => runtime.managedRepos().includes(repo));
+  const visible = (p: Phone, t: DirectChatThreadRow) => t.owner === p.accountName && hex.test(t.id) && canSee(p, t.repo);
+  function thread(p: Phone, id: string) {
+    const t = host.getThreadRecord(p.accountName, id);
+    return t && visible(p, t) ? t : unavailable();
+  }
+  function take(p: Phone) {
+    if (limits.take(p.deviceId, p.accountName, clock().getTime()) !== "ok") refuse("rate_limited", "Wait a moment, then try again.");
+  }
+  function unlocked(p: Phone, repo: string) {
+    if (!verifyPasskeyLease(store, { accountName: p.accountName, repo, proof: { kind: "lease", deviceId: p.deviceId }, now: clock() }).ok)
+      refuse("passkey_step_up_required", "Unlock approvals with your passkey, then try again.");
+  }
+  function replyStatus(id: string, request: string) {
+    const queue = host.queuedFollowUpShown(id);
+    if (!queue?.requestIds?.includes(request)) return {};
+    return queue.held ? { held: true, problem: holdReason(queue.held) } : { queued: true };
+  }
+  function card(p: Phone, row: LeadProposal): DirectCard | null {
+    const a = row.kind === "action" ? sharedActionPayload(row.payload) : null;
+    if (!a || (a.operation !== "direct_chat_start" && a.operation !== "direct_chat_reply")) return null;
+    const reply = a.operation === "direct_chat_reply";
+    const hidden = { label: "Direct Chat", lines: [], reply, problem: "This chat card is unavailable." };
+    try {
+      const who = admit(p);
+      if (!canSee(p, a.repo) || store.getLeadThread(row.thread)?.approver !== who.name) return hidden;
+      const target = reply ? thread(p, String(a.request["chat"])) : null;
+      if (target && target.repo !== a.repo) return hidden;
+      const agent = target?.provider ?? a.request["provider"];
+      if (!isDirectChatProvider(agent)) return hidden;
+      const name = directChatProviderLabel(agent);
+      const prompt = String(a.request["prompt"]);
+      const model = target?.modelId ?? String(a.request["model"]);
+      const effort = target?.effort ?? a.request["effort"];
+      const label = reply ? `Send to “${safe(target!.title, 100)}”` : `Start a chat with ${name}`;
+      const detail = [projectName(a.repo), reply ? name : "", model, effort].filter(Boolean).join(" · ");
+      const href = String(row.outcome?.["href"] ?? "");
+      const id = /^\/direct-chats\/([a-f0-9]{32})$/.exec(href)?.[1];
+      if (row.state === "confirmed" && id && thread(p, id).repo === a.repo) {
+        return { label, lines: [], reply, threadId: id, ...(reply ? replyStatus(id, String(row.outcome?.["request"])) : {}) };
+      }
+      noSecrets(prompt, detail);
+      if (prompt.length > 4000 || detail.length > 500 || !prompt.trim() || [prompt, detail].some(text =>
+        safe(text, 4000) !== text || publicChatText(text, 4200) !== text.replace(/\s+/g, " ").trim())) return hidden;
+      const lines = [prompt, detail, ...(reply ? [] : ["Runs commands without asking in an isolated copy."])];
+      if (bytes(lines) > 22000) return hidden;
+      if (row.state === "pending" || row.state === "confirming") {
+        if (!currentDirectCard(store, who, row.id, row.state, clock())) return hidden;
+        if (row.state === "confirming" && (row.outcome?.["via"] !== "phone" || row.outcome["deviceId"] !== p.deviceId))
+          return { label, lines, reply };
+        return { label, lines, reply, stamp: sha256(JSON.stringify(a)) };
+      }
+      return { label, lines, reply, ...(row.state === "refused" ? { problem: reply ? "The message wasn't sent." : "The chat didn't start." } : {}) };
+    } catch { return hidden; }
+  }
+
+  function read(t: DirectChatThreadRow, version: string | null) {
+    const last = store.handle.prepare(`SELECT id, status, byte_offset, stop_requested_at, finished_at,
+      (SELECT name FROM direct_chat_tool WHERE turn_id = t.id ORDER BY ordinal DESC LIMIT 1) AS tool
+      FROM direct_chat_turn t WHERE thread_id = ? ORDER BY seq DESC LIMIT 1`).get(t.id);
+    const queued = host.queuedFollowUpShown(t.id);
+    const head = summary(t);
+    const running = host.isTurnRunning(t.id) || (queued !== null && !queued.held);
+    const tag = sha256(JSON.stringify([head, t.updatedAt, last, running, queued]));
+    if (tag === version) return { unchanged: true };
+    const result = { chat: head, version: tag, running, stopping: running && !!last?.["stop_requested_at"],
+      activity: running && last?.["tool"] ? publicChatText(safe(String(last["tool"]), 80), 80) : null,
+      waiting: queued ? safe(queued.prompt, 16000) : null, held: !!queued?.held,
+      holdReason: queued?.held ? holdReason(queued.held) : null, earlier: false };
+    const rows = store.handle.prepare(`SELECT seq, status, substr(user_prompt,1,16001) AS prompt, substr(assistant_text,1,40001) AS reply,
+      substr(error_text,1,500) AS error FROM direct_chat_turn WHERE thread_id=? ORDER BY seq DESC LIMIT 41`).all(t.id);
+    const turns = [];
+    let size = bytes(result);
+    for (const r of rows) {
+      const prompt = String(r["prompt"]), reply = String(r["reply"]);
+      const error = String(r["error"] ?? "");
+      const problem = r["status"] === "interrupted" ? "The connection to the agent was interrupted."
+        : r["status"] === "failed" ? /budget|limit/i.test(error) ? "The agent reached its limit." : /login|sign.?in|auth/i.test(error)
+          ? "The agent needs you to sign in again." : "The agent stopped before it could finish." : null;
+      const shownPrompt = safe(prompt, 16000);
+      const turn = { id: Number(r["seq"]), prompt: shownPrompt, reply: safe(reply, 40000), problem,
+        retryable: !!problem && shownPrompt === prompt,
+        status: String(r["status"]).slice(0, 16), truncated: prompt.length > 16000 || reply.length > 40000 };
+      size += bytes(turn) + 1;
+      if (size > budget || turns.length === 40) { result.earlier = true; break; }
+      turns.push(turn);
+    }
+    return { ...result, turns: turns.reverse() };
+  }
+
+  function diff(t: DirectChatThreadRow) {
+    const patch = t.diffCache.diffText;
+    const parsed = parseReviewDiff(patch.slice(0, 40000));
+    const files: Array<{ file: number; path: string; meta: string[]; hunks: ReturnType<typeof parseReviewDiff>["files"][number]["hunks"] }> = [];
+    let truncated = parsed.linesTruncated || patch.length >= 40000 || parsed.files.length < t.diffCache.changedFiles.length;
+    let size = 0;
+    // The cut can land inside a token, which its own pattern then misses: the last, partial line isn't shown.
+    if (patch.length >= 40000) parsed.files.at(-1)?.hunks.at(-1)?.lines.pop();
+    for (const f of parsed.files) {
+      const hidden = holdsPrivateKey(f.hunks.flatMap(h => [h.header, ...h.lines.map(line => line.text)]).join("\n"));
+      const file = { file: files.length, path: safe(f.path, 300), meta: [], hunks: f.hunks.map(h => ({
+        header: hidden ? HIDDEN : safe(h.header, 300), lines: h.lines.map(line => {
+          if (line.text.length > 2000) truncated = true;
+          return { ...line, text: hidden || keyBody(line.text) ? HIDDEN : safe(line.text, 2000) };
+        }),
+      })) };
+      size += bytes(file) + 1;
+      if (size > budget || files.length >= 100) { truncated = true; break; }
+      files.push(file);
+    }
+    return { files, truncated };
+  }
+
+  async function call(p: Phone, method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+    const who = admit(p);
+    if (!DIRECT_ROUTES.has(method)) return unavailable();
+    if (method === "chat.direct.list") {
+      onlyKeys(params, []);
+      return { chats: host.listThreads(who.name).filter(t => visible(p, t)).slice(0, 80).map(summary) };
+    }
+    const start = method === "chat.direct.start", send = method === "chat.direct.send";
+    const id = start ? "" : stringOf(params, "threadId", true)!;
+    const target = start ? null : thread(p, id);
+    if (target && !send) {
+      onlyKeys(params, method === "chat.direct.read" ? ["threadId", "version"] : ["threadId"]);
+      if (method === "chat.direct.read") return read(target, stringOf(params, "version", false));
+      if (method === "chat.direct.diff") return diff(target);
+      const stopped = host.stopThread(who.name, id);
+      if (!stopped.ok) refuse("refused", "Couldn't stop this reply. Try again.");
+      return { threadId: id };
+    }
+    onlyKeys(params, start ? ["card", "stamp", "idempotencyKey"] : ["threadId", "message", "idempotencyKey"]);
+    const key = idempotencyKeyOf(params);
+    const requestId = sha256(JSON.stringify([p.deviceId, key])).slice(0, 32);
+    const cardId = params["card"];
+    if (start && (typeof cardId !== "number" || !Number.isSafeInteger(cardId))) return unavailable();
+    const row = start ? store.getLeadProposal(Number(cardId)) : null;
+    const action = row?.kind === "action" ? sharedActionPayload(row.payload) : null;
+    const repo = target?.repo ?? action?.repo ?? unavailable();
+    const message = send ? stringOf(params, "message", true)!.trim() : "";
+    if (send && (!message || message.length > 16000)) refuse("invalid_params", "Write a message of up to 16,000 characters.");
+    noSecrets(message);
+    const stamp = start ? stringOf(params, "stamp", true) : null;
+    const hash = sha256(JSON.stringify([method, id, message, cardId, stamp]));
+    function check(phase?: "queued") {
+      admit(p);
+      if (!canSee(p, repo) || (target && thread(p, id).repo !== repo)) unavailable();
+      if (row) {
+        const saved = store.getLeadProposal(row.id);
+        if (action?.operation === "direct_chat_reply" && thread(p, String(action.request["chat"])).repo !== repo) unavailable();
+        if (!saved || store.getLeadThread(saved.thread)?.approver !== who.name || !action || sha256(JSON.stringify(action)) !== stamp
+          || JSON.stringify(saved.payload) !== JSON.stringify(row.payload)) return unavailable();
+        if (saved.state === "confirming" && !currentDirectCard(store, who, row.id, "confirming", clock())) unavailable();
+      }
+      if (phase !== "queued") unlocked(p, repo);
+    }
+    check();
+    const prior = receipts.replay(p, key, method, hash);
+    if (prior?.["threadId"]) return { threadId: thread(p, String(prior["threadId"])).id, replayed: true };
+    if (prior?.["refused"]) refuse("refused", "The agent couldn't take this message.");
+    const active = inFlight.get(requestId);
+    if (active) { const answer = await active; check(); return answer; }
+    const dispatch = async () => {
+      if (row?.state === "confirmed" && row.outcome?.["via"] === "phone" && row.outcome["request"] === requestId && prior) {
+        const threadId = card(p, row)?.threadId ?? unavailable();
+        return { threadId };
+      }
+      if (start && (!row || !action || card(p, row)?.stamp !== stamp || (row.state === "confirming" && row.outcome?.["request"] !== requestId))) return unavailable();
+      take(p);
+      // The durable receipt binds this key to one dispatch before any async work. A crash
+      // replays that intent with the identical host request id, including a queued send.
+      if (!prior) receipts.claim(p, key, method, hash, () => { check(); return { pending: true }; });
+      check();
+      const result = row && action
+        ? await dispatchDirectCard(store, host, who, row.id, clock(), { authority: "full", via: "phone", deviceId: p.deviceId }, requestId, null, check)
+        : await host.sendMessage({ owner: who.name, threadId: id, requestId, prompt: message, queueIfRunning: true,
+          stillAllowed: phase => { try { check(phase); return true; } catch { return false; } } });
+      // A temporary block at the confirmation door leaves the same card and key usable.
+      if (!result.ok && row && store.getLeadProposal(row.id)?.state === "pending") {
+        check();
+        refuse("refused", "This card is still waiting. Refresh the conversation and try again.");
+      }
+      if (!result.ok && send) check();
+      const value = result.ok ? { threadId: "threadId" in result ? result.threadId : id } : { refused: true };
+      // Save the host's result before refusing a phone that lost access during launch.
+      // Removing a pairing deletes its receipts, and this update never recreates them.
+      settleDeviceIdempotency(store.handle, p.deviceId, key, "completed", JSON.stringify({ kind: "ok", value }), clock());
+      onMutated();
+      check();
+      if (!result.ok) refuse("refused", start ? "The chat card couldn't be used. Refresh the conversation." : "The agent couldn't take this message.");
+      renewPasskeyLease(store, { deviceId: p.deviceId, accountName: who.name, now: clock() });
+      return value;
+    };
+    const work = dispatch();
+    inFlight.set(requestId, work);
+    try { const answer = await work; check(); return answer; } finally { inFlight.delete(requestId); }
+  }
+  return { call, card, replyStatus };
+}

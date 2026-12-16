@@ -1646,7 +1646,8 @@ describe("self-healing: up restarts a project loop that stopped", () => {
       await storm.release();
       storm = null;
       await until(() => lines.filter(line => /proved it still holds the project/.test(line)).length >= repos.length);
-      const blocks = lines.filter(line => /event loop blocked for /.test(line));
+      // Reconcile runs in this process only here (`up` gives it to its housekeeper), and its time is the machine's speed.
+      const blocks = lines.filter(line => /event loop blocked for /.test(line) && !/reconcile:/.test(line));
       expect(blocks, lines.join("\n")).toEqual([]);
     } finally {
       await storm?.release().catch(() => {});

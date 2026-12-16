@@ -162,10 +162,11 @@ const sourceWords = (billing: Extract<DirectChatBilling, { kind: "priced" }>): s
  * before, with no charge. `billing` given as a function is decided inside that transaction, from records read there (an
  * ACP agent's billing declaration): a declaration changed a moment before can't stand in for the one admitted.
  */
-export function admitDirectChatTurn(store: Store, input: { turnId: string; threadId: string; person: string; repo: string; billing: DirectChatBilling | (() => DirectChatBilling); now: Date; resumedSession?: string | null; expectedPredecessor?: string }, write: () => void): DirectChatAdmission {
+export function admitDirectChatTurn(store: Store, input: { turnId: string; threadId: string; person: string; repo: string; billing: DirectChatBilling | (() => DirectChatBilling); now: Date; resumedSession?: string | null; expectedPredecessor?: string; stillAllowed?: () => boolean }, write: () => void): DirectChatAdmission {
   const { now } = input;
   return store.transact((): DirectChatAdmission => {
     // Check after asynchronous preparation, under the same write lock as the turn and any charge.
+    if (input.stillAllowed?.() === false) return { ok: false, reason: "turn-changed", message: "Your access changed. Nothing was sent." };
     if (input.expectedPredecessor !== undefined) {
       const last = store.handle.prepare("SELECT id, status FROM direct_chat_turn WHERE thread_id = ? ORDER BY seq DESC LIMIT 1").get(input.threadId);
       if (last?.["id"] !== input.expectedPredecessor || last["status"] !== "completed") {

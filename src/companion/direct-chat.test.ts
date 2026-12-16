@@ -1,0 +1,438 @@
+import { join } from "node:path";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { fakePid } from "../../test/fake-pid.js";
+import { enrollAndUnlock, simulatedPasskey } from "../../test/webauthn-test-support.js";
+import { PersonalQueue } from "../lead-queue.js";
+import { createCompanionChat } from "./chat.js";
+import { withActor } from "../actor.js";
+import { FakeCustody, cleanTempDirs, makeGitRepo, mkTempDir } from "../agent-thread/_test-kit.js";
+import { DirectChatHost, writeDirectChatLogFixture } from "../agent-thread/direct-host.js";
+import { dispatchDirectCard, settleInterruptedDirectCards } from "../direct-chat-card.js";
+import { prepareSharedAction } from "../chat-actions.js";
+import { confirmLeadProposal, dismissLeadProposal } from "../lead-doors.js";
+import { verifyApproverStanding, type VerifiedApprover } from "../principal.js";
+import { withRemote } from "../remote-run.js";
+import { addApprover } from "../scope.js";
+import { openStore, type Store } from "../store.js";
+import { createCompanionActions } from "./actions.js";
+import type { PairedDevicePrincipal } from "./daemon.js";
+import { createCompanionDirectChat, type CompanionDirectChat } from "./direct-chat.js";
+import { clearPasskeyLeases, setPasskeyApprovalWindowMinutes } from "./passkey-gate.js";
+import type { CompanionReadRuntime } from "./reads.js";
+import { activatePendingDevice, getDeviceIdempotency, loadOrCreateCompanionHostKeys, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
+import { derivePasskeyUserHandle } from "./webauthn.js";
+
+const dirs: string[] = [];
+const now = new Date("2026-12-01T10:00:00Z");
+const key = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+let store: Store, repo: string, host: DirectChatHost, who: VerifiedApprover, phone: PairedDevicePrincipal;
+let direct: CompanionDirectChat, session: number, lead: number, launches: number, visible: boolean, custody: FakeCustody;
+const runtime = () => ({ store, clock: () => now, visible: (r: string | null) => visible && r === repo, managedRepos: () => [repo] });
+const leadChat = () => createCompanionChat({ directChat: direct, runtime: { ...runtime(), familyOf: task => store.taskFamilyOf(task, [repo], false),
+  chatEnablement: () => ({ ok: false, problem: "Not connected" } as never) },
+  queue: { queue: new PersonalQueue(store), kick: () => {} }, liveTurns: new Map() });
+const connect = () => createCompanionDirectChat({ runtime: runtime(), host, onMutated: () => {} });
+const call = (op: string, args: Record<string, unknown> = {}) => direct.call(phone, "chat.direct." + op, args);
+function draft(prompt = "Check the totals", chat?: string) {
+  const turn = store.openLeadTurn({ principal: who, approver: who.name, session, thread: lead, credentialKey: "cards", reservedMicrousd: 0,
+    dailyTurns: 100, weeklyCeilingMicrousd: 10000000, deadlineMs: 60000 }, now);
+  if (!turn.ok) throw Error(turn.reason);
+  const started = store.startLeadTurn(turn.id, now);
+  if (!started.ok) throw Error("start");
+  const payload = chat ? prepareSharedAction(store, who, "direct_chat_reply", { repo, prompt, chat })
+    : prepareSharedAction(store, who, "direct_chat_start", { repo, prompt, provider: "codex", model: "gpt-6-astra" });
+  const card = store.draftLeadProposal({ thread: lead, turn: turn.id, kind: "action", payload: { ...payload }, ceilingDigest: who.ceilingDigest }, now)!;
+  store.finalizeLeadTurn(turn.id, started.generation, { state: "answered", settledMicrousd: 0, tokensIn: 0, tokensOut: 0, message: { text: "Ready.", activity: "" } }, now);
+  const shown = direct.card(phone, store.getLeadProposal(card)!);
+  return { card, stamp: shown?.stamp, idempotencyKey: key(card) };
+}
+async function unlock() {
+  const actions = createCompanionActions({ runtime: runtime() as CompanionReadRuntime, workspaceLabel: () => "Shop" });
+  await enrollAndUnlock(actions, phone, simulatedPasskey(), derivePasskeyUserHandle(phone.workspaceId, "alex"));
+}
+const projects: string[] = [];
+beforeAll(() => { repo = makeGitRepo(mkTempDir(projects)); });
+afterAll(() => cleanTempDirs(projects));
+beforeEach(() => {
+  const root = mkTempDir(dirs);
+  store = openStore(join(root, "test.db"));
+  if (!addApprover(store, "alex", now).ok) throw Error("owner");
+  loadOrCreateCompanionHostKeys(store.handle, now);
+  const identity = store.workspaceIdentity();
+  const verified = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [repo], "personal");
+  if (!verified.ok) throw Error("standing");
+  who = verified.who;
+  session = store.mintLeadSession({ approver: who.name, approverGeneration: who.generation, credentialKey: "cards", ceilingMicrousd: 10000000, ceilingDigest: who.ceilingDigest, termsDigest: "cards" }, now);
+  lead = store.openLeadThread("alex", who, now).thread.id;
+  phone = { kind: "paired-device", deviceId: "iphone", accountName: "alex", workspaceId: identity.id, recoveryGeneration: identity.recoveryGeneration, requestFromThisComputer: false };
+  savePendingDevice(store.handle, { ...phone, deviceName: "Phone", phoneStaticPub: Buffer.alloc(32, 1), deviceRelayPub: Buffer.alloc(32, 2),
+    devicePsk: Buffer.alloc(32, 3), accountGeneration: who.generation, createdAt: now.toISOString() });
+  expect(activatePendingDevice(store, phone.deviceId, now)).toBe("activated");
+  setPasskeyApprovalWindowMinutes(store, 15);
+  visible = true;
+  launches = 0;
+  custody = new FakeCustody();
+  host = new DirectChatHost(store, { stateRoot: join(root, "state"), custody,
+    cliFence: async () => ({ unfenced: true }), chatTurnCommand: () => ({ file: "/fake/turn", args: [] }),
+    bootId: () => "boot-1", locateBinary: () => "/fake/codex", spawnTurn: () => {
+      const pid = fakePid(200 + ++launches);
+      custody.add(pid);
+      return { pid, pgid: pid, startIdentity: "s1764028800" };
+    } });
+  direct = connect();
+});
+afterEach(async () => { host.close(); await host.drainPendingCleanups(); store.close(); cleanTempDirs(dirs); });
+
+test("Lead returns the complete saved proposal and a dedicated action, never a plain card tap", async () => {
+  const prompt = "Review export totals.\n".repeat(130).trim();
+  const card = draft(prompt);
+  const chat = leadChat();
+  const read = () => chat.chatRead(phone, { thread: { kind: "lead" } });
+  try {
+    expect(read()).toMatchObject({ messages: [{ cards: [{ id: card.card, lines: [prompt, expect.anything(), expect.anything()], direct: { stamp: card.stamp } }] }] });
+    await unlock();
+    const result = await call("start", card);
+    expect(read()).toMatchObject({ messages: [{ cards: [{ state: "confirmed", direct: { threadId: result["threadId"] } }] }] });
+  } finally { chat.close(); }
+});
+
+test("a complete, unlocked card starts once, streams changes, queues replies, and stops while locked", async () => {
+  const prompt = "Check totals. ".repeat(170).trim();
+  const card = draft(prompt);
+  expect(direct.card(phone, store.getLeadProposal(card.card)!)).toMatchObject({ lines: [prompt, expect.any(String), expect.any(String)], stamp: expect.any(String) });
+  await expect(call("start", card)).rejects.toMatchObject({ code: "passkey_step_up_required" });
+  await unlock();
+  expect(confirmLeadProposal(store, who, card.card, now, { via: "phone", deviceId: phone.deviceId, authority: "full" }).ok).toBe(false);
+  const { threadId } = await call("start", card);
+  expect(await call("start", card)).toMatchObject({ threadId, replayed: true });
+  expect(launches).toBe(1);
+  expect(direct.card(phone, store.getLeadProposal(card.card)!)).toMatchObject({ threadId });
+  const refresh = vi.spyOn(host, "refreshDiffCache");
+  const first = await call("read", { threadId });
+  expect(first).toMatchObject({ running: true, turns: [{ prompt }] });
+  expect(await call("read", { threadId, version: first["version"] })).toEqual({ unchanged: true });
+  const turn = host.getThread("alex", String(threadId))!.turns[0]!;
+  writeDirectChatLogFixture(turn.logPath, [JSON.stringify({ type: "item.completed", item: { type: "agent_message", id: "answer", text: "Checking /private/notes" } })]);
+  host.drainRunningTurnLogs();
+  const next = await call("read", { threadId, version: first["version"] });
+  expect(next).toMatchObject({ turns: [{ reply: "Checking [path]" }] });
+  expect(JSON.stringify(next)).not.toContain(repo);
+  expect(JSON.stringify(next)).not.toContain(turn.id);
+  expect(JSON.stringify(next)).not.toMatch(/pid|session|logPath|clonePath|gitDir/i);
+  store.handle.prepare("UPDATE direct_chat_turn SET assistant_text=?,byte_offset=11").run("pid: 9876 · session_id=abcd · ghp_" + "a".repeat(36));
+  expect(await call("read", { threadId })).toMatchObject({ turns: [{ reply: "[sensitive text hidden]" }] });
+  expect(refresh).not.toHaveBeenCalled();
+  const message = { threadId, message: "Check tax too", idempotencyKey: key(55) };
+  await call("send", message);
+  await call("send", message);
+  await expect(call("send", { ...message, message: "different" })).rejects.toMatchObject({ code: "idempotency_key_conflict" });
+  const reply = draft("Check fees", String(threadId));
+  await call("start", reply);
+  expect(direct.card(phone, store.getLeadProposal(reply.card)!)).toMatchObject({ threadId, queued: true });
+  expect(await call("read", { threadId })).toMatchObject({ waiting: "Check tax too\n\nCheck fees" });
+  clearPasskeyLeases(store);
+  await expect(call("send", { ...message, idempotencyKey: key(56) })).rejects.toMatchObject({ code: "passkey_step_up_required" });
+  await call("stop", { threadId });
+  expect(custody.signaled.length).toBeGreaterThan(0);
+  expect(await call("list")).toMatchObject({ chats: [{ id: threadId }] });
+});
+
+test("a crash between confirmation and launch resumes only that tap", async () => {
+  await unlock();
+  const card = draft();
+  vi.spyOn(host, "createThread").mockRejectedValueOnce(Error("crash"));
+  await expect(call("start", card)).rejects.toThrow("crash");
+  const row = store.getLeadProposal(card.card)!;
+  expect(row).toMatchObject({ state: "confirming", outcome: { deviceId: phone.deviceId } });
+  expect(direct.card(phone, row)?.stamp).toBe(card.stamp);
+  const other = { ...phone, deviceId: "other" };
+  savePendingDevice(store.handle, { ...other, deviceName: "Second phone", phoneStaticPub: Buffer.alloc(32, 4), deviceRelayPub: Buffer.alloc(32, 5),
+    devicePsk: Buffer.alloc(32, 6), accountGeneration: who.generation, createdAt: now.toISOString() });
+  expect(activatePendingDevice(store, other.deviceId, now)).toBe("activated");
+  expect(direct.card(other, row)?.lines[0]).toBe("Check the totals");
+  expect(direct.card(other, row)?.stamp).toBeUndefined();
+  direct = connect();
+  await expect(call("start", { ...card, idempotencyKey: key(99) })).rejects.toThrow();
+  const result = await call("start", card);
+  expect(result["threadId"]).toBeTruthy();
+  expect(launches).toBe(1);
+});
+
+test("a refused host never records a successful start or returns its internal error", async () => {
+  await unlock();
+  const card = draft();
+  vi.spyOn(host, "createThread").mockResolvedValueOnce({ ok: false, status: 409, error: repo });
+  await expect(call("start", card)).rejects.toMatchObject({ code: "refused" });
+  const row = store.getLeadProposal(card.card)!;
+  expect(row).toMatchObject({ state: "refused", outcome: { ok: false } });
+  expect(JSON.stringify(row.outcome)).not.toContain(repo);
+});
+
+test("ordinary session and pid instructions start and retry without revealing identifiers", async () => {
+  const prompt = "Fix the session timeout, pid file and session cookie. Check session time-out handling.";
+  const card = draft(prompt);
+  expect(card.stamp).toBeTruthy();
+  await unlock();
+  const { threadId } = await call("start", card);
+  const ids = ["pid 9876", "session_id=abcd", "session id sess-abc", "session thr_99", "/private/notes", key(27)];
+  store.handle.prepare("UPDATE direct_chat_turn SET status='failed', assistant_text=?").run([prompt, ...ids].join(" · "));
+  const read = await call("read", { threadId });
+  expect(read).toMatchObject({ turns: [{ prompt, retryable: true, reply: expect.stringContaining(prompt) }] });
+  for (const id of ids) expect(JSON.stringify(read)).not.toContain(id.split(/[ =]/).at(-1));
+});
+
+test("a phone cannot change a proposal, act on hidden words, or use a dismissed card", async () => {
+  await unlock();
+  const card = draft();
+  for (const field of ["prompt", "agent", "model", "provider", "project", "repo", "threadId"]) {
+    await expect(call("start", { ...card, [field]: "other" })).rejects.toMatchObject({ code: "invalid_params" });
+  }
+  expect(draft("Inspect /private/notes").stamp).toBeUndefined();
+  expect(draft("Check the totals. ".repeat(210) + "Inspect /private/notes").stamp).toBeUndefined();
+  await expect(call("start", { ...card, stamp: "other" })).rejects.toThrow();
+  dismissLeadProposal(store, who, card.card, now);
+  await expect(call("start", card)).rejects.toThrow();
+  expect(launches).toBe(0);
+});
+
+test.each(["removed", "revoked", "viewer", "restricted", "hidden", "dismissed", "locked"])("launch checks after async preparation: %s", async change => {
+  await unlock();
+  const card = draft();
+  const create = host.createThread.bind(host);
+  vi.spyOn(host, "createThread").mockImplementationOnce(async input => {
+    await Promise.resolve();
+    if (change === "removed") revokePairedDeviceRecord(store.handle, phone.deviceId, now);
+    if (change === "revoked") store.handle.prepare("UPDATE approver SET revoked_at=?").run(now.toISOString());
+    if (change === "viewer") store.handle.prepare("UPDATE approver SET role='viewer'").run();
+    if (change === "restricted") store.handle.prepare("UPDATE approver SET projects_json='[]'").run();
+    if (change === "hidden") visible = false;
+    if (change === "dismissed") store.casLeadProposal(card.card, "confirming", "dismissed", "alex", {}, now);
+    if (change === "locked") clearPasskeyLeases(store);
+    return create(input);
+  });
+  await expect(call("start", card)).rejects.toThrow();
+  expect(launches).toBe(0);
+  expect(store.getLeadProposal(card.card)?.state).toBe(change === "dismissed" ? "dismissed" : change === "locked" ? "pending" : "refused");
+  if (change === "locked") {
+    await unlock();
+    expect(await call("start", card)).toMatchObject({ threadId: expect.any(String) });
+    expect(launches).toBe(1);
+  }
+});
+
+test.each(["removed", "locked"])("the launched card settles before the phone loses its answer: %s", async change => {
+  await unlock();
+  const card = draft();
+  const create = host.createThread.bind(host);
+  vi.spyOn(host, "createThread").mockImplementationOnce(async input => {
+    const result = await create(input);
+    if (change === "removed") revokePairedDeviceRecord(store.handle, phone.deviceId, now);
+    else clearPasskeyLeases(store);
+    return result;
+  });
+  await expect(call("start", card)).rejects.toMatchObject({ code: change === "removed" ? "standing_revoked" : "passkey_step_up_required" });
+  const threadId = host.listThreads("alex")[0]!.id;
+  expect(store.getLeadProposal(card.card)).toMatchObject({ state: "confirmed", outcome: { href: `/direct-chats/${threadId}` } });
+  const receipt = getDeviceIdempotency(store.handle, phone.deviceId, card.idempotencyKey);
+  if (change === "removed") expect(receipt).toBeNull();
+  else expect(receipt?.outcomeJson).toContain(threadId);
+});
+
+test("only the paired, live solo owner can enter, never demo or automation", async () => {
+  for (const kind of ["lead", "token", "model"]) await expect(direct.call({ ...phone, kind } as PairedDevicePrincipal, "chat.direct.list", {})).rejects.toThrow();
+  await expect(direct.call({ ...phone, workspaceId: "other" }, "chat.direct.list", {})).rejects.toThrow();
+  await expect(withActor({ account: "alex", lead: true }, () => call("list"))).rejects.toThrow();
+  await expect(withActor({ account: "alex", lead: false, grok: true }, () => call("list"))).rejects.toThrow();
+  await expect(withRemote({ account: "alex", tokenName: "cli", source: "api", scope: "act", secret: "", files: {},
+    allows: () => true, lens: null, noteTask: () => {} }, () => call("list"))).rejects.toMatchObject({ code: "not_allowed" });
+  store.saveApprover("other", "h".repeat(64), now);
+  await expect(call("list")).rejects.toThrow();
+  store.handle.prepare("UPDATE approver SET revoked_at=? WHERE name='other'").run(now.toISOString());
+  store.recordInstallationFact("demo", "yes", now);
+  await expect(call("list")).rejects.toThrow();
+});
+
+test("a private key in a changed file never reaches the phone", async () => {
+  await unlock();
+  const { threadId } = await call("start", draft());
+  const body = "MIIEowIBAAKCAQEA" + "q7Zx2Lm9".repeat(6);
+  const dashes = "-".repeat(5);
+  const show = async (lines: string[], header = "") => {
+    const diffText = `diff --git a/k b/k\n--- a/k\n+++ b/k\n@@ -1,9 +1,9 @@${header}\n${lines.join("\n")}\ndiff --git a/ok b/ok\n--- a/ok\n+++ b/ok\n@@ -1 +1 @@\n-old\n+plain words\n`;
+    store.handle.prepare("UPDATE direct_chat_thread SET diff_cache_json=?").run(JSON.stringify({ changedFiles: ["k", "ok"], diffText }));
+    return JSON.stringify(await call("diff", { threadId }));
+  };
+  const short = "shortLastKeyLine==";
+  for (const shown of [
+    await show([`+${dashes}BEGIN RSA PRIVATE KEY${dashes}`, `+${body}`, `+${short}`, `+${dashes}END RSA PRIVATE KEY${dashes}`]),
+    await show(["+PuTTY-User-Key-File-2: ssh-rsa", "+Private-Lines: 2", `+${body}`, `+${short}`]),
+    await show([` ${body}`, `-${short}`, ` ${dashes}END OPENSSH PRIVATE KEY${dashes}`]),
+    await show([`+${body}`], ` ${dashes}BEGIN PRIVATE KEY${dashes}`),
+    await show([` ${body}`, `+${body}`]),
+  ]) {
+    expect(shown).not.toContain("MIIEowIBAAK");
+    expect(shown).not.toContain("shortLastKeyLine");
+    expect(shown).toContain("plain words");
+  }
+  // A token the 40,000-character cut lands inside isn't recognizable: that last line isn't shown.
+  const lead = "diff --git a/k b/k\n--- a/k\n+++ b/k\n@@ -1,9 +1,9 @@\n".length;
+  const full = Array.from({ length: 399 }, () => `+${"word ".repeat(20).slice(0, 98)}`);
+  const left = 40000 - lead - full.join("\n").length - 1 - 20;
+  const cut = await show([...full, `+${"x ".repeat(100).slice(0, left - 1)}ghp_${"Ab3dE5gH9".repeat(4)}`]);
+  expect(cut).toContain('"truncated":true');
+  expect(cut).toContain("word word");
+  expect(cut).not.toContain("ghp_");
+});
+
+test("cached changes, ownership, project visibility, secrets, normal send and six writes a minute", async () => {
+  await unlock();
+  const { threadId } = await call("start", draft());
+  store.handle.prepare("UPDATE direct_chat_thread SET diff_cache_json=?").run(JSON.stringify({ changedFiles: ["file"], diffText: "diff --git a/file b/file\n@@ -1 +1 @@\n-old\n+new\n" }));
+  expect(await call("diff", { threadId })).toMatchObject({ files: [{ path: "file" }] });
+  await expect(call("send", { threadId, message: "ghp_" + "a".repeat(36), idempotencyKey: key(10) })).rejects.toMatchObject({ code: "secret_in_message" });
+  custody.kill(fakePid(201));
+  host.reconcileRunningTurns();
+  for (let n = 11; n <= 15; n++) await call("send", { threadId, message: "Next", idempotencyKey: key(n) });
+  expect(launches).toBe(2);
+  await expect(call("send", { threadId, message: "Next", idempotencyKey: key(16) })).rejects.toMatchObject({ code: "rate_limited" });
+  await call("stop", { threadId });
+  expect(custody.signaled.length).toBeGreaterThan(0);
+  for (const condition of ["hidden", "other owner"]) {
+    visible = condition !== "hidden";
+    if (visible) store.handle.prepare("UPDATE direct_chat_thread SET owner='other'").run();
+    expect(await call("list")).toEqual({ chats: [] });
+    for (const op of ["read", "stop", "send", "diff"]) await expect(call(op, { threadId })).rejects.toMatchObject({ code: "not_found" });
+  }
+});
+
+test.each(["removed", "restarted", "active", "locked", "viewer", "hidden", "owner", "archived"])("only a live phone can dispatch a waiting message: %s", async change => {
+  await unlock();
+  const { threadId } = await call("start", draft());
+  await call("send", { threadId, message: "Check refunds", idempotencyKey: key(20) });
+  if (change === "removed") revokePairedDeviceRecord(store.handle, phone.deviceId, now);
+  if (change === "locked") {
+    await call("start", draft("Check tax", String(threadId)));
+    clearPasskeyLeases(store);
+  }
+  if (change === "viewer") store.handle.prepare("UPDATE approver SET role='viewer'").run();
+  if (change === "hidden") visible = false;
+  if (change === "owner") store.saveApprover("other", "h".repeat(64), now);
+  if (change === "restarted") {
+    host.close();
+    host = new DirectChatHost(store, { stateRoot: host.stateRoot, custody, bootId: () => "boot-1", testOnlyInProcessLaunch: true,
+      spawnTurn: () => { launches++; throw Error("unexpected launch"); }, locateBinary: () => "/fake/codex" });
+  }
+  store.handle.prepare("UPDATE direct_chat_turn SET assistant_text='Done'").run();
+  custody.kill(fakePid(201));
+  host.reconcileRunningTurns();
+  if (change === "archived") store.handle.prepare("UPDATE direct_chat_thread SET archived_at=?").run(now.toISOString());
+  await host.drainPendingCleanups();
+  if (change === "active" || change === "locked") {
+    if (change === "locked") expect(host.getThread("alex", String(threadId))?.turns[1]?.userPrompt).toBe("Check refunds\n\nCheck tax");
+    expect(launches).toBe(2);
+    expect(host.getThread("alex", String(threadId))?.queuedFollowUp).toBeNull();
+    return;
+  }
+  if (change === "archived") expect(host.queuedFollowUpShown(String(threadId))?.held).toBeTruthy();
+  else expect(host.getThread("alex", String(threadId))?.queuedFollowUp?.held).toBeTruthy();
+  expect(launches).toBe(1);
+});
+
+test("Stop during queued dispatch holds the reply and its Lead card", async () => {
+  await unlock();
+  const { threadId } = await call("start", draft());
+  const reply = draft("Check refunds", String(threadId));
+  await call("start", reply);
+  store.handle.prepare("UPDATE direct_chat_turn SET assistant_text='Done'").run();
+  custody.kill(fakePid(201));
+  host.reconcileRunningTurns();
+  expect(host.isTurnRunning(String(threadId))).toBe(false);
+  expect(host.queuedFollowUpShown(String(threadId))?.held).toBeNull();
+  const chat = leadChat();
+  try {
+    const room = chat.liveRoomOf(phone, null)!;
+    const before = room.fingerprint();
+    await call("stop", { threadId });
+    await host.drainPendingCleanups();
+    expect(launches).toBe(1);
+    expect(room.fingerprint()).not.toBe(before);
+    const card = direct.card(phone, store.getLeadProposal(reply.card)!);
+    expect(card?.queued).not.toBe(true);
+    expect(card).toMatchObject({ threadId, held: true, problem: expect.stringMatching(/stopped/i) });
+    expect(await call("read", { threadId })).toMatchObject({ running: false, waiting: "Check refunds", held: true, holdReason: card?.problem });
+    expect(chat.chatRead(phone, { thread: { kind: "lead" } })).toMatchObject({
+      messages: expect.arrayContaining([expect.objectContaining({ cards: [expect.objectContaining({
+        id: reply.card, direct: expect.objectContaining({ held: true }), note: card?.problem,
+      })] })]),
+    });
+  } finally { chat.close(); }
+});
+
+test.each([false, true])("a lost answer after the host starts recovers the same turn and a bounded read (startup sweep: %s)", async sweep => {
+  await unlock();
+  const start = draft();
+  const create = host.createThread.bind(host);
+  vi.spyOn(host, "createThread").mockImplementationOnce(async input => {
+    const created = await create(input);
+    expect(created.ok).toBe(true);
+    throw Error("lost answer");
+  });
+  await expect(call("start", start)).rejects.toThrow("lost answer");
+  direct = connect();
+  if (sweep) {
+    settleInterruptedDirectCards(store, now);
+    expect(store.getLeadProposal(start.card)).toMatchObject({ state: "confirmed", outcome: { via: "phone", href: expect.any(String) } });
+  }
+  const { threadId } = await call("start", start);
+  expect(launches).toBe(1);
+  store.handle.prepare("UPDATE direct_chat_turn SET assistant_text=?,status='failed',error_text=?").run("\u0001".repeat(100000), repo);
+  const read = await call("read", { threadId });
+  expect(read).toMatchObject({ turns: [{ truncated: true, problem: expect.any(String) }] });
+  expect(Buffer.byteLength(JSON.stringify(read))).toBeLessThan(512 * 1024);
+  expect(JSON.stringify(read)).not.toContain(repo);
+});
+
+test("the web door records the same chat for the phone and a refused reply stays refused", async () => {
+  const start = draft();
+  const web = (id: number) => dispatchDirectCard(store, host, who, id, now, { via: "web", authority: "full", person: true }, String(id).padStart(32, "0"), null);
+  const created = await web(start.card);
+  if (!created.ok) throw Error(created.said);
+  expect(direct.card(phone, store.getLeadProposal(start.card)!)).toMatchObject({ threadId: created.threadId });
+  const reply = draft("Check refunds", created.threadId);
+  expect(await web(reply.card)).toMatchObject({ ok: false });
+  expect(store.getLeadProposal(reply.card)).toMatchObject({ state: "refused", outcome: { ok: false } });
+  expect(launches).toBe(1);
+});
+
+test("a web card never stays on Confirming: a restart or a crash in the host frees it", async () => {
+  const web = (id: number, request: string, through: DirectChatHost | null = host) =>
+    dispatchDirectCard(store, through, who, id, now, { via: "web", authority: "full", person: true }, request, null);
+  const first = draft(), request = "a".repeat(32);
+  const thrown = Object.assign(Object.create(host) as DirectChatHost, { createThread: () => Promise.reject(Error("boom")) });
+  expect(await web(first.card, request, thrown)).toMatchObject({ ok: false });
+  expect(store.getLeadProposal(first.card)).toMatchObject({ state: "refused" });
+
+  // Stopped before the turn was saved: nothing ran, so the card waits again.
+  const second = draft();
+  expect(store.casLeadProposal(second.card, "pending", "confirming", "alex", { via: "web", request }, now)).toBe(true);
+  expect(direct.card(phone, store.getLeadProposal(second.card)!)?.stamp).toBeUndefined();
+  settleInterruptedDirectCards(store, now);
+  expect(store.getLeadProposal(second.card)).toMatchObject({ state: "pending" });
+
+  // Stopped after it was saved: the card opens that chat, and a second one is never started.
+  const created = await web(second.card, request);
+  if (!created.ok) throw Error(created.said);
+  store.handle.prepare("UPDATE lead_proposal SET state = 'confirming', outcome_json = ? WHERE id = ?").run(JSON.stringify({ via: "web", request }), second.card);
+  settleInterruptedDirectCards(store, now);
+  expect(store.getLeadProposal(second.card)).toMatchObject({ state: "confirmed", outcome: { href: `/direct-chats/${created.threadId}` } });
+  expect(launches).toBe(1);
+
+  // A phone's card is its own saved key's to finish.
+  const third = draft();
+  store.casLeadProposal(third.card, "pending", "confirming", "alex", { via: "phone", deviceId: phone.deviceId, request: "b".repeat(32) }, now);
+  settleInterruptedDirectCards(store, now);
+  expect(store.getLeadProposal(third.card)).toMatchObject({ state: "confirming" });
+  revokePairedDeviceRecord(store.handle, phone.deviceId, now);
+  settleInterruptedDirectCards(store, now);
+  expect(store.getLeadProposal(third.card)).toMatchObject({ state: "pending", resolvedBy: null, resolvedAt: null, outcome: null });
+});

@@ -228,6 +228,8 @@ import { createCompanionAgents } from './companion/agents.js';
 import { createCompanionActions } from './companion/actions.js';
 import { createCompanionChat } from './companion/chat.js';
 import { chatAttachmentsRootFor } from './companion/attachments.js';
+import { createCompanionDirectChat } from './companion/direct-chat.js';
+import { settleInterruptedDirectCards } from './direct-chat-card.js';
 import { createCompanionWork } from './companion/work.js';
 import { createCompanionRoadmap } from './companion/roadmap.js';
 import { createCompanionBrowser } from './companion/browser.js';
@@ -2813,7 +2815,13 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   phoneActionsByServer.set(server, companionActions);
   // Lead chat from the iPhone (ADR 0006): sends wait in the person's queue and run as the lead's own work; a watch
   // follows the console's own live reply in its thread.
-  const companionChat = createCompanionChat({ runtime: handlerRuntime, queue: personalQueue, liveTurns,
+  const directChatHandlers = createDirectChatHandlers(handlerRuntime, {
+    bus: liveBus,
+    ...(options.directChatSeams === undefined ? {} : { seams: options.directChatSeams, disableLegacyImport: true }),
+  });
+  settleInterruptedDirectCards(store, new Date());
+  const directChat = createCompanionDirectChat({ runtime: handlerRuntime, host: directChatHandlers.host, onMutated: phoneChanged });
+  const companionChat = createCompanionChat({ directChat, runtime: handlerRuntime, queue: personalQueue, liveTurns,
     subscribeBus: listener => liveBus.subscribe(() => listener()), demoLead: demoLeadHere,
     // Attachments (Slice 2) are kept beside the database; result images are re-verified from the evidence folder.
     attachmentsRoot: chatAttachmentsRoot, ...(evidenceRoot === undefined ? {} : { evidenceRoot }),
@@ -2856,6 +2864,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     reads: companionReads,
     actions: companionActions,
     chat: companionChat,
+    directChat,
     work: companionWork,
     roadmap: companionRoadmap,
     browser: companionBrowser,
@@ -2905,10 +2914,6 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const terminalHandlers = createTerminalHandlers(handlerRuntime, { ...terminals, bus: liveBus, allowedHost, publicOrigin, forwardedSourceOf, server,
     ...(options.agentCommandEnv === undefined ? {} : { agentEnv: options.agentCommandEnv }) });
   terminalClosing.close = terminalHandlers.close;
-  const directChatHandlers = createDirectChatHandlers(handlerRuntime, {
-    bus: liveBus,
-    ...(options.directChatSeams === undefined ? {} : { seams: options.directChatSeams, disableLegacyImport: true }),
-  });
   directChatHandlersRef = directChatHandlers;
   const remoteHandlers = createRemoteHandlers(remoteRuntime);
   const registry = createHandlerRegistry([

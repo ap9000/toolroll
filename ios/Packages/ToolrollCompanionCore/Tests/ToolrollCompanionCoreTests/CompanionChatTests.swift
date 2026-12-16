@@ -527,3 +527,92 @@ func ignoresLegacyCostTurn() throws {
     let setup = Data(#"{"key":"lead","thread":{"kind":"lead"},"canSend":false,"recovery":"lead"}"#.utf8)
     #expect(try JSONDecoder().decode(PhoneChat.self, from: setup).recovery == "lead")
 }
+
+@Test("A delayed start cannot replace a later chat or reopen over Lead")
+func directChatSelection() {
+    var selection = DirectChat.Selection()
+    let first = selection.generation
+    selection.id = "exports"
+    selection.started("totals", at: first)
+    #expect(selection.id == "exports")
+    selection.openLead()
+    #expect(selection.id == nil)
+    selection.started("totals", at: first)
+    #expect(selection.id == nil)
+    let second = selection.generation
+    selection.openLead()
+    selection.started("totals", at: second)
+    #expect(selection.id == nil)
+    selection.started("totals", at: selection.generation)
+    #expect(selection.id == "totals")
+}
+
+@Test("Direct Chat preserves passkey and access refusals")
+func directRefusals() {
+    let refusal = ApprovalLocalRefusal("Unlock approvals first.")
+    #expect(CompanionCopy.loadFailure(refusal) == refusal.message)
+    for code in ["not_allowed", "not_approver", "passkey_step_up_required"] {
+        let error = CompanionRPCError(code: code, message: "Only the owner can do this.")
+        #expect(CompanionCopy.loadFailure(error) == error.message)
+        #expect(!CompanionCopy.loadFailure(CompanionRPCError(code: code, message: "")).isEmpty)
+    }
+}
+
+@Test("Direct cards keep the complete prompt and never expose an action on a clipped card")
+func directCardDecoding() throws {
+    let card = #"{"id":7,"state":"pending","lines":["Full prompt"],"direct":{"reply":false,"stamp":"saved"},"truncated":false}"#
+    let decode = { (json: String) in try JSONDecoder().decode(PhoneChatCard.self, from: Data(json.utf8)) }
+    #expect(try decode(card).direct?.stamp == "saved")
+    #expect(try decode(card.replacingOccurrences(of: "pending", with: "confirming")).showsTapRefusal)
+    let held = try decode(#"{"id":7,"state":"confirmed","direct":{"reply":true,"held":true,"threadId":"chat"}}"#)
+    #expect(held.direct?.held == true && held.direct?.queued != true)
+    #expect(!held.showsTapRefusal)
+    let key = DirectChat.cardKey(7, stamp: "saved")
+    #expect(UUID(uuidString: key) != nil)
+    #expect(DirectChat.cardKey(7, stamp: "saved") == key)
+    #expect(DirectChat.cardKey(8, stamp: "saved") != key)
+    #expect(DirectChat.cardKey(7, stamp: "changed") != key)
+    #expect(try decode(card.replacingOccurrences(of: "false", with: "true")).direct == nil)
+    #expect(try decode(#"{"id":7,"state":"confirmed","direct":{"reply":true,"threadId":"chat"}}"#).direct?.threadId == "chat")
+    let diff = try JSONDecoder().decode(DirectDiff.self, from: Data(#"{"files":[{"file":0,"path":"a","meta":[],"hunks":[]}],"truncated":false}"#.utf8))
+    #expect(diff.files.first?.path == "a")
+}
+
+@Test("Only visible running chats poll, using the latest version through unchanged replies")
+@MainActor func directFollow() async throws {
+    let read = { (running: Bool) in
+        try JSONDecoder().decode(DirectRead.self, from: Data(#"{"chat":{"id":"chat","title":"Totals","agent":"Codex","project":"Shop","changed":0,"readOnly":false},"version":"v1","running":\#(running),"stopping":false,"held":false,"earlier":false,"turns":[{"id":1,"prompt":"Check totals","reply":"Working","status":"running","truncated":false}]}"#.utf8))
+    }
+    let unchanged = try JSONDecoder().decode(DirectRead.self, from: Data(#"{"unchanged":true}"#.utf8))
+    var requests: [String?] = []
+    var updates: [Bool] = []
+    try await DirectChat.follow(visible: { true }, read: { version in
+        requests.append(version)
+        return requests.count == 2 ? unchanged : try read(requests.count == 1)
+    }, update: { updates.append($0.running) }, wait: {})
+    #expect(requests == [nil, "v1", "v1"])
+    #expect(updates == [true, false])
+    var visible = true
+    var reads = 0
+    try await DirectChat.follow(visible: { visible }, read: { _ in reads += 1; return try read(true) },
+                                update: { _ in }, wait: { visible = false })
+    #expect(reads == 1)
+
+    var attempts = 0
+    updates = []
+    try await DirectChat.follow(visible: { true }, read: { _ in
+        attempts += 1
+        if attempts == 2 || attempts == 3 { throw URLError(.networkConnectionLost) }
+        return try read(attempts == 1)
+    }, update: { updates.append($0.running) }, wait: {})
+    #expect(attempts == 4)
+    #expect(updates == [true, false])
+    await #expect(throws: CompanionRPCError.self) {
+        var first = true
+        try await DirectChat.follow(visible: { true }, read: { _ in
+            defer { first = false }
+            if first { return try read(true) }
+            throw CompanionRPCError(code: "not_allowed", message: "No")
+        }, update: { _ in }, wait: {})
+    }
+}

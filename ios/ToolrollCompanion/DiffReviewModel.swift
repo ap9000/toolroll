@@ -100,6 +100,12 @@ final class DiffReview {
 
     private func bound(_ app: CompanionAppState) -> String? { scope }
 
+    convenience init(preview: ResultDiffFileBody) {
+        self.init(task: "", run: 0, scope: nil, file: nil)
+        let value = ResultDiffFile(task: task, run: run, file: preview, linesTruncated: false)
+        change(preview.file) { $0.assembly.add(ResultDiffFilePart(whole: value)) }
+    }
+
     init(task: String, run: Int, scope: String?, file: DraftsFile?) {
         self.task = task
         self.run = run

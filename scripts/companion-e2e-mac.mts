@@ -37,7 +37,7 @@ syncBuiltinESMExports();
 
 const { execFileSync } = await import("node:child_process");
 const { randomBytes } = await import("node:crypto");
-const { writeFileSync } = await import("node:fs");
+const { writeFileSync, appendFileSync } = await import("node:fs");
 const { acquire, finalize, release } = await import("../src/claim.js");
 const { prepareSharedAction } = await import("../src/chat-actions.js");
 type ChatAction = import("../src/chat-actions.js").ChatAction;
@@ -276,12 +276,43 @@ async function slowLead(request: Parameters<NonNullable<Parameters<typeof create
   }, 12_000);
   return answer(words);
 }
+const { FakeCustody } = await import("../src/agent-thread/_test-kit.js");
+const { fakePid } = await import("../test/fake-pid.js");
+const custody = new FakeCustody();
+let directTurns = 0;
+const directPrompt = "Check the export totals.\nCompare the footer with the rows above it.\nKeep the currency format.\nCheck refunds too.\nExplain any rounding differences.";
 const server = createDecisionServer({
+  directChatSeams: {
+    stateRoot: join(dir, "direct-state"), custody, bootId: () => custody.bootId(),
+    locateBinary: () => join(dir, "scripted-codex"), cliFence: async () => ({ unfenced: true }),
+    chatTurnCommand: () => ({ file: join(dir, "scripted-turn"), args: [] }),
+    spawnTurn: ({ logPath }) => {
+      const pid = fakePid(++directTurns);
+      custody.add(pid);
+      const line = (text: string) => JSON.stringify({ type: "item.completed", item: { type: "agent_message", id: "answer", text } }) + "\n";
+      writeFileSync(logPath, line(directTurns === 1 ? "I checked the rows." : "Checking refunds now."), { mode: 0o600 });
+      if (directTurns === 1) {
+        setTimeout(() => {
+          if (!custody.rows.has(pid)) return;
+          appendFileSync(logPath, line("I checked the rows. The footer matches to the cent.") + '{"type":"turn.completed"}\n');
+          custody.kill(pid);
+        }, 6000);
+      }
+      return { pid, pgid: pid, startIdentity: "s1764028800" };
+    },
+    readDiff: () => ({ dirty: true, changedFiles: ["footer.txt"], diffText: "diff --git a/footer.txt b/footer.txt\n@@ -1 +1 @@\n-Total\n+Export total\n" }),
+  },
   terminalHost,
   store, evidenceRoot, clock: () => new Date(), repos: [repo], chatEnv: {},
   subscriptionChatRunner: async request => {
     replies++;
     const last = request.history[request.history.length - 1];
+    if (request.history.filter(one => one.role === "operator").at(-1)?.text?.includes("Ask Codex to check exports")) {
+      // Like the real lead: find the tool, then call it in the next step.
+      if (last?.role !== "tool") return { ok: true, answer: { text: "", calls: [{ id: "find-chat", name: "find_tools", args: { query: "start a direct chat" } }], tokensIn: 10, tokensOut: 10, reportedCostMicrousd: null } };
+      if (last.name !== "find_tools") return { ok: true, answer: { text: "Here’s the export check.", calls: [], tokensIn: 10, tokensOut: 10, reportedCostMicrousd: null } };
+      return { ok: true, answer: { text: "", calls: [{ id: "export-chat", name: "propose_direct_chat", args: { operation: "start", repo: "r1", provider: "codex", prompt: directPrompt } }], tokensIn: 10, tokensOut: 10, reportedCostMicrousd: null } };
+    }
     if (slowReply(request.history)) return slowLead(request);
     if (last?.role === "tool") {
       return { ok: true, answer: { text: "I've prepared a pause for **Tidy the footer links**. Confirm the card to keep its next attempt from starting.", calls: [], tokensIn: 10, tokensOut: 10, reportedCostMicrousd: null } };

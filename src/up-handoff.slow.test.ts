@@ -86,12 +86,12 @@ describe("toolroll up — handoff and capacity", () => {
   });
 
   test("without a terminal it prints the handoff, points at onboard, and opens no browser", async ({ onTestFinished }) => {
-    const [p14, p15, p18, p17] = await freePorts(4);
+    const [port] = await freePorts(1);
     // A credential never goes to TOOLROLL_BROWSER_COMMAND: only the platform's own opener, handed a page (eight k1).
     vi.stubEnv("TOOLROLL_BROWSER_COMMAND", join(fx.base, "logs-every-argument"));
     onTestFinished(() => { vi.unstubAllEnvs(); });
     const opened: string[] = [];
-    const code = await runOperate("up", ["--repo", fx.repo, "--port", String(p14), "--for", "1200"], line => fx.lines.push(line), {
+    const code = await runOperate("up", ["--repo", fx.repo, "--port", String(port), "--for", "1200"], line => fx.lines.push(line), {
       databaseFile: fx.db,
       upSeams: { terminal: false, signInOpener: signInOpener(opened) },
     });
@@ -102,8 +102,12 @@ describe("toolroll up — handoff and capacity", () => {
     expect(opened).toEqual([]);
     // A log (no terminal) keeps the exact containment status.
     expect(text).toContain("watch: containment: ");
+  });
 
-    fx.lines = [];
+  // One test per kind of start: four in one took 47 of its 90 seconds on an idle machine and ran out on a loaded runner.
+  test("at a terminal it opens a one-time sign-in and says where the password is; --no-open opens nothing", async () => {
+    const [p15, p18] = await freePorts(2);
+    const opened: string[] = [];
     expect(await runOperate("up", ["--repo", fx.repo, "--port", String(p15), "--for", "1200"], line => fx.lines.push(line), {
       databaseFile: fx.db,
       upSeams: { terminal: true, env: {}, signInOpener: signInOpener(opened) },
@@ -137,7 +141,10 @@ describe("toolroll up — handoff and capacity", () => {
     expect(fx.lines.join("\n")).not.toContain(secret);
     // l1: the containment sentence is said once per installation, not on every start (where it applies: Linux).
     expect(fx.lines.filter(line => line.startsWith("Agents run without Linux process containment"))).toEqual([]);
-    fx.lines = [];
+  });
+
+  test("at a terminal --verbose adds the exact containment status", async () => {
+    const [p17] = await freePorts(1);
     expect(await runOperate("up", ["--repo", fx.repo, "--port", String(p17), "--for", "1200", "--verbose"], line => fx.lines.push(line), {
       databaseFile: fx.db,
       upSeams: { terminal: true, env: {}, signInOpener: signInOpener([]) },

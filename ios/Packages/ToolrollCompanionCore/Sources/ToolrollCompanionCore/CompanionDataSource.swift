@@ -145,6 +145,12 @@ public protocol CompanionDataSource: Sendable {
     /// `task.decline`: declines an unstarted, unapproved task with a note.
     func declineTask(_ request: TaskDeclineRequest) async throws -> TaskDeclineResult
     /// `chat.card.confirm`: this iPhone's tap on a lead card the Mac allows from a phone.
+    func directList() async throws -> [DirectChatSummary]
+    func directRead(_ id: String, version: String?) async throws -> DirectRead
+    func directDiff(_ id: String) async throws -> DirectDiff
+    func directStart(card: Int, stamp: String, key: String) async throws -> String
+    func directSend(_ id: String, message: String, key: String) async throws -> String
+    func directStop(_ id: String) async throws
     func confirmChatCard(_ request: ChatCardActRequest) async throws -> ChatCardConfirmResult
     /// `chat.card.dismiss`: dismisses a lead card.
     func dismissChatCard(_ request: ChatCardActRequest) async throws -> ChatCardDismissResult

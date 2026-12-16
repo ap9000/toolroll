@@ -1,0 +1,165 @@
+import CryptoKit
+import Foundation
+
+public struct DirectCard: Codable, Equatable, Sendable {
+    public let reply: Bool
+    public let queued: Bool?
+    public let held: Bool?
+    public let stamp: String?
+    public let threadId: String?
+}
+
+public struct DirectChatSummary: Decodable, Identifiable, Sendable {
+    public let id: String
+    public let agent: String
+    public let title: String
+    public let project: String
+    public let changed: Int
+    public let readOnly: Bool
+}
+
+public struct DirectTurn: Decodable, Sendable, Identifiable {
+    public let id: Int
+    public let prompt: String
+    public let reply: String
+    public let problem: String?
+    public let retryable: Bool?
+    public let status: String
+    public let truncated: Bool
+}
+
+public struct DirectSnapshot: Decodable, Sendable {
+    public let chat: DirectChatSummary
+    public let version: String
+    public let running: Bool
+    public let stopping: Bool
+    public let activity: String?
+    public let waiting: String?
+    public let held: Bool
+    public let holdReason: String?
+    public let earlier: Bool
+    public let turns: [DirectTurn]
+}
+
+public enum DirectRead: Decodable, Sendable {
+    case unchanged
+    case changed(DirectSnapshot)
+
+    private enum Keys: CodingKey { case unchanged }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: Keys.self)
+        if try c.decodeIfPresent(Bool.self, forKey: .unchanged) == true {
+            self = .unchanged
+        } else {
+            self = .changed(try DirectSnapshot(from: decoder))
+        }
+    }
+}
+
+public struct DirectDiff: Decodable, Sendable {
+    public let files: [ResultDiffFileBody]
+    public let truncated: Bool
+}
+
+public enum DirectChat {
+    public static let feature = "chat.direct.v1"
+
+    /// A navigation choice supersedes any start still waiting for the Mac.
+    public struct Selection {
+        public init() {}
+        public private(set) var generation = 0
+        public var id: String? { didSet { generation += 1 } }
+
+        public mutating func openLead() { id = nil }
+
+        public mutating func started(_ chat: String, at ticket: Int) {
+            if id == nil, ticket == generation { id = chat }
+        }
+    }
+
+    /// A saved card can be started once. Recover its device-scoped receipt even after an app restart.
+    public static func cardKey(_ id: Int, stamp: String) -> String {
+        let digest = SHA256.hash(data: Data("chat.direct.start/\(id)/\(stamp)".utf8))
+        return digest.withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)).uuidString.lowercased() }
+    }
+
+    @MainActor
+    public static func follow(visible: () -> Bool, read: (String?) async throws -> DirectRead,
+                              update: (DirectSnapshot) -> Void,
+                              wait: () async throws -> Void = { try await Task.sleep(for: .seconds(1)) }) async throws {
+        var current: DirectSnapshot?
+        var dropped = 0
+        while visible(), !Task.isCancelled {
+            let result: DirectRead
+            do {
+                result = try await read(current?.version)
+                dropped = 0
+            } catch {
+                // A dropped connection mid-reply reconnects by itself. The Mac's own refusal is final.
+                dropped += 1
+                guard current?.running == true, !(error is CompanionRPCError), !(error is CancellationError), dropped < 10 else { throw error }
+                try await wait()
+                continue
+            }
+            guard visible(), !Task.isCancelled else { return }
+            if case .changed(let next) = result {
+                current = next
+                update(next)
+            }
+            guard current?.running == true else { return }
+            try await wait()
+        }
+    }
+
+    public static func url(_ id: String, consoleUrl: String?) -> URL? {
+        guard id.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil,
+              let base = CompanionHandoff.chatURL(consoleUrl: consoleUrl, thread: .lead) else { return nil }
+        return base.deletingLastPathComponent().appending(path: "direct-chats").appending(path: id)
+    }
+}
+
+private struct DirectList: Decodable { let chats: [DirectChatSummary] }
+private struct DirectResult: Decodable { let threadId: String }
+private struct DirectStart: Encodable { let card: Int; let stamp: String; let idempotencyKey: String }
+private struct DirectSend: Encodable { let threadId: String; let message: String; let idempotencyKey: String }
+
+public extension CompanionDataSource {
+    func directList() async throws -> [DirectChatSummary] { throw Self.workUnsupported }
+    func directRead(_ id: String, version: String?) async throws -> DirectRead { throw Self.workUnsupported }
+    func directDiff(_ id: String) async throws -> DirectDiff { throw Self.workUnsupported }
+    func directStart(card: Int, stamp: String, key: String) async throws -> String { throw Self.workUnsupported }
+    func directSend(_ id: String, message: String, key: String) async throws -> String { throw Self.workUnsupported }
+    func directStop(_ id: String) async throws { throw Self.workUnsupported }
+}
+
+extension LiveCompanionSource {
+    public func directList() async throws -> [DirectChatSummary] {
+        let reply: DirectList = try await client.call("chat.direct.list", params: [String: String]())
+        return reply.chats
+    }
+
+    public func directRead(_ id: String, version: String?) async throws -> DirectRead {
+        var params = ["threadId": id]
+        params["version"] = version
+        return try await client.call("chat.direct.read", params: params)
+    }
+
+    public func directDiff(_ id: String) async throws -> DirectDiff {
+        try await client.call("chat.direct.diff", params: ["threadId": id])
+    }
+
+    public func directStart(card: Int, stamp: String, key: String) async throws -> String {
+        let reply: DirectResult = try await client.call("chat.direct.start", params: DirectStart(card: card, stamp: stamp, idempotencyKey: key))
+        return reply.threadId
+    }
+
+    public func directSend(_ id: String, message: String, key: String) async throws -> String {
+        let reply: DirectResult = try await client.call("chat.direct.send", params: DirectSend(threadId: id, message: message, idempotencyKey: key))
+        return reply.threadId
+    }
+
+    public func directStop(_ id: String) async throws {
+        let _: DirectResult = try await client.call("chat.direct.stop", params: ["threadId": id])
+    }
+}

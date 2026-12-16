@@ -124,7 +124,8 @@ export interface PhoneAccess {
 }
 
 export function createPhoneAccess(opts: {
-  store: Store; reads: CompanionReadHandlers; actions?: CompanionActionHandlers; chat?: CompanionChatHandlers; work?: CompanionWorkHandlers; roadmap?: CompanionRoadmapHandlers; browser?: CompanionBrowserHandlers; push?: CompanionPushHandlers; update?: CompanionUpdateHandlers; terminals?: import("./terminals.js").TerminalHandlers; env?: NodeJS.ProcessEnv; log?: (line: string) => void;
+  store: Store; reads: CompanionReadHandlers; actions?: CompanionActionHandlers; chat?: CompanionChatHandlers; work?: CompanionWorkHandlers;
+  directChat?: import("./direct-chat.js").CompanionDirectChat; roadmap?: CompanionRoadmapHandlers; browser?: CompanionBrowserHandlers; push?: CompanionPushHandlers; update?: CompanionUpdateHandlers; terminals?: import("./terminals.js").TerminalHandlers; env?: NodeJS.ProcessEnv; log?: (line: string) => void;
   /** This console's own address for the phone's Handoff links (device.hello's consoleUrl). */
   consoleUrl?: () => string | null;
   /** Advertise the direct listener over Bonjour (the console does; tests don't). */
@@ -148,6 +149,7 @@ export function createPhoneAccess(opts: {
       store: opts.store, reads: opts.reads,
       ...(opts.actions === undefined ? {} : { actions: opts.actions }),
       ...(opts.chat === undefined ? {} : { chat: opts.chat }),
+      ...(opts.directChat === undefined ? {} : { directChat: opts.directChat }),
       ...(opts.work === undefined ? {} : { work: opts.work }),
       ...(opts.roadmap === undefined ? {} : { roadmap: opts.roadmap }),
       ...(opts.browser === undefined ? {} : { browser: opts.browser }),

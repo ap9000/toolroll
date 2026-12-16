@@ -77,9 +77,21 @@ struct DiffFileView: View {
         _route = State(initialValue: route)
     }
 
-    private var review: DiffReview { DiffReviews.shared.review(task: route.task, run: route.run, app: appState) }
+    @State private var preview: DiffReview?
+
+    init(appState: CompanionAppState, direct: ResultDiffFileBody) {
+        self.appState = appState
+        let lines = direct.hunks.flatMap(\.lines)
+        _route = State(initialValue: DiffRoute(task: "", run: 0, file: direct.file, path: direct.path,
+                                              additions: lines.filter { $0.kind == .addition }.count,
+                                              deletions: lines.filter { $0.kind == .deletion }.count))
+        _preview = State(initialValue: DiffReview(preview: direct))
+    }
+
+    private var review: DiffReview { preview ?? DiffReviews.shared.review(task: route.task, run: route.run, app: appState) }
     private var state: DiffReview.FileState { review.state(route.file) }
     private var list: ResultDiff? {
+        if preview != nil { return nil }
         if route.isLiveRun, let live = appState.liveRunDiff(route.run).value {
             return live.asResultDiff
         }
@@ -162,11 +174,12 @@ struct DiffFileView: View {
             } else if let source = sendBackSource {
                 SendBackComposer(review: review, current: list?.current == true && list?.source == source,
                                  cancel: { sendBackSource = nil }) { await send(source: source) }
-            } else {
+            } else if preview == nil {
                 bottomBar
             }
         }
         .task(id: "\(appState.refreshTick)#\(route.task)#\(route.run)#\(route.file)#\(route.isLiveRun)") {
+            guard preview == nil else { return }
             if route.isLiveRun {
                 if appState.liveRunDiff(route.run).value == nil {
                     await appState.loadLiveRunDiff(runId: route.run, taskId: route.task, quiet: true)
@@ -216,7 +229,7 @@ struct DiffFileView: View {
     // the send-back composer; `--debug-send-back-now` sends it). The Simulator has no UI automation here.
     private func applyDebugComment() {
         #if DEBUG
-        guard ProcessInfo.processInfo.arguments.contains("--debug-comment"), review.drafts.isEmpty else { return }
+        guard preview == nil, ProcessInfo.processInfo.arguments.contains("--debug-comment"), review.drafts.isEmpty else { return }
         Task {
             while review.state(route.file).assembly.body == nil, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(200)) }
             let first = review.rows(route.file).compactMap { row -> DiffRowLine? in
@@ -341,7 +354,7 @@ struct DiffFileView: View {
         .frame(width: viewport, alignment: .leading)
     }
 
-    private var handoffURL: URL? { appState.handoffURL(task: route.task) }
+    private var handoffURL: URL? { preview == nil ? appState.handoffURL(task: route.task) : nil }
 
     @ViewBuilder
     private func partStatus(_ state: DiffReview.FileState, viewport: CGFloat) -> some View {
@@ -402,7 +415,7 @@ struct DiffFileView: View {
             expander(label: hidden == 1 ? "Show 1 unchanged line" : "Show \(hidden) unchanged lines", icon: "arrow.up.and.down", loading: false) {
                 review.unfold(id, file: route.file)
             }
-        case .gap(let gap) where state.contextProblem != nil:
+        case .gap(let gap) where preview != nil || state.contextProblem != nil:
             if let hidden = gap.hidden {
                 Text(hidden == 1 ? "1 unchanged line" : "\(hidden) unchanged lines")
                     .font(.caption.weight(.medium))

@@ -20,6 +20,7 @@ struct ChatCardView: View {
     let onOpenTask: (String) -> Void
     let onOpenOnMac: (String?) -> Void
     var taskLink: (String) -> URL? = { _ in nil }
+    var onDirect: ((String) -> Void)?
     var onConfirm: (() -> Void)? = nil
     var onDismiss: (() -> Void)? = nil
     var onApprove: (() -> Void)? = nil
@@ -57,6 +58,12 @@ struct ChatCardView: View {
                     .font(.footnote)
                     .foregroundStyle(ToolrollTheme.muted)
                     .fixedSize(horizontal: false, vertical: true)
+            } else if card.direct != nil {
+                if let prompt = card.lines.first { DirectPrompt(text: prompt) }
+                ForEach(Array(card.lines.dropFirst()), id: \.self) { detail in
+                    Text(verbatim: detail).font(.footnote).foregroundStyle(ToolrollTheme.muted)
+                }
+                if let note = card.note { Text(note).font(.footnote).foregroundStyle(ToolrollTheme.muted) }
             } else {
                 ForEach(Array(card.lines.enumerated()), id: \.offset) { index, line in
                     markdownText(line)
@@ -96,7 +103,7 @@ struct ChatCardView: View {
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(ToolrollTheme.ink)
                 .fixedSize(horizontal: false, vertical: true)
-        case .refused(let words)? where pending:
+        case .refused(let words)? where card.showsTapRefusal:
             Label { Text(words) } icon: { Image(systemName: "exclamationmark.circle") }
                 .font(.footnote)
                 .foregroundStyle(ToolrollTheme.danger)
@@ -111,7 +118,36 @@ struct ChatCardView: View {
 
     @ViewBuilder
     private var controls: some View {
-        if card.truncated {
+        if let direct = card.direct {
+            if let id = direct.threadId, let onDirect {
+                Button("Open chat") { onDirect(id) }.buttonStyle(CardTextButtonStyle())
+            } else if pending || card.state == "confirming" {
+                HStack {
+                    if inFlight {
+                        ProgressView().frame(minHeight: 44)
+                    } else if direct.stamp != nil, onDirect != nil, card.lines.first?.isEmpty == false, let onConfirm {
+                        Button(action: onConfirm) {
+                            Text(card.state == "confirming" ? "Try again" : direct.reply ? "Send" : "Start chat")
+                                .font(.subheadline.weight(.semibold))
+                                .themedProminentForeground()
+                        }
+                            .buttonStyle(.borderedProminent)
+                            .frame(minHeight: 44)
+                            .disabled(!canAct)
+                    }
+                    Spacer()
+                    if pending, let onDismiss {
+                        Menu {
+                            Button("Dismiss", systemImage: "xmark", action: onDismiss)
+                        } label: {
+                            Image(systemName: "ellipsis").frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel("Chat options")
+                        .disabled(!canAct || inFlight)
+                    }
+                }
+            }
+        } else if card.truncated {
             Button { onOpenOnMac(card.task) } label: { Label("Open on Mac", systemImage: "arrow.up.right") }
                 .buttonStyle(.borderless).frame(minHeight: 44)
                 .font(.subheadline.weight(.semibold)).modifier(ActionLabelFit(wraps: typeSize.isAccessibilitySize))
@@ -226,11 +262,14 @@ struct ChatCardView: View {
     private var stateWord: (text: String, tone: WorkTone)? {
         if inFlight { return ("Working on it", .live) }
         if outcomeIsDone, card.state == "pending" { return ("Done", .done) }
+        if card.showsTapRefusal, case .refused? = outcome { return ("Didn't go through", .failed) }
         switch card.state {
-        case "pending":
-            if case .refused? = outcome { return ("Didn't go through", .failed) }
-            return (ChatReplyWords.cardState("pending"), .needs)
+        case "pending": return (ChatReplyWords.cardState("pending"), .needs)
+        case "confirming" where card.direct?.stamp != nil: return nil
         case "confirming": return ("Working on it", .live)
+        case "confirmed" where card.direct?.held == true: return ("Held", .neutral)
+        case "confirmed" where card.direct?.queued == true: return ("Waiting", .live)
+        case "confirmed" where card.direct?.threadId != nil: return (card.direct?.reply == true ? "Sent" : "Started", .done)
         case "confirmed": return (ChatReplyWords.cardState("confirmed"), .done)
         case "refused": return (ChatReplyWords.cardState("refused"), .failed)
         case "dismissed": return (ChatReplyWords.cardState("dismissed"), .neutral)
@@ -400,5 +439,32 @@ private struct ActionLabelFit: ViewModifier {
         } else {
             content.lineLimit(1).fixedSize()
         }
+    }
+}
+
+private struct DirectPrompt: View {
+    let text: String
+    @State private var expanded = false
+    @State private var full: CGFloat = 0
+    @State private var shown: CGFloat = 0
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(verbatim: text)
+                .lineLimit(expanded ? nil : 4)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { shown = $0 }
+                .background {
+                    Text(verbatim: text).fixedSize(horizontal: false, vertical: true).hidden()
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { full = $0 }
+                }
+            if expanded || full > shown + 1 {
+                Button(expanded ? "Less" : "More") { expanded.toggle() }
+                    .accessibilityIdentifier("direct.prompt.more")
+                    .buttonStyle(CardTextButtonStyle())
+            }
+        }
+        .font(.subheadline)
     }
 }

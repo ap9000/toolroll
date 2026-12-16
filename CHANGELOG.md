@@ -4,6 +4,14 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.187 — 2026-12-15
+
+Use your Direct Chats from iPhone.
+
+### New
+- **Direct Chat on iPhone.** Read the whole request on the lead's card, tap **Start chat** and follow the reply as it's
+  written. Send, queue and stop messages and see the changed files. Your Direct Chats are in the Lead tab's list.
+
 ## 0.9.186 — 2026-12-15
 
 Clear a list on iPhone as fast as you can swipe.

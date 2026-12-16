@@ -53,6 +53,7 @@ export type DirectChatQueuedSwitch = {
   held?: string | null;
 };
 
+type QueuedPart = { requestId: string; prompt: string; requiresAdmission?: true };
 export type DirectChatQueuedFollowUp = {
   owner: string;
   /** The first message's request id; every queued message's id is in requestIds. */
@@ -62,12 +63,15 @@ export type DirectChatQueuedFollowUp = {
   queuedAt: string;
   requestIds?: string[];
   /** Each queued message on its own, oldest first (prompt is these joined): a send takes exactly the ones it carried. */
-  parts?: { requestId: string; prompt: string }[];
+  parts?: QueuedPart[];
   /** Why it hasn't gone out (the turn stopped or failed, or the send was refused): it goes out with the next message. */
   held?: string | null;
 };
 
-type DirectMessageInput = {
+type DirectAdmission = { stillAllowed?: (phase?: "queued") => boolean };
+const STOPPED_QUEUE = "You stopped the agent before your queued message went out. It goes out with your next message.";
+const ACCESS_CHANGED = { ok: false as const, status: 403, error: "Your access changed. Nothing was sent." };
+type DirectMessageInput = DirectAdmission & {
   owner: string; threadId: string; requestId: string; prompt: string;
   expectedPredecessor?: string;
   carry?: DirectChatQueuedFollowUp;
@@ -278,7 +282,7 @@ export class DirectChatHost {
   private qGet = (sql: string, ...a: unknown[]) => this.store.handle.prepare(sql).get(...a) as Record<string, unknown> | undefined;
   private qAll = (sql: string, ...a: unknown[]) => this.store.handle.prepare(sql).all(...a) as Record<string, unknown>[];
   private qRun = (sql: string, ...a: unknown[]) => this.store.handle.prepare(sql).run(...a);
-  private isTurnRunning = (threadId: string) => this.qGet("SELECT id FROM direct_chat_turn WHERE thread_id = ? AND (status = 'running' OR EXISTS (SELECT 1 FROM direct_chat_custody c WHERE c.turn_id = direct_chat_turn.id AND c.settled_at IS NULL)) LIMIT 1", threadId) !== undefined;
+  isTurnRunning = (threadId: string) => this.qGet("SELECT id FROM direct_chat_turn WHERE thread_id = ? AND (status = 'running' OR EXISTS (SELECT 1 FROM direct_chat_custody c WHERE c.turn_id = direct_chat_turn.id AND c.settled_at IS NULL)) LIMIT 1", threadId) !== undefined;
   private lookupOwned(owner: string, threadId: string): { thread: DirectChatThreadRow } | { status: number; error: string } {
     if (!HEX32.test(threadId)) return { status: 400, error: "Invalid thread id." };
     const thread = this.getThreadRecord(owner, threadId); return thread ? { thread } : { status: 404, error: "Chat thread not found." };
@@ -444,16 +448,29 @@ export class DirectChatHost {
     const repaired = repairCloneGitBinding(binding); if (!repaired.ok) return { ok: false, status: 409, error: repaired.error };
     this.refreshDiffCache(found.thread); this.touchAndNotify(found.thread.id); return { ok: true, said: "Workspace git binding repaired." };
   }
-  async createThread(input: { owner: string; localGeneration: number | null; accountGeneration: number; requestId: string; repo: string; provider: DirectChatProvider; modelId?: string; effort?: string | null; prompt: string }) {
+  async createThread(input: DirectAdmission & { owner: string; localGeneration: number | null; accountGeneration: number; requestId: string; repo: string; provider: DirectChatProvider; modelId?: string; effort?: string | null; prompt: string }) {
+    if (input.stillAllowed?.() === false) return ACCESS_CHANGED;
     const trimmedPrompt = input.prompt.trim(); if (trimmedPrompt === "") return { ok: false as const, status: 400, error: "Write a message to start a chat." };
     if (!HEX32.test(input.requestId)) return { ok: false as const, status: 400, error: "Invalid request id." };
     const key = `${input.owner}:${input.requestId}`, existingPromise = this.inFlightCreates.get(key); if (existingPromise !== undefined) return existingPromise;
     const work = this.createThreadImpl(input, trimmedPrompt); this.inFlightCreates.set(key, work);
     try { return await work; } finally { this.inFlightCreates.delete(key); }
   }
-  private async createThreadImpl(asked: { owner: string; localGeneration: number | null; accountGeneration: number; requestId: string; repo: string; provider: DirectChatProvider; modelId?: string; effort?: string | null; prompt: string }, trimmedPrompt: string): Promise<{ ok: true; thread: DirectChatThreadRow; turn: DirectChatTurnRow; created: boolean } | { ok: false; status: number; error: string }> {
+  private async createThreadImpl(asked: DirectAdmission & { owner: string; localGeneration: number | null; accountGeneration: number; requestId: string; repo: string; provider: DirectChatProvider; modelId?: string; effort?: string | null; prompt: string }, trimmedPrompt: string): Promise<{ ok: true; thread: DirectChatThreadRow; turn: DirectChatTurnRow; created: boolean } | { ok: false; status: number; error: string }> {
     const existing = this.qGet("SELECT * FROM direct_chat_thread WHERE owner = ? AND create_request_id = ?", asked.owner, asked.requestId);
-    if (existing) { const t = this.mapThread(existing), turns = this.loadTurns(t.id); if (turns[0]) return { ok: true, thread: t, turn: turns[0], created: false }; }
+    if (existing) {
+      const t = this.mapThread(existing), first = this.loadTurns(t.id)[0];
+      if (asked.stillAllowed && (t.repo !== asked.repo || t.archivedAt !== null || t.accountGeneration !== asked.accountGeneration)) return ACCESS_CHANGED;
+      if (first) {
+        if (first.status === "failed" && first.pid === null) return { ok: false, status: 409, error: "The agent couldn't start." };
+        return { ok: true, thread: t, turn: first, created: false };
+      }
+      // A crash after the clone was saved but before the first turn was admitted.
+      if (asked.stillAllowed) {
+        const resumed = await this.sendMessage({ owner: asked.owner, threadId: t.id, requestId: asked.requestId, prompt: trimmedPrompt, stillAllowed: asked.stillAllowed });
+        return resumed.ok ? { ...resumed, thread: t } : resumed;
+      }
+    }
     // A Gemini chat runs inside Toolroll's sandbox when its check stands here, else on agy -p (gemini-chat.ts).
     const target = directChatTargetOf(this.store, asked.provider, asked.modelId ?? "", null, geminiChatAllowed(this.store, asked.repo));
     if (!target.ok) return { ok: false, status: 400, error: target.error };
@@ -478,10 +495,14 @@ export class DirectChatHost {
       }
       return { ok: false, status: 500, error: `Could not prepare isolated clone: ${e instanceof Error ? e.message : String(e)}` };
     }
+    if (input.stillAllowed?.() === false) {
+      if (!quarantined(clonePath)) for (const p of [clonePath, gitDir, pinnedConfigBackupPath(gitDir)]) this.scheduleAsyncDelete(p);
+      return ACCESS_CHANGED;
+    }
     const title = sanitizeLine((trimmedPrompt.split(/\r?\n/)[0]?.trim() ?? trimmedPrompt).slice(0, 72)) || "New chat";
     const modelId = input.modelId?.trim() || this.defaultModelOf(input.provider), effort = normalizeDirectChatEffort(input.effort, input.provider) ?? "", stamp = this.now().toISOString();
     this.qRun("INSERT INTO direct_chat_thread (id, owner, local_generation, account_generation, create_request_id, title, repo, clone_path, git_dir, config_sha256, diff_cache_json, is_legacy, branch, base_sha, provider, model_id, effort, provider_session_id, main_dirty_files, archived_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, NULL, ?, NULL, ?, ?)", threadId, input.owner, input.localGeneration, input.accountGeneration, input.requestId, title, input.repo, clonePath, prep.gitDir, prep.configSha256, JSON.stringify(EMPTY_DIFF), branch, prep.baseSha, input.provider, modelId, effort, prep.mainDirtyFiles.length > 0 ? JSON.stringify(prep.mainDirtyFiles) : null, stamp, stamp);
-    const started = await this.sendMessage({ owner: input.owner, threadId, requestId: input.requestId, prompt: trimmedPrompt });
+    const started = await this.sendMessage({ owner: input.owner, threadId, requestId: input.requestId, prompt: trimmedPrompt, ...(input.stillAllowed ? { stillAllowed: input.stillAllowed } : {}) });
     if (!started.ok) {
       // Refused before its first turn was written (a budget, a fence): nothing is left behind, so a retry starts clean.
       if (this.loadTurns(threadId).length === 0) {
@@ -501,6 +522,7 @@ export class DirectChatHost {
   async sendMessage(input: DirectMessageInput & { queueIfRunning: true }): Promise<{ ok: true; turn: DirectChatTurnRow; created: boolean; queued?: false } | { ok: true; queued: true; queuedFollowUp: DirectChatQueuedFollowUp } | { ok: false; status: number; error: string }>;
   async sendMessage(input: DirectMessageInput & { queueIfRunning?: boolean }): Promise<{ ok: true; turn: DirectChatTurnRow; created: boolean; queued?: false } | { ok: true; queued: true; queuedFollowUp: DirectChatQueuedFollowUp } | { ok: false; status: number; error: string }>;
   async sendMessage(input: DirectMessageInput & { queueIfRunning?: boolean }): Promise<{ ok: true; turn: DirectChatTurnRow; created: boolean; queued?: false } | { ok: true; queued: true; queuedFollowUp: DirectChatQueuedFollowUp } | { ok: false; status: number; error: string }> {
+    if (input.stillAllowed?.() === false) return ACCESS_CHANGED;
     const thread = HEX32.test(input.threadId) ? this.getThreadRecord(input.owner, input.threadId) : null;
     // A client holding its own draft must never have it re-queued behind another turn.
     if (input.expectedPredecessor !== undefined && (input.queueIfRunning || !HEX32.test(input.expectedPredecessor))) {
@@ -519,7 +541,12 @@ export class DirectChatHost {
       const existing = this.queuedFollowUp(thread.id);
       const parts = existing === null ? [] : queuedParts(existing);
       if (existing !== null && parts.some(one => one.requestId === input.requestId)) return { ok: true, queued: true, queuedFollowUp: existing };
-      const queuedFollowUp = queueOf(input.owner, existing?.queuedAt ?? this.now().toISOString(), [...parts, { requestId: input.requestId, prompt: trimmed }], existing?.held ?? null);
+      const part: QueuedPart = { requestId: input.requestId, prompt: trimmed };
+      if (input.stillAllowed) {
+        part.requiresAdmission = true;
+        this.queuedAdmissions.set(part, input.stillAllowed);
+      }
+      const queuedFollowUp = queueOf(input.owner, existing?.queuedAt ?? this.now().toISOString(), [...parts, part], existing?.held ?? null);
       this.setQueuedFollowUp(thread.id, queuedFollowUp);
       this.touchAndNotify(thread.id);
       return { ok: true, queued: true, queuedFollowUp };
@@ -542,6 +569,7 @@ export class DirectChatHost {
     if (fenced && thread.gitDir === null) return { ok: false, status: 409, error: "This chat has no isolated Git folder, so its agent can't be fenced. Start a new chat instead." };
     // How a Claude or Codex turn signs in, established (on its plan, proved live) before anything is made for it.
     const credential = await this.credentialOf(thread);
+    if (input.stillAllowed?.() === false) return ACCESS_CHANGED;
     if (credential !== null && !credential.ok) return { ok: false, status: 409, error: credential.problem };
     // Handed the agent's own command (a spawnTurn seam), Codex runs without Toolroll's fence: never on a key it could read.
     if (thread.provider === "codex" && credential?.ok === true && credential.credential.source === "api-key") return { ok: false, status: 409, error: "Codex would run outside Toolroll's sandbox here, where its API key isn't handed to it. Nothing was started." };
@@ -549,6 +577,7 @@ export class DirectChatHost {
     const turnId = randomBytes(16).toString("hex");
     const tools = await this.turnToolsOf(thread, turnId, fenced);
     if (tools !== null && "refused" in tools) return { ok: false, status: 409, error: tools.refused };
+    if (input.stillAllowed?.() === false) { tools?.cleanup(); return ACCESS_CHANGED; }
     const preset = { turnId, tools, credential: credential?.credential ?? null };
     if (!fenced || this.fenceTurnFn === null || thread.gitDir === null) {
       try {
@@ -626,6 +655,7 @@ export class DirectChatHost {
     if (fenceable !== null && thread.gitDir === null) return { ok: false, status: 409, error: "This chat has no isolated Git folder, so its agent can't be fenced. Start a new chat instead." };
     // How a Claude or Codex turn signs in, established (on its plan, proved live) before anything is made for it.
     const credential = await this.credentialOf(thread);
+    if (input.stillAllowed?.() === false) return ACCESS_CHANGED;
     if (credential !== null && !credential.ok) return { ok: false, status: 409, error: credential.problem };
     const label = directChatProviderLabel(provider), kind = chatHomeKindOf(provider);
     let home: string | null = null, notice: string | null = null;
@@ -665,6 +695,7 @@ export class DirectChatHost {
     /** A turn run as its own process (sendOwnedMessage): its fence plan (null: none of Toolroll's), its own provider folder,
      * and a note for the chat. */
     owned: { plan: DirectChatAcpFencePlan | null; home: string | null; notice: string | null } | null = null): { ok: true; turn: DirectChatTurnRow; created: boolean } | { ok: false; status: number; error: string } {
+    if (input.stillAllowed?.() === false) return ACCESS_CHANGED;
     if (!HEX32.test(input.threadId) || !HEX32.test(input.requestId)) return { ok: false, status: 400, error: "Invalid thread or request id." };
     const trimmed = input.prompt.trim(); if (trimmed === "") return { ok: false, status: 400, error: "Write a message first." };
     const thread = this.getThreadRecord(input.owner, input.threadId); if (!thread) return { ok: false, status: 404, error: "Chat thread not found." };
@@ -726,6 +757,7 @@ export class DirectChatHost {
       ...(acp !== null && admitted !== null && admitted.ok ? { declared: this.store.acpBillingFor(acp, admitted.attestation.runner, launchModel).kind } : {}) });
     const resumedSession = directChatHistoryOf(thread.provider) === "resume" ? thread.providerSessionId : null;
     const charged = admitDirectChatTurn(this.store, { turnId, threadId: thread.id, person: thread.owner, repo: thread.repo, billing, now, resumedSession,
+      ...(input.stillAllowed ? { stillAllowed: input.stillAllowed } : {}),
       ...(input.expectedPredecessor === undefined ? {} : { expectedPredecessor: input.expectedPredecessor }) }, () => {
       this.qRun("INSERT INTO direct_chat_turn (id, thread_id, seq, request_id, user_prompt, switched_from_provider, log_path, stderr_path, byte_offset, pid, start_identity, pgid, boot_id, status, stop_requested_at, assistant_text, error_text, created_at, finished_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?, 'running', NULL, '', NULL, ?, NULL)", turnId, thread.id, nextSeq, input.requestId, trimmed, this.pendingSwitchFrom.get(thread.id) ?? null, logPath, stderrPath, this.bootId(), stamp);
       if (cli !== null || acp !== null) this.qRun("INSERT INTO direct_chat_custody (turn_id) VALUES (?)", turnId);
@@ -1016,7 +1048,13 @@ export class DirectChatHost {
   stopThread(owner: string, threadId: string): { ok: true; stopped: boolean; stopping: boolean } | { ok: false; status: number; error: string } {
     const found = this.lookupOwned(owner, threadId); if ("error" in found) return { ok: false, ...found };
     const running = this.qGet("SELECT * FROM direct_chat_turn WHERE thread_id = ? AND (status = 'running' OR EXISTS (SELECT 1 FROM direct_chat_custody c WHERE c.turn_id = direct_chat_turn.id AND c.settled_at IS NULL)) ORDER BY seq DESC LIMIT 1", threadId);
-    if (!running) return { ok: true, stopped: false, stopping: false };
+    if (!running) {
+      const queued = this.queuedFollowUp(threadId);
+      if (!queued || queued.held || !this.dispatchingFollowUps.has(threadId)) return { ok: true, stopped: false, stopping: false };
+      this.setQueuedFollowUp(threadId, { ...queued, held: STOPPED_QUEUE });
+      this.touchAndNotify(threadId);
+      return { ok: true, stopped: true, stopping: false };
+    }
     const turn = this.mapTurn(running), stamp = this.now().toISOString();
     if (turn.stopRequestedAt === null) this.qRun("UPDATE direct_chat_turn SET stop_requested_at = ? WHERE id = ?", stamp, turn.id);
     const updated = this.reloadTurn(turn.id) ?? { ...turn, stopRequestedAt: turn.stopRequestedAt ?? stamp };
@@ -1088,12 +1126,17 @@ export class DirectChatHost {
         this.dispatchingFollowUps.add(thread.id);
         const keep = (why: string) => {
           const now = this.queuedFollowUp(thread.id);
-          if (now !== null) this.setQueuedFollowUp(thread.id, { ...now, held: why });
+          if (now !== null && !now.held) this.setQueuedFollowUp(thread.id, { ...now, held: why });
           this.onNotify({ threadId: thread.id, turnId: turn.id, event: "change" });
         };
         this.trackCleanup(
           // Its own request id: each queued message's id stays free until a turn really carries it (consumeQueued).
-          this.sendMessage({ owner: queuedFollowUp.owner, threadId: thread.id, requestId: randomBytes(16).toString("hex"), prompt: queuedFollowUp.prompt, carry: queuedFollowUp, expectedPredecessor: turn.id })
+          this.sendMessage({ owner: queuedFollowUp.owner, threadId: thread.id, requestId: randomBytes(16).toString("hex"), prompt: queuedFollowUp.prompt, carry: queuedFollowUp, expectedPredecessor: turn.id,
+            stillAllowed: () => {
+              const current = this.queuedFollowUp(thread.id);
+              return current !== null && !current.held && queuedParts(queuedFollowUp).every(part =>
+                !part.requiresAdmission || this.queuedAdmissions.get(part)?.("queued") === true);
+            } })
             .then(
               sent => {
                 if (!sent.ok) keep(`Your queued message couldn't be sent (${sent.error}). It goes out with your next message.`);
@@ -1105,11 +1148,13 @@ export class DirectChatHost {
         );
       } else {
         // Stopped or failed first: never dropped, and never sent on its own after a stop.
-        this.setQueuedFollowUp(thread.id, { ...queuedFollowUp, held: settled.status === "failed" ? "The agent hit an error before your queued message went out. It goes out with your next message." : "You stopped the agent before your queued message went out. It goes out with your next message." });
+        this.setQueuedFollowUp(thread.id, { ...queuedFollowUp, held: settled.status === "failed" ? "The agent hit an error before your queued message went out. It goes out with your next message." : STOPPED_QUEUE });
       }
     }
     this.onNotify({ threadId: thread.id, turnId: turn.id, event: "change" });
   }
+  // Never serialize a permission. Only this process auto-dispatches a live queue. Restored queues are held.
+  private readonly queuedAdmissions = new WeakMap<QueuedPart, (phase: "queued") => boolean>();
   private queuedFollowUpsLoaded = false;
   private get queuedFollowUpsFile(): string { return join(this.stateRoot, "direct-chat", "queued-follow-ups.json"); }
   /** The thread's queued follow-up, read from the sidecar once per host so a restart keeps it. */
@@ -1347,7 +1392,7 @@ export class DirectChatHost {
    * The queue as the page shows it: one that is neither riding a running turn nor on its way out was left behind (Toolroll
    * restarted before it went out), so it is held and goes out with the next message.
    */
-  private queuedFollowUpShown(threadId: string): DirectChatQueuedFollowUp | null {
+  queuedFollowUpShown(threadId: string): DirectChatQueuedFollowUp | null {
     const queued = this.queuedFollowUp(threadId);
     if (queued === null || (queued.held !== null && queued.held !== undefined)) return queued;
     if (this.isTurnRunning(threadId) || this.dispatchingFollowUps.has(threadId)) return queued;
@@ -1439,7 +1484,7 @@ export function importLegacyDirectChatJson(input: { store: Store; owner: string;
 export function writeDirectChatLogFixture(logPath: string, lines: readonly string[]): void { mkdirSync(dirname(logPath), { recursive: true, mode: 0o700 }); writeFileSync(logPath, `${lines.join("\n")}\n`, { mode: 0o600 }); }
 
 /** A queue's messages one by one (a queue saved before `parts` existed is one message). */
-function queuedParts(queued: DirectChatQueuedFollowUp): { requestId: string; prompt: string }[] {
+function queuedParts(queued: DirectChatQueuedFollowUp): QueuedPart[] {
   if (queued.parts !== undefined && queued.parts.length > 0) return queued.parts;
   // Saved before `parts`: the joined text rides with the first id, and every later id is kept (with no text of its own).
   const ids = queued.requestIds !== undefined && queued.requestIds.length > 0 ? queued.requestIds : [queued.requestId];
@@ -1447,6 +1492,6 @@ function queuedParts(queued: DirectChatQueuedFollowUp): { requestId: string; pro
 }
 
 /** A queue holding `parts`, oldest first. */
-function queueOf(owner: string, queuedAt: string, parts: { requestId: string; prompt: string }[], held: string | null): DirectChatQueuedFollowUp {
+function queueOf(owner: string, queuedAt: string, parts: QueuedPart[], held: string | null): DirectChatQueuedFollowUp {
   return { owner, requestId: parts[0]!.requestId, prompt: parts.map(one => one.prompt).filter(one => one !== "").join("\n\n"), queuedAt, requestIds: parts.map(one => one.requestId), parts, held };
 }

@@ -64,6 +64,7 @@ export interface CompanionServiceOptions {
   chat?: CompanionChatHandlers;
   /** New task and send-back from the phone (companion/work.ts), when the console serves them. */
   work?: CompanionWorkHandlers;
+  directChat?: import("./direct-chat.js").CompanionDirectChat;
   /** Roadmap Slice 3 reads & writes (companion/roadmap.ts), when the console serves them. */
   roadmap?: CompanionRoadmapHandlers;
   /** Shared browser control & remote takeover (companion/browser.ts), when the console serves it. */
@@ -248,6 +249,7 @@ export class CompanionService {
       handlers: opts.reads,
       ...(opts.actions === undefined ? {} : { actions: opts.actions }),
       ...(opts.chat === undefined ? {} : { chat: opts.chat }),
+      ...(opts.directChat === undefined ? {} : { directChat: opts.directChat }),
       ...(opts.work === undefined ? {} : { work: opts.work }),
       ...(opts.roadmap === undefined ? {} : { roadmap: opts.roadmap }),
       ...(opts.browser === undefined ? {} : { browser: opts.browser }),

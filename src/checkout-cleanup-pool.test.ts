@@ -9,7 +9,7 @@
  * queued attempt, or open run.
  * (c) `toolroll storage` uses persisted size cache + budgeted scan and answers promptly.
  */
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -329,10 +329,15 @@ describe("narrowed checkout sweep cleanup and fast storage", () => {
 
     // `toolroll storage` reports cleanable plan folders (NOT "nothing to clean up") and keeps builds waiting for review.
     store.close();
-    const outLines: string[] = [];
+    let outLines: string[] = [];
     const textLines: string[] = [];
     try {
-      expect(await runOperate("storage", ["--json"], line => { outLines.push(line); }, { databaseFile: db, now: checkAt })).toBe(0);
+      // A slow machine's report says it is still scanning and counts what it has seen: the count is checked once it ends.
+      await vi.waitFor(async () => {
+        outLines = [];
+        expect(await runOperate("storage", ["--json"], line => { outLines.push(line); }, { databaseFile: db, now: checkAt })).toBe(0);
+        expect((JSON.parse(outLines.join("\n")) as { scanning?: boolean }).scanning ?? false).toBe(false);
+      }, { timeout: 60_000, interval: 50 });
       expect(await runOperate("storage", [], line => { textLines.push(line); }, { databaseFile: db, now: checkAt })).toBe(0);
     } finally {
       store = openStore(db);

@@ -42,6 +42,7 @@ final class LeadChatModel {
     @ObservationIgnored private let store = CompanionChatBookStore.standard()
 
     var tab: RootTab = .work
+    var direct = DirectChat.Selection()
     private(set) var thread: ChatThread = .lead
     private(set) var threadTitle = "Lead"
     private(set) var chat: PhoneChat?
@@ -345,9 +346,25 @@ final class LeadChatModel {
         app?.supportsChatCards == true && app?.canRunActions == true
     }
 
+    func setDirectDraft(_ text: String, thread: String) {
+        ensureBook()
+        book.setDraft(text, for: "direct:" + thread)
+        scheduleSave()
+    }
+
+    func sendDirect(_ message: String, thread: String, scope: String?) async throws {
+        guard let app, app.chatScope == scope, scope == bookIdentity else { throw CompanionMacRoutingError.notActive }
+        let owner = cardOwner(app)
+        let _: String = try await unlockedWrite(.directSend(thread: thread, message: message), app: app, owner: owner, ridesWindow: true) { key in
+            try await app.chatFetch(scope: scope) { try await $0.directSend(thread, message: message, key: key) }
+        }
+        guard fence.admits(owner.book), app.isCurrent(owner.session) else { throw CompanionMacRoutingError.notActive }
+    }
+
     func confirmCard(_ cardId: Int) {
         guard let app, canActOnCards, !actingCards.contains(cardId) else { return }
         let card = chat?.messages.flatMap(\.cards).first { $0.id == cardId }
+        let selection = direct.generation
         actingCards.insert(cardId)
         cardOutcomes[cardId] = nil
         notice = nil
@@ -358,6 +375,19 @@ final class LeadChatModel {
         Task { [weak self] in
             defer { self?.actingCards.remove(cardId) }
             do {
+                if let stamp = card?.direct?.stamp, let self {
+                    guard app.macFeatures?.contains(DirectChat.feature) == true else { return }
+                    let scope = owner.scope
+                    let action = WorkAction.directStart(card: cardId, stamp: stamp)
+                    owner.keys.restore(action, key: DirectChat.cardKey(cardId, stamp: stamp))
+                    let id = try await self.unlockedWrite(action, app: app, owner: owner, ridesWindow: true) { key in
+                        try await app.chatFetch(scope: scope) { try await $0.directStart(card: cardId, stamp: stamp, key: key) }
+                    }
+                    guard self.fence.admits(owner.book), app.isCurrent(owner.session) else { return }
+                    self.direct.started(id, at: selection)
+                    await self.refresh()
+                    return
+                }
                 let res = try await self?.confirmOnce(cardId: cardId, app: app, owner: owner, ridesWindow: card?.needsUnlock == true)
                 guard let self, self.fence.admits(owner.book) else { return }
                 self.sentCount += 1
@@ -394,11 +424,15 @@ final class LeadChatModel {
     /// what happened). If the Mac says this card needs approvals unlocked (a steer Resume), one passkey unlocks them, then
     /// the same tap, under the same key, goes once more.
     private func confirmOnce(cardId: Int, app: CompanionAppState, owner: CardOwner, ridesWindow: Bool) async throws -> ChatCardConfirmResult {
-        let action = WorkAction.cardConfirm(card: cardId), keys = owner.keys, scope = owner.scope
-        let key = keys.key(for: action)
-        let send: (String) async throws -> ChatCardConfirmResult = { key in
+        let scope = owner.scope
+        return try await unlockedWrite(.cardConfirm(card: cardId), app: app, owner: owner, ridesWindow: ridesWindow) { key in
             try await app.chatFetch(scope: scope) { try await $0.confirmChatCard(ChatCardActRequest(card: cardId, idempotencyKey: key)) }
         }
+    }
+
+    private func unlockedWrite<T: Sendable>(_ action: WorkAction, app: CompanionAppState, owner: CardOwner, ridesWindow: Bool,
+                                             send: (String) async throws -> T) async throws -> T {
+        let keys = owner.keys, key = keys.key(for: action)
         // A card that rides the approvals window (a steer Resume) waits for any lock owed to its Mac to be confirmed; if
         // it can't be, it doesn't ride the window: one live passkey first, for that Mac only.
         if ridesWindow, !app.isDemoMode {
@@ -828,6 +862,7 @@ final class LeadChatModel {
     /// Shows a thread in the Lead tab (from the inbox, a task's Ask Lead, or the switcher).
     func open(_ target: ChatThread, title: String? = nil) {
         ensureBook()
+        direct.openLead()
         tab = .lead
         let resolvedTitle = title ?? (target == .lead ? "Lead" : book.recents.first { $0.thread == target }?.title ?? target.taskId ?? "Task")
         if target != .lead, !target.isPast { book.noteOpened(target, title: resolvedTitle, at: Date()); scheduleSave() }
@@ -941,6 +976,7 @@ final class LeadChatModel {
         inFlight = []
         cardOutcomes = [:]
         pendingApproval = nil
+        direct.openLead()
     }
 
     // MARK: Reading and watching
@@ -1349,6 +1385,7 @@ final class LeadChatModel {
             readGate.invalidate()
             cardOutcomes = [:]
             pendingApproval = nil
+            direct.openLead()
             for task in uploadTasks.values { task.cancel() }
             uploadTasks = [:]
             // The left book's composer files are dropped: their uploads are cancelled on their own Mac when it's back.
