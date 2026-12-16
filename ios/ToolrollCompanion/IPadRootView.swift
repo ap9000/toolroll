@@ -288,7 +288,7 @@ struct IPadRootView: View {
         let route = router.take {
             switch $0 {
             case .needsYou, .running, .task: return true
-            case .lead, .macTask, .roadmap, .roadmapPendingDraft, .roadmapItem, .macRoadmapItem, .updates, .macUpdates: return false
+            case .threads, .direct, .lead, .macTask, .roadmap, .roadmapPendingDraft, .roadmapItem, .macRoadmapItem, .updates, .macUpdates: return false
             }
         }.last
         switch route {

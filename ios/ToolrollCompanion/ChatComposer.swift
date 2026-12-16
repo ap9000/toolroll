@@ -28,6 +28,7 @@ struct ChatComposer: View {
     var onRetryAttachment: (UUID) -> Void = { _ in }
     var onStop: (() -> Void)?
     var stopping = false
+    var focusRequest = 0
     let onSend: () -> Void
     @State private var voice = VoiceInputController()
     @FocusState private var focused: Bool
@@ -105,6 +106,7 @@ struct ChatComposer: View {
                     .padding(.horizontal, 6)
             }
         }
+        .onChange(of: focusRequest) { _, _ in focused = true }
         .onDisappear {
             if voice.isListening { voice.stop() }
         }

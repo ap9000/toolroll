@@ -217,7 +217,7 @@ export function chatTurnRecord(key: string, seq: number, turn: number, snapshot:
 
 /** An approval card's road on the phone (lead-doors.ts phoneCardActOf): the passkey verb, bound to the card's own terms. */
 type PhoneApprovalAct = Extract<PhoneCardAct, { kind: "approve" | "accept" | "resume" }>;
-type PhoneCard = { direct?: { reply: boolean; queued?: boolean; held?: boolean; stamp?: string; threadId?: string }; id: number; kind: string; label: string; state: string; lines: string[]; said: string | null; note: string | null; task: string | null; truncated?: true; canConfirm?: boolean; actionLabel?: string;
+type PhoneCard = { direct?: { receipt?: string; message?: string; agent?: string; reply: boolean; queued?: boolean; held?: boolean; stamp?: string; threadId?: string }; id: number; kind: string; label: string; state: string; lines: string[]; said: string | null; note: string | null; task: string | null; truncated?: true; canConfirm?: boolean; actionLabel?: string;
   /** An approval card: which passkey verb and exactly what it binds (task and plan digest; task, run and receipt; task and
    * stopped attempt). The card settles on the Mac once a proof for exactly that exists. */
   act?: PhoneApprovalAct;
@@ -516,7 +516,8 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
           const task = card.links.find(link => link.task !== null)?.task ?? (card.primary?.kind === "link" ? card.primary.task : null) ?? null;
           const direct = proposal && !card.data ? deps.directChat?.card(principal, proposal) : null;
           if (direct) return { id: card.id, kind: card.kind, label: direct.label, state: card.state, lines: direct.lines, task: null,
-            said: null, note: direct.problem ?? null, direct: { reply: direct.reply, ...(direct.queued ? { queued: true } : {}), ...(direct.held ? { held: true } : {}), ...(direct.threadId ? { threadId: direct.threadId } : {}),
+            said: null, note: direct.problem ?? null, direct: { reply: direct.reply,
+              ...(direct.receipt ? { receipt: direct.receipt } : {}), ...(direct.message ? { message: direct.message } : {}), ...(direct.agent ? { agent: direct.agent } : {}), ...(direct.queued ? { queued: true } : {}), ...(direct.held ? { held: true } : {}), ...(direct.threadId ? { threadId: direct.threadId } : {}),
               ...(direct.stamp && !readOnly && !pending ? { stamp: direct.stamp } : {}) } };
           const act = proposal === undefined || card.data ? null : phoneCardActOf(proposal);
           // An approval card whose exact act a passkey verb already did reads as done, before its settle reaches the Mac.

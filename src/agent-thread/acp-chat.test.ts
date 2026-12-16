@@ -252,6 +252,14 @@ describe("Direct Chat with an ACP agent: the host", () => {
     expect(acpTurnLines({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Hi" } }, steps)).toEqual([{ kind: "text", delta: "Hi" }]);
     expect(acpTurnLines({ sessionUpdate: "usage_update", used: 1200, size: 200000 }, steps)).toEqual([{ kind: "usage", usage: { contextTokens: 1200, contextWindow: 200000 } }]);
     // The host reads only lines the turn wrote; a priced cost never rides them.
+    const entries = [{ content: "Check refunds", status: "in_progress", priority: "high" }];
+    const plan = { kind: "plan", steps: [{ title: "Check refunds", state: "in_progress" }] };
+    const acp = acpTurnLines({ sessionUpdate: "plan", entries }, steps)[0]!;
+    expect(parseDirectChatLine(line(acp), "opencode")).toEqual([plan]);
+    const claude = { type: "assistant", message: { content: [{ type: "tool_use", name: "TodoWrite", input: { todos: entries } }] } };
+    expect(parseDirectChatLine(JSON.stringify(claude), "claude")).toContainEqual(plan);
+    expect(parseDirectChatLine(JSON.stringify({ ...claude, parent_tool_use_id: "child" }), "claude")).not.toContainEqual(plan);
+    expect(parseDirectChatLine(line({ kind: "plan", entries: Array(33).fill(entries[0]) }), "opencode")).toEqual([{ kind: "plan", steps: [] }]);
     expect(parseDirectChatLine(line({ kind: "usage", usage: { inputTokens: 5, costUsd: 3 } }), "opencode")).toEqual([{ kind: "usage", usage: { inputTokens: 5 }, cumulative: true }]);
     expect(parseDirectChatLine(JSON.stringify({ type: "result", result: "spoofed" }), "opencode")).toEqual([]);
     expect(parseDirectChatLine(line({ kind: "failed", message: "OpenCode declined to answer." }), "opencode")).toEqual([{ kind: "failed", message: "OpenCode declined to answer." }]);

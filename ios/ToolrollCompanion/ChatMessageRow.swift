@@ -22,6 +22,9 @@ struct ChatMessageRow: View {
     var canActOnCards = false
     var actingCards: Set<Int> = []
     var onDirect: ((String) -> Void)?
+    var threads: [DirectChatSummary] = []
+    var offline = false
+    var taskCard: (String) -> ThreadCard? = { _ in nil }
     var onConfirmCard: (Int) -> Void = { _ in }
     var onDismissCard: (Int) -> Void = { _ in }
     var onApproveCard: (PhoneChatCard) -> Void = { _ in }
@@ -73,24 +76,11 @@ struct ChatMessageRow: View {
                         ChatAttachmentGroup(attachments: message.attachments, loader: loader, alignment: .leading, onOpen: onOpenAttachment)
                     }
                     ForEach(message.visibleCards.filter { !$0.opensTask }) { card in
-                        ChatCardView(
-                            card: card,
-                            canAct: canActOnCards,
-                            inFlight: actingCards.contains(card.id),
-                            outcome: cardOutcomes[card.id],
-                            approvalAsksPasskey: approvalAsksPasskey,
-                            onOpenTask: onOpenTask,
-                            onOpenOnMac: onOpenOnMac,
-                            taskLink: taskLink,
-                            onDirect: onDirect,
-                            onConfirm: { onConfirmCard(card.id) },
-                            onDismiss: { onDismissCard(card.id) },
-                            onApprove: { onApproveCard(card) }
-                        )
+                        proposal(card)
                     }
                     let shortcuts = message.visibleCards.filter(\.opensTask)
                     if !shortcuts.isEmpty {
-                        ChatTaskList(cards: shortcuts, taskLink: taskLink, onOpenTask: onOpenTask)
+                        ChatTaskList(cards: shortcuts, taskLink: taskLink, onOpenTask: onOpenTask, taskCard: taskCard)
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -110,7 +100,7 @@ struct ChatMessageRow: View {
                             .frame(maxWidth: .infinity, alignment: .trailing)
                             .padding(.bottom, 4)
                     }
-                    OperatorBubble(text: entry.text, status: DeliveryWords.of(entry.state), failed: entry.isRefused)
+                    OperatorBubble(text: entry.text, status: DeliveryWords.of(entry.state))
                         .contextMenu {
                             textMenu(entry.text)
                             if entry.isRefused {
@@ -144,6 +134,40 @@ struct ChatMessageRow: View {
         }
     }
 
+    @ViewBuilder private func proposal(_ card: PhoneChatCard) -> some View {
+        if let direct = card.direct, let id = direct.threadId, let onDirect,
+           let item = threads.first(where: { $0.id == id }) {
+            if direct.reply, let text = direct.message {
+                OperatorBubble(text: text, status: nil)
+
+                if direct.receipt == nil || ["held", "failed", "stopped"].contains(direct.receipt ?? "") {
+                    if let problem = card.note { Text(problem).font(.footnote) }
+                    else { MessageReceipt(state: direct.receipt, agent: direct.agent ?? item.agent) }
+                    Button("Open thread") { onDirect(id) }.buttonStyle(CardTextButtonStyle())
+                } else {
+                    Button { onDirect(id) } label: {
+                        MessageReceipt(state: direct.receipt, agent: direct.agent ?? item.agent).frame(minHeight: 44)
+                    }.buttonStyle(.plain).accessibilityHint("Open thread")
+                }
+            } else {
+                LiveThreadCard(card: ThreadCard(item), offline: offline) { onDirect(id) }
+                    .padding(14)
+                    .background(DesignTokens.surfaceCell, in: RoundedRectangle(cornerRadius: 22))
+            }
+        } else if card.kind == "task", card.state == "confirmed", !card.truncated,
+                  let id = card.task, let live = taskCard(id) {
+            LiveThreadCard(card: live, offline: offline) { onOpenTask(id) }
+                .padding(14)
+                .background(DesignTokens.surfaceCell, in: RoundedRectangle(cornerRadius: 22))
+        } else {
+            ChatCardView(card: card, canAct: canActOnCards, inFlight: actingCards.contains(card.id),
+                         outcome: cardOutcomes[card.id], approvalAsksPasskey: approvalAsksPasskey,
+                         onOpenTask: onOpenTask, onOpenOnMac: onOpenOnMac, taskLink: taskLink, onDirect: onDirect,
+                         onConfirm: { onConfirmCard(card.id) }, onDismiss: { onDismissCard(card.id) },
+                         onApprove: { onApproveCard(card) })
+        }
+    }
+
     private var plainText: String {
         switch item {
         case .message(let message): return message.text
@@ -173,7 +197,7 @@ private struct ReplyHeader: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                LeadMark(name: leadName)
+                AgentFace(agent: leadName, status: .fine, size: 24, badge: false)
                 Text(leadName)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(ToolrollTheme.ink)
@@ -214,20 +238,6 @@ private struct ReplyHeader: View {
             }
         }
         .accessibilityElement(children: .combine)
-    }
-}
-
-// The lead's own mark: a 20pt tile with its monogram (DESIGN.md: one colour tile with the monogram everywhere).
-private struct LeadMark: View {
-    let name: String
-
-    var body: some View {
-        Text(String(name.trimmingCharacters(in: .whitespaces).prefix(1)).uppercased())
-            .font(.system(size: 10, weight: .semibold))
-            .foregroundStyle(ToolrollTheme.onInk)
-            .frame(width: 20, height: 20)
-            .background(ToolrollTheme.ink, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .accessibilityHidden(true)
     }
 }
 
@@ -278,10 +288,9 @@ struct DeliveryWords: Equatable {
     }
 }
 
-private struct OperatorBubble: View {
+struct OperatorBubble: View {
     let text: String
     let status: DeliveryWords?
-    var failed = false
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
@@ -291,12 +300,7 @@ private struct OperatorBubble: View {
                 .foregroundStyle(ToolrollTheme.ink)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 10)
-                .background(ToolrollTheme.raised, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-                .overlay {
-                    if failed {
-                        RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(ToolrollTheme.danger, lineWidth: 1)
-                    }
-                }
+                .background(DesignTokens.messageSent, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .fixedSize(horizontal: false, vertical: true)
             }
             if let status {

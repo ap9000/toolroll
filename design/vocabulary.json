@@ -18,6 +18,15 @@
     "failed": {"word": "Failed", "sf": "exclamationmark.triangle", "web": "status-error", "tui": "✗", "role": "status.failed", "filled": true},
     "running": {"word": "Running", "sf": "ellipsis", "web": "status-working", "tui": "◐◓◑◒", "role": "status.working", "filled": true}
   },
+  "phone": {
+    "forYou": "For you",
+    "lead": "Lead",
+    "threads": "Threads",
+    "roadmap": "Roadmap",
+    "waiting": "Waiting for you",
+    "busy": "Busy",
+    "finished": "Finished"
+  },
   "groups": {
     "blocked": "Blocked",
     "you": "Needs you",

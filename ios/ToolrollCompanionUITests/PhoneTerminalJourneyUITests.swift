@@ -60,7 +60,7 @@ final class PhoneTerminalJourneyUITests: JourneyCase {
         }
     }
 
-    private func openWorkTerminals() {
+    private func openForYouTerminals() {
         tap("More")
         tap("Terminals")
     }
@@ -87,7 +87,7 @@ final class PhoneTerminalJourneyUITests: JourneyCase {
         waitFor("Needs you", timeout: 30)
     }
 
-    /// 1. Permissions (Off -> Watch -> Watch+control), Work -> More -> Terminals, watch shell, Take control
+    /// 1. Permissions (Off -> Watch -> Watch+control), For you -> More -> Terminals, watch shell, Take control
     /// (cancel passkey once, then approve), type unique marker echoed once, Ctrl-C, arrows, landscape,
     /// release, and Mac takes control back.
     func test01LiveWatchControlTypingLandscapeReleaseAndTakeover() throws {
@@ -132,7 +132,7 @@ final class PhoneTerminalJourneyUITests: JourneyCase {
 
         // First verify Off state on the phone.
         launchPaired()
-        openWorkTerminals()
+        openForYouTerminals()
         waitFor("Allow terminal access in Settings → Phone on Studio A.", timeout: 20)
         shot("live-00-access-off-light")
 
@@ -142,7 +142,7 @@ final class PhoneTerminalJourneyUITests: JourneyCase {
             XCTAssertEqual(status, 200, "Granting Watch with password should succeed")
         }
         launchPaired()
-        openWorkTerminals()
+        openForYouTerminals()
         let shortID = String(terminalID.prefix(4)).uppercased()
         let rowTitle = "Shell \(shortID)"
         waitFor(rowTitle, timeout: 20)
@@ -160,7 +160,7 @@ final class PhoneTerminalJourneyUITests: JourneyCase {
 
         // Relaunch with `--soft-passkey-decline-first` so the first passkey confirmation is cancelled.
         launchPaired(["--soft-passkey-decline-first"])
-        openWorkTerminals()
+        openForYouTerminals()
         waitFor(rowTitle, timeout: 20)
         shot("live-01-terminals-list-light")
         setAppearance(.dark)
@@ -347,7 +347,7 @@ final class PhoneTerminalJourneyUITests: JourneyCase {
             try await macSocket.waitForTranscript(containing: "TRTASK_READY_202")
         }
 
-        // Open Work -> More -> Running -> Harden webhook delivery -> Task -> Terminal row.
+        // Open For you -> More -> Running -> Harden webhook delivery -> Task -> Terminal row.
         launchPaired()
         tap("More")
         tap("Running")
@@ -472,7 +472,7 @@ final class PhoneTerminalJourneyUITests: JourneyCase {
 
         // Project Terminals list: shows "Start this shell on Mac" and offers no New shell / + control.
         launchPaired()
-        openWorkTerminals()
+        openForYouTerminals()
         waitFor("Start this shell on Mac", timeout: 20)
         XCTAssertFalse(app.buttons["terminals.newShell"].exists, "Plus button must not appear without start authority")
         XCTAssertFalse(app.buttons["New shell"].exists, "New shell button must not appear without start authority")

@@ -1,0 +1,38 @@
+{
+  "info": {
+    "author": "toolroll",
+    "version": 1
+  },
+  "colors": [
+    {
+      "idiom": "universal",
+      "color": {
+        "color-space": "srgb",
+        "components": {
+          "red": "0xd6",
+          "green": "0xe8",
+          "blue": "0xff",
+          "alpha": "1.000"
+        }
+      }
+    },
+    {
+      "idiom": "universal",
+      "appearances": [
+        {
+          "appearance": "luminosity",
+          "value": "dark"
+        }
+      ],
+      "color": {
+        "color-space": "srgb",
+        "components": {
+          "red": "0x16",
+          "green": "0x37",
+          "blue": "0x5c",
+          "alpha": "1.000"
+        }
+      }
+    }
+  ]
+}

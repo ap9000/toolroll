@@ -343,6 +343,13 @@ public struct StepCard: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+public struct TaskMessage: Codable, Equatable, Sendable {
+    public let answer: Bool
+    public let text: String
+    public let agent: String?
+    public let receipt: String
+}
+
 public struct StepCards: Codable, Equatable, Sendable {
     public let version: Int
     public let task: StepTask
@@ -380,6 +387,7 @@ public struct StepCards: Codable, Equatable, Sendable {
     public let passkey: StepPasskeyHints?
     public let finish: StepFinish?
     public let question: StepQuestion?
+    public let messages: [TaskMessage]?
     public let steer: StepSteer?
 
     public init(
@@ -416,6 +424,7 @@ public struct StepCards: Codable, Equatable, Sendable {
         passkey: StepPasskeyHints? = nil,
         finish: StepFinish? = nil,
         question: StepQuestion? = nil,
+        messages: [TaskMessage]? = nil,
         steer: StepSteer? = nil
     ) {
         self.version = version
@@ -451,6 +460,7 @@ public struct StepCards: Codable, Equatable, Sendable {
         self.passkey = passkey
         self.finish = finish
         self.question = question
+        self.messages = messages
         self.steer = steer
     }
 

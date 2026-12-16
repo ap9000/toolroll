@@ -284,6 +284,7 @@ struct ChatTaskList: View {
     let cards: [PhoneChatCard]
     let taskLink: (String) -> URL?
     let onOpenTask: (String) -> Void
+    var taskCard: (String) -> ThreadCard? = { _ in nil }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -291,23 +292,27 @@ struct ChatTaskList: View {
                 if let task = card.task {
                     if card.id != cards.first?.id { Divider().padding(.leading, 14) }
                     HStack(spacing: 0) {
-                        Button { onOpenTask(task) } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(card.label)
-                                    .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(ToolrollTheme.ink)
-                                    .multilineTextAlignment(.leading)
-                                Text(card.actionLabel ?? "Open task")
-                                    .font(.subheadline)
-                                    .foregroundStyle(.tint)
+                        if let live = taskCard(task) {
+                            LiveThreadCard(card: live) { onOpenTask(task) }.padding(14)
+                        } else {
+                            Button { onOpenTask(task) } label: {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(card.label)
+                                        .font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(ToolrollTheme.ink)
+                                        .multilineTextAlignment(.leading)
+                                    Text(card.actionLabel ?? "Open task")
+                                        .font(.subheadline)
+                                        .foregroundStyle(.tint)
+                                }
+                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                .padding(.vertical, 12)
+                                .padding(.leading, 14)
+                                .contentShape(Rectangle())
                             }
-                            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                            .padding(.vertical, 12)
-                            .padding(.leading, 14)
-                            .contentShape(Rectangle())
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("\(card.actionLabel ?? "Open task"): \(card.label)")
                         }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("\(card.actionLabel ?? "Open task"): \(card.label)")
                         if let url = taskLink(task) {
                             Menu { CopyLinkButton(url: url) } label: {
                                 Image(systemName: "ellipsis")

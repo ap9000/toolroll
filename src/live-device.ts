@@ -29,11 +29,12 @@ export type LiveDevice = {
   as: <T>(read: () => T) => T;
   /** The lead conversation (null) or one task's (its id) as this approver may watch it: a key for the room, what it
    * shows now, and its re-proof. Null: not an approver, or not a task it can see. Absent: no chat on this Mac. */
+  threads?: () => { key: string; fingerprint: () => string | null; valid: () => boolean } | null;
   chat?: (task: string | null) => { key: string; fingerprint: () => string | null; valid: () => boolean } | null;
 };
 
-/** The rooms a phone may join: those it has screens for. Flows, team, direct chat and the Live grid stay on the Mac. */
-export const LIVE_DEVICE_ROOMS: ReadonlySet<string> = new Set(["workspace", "summary", "task", "agent", "chat", "roadmap", "update"]);
+/** The rooms a phone may join: those it has screens for. Flows, team and the Live grid stay on the Mac. */
+export const LIVE_DEVICE_ROOMS: ReadonlySet<string> = new Set(["threads", "workspace", "summary", "task", "agent", "chat", "roadmap", "update"]);
 
 /** A reader that takes the stream's SSE frames and hands each one on as a record (no buffering of its own: the
  * companion's watch buffer holds and charges what waits for the phone). */

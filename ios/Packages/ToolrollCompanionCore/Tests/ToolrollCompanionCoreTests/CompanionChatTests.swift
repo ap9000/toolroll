@@ -598,6 +598,10 @@ func directCardDecoding() throws {
                                 update: { _ in }, wait: { visible = false })
     #expect(reads == 1)
 
+    try await DirectChat.follow(pushed: true, visible: { true }, read: { _ in reads += 1; return try read(true) },
+                                update: { _ in }, wait: { Issue.record("A live stream must replace polling") })
+    #expect(reads == 2)
+
     var attempts = 0
     updates = []
     try await DirectChat.follow(visible: { true }, read: { _ in
@@ -615,4 +619,41 @@ func directCardDecoding() throws {
             throw CompanionRPCError(code: "not_allowed", message: "No")
         }, update: { _ in }, wait: {})
     }
+}
+
+@Test("Thread progress keeps reported positions, drops stale plans and ages locally")
+func threadFacts() throws {
+    func card(_ live: String) throws -> ThreadCard {
+        let json = #"{"id":"test","agent":"Codex","title":"Check totals","project":"Shop","changed":0,"readOnly":false,"live":\#(live)}"#
+        return try ThreadCard(JSONDecoder().decode(DirectChatSummary.self, from: Data(json.utf8)))
+    }
+    let working = try card(#"{"state":"running","signalAt":"2026-03-14T01:02:03.000Z","steps":[{"state":"completed"},{"state":"in_progress"}]}"#)
+    let start = try #require(working.signal)
+    #expect(working.status.group == .busy)
+    #expect(working.steps.map(\.state) == ["completed", "in_progress"])
+    #expect(working.age(at: start.addingTimeInterval(-1)) == nil)
+    #expect(!working.quiet(at: start.addingTimeInterval(299)))
+    #expect(working.quiet(at: start.addingTimeInterval(300)))
+    let active = try card(#"{"state":"running","activity":"Reading a file"}"#)
+    #expect(active.steps.isEmpty && active.signal == nil)
+    let held = try card(#"{"state":"held","steps":[{"state":"in_progress"}]}"#)
+    #expect(held.status.group == .waiting && held.steps.isEmpty)
+    #expect(try card(#"{"state":"completed"}"#).status.group == .finished)
+    #expect(ThreadReceipt.words("unknown", agent: "Codex") == nil)
+}
+
+@Test("A thread push has the same strict route and room budget as a link")
+func threadLinks() {
+    let id = String(repeating: "b", count: 32)
+    let route = CompanionSystemRoute.direct(id)
+    #expect(CompanionSystemRoute(url: route.url) == route)
+    #expect(CompanionPushWithdrawal.route(from: ["url": route.url.absoluteString]) == route)
+    #expect(CompanionPushWithdrawal.route(from: ["url": "/direct-chats/" + id]) == route)
+    for invalid in [id + "/extra", id + "?draft=go", "../" + id, id.uppercased(), ""] {
+        #expect(CompanionPushWithdrawal.route(from: ["url": "/direct-chats/" + invalid]) == .needsYou)
+    }
+    let rooms = LiveEventsPolicy.rooms(task: "one", runs: [1, 2, 3, 4], chat: true, threads: true, roadmap: true, updates: true)
+    #expect(rooms.count == LiveEventsPolicy.maxRooms && rooms.contains("threads"))
+    #expect(!LiveEventsPolicy.rooms(task: nil, chat: false).contains("threads"))
+    #expect(LiveEventsPolicy.refresh(for: .gone(room: "threads")) == .threads)
 }

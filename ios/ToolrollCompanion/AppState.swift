@@ -130,6 +130,15 @@ final class CompanionAppState {
     private(set) var liveStreamUp = false
     /// Bumped when a pushed event says the Work lists changed: Work re-reads them quietly.
     private(set) var liveWorkTick = 0
+    private(set) var liveThreadsTick = 0
+    private var watchesThreads = false
+    var pushesThreads: Bool { liveStreamUp && watchesThreads && macFeatures?.contains(DirectChat.liveFeature) == true }
+
+    func watchThreads(_ visible: Bool) {
+        guard watchesThreads != visible else { return }
+        watchesThreads = visible
+        if liveEventsTask != nil { restartLiveEvents() }
+    }
     /// Bumped when a pushed event says the Roadmap changed: Roadmap re-reads quietly.
     private(set) var liveRoadmapTick = 0
     /// Pre-filled Roadmap draft from Share extension or AddToRoadmapIntent (opens quick-add sheet; never silent-submits).
@@ -528,7 +537,11 @@ final class CompanionAppState {
     func result(_ task: String) -> Loadable<PhoneTaskResult> { cache.results[task] ?? Loadable() }
     func diffFile(_ route: DiffRoute) -> Loadable<ResultDiffFile> { cache.diffFiles[Self.fileKey(route)] ?? Loadable() }
     var liveFleetTiles: [LiveFleetTile] { cache.liveFleet }
-    func liveTile(for task: String) -> LiveFleetTile? { cache.liveFleetByTask[task] }
+    func liveTile(for task: String) -> LiveFleetTile? {
+        if let run = cache.rows[task]?.threadRun { return cache.liveFleet.first { $0.runId == run } }
+        return cache.liveFleetByTask[task]
+    }
+    func threadTile(run: Int) -> LiveFleetTile? { cache.liveFleet.first { $0.runId == run } }
     func liveRunDiff(_ runId: Int) -> Loadable<LiveRunDiff> { cache.liveRunDiffs[runId] ?? Loadable() }
 
     /// The Handoff URL for a task, when the Mac gave its console origin (never in the demo).
@@ -1632,7 +1645,7 @@ final class CompanionAppState {
         let gen = epoch
         // The Lead tab follows its conversation on its own chat watch; the stream carries the workspace and the task.
         let loop = LiveEventsLoop(
-            rooms: LiveEventsPolicy.rooms(task: liveFocusTask, runs: liveRuns, chat: false, roadmap: supportsRoadmap, updates: supportsUpdates),
+            rooms: LiveEventsPolicy.rooms(task: liveFocusTask, runs: liveRuns, chat: false, threads: watchesThreads && macFeatures?.contains(DirectChat.liveFeature) == true, roadmap: supportsRoadmap, updates: supportsUpdates),
             open: { [weak self] rooms in
                 guard let self else { throw CancellationError() }
                 return try await self.openLiveEvents(ticket: ticket, rooms: rooms, gen: gen)
@@ -1671,6 +1684,7 @@ final class CompanionAppState {
         guard gen == epoch, isActive else { return }
         switch target {
         case .work: liveWorkTick += 1
+        case .threads: liveThreadsTick += 1
         case .run(let id): Task { [weak self] in await self?.readLiveRun(id) }
         case .task(let id): liveTaskTicks[id, default: 0] += 1
         case .roadmap: liveRoadmapTick += 1
@@ -4252,7 +4266,7 @@ extension CompanionAppState {
             try await setListItem("task:" + task, to: operation == .restore ? .normal : operation == .delete ? .deleted : .archived)
             return
         }
-        guard let stamp else { throw ApprovalLocalRefusal("Refresh Work and try again.") }
+        guard let stamp else { throw ApprovalLocalRefusal("Refresh For you and try again.") }
         let scope = canvasSession
         // Rows are swiped faster than one is saved. Each waits its turn.
         while actionInFlight {

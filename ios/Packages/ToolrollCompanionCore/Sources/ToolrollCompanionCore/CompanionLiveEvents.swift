@@ -98,6 +98,7 @@ private final class PayloadPull: @unchecked Sendable {
 public enum LiveRefreshTarget: Hashable, Sendable {
     /// The Work lists (and the running fleet): the workspace or the project summary changed.
     case work
+    case threads
     /// One task's steps.
     case task(String)
     /// One run on the Agents board.
@@ -131,8 +132,9 @@ public enum LiveEventsPolicy {
     /// The rooms the phone joins: the workspace always, the task on screen, the lead conversation for an approver, then
     /// the running runs (Running), as many as fit. A run's room hears its log grow, which no workspace write says.
     /// The project summary is the web's sidebar; the phone's Work lists already follow `workspace`.
-    public static func rooms(task: String?, runs: [Int] = [], chat: Bool, roadmap: Bool = false, updates: Bool = false) -> [String] {
+    public static func rooms(task: String?, runs: [Int] = [], chat: Bool, threads: Bool = false, roadmap: Bool = false, updates: Bool = false) -> [String] {
         var rooms = ["workspace"]
+        if threads { rooms.append("threads") }
         if updates { rooms.append(UpdateFeature.room) }
         if roadmap { rooms.append("roadmap") }
         if let task, !task.isEmpty, let encoded = task.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_.~"))) {
@@ -165,6 +167,7 @@ public enum LiveEventsPolicy {
     }
 
     static func target(of room: String) -> LiveRefreshTarget? {
+        if room == "threads" { return .threads }
         if room == "workspace" || room == "summary" { return .work }
         if room == UpdateFeature.room { return .update(nil) }
         if room == "roadmap" { return .roadmap(boardId: "global") }

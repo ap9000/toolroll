@@ -1,9 +1,9 @@
 import XCTest
 
-/// The app opens in its demo workspace (no Mac) and shows Work: proves the UI test runner can drive the app.
+/// The demo workspace opens on For you without a Mac.
 @MainActor
 final class SmokeUITests: XCTestCase {
-    func testDemoOpensOnWork() {
+    func testDemoOpensOnForYou() {
         let app = XCUIApplication()
         app.launchArguments = ["--demo"]
         app.launch()
@@ -16,7 +16,7 @@ final class SmokeUITests: XCTestCase {
         shot.name = "demo-work"
         shot.lifetime = .keepAlways
         add(shot)
-        if UIDevice.current.userInterfaceIdiom == .phone { checkPhoneWork(app) }
+        if UIDevice.current.userInterfaceIdiom == .phone { checkPhoneForYou(app) }
     }
 
     func testPhonePinArchiveRestoreAndCancelDelete() throws {
@@ -91,7 +91,7 @@ final class SmokeUITests: XCTestCase {
         XCTAssertTrue(first.waitForExistence(timeout: 5))
     }
 
-    func testPhoneWorkComposerWhileScrollingAndEditing() throws {
+    func testPhoneForYouComposerWhileScrollingAndEditing() throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone composer") }
         let device = XCUIDevice.shared
         let saved = device.appearance
@@ -257,11 +257,13 @@ final class SmokeUITests: XCTestCase {
         }
     }
 
-    private func checkPhoneWork(_ app: XCUIApplication) {
+    private func checkPhoneForYou(_ app: XCUIApplication) {
         let scope = app.segmentedControls.firstMatch
         let elements = app.descendants(matching: .any)
         let tabs = app.tabBars.firstMatch
         XCTAssertTrue(tabs.waitForExistence(timeout: 5))
+        XCTAssertTrue(tabs.buttons["For you"].isSelected)
+        XCTAssertTrue(tabs.buttons["Threads"].exists)
         app.buttons["Activity"].tap()
         let activity = app.navigationBars["Activity"]
         XCTAssertTrue(activity.waitForExistence(timeout: 5))

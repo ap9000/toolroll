@@ -952,6 +952,8 @@ public struct WorkRowMovedToRoadmap: Codable, Equatable, Sendable {
 }
 
 public struct WorkRow: Codable, Equatable, Sendable, Identifiable {
+    public var threadAgent: String?
+    public var threadRun: Int?
     public var familyStamp: String?
     public let id: String
     public let title: String

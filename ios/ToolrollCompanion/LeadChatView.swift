@@ -13,10 +13,14 @@ private extension UIView {
     }
 }
 
-/// Work and Lead, side by side.
+/// Each tab keeps its own native navigation stack.
 struct RootTabs: View {
     let appState: CompanionAppState
     @Bindable var chat: LeadChatModel
+    @SceneStorage("companion.tab") private var savedTab = RootTab.work.rawValue
+    @Environment(\.scenePhase) private var phase
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(appState: CompanionAppState) {
         self.appState = appState
@@ -24,30 +28,103 @@ struct RootTabs: View {
     }
 
     var body: some View {
-        TabView(selection: $chat.tab) {
+        TabView(selection: Binding(get: { chat.tab }, set: { chat.selectTab($0) })) {
             WorkInboxView(appState: appState)
-                .tabItem { Label("Work", systemImage: (appState.needsCount ?? 0) > 0 ? "tray.full.fill" : "tray.full") }
+                .tabItem { Label(Vocabulary.Phone.forYou, systemImage: (appState.needsCount ?? 0) > 0 ? "tray.full.fill" : "tray.full") }
                 .badge(appState.isOffline ? 0 : appState.needsCount ?? 0)
                 .tag(RootTab.work)
             LeadChatView(appState: appState, chat: chat)
-                .tabItem { Label("Lead", systemImage: chat.live != nil || chat.chat?.busy == true
-                                  ? "ellipsis.bubble.fill" : "bubble.left.and.bubble.right") }
+                .tabItem { Label(Vocabulary.Phone.lead, systemImage: chat.live != nil || chat.chat?.busy == true
+                                  ? "ellipsis.bubble.fill" : "person.bust") }
                 .tag(RootTab.lead)
+            ThreadsView(app: appState, chat: chat)
+                .tabItem { Label(Vocabulary.Phone.threads, systemImage: "bubble.left.and.bubble.right") }
+                .tag(RootTab.threads)
             RoadmapView(appState: appState)
-                .tabItem { Label("Roadmap", systemImage: "rectangle.split.3x1") }
+                .tabItem { Label(Vocabulary.Phone.roadmap, systemImage: "rectangle.split.3x1") }
                 .tag(RootTab.roadmap)
         }
-        .background(QuietTabBadges())
+        .background(TabAppearance(tab: chat.tab, reduceMotion: reduceMotion))
+        .onAppear {
+            chat.usesTabs = true
+            chat.prepareHomeDraft()
+            if chat.tab == .work, SystemRouter.shared.latest == nil {
+                chat.tab = RootTab(rawValue: savedTab) ?? .work
+            }
+        }
+        .onDisappear { chat.usesTabs = false; appState.watchThreads(false) }
+        .onChange(of: chat.tab) { _, tab in savedTab = tab.rawValue }
+        .onChange(of: followsThreads, initial: true) { _, visible in appState.watchThreads(visible) }
+        .task(id: leadTaskTicket) {
+            guard leadTaskTicket != nil else { return }
+            await appState.loadInbox(.all, quiet: true)
+            if !Task.isCancelled { await appState.loadLiveFleet() }
+        }
+        .task(id: listTicket) {
+            guard listTicket != nil else { return }
+            await chat.readDirectList()
+            if !Task.isCancelled, chat.tab == .lead, chat.chat?.messages.contains(where: { message in
+                message.cards.contains(where: { $0.direct?.reply == true && $0.state == "confirmed" })
+            }) == true { await chat.refresh() }
+        }
+    }
+
+    private var followsThreads: Bool {
+        if chat.tab == .threads, case .route = chat.threadPath.last { return false }
+        if chat.tab == .lead && !showsDirectCard { return false }
+        return phase == .active && chat.tab != .roadmap && appState.macFeatures?.contains(DirectChat.liveFeature) == true
+    }
+
+    private var showsDirectCard: Bool {
+        chat.chat?.messages.contains { $0.cards.contains { $0.direct?.threadId != nil } } == true
+    }
+
+    private var leadTaskTicket: String? {
+        guard phase == .active, !appState.isOffline, chat.tab == .lead,
+              chat.chat?.messages.contains(where: { $0.cards.contains(where: { $0.task != nil }) }) == true else { return nil }
+        return "\(chat.thread.key)-\(appState.liveWorkTick)-\(appState.refreshTick)"
+    }
+
+    private var listTicket: String? {
+        guard phase == .active, !appState.isOffline, chat.tab != .roadmap, chat.tab != .lead || showsDirectCard,
+              chat.tab != .threads || chat.threadPath.isEmpty else { return nil }
+        return "\(chat.tab.rawValue)-\(appState.liveThreadsTick)-\(appState.refreshTick)-\(chat.reloadThreads)-\(appState.macFeatures?.contains(DirectChat.feature) == true)"
     }
 }
 
-/// Counts are information, not alarms: the tab bar's badges are a quiet gray instead of the system red. The bar's own
-/// appearance is copied first so its material is untouched.
-private struct QuietTabBadges: UIViewControllerRepresentable {
+/// Animate only the content container. UIKit still owns selection, the highlight, the back gesture and badges.
+private struct TabAppearance: UIViewControllerRepresentable {
+    let tab: RootTab
+    let reduceMotion: Bool
     func makeUIViewController(context: Context) -> Controller { Controller() }
-    func updateUIViewController(_ controller: Controller, context: Context) {}
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.update(tab, reduced: reduceMotion)
+    }
 
     final class Controller: UIViewController {
+        private var previous: RootTab?
+
+        func update(_ tab: RootTab, reduced: Bool) {
+            defer { previous = tab }
+            guard let previous, previous != tab, previous == .threads || tab == .threads,
+                  let tabs = tabBarController ?? findTabs(),
+                  var container = tabs.selectedViewController?.viewIfLoaded,
+                  container.window != nil else { return }
+            // Individual tab wrappers come and go. Slide their shared parent, leaving the system bar still.
+            while let parent = container.superview, parent !== tabs.view, !tabs.tabBar.isDescendant(of: parent) {
+                container = parent
+            }
+            let slide = CATransition()
+            slide.type = reduced ? .fade : .push
+            if !reduced {
+                let movingRight = tab == .roadmap || (tab == .threads && previous != .roadmap)
+                slide.subtype = movingRight ? .fromRight : .fromLeft
+            }
+            slide.duration = reduced ? 0.16 : 0.30
+            slide.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            container.layer.add(slide, forKey: "threadTransition")
+        }
+
         override func viewDidAppear(_ animated: Bool) {
             super.viewDidAppear(animated)
             apply()
@@ -55,14 +132,14 @@ private struct QuietTabBadges: UIViewControllerRepresentable {
         }
 
         func apply() {
-            guard let bar = tabBarController?.tabBar ?? findTabBar() else { return }
+            guard let bar = (tabBarController ?? findTabs())?.tabBar else { return }
             bar.items?.forEach { $0.badgeColor = .systemGray2 }
         }
 
-        private func findTabBar() -> UITabBar? {
-            func search(_ controller: UIViewController?) -> UITabBar? {
+        private func findTabs() -> UITabBarController? {
+            func search(_ controller: UIViewController?) -> UITabBarController? {
                 guard let controller else { return nil }
-                if let tabs = controller as? UITabBarController { return tabs.tabBar }
+                if let tabs = controller as? UITabBarController { return tabs }
                 for child in controller.children { if let bar = search(child) { return bar } }
                 return search(controller.presentedViewController)
             }
@@ -84,8 +161,6 @@ struct LeadChatView: View {
     @State private var queueOrder: [Int] = []
     @State private var queueText: [Int: String] = [:]
     @State private var path: [Route] = []
-    @State private var directChats: [DirectChatSummary] = []
-    @State private var listFailure: String?
     private var supportsDirect: Bool { appState.macFeatures?.contains(DirectChat.feature) == true }
     @State private var diffOptions: [DiffRoute] = []
     @State private var showingFiles = false
@@ -157,11 +232,15 @@ struct LeadChatView: View {
             .toolbar {
                 if appState.supportsLists || supportsDirect {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button("Conversations", systemImage: "list.bullet") {
+                        Button {
                             dismissKeyboard()
                             showArchived = false
                             showConversations = true
+                        } label: {
+                            AgentFace(agent: "Lead", status: chat.chat?.busy == true ? .working : .fine, size: 38, badge: false)
+                                .frame(width: 44, height: 44)
                         }
+                        .accessibilityLabel("Conversations")
                     }
                 }
                 if chat.handoffURL != nil {
@@ -214,25 +293,7 @@ struct LeadChatView: View {
                     .id(appState.chatScope)
             }
             .navigationDestination(for: Route.self) { route in
-                switch route {
-                case .task(let id): TaskDetailView(appState: appState, taskId: id)
-                case .diff(let diff): DiffFileView(appState: appState, route: diff)
-                case .terminals(let project):
-                    TerminalsListView(store: appState.phoneTerminals, initialProjectName: project)
-                case .taskTerminal(let target):
-                    TaskTerminalsView(
-                        store: appState.phoneTerminals,
-                        taskID: target.taskID,
-                        taskTitle: target.taskTitle,
-                        projectName: target.projectName,
-                        runNumber: target.runNumber,
-                        commitShort: target.commitShort,
-                        commitFull: target.commitFull,
-                        commitIsResult: target.commitIsResult
-                    )
-                case .terminalSession(let id, let direction):
-                    InteractiveTerminalScreen(store: appState.phoneTerminals, sessionID: id, direction: direction)
-                }
+                RouteScreen(appState: appState, route: route)
             }
         }
     }
@@ -338,9 +399,12 @@ struct LeadChatView: View {
         .alert("Terminal unavailable", isPresented: $terminalUnavailable) {
             Button("View terminals") { path.append(.terminals(project: terminalProjectName)) }
         }
+        .task(id: "\(chat.thread.key)-\(chat.tab.rawValue)-\(appState.liveWorkTick)-\(appState.refreshTick)") {
+            guard chat.tab == .lead else { return }
+            if let task = chat.thread.taskId { await appState.loadSteps(task, quiet: true) }
+        }
         .task(id: chat.thread) {
             guard appState.supportsPhoneTerminals else { return }
-            if let task = chat.thread.taskId { await appState.loadSteps(task, quiet: true) }
             if appState.phoneTerminals.activeSurface == nil { await appState.phoneTerminals.refresh() }
         }
         .onChange(of: SystemRouter.shared.generation) { _, _ in
@@ -349,7 +413,7 @@ struct LeadChatView: View {
                 showThreads = false
             }
         }
-        .onChange(of: appState.chatScope) { _, _ in configureLead = false; chat.direct.openLead(); directChats = []; listFailure = nil }
+        .onChange(of: appState.chatScope) { _, _ in configureLead = false; chat.direct.openLead() }
         .onChange(of: showOpenOnMac) { _, showing in if !showing { macDestination = nil } }
         .onChange(of: chat.thread) { _, _ in
             if !path.isEmpty { path = [] }
@@ -561,7 +625,7 @@ struct LeadChatView: View {
                     .listRowBackground(Color.clear)
                     .listRowInsets(EdgeInsets())
                 }
-                if choices.isEmpty && (showArchived || (directChats.isEmpty && listFailure == nil)) {
+                if choices.isEmpty {
                     Section {
                         ContentUnavailableView(showArchived ? "Nothing archived" : "No conversations", systemImage: "bubble.left.and.bubble.right")
                             .listRowBackground(Color.clear)
@@ -575,26 +639,14 @@ struct LeadChatView: View {
                         }
                     }
                 }
-                if supportsDirect && !showArchived && (!directChats.isEmpty || listFailure != nil) {
+                if !chat.usesTabs && supportsDirect && !showArchived {
                     Section("Direct chats") {
-                        ForEach(directChats) { item in
-                            Button {
-                                showConversations = false
-                                chat.direct.id = item.id
-                            } label: {
-                                VStack(alignment: .leading) {
-                                    Text(item.title).lineLimit(2)
-                                    Text("\(item.agent) · \(item.project)").font(.footnote).foregroundStyle(.secondary)
-                                }
-                                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .themedRowSurface()
+                        ForEach(chat.directList ?? []) { item in
+                            Button(item.title) { showConversations = false; chat.direct.id = item.id }
                         }
-                        if let listFailure {
-                            Text(listFailure)
-                            Button("Try again") { Task { await loadDirectChats() } }
+                        if let error = chat.directFailure {
+                            Text(error)
+                            Button("Try again") { Task { await chat.readDirectList() } }
                         }
                     }
                 }
@@ -606,24 +658,9 @@ struct LeadChatView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { showConversations = false } }
             .task { await appState.loadLists() }
-            .task(id: appState.chatScope) { await loadDirectChats() }
+            .task(id: appState.chatScope) { if !chat.usesTabs { await chat.readDirectList() } }
         }
         .themedSheetBackground()
-    }
-
-    private func loadDirectChats() async {
-        let scope = appState.chatScope
-        directChats = []
-        listFailure = nil
-        guard supportsDirect else { return }
-        do {
-            let list = try await appState.chatFetch(scope: scope) { try await $0.directList() }
-            if appState.chatScope == scope { directChats = list }
-        } catch {
-            if !Task.isCancelled, appState.chatScope == scope, !["not_allowed", "not_approver"].contains((error as? CompanionRPCError)?.code ?? "") {
-                listFailure = loadFailureMessage(error)
-            }
-        }
     }
 
     private func conversationRow(_ choice: ThreadChoice) -> some View {
@@ -803,7 +840,10 @@ struct LeadChatView: View {
                         ChatMessageRow(
                             item: item,
                             leadName: chat.chat?.leadName ?? "Lead",
-                            onOpenTask: { path = [.task($0)] },
+                            onOpenTask: { id in
+                                if chat.usesTabs { chat.openThread(.route(.task(id)), from: .lead) }
+                                else { path = [.task(id)] }
+                            },
                             onOpenOnMac: { task in handoffTask = task; showOpenOnMac = true },
                             taskLink: { appState.handoffURL(task: $0) },
                             onRetry: { chat.retry($0) },
@@ -814,7 +854,15 @@ struct LeadChatView: View {
                             onOpenAttachment: { open($0) },
                             canActOnCards: chat.canActOnCards && !chat.thread.isPast,
                             actingCards: chat.actingCards,
-                            onDirect: supportsDirect ? { chat.direct.id = $0 } : nil,
+                            onDirect: supportsDirect ? { id in
+                                if chat.usesTabs { chat.openThread(.direct(id), from: .lead) }
+                                else { chat.direct.id = id }
+                            } : nil,
+                            threads: chat.directList ?? [], offline: appState.isOffline,
+                            taskCard: { id in
+                                guard !appState.isOffline, let row = appState.row(id), row.kind == .running else { return nil }
+                                return ThreadCard(row, tile: appState.liveTile(for: id))
+                            },
                             onConfirmCard: { chat.confirmCard($0) },
                             onDismissCard: { chat.dismissCard($0) },
                             onApproveCard: { dismissKeyboard(); chat.approve($0) },
@@ -823,6 +871,9 @@ struct LeadChatView: View {
                             askedAt: { if case .message(let message) = item { return askedAt[message.id] } else { return nil } }()
                         )
                         .id(item.id)
+                    }
+                    if let task = chat.thread.taskId, let messages = appState.steps(task).value?.messages {
+                        TaskMessages(messages: messages)
                     }
                     if !chat.stale && (chat.live != nil || chat.chat?.busy == true) && chat.live?.done != true {
                         StreamingReply(snapshot: chat.live, leadName: chat.chat?.leadName ?? "Lead")
@@ -846,7 +897,7 @@ struct LeadChatView: View {
             // The keyboard (or a taller composer) covers more of the conversation: if the newest message was in view, it
             // stays in view above the composer.
             .modifier(KeepsEndInView { proxy.scrollTo(Self.bottomID, anchor: .bottom) })
-            .onAppear { DispatchQueue.main.async { proxy.scrollTo(Self.bottomID, anchor: .bottom) } }
+            .onAppear { if atBottom { DispatchQueue.main.async { proxy.scrollTo(Self.bottomID, anchor: .bottom) } } }
             #if DEBUG
             .onChange(of: chat.debugScrollTarget) { _, target in
                 if let target { proxy.scrollTo(target, anchor: .top) }

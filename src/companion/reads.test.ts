@@ -18,6 +18,7 @@ import type { StepCards } from "../contracts/engine-api.js";
 import { createDecisionServer, phoneReadsOf } from "../serve.js";
 import { archiveTaskFamily, openStore, type Store } from "../store.js";
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
+import { checkpointStates } from "./reads.js";
 import { activatePendingDevice, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
 import { budgetedStatJson, parseNumstat, storeEvidence } from "../evidence.js";
 import { MAX_LOGICAL_UNARY_RESPONSE_BYTES } from "./framing.js";
@@ -90,6 +91,36 @@ describe("the phone's reads, as its account", () => {
     expect(next.cards?.find(one => one.key === "approve")?.terms?.decision?.waiting).toEqual({ index: 2, total: 3 });
   });
 
+  test("only complete checkpoint states leave the Mac", () => {
+    const snapshot = (states: string[]) => JSON.stringify({ milestones: states.map(state => ({ state, id: "private", note: "/private/path" })) });
+    expect(checkpointStates(snapshot(["completed", "current", "pending"]))).toEqual(["completed", "in_progress", "pending"]);
+    for (const bad of ["{", snapshot(["current", "future"]), snapshot(Array(33).fill("pending"))]) expect(checkpointStates(bad)).toBeNull();
+  });
+
+  test("task receipts require this person's exact answer or verified note on the carrying run", async () => {
+    const ref = store.getRun(visibleRun)!.taskRef;
+    const get = () => reads.taskSteps(principal, { task: "t-mine" });
+    const stamp = T0.toISOString();
+    const decision = store.handle.prepare(`INSERT INTO decision (run,urgency,state,recap,question,options,recommendation,created_at,answered_at,answered_by,answered_via,choice)
+      VALUES (?,'blocking','answered','','Which total?',?,'a',?,?,'bea','phone','a')`)
+      .run(visibleRun, JSON.stringify([{ id: "a", label: "Subtract refunds", consequence: "", reversible: true }]), stamp, stamp).lastInsertRowid;
+    const insert = store.handle.prepare("INSERT INTO task_steer(task_ref,author,note,created_at,authorship_state) VALUES (?,?,?,?, 'verified')");
+    insert.run(ref,"bea","Check the footer",stamp);
+    insert.run(ref,"alex","Private note",stamp);
+    expect(await get()).toMatchObject({ messages: [{ receipt: "sent", answer: true }, { receipt: "sent", text: "Check the footer" }] });
+    const carrying = runOf(ref, "carrying");
+    store.handle.prepare("INSERT INTO run_decision (run,decision,choice) VALUES (?,?,'a')").run(carrying,decision);
+    store.handle.prepare("UPDATE task_steer SET attached_run=?,attached_at=? WHERE author='bea'").run(carrying,stamp);
+    store.recordRunActivity(carrying, "message", T0);
+    expect(await get()).toMatchObject({ messages: [{ receipt: "received" }, { receipt: "sent" }] });
+    store.settleSteerDelivered(carrying,T0);
+    expect(await get()).toMatchObject({ messages: [{ receipt: "received" }, { receipt: "received" }] });
+    store.handle.prepare("UPDATE run SET outcome='built', finished_at=? WHERE id=?").run(stamp,carrying);
+    expect(await get()).toMatchObject({ messages: [{ receipt: "used" }, { receipt: "used" }] });
+    store.handle.prepare("UPDATE decision SET answered_by='alex' WHERE id=?").run(decision);
+    expect(await get()).toMatchObject({ messages: [{ text: "Check the footer" }] });
+  });
+
   test("a project the account isn't admitted to answers exactly like a task or run that doesn't exist", async () => {
     const missingTask = await refusal(() => reads.taskSteps(principal, { task: "t-nowhere" }));
     expect(missingTask).toEqual({ code: "not_found", message: "No such task." });
@@ -119,6 +150,7 @@ describe("the phone's reads, as its account", () => {
     expect(rows.limits).toBeNull();
     const text = JSON.stringify(rows);
     expect(text).toContain("t-mine");
+    expect(rows).toMatchObject({ rows: expect.arrayContaining([expect.objectContaining({ id: "t-mine", threadAgent: "Claude", threadRun: visibleRun })]) });
     expect(text).not.toContain("t-hidden");
     expect(text).not.toContain(hidden);
   });
@@ -336,10 +368,10 @@ describe("workspace.events: the console's room stream for the phone", () => {
   });
 
   test("a task the phone can't have says gone for that room only: the rest of the stream opens and a later write still arrives", async () => {
-    const watch = listen(["workspace", "task:t-deleted", "task:t-hidden"]);
+    const watch = listen(["workspace", "task:t-deleted", "task:t-hidden", "threads"]);
     expect(watch.sub.ok).toBe(true);
     await watch.until(() => watch.records.some(one => one.k === "change" && one.room === "workspace"));
-    expect(watch.records.filter(one => one.k === "gone").map(one => one.room).sort((a, b) => String(a).localeCompare(String(b)))).toEqual(["task:t-deleted", "task:t-hidden"]);
+    expect(watch.records.filter(one => one.k === "gone").map(one => one.room).sort((a, b) => String(a).localeCompare(String(b)))).toEqual(["task:t-deleted", "task:t-hidden", "threads"]);
     const before = watch.records.length;
     store.createTask({ id: "t-later", title: "Later" }, new Date());
     await watch.until(() => watch.records.slice(before).some(one => one.k === "change" && one.room === "workspace"));

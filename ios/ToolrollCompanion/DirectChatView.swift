@@ -13,17 +13,24 @@ struct DirectChatView: View {
     @State private var writeError: String?
     @State private var busy = false
     @State private var revision = 0
+    @State private var focusRequest = 0
     @State private var atBottom = true
     @State private var newReply = false
     @State private var changes = false
     @State private var visible = false
 
-    private var active: Bool { visible && !changes && phase == .active && app.chatScope == scope && chat.tab == .lead }
+    private var active: Bool { visible && !changes && phase == .active && app.chatScope == scope && chat.tab == (chat.usesTabs ? .threads : .lead) }
     private var draft: String { chat.book.drafts["direct:" + id] ?? "" }
 
     var body: some View {
         Group {
-            if let snapshot {
+            if app.isOffline && snapshot == nil {
+                ContentUnavailableView {
+                    Label("Mac unreachable", systemImage: "wifi.slash")
+                } actions: {
+                    Button("Try again") { Task { _ = await app.reconnect(quiet: false) } }
+                }
+            } else if let snapshot {
                 conversation(snapshot)
             } else if let readError {
                 ContentUnavailableView {
@@ -49,8 +56,12 @@ struct DirectChatView: View {
             if let url = DirectChat.url(id, consoleUrl: app.consoleUrl) {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        Button("Copy link", systemImage: "link") { UIPasteboard.general.url = url }
-                    } label: { Image(systemName: "ellipsis") }
+                        Button("Copy Mac link", systemImage: "link") { UIPasteboard.general.url = url }
+                        Button("Copy iPhone link", systemImage: "iphone") { UIPasteboard.general.url = CompanionSystemRoute.direct(id).url }
+                    } label: {
+                        AgentFace(agent: snapshot?.chat.agent ?? "", status: snapshot?.chat.live?.status ?? .unknown, size: 34, badge: false)
+                            .frame(width: 44, height: 44)
+                    }
                     .accessibilityLabel("Chat options")
                 }
             }
@@ -58,7 +69,10 @@ struct DirectChatView: View {
         .composerBar {
             if let snapshot {
                 VStack(alignment: .leading, spacing: 4) {
-                    if let readError {
+                    if app.isOffline {
+                        Text("Mac unreachable. Your draft is saved.")
+                        Button("Try again") { Task { _ = await app.reconnect(quiet: false) } }.buttonStyle(CardTextButtonStyle())
+                    } else if let readError {
                         HStack {
                             Text(readError)
                             Button("Retry") { revision += 1 }.buttonStyle(CardTextButtonStyle())
@@ -67,8 +81,8 @@ struct DirectChatView: View {
                     if let writeError { Text(writeError).foregroundStyle(ToolrollTheme.danger) }
                     if !snapshot.chat.readOnly {
                         ChatComposer(text: Binding(get: { draft }, set: { chat.setDirectDraft($0, thread: id) }),
-                                     canSend: !busy && app.canRunActions, placeholder: snapshot.running ? "Queue a message" : "Message",
-                                     onStop: snapshot.running ? { write(nil) } : nil, stopping: snapshot.stopping,
+                                     canSend: !busy && app.canRunActions, placeholder: snapshot.running ? "Queue a message" : "Message \(snapshot.chat.agent)",
+                                     onStop: snapshot.running && snapshot.chat.live == nil ? { write(nil) } : nil, stopping: snapshot.stopping, focusRequest: focusRequest,
                                      onSend: { write(draft) })
                     }
                 }
@@ -79,11 +93,14 @@ struct DirectChatView: View {
         .navigationDestination(isPresented: $changes) { DirectChanges(app: app, id: id, scope: scope) }
         .onAppear { visible = true }
         .onDisappear { visible = false }
-        .task(id: active ? revision : nil) {
-            guard active else { return }
+        .task(id: active && !app.isOffline ? "\(revision)-\(app.liveThreadsTick)-\(app.refreshTick)-\(app.pushesThreads)" : nil) {
+            guard active && !app.isOffline else { return }
             do {
-                try await DirectChat.follow(visible: { active }, read: { version in
-                    try await app.chatFetch(scope: scope) { [id] in try await $0.directRead(id, version: version) }
+                try await DirectChat.follow(pushed: app.pushesThreads, visible: { active }, read: { version in
+                    let tag = version ?? (app.pushesThreads ? snapshot?.version : nil)
+                    let read = try await app.chatFetch(scope: scope) { [id] in try await $0.directRead(id, version: tag) }
+                    if active && !Task.isCancelled { readError = nil }
+                    return read
                 }, update: { snapshot = $0; readError = nil })
             } catch {
                 guard active, !Task.isCancelled else { return }
@@ -102,29 +119,47 @@ struct DirectChatView: View {
                     if value.earlier { Text("Earlier messages are on your Mac.").font(.footnote) }
                     if value.turns.isEmpty { Text("No messages yet.").foregroundStyle(ToolrollTheme.muted) }
                     ForEach(value.turns) { turn in
-                        row(turn.prompt, role: .operatorRole, number: turn.id)
-                        if !turn.reply.isEmpty { row(turn.reply, role: .assistant, number: turn.id) }
-                        if turn.truncated { Text("Part of this message is too long to show.").font(.footnote) }
-                        if let problem = turn.problem {
-                            Text(problem).foregroundStyle(ToolrollTheme.danger)
-                            if turn.retryable == true && !value.chat.readOnly {
-                                Button("Try again") { write(turn.prompt, retry: true) }
-                                    .buttonStyle(CardTextButtonStyle()).disabled(busy || !app.canRunActions)
+                        VStack(alignment: .trailing, spacing: 6) {
+                            if let origin = turn.origin {
+                                Text(origin).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
                             }
-                        } else if turn.status == "stopped" {
-                            Text("Stopped").font(.footnote).foregroundStyle(ToolrollTheme.muted)
-                        }
-                    }
-                    if value.running {
-                        Text(value.stopping ? "Stopping…" : value.activity ?? "Working…")
-                            .font(.footnote).foregroundStyle(ToolrollTheme.muted).lineLimit(1)
+                            row(turn.prompt, role: .operatorRole, number: turn.id)
+                            if let problem = turn.problem {
+                                Text(problem).font(.footnote).foregroundStyle(ToolrollTheme.danger)
+                                if turn.retryable == true && !value.chat.readOnly && turn.id == value.turns.last?.id && !value.held {
+                                    Button("Try again") { write(turn.prompt, retry: true) }
+                                        .buttonStyle(CardTextButtonStyle()).disabled(busy || !app.canRunActions || value.running || value.held)
+                                }
+                            } else if turn.receipt == nil && turn.status == "stopped" {
+                                Text("Stopped").font(.footnote)
+                            } else {
+                                MessageReceipt(state: turn.receipt, agent: turn.agent ?? value.chat.agent)
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .trailing)
+                        if !turn.reply.isEmpty { row(turn.reply, role: .assistant, number: turn.id, agent: turn.agent) }
+                        if turn.truncated { Text("Part of this message is too long to show.").font(.footnote) }
                     }
                     if let waiting = value.waiting {
-                        row(waiting, role: .operatorRole, number: -1, waiting: !value.held)
-                        if value.held {
-                            Text("\(value.holdReason ?? "This message wasn't sent.") It goes out with your next message.")
-                                .font(.footnote).foregroundStyle(ToolrollTheme.muted)
-                        }
+                        VStack(alignment: .trailing, spacing: 6) {
+                            if let origin = value.waitingOrigin {
+                                Text(origin).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
+                            }
+                            row(waiting, role: .operatorRole, number: -1)
+                            if value.held {
+                                Text("\(value.holdReason ?? "Message on hold.") It goes out with your next message.")
+                                    .font(.footnote).foregroundStyle(ToolrollTheme.muted)
+                                Button("Add a message") { focusRequest += 1 }.buttonStyle(CardTextButtonStyle())
+                            } else {
+                                MessageReceipt(state: "sent", agent: value.chat.agent)
+                                Text("Waiting for the current reply").font(.footnote).foregroundStyle(.secondary)
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                    if let live = value.chat.live {
+                        ThreadSteps(live: live, card: ThreadCard(value.chat), running: value.running && !value.chat.readOnly,
+                                    stopping: value.stopping, offline: app.isOffline, disabled: busy || !app.canRunActions) { write(nil) }
+                    } else if value.running {
+                        Text(value.stopping ? "Stopping…" : value.activity ?? "Working…").font(.footnote)
                     }
                     if value.chat.changed > 0 {
                         Button { changes = true } label: {
@@ -137,7 +172,7 @@ struct DirectChatView: View {
                     }
                     Color.clear.frame(height: 1).id("end")
                 }
-                .padding(.horizontal, 20).padding(.vertical, 8)
+                .padding(.horizontal, 16).padding(.vertical, 8)
                 .containerRelativeFrame(.horizontal)
             }
             .defaultScrollAnchor(.bottom)
@@ -156,15 +191,14 @@ struct DirectChatView: View {
         }
     }
 
-    private func row(_ text: String, role: ChatRole, number: Int, waiting: Bool = false) -> some View {
-        ChatMessageRow(item: .message(PhoneChatMessage(id: number, role: role, text: text, createdAt: "",
-                                                      delivery: waiting ? ChatDelivery(state: .waiting) : nil)),
-                       leadName: snapshot?.chat.agent ?? "", onOpenTask: { _ in }, onOpenOnMac: { _ in },
+    private func row(_ text: String, role: ChatRole, number: Int, agent: String? = nil) -> some View {
+        ChatMessageRow(item: .message(PhoneChatMessage(id: number, role: role, text: text, createdAt: "")),
+                       leadName: agent ?? snapshot?.chat.agent ?? "", onOpenTask: { _ in }, onOpenOnMac: { _ in },
                        onRetry: { _ in }, onEdit: { _ in }, onRemove: { _ in }, loader: chat.attachmentLoader)
     }
 
     private func write(_ message: String?, retry: Bool = false) {
-        guard !busy, active else { return }
+        guard !busy, active, scope == app.chatScope else { return }
         busy = true
         writeError = nil
         Task {

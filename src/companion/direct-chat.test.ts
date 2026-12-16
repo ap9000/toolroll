@@ -12,11 +12,12 @@ import { prepareSharedAction } from "../chat-actions.js";
 import { confirmLeadProposal, dismissLeadProposal } from "../lead-doors.js";
 import { verifyApproverStanding, type VerifiedApprover } from "../principal.js";
 import { withRemote } from "../remote-run.js";
+import { createDecisionServer, phoneReadsOf } from "../serve.js";
 import { addApprover } from "../scope.js";
 import { openStore, type Store } from "../store.js";
 import { createCompanionActions } from "./actions.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
-import { createCompanionDirectChat, type CompanionDirectChat } from "./direct-chat.js";
+import { createCompanionDirectChat, directThreadRoom, type CompanionDirectChat } from "./direct-chat.js";
 import { clearPasskeyLeases, setPasskeyApprovalWindowMinutes } from "./passkey-gate.js";
 import type { CompanionReadRuntime } from "./reads.js";
 import { activatePendingDevice, getDeviceIdempotency, loadOrCreateCompanionHostKeys, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
@@ -165,6 +166,7 @@ test("a refused host never records a successful start or returns its internal er
   await expect(call("start", card)).rejects.toMatchObject({ code: "refused" });
   const row = store.getLeadProposal(card.card)!;
   expect(row).toMatchObject({ state: "refused", outcome: { ok: false } });
+  expect(direct.card(phone, row)).not.toHaveProperty("receipt");
   expect(JSON.stringify(row.outcome)).not.toContain(repo);
 });
 
@@ -358,7 +360,7 @@ test("Stop during queued dispatch holds the reply and its Lead card", async () =
     expect(room.fingerprint()).not.toBe(before);
     const card = direct.card(phone, store.getLeadProposal(reply.card)!);
     expect(card?.queued).not.toBe(true);
-    expect(card).toMatchObject({ threadId, held: true, problem: expect.stringMatching(/stopped/i) });
+    expect(card).toMatchObject({ threadId, receipt: "held", held: true, problem: expect.stringMatching(/stopped/i) });
     expect(await call("read", { threadId })).toMatchObject({ running: false, waiting: "Check refunds", held: true, holdReason: card?.problem });
     expect(chat.chatRead(phone, { thread: { kind: "lead" } })).toMatchObject({
       messages: expect.arrayContaining([expect.objectContaining({ cards: [expect.objectContaining({
@@ -435,4 +437,87 @@ test("a web card never stays on Confirming: a restart or a crash in the host fre
   revokePairedDeviceRecord(store.handle, phone.deviceId, now);
   settleInterruptedDirectCards(store, now);
   expect(store.getLeadProposal(third.card)).toMatchObject({ state: "pending", resolvedBy: null, resolvedAt: null, outcome: null });
+});
+
+test("the owner’s room wakes on agent output without streaming any chat content", async () => {
+  await unlock();
+  const { threadId } = await call("start", draft());
+  const server = createDecisionServer({ store, evidenceRoot: mkTempDir(dirs), repos: [repo], clock: () => now });
+  const records: unknown[] = [];
+  const watch = phoneReadsOf(server)!.workspaceEvents!(phone, { rooms: ["threads"] }, raw => records.push(JSON.parse(raw.toString("utf8"))), () => {});
+  try {
+    expect(watch.ok).toBe(true);
+    const change = { k: "change", room: "threads" };
+    await vi.waitFor(() => expect(records).toEqual([change]));
+    const first = host.getThread("alex", String(threadId))!.turns[0]!;
+    writeDirectChatLogFixture(first.logPath, ['{"type":"item.completed","item":{"type":"agent_message","text":"Private chat text"}}']);
+    host.drainRunningTurnLogs();
+    await vi.waitFor(() => expect(records).toEqual([change, change]));
+  } finally {
+    if (watch.ok) watch.unsubscribe();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+test("a single turn can carry both a phone message and a Lead proposal", async () => {
+  await unlock();
+  const { threadId } = await call("start", draft());
+  await call("send", { threadId, message: "Check returns", idempotencyKey: key(20) });
+  const reply = draft("Compare totals", String(threadId));
+  await call("start", reply);
+  const origin = "You, directly and through Lead";
+  expect(await call("read", { threadId })).toMatchObject({ waitingOrigin: origin });
+  const first = host.getThread("alex", String(threadId))!.turns[0]!;
+  writeDirectChatLogFixture(first.logPath, ['{"type":"turn.completed"}']);
+  custody.kill(fakePid(201));
+  host.reconcileRunningTurns();
+  await host.drainPendingCleanups();
+  expect(await call("read", { threadId })).toMatchObject({ turns: [{ origin: "From Lead" }, { origin, receipt: "sent" }] });
+});
+
+test("only an agent signal advances a receipt, and only its own turn can finish it", async () => {
+  await unlock();
+  const { threadId } = await call("start", draft());
+  const room = directThreadRoom(runtime(), phone)!;
+  const before = room.fingerprint();
+  const reply = draft("Check refunds", String(threadId));
+  await call("start", reply);
+  const shown = () => direct.card(phone, store.getLeadProposal(reply.card)!);
+  expect(shown()).toMatchObject({ queued: true, receipt: "sent" });
+  const first = host.getThread("alex", String(threadId))!.turns[0]!;
+  writeDirectChatLogFixture(first.logPath, ['{"type":"turn.completed"}']);
+  custody.kill(fakePid(201));
+  host.reconcileRunningTurns();
+  await host.drainPendingCleanups();
+  expect(shown()).toMatchObject({ receipt: "sent" });
+  const second = host.getThread("alex", String(threadId))!.turns[1]!;
+  const prior = await call("read", { threadId });
+  expect(prior).toMatchObject({ turns: [{ origin: "From Lead", receipt: "used" }, { origin: "You, through Lead", receipt: "sent" }] });
+  writeDirectChatLogFixture(second.logPath, [JSON.stringify({ type: "item.updated", item: { type: "todo_list", items: [
+    { text: "Check refunds", completed: true }, { text: "cat /private/notes", completed: false },
+  ] } }), JSON.stringify({ type: "item.started", item: { type: "mcp_tool_call", tool: "printenv SECRET_KEY" } })]);
+  host.drainRunningTurnLogs();
+  expect(room.fingerprint()).not.toBe(before);
+  expect(shown()).toMatchObject({ receipt: "received" });
+  const list = await call("list");
+  expect(list).toMatchObject({ chats: [{ live: { activity: "Using a tool", steps: [
+    { state: "completed", title: "Check refunds" }, { state: "pending", title: null },
+  ] } }] });
+  expect(JSON.stringify(list)).not.toMatch(/printenv|private|SECRET_KEY/);
+  expect(await call("read", { threadId, version: prior["version"] })).toMatchObject({ turns: [{}, { receipt: "received" }] });
+  for (const [status, receipt] of [["failed", "failed"], ["interrupted", "failed"], ["stopped", "stopped"], ["completed", "used"]] as const) {
+    store.handle.prepare("UPDATE direct_chat_turn SET status=? WHERE id=?").run(status, second.id);
+    expect(shown()).toMatchObject({ receipt });
+    expect(await call("read", { threadId })).toMatchObject({ turns: [{}, { receipt }] });
+  }
+  visible = false;
+  expect(await call("list")).toEqual({ chats: [] });
+  expect(shown()?.threadId).toBeUndefined();
+  const hidden = room.fingerprint();
+  store.handle.prepare("UPDATE direct_chat_turn SET byte_offset=byte_offset+1").run();
+  expect(room.fingerprint()).toBe(hidden);
+  expect(directThreadRoom(runtime(), { ...phone, accountName: "other" })).toBeNull();
+  revokePairedDeviceRecord(store.handle, phone.deviceId, now);
+  expect(room.valid()).toBe(false);
+  expect(room.fingerprint()).toBeNull();
 });

@@ -107,6 +107,15 @@ pub mod marks {
     pub const FAILED: super::Mark = super::Mark { word: "Failed", sf: "exclamationmark.triangle", web: "status-error", tui: "✗", role: super::Role::Failed, filled: true };
     pub const RUNNING: super::Mark = super::Mark { word: "Running", sf: "ellipsis", web: "status-working", tui: "◐◓◑◒", role: super::Role::Running, filled: true };
 }
+pub mod phone {
+    pub const FOR_YOU: &str = "For you";
+    pub const LEAD: &str = "Lead";
+    pub const THREADS: &str = "Threads";
+    pub const ROADMAP: &str = "Roadmap";
+    pub const WAITING: &str = "Waiting for you";
+    pub const BUSY: &str = "Busy";
+    pub const FINISHED: &str = "Finished";
+}
 pub mod groups {
     pub const BLOCKED: &str = "Blocked";
     pub const YOU: &str = "Needs you";

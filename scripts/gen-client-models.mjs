@@ -1382,6 +1382,7 @@ function generateSwift(contract, schemas, ir) {
 
     // Companion reads enrich these rows after engine projection (companion/reads.ts).
     // Preserve the phone-only fields when regenerating the shared models.
+    if (fullName === "WorkRow") lines.push(`${indent}    public var threadAgent: String?`, `${indent}    public var threadRun: Int?`);
     if (fullName === "NeedRow" || fullName === "WorkRow") lines.push(`${indent}    public var familyStamp: String?`);
     if (fullName === "NeedRow") lines.push(`${indent}    public var restoreTask: String?`);
 

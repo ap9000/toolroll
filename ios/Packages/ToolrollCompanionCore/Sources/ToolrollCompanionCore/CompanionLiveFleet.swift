@@ -77,6 +77,9 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
     public let endedAt: String?
     public let why: String?
     public let stuckWhy: String?
+    public let stepStates: [String]?
+    public let signalAt: String?
+    public let activity: String?
     public let quietSince: String?
     public let local: Bool?
     public let parentRun: Int?
@@ -100,6 +103,9 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         endedAt: String? = nil,
         why: String? = nil,
         stuckWhy: String? = nil,
+        stepStates: [String]? = nil,
+        signalAt: String? = nil,
+        activity: String? = nil,
         quietSince: String? = nil,
         local: Bool? = nil,
         parentRun: Int? = nil,
@@ -122,6 +128,9 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         self.endedAt = endedAt
         self.why = why
         self.stuckWhy = stuckWhy
+        self.stepStates = stepStates
+        self.signalAt = signalAt
+        self.activity = activity
         self.quietSince = quietSince
         self.local = local
         self.parentRun = parentRun
@@ -129,6 +138,7 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
     }
 
     private enum CodingKeys: String, CodingKey {
+        case signalAt, activity, stepStates
         case runId, id, taskId, title, project, role, provider, agent, model, state, now
         case subagentCount, changedFiles, insertions, deletions
         case startedAt, endedAt, why, stuckWhy, quietSince, local, parentRun, taskHref
@@ -165,6 +175,9 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         endedAt = try c.decodeIfPresent(String.self, forKey: .endedAt)
         why = try c.decodeIfPresent(String.self, forKey: .why)
         stuckWhy = try c.decodeIfPresent(String.self, forKey: .stuckWhy)
+        stepStates = try c.decodeIfPresent([String].self, forKey: .stepStates)
+        activity = try c.decodeIfPresent(String.self, forKey: .activity)
+        signalAt = try c.decodeIfPresent(String.self, forKey: .signalAt)
         quietSince = try c.decodeIfPresent(String.self, forKey: .quietSince)
         local = try c.decodeIfPresent(Bool.self, forKey: .local)
         parentRun = try c.decodeIfPresent(Int.self, forKey: .parentRun)
@@ -190,6 +203,9 @@ public struct LiveFleetTile: Codable, Equatable, Hashable, Sendable, Identifiabl
         try c.encodeIfPresent(endedAt, forKey: .endedAt)
         try c.encodeIfPresent(why, forKey: .why)
         try c.encodeIfPresent(stuckWhy, forKey: .stuckWhy)
+        try c.encodeIfPresent(stepStates, forKey: .stepStates)
+        try c.encodeIfPresent(activity, forKey: .activity)
+        try c.encodeIfPresent(signalAt, forKey: .signalAt)
         try c.encodeIfPresent(quietSince, forKey: .quietSince)
         try c.encodeIfPresent(local, forKey: .local)
         try c.encodeIfPresent(parentRun, forKey: .parentRun)

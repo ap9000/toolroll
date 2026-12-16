@@ -4,6 +4,8 @@ import Foundation
 /// Every route only navigates: none approves, sends or changes anything, and each one lands behind the app's unlock
 /// cover when that is on.
 public enum CompanionSystemRoute: Equatable, Sendable {
+    case threads
+    case direct(String)
     case needsYou
     case running
     case task(String)
@@ -32,6 +34,10 @@ public enum CompanionSystemRoute: Equatable, Sendable {
         var c = URLComponents()
         c.scheme = Self.scheme
         switch self {
+        case .threads: c.host = "threads"
+        case .direct(let id):
+            c.host = "threads"
+            if Self.validChat(id) { c.path = "/" + id }
         case .needsYou: c.host = "needs-you"
         case .running: c.host = "running"
         case .task(let id):
@@ -62,6 +68,10 @@ public enum CompanionSystemRoute: Equatable, Sendable {
 
     /// The route for a `toolroll://` link, or nil. Strict: no query, credentials, port or fragment; a task link carries
     /// one safe id. A lead link never carries a draft (any app or web page can open a URL).
+    static func validChat(_ id: String) -> Bool {
+        id.utf8.count == 32 && id.range(of: "^[0-9a-f]{32}$", options: .regularExpression) != nil
+    }
+
     public init?(url: URL) {
         guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
               c.scheme?.lowercased() == Self.scheme,
@@ -70,6 +80,8 @@ public enum CompanionSystemRoute: Equatable, Sendable {
         else { return nil }
         let path = c.path
         switch host {
+        case "threads" where path.isEmpty || path == "/": self = .threads
+        case "threads" where path.hasPrefix("/") && Self.validChat(String(path.dropFirst())): self = .direct(String(path.dropFirst()))
         case "needs-you" where path.isEmpty || path == "/": self = .needsYou
         case "running" where path.isEmpty || path == "/": self = .running
         case "lead" where path.isEmpty || path == "/": self = .lead(draft: nil)

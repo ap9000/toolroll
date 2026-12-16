@@ -124,6 +124,15 @@ export const VOCABULARY = {
       "filled": true
     }
   },
+  "phone": {
+    "forYou": "For you",
+    "lead": "Lead",
+    "threads": "Threads",
+    "roadmap": "Roadmap",
+    "waiting": "Waiting for you",
+    "busy": "Busy",
+    "finished": "Finished"
+  },
   "groups": {
     "blocked": "Blocked",
     "you": "Needs you",

@@ -36,7 +36,7 @@ enum WorkWriteVerdict: Equatable {
         case CompanionRPCError.deadlineExceeded, CompanionRPCError.invalidResponse, "handler_error", "memory_limit", "outcome_unknown":
             return .ambiguous
         case "idempotency_key_conflict":
-            return .refused("This was already sent with different details. Check Work, then try again.")
+            return .refused("This was already sent with different details. Check For you, then try again.")
         default:
             return .refused(rpc.message.isEmpty ? "Your Mac didn't take this." : rpc.message)
         }

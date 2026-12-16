@@ -8,6 +8,7 @@ import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { TextDecoder } from "node:util";
+import { directPlan, type DirectStep } from "./direct-progress.js";
 import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider, type AcpProviderId } from "../acp-agents.js";
 import { plainAgentEnv } from "../agent-fence.js";
 import { resolveExecutable } from "../attest.js";
@@ -444,6 +445,7 @@ export type DirectChatStreamEvent =
   | { kind: "session_id"; sessionId: string } | { kind: "message_start" } | { kind: "text_delta"; delta: string }
   | { kind: "text_replace"; text: string } | { kind: "usage"; usage: Partial<DirectChatUsage>; cumulative?: boolean; sessionCost?: boolean }
   | { kind: "tool"; id: string; name: string; detail: string; status: DirectChatToolStatus } | { kind: "tool_status"; id: string; status: DirectChatToolStatus }
+  | { kind: "plan"; steps: DirectStep[] } | { kind: "started" }
   | { kind: "completed" } | { kind: "failed"; message: string };
 export type DirectChatNotification = { threadId: string; turnId: string | null; event: "turn" | "change" };
 
@@ -515,7 +517,9 @@ function parseClaudeJson(json: Record<string, unknown>): DirectChatStreamEvent[]
     for (const rawBlock of Array.isArray(msg["content"]) ? msg["content"] : []) {
       const b = objOrNull(rawBlock); if (!b) continue;
       if (b["type"] === "text" && nonEmptyStr(b["text"])) textParts.push(b["text"] as string);
-      else if (b["type"] === "tool_use") events.push({ kind: "tool", id: nonEmptyStr(b["id"]) ?? randomBytes(8).toString("hex"), name: typeof b["name"] === "string" ? b["name"] : "Tool", detail: summarizeToolInput(objOrNull(b["input"])), status: "running" });
+      if (b["type"] === "tool_use" && b["name"] === "TodoWrite" && json["parent_tool_use_id"] == null)
+        events.push({ kind: "plan", steps: directPlan(objOrNull(b["input"])?.["todos"]) });
+      if (b["type"] === "tool_use") events.push({ kind: "tool", id: nonEmptyStr(b["id"]) ?? randomBytes(8).toString("hex"), name: typeof b["name"] === "string" ? b["name"] : "Tool", detail: summarizeToolInput(objOrNull(b["input"])), status: "running" });
     }
     if (textParts.length > 0) events.push({ kind: "text_replace", text: sanitizeDisplay(textParts.join("\n")) });
     const u = objOrNull(msg["usage"]);
@@ -551,6 +555,9 @@ function parseClaudeJson(json: Record<string, unknown>): DirectChatStreamEvent[]
 }
 function parseCodexJson(json: Record<string, unknown>): DirectChatStreamEvent[] {
   const events: DirectChatStreamEvent[] = [], type = typeof json["type"] === "string" ? json["type"] : "", item = objOrNull(json["item"]);
+  if (type === "turn.started") events.push({ kind: "started" });
+  if ((type === "item.started" || type === "item.updated" || type === "item.completed") && item?.["type"] === "todo_list")
+    events.push({ kind: "plan", steps: directPlan(item["items"], true) });
   if (type === "thread.started" && nonEmptyStr(json["thread_id"])) events.push({ kind: "session_id", sessionId: json["thread_id"] as string });
   else if ((type === "item.completed" || type === "item.started") && item) {
     const it = typeof item["type"] === "string" ? item["type"] : "", id = nonEmptyStr(item["id"]) ?? randomBytes(8).toString("hex");
@@ -613,6 +620,7 @@ function parseAcpTurnJson(json: Record<string, unknown>): DirectChatStreamEvent[
   const kind = json["kind"], status = (v: unknown): DirectChatToolStatus => (v === "done" || v === "error" ? v : "running");
   const id = nonEmptyStr(json["id"]);
   switch (kind) {
+    case "plan": return [{ kind: "plan", steps: directPlan(json["entries"]) }];
     case "session": return id === null ? [] : [{ kind: "session_id", sessionId: id.slice(0, 256) }];
     case "message_start": return [{ kind: "message_start" }];
     case "text": return nonEmptyStr(json["delta"]) === null ? [] : [{ kind: "text_delta", delta: json["delta"] as string }];

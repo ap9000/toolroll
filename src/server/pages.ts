@@ -1630,8 +1630,14 @@ export function createPagesHandlers(runtime: ServerRuntime, work: WorkListDeps) 
     await visitList(ctx, built => respond(ctx.response, 200, "application/json", JSON.stringify(workRowsBodyOf(built))));
   }
 
-  function readWorkRows(ctx: HandlerContext): Promise<WorkRows | null> {
-    return visitList(ctx, workRowsBodyOf);
+  function readWorkRows(ctx: HandlerContext, threadRuns?: Map<string, number>): Promise<WorkRows | null> {
+    return visitList(ctx, built => {
+      const rows = workRowsBodyOf(built);
+      for (const item of built.rows?.metadata ?? []) {
+        if (item.threadRun != null) threadRuns?.set(item.rootId, item.threadRun);
+      }
+      return rows;
+    });
   }
 
   function workRowsBodyOf(built: WorkList): WorkRows {

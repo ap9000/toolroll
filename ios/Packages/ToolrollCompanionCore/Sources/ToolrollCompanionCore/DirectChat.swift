@@ -2,6 +2,9 @@ import CryptoKit
 import Foundation
 
 public struct DirectCard: Codable, Equatable, Sendable {
+    public let receipt: String?
+    public let message: String?
+    public let agent: String?
     public let reply: Bool
     public let queued: Bool?
     public let held: Bool?
@@ -16,10 +19,14 @@ public struct DirectChatSummary: Decodable, Identifiable, Sendable {
     public let project: String
     public let changed: Int
     public let readOnly: Bool
+    public let live: ThreadLive?
 }
 
 public struct DirectTurn: Decodable, Sendable, Identifiable {
     public let id: Int
+    public let agent: String?
+    public let origin: String?
+    public let receipt: String?
     public let prompt: String
     public let reply: String
     public let problem: String?
@@ -34,6 +41,7 @@ public struct DirectSnapshot: Decodable, Sendable {
     public let running: Bool
     public let stopping: Bool
     public let activity: String?
+    public let waitingOrigin: String?
     public let waiting: String?
     public let held: Bool
     public let holdReason: String?
@@ -63,6 +71,7 @@ public struct DirectDiff: Decodable, Sendable {
 }
 
 public enum DirectChat {
+    public static let liveFeature = "threads.live.v1"
     public static let feature = "chat.direct.v1"
 
     /// A navigation choice supersedes any start still waiting for the Mac.
@@ -85,7 +94,7 @@ public enum DirectChat {
     }
 
     @MainActor
-    public static func follow(visible: () -> Bool, read: (String?) async throws -> DirectRead,
+    public static func follow(pushed: Bool = false, visible: () -> Bool, read: (String?) async throws -> DirectRead,
                               update: (DirectSnapshot) -> Void,
                               wait: () async throws -> Void = { try await Task.sleep(for: .seconds(1)) }) async throws {
         var current: DirectSnapshot?
@@ -107,7 +116,7 @@ public enum DirectChat {
                 current = next
                 update(next)
             }
-            guard current?.running == true else { return }
+            guard !pushed, current?.running == true else { return }
             try await wait()
         }
     }

@@ -111,6 +111,15 @@ struct TaskDetailView: View {
                         StaleDataBanner(lastUpdated: appState.lastUpdated)
                     }
 
+                    if let run = steps.value?.liveRun, let tile = appState.threadTile(run: run), tile.isActive {
+                        if let states = tile.stepStates, !states.isEmpty {
+                            ReportedSteps(steps: states.map { ThreadStep(title: nil, state: $0) }, active: !appState.isOffline)
+                        }
+                        if let start = RelativeTime.date(tile.startedAt) {
+                            Text("Started \(start, style: .relative) ago").font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                    if let messages = steps.value?.messages { TaskMessages(messages: messages) }
                     bodyContent
                     if !pinTaskActions && sendBackTarget == nil && !writingRetry { dock(proxy: proxy) }
                 }
@@ -159,7 +168,7 @@ struct TaskDetailView: View {
         .discardingLinks()
         .navigationTitle(headerMeta)
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden, for: .tabBar)
+        .toolbar(appState.leadChat.tab == .threads ? .visible : .hidden, for: .tabBar)
         .toolbar {
             if handoffURL != nil {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -171,6 +180,7 @@ struct TaskDetailView: View {
         }
         .task(id: "\(taskId)#\(appState.refreshTick)") {
             await appState.loadTask(taskId)
+            if steps.value?.liveRun != nil { await appState.loadLiveFleet() }
             if appState.passkeyStatus == nil {
                 await appState.refreshPasskeyStatus()
             }

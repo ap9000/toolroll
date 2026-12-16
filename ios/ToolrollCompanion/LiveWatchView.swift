@@ -589,7 +589,7 @@ struct LiveWatchView: View {
         do {
             _ = try await appState.steerTask(taskId: taskId, run: run, note: note)
             steerDraft = ""
-            steerFeedback = (appState.usesDemoData ? "Demo note recorded." : "Delivered to run #\(run).", false)
+            steerFeedback = (appState.usesDemoData ? "Demo note recorded." : "Sent to your Mac", false)
         } catch {
             steerFeedback = ((error as? CompanionRPCError)?.message ?? loadFailureMessage(error), true)
         }

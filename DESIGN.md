@@ -16,15 +16,23 @@ This is the design contract for Mac, iPhone, web and the Rust ratatui TUI. See [
 
 | Destination | Contents | Desktop route | Phone and terminal |
 |---|---|---|---|
-| Home | Needs you, Working, Done, then Roadmap and Archive | `/`, `/roadmap`, `/archive` | Home tab and the default list pane |
-| Library | Pages, Decks, Canvases, Reports, References, Files. Filter by project, kind, author, state or update time. | `/library` | Library tab and a searchable list with Open in editor |
-| Chat | Lead, team, direct and run threads | `/chat`, with `/term` for the terminal view | Chat tab and thread pane |
-| Agents | Fleet, flows, schedules and project model choices | `/agents`, `/agents/live`, `/flows` | Agents tab and live fleet |
+| Home | Needs you, Working, Done, then Roadmap and Archive | `/`, `/roadmap`, `/archive` | For you on iPhone and the default terminal list pane |
+| Library | Pages, Decks, Canvases, Reports, References, Files. Filter by project, kind, author, state or update time. | `/library` | Searchable terminal list with Open in editor |
+| Chat | Lead, team, direct and run threads | `/chat`, with `/term` for the terminal view | Lead and Threads on iPhone and the terminal thread pane |
+| Agents | Fleet, flows, schedules and project model choices | `/agents`, `/agents/live`, `/flows` | Threads on iPhone and the terminal live fleet |
 | Settings | General, Projects, Agents and models, Computers, Integrations, People, Approvals, Notifications, Appearance, About | Settings scene or `/settings/*` | Toolbar sheet and palette command |
 
 **Projects filter Home, Library and Chat.** Put the filter in the desktop sidebar and the phone title menu. Manage projects from Settings or the command palette. Chat is the destination. A thread is one conversation. Chat and Terminal show the same thread and preserve its identity when switching views.
 
-Mac and iPad use a split view. Desktop web follows the Mac. On iPhone and narrow web, keep a stack for each of Home, Library, Chat and Agents, give Search a tab for the palette, and open Settings from the toolbar. In the TUI use a list, a thread and an optional inspector. Ink classic remains the screen-reader fallback.
+Mac and iPad use a split view. Desktop web follows the Mac. On narrow web, keep a stack for each of Home, Library, Chat and Agents, give Search a tab for the palette, and open Settings from the toolbar. In the TUI use a list, a thread and an optional inspector. Ink classic remains the screen-reader fallback.
+
+### iPhone tabs
+
+Use the system tab bar in this order — **For you**, **Lead**, **Threads**, **Roadmap**. For you keeps decisions first, the count of items needing attention, the task filters and Settings. Lead keeps its conversation and draft. Threads groups Direct Chats and agent tasks under **Waiting for you**, **Busy** and **Finished**.
+
+A thread card is one button. The face, status in words and last signal stay together in all three places. Show a segmented bar only for reported steps. Keep untrusted tool details off the card. An answer is sent when the Mac accepts it, received when its turn reaches the agent and used when that turn finishes successfully.
+
+Opening a thread moves the system selection to Threads. Back names the source tab and restores it, as does the edge swipe. Returning to Threads keeps the open thread. Select Threads again for the list. Cross-fade with Reduce Motion.
 
 ### Shared keyboard model — target, rebinds land with Home
 
