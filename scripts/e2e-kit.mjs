@@ -423,7 +423,7 @@ export async function world(name, { seed, env = {}, groups = null } = {}) {
   const realChosen = journeys === "real" ? realSelection(only) : null;
   // Marked, and removed at exit however the run ends (--keep keeps it): scripts/suite-lifecycle.mjs.
   const root = realpathSync(makeTempRoot(`so-${name}-e2e-`, { keep: flag("--keep") }));
-  const out = resolve(option("--output", join(here, "output/e2e", `${name}-${new Date().toISOString().replace(/[:.]/g, "-")}`)));
+  const out = resolve(option("--output", join(here, group === "watch" ? "evidence" : "output/e2e", `${name}-${new Date().toISOString().replace(/[:.]/g, "-")}`)));
   mkdirSync(out, { recursive: true });
   const repo = join(root, "shop"), state = join(root, "state"), db = join(state, "orders.db");
   mkdirSync(repo); mkdirSync(state);

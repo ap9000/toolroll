@@ -427,6 +427,27 @@ describe("the scripted provider", () => {
     return { live, events, closed, exited, paused: () => paused };
   };
 
+  test("builder streams steps, nested results and status before handoff", async () => {
+    const provider = make();
+    provider.add("j", { role: "builder", answer: { stream: [
+      { say: "Checking" }, { tool: "TodoWrite", input: { todos: [] } },
+      { helper: { desc: "Check timer", result: "Timer inspected", stream: [{ tool: "Bash", input: { command: "date" }, result: "failed", ok: false }], ok: true } },
+      { status: '{"status":"working"}' },
+    ] } });
+    const done = "STANDING-ORDERS-DONE-4444444444444444.json";
+    const status = "STANDING-ORDERS-STATUS-4444444444444444.jsonl";
+    const run = liveBuild(provider.shims.claude!, dir!, done);
+    run.live.begin(`Check timer\n- write ONE file named exactly ${done} in the worktree root:\nAppend to ${status}`);
+    expect(await run.exited).toBe(0);
+    const nested = run.events.filter(event => event["parent_tool_use_id"]);
+    expect(nested.map(event => event["type"])).toEqual(["assistant", "user"]);
+    expect(nested[0]?.["parent_tool_use_id"]).toBe(nested[1]?.["parent_tool_use_id"]);
+    expect(JSON.stringify(run.events)).toContain("Timer inspected");
+    expect(JSON.stringify(nested[1])).toContain('"is_error":true');
+    expect(readFileSync(join(dir!, status), "utf8")).toBe('{"status":"working"}\n');
+    expect(parseHandoff(readFileSync(join(dir!, done), "utf8")).ok).toBe(true);
+  });
+
   test("live input (a build's stream-json stdin): the brief is the first frame, the turn ends with a result, and the process exits once Toolroll closes stdin", async () => {
     const provider = make();
     provider.add("j", { role: "builder", when: [/subtract/], answer: { files: { "src/math.js": "export const subtract = (a, b) => a - b;\n" }, conclusion: "Added subtract." } });
