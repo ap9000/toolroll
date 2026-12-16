@@ -30,6 +30,7 @@ import { resultDiffContextOf, resultDiffFileOf, resultDiffOf, runDiffContextOf, 
 import { lastErrorLineOf } from "../workspace-projection.js";
 import { deviceActors, EngineError, liveWindowOf, onlyKeys, refuse, resultRunOf, stringOf, TASK_ID } from "../engine-service.js";
 import { DIFF_CONTEXT_MAX } from "../contracts/engine-api.js";
+import { wasInterrupted } from "../run-ending.js";
 import { revisionSourceOf } from "../result-review.js";
 import { boundedContext, phoneDiffPart } from "./diff-parts.js";
 import { readChildWindow } from "../live-children-read.js";
@@ -86,9 +87,11 @@ export function checkpointStates(raw: unknown): string[] | null {
   } catch { return null; }
 }
 
-function taskReceipt(outcome: unknown, reached: boolean) {
+function taskReceipt(run: Record<string, unknown> | undefined, reached: boolean) {
+  const outcome = run?.["outcome"];
+  if (run && wasInterrupted({ outcome: outcome as string | null, reason: run["reason"] as string | null })) return "stopped";
   if (outcome === "built" || outcome === "no-change") return "used";
-  if (outcome === "failed" || outcome === "interrupted" || outcome === "refused") return "failed";
+  if (outcome === "failed" || outcome === "refused") return "failed";
   return reached ? "received" : "sent";
 }
 
@@ -442,22 +445,22 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         const answer = decisions.find(d => d.answeredBy === principal.accountName && d.choice !== null && d.supersededReason === null);
         const label = answer?.options.find(o => o.id === answer.choice)?.label;
         if (answer && label) {
-          const attempt = store.handle.prepare(`SELECT r.provider, r.outcome, a.at AS signal FROM run_decision d
+          const attempt = store.handle.prepare(`SELECT r.provider, r.outcome, r.reason, a.at AS signal FROM run_decision d
             JOIN run r ON r.id=d.run LEFT JOIN run_activity a ON a.run=r.id
             WHERE d.decision=? AND d.choice=? AND d.note IS ? AND r.task_ref=? ORDER BY r.id DESC LIMIT 1`)
             .get(answer.id, answer.choice, answer.note, ref);
           const provider = attempt?.["provider"] ?? store.getRun(answer.run)?.provider;
           messages.push({ answer: true, text: phoneChatText([label, answer.note].filter(Boolean).join("\n"), 500),
             agent: isDirectChatProvider(provider) ? directChatProviderLabel(provider) : null,
-            receipt: taskReceipt(attempt?.["outcome"], !!attempt?.["signal"]) });
+            receipt: taskReceipt(attempt, !!attempt?.["signal"]) });
         }
-        const note = store.handle.prepare(`SELECT s.note, s.delivered_at, r.outcome, r.provider FROM task_steer s
+        const note = store.handle.prepare(`SELECT s.note, s.delivered_at, r.outcome, r.reason, r.provider FROM task_steer s
           LEFT JOIN run r ON r.id=s.attached_run AND r.task_ref=s.task_ref
           WHERE s.task_ref=? AND s.author=? AND s.authorship_state='verified' AND s.superseded_at IS NULL
           ORDER BY s.id DESC LIMIT 1`).get(ref, principal.accountName);
         if (note) messages.push({ answer: false, text: phoneChatText(String(note["note"]), 500),
           agent: isDirectChatProvider(note["provider"]) ? directChatProviderLabel(note["provider"]) : null,
-          receipt: note["delivered_at"] ? taskReceipt(note["outcome"], true) : "sent" });
+          receipt: note["delivered_at"] ? taskReceipt(note, true) : "sent" });
       }
       // Live steering availability for the current running attempt (display only; task.steer re-proves it).
       const steer = cards.liveRun === null ? null : (() => {

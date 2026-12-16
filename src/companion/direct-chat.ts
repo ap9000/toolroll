@@ -1,4 +1,4 @@
-import { currentActor } from "../actor.js";
+import { currentActor, withActor } from "../actor.js";
 import { directChatProviderLabel, isDirectChatProvider, type DirectChatHost, type DirectChatThreadRow } from "../agent-thread/direct-host.js";
 import { currentDirectCard, sharedActionPayload } from "../chat-actions.js";
 import { publicChatBody, publicChatText } from "../chat-display.js";
@@ -52,6 +52,10 @@ function directAccess(runtime: Runtime) {
   function admit(p: Phone) {
     if (p.kind !== "paired-device" || p.requestFromThisComputer !== false || currentActor()?.lead || currentActor()?.grok || activeRemote() !== null)
       refuse("not_allowed", "Use your paired iPhone.");
+    return standing(p);
+  }
+  // The phone's own right to these chats, whoever's work happens to be running.
+  function standing(p: Phone) {
     gate.admit(p);
     const who = gate.approver(p, "An approver account is required.");
     // Fast mode also requires this live solo owner, even when explicitly selected (owner-mode.ts).
@@ -62,15 +66,17 @@ function directAccess(runtime: Runtime) {
   }
   const canSee = (p: Phone, repo: string) => gate.canSee(p, repo) && gate.as(p, () => runtime.managedRepos().includes(repo));
   const visibleRepos = (p: Phone) => new Set(gate.as(p, () => runtime.managedRepos()).filter(repo => gate.canSee(p, repo)));
-  return { admit, canSee, visibleRepos };
+  return { admit, standing, canSee, visibleRepos };
 }
 
 // No content crosses workspace.events. A change wakes the visible reader, which proves access again.
 export function directThreadRoom(runtime: Runtime, p: Phone) {
-  const { admit, visibleRepos } = directAccess(runtime);
-  const valid = () => { try { admit(p); return true; } catch { return false; } };
-  if (!valid()) return null;
-  return { key: JSON.stringify(["threads", p.deviceId]), valid, fingerprint: () => {
+  const { admit, standing, visibleRepos } = directAccess(runtime);
+  // A change is published from inside whatever made it, often Lead's own turn: the phone is re-proved as itself, never
+  // as that actor, or it would lose its updates each time Lead works.
+  const valid = () => withActor(null, () => { try { standing(p); return true; } catch { return false; } });
+  try { admit(p); } catch { return null; }
+  return { key: JSON.stringify(["threads", p.deviceId]), valid, fingerprint: () => withActor(null, () => {
     if (!valid()) return null;
     const repos = visibleRepos(p);
     const rows = runtime.store.handle.prepare(`SELECT th.repo, th.id, th.updated_at, t.status, t.byte_offset, t.stop_requested_at,
@@ -78,12 +84,12 @@ export function directThreadRoom(runtime: Runtime, p: Phone) {
         (SELECT id FROM direct_chat_turn WHERE thread_id=th.id ORDER BY seq DESC LIMIT 1)
         LEFT JOIN direct_chat_custody c ON c.turn_id=t.id WHERE th.owner=? AND th.archived_at IS NULL ORDER BY th.id`).all(p.accountName);
     return sha256(JSON.stringify(rows.filter(row => repos.has(String(row["repo"])))));
-  } };
+  }) };
 }
 
 function failure(status: unknown, error: string) {
   if (status === "interrupted") return "The connection to the agent was interrupted.";
-  if (status === "stopped") return /spending allowance/i.test(error) ? "The agent reached its spending limit." : "Stopped";
+  if (status === "stopped") return /spending allowance/i.test(error) ? "The agent reached its spending limit." : null;
   if (status !== "failed") return null;
   if (/budget|limit/i.test(error)) return "The agent reached its limit.";
   if (/login|sign.?in|auth/i.test(error)) return "The agent needs you to sign in again.";
@@ -123,10 +129,11 @@ export function createCompanionDirectChat({ runtime, host, onMutated }: { runtim
 
   function live(last: Record<string, unknown> | undefined, held?: string | null) {
     const progress = last ? host.progressOf(String(last["id"])) : undefined;
+    const running = last?.["status"] === "running";
     return {
       state: held ? "held" : last?.["stop_requested_at"] && last["status"] === "running" ? "stopping" : last?.["status"] ?? "empty",
-      startedAt: last?.["created_at"], signalAt: last?.["finished_at"] ?? progress?.at ?? last?.["created_at"],
-      activity: progress?.activity, steps: progress?.plan.map(step => ({ state: step.state, title: phoneChatText(step.title, 120) })),
+      startedAt: last?.["created_at"], signalAt: (running ? null : last?.["finished_at"]) ?? progress?.at ?? null,
+      activity: progress?.activity, steps: running ? progress?.plan.map(step => ({ state: step.state })) : undefined,
       problem: held ? holdReason(held) : failure(last?.["status"], String(last?.["error"] ?? "")),
     };
   }
@@ -176,7 +183,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated }: { runtim
             AND switched_from_provider IS NOT NULL ORDER BY seq LIMIT 1) AS provider
           FROM direct_chat_turn t WHERE thread_id=? AND (request_id=? OR id=?) ORDER BY seq DESC LIMIT 1`)
           .get(id, request, host.carriedTurn(id, request) ?? "");
-        const provider = turn?.["provider"];
+        const provider = turn?.["provider"] ?? host.switchedFrom(id);
         const state = queued.held ? "held" : queued.queued ? "sent" : turn ? receipt(turn) : undefined;
         return { label, lines: [], reply, threadId: id, ...queued, message: phoneChatText(prompt, 4000),
           agent: isDirectChatProvider(provider) ? directChatProviderLabel(provider) : name, ...(state ? { receipt: state } : {}) };
@@ -200,7 +207,11 @@ export function createCompanionDirectChat({ runtime, host, onMutated }: { runtim
     const last = store.handle.prepare(`SELECT id, status, byte_offset, created_at, stop_requested_at, finished_at,
       substr(error_text,1,500) AS error FROM direct_chat_turn WHERE thread_id = ? ORDER BY seq DESC LIMIT 1`).get(t.id);
     const queued = host.queuedFollowUpShown(t.id);
-    const head = { ...summary(t), live: live(last, queued?.held) };
+    const now = live(last, queued?.held);
+    // The list needs only each step's state. Titles are the agent's own words: one plain line, without paths.
+    const plan = now.steps && host.progressOf(String(last!["id"]))?.plan;
+    const head = { ...summary(t), live: { ...now, steps: plan ? plan.map(step => ({ state: step.state,
+      title: publicChatText(phoneChatText(step.title, 1000).replace(/~[\w.-]*[\\/]\S*/g, "[path]"), 120) })) : now.steps } };
     const origins = new Map<string, string>();
     const prompts = new Map<string, string>();
     for (const row of store.handle.prepare(`SELECT json_extract(outcome_json, '$.request') AS request, json_extract(payload_json, '$.operation') AS operation,
@@ -234,7 +245,7 @@ export function createCompanionDirectChat({ runtime, host, onMutated }: { runtim
       substr(error_text,1,500) AS error FROM direct_chat_turn WHERE thread_id=? ORDER BY seq DESC LIMIT 41`).all(t.id);
     const turns = [];
     let size = bytes(result);
-    let provider = t.provider;
+    let provider = host.switchedFrom(t.id) ?? t.provider;
     for (const r of rows) {
       const prompt = String(r["prompt"]), reply = String(r["reply"]);
       const error = String(r["error"] ?? "");

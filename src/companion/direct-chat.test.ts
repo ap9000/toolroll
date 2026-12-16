@@ -452,8 +452,11 @@ test("the owner’s room wakes on agent output without streaming any chat conten
     await vi.waitFor(() => expect(records).toEqual([change]));
     const first = host.getThread("alex", String(threadId))!.turns[0]!;
     writeDirectChatLogFixture(first.logPath, ['{"type":"item.completed","item":{"type":"agent_message","text":"Private chat text"}}']);
-    host.drainRunningTurnLogs();
+    // Lead's own turn is what usually writes: the phone keeps its updates through it.
+    withActor({ account: "alex", lead: true }, () => host.drainRunningTurnLogs());
     await vi.waitFor(() => expect(records).toEqual([change, change]));
+    withActor({ account: "alex", lead: true }, () => store.handle.prepare("UPDATE direct_chat_thread SET updated_at='2027-01-01T00:00:00.000Z'").run());
+    await vi.waitFor(() => expect(records).toEqual([change, change, change]));
   } finally {
     if (watch.ok) watch.unsubscribe();
     await new Promise<void>(resolve => server.close(() => resolve()));
@@ -494,22 +497,28 @@ test("only an agent signal advances a receipt, and only its own turn can finish 
   const second = host.getThread("alex", String(threadId))!.turns[1]!;
   const prior = await call("read", { threadId });
   expect(prior).toMatchObject({ turns: [{ origin: "From Lead", receipt: "used" }, { origin: "You, through Lead", receipt: "sent" }] });
+  expect(prior).toMatchObject({ chat: { live: { state: "running", signalAt: null } } });
   writeDirectChatLogFixture(second.logPath, [JSON.stringify({ type: "item.updated", item: { type: "todo_list", items: [
-    { text: "Check refunds", completed: true }, { text: "cat /private/notes", completed: false },
+    { text: "Check refunds", completed: true }, { text: "cat /private/notes ~/.ssh/id_rsa\u202e", completed: false },
   ] } }), JSON.stringify({ type: "item.started", item: { type: "mcp_tool_call", tool: "printenv SECRET_KEY" } })]);
   host.drainRunningTurnLogs();
   expect(room.fingerprint()).not.toBe(before);
   expect(shown()).toMatchObject({ receipt: "received" });
   const list = await call("list");
   expect(list).toMatchObject({ chats: [{ live: { activity: "Using a tool", steps: [
-    { state: "completed", title: "Check refunds" }, { state: "pending", title: "cat [path]" },
+    { state: "completed" }, { state: "pending" },
   ] } }] });
+  expect(JSON.stringify(list)).not.toContain("title\":\"cat");
+  const opened = await call("read", { threadId });
+  expect(opened).toMatchObject({ chat: { live: { steps: [{ title: "Check refunds" }, { title: "cat [path] [path]" }] } } });
   expect(JSON.stringify(list)).not.toMatch(/printenv|private|SECRET_KEY/);
   expect(await call("read", { threadId, version: prior["version"] })).toMatchObject({ turns: [{}, { receipt: "received" }] });
   for (const [status, receipt] of [["failed", "failed"], ["interrupted", "failed"], ["stopped", "stopped"], ["completed", "used"]] as const) {
     store.handle.prepare("UPDATE direct_chat_turn SET status=? WHERE id=?").run(status, second.id);
     expect(shown()).toMatchObject({ receipt });
-    expect(await call("read", { threadId })).toMatchObject({ turns: [{}, { receipt }] });
+    const ended = await call("read", { threadId });
+    expect(ended).toMatchObject({ turns: [{}, { receipt }] });
+    expect((ended["chat"] as { live: { steps?: unknown } }).live.steps).toBeUndefined();
   }
   visible = false;
   expect(await call("list")).toEqual({ chats: [] });

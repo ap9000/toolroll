@@ -1269,6 +1269,8 @@ export class DirectChatHost {
   // Display only. Key by turn, never by thread. A restarted host waits for another agent signal.
   private readonly progress = new Map<string, DirectProgress>();
   progressOf(turn: string) { return this.progress.get(turn); }
+  /** The agent that answered so far, when a switch waits for its first message. */
+  switchedFrom(thread: string) { return this.pendingSwitchFrom.get(thread); }
   carriedRequests(thread: string) { return Object.entries(this.absorbedRequests()[thread] ?? {}); }
   carriedTurn(thread: string, request: string) { return this.absorbedRequests()[thread]?.[request]; }
 

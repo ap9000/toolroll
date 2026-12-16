@@ -267,7 +267,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
   // A paired phone's lead conversation (deviceStream): keyed by account and thread, read as the phone's chat watch reads it.
   const deviceChats = new Map<string, () => string | null>();
   const deviceThreadRooms = createLiveRooms<string, Viewer>(key => deviceChats.get(key)?.() ?? null, null,
-    { bus: live.bus, minIntervalMs: 400, onEmpty: key => { deviceChats.delete(key as string); } });
+    { bus: live.bus, readSettleMs: 250, minIntervalMs: 400, onEmpty: key => { deviceChats.delete(key as string); } });
   const deviceChatRooms = createLiveRooms<string, Viewer>(key => deviceChats.get(key)?.() ?? null, null,
     { bus: live.bus, onEmpty: key => { deviceChats.delete(key as string); } });
   const agentsLive = createAgentsLiveRooms<Viewer>({ store, bus: live.bus, evidenceRoot: runtime.evidenceRoot, localRunner: runtime.options.localRunner, clock, visible,
