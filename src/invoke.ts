@@ -74,6 +74,7 @@ import { seedCheckoutCache, sharedDepsRoot, sharedRepoCacheDir } from "./shared-
 import type { BrokerOptions } from "./tool-broker.js";
 import { hostedLeaseHeld, isEngineOwnedHost, runOccupancyProblem } from "./host-custody.js";
 import { localServicesRefusal, proxyEnv, providerOnlyNetwork, repositoryEcosystems, resolveNetwork, startEgressProxy, type EgressProxy, type LoopbackMode, type NetworkProfile } from "./egress.js";
+import { projectHelpers } from "./project-helpers.js";
 import { claudeConfigDir, claudeDefaults, codexDefaults, codexHomeDir, isolatedCodexHome, pruneCodexSessions, withCodexSessionsLock, type CodexHome, type ProviderDefaults } from "./provider-home.js";
 import { billingOf, claudeBillingFrom, seenBilling } from "./spend.js";
 import { agentRefusal } from "./policy.js";
@@ -956,12 +957,14 @@ export async function invokeAgent(
   // Operator home defaults on non-review phases: model applies only when spec.model is null, while effort and
   // alwaysThinking apply even on sealed models whenever not already sealed on the invocation.
   const inherited = invocation.phase !== "review" ? inheritedDefaults(spec.provider, { ...process.env, ...runOptions.env }, keyHome ?? homedir()) : undefined;
+  const helpers = spec.provider === "claude" && invocation.phase !== "review" && workspace !== null ? projectHelpers(workspace, [...fence, ...fenceOf.fileTools]) : {};
   const buildInvocation = {
     ...resolvedInvocation,
     ...(tools === null ? {} : { toolArgv: tools.argv }),
     ...(tools === null && fence.length === 0 ? {} : { fence, fenceGrants: grants, fileToolFence: fenceOf.fileTools, fileToolReadFiles: (options.skills?.attachments?.files ?? []).map(one => one.path) }),
     ...(workspace === null ? {} : { workspace }),
     ...(inherited === undefined ? {} : { inherited }),
+    ...(Object.keys(helpers).length === 0 ? {} : { projectHelpers: helpers }),
   };
   const acpEffort = isAcpProvider(spec.provider) ? resolvedEffort(buildInvocation, spec.provider) : null;
   const fenced = fenceLaunch(spec.provider, fence, { requireOsFence: isDedicatedReview });

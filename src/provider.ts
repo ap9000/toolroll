@@ -31,6 +31,7 @@ import { FINDINGS_MODEL_SCHEMA, INVARIANTS_MODEL_SCHEMA, RESOLUTIONS_MODEL_SCHEM
 import { HARNESS_PROBLEMS_MODEL_SCHEMA } from "./contracts/harness-problem.js";
 import { REVIEW_OUTPUT_LIMITS } from "./structured-output.js";
 import { ACP_AGENTS, isAcpProvider, PI_AGENT, withAcp, type AcpProviderId, type NativeProviderId } from "./acp-agents.js";
+import type { ProjectHelper } from "./project-helpers.js";
 import { PI_BUILD_ENV, PI_BUILD_ISOLATION_ARGV, PI_INHERITED_ENV, piBuildArgv, piFinishedCleanly, piModelProblem, piTerminal, readPiOutcome, runPiStreamJsonl } from "./pi-build.js";
 import { acpParse } from "./acp-client.js";
 import { agentSpecSchema, isEffortLevel, MODEL_ID, modelIdSchema, PROVIDER_ID_VALUES, providerEffort, providerIdSchema, type AgentSpec, type EffortLevel, type ProviderId } from "./contracts/provider.js";
@@ -114,6 +115,8 @@ export type Invocation = {
   /** The task's own folder (its worktree). A Claude build loads no settings
    * files, so this is where the repository's CLAUDE.md is read from. */
   workspace?: string;
+  /** Claude, never a review: the repository's own helpers (project-helpers.ts), which no setting source loads. */
+  projectHelpers?: Readonly<Record<string, ProjectHelper>>;
   /** A running build's steering folder (steer-mailbox.ts): the absolute path
    * and the worktree-relative name its brief uses. Claude renders a
    * PostToolUse hook that says when a note is waiting; every other provider
@@ -423,7 +426,8 @@ const CLAUDE_REVIEW_JSON_SCHEMA = {
  * permissions reach the run; Toolroll's one `--settings` (the fence and the
  * steering hook) is all there is. MCP servers come only from `--mcp-config`:
  * the project's named tools, or an explicit empty list. The repository's
- * CLAUDE.md still loads, through `--add-dir` on the workspace. Sign-in is
+ * CLAUDE.md still loads, through `--add-dir` on the workspace, and its helpers
+ * come by `--agents`, stripped to what a helper is (project-helpers.ts). Sign-in is
  * the CLI's own (keychain or ~/.claude), which no setting source governs.
  * `-p` never shows the workspace trust prompt (Claude Code 2.1.290), so a
  * fresh worktree can't wedge a headless run. Checked against 2.1.290 with
@@ -486,6 +490,7 @@ const claudeArgv = (invocation: Invocation): string[] => [
         ...(invocation.allowedTools === undefined || invocation.allowedTools.length === 0 ? [] : ["--allowedTools", invocation.allowedTools.join(",")]),
         ...CLAUDE_BUILD_ISOLATION_ARGV,
         ...(invocation.workspace === undefined ? [] : ["--add-dir", invocation.workspace]),
+        ...(Object.keys(invocation.projectHelpers ?? {}).length === 0 ? [] : ["--agents", JSON.stringify(invocation.projectHelpers)]),
         ...(invocation.toolArgv ?? []),
         ...(invocation.extraMcpServers === undefined ? [] : ["--mcp-config", JSON.stringify({ mcpServers: invocation.extraMcpServers })]),
         // Strict with nothing named still names its empty list.
@@ -552,7 +557,7 @@ const claudeEnv = (invocation: Invocation): Record<string, string> =>
 
 /** The flags a build's own setup depends on, by provider. */
 const ISOLATION_FLAGS: Partial<Record<ProviderId, readonly string[]>> = {
-  claude: ["--setting-sources", "--strict-mcp-config", "--settings", "--add-dir", "--mcp-config"],
+  claude: ["--setting-sources", "--strict-mcp-config", "--settings", "--add-dir", "--mcp-config", "--agents"],
   codex: ["--ignore-user-config", "--ignore-rules"],
   openrouter: ["--ignore-user-config", "--ignore-rules"],
   // Pi stops on an unknown short flag and reads an unknown long one as an extension's; these are its long names.

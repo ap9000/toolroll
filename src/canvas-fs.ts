@@ -38,8 +38,10 @@ const PLAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,120}$/;
 /** Folders a scope may hold open at once. */
 export const DIR_BUDGET = 16;
 
-/** A name a scope opens: plain characters, never `..`; `.youi` is the one dotted folder read. */
-const plainName = (name: string): boolean => (PLAIN_NAME.test(name) && !name.includes("..")) || name === ".youi";
+/** The dotted folders a scope opens; every other dotted name is refused. */
+const DOTTED: ReadonlySet<string> = new Set([".youi", ".claude"]);
+/** A name a scope opens: plain characters, never `..`, or one of the dotted folders above. */
+const plainName = (name: string): boolean => (PLAIN_NAME.test(name) && !name.includes("..")) || DOTTED.has(name);
 
 export interface HeldDir {
   readonly path: string;
@@ -112,6 +114,14 @@ export class DirScope {
     this.dirs.delete(root);
     this.dirs.add(standalone);
     return standalone;
+  }
+
+  /** A run's own checkout by its real path, held. What is above it isn't judged, as `root` does: Toolroll made the
+   * checkout and starts the run in it, and the run can't write above it. */
+  checkout(path: string): HeldDir | null {
+    let real: string;
+    try { real = realpathSync(path); } catch { return null; }
+    return real === path && path.startsWith(sep) ? this.open(path, null, false) : null;
   }
 
   /** `parent/name`, held, when it is a real folder and nothing from the root down to it changed. */
@@ -188,7 +198,7 @@ export class DirScope {
 
   /** A regular one-link file in `dir`, opened (closed with the scope or `releaseFile`). */
   openFile(dir: HeldDir, name: string, cap: number): HeldFile | null {
-    if (this.closed || !plainName(name) || name === ".youi" || !this.holds(dir)) return null;
+    if (this.closed || !plainName(name) || DOTTED.has(name) || !this.holds(dir)) return null;
     const path = join(dir.path, name);
     hook?.("check", "file", path);
     const before = lstatBig(path);

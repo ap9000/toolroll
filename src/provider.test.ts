@@ -161,6 +161,18 @@ describe("argv dialects", () => {
     expect(adapterFor("claude").env?.({ ...ASK })).toEqual({});
   });
 
+  test("a Claude plan, build or repair is handed the project's own helpers; a review never is", () => {
+    const projectHelpers = { critic: { description: "Reviews plans", prompt: "Find the flaws.", tools: ["Read"] } };
+    for (const phase of ["plan", "build", "repair"] as const) {
+      const argv = adapterFor("claude").argv({ ...ASK, phase, projectHelpers });
+      expect(JSON.parse(argv[argv.indexOf("--agents") + 1]!)).toEqual(projectHelpers);
+      // Beside the isolation, never instead of it.
+      expect(argv[argv.indexOf("--setting-sources") + 1]).toBe("");
+    }
+    expect(adapterFor("claude").argv({ ...ASK, phase: "review", projectHelpers })).not.toContain("--agents");
+    expect(adapterFor("claude").argv({ ...ASK, phase: "plan", projectHelpers: {} })).not.toContain("--agents");
+  });
+
   test("an installed CLI too old for a build's own setup is named plainly, not read as a failed sign-in", () => {
     expect(isolationUnsupported("claude", "error: unknown option '--setting-sources'\n")).toBe("The installed Claude Code doesn't support --setting-sources, which builds need to run without your own hooks, plugins and MCP servers. Update Claude Code and try again.");
     expect(isolationUnsupported("codex", "error: unexpected argument '--ignore-rules' found\n")).toContain("Update Codex");
