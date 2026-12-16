@@ -1,5 +1,5 @@
-import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { linkSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { parseProjectHelper, projectHelpers } from "./project-helpers.js";
@@ -9,8 +9,7 @@ const helper = (front: string, prompt = "Find the flaws."): string => `---\n${fr
 describe("a project's own Claude helpers", () => {
   let dir: string, agents: string;
   beforeEach(() => {
-    // Under home: a checkout's parents must be folders nobody else can write (canvas-fs.ts), which a shared temp folder isn't.
-    dir = mkdtempSync(join(homedir(), ".toolroll-helpers-test-"));
+    dir = mkdtempSync(join(tmpdir(), "toolroll-helpers-test-"));
     agents = join(dir, "checkout", ".claude", "agents");
     mkdirSync(agents, { recursive: true });
   });
@@ -38,6 +37,21 @@ describe("a project's own Claude helpers", () => {
     writeFileSync(join(dir, "outside", "agents", "leak.md"), helper("name: leak\ndescription: private"));
     symlinkSync(join(dir, "outside"), join(dir, "checkout", ".claude"));
     expect(read()).toEqual({});
+  });
+
+  test("a file the run may not read is never read for it, however the path is spelled", () => {
+    mkdirSync(join(agents, "team"));
+    writeFileSync(join(agents, "critic.md"), helper("name: critic\ndescription: Reviews plans"));
+    writeFileSync(join(agents, "private.md"), helper("name: private\ndescription: x", "the secret"));
+    writeFileSync(join(agents, "team", "inner.md"), helper("name: inner\ndescription: x", "the secret"));
+    const checkout = join(dir, "checkout");
+    const names = (...denied: string[]) => Object.keys(projectHelpers(checkout, denied)).sort();
+    expect(names()).toEqual(["critic", "inner", "private"]);
+    expect(names(join(agents, "private.md"), join(agents, "TEAM"))).toEqual(["critic"]);
+    expect(names(join(realpathSync(agents), "private.md"), join(agents, "team", "inner.md"))).toEqual(["critic"]);
+    expect(names(join(checkout, ".claude"))).toEqual([]);
+    // A denied folder around the checkout (other runs' checkouts) is given back for this one.
+    expect(names(dir)).toEqual(["critic", "inner", "private"]);
   });
 
   test("a tool limit that can't be read drops the helper rather than widening it", () => {

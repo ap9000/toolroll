@@ -9,15 +9,17 @@
  * the agent that starts it.
  *
  * An agent can write its own checkout, so a helper file is read through a scope that follows no link (canvas-fs.ts): a
- * link planted there can't bring a file the fence denies into the next launch. Anything unreadable is left out.
+ * link planted there can't bring a file the fence denies into the next launch, and a file the fence denies by name is
+ * never read. Anything unreadable is left out.
  */
 import { realpathSync } from "node:fs";
+import { join, sep } from "node:path";
 import { parseDocument } from "yaml";
-import { withDirScope } from "./canvas-fs.js";
+import { withDirScope, type HeldDir } from "./canvas-fs.js";
 
 export type ProjectHelper = { description: string; prompt: string; tools?: string[]; disallowedTools?: string[] };
 
-const LIMITS = { entries: 64, helpers: 16, fileBytes: 16 * 1024, totalBytes: 48 * 1024, description: 2_000, tools: 64, tool: 200 } as const;
+const LIMITS = { entries: 64, depth: 3, helpers: 16, fileBytes: 16 * 1024, totalBytes: 48 * 1024, description: 2_000, tools: 64, tool: 200 } as const;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 
 /** A tool list as Claude writes one: names between commas, or a YAML list. Null when it is neither. */
@@ -74,27 +76,48 @@ export function parseProjectHelper(body: string): { name: string; helper: Projec
   return { name, helper: { description: description.trim().slice(0, LIMITS.description), prompt, ...limits } };
 }
 
-/** The helpers in a checkout's `.claude/agents`, in file-name order, within the limits above. */
-export function projectHelpers(workspace: string): Record<string, ProjectHelper> {
+/** Whether a path in the checkout is one the run may not read: a denied path, or anything below one. Letter case is
+ * ignored, as a Mac's disk does. A denied folder that holds the checkout itself says nothing here: the run's own
+ * checkout is given back from it. */
+function deniedIn(checkout: string, workspace: string, denied: readonly string[]): (path: string) => boolean {
+  const below = denied.flatMap(path => [checkout, workspace].filter(root => path.startsWith(root + sep)).map(root => path.slice(root.length + 1).toLowerCase()));
+  return path => below.some(one => { const asked = path.toLowerCase(); return asked === one || asked.startsWith(one + sep); });
+}
+
+/** The helpers in a checkout's `.claude/agents` and its folders, in path order, within the limits above. `denied`: the
+ * run's fence, whose files are never read here on the run's behalf. */
+export function projectHelpers(workspace: string, denied: readonly string[] = []): Record<string, ProjectHelper> {
   const found = new Map<string, ProjectHelper>();
   let checkout: string;
   try { checkout = realpathSync(workspace); } catch { return {}; }
+  const refused = deniedIn(checkout, workspace, denied);
   withDirScope(scope => {
-    const root = scope.root(checkout);
+    const root = scope.checkout(checkout);
     const claude = root === null ? null : scope.child(root, ".claude");
-    const folder = claude === null ? null : scope.child(claude, "agents");
-    if (folder === null) return;
-    let total = 0;
-    for (const file of scope.list(folder, LIMITS.entries).filter(one => one.endsWith(".md")).sort()) {
-      if (found.size >= LIMITS.helpers) break;
-      const read = scope.readFile(folder, file, LIMITS.fileBytes);
-      const parsed = read === null ? null : parseProjectHelper(read.bytes.toString("utf8"));
-      if (parsed === null || found.has(parsed.name)) continue;
-      const size = Buffer.byteLength(JSON.stringify(parsed));
-      if (total + size > LIMITS.totalBytes) continue;
-      total += size;
-      found.set(parsed.name, parsed.helper);
-    }
+    const agents = claude === null ? null : scope.child(claude, "agents");
+    if (agents === null) return;
+    let total = 0, entries = LIMITS.entries;
+    const walk = (folder: HeldDir, path: string, depth: number): void => {
+      if (refused(path)) return;
+      for (const name of scope.list(folder, entries).sort()) {
+        if (entries-- <= 0 || found.size >= LIMITS.helpers) return;
+        const at = join(path, name);
+        if (refused(at)) continue;
+        if (!name.endsWith(".md")) {
+          const child = depth >= LIMITS.depth || scope.peek(folder, name)?.isDirectory() !== true ? null : scope.child(folder, name);
+          if (child !== null) { walk(child, at, depth + 1); scope.release(child); }
+          continue;
+        }
+        const read = scope.readFile(folder, name, LIMITS.fileBytes);
+        const parsed = read === null ? null : parseProjectHelper(read.bytes.toString("utf8"));
+        if (parsed === null || found.has(parsed.name)) continue;
+        const size = Buffer.byteLength(JSON.stringify(parsed));
+        if (total + size > LIMITS.totalBytes) continue;
+        total += size;
+        found.set(parsed.name, parsed.helper);
+      }
+    };
+    walk(agents, join(".claude", "agents"), 1);
   });
   return Object.fromEntries(found);
 }

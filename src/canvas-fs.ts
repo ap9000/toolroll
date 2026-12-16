@@ -116,6 +116,14 @@ export class DirScope {
     return standalone;
   }
 
+  /** A run's own checkout by its real path, held. What is above it isn't judged, as `root` does: Toolroll made the
+   * checkout and starts the run in it, and the run can't write above it. */
+  checkout(path: string): HeldDir | null {
+    let real: string;
+    try { real = realpathSync(path); } catch { return null; }
+    return real === path && path.startsWith(sep) ? this.open(path, null, false) : null;
+  }
+
   /** `parent/name`, held, when it is a real folder and nothing from the root down to it changed. */
   child(parent: HeldDir, name: string): HeldDir | null {
     if (!plainName(name) || !this.holds(parent)) return null;

@@ -957,7 +957,7 @@ export async function invokeAgent(
   // Operator home defaults on non-review phases: model applies only when spec.model is null, while effort and
   // alwaysThinking apply even on sealed models whenever not already sealed on the invocation.
   const inherited = invocation.phase !== "review" ? inheritedDefaults(spec.provider, { ...process.env, ...runOptions.env }, keyHome ?? homedir()) : undefined;
-  const helpers = spec.provider === "claude" && invocation.phase !== "review" && workspace !== null ? projectHelpers(workspace) : {};
+  const helpers = spec.provider === "claude" && invocation.phase !== "review" && workspace !== null ? projectHelpers(workspace, [...fence, ...fenceOf.fileTools]) : {};
   const buildInvocation = {
     ...resolvedInvocation,
     ...(tools === null ? {} : { toolArgv: tools.argv }),
