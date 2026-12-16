@@ -35,7 +35,7 @@ function bornSinceLeader(row: ProcRow, leader: ProcessWitness | null): boolean {
  * the next one at once, so the number alone would name another job's processes. A namespace began when its oldest
  * process did: its first process outlives every other in it.
  */
-function namespacesOf(rows: readonly ProcRow[], live: (r: ProcRow) => boolean, io: CustodyIO): (pid: number) => string | null | "unreadable" {
+function namespacesOf(rows: readonly ProcRow[], live: (r: ProcRow) => boolean, io: CustodyIO): (pid: number) => ReturnType<CustodyIO["namespaceOf"]> {
   const read = new Map<number, string | null>(), began = new Map<string, string>();
   for (const r of rows) {
     if (!live(r)) continue;
