@@ -16,6 +16,9 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
   the same, and it's one try per plan. The alert waits up to eight minutes for this, then goes out by itself. Work an
   agent ended with its own error, and work you stopped, still waits for you.
 - Work that stops again after a retry alerts you again. Before, each task could send that alert only once, ever.
+- A used-up Codex plan no longer ends your work. Toolroll asks Codex for its usage when a run stops on a
+  limit, and if the plan really is used up, builds, plans and research wait and continue when it resets, with no try
+  used. Before, such a build stopped for good, and planning gave up after three quick tries.
 
 ## 0.9.196 — 2026-12-16
 

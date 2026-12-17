@@ -80,7 +80,7 @@ import {
 import { storeEvidence, readVerifiedArtifact, EVIDENCE_CAPS } from "./evidence.js";
 import type { AuthorityChangeField } from "./plan.js";
 import type { ParsedReport } from "./scout-report.js";
-import { moveOnIfExhausted, onFallbackChain, outOfQuota, QUOTA_HOLD_PREFIX, QUOTA_WAIT_MS, quotaStallWords, sealedBaseAuthModeOf } from "./fallback.js";
+import { holdForQuota, moveOnIfExhausted, onFallbackChain, outOfQuota, QUOTA_HOLD_PREFIX, QUOTA_WAIT_MS, quotaStallWords, sealedBaseAuthModeOf } from "./fallback.js";
 import { readAuthModeStrict, type AuthMode } from "./keys.js";
 import { isProviderId } from "./provider.js";
 import { moveTask } from "./task-moves.js";
@@ -1268,6 +1268,8 @@ function sealFailure(store: Store, leaseId: string, args: FailureSeal): FailureD
       store.bumpWake();
       return { ok: true as const, disposition: "out-of-quota" as const, provider: run.provider };
     }
+    const used = sealPlanUsedUp(store, run, taskId, now);
+    if (used !== null) return { ok: true as const, ...used };
   }
   store.finishRun(runId, { outcome: "failed", reason: failureClass, now });
 
@@ -1400,6 +1402,23 @@ function sealAuthExpired(store: Store, run: Run, taskId: string, now: Date): { d
   pauseForAuth(store, { provider: run.provider, authMode: run.authMode ?? null, runId: run.id, taskRef: run.taskRef, now });
   store.bumpWake();
   return { disposition: "auth-expired", provider: run.provider };
+}
+
+/**
+ * The provider itself says this agent's plan is used up until a known time: whatever ended the run, trying again before
+ * then can't work. No strike and no incident; dispatch holds the task until the reset, and the short hold here spaces
+ * the next look. Null when no reading says so, and the caller's ordinary road stands.
+ */
+function sealPlanUsedUp(store: Store, run: Run, taskId: string, now: Date): { disposition: "out-of-quota"; provider: string } | null {
+  if (run.terminalClass !== "usage-exhausted" && run.terminalClass !== "transient-throttle" && run.terminalClass !== "not-exhausted") return null;
+  if (run.authMode !== "subscription" || run.model === null) return null;
+  const out = outOfQuota(store, { provider: run.provider, model: run.model, authMode: "subscription" }, now, { runners: [run.runner] });
+  if (out === null || out.resetAt === null) return null;
+  store.finishRun(run.id, { outcome: "failed", reason: "usage-exhausted", now });
+  moveTask(store.handle, taskId, "requeue", now);
+  holdForQuota(store, run.taskRef, run.model, out, now);
+  store.bumpWake();
+  return { disposition: "out-of-quota", provider: run.provider };
 }
 
 /** Untrusted text on its way into a subject line: one line, bounded. */
@@ -1784,7 +1803,7 @@ export type PlanFailureDisposition =
   | { ok: true; disposition: "malformed-incident"; incidentId: number }
   | { ok: true; disposition: "backoff"; strikes: number }
   | { ok: true; disposition: "exhausted"; incidentId: number; strikes: number }
-  | { ok: true; disposition: "auth-expired"; provider: string }
+  | { ok: true; disposition: "auth-expired" | "out-of-quota"; provider: string }
   | { ok: false; reason: "fenced" | "unknown" | "stopped" };
 
 /**
@@ -1808,6 +1827,8 @@ function sealPlanFailure(store: Store, leaseId: string, args: PlanFailureSeal): 
   const fenced = releaseOrRefuse(store, leaseId, "released", runId, now);
   if (fenced !== null) return fenced;
   if (kind === "failure" && run.terminalClass === "auth-expired") return { ok: true as const, ...sealAuthExpired(store, run, taskId, now) };
+  const used = kind === "failure" ? sealPlanUsedUp(store, run, taskId, now) : null;
+  if (used !== null) return { ok: true as const, ...used };
   const malformedKind = args.malformed === "decision" ? "malformed-decision" : "malformed-plan";
   // A known way a planning turn fails is kept as its reason code (needs-you.ts says each in plain words); anything else
   // keeps the attempt's own one line, as before.
@@ -1982,7 +2003,7 @@ export type ScoutFailureDisposition =
   | { ok: true; disposition: "backoff"; strikes: number }
   | { ok: true; disposition: "stalled"; incidentId: number; strikes: number }
   | { ok: true; disposition: "closed"; strikes: number; state: ClosedState }
-  | { ok: true; disposition: "auth-expired"; provider: string }
+  | { ok: true; disposition: "auth-expired" | "out-of-quota"; provider: string }
   | { ok: false; reason: "fenced" | "unknown" | "stopped" };
 
 /**
@@ -2000,6 +2021,8 @@ function sealScoutFailure(store: Store, leaseId: string, args: ScoutFailureSeal)
   const fenced = releaseOrRefuse(store, leaseId, "released", runId, now);
   if (fenced !== null) return fenced;
   if (kind === "failure" && run.terminalClass === "auth-expired") return { ok: true as const, ...sealAuthExpired(store, run, taskId, now) };
+  const used = kind === "failure" ? sealPlanUsedUp(store, run, taskId, now) : null;
+  if (used !== null) return { ok: true as const, ...used };
   const malformedKind = args.malformed === "decision" ? "malformed-decision" : "malformed-report";
   store.finishRun(runId, { outcome: "failed", reason: kind === "malformed" ? malformedKind : oneLine(message, 120), now });
 

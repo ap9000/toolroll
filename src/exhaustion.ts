@@ -9,8 +9,9 @@
  * `usage-exhausted` moves the work to the next agent a person approved
  * (fallback.ts), so it comes only from a recogniser below, and a recogniser
  * comes only from a real run (docs/plans/fallback-chains.md). A provider with
- * none never reads as exhausted. `credits-depleted` and `transient-throttle`
- * are only ever read from older runs' records.
+ * none never reads as exhausted. `transient-throttle` is the provider's own
+ * ending naming a limit no recogniser knows: it moves nothing, and it isn't the
+ * agent's error. `credits-depleted` is only ever read from older runs' records.
  */
 
 export type TerminalClass =
@@ -57,7 +58,13 @@ export function classifyTerminal(args: {
   if (typeof args.earlyExit === "string" && isAuthFailure(args.earlyExit)) return "auth-expired";
   if (terminal === null || terminal.failed !== true) return "unknown";
   if (args.run !== undefined && terminal.text !== null && planLimitReached(args.run, terminal.text)) return "usage-exhausted";
-  return "not-exhausted";
+  return namesLimit(args.run?.provider, terminal) ? "transient-throttle" : "not-exhausted";
+}
+
+/** Whether Codex's own failure names a limit. Codex writes that line itself; other agents' can quote their work. */
+function namesLimit(provider: string | undefined, terminal: StructuralTerminal | null): boolean {
+  return provider === "codex" && terminal !== null && terminal.failed === true
+    && /\b(?:usage|rate|session|weekly|plan|quota)[ _-]limit\b|\bquota exceeded\b|\btoo many requests\b/i.test(`${terminal.code ?? ""}\n${(terminal.text ?? "").slice(0, 400)}`);
 }
 
 /**

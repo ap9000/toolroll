@@ -975,7 +975,7 @@ describe("the terminal-class stamp (E2): honest disposal", () => {
     expect(store.getRun(id)).toMatchObject({ authMode: "subscription", terminalClass: "unknown" });
   });
 
-  test("a codex FAILED turn stamps not-exhausted — a usage-limit message is an ordinary failure", async () => {
+  test("a codex FAILED turn naming a usage limit is never exhausted on its words — only a usage reading says so", async () => {
     const id = codexRunFor("e2-fail");
     // A structural failure terminal (turn.failed) shaped exactly like a real
     // usage-limit message: an ordinary failure, nothing switches provider.
@@ -987,7 +987,7 @@ describe("the terminal-class stamp (E2): honest disposal", () => {
       runner: async () => ({ ...OK, code: 1, stdout: jsonl, stderr: "usage limit" }),
     });
     const run = store.getRun(id);
-    expect(run?.terminalClass).toBe("not-exhausted");
+    expect(run?.terminalClass).toBe("transient-throttle");
     expect(run?.terminalClass).not.toBe("usage-exhausted");
     expect(run?.terminalClass).not.toBe("credits-depleted");
   });

@@ -397,7 +397,7 @@ function quotaResetWords(resetAt: string | null, now: Date, zone: string = viewe
 export type QuotaWindowWords = { window: "weekly" | "5-hour" | null; resetAt: string | null };
 
 /** The one sentence for an agent out of quota: "gemini-3-pro is out of weekly quota until Dec 9 09:00". */
-function outOfQuotaWords(model: string, out: QuotaWindowWords, now: Date, zone: string = viewerZone()): string {
+export function outOfQuotaWords(model: string, out: QuotaWindowWords, now: Date, zone: string = viewerZone()): string {
   return `${model} is out of ${out.window === null ? "" : `${out.window} `}quota until ${quotaResetWords(out.resetAt, now, zone)}`;
 }
 
@@ -405,6 +405,12 @@ function outOfQuotaWords(model: string, out: QuotaWindowWords, now: Date, zone: 
  * repeat) spaces the next try this far apart (claim.ts sealFailure). */
 export const QUOTA_HOLD_PREFIX = "quota:";
 export const QUOTA_WAIT_MS = 30 * 60_000;
+
+/** Says on the task which limit it waits for. Short, so a changed agent or an early reset is noticed soon. */
+export function holdForQuota(store: Store, taskRef: number, model: string, out: OutOfQuota, now: Date): void {
+  const until = new Date(Math.min(out.resetAt === null ? Infinity : Date.parse(out.resetAt), now.getTime() + QUOTA_WAIT_MS));
+  store.holdOwned({ taskRef, ownerKind: "backoff", ownerId: `${QUOTA_HOLD_PREFIX}${taskRef}`, reason: outOfQuotaWords(model, out, now), until }, now);
+}
 
 /** Whether this run spent on an approved fallback chain (bound to a walk). Read only. */
 export const onFallbackChain = (store: Store, runId: number): boolean => hasTables(store) && (bindingOf(store, runId)?.chainCycle ?? null) !== null;

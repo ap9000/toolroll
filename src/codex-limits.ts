@@ -112,10 +112,12 @@ export function startCodexLimits(store: Store, signedIn: () => Promise<boolean>,
  */
 export async function codexLimitsPass(store: Store, seams: { signedIn: () => Promise<boolean>; stopped?: () => boolean; read?: () => Promise<LimitReading | null>;
   /** Asked again right before the read (the sign-in check awaits): false (the work ended meanwhile) starts nothing. */
-  stillWanted?: () => boolean }): Promise<"read" | "skipped"> {
+  stillWanted?: () => boolean;
+  /** A run whose Codex has ended though its record is still open. */
+  endedRun?: number }): Promise<"read" | "skipped"> {
   if (billingOf("codex") !== "subscription") return "skipped";
   const recent = new Date(Date.now() - 6 * 3_600_000).toISOString();
-  if (store.handle.prepare("SELECT 1 AS live FROM run WHERE provider = 'codex' AND outcome IS NULL AND started_at > ? LIMIT 1").get(recent) !== undefined) return "skipped";
+  if (store.handle.prepare("SELECT 1 AS live FROM run WHERE provider = 'codex' AND outcome IS NULL AND started_at > ? AND id <> ? LIMIT 1").get(recent, seams.endedRun ?? 0) !== undefined) return "skipped";
   if (directChatRunning(store, "codex", new Date())) return "skipped";
   if (!(await seams.signedIn())) return "skipped";
   if (seams.stillWanted?.() === false) return "skipped";
