@@ -1,14 +1,18 @@
 name: Journeys
 
 # Every pull request (docs/plans/ci-speed.md, item 4): the scripted end-to-end journeys (scripts/app-e2e.mjs,
-# scripts/flows-e2e.mjs, and scripts/roadmap-e2e.mjs with --journeys scripted: the real console, worker and browser, the model scripted, no model
-# calls), their groups side by side, each in a world of its own (scripts/e2e-parallel.mjs). A journey a change left
-# stale fails here, on the pull request, instead of in the release check. Advisory for now: it is not one of
-# REQUIRED_PR_CHECKS, and the release verdict leaves these jobs out by name and workflow (release.ts
-# ADVISORY_PR_CHECKS), so a release never waits for them or fails on them; the release check still runs every journey.
+# scripts/flows-e2e.mjs, scripts/roadmap-e2e.mjs with --journeys scripted: the real console, worker and browser, the
+# model scripted, no model calls), their groups side by side, each in a world of its own (scripts/e2e-parallel.mjs).
+# Required: the core lanes below are REQUIRED_PR_CHECKS (src/release.ts), so a pull request, a release and publication
+# wait for them and fail on them, and publication waits for this whole run. The rest of app-e2e's groups run advisory in
+# journeys-app.yml, a run of its own so an advisory lane still going (or rerun) never holds publication's proof.
+# src/ci-workflow.test.ts holds the core and app group lists to every scripted group, each in exactly one, and the two
+# files to the same steps. The lanes are a plain list, so the release check can prove them by name (release-check-ci.mjs).
 
 on:
   pull_request:
+  # main-push.yml: an unproven merge runs these whole.
+  workflow_call:
 
 permissions:
   contents: read
@@ -20,7 +24,7 @@ concurrency:
 
 jobs:
   journeys:
-    name: journeys · ${{ matrix.script }} (scripted)
+    name: journeys · ${{ matrix.lane }} (scripted)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -28,7 +32,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        script: [app, flows, roadmap]
+        # Each lane's script and groups: the journeys step.
+        lane: [core, flows, roadmap]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -74,13 +79,13 @@ jobs:
               :
             else
               echo "::warning::Linux tools: the pinned packages did not install, using Ubuntu's mirrors"
-              sudo dpkg -r bubblewrap socat ripgrep >/dev/null 2>&1 || true
+              sudo dpkg -r bubblewrap socat ripgrep >/dev/null 2>&1 || true # guard: allow best-effort removal of a half-installed pinned package before the mirrors; the have check after the loop fails setup if the tools are still missing
             fi
           fi
-          have || timeout 60 $apt install -y --no-install-recommends $pkgs || true
+          have || timeout 60 $apt install -y --no-install-recommends $pkgs || true # guard: allow the first mirror attempt may fail, the retry loop follows; the have check after the loop fails setup if the tools are still missing
           for attempt in 1 2 3; do
             have && break
-            sudo dpkg --configure -a || true
+            sudo dpkg --configure -a || true # guard: allow best-effort repair of the image's dpkg state; the have check after the loop fails setup if the tools are still missing
             timeout 60 $apt update || echo "::warning::Linux tools: refreshing the package lists failed, trying the install anyway"
             timeout 60 $apt install -y --no-install-recommends $pkgs && break
             echo "::warning::Linux tools: attempt $attempt failed, retrying"; sleep 10
@@ -130,15 +135,22 @@ jobs:
       - name: Scripted journeys, groups side by side
         shell: bash
         env:
-          SCRIPT: ${{ matrix.script }}
+          LANE: ${{ matrix.lane }}
           CI: "true"
           TOOLROLL_RELEASE_NO_RETRY: "1"
           TOOLROLL_CHECK_KEEP_GOING: "1"
           TOOLROLL_RELEASE_SCRIPTED_TIMEOUT_SECONDS: "90"
-        run: node scripts/e2e-parallel.mjs "scripts/$SCRIPT-e2e.mjs" --skip-build --journeys scripted --at-once 3 --output "$RUNNER_TEMP/journeys"
+        # Every lane runs every group it names, or at least one, or fails (--every-group): never green by running nothing.
+        run: |
+          case "$LANE" in
+            core) script=app; groups="task,console,onboarding,easy-start,flows" ;;
+            flows|roadmap) script="$LANE"; groups="" ;;
+            *) echo "unknown lane $LANE" >&2; exit 2 ;;
+          esac
+          node scripts/e2e-parallel.mjs "scripts/$script-e2e.mjs" --skip-build --journeys scripted --at-once 3 --output "$RUNNER_TEMP/journeys" ${groups:+--run-groups "$groups"} --every-group
       - if: ${{ failure() }}
         uses: actions/upload-artifact@v4
         with:
-          name: journeys-${{ matrix.script }}
+          name: journeys-${{ matrix.lane }}
           path: ${{ runner.temp }}/journeys
           retention-days: 7

@@ -37,7 +37,7 @@ const workflows: Workflow[] = readdirSync(folder).filter(file => /\.ya?ml$/.test
   return { file, on, jobs: raw.jobs, permissions: raw.permissions };
 });
 const workflow = (file: string) => workflows.find(one => one.file === file)!;
-const CI = ".github/workflows/ci.yml", RC = ".github/workflows/release-candidate.yml";
+const CI = ".github/workflows/ci.yml", RC = ".github/workflows/release-candidate.yml", JOURNEYS = ".github/workflows/journeys.yml", JOURNEYS_APP = ".github/workflows/journeys-app.yml";
 
 /** GitHub's filter globs as these files use them: `*` within a name. */
 const matches = (patterns: unknown, value: string) => Array.isArray(patterns) && patterns.some(pattern => new RegExp(`^${String(pattern).replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`).test(value));
@@ -140,8 +140,10 @@ const REPEAT = "Windows Job Object containment · c2 repeat";
 const LATEST = "node 26 · SQLite";
 /** gate-changes.yml: a changed judge without a Gate-change trailer fails it, on every pull request; advisory. */
 const GATE = "gate changes";
+/** journeys.yml's required lanes (REQUIRED_PR_CHECKS): they run on every pull request, a documentation-only one too. */
+const JOURNEY_CHECKS = ["journeys · core (scripted)", "journeys · flows (scripted)", "journeys · roadmap (scripted)"];
 /** Additional pull request checks outside the required release set. */
-const ADVISORY = ["journeys · app (scripted)", "journeys · flows (scripted)", "journeys · roadmap (scripted)", "upgrade path · scope", "upgrade path", GATE, "guard checks"];
+const ADVISORY = ["journeys · app (scripted)", "upgrade path · scope", "upgrade path", GATE, "guard checks"];
 /** install-smoke.yml: advisory too, but only on pull requests that change what gets packed or installed. */
 const INSTALL_SMOKE_HOSTS = ["install smoke · ubuntu-24.04", "install smoke · macos-latest"];
 /** Its container lanes (scripts/container-smoke.sh): the first terminal start on the Linux machines people have. */
@@ -191,9 +193,9 @@ describe("the CI workflows", () => {
 
   test("the Linux tools step is one sturdy step everywhere: bounded retries, checked tools, inline as root", () => {
     // Oct–Nov 2026: 97 of 113 failed CI jobs were `apt-get update` failing to reach Ubuntu's mirrors, once for 3 hours.
-    const steps = ["ci.yml", "release-candidate.yml", "native-lanes.yml", "journeys.yml"].flatMap(file =>
+    const steps = ["ci.yml", "release-candidate.yml", "native-lanes.yml", "journeys.yml", "journeys-app.yml"].flatMap(file =>
       Object.values(workflow(file).jobs).flatMap(job => (job.steps ?? []).filter(step => (step.run ?? "").includes("apt-get")).map(step => ({ file, step }))));
-    expect(new Set(steps.map(one => one.file)).size).toBe(4);
+    expect(new Set(steps.map(one => one.file)).size).toBe(5);
     // One shape, differing only in the package and binary lists.
     const shape = (run: string) => run.replace(/^pkgs=".*"$/m, "pkgs=…").replace(/for b in [^;]+;/, "for b in …;");
     expect(new Set(steps.map(one => shape(one.step.run!))).size).toBe(1);
@@ -394,7 +396,7 @@ describe("the CI workflows", () => {
   test("test-matrix: a documentation-only pull request skips the area lanes and nothing else; anything more runs them", () => {
     const docs = pr(["docs/plans/test-matrix.md", "CHANGELOG.md", "README.md"]);
     expect(names(docs)).toEqual(names(pr(["src/release.ts"])));
-    expect(executed(docs)).toEqual([...shardNames("24"), ...ENGINE_24, "node 24 · ubuntu-latest", "node 24 · macos-latest", LATEST, SCOPE, NATIVE_SCOPE, ...ADVISORY.filter(name => name !== "upgrade path")].sort());
+    expect(executed(docs)).toEqual([...shardNames("24"), ...ENGINE_24, "node 24 · ubuntu-latest", "node 24 · macos-latest", ...JOURNEY_CHECKS, LATEST, SCOPE, NATIVE_SCOPE, ...ADVISORY.filter(name => name !== "upgrade path")].sort());
     // One file beyond documentation, or a release branch, runs every lane.
     for (const event of [pr(["docs/a.md", "src/x.ts"]), pr(["docs/a.md"], "release-0.9.80"), pr(["docs/a.json"]), pr(["test/attacks/a.test.ts"])]) {
       expect(executed(event).filter(name => AREA.includes(name)).sort(), JSON.stringify(event)).toEqual([...AREA].sort());
@@ -455,7 +457,7 @@ describe("the CI workflows", () => {
     expect(conditional).toEqual([
       `ci.yml: git-247 ${LANE_CI}`, `ci.yml: git-floor ${LANE_CI}`, `ci.yml: linux-fence ${LANE_CI}`, `ci.yml: linux-native-containment ${LANE_CI}`,
       "ci.yml: macos ${{ always() }}", `ci.yml: native-windows ${LANE_CI}`, "ci.yml: test ${{ always() }}",
-      `main-push.yml: full ${UNPROVEN}`, `main-push.yml: native-lanes ${UNPROVEN}`,
+      `main-push.yml: full ${UNPROVEN}`, `main-push.yml: journeys ${UNPROVEN}`, `main-push.yml: native-lanes ${UNPROVEN}`,
       `native-lanes.yml: linux-fence ${LANE}`, `native-lanes.yml: linux-fence-1 ${LANE}`, `native-lanes.yml: linux-fence-2 ${LANE}`, `native-lanes.yml: linux-fence-3 ${LANE}`, `native-lanes.yml: linux-native-containment ${LANE}`, `native-lanes.yml: native-windows ${LANE}`,
       `release-candidate.yml: build-dist \${{ ${NOT_PR} }}`,
       `release-candidate.yml: engine-linux \${{ ${NOT_PR} }}`, `release-candidate.yml: engine-macos \${{ ${NOT_PR} }}`,
@@ -818,11 +820,15 @@ describe("the CI workflows", () => {
     expect(executed({ kind: "push", branch: "main" })).toEqual(expect.arrayContaining(["main · full CI / node 24 · ubuntu-latest", "main · full CI / git 2.41 · debian trixie"]));
     expect(main.jobs["full"]?.uses).toBe("./.github/workflows/ci.yml");
     expect(main.jobs["full"]?.needs).toBe("proof");
+    // An unproven merge runs the required journeys too, under their own names.
+    expect(main.jobs["journeys"]?.uses).toBe("./.github/workflows/journeys.yml");
+    expect(main.jobs["journeys"]?.needs).toBe("proof");
+    expect(executed({ kind: "push", branch: "main" })).toEqual(expect.arrayContaining(JOURNEY_CHECKS.map(name => `main · journeys / ${name}`)));
     expect(runsOf(main.jobs["build"]!).filter(run => run !== "")).toEqual(["npm ci", "npm run typecheck", "npm run build"]);
     const proof = main.jobs["proof"]!;
     expect(proof.permissions).toEqual({ contents: "read", actions: "read", "pull-requests": "read" });
-    // The ci.yml part of the release gate's list.
-    expect(parseRequired(String(proof.env?.["REQUIRED_CHECKS"]))).toEqual(Object.fromEntries(Object.entries(REQUIRED_PR_CHECKS_WORKFLOW).filter(([, file]) => file === CI)));
+    // The release gate's whole list, ci.yml's and journeys.yml's checks.
+    expect(parseRequired(String(proof.env?.["REQUIRED_CHECKS"]))).toEqual({ ...REQUIRED_PR_CHECKS_WORKFLOW });
     expect(runsOf(proof).at(-1)).toContain(`if node scripts/release-verify.mjs verify --repo "$GITHUB_REPOSITORY" --sha "$GITHUB_SHA" --required "$REQUIRED_CHECKS"; then`);
     expect(proof.outputs).toEqual({ proven: "${{ steps.prove.outputs.proven }}" });
   });
@@ -831,7 +837,10 @@ describe("the CI workflows", () => {
     const nightly = workflow("nightly.yml");
     expect(nightly.on["schedule"]).toEqual([{ cron: expect.stringMatching(/^\d+ \d+ \* \* \*$/) }]);
     const ran = executed({ kind: "schedule" });
-    for (const name of [...REQUIRED_PR_CHECKS, ...shardNames("24"), ...shardNames("22")]) expect(ran.filter(one => one.endsWith(` / ${name}`)), name).toHaveLength(1);
+    // Every required ci.yml check (the journeys are the release check's, on a Mac, not the nightly's).
+    const ciRequired = REQUIRED_PR_CHECKS.filter(name => REQUIRED_PR_CHECKS_WORKFLOW[name] === CI);
+    expect(ciRequired).toEqual(REQUIRED_PR_CHECKS.filter(name => !JOURNEY_CHECKS.includes(name)));
+    for (const name of [...ciRequired, ...shardNames("24"), ...shardNames("22")]) expect(ran.filter(one => one.endsWith(` / ${name}`)), name).toHaveLength(1);
     // Beside it, only the advisory workflows a release-* pull request trims run every night, in full (RELEASE_PR_SKIPS).
     expect(ran.filter(one => !one.startsWith("nightly"))).toEqual([...INSTALL_SMOKE, ...RUST, ...TUI_BUNDLE].sort());
     for (const file of ["install-smoke.yml", "rust.yml", "tui-bundle.yml"]) expect(workflow(file).on["schedule"], file).toEqual([{ cron: expect.stringMatching(/^\d+ \d+ \* \* \*$/) }]);
@@ -1131,15 +1140,57 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     expect((workflow("main-push.yml").jobs["full"] as { with?: unknown }).with).toBeUndefined();
   });
 
-  test("item 4: the scripted journeys run on every pull request, scripted only, and are exactly the advisory checks of journeys.yml", () => {
+  test("item 4: the scripted journeys run on every pull request, scripted only: the core lanes required, the app lane advisory", () => {
     const journeys = workflow("journeys.yml");
-    expect(journeys.on).toEqual({ pull_request: null });
+    expect(journeys.on).toEqual({ pull_request: null, workflow_call: null });
     expect(journeys.permissions).toEqual({ contents: "read" });
     const job = journeys.jobs["journeys"]!;
     expect(job.if).toBeUndefined();
     const names = checks(job, "journeys", pr(["src/x.ts"]), "journeys.yml").map(one => one.name).sort();
-    expect(names).toEqual(Object.entries(ADVISORY_PR_CHECKS).filter(([, file]) => file === ".github/workflows/journeys.yml").map(([name]) => name).sort());
-    expect(names.filter(name => (REQUIRED_PR_CHECKS as readonly string[]).includes(name))).toEqual([]);
+    expect(names).toEqual([...JOURNEY_CHECKS].sort());
+    expect(Object.entries(ADVISORY_PR_CHECKS).filter(([, file]) => file === JOURNEYS)).toEqual([]);
+    // The advisory app lane: a workflow of its own (publication waits for journeys.yml's whole run), the same steps.
+    const appFile = workflow("journeys-app.yml");
+    expect(appFile.on).toEqual({ pull_request: null });
+    expect(appFile.permissions).toEqual({ contents: "read" });
+    const appJob = appFile.jobs["journeys"]!;
+    expect(Object.keys(appFile.jobs)).toEqual(["journeys"]);
+    expect(appJob.if).toBeUndefined();
+    expect(checks(appJob, "journeys", pr(["src/x.ts"]), "journeys-app.yml").map(one => one.name)).toEqual(["journeys · app (scripted)"]);
+    expect(Object.entries(ADVISORY_PR_CHECKS).filter(([, file]) => file === JOURNEYS_APP).map(([name]) => name)).toEqual(["journeys · app (scripted)"]);
+    expect(Object.values(PROOF_EVENTS)).toHaveLength(2);
+    expect(Object.keys(PROOF_EVENTS)).not.toContain(JOURNEYS_APP);
+    const stepNames = (one: Job) => (one.steps ?? []).map(step => step.name ?? step.uses ?? step.run);
+    expect(stepNames(appJob)).toEqual(stepNames(job));
+    const journeyStep = (one: Job) => (one.steps ?? []).find(step => step.name === "Scripted journeys, groups side by side")!;
+    for (const [index, step] of (appJob.steps ?? []).entries()) {
+      if (step === journeyStep(appJob)) continue;
+      const same = (job.steps ?? [])[index]!;
+      // The failure upload differs by its artifact's name alone.
+      const artifact = (one: typeof step) => one.uses === "actions/upload-artifact@v4" ? { ...one, with: { ...(one.with as object), name: undefined } } : one;
+      expect(artifact(step), `journeys-app.yml step ${index}`).toEqual(artifact(same));
+      if (step.uses === "actions/upload-artifact@v4") expect((step.with as Record<string, unknown>)["name"]).toBe("journeys-app");
+    }
+    const { LANE: _lane, ...appEnv } = journeyStep(job).env ?? {};
+    expect(journeyStep(appJob).env).toEqual(appEnv);
+    expect({ ...appJob, steps: undefined }).toEqual({ ...job, name: "journeys · app (scripted)", strategy: undefined, steps: undefined });
+    for (const name of JOURNEY_CHECKS) expect((REQUIRED_PR_CHECKS_WORKFLOW as Record<string, string>)[name], name).toBe(JOURNEYS);
+    // The core and app lanes split app-e2e's scripted groups: every one in exactly one lane, so a new group never
+    // runs nowhere, and the core lane is the required set (task, console, onboarding, easy start, flows).
+    const lanes = runsOf(job).find(one => one.includes("case \"$LANE\""))!;
+    const core = (/\bcore\) script=app; groups="([^"]+)"/.exec(lanes)?.[1] ?? "").split(",").filter(Boolean);
+    const appRun = runsOf(appJob).find(one => one.includes("e2e-parallel.mjs"))!;
+    const app = (/groups="([^"]+)"/.exec(appRun)?.[1] ?? "").split(",").filter(Boolean);
+    expect(core).toEqual(["task", "console", "onboarding", "easy-start", "flows"]);
+    const listed = spawnSync(process.execPath, ["scripts/app-e2e.mjs", "--groups", "--json"], { encoding: "utf8" });
+    const scripted = (JSON.parse(listed.stdout) as { name: string; ownScripted: number }[]).filter(one => one.ownScripted > 0).map(one => one.name);
+    expect([...core, ...app].sort()).toEqual([...scripted].sort());
+    expect(core.filter(one => app.includes(one))).toEqual([]);
+    // Every lane runs every group it names, or at least one, or fails (scripts/e2e-parallel.mjs --every-group).
+    expect(lanes).toContain('${groups:+--run-groups "$groups"} --every-group');
+    expect(appRun).toContain('--run-groups "$groups" --every-group');
+    expect(appRun).toContain("--journeys scripted");
+    expect(JSON.stringify(appFile)).not.toMatch(/secrets\.|API_KEY|--journeys (real|all)/);
     const run = runsOf(job).find(one => one.includes("e2e-parallel.mjs"))!;
     expect(run).toContain("--journeys scripted");
     // No model calls: no secret, no provider key, and never another --journeys.
@@ -1375,7 +1426,8 @@ describe("test-matrix: the release proof (scripts/release-verify.mjs)", () => {
   type JobRecord = { name: string; run_id: number; head_sha: string; status: string; conclusion: string | null; completed_at?: string | null };
   const jobsFor = (id: number, path: string): JobRecord[] => Object.entries(required).filter(([, file]) => file === path).map(([name]) => ({ name, run_id: id, head_sha: HEAD, status: "completed", conclusion: "success", completed_at: "2026-10-29T23:59:00Z" }));
   const world = () => {
-    const runs = [run(10, CI), run(11, RC)];
+    // The advisory app lane's own run, still going: publication never waits for it (it isn't in PROOF_EVENTS).
+    const runs = [run(10, CI), run(11, RC), run(12, JOURNEYS), run(13, JOURNEYS_APP, { status: "in_progress" })];
     return {
       repo: REPO, sha: TAG, required,
       commit: { sha: TAG, tree: { sha: TREE }, parents: [{ sha: "d".repeat(40) }] },
@@ -1383,7 +1435,9 @@ describe("test-matrix: the release proof (scripts/release-verify.mjs)", () => {
       headCommit: { sha: HEAD, tree: { sha: TREE } },
       runs, runsTotal: runs.length,
       branchPulls: [{ number: 258, base: { ref: "main", repo: { full_name: REPO } }, head: { ref: BRANCH, repo: { full_name: REPO } } }],
-      jobs: new Map<number, JobRecord[]>([[10, [...jobsFor(10, CI), { name: SCOPE, run_id: 10, head_sha: HEAD, status: "completed", conclusion: "success" }]], [11, jobsFor(11, RC)]]),
+      jobs: new Map<number, JobRecord[]>([[10, [...jobsFor(10, CI), { name: SCOPE, run_id: 10, head_sha: HEAD, status: "completed", conclusion: "success" }]], [11, jobsFor(11, RC)],
+        [12, jobsFor(12, JOURNEYS)],
+        [13, [{ name: "journeys · app (scripted)", run_id: 13, head_sha: HEAD, status: "in_progress", conclusion: null }]]]),
     };
   };
   type World = ReturnType<typeof world>;
@@ -1392,6 +1446,13 @@ describe("test-matrix: the release proof (scripts/release-verify.mjs)", () => {
 
   test("the tagged commit, squash-merged from a pull request whose head tree it is and on which every required check passed, is proven", () => {
     expect(proofProblem(world())).toBeNull();
+    // Codex r1 H1: the advisory app lane finished failed, or a rerun of it alone is still going: still proven.
+    for (const app of [{ status: "completed", conclusion: "failure" }, { status: "in_progress", conclusion: null }]) {
+      const w = world();
+      w.runs[3] = run(13, JOURNEYS_APP, { status: app.status, run_attempt: 2 });
+      setJob(w, 13, "journeys · app (scripted)", app);
+      expect(proofProblem(w), JSON.stringify(app)).toBeNull();
+    }
   });
 
   test("Node 22 is nightly, not a release requirement: a release pull request with no Node 22 run at all is proven", () => {
@@ -1399,7 +1460,7 @@ describe("test-matrix: the release proof (scripts/release-verify.mjs)", () => {
     w.runs = w.runs.filter(one => one.path !== RC);
     w.runsTotal = w.runs.length;
     expect(proofProblem(w)).toBeNull();
-    expect(Object.keys(PROOF_EVENTS)).toEqual([CI]);
+    expect(PROOF_EVENTS).toEqual({ [CI]: ["pull_request"], [JOURNEYS]: ["pull_request"] });
   });
 
   test("after the merge GitHub empties each run's PR binding; the branch's one PR into main still binds it", () => {
@@ -1423,6 +1484,14 @@ describe("test-matrix: the release proof (scripts/release-verify.mjs)", () => {
     ["checks first passed after an unchecked merge", (w: World) => { setJob(w, 10, "node 24 · ubuntu-latest", { completed_at: "2026-10-30T00:00:01Z" }); }, /before.*merged/],
     ["GitHub omitted when a check passed", (w: World) => { setJob(w, 10, "node 24 · ubuntu-latest", { completed_at: null }); }, /before.*merged/],
     ["no valid merge time", (w: World) => { w.pulls[0]!.merged_at = "not a date"; }, /merge time/],
+    // The required journeys prove from journeys.yml's own run, like the units from ci.yml's.
+    ["no journeys.yml run at all", (w: World) => { w.runs = w.runs.filter(one => one.path !== JOURNEYS); w.runsTotal = w.runs.length; }, /no \.github\/workflows\/journeys\.yml run/],
+    ["the core journeys failed", (w: World) => { setJob(w, 12, "journeys · core (scripted)", { conclusion: "failure" }); }, /journeys · core \(scripted\): failure/],
+    ["the roadmap journeys were skipped", (w: World) => { setJob(w, 12, "journeys · roadmap (scripted)", { conclusion: "skipped" }); }, /a skipped job is not a tested one/],
+    ["the flows journeys are still running", (w: World) => { w.runs[2]!.status = "in_progress"; }, /hasn't finished/],
+    // The advisory app lane failing, or rerun alone, in its own run never touches the required journeys' proof.
+    ["a journeys check reported only by the app lane's workflow", (w: World) => { w.runs = w.runs.filter(one => one.path !== JOURNEYS); w.runsTotal = w.runs.length; w.jobs.set(13, [...jobsFor(12, JOURNEYS).map(job => ({ ...job, run_id: 13 }))]); }, /no \.github\/workflows\/journeys\.yml run/],
+    ["a journeys check from a lookalike workflow", (w: World) => { w.runs[2]!.path = ".github/workflows/journeys.yml@evil.yml"; }, /no \.github\/workflows\/journeys\.yml run/],
     ["an empty required map", (w: World) => { w.required = {}; }, /no list/],
     ["duplicate run ids hide an incomplete list", (w: World) => { w.runs.push({ ...w.runs[0]! }); w.runsTotal++; }, /can't be read whole/],
     ["a malformed newest workflow run", (w: World) => { addRun(w, run(Number.NaN, CI), jobsFor(20, CI)); }, /can't be read whole/],
@@ -1503,10 +1572,10 @@ globalThis.fetch = async (url, options) => {
   test.each([
     ["all required jobs on the newest attempt", (_: Replies) => {}, true],
     ["after the merge: runs unbound, the branch's one PR into main", (r: Replies) => {
-      r["actions/runs?page=1"] = [{ body: { total_count: 2, workflow_runs: world().runs.map(one => ({ ...one, pull_requests: [] })) } }];
+      r["actions/runs?page=1"] = [{ body: { total_count: world().runs.length, workflow_runs: world().runs.map(one => ({ ...one, pull_requests: [] })) } }];
     }, true],
     ["after the merge: runs unbound, the branch had a second PR", (r: Replies) => {
-      r["actions/runs?page=1"] = [{ body: { total_count: 2, workflow_runs: world().runs.map(one => ({ ...one, pull_requests: [] })) } }];
+      r["actions/runs?page=1"] = [{ body: { total_count: world().runs.length, workflow_runs: world().runs.map(one => ({ ...one, pull_requests: [] })) } }];
       r["pulls?page=1"] = [{ body: [...world().branchPulls, { ...world().branchPulls[0]!, number: 259 }] }];
     }, false],
     ["the branch's pull requests can't be read", (r: Replies) => { r["pulls?page=1"] = [{ status: 500 }]; }, false],
@@ -1522,10 +1591,10 @@ globalThis.fetch = async (url, options) => {
     ["the run list errors", (r: Replies) => { r["actions/runs?page=1"] = [{ status: 500 }]; }, false],
     ["jobs cannot be read", (r: Replies) => { r["actions/runs/10/attempts/1/jobs?page=1"] = [{ error: "network unavailable" }]; }, false],
     ["a retry starts while jobs are read", (r: Replies) => {
-      r["actions/runs?page=1"]!.push({ body: { total_count: 2, workflow_runs: [run(10, CI, { run_attempt: 2, status: "in_progress" }), run(11, RC)] } });
+      r["actions/runs?page=1"]!.push({ body: { total_count: 4, workflow_runs: [run(10, CI, { run_attempt: 2, status: "in_progress" }), ...world().runs.slice(1)] } });
     }, false],
     ["a newer run starts while jobs are read", (r: Replies) => {
-      r["actions/runs?page=1"]!.push({ body: { total_count: 3, workflow_runs: [...world().runs, run(12, CI, { status: "queued" })] } });
+      r["actions/runs?page=1"]!.push({ body: { total_count: 5, workflow_runs: [...world().runs, run(14, CI, { status: "queued" })] } });
     }, false],
     ["an ambiguous merge hidden on page two", (r: Replies) => {
       const pull = world().pulls[0]!;

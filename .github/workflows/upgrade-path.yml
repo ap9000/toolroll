@@ -5,7 +5,7 @@ name: Upgrade path
 # of CI and cost a release approval (0.9.94: the updater queried a column before its migration).
 #
 # Which pull requests: the release check's own rule (scripts/ci-upgrade-scope.mjs), from the base revision's copy, run
-# by a job that loads nothing of the candidate's. Advisory like journeys.yml: not one of REQUIRED_PR_CHECKS, and left out
+# by a job that loads nothing of the candidate's. Advisory like journeys-app.yml: not one of REQUIRED_PR_CHECKS, and left out
 # of the release verdict by name and workflow (release.ts ADVISORY_PR_CHECKS). The release check keeps its own upgrade step.
 #
 # The candidate runs as the user of its own (scripts/ci-candidate.mjs): no sudo, no token, an allowlisted environment.

@@ -1527,8 +1527,8 @@ describe("toolroll release: approve automatically when checks pass", () => {
   test("the retired design workflow has no advisory exception", () => {
     const CI_YML = ".github/workflows/ci.yml", RC_YML = ".github/workflows/release-candidate.yml", UI_YML = ".github/workflows/youiyoux.yml", UI = "youiyoux · UI drift";
     const all = (): CheckRun[] => REQUIRED_PR_CHECKS.map((name, i) => {
-      const rc = REQUIRED_PR_CHECKS_WORKFLOW[name] === RC_YML;
-      return { id: 100 + i, name, status: "completed", conclusion: "success", app: "github-actions", head: SHA, suite: rc ? 6 : 5, workflow: rc ? 2 : 1, workflowPath: rc ? RC_YML : CI_YML };
+      const file = REQUIRED_PR_CHECKS_WORKFLOW[name], rc = file === RC_YML, jy = file === ".github/workflows/journeys.yml";
+      return { id: 100 + i, name, status: "completed", conclusion: "success", app: "github-actions", head: SHA, suite: rc ? 6 : jy ? 7 : 5, workflow: rc ? 2 : jy ? 5 : 1, workflowPath: file };
     });
     const ui = (over: Partial<CheckRun>): CheckRun => ({ id: 300, name: UI, status: "completed", conclusion: "failure", app: "github-actions", head: SHA, suite: 9, workflow: 3, workflowPath: UI_YML, ...over });
     expect((REQUIRED_PR_CHECKS as readonly string[]).includes(UI)).toBe(false);
@@ -1545,26 +1545,41 @@ describe("toolroll release: approve automatically when checks pass", () => {
     }
   });
 
-  test("ci-speed item 4: the scripted journeys from their own workflow never hold or fail a release; the same names from elsewhere still count", () => {
-    const CI_YML = ".github/workflows/ci.yml", RC_YML = ".github/workflows/release-candidate.yml", JOURNEYS_YML = ".github/workflows/journeys.yml";
-    const all = (): CheckRun[] => REQUIRED_PR_CHECKS.map((name, i) => {
-      const rc = REQUIRED_PR_CHECKS_WORKFLOW[name] === RC_YML;
-      return { id: 100 + i, name, status: "completed", conclusion: "success", app: "github-actions", head: SHA, suite: rc ? 6 : 5, workflow: rc ? 2 : 1, workflowPath: rc ? RC_YML : CI_YML };
+  test("required journeys: core, flows and roadmap hold and fail a release from journeys.yml; the app lane is advisory from journeys-app.yml; a name from elsewhere still counts", () => {
+    const CI_YML = ".github/workflows/ci.yml", RC_YML = ".github/workflows/release-candidate.yml", JOURNEYS_YML = ".github/workflows/journeys.yml", JOURNEYS_APP_YML = ".github/workflows/journeys-app.yml";
+    const all = (extra: (name: string) => Partial<CheckRun> = () => ({})): CheckRun[] => REQUIRED_PR_CHECKS.map((name, i) => {
+      const file = REQUIRED_PR_CHECKS_WORKFLOW[name], rc = file === RC_YML, jy = file === JOURNEYS_YML;
+      return { id: 100 + i, name, status: "completed", conclusion: "success", app: "github-actions", head: SHA, suite: rc ? 6 : jy ? 7 : 5, workflow: rc ? 2 : jy ? 5 : 1, workflowPath: file, ...extra(name) };
     });
-    for (const name of ["journeys · app (scripted)", "journeys · flows (scripted)", "journeys · roadmap (scripted)"]) {
-      expect(ADVISORY_PR_CHECKS[name]).toBe(JOURNEYS_YML);
-      expect((REQUIRED_PR_CHECKS as readonly string[]).includes(name)).toBe(false);
-      const journey = (over: Partial<CheckRun>): CheckRun => ({ id: 400, name, status: "completed", conclusion: "failure", app: "github-actions", head: SHA, suite: 10, workflow: 4, workflowPath: JOURNEYS_YML, ...over });
-      for (const auto of [{}, { auto: true as const }]) {
-        const verdict = (extra: CheckRun[]) => prChecksVerdict([...all(), ...extra], SHA, REQUIRED_PR_CHECKS, { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW });
-        // Failed, cancelled by a newer push, still running: the release stands on its required checks.
-        expect(verdict([journey({})])).toMatchObject({ state: "passed", failures: [] });
-        expect(verdict([journey({ conclusion: "cancelled" })])).toMatchObject({ state: "passed", failures: [] });
-        expect(verdict([journey({ status: "in_progress", conclusion: null })])).toMatchObject({ state: "passed" });
-        // The same name from another workflow or app is an ordinary check: it fails the verdict.
-        expect(verdict([journey({ workflowPath: CI_YML, workflow: 1, suite: 5 })])).toMatchObject({ state: "failed" });
-        expect(verdict([journey({ app: "some-app" })])).toMatchObject({ state: "failed" });
+    for (const auto of [{}, { auto: true as const }]) {
+      const verdict = (runs: CheckRun[]) => prChecksVerdict(runs, SHA, REQUIRED_PR_CHECKS, { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW });
+      expect(verdict(all())).toMatchObject({ state: "passed" });
+      for (const name of ["journeys · core (scripted)", "journeys · flows (scripted)", "journeys · roadmap (scripted)"]) {
+        expect(REQUIRED_PR_CHECKS_WORKFLOW[name as typeof REQUIRED_PR_CHECKS[number]]).toBe(JOURNEYS_YML);
+        expect(ADVISORY_PR_CHECKS[name]).toBeUndefined();
+        expect(verdict(all(one => one === name ? { conclusion: "failure" } : {})), name).toMatchObject({ state: "failed" });
+        expect(verdict(all(one => one === name ? { conclusion: "skipped" } : {})), name).toMatchObject({ state: "failed" });
+        expect(verdict(all(one => one === name ? { status: "in_progress", conclusion: null } : {})), name).toMatchObject({ state: "pending" });
+        // From ci.yml it never stands for the journeys.yml check.
+        expect(verdict(all(one => one === name ? { workflowPath: CI_YML, workflow: 1, suite: 5 } : {})), name).toMatchObject({ state: "failed" });
+        // Left out, the release waits for it.
+        expect(verdict(all().filter(one => one.name !== name)), name).toMatchObject({ state: "pending" });
+        // A passing lookalike from another app, beside the real one, is an ordinary check that fails the verdict; alone
+        // it never stands for the required one.
+        const lookalike = { ...all().find(one => one.name === name)!, id: 500, app: "some-app" };
+        expect(verdict([...all(), { ...lookalike, conclusion: "failure" }]), name).toMatchObject({ state: "failed" });
+        expect(verdict([...all().filter(one => one.name !== name), lookalike]), name).not.toMatchObject({ state: "passed" });
       }
+      // The advisory app lane: failed, cancelled or running, the release stands on its required checks.
+      const app = (over: Partial<CheckRun>): CheckRun => ({ id: 400, name: "journeys · app (scripted)", status: "completed", conclusion: "failure", app: "github-actions", head: SHA, suite: 8, workflow: 6, workflowPath: JOURNEYS_APP_YML, ...over });
+      expect(ADVISORY_PR_CHECKS["journeys · app (scripted)"]).toBe(JOURNEYS_APP_YML);
+      expect(verdict([...all(), app({})])).toMatchObject({ state: "passed", failures: [] });
+      expect(verdict([...all(), app({ conclusion: "cancelled" })])).toMatchObject({ state: "passed", failures: [] });
+      expect(verdict([...all(), app({ status: "in_progress", conclusion: null })])).toMatchObject({ state: "passed" });
+      // The same name from another workflow or app is an ordinary check: it fails the verdict.
+      expect(verdict([...all(), app({ workflowPath: CI_YML, workflow: 1, suite: 5 })])).toMatchObject({ state: "failed" });
+      expect(verdict([...all(), app({ workflowPath: JOURNEYS_YML, workflow: 5, suite: 7 })])).toMatchObject({ state: "failed" });
+      expect(verdict([...all(), app({ app: "some-app" })])).toMatchObject({ state: "failed" });
     }
   });
 
@@ -1572,8 +1587,8 @@ describe("toolroll release: approve automatically when checks pass", () => {
     const CI_YML = ".github/workflows/ci.yml", RC_YML = ".github/workflows/release-candidate.yml";
     // ci.yml's run is workflow 1 (suite 5); the release candidate workflow's pull request run is workflow 2 (suite 6).
     const all = (extra: (name: string) => Partial<CheckRun> = () => ({})): CheckRun[] => REQUIRED_PR_CHECKS.map((name, i) => {
-      const rc = REQUIRED_PR_CHECKS_WORKFLOW[name] === RC_YML;
-      return { id: 100 + i, name, status: "completed", conclusion: "success", app: "github-actions", head: SHA, suite: rc ? 6 : 5, workflow: rc ? 2 : 1, workflowPath: rc ? RC_YML : CI_YML, ...extra(name) };
+      const file = REQUIRED_PR_CHECKS_WORKFLOW[name], rc = file === RC_YML, jy = file === ".github/workflows/journeys.yml";
+      return { id: 100 + i, name, status: "completed", conclusion: "success", app: "github-actions", head: SHA, suite: rc ? 6 : jy ? 7 : 5, workflow: rc ? 2 : jy ? 5 : 1, workflowPath: file, ...extra(name) };
     });
     for (const auto of [{}, { auto: true as const }]) {
       expect(prChecksVerdict(all(), SHA, REQUIRED_PR_CHECKS, { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW })).toMatchObject({ state: "passed" });

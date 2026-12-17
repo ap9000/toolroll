@@ -35,8 +35,7 @@ concurrency:
 jobs:
   # Independent proof that the tagged commit was tested before it merged (scripts/release-verify.mjs): it is on main, it
   # is the squash merge of exactly one merged pull request whose head commit has the same tree, and on that head every
-  # check below passed in the newest GitHub Actions run of its workflow for that pull request (ci.yml, and the release
-  # candidate workflow on a release-* branch). Missing, skipped, different or unreadable: no publish.
+  # check below passed in the newest GitHub Actions run of its workflow for that pull request (ci.yml and journeys.yml). Missing, skipped, different or unreadable: no publish.
   # This proves what GitHub recorded; it relies on main's branch protection requiring every one of these checks, which
   # `toolroll release` refuses to merge without.
   proof:
@@ -56,7 +55,10 @@ jobs:
         "linux fence · sandbox-runtime": ".github/workflows/ci.yml",
         "Windows Job Object containment": ".github/workflows/ci.yml",
         "git 2.41 · debian trixie": ".github/workflows/ci.yml",
-        "git 2.47 · debian trixie": ".github/workflows/ci.yml"}
+        "git 2.47 · debian trixie": ".github/workflows/ci.yml",
+        "journeys · core (scripted)": ".github/workflows/journeys.yml",
+        "journeys · flows (scripted)": ".github/workflows/journeys.yml",
+        "journeys · roadmap (scripted)": ".github/workflows/journeys.yml"}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:

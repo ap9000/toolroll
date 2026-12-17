@@ -60,6 +60,11 @@ export const REQUIRED_PR_CHECKS = [
   "git 2.47 · debian trixie",
   // The unit suite on macOS (ci.yml jobs "macos-shard" and "macos"; pipeline-speed.md, item 3a), Node 24.
   "node 24 · macos-latest",
+  // The core scripted journeys (journeys.yml): a task end to end, the console, onboarding, the easy start and flows,
+  // then flows-e2e and roadmap-e2e whole. The other app groups stay advisory (`journeys · app (scripted)`, journeys-app.yml).
+  "journeys · core (scripted)",
+  "journeys · flows (scripted)",
+  "journeys · roadmap (scripted)",
   // Node 22, the engines floor, runs nightly (release-candidate.yml called by nightly.yml), not on pull requests.
 ] as const;
 /** The workflow file each REQUIRED_PR_CHECKS job belongs to: a job of that name from any other workflow (a lookalike
@@ -72,6 +77,9 @@ export const REQUIRED_PR_CHECKS_WORKFLOW: Readonly<Record<typeof REQUIRED_PR_CHE
   "git 2.41 · debian trixie": ".github/workflows/ci.yml",
   "git 2.47 · debian trixie": ".github/workflows/ci.yml",
   "node 24 · macos-latest": ".github/workflows/ci.yml",
+  "journeys · core (scripted)": ".github/workflows/journeys.yml",
+  "journeys · flows (scripted)": ".github/workflows/journeys.yml",
+  "journeys · roadmap (scripted)": ".github/workflows/journeys.yml",
 };
 /**
  * The checks GitHub's nightly tracks as lanes (nightly-github.ts): every required pull-request check, plus Node 22 (the
@@ -79,7 +87,8 @@ export const REQUIRED_PR_CHECKS_WORKFLOW: Readonly<Record<typeof REQUIRED_PR_CHE
  * pull-request requirement, but whose nightly failure still holds the next release like any lane's.
  */
 export const NIGHTLY_LANE_CHECKS: Readonly<Record<string, string>> = {
-  ...REQUIRED_PR_CHECKS_WORKFLOW,
+  // The nightly runs ci.yml whole, not the journeys (the release check runs those on a Mac).
+  ...Object.fromEntries(Object.entries(REQUIRED_PR_CHECKS_WORKFLOW).filter(([, file]) => file === ".github/workflows/ci.yml")),
   "node 22 · ubuntu-latest": ".github/workflows/release-candidate.yml",
   "node 22 · macos-latest": ".github/workflows/release-candidate.yml",
 };
@@ -96,9 +105,7 @@ export const PROTECTION_MINIMUM_CHECKS: readonly string[] = REQUIRED_PR_CHECKS.f
  * Only listed GitHub Actions jobs from their own workflow are advisory. A required check always counts.
  */
 export const ADVISORY_PR_CHECKS: Readonly<Record<string, string>> = {
-  "journeys · app (scripted)": ".github/workflows/journeys.yml",
-  "journeys · flows (scripted)": ".github/workflows/journeys.yml",
-  "journeys · roadmap (scripted)": ".github/workflows/journeys.yml",
+  "journeys · app (scripted)": ".github/workflows/journeys-app.yml",
   "upgrade path · scope": ".github/workflows/upgrade-path.yml",
   "upgrade path": ".github/workflows/upgrade-path.yml",
   // The install smoke (scripts/install-smoke.mjs): advisory until it has a run of green pull requests behind it.

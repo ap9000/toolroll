@@ -23,6 +23,7 @@ const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 /** The events whose runs may prove each workflow's checks. */
 export const PROOF_EVENTS = {
   ".github/workflows/ci.yml": ["pull_request"],
+  ".github/workflows/journeys.yml": ["pull_request"],
 };
 const workflowIs = (path, file) => {
   if (typeof path !== "string") return false;

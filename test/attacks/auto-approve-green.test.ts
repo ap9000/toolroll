@@ -625,10 +625,10 @@ describe("codex r1 #3: the cap counts every attempt GitHub holds, read through t
     const attempts = [
       // A step the candidate named like GitHub's own "Set up job" still counts as a step that ran: numbers, not names.
       ...Array.from({ length: failed }, (_, i) => ({ id: 10 + i, name: REQUIRED_PR_CHECKS[0], conclusion: "failure", steps: [...steps] })),
-      // Node 22 comes from the release candidate workflow's own run (its suite 8), the rest from ci.yml's (suite 7).
-      ...REQUIRED_PR_CHECKS.map((name, i) => ({ id: 100 + i, name, conclusion: "success", ...(REQUIRED_PR_CHECKS_WORKFLOW[name] === ".github/workflows/ci.yml" ? {} : { suite: 8 }) })),
+      // Each check from its own workflow's run: ci.yml's (suite 7), journeys.yml's (suite 9).
+      ...REQUIRED_PR_CHECKS.map((name, i) => ({ id: 100 + i, name, conclusion: "success", ...(REQUIRED_PR_CHECKS_WORKFLOW[name] === ".github/workflows/ci.yml" ? {} : REQUIRED_PR_CHECKS_WORKFLOW[name] === ".github/workflows/journeys.yml" ? { suite: 9 } : { suite: 8 }) })),
     ];
-    const gh = fakeGitHub(attempts, f.approved, [{ suite: 7, workflow: 3, path: ".github/workflows/ci.yml" }, { suite: 8, workflow: 4, path: ".github/workflows/release-candidate.yml" }]);
+    const gh = fakeGitHub(attempts, f.approved, [{ suite: 7, workflow: 3, path: ".github/workflows/ci.yml" }, { suite: 8, workflow: 4, path: ".github/workflows/release-candidate.yml" }, { suite: 9, workflow: 5, path: ".github/workflows/journeys.yml" }]);
     const rel = storeReleaseAdapter(() => f.store, () => {}, () => LATER, undefined, {
       observe: async sha => ({ head: sha, observedAt: LATER.toISOString(), complete: true, runs: (await readCheckRuns(gh.run, "/usr/bin/gh", "ap9000/toolroll", sha)).map(one => ({ id: one.id ?? null, name: one.name, status: one.status, conclusion: one.conclusion, app: one.app ?? null, suite: one.suite ?? null, head: one.head ?? null, workflowPath: one.workflowPath ?? null, beforeTests: one.beforeTests ?? null })) }),
       mergeBase: async () => f.base, upToDateRequired: async () => true, evidenceRoot: EVIDENCE(f), reportsProtected: true,
@@ -1070,7 +1070,7 @@ describe("codex r2 #1: main's protection holds only when it is effective and nob
     const before = ["node 22 · ubuntu-latest", "node 24 · ubuntu-latest", "linux native containment · delegated cgroup v2", "linux fence · sandbox-runtime", "Windows Job Object containment"];
     const old = { ...P.live(), required_status_checks: { strict: true, contexts: before, checks: before.map(context => ({ context, app_id: 15368 })) } };
     expect(await read(P.exec({ classic: P.json(old) }))).toEqual({ effective: false, notYetRequired: [],
-      missing: ["classic protection: required checks lack git 2.41 · debian trixie, git 2.47 · debian trixie, node 24 · macos-latest (add them to main's required status checks: a release's proof trusts what main required)"] });
+      missing: ["classic protection: required checks lack git 2.41 · debian trixie, git 2.47 · debian trixie, node 24 · macos-latest, journeys · core (scripted), journeys · flows (scripted), journeys · roadmap (scripted) (add them to main's required status checks: a release's proof trusts what main required)"] });
   });
 
   test.each([

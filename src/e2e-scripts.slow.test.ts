@@ -72,7 +72,7 @@ const GROUPS = {
   gamma: [["Gamma crashes first", []]],
 };
 const KINDS = { alpha: { ownScripted: 3, real: 1 }, beta: { ownScripted: 0, real: 1 }, gamma: { ownScripted: 1, real: 0 } };
-if (args.includes("--groups")) { console.log(JSON.stringify(Object.keys(GROUPS).map(name => ({ name, journeys: GROUPS[name].length, about: name, ...(process.env.STAND_IN_KINDS === "1" ? KINDS[name] : {}) })))); process.exit(0); }
+if (args.includes("--groups")) { console.log(JSON.stringify(Object.keys(GROUPS).map(name => ({ name, journeys: GROUPS[name].length, about: name, ...(process.env.STAND_IN_KINDS === "1" ? KINDS[name] : process.env.STAND_IN_KINDS === "none" ? { ownScripted: 0, real: 0 } : {}) })))); process.exit(0); }
 const group = option("--group"), out = option("--output"), only = option("--only") === null ? null : new RegExp(option("--only"), "i");
 const dir = process.env.STAND_IN_DIR, mark = name => join(dir, name.replace(/\W+/g, "-"));
 mkdirSync(out, { recursive: true });
@@ -203,14 +203,14 @@ describe("e2e-parallel.mjs", () => {
   const runsIn = (at: string) => !existsSync(join(at, "runs.jsonl")) ? [] : readFileSync(join(at, "runs.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line) as Run);
   const runParallel = (env: Record<string, string | undefined> = {}, extra: string[] = []) => {
     const { script, env: base } = prepare();
-    let stdout: string, code = 0;
+    let stdout: string, stderr = "", code = 0;
     try {
-      stdout = execFileSync(process.execPath, [resolve("scripts/e2e-parallel.mjs"), script, "--output", join(dir!, "out"), ...extra], { encoding: "utf8", env: { ...base, ...env } });
+      stdout = execFileSync(process.execPath, [resolve("scripts/e2e-parallel.mjs"), script, "--output", join(dir!, "out"), ...extra], { encoding: "utf8", env: { ...base, ...env }, stdio: ["ignore", "pipe", "pipe"] });
     } catch (error) {
-      const failed = error as { status: number; stdout: string };
-      stdout = failed.stdout; code = failed.status;
+      const failed = error as { status: number; stdout: string; stderr: string };
+      stdout = failed.stdout; stderr = failed.stderr ?? ""; code = failed.status;
     }
-    return { stdout, code, runs: runsIn(dir!) };
+    return { stdout, stderr, code, runs: runsIn(dir!) };
   };
 
   test("release fail-fast makes the first failed group fatal and does not run queued groups or retries", () => {
@@ -289,6 +289,32 @@ describe("e2e-parallel.mjs", () => {
     expect(none.code).toBe(0);
     expect(none.runs).toEqual([]);
     expect(none.stdout).toContain("No real journeys to run in gamma.");
+    rmSync(dir!, { recursive: true, force: true });
+    // A required lane names its groups with --every-group: one with nothing of the kind fails before anything runs.
+    const required = runParallel({ STAND_IN_KINDS: "1" }, ["--journeys", "real", "--run-groups", "beta,gamma", "--every-group"]);
+    expect(required.code).toBe(2);
+    expect(required.runs).toEqual([]);
+    expect(required.stderr).toContain("No real journeys in gamma: every named group must run.");
+    rmSync(dir!, { recursive: true, force: true });
+    // An empty --run-groups never stands for "nothing to check".
+    const blank = runParallel({ STAND_IN_KINDS: "1" }, ["--journeys", "scripted", "--run-groups", "", "--every-group"]);
+    expect(blank.code).toBe(2);
+    expect(blank.runs).toEqual([]);
+    expect(blank.stderr).toContain("--run-groups named no group: --every-group never runs empty.");
+    rmSync(dir!, { recursive: true, force: true });
+    // Without --run-groups (the flows and roadmap lanes) it runs every group that has some, as before.
+    const whole = runParallel({ STAND_IN_KINDS: "1" }, ["--journeys", "scripted", "--at-once", "1", "--every-group"]);
+    expect(whole.code, whole.stdout + whole.stderr).toBe(0);
+    expect(new Set(whole.runs.map(one => one.group))).toEqual(new Set(["alpha", "gamma"]));
+    rmSync(dir!, { recursive: true, force: true });
+    // A script with no journeys of the kind at all: fine without --every-group, a failure with it (Codex r2).
+    const nothing = runParallel({ STAND_IN_KINDS: "none" }, ["--journeys", "scripted"]);
+    expect(nothing.code).toBe(0);
+    rmSync(dir!, { recursive: true, force: true });
+    const nothingRequired = runParallel({ STAND_IN_KINDS: "none" }, ["--journeys", "scripted", "--every-group"]);
+    expect(nothingRequired.code).toBe(2);
+    expect(nothingRequired.runs).toEqual([]);
+    expect(nothingRequired.stderr).toContain("No scripted journeys to run in any group: --every-group never passes empty.");
     rmSync(dir!, { recursive: true, force: true });
     const bad = runParallel({ STAND_IN_KINDS: "1", TOOLROLL_CHECK_PROVIDERS: "many" }, ["--journeys", "real"]);
     expect(bad.code).toBe(2);

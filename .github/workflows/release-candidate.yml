@@ -324,13 +324,13 @@ jobs:
               :
             else
               echo "::warning::Linux tools: the pinned packages did not install, using Ubuntu's mirrors"
-              sudo dpkg -r bubblewrap socat ripgrep >/dev/null 2>&1 || true
+              sudo dpkg -r bubblewrap socat ripgrep >/dev/null 2>&1 || true # guard: allow best-effort removal of a half-installed pinned package before the mirrors; the have check after the loop fails setup if the tools are still missing
             fi
           fi
-          have || timeout 60 $apt install -y --no-install-recommends $pkgs || true
+          have || timeout 60 $apt install -y --no-install-recommends $pkgs || true # guard: allow the first mirror attempt may fail, the retry loop follows; the have check after the loop fails setup if the tools are still missing
           for attempt in 1 2 3; do
             have && break
-            sudo dpkg --configure -a || true
+            sudo dpkg --configure -a || true # guard: allow best-effort repair of the image's dpkg state; the have check after the loop fails setup if the tools are still missing
             timeout 60 $apt update || echo "::warning::Linux tools: refreshing the package lists failed, trying the install anyway"
             timeout 60 $apt install -y --no-install-recommends $pkgs && break
             echo "::warning::Linux tools: attempt $attempt failed, retrying"; sleep 10

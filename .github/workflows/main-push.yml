@@ -2,8 +2,9 @@ name: Main push
 
 # A push to main (docs/plans/test-matrix.md): typecheck and build, and the full CI only when the merge commit can't be
 # proven tested. Proven means scripts/release-verify.mjs found it the squash merge of exactly one merged pull request
-# whose head commit has the same tree and passed every ci.yml check listed below in its pull request's newest ci.yml run.
-# Not proven, or the proof job failed: ci.yml runs whole, called from here. A workflow of its own, so its runs never
+# whose head commit has the same tree and passed every check listed below in its pull request's newest run of that
+# check's workflow (ci.yml, journeys.yml). Not proven, or the proof job failed: ci.yml and the required journeys run whole,
+# called from here. A workflow of its own, so its runs never
 # supersede or stand in for ci.yml's on a pull request; nothing a release waits for comes from here.
 
 on:
@@ -24,7 +25,7 @@ jobs:
     outputs:
       proven: ${{ steps.prove.outputs.proven }}
     env:
-      # src/release.ts REQUIRED_PR_CHECKS that come from ci.yml (src/ci-workflow.test.ts holds them equal).
+      # src/release.ts REQUIRED_PR_CHECKS, each with its workflow (src/ci-workflow.test.ts holds them equal).
       REQUIRED_CHECKS: >-
         {"node 24 · ubuntu-latest": ".github/workflows/ci.yml",
         "node 24 · macos-latest": ".github/workflows/ci.yml",
@@ -32,7 +33,10 @@ jobs:
         "linux fence · sandbox-runtime": ".github/workflows/ci.yml",
         "Windows Job Object containment": ".github/workflows/ci.yml",
         "git 2.41 · debian trixie": ".github/workflows/ci.yml",
-        "git 2.47 · debian trixie": ".github/workflows/ci.yml"}
+        "git 2.47 · debian trixie": ".github/workflows/ci.yml",
+        "journeys · core (scripted)": ".github/workflows/journeys.yml",
+        "journeys · flows (scripted)": ".github/workflows/journeys.yml",
+        "journeys · roadmap (scripted)": ".github/workflows/journeys.yml"}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -104,6 +108,15 @@ jobs:
       contents: read
       actions: read
       pull-requests: read
+
+  # The required journeys (journeys.yml), whenever the merge commit isn't proven tested, like the full CI above.
+  journeys:
+    name: main · journeys
+    needs: proof
+    if: ${{ always() && !(needs.proof.result == 'success' && needs.proof.outputs.proven == 'true') }}
+    uses: ./.github/workflows/journeys.yml
+    permissions:
+      contents: read
 
   # The wire budgets on main (wire-budgets.yml): its report artifact is what a pull request's run compares against.
   # Advisory, like its pull-request run; nothing a release waits for.
