@@ -6,6 +6,12 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## Unreleased
 
+### Fixed
+- A build's commit is titled with the goal's first line. Before, it started with the task's id cut mid-word, and the next
+  line of the goal ran into it. The task id is now a `Toolroll-Task:` line at the end of the message.
+- When Toolroll ends a chat's turn early (a time limit, a crash), the agent's next turn is told the person didn't stop it.
+- `toolroll task add --replaces` moves the tasks that waited on the old task over to the new one.
+
 ## 0.9.198 — 2026-12-17
 
 Plans start sooner and say why they wait; answers name the agent that asked.
