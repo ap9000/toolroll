@@ -34,7 +34,7 @@ const INSTALL_TIMEOUT_MS = 15 * 60_000;
 export const TOOL_INSTALL_ACTION = "tool installed";
 
 /** The tool an option names, or null for any other option. */
-export function toolOfOption(id: string): Tool | null {
+function toolOfOption(id: string): Tool | null {
   const key = id.startsWith(PREFIX) ? id.slice(PREFIX.length) : "";
   return Object.hasOwn(INSTALLABLE_TOOLS, key) ? INSTALLABLE_TOOLS[key]! : null;
 }
