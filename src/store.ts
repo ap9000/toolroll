@@ -6717,6 +6717,8 @@ export class Store {
               outOfScope: terms.outOfScope, touches: terms.touches, acceptance: terms.acceptance, budgetMicrousd: terms.budgetMicrousd, permissionMode: terms.permissionMode,
               qualityMode: terms.qualityMode, routeOverridesJson: childOverridesJson, agentPin: childAgentPin, planPin: terms.planPin,
               builderAgent: terms.builderAgent, reviewerAgent: terms.reviewerAgent,
+              // The same work, so the same size: it picks the agents and how hard they think, and it is in the terms a yes covers.
+              ...(sourceRef.sizing == null ? {} : { sizing: sourceRef.sizing }),
               ...(terms.escalated ? { posture: "escalated" as const } : {}), filedVia: "revision", filedBy: filerFor(args.requestedBy),
             },
             now,

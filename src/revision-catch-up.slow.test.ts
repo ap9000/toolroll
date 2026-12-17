@@ -243,7 +243,11 @@ describe("work behind main gets a working way forward", () => {
     expect(await land("t-b", later(2))).toContain("Send it back");
 
     const b = await headOf("t-b");
+    const sizing = { size: "large", risky: false, source: "heuristic", reason: "many parts" } as const;
+    { const store = openStore(db); try { store.writeSizing(store.lookupRef("t-b")!.id, sizing); } finally { store.close(); } }
     const revision = await sendBack("t-b", later(3));
+    // The same work keeps its size: it sets the effort, and the terms an update compares with the approved ones.
+    { const store = openStore(db); try { expect(store.lookupRef(revision)?.sizing).toEqual(sizing); } finally { store.close(); } }
     await tick(later(4));
     const built = await headOf(revision);
     expect(built.outcome).toBe("built");
