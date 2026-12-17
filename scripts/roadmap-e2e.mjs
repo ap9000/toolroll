@@ -475,7 +475,6 @@ await journey("board", "Read-only viewer can preview filters without seeing edit
 
 // ---- 8. Promote group: Turn into task -> build -> inspect Ready result -> feedback -> Send back revision ------------
 
-const refOf = id => rows(`SELECT id, plan FROM task_ref WHERE external_id = '${id}'`)[0] ?? null;
 const taskState = id => rows(`SELECT state FROM task WHERE id = '${id}'`)[0]?.state ?? null;
 const latestBuild = id => rows(`SELECT r.id, r.outcome, r.finished_at, r.branch FROM run r JOIN task_ref t ON t.id = r.task_ref WHERE t.external_id = '${id}' AND r.role = 'builder' ORDER BY r.id DESC LIMIT 1`)[0] ?? null;
 const branchFile = (branch, file) => execFileSync("git", ["-C", repo, "show", `refs/heads/${branch}:${file}`], { encoding: "utf8" });
