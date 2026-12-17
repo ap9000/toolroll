@@ -5659,7 +5659,8 @@ async function commit(
   // person already agreed to, which is exactly what a subject line wants. It
   // is never cut here: the filing and planning prompts ask for a short
   // imperative first sentence (Alex's ruling: naming is guidance, not a host rule).
-  const message = [`${taskId}: ${firstSentence(scope.goal)}`, "", summary].join("\n");
+  // The task id (a slug, often cut mid-word) is a trailer, never the start of the subject.
+  const message = [firstSentence(scope.goal), "", summary, "", `Toolroll-Task: ${taskId}`].join("\n");
   // Hooks are code the repository controls, and this commit is made by an
   // unattended agent that may well have just written some of it. A pre-commit
   // hook here would run outside every boundary above it — and an interactive
@@ -5726,7 +5727,8 @@ function firstLine(text: string): string {
 
 /** The goal's first sentence, whole, on one line: the commit's subject. */
 function firstSentence(goal: string): string {
-  const flat = goal.replace(/\s+/g, " ").trim();
+  // A goal's first line is its title: the sentence never runs on into the next line.
+  const flat = (goal.trim().split(/\n/)[0] ?? "").replace(/\s+/g, " ").trim();
   const stop = flat.indexOf(". ");
   return stop > 0 ? flat.slice(0, stop) : flat;
 }

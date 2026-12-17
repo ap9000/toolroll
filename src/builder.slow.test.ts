@@ -2086,7 +2086,8 @@ describe("the commit message", () => {
     );
 
     const subject = (committed[committed.indexOf("-m") + 1] ?? "").split("\n")[0] ?? "";
-    expect(subject).toBe("t-1: Add comparison pages against competing VA services");
+    expect(subject).toBe("Add comparison pages against competing VA services");
+    expect(committed[committed.indexOf("-m") + 1]).toMatch(/\n\nToolroll-Task: t-1$/);
     expect(subject).not.toContain("**");
   });
 
@@ -2094,8 +2095,14 @@ describe("the commit message", () => {
     const sentence = "Add comparison pages against every competing VA service, with a pricing table and a source link per row";
     await buildWith(`${sentence}. Keep the existing layout.`, "Done.");
     const subject = (committed[committed.indexOf("-m") + 1] ?? "").split("\n")[0] ?? "";
-    expect(subject).toBe(`t-1: ${sentence}`);
+    expect(subject).toBe(sentence);
     expect(sentence.length).toBeGreaterThan(68);
+  });
+
+  test("a goal's title line is the subject: the next line never runs into it", async () => {
+    await buildWith("Add talent-priced project offerings and hands-off checkout\nIntroduce short-term packages beside subscriptions.", "Done.");
+    const subject = (committed[committed.indexOf("-m") + 1] ?? "").split("\n")[0] ?? "";
+    expect(subject).toBe("Add talent-priced project offerings and hands-off checkout");
   });
 
 });
