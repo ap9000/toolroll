@@ -174,8 +174,8 @@ of its own so it never holds publication, which waits for `journeys.yml`'s whole
 run. Every lane runs with `--every-group`: a named group with no scripted
 journeys, an empty group list, or a script with none at all fails the lane
 instead of passing empty. `src/ci-workflow.test.ts` holds the core and app
-lanes to every scripted group, each in exactly one. A flaky required journey is
-quarantined with a tracking issue, never deleted or loosened.
+lanes to every scripted group, each in exactly one. A flaky journey gets a tracking
+issue; it is never deleted or loosened to go green.
 `install-smoke.yml` (advisory too, on Ubuntu and macOS) runs on a pull request
 that changes what gets packed or installed (package.json, install.sh, the bin,
 the demo; every `release-*` pull request), nightly and by hand. A `release-*`

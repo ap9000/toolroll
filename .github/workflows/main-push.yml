@@ -2,8 +2,9 @@ name: Main push
 
 # A push to main (docs/plans/test-matrix.md): typecheck and build, and the full CI only when the merge commit can't be
 # proven tested. Proven means scripts/release-verify.mjs found it the squash merge of exactly one merged pull request
-# whose head commit has the same tree and passed every ci.yml check listed below in its pull request's newest ci.yml run.
-# Not proven, or the proof job failed: ci.yml runs whole, called from here. A workflow of its own, so its runs never
+# whose head commit has the same tree and passed every check listed below in its pull request's newest run of that
+# check's workflow (ci.yml, journeys.yml). Not proven, or the proof job failed: ci.yml and the required journeys run whole,
+# called from here. A workflow of its own, so its runs never
 # supersede or stand in for ci.yml's on a pull request; nothing a release waits for comes from here.
 
 on:
