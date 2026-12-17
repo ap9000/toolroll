@@ -501,7 +501,8 @@ export function manualReviewOnly(proof: { verdict: string; reasons: readonly str
   return proof?.verdict === "short" && (proof.matrix === undefined || (proof.matrix.some(row => row.state === "manual-review")
     && proof.matrix.every(row => row.state === "pass" || row.state === "manual-review")))
     && proof.reasons.length > 0
-    && proof.reasons.every(reason => manualReviewCriterionOf(reason) !== null);
+    // "Awaiting assessment" names no failure: with every row met or a person's to check, their check is what is left.
+    && proof.reasons.every(reason => manualReviewCriterionOf(reason) !== null || (reason === GOAL_ASSESSMENT_PENDING && proof.matrix !== undefined));
 }
 
 /** The criterion id a stored "needs a person's check" reason names, or null
