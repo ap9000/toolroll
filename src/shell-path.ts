@@ -7,6 +7,7 @@
 import { execFile } from "node:child_process";
 import { statSync, type Stats } from "node:fs";
 import { delimiter, isAbsolute } from "node:path";
+import { addKegFolders } from "./missing-tools.js";
 
 const MARK = "__toolroll_path__";
 const isFolder = (path: string): boolean => { let at: Stats | undefined; try { at = statSync(path); } catch { return false; } return at.isDirectory(); };
@@ -29,9 +30,10 @@ export function shellPathOf(shell: string, env: NodeJS.ProcessEnv = process.env,
 }
 
 /** Give this process, and all it starts from now on, the person's program folders. Never fails the start. */
-export async function addShellPath(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform): Promise<void> {
+export async function addShellPath(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, brews?: readonly string[]): Promise<void> {
   const shell = env["SHELL"] ?? (platform === "darwin" ? "/bin/zsh" : undefined);
   if (platform === "win32" || env["CI"] !== undefined || shell === undefined || !/^\/[\w./-]+\/(?:zsh|bash)$/.test(shell)) return;
   const found = await shellPathOf(shell, env).catch(() => null);
   if (found !== null) env["PATH"] = withShellFolders(env["PATH"] ?? "", found);
+  addKegFolders(env, brews);
 }

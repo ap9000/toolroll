@@ -20,10 +20,10 @@ describe("the person's program folders", () => {
     writeFileSync(shell, `#!/bin/sh\necho "Welcome back"\nPATH="${dir}/pg:$PATH"\neval "$2"\necho bye\n`);
     chmodSync(shell, 0o755);
     const env: NodeJS.ProcessEnv = { PATH: "/usr/bin:/bin", SHELL: shell };
-    await addShellPath(env);
+    await addShellPath(env, process.platform, []);
     expect(env["PATH"]).toBe(`/usr/bin:/bin:${dir}/pg`);
     const other: NodeJS.ProcessEnv = { PATH: "/usr/bin", SHELL: join(dir, "fish") };
-    await addShellPath(other);
+    await addShellPath(other, process.platform, []);
     expect(other["PATH"]).toBe("/usr/bin");
   });
 });

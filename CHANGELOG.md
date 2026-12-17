@@ -6,6 +6,10 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## Unreleased
 
+### New
+- **Toolroll asks before a build goes without a missing tool.** When the work needs a program this computer doesn't have, such as
+  Deno or PostgreSQL, you get one card with **Install**. Toolroll installs it with Homebrew and the build continues.
+
 ### Changed
 - **Needs you shows an agent's problem only when you can act on it**, such as an expired sign-in. Anything the agent
   worked around is listed in its result instead.
@@ -27,6 +31,8 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
   Secure mode still refuses them.
 - **A project's check finds the same programs your terminal does.** Started in the background, Toolroll had a shorter list, so
   tests could pass for the agent and then fail in the check with "not found".
+- **A build is no longer thrown away over its own screenshots.** When nothing needed changing, the pictures taken to prove it
+  counted as an unexplained change, and every try failed.
 - **A failed check shows its real error.** It often showed one of npm's warnings instead.
 - **Work that fell behind main can be updated in one tap,** on the web and iPhone. It used to offer Land it and then refuse.
 - **Land it comes back after you switch to Fast mode** on a result whose git command was already shown.

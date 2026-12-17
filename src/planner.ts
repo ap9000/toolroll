@@ -26,15 +26,17 @@ import { createHash, randomUUID } from "node:crypto";
 import { unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { run } from "./exec.js";
+import { run, runOwnerTag } from "./exec.js";
+import { underStopWatch } from "./task-control.js";
 import { checkoutGit } from "./teardown-git.js";
 import { auditOf, defaultEffortFor, isProviderId, type EffortLevel } from "./provider.js";
 import type { Store } from "./store.js";
 import { isDatabaseBusy, taskVersionLanded, waitForParentId, waitUntilLandedProblem, waitUntilLandedReason } from "./store.js";
 import { currentClaim, heartbeat } from "./claim.js";
 import { heartbeat as runnerHeartbeat, RUNNER_HEARTBEAT_MS } from "./runner.js";
-import { parseDecision, type ParsedDecision, type Problem } from "./decision.js";
+import { type ParsedDecision, type Problem } from "./decision.js";
 import { OWNER_CHOICES_RULE } from "./owner-choices.js";
+import { installChosenTools, MISSING_TOOL_RULE, parseAsked } from "./missing-tools.js";
 import { parsePlan, type ParsedPlan, type PlanProblem } from "./plan.js";
 import { PLAN_MODEL_SCHEMA, PLAN_OWNER_QUESTIONS, PLAN_WAITS_ON, readPlanOwnerQuestions, type PlanOwnerQuestion } from "./contracts/plan.js";
 import { TEXT_LIMITS } from "./text-limits.js";
@@ -255,7 +257,7 @@ function ownerChoicesOf(store: Store, taskId: string, plan: ParsedPlan): { decis
   const decisions: ParsedDecision[] = [];
   const problems: PlannerProblem[] = [];
   (plan.ownerQuestions ?? []).forEach((one, index) => {
-    const asked = parseDecision(JSON.stringify({ urgency: "blocking", ...one }));
+    const asked = parseAsked(JSON.stringify({ urgency: "blocking", ...one }));
     const wrong = asked.ok ? waitOptionProblems(store, taskId, asked.decision) : asked.problems;
     if (asked.ok && wrong.length === 0) decisions.push(asked.decision);
     problems.push(...wrong.map(problem => ({ reason: "ownerQuestions", message: `ownerQuestions.${index}: ${problem.message}` })));
@@ -363,6 +365,7 @@ function plannerBrief(
     answeredBlock,
     landedBlock,
     ...OWNER_CHOICES_RULE,
+    ...MISSING_TOOL_RULE,
     "Never settle an operator choice by guessing, defaulting, or noting it for",
     "later confirmation: nothing is built on a guess. Ask first. To ask, or whenever",
     "you need the operator's judgement to plan well, write ONE decision",
@@ -668,7 +671,7 @@ function plannerPayload(store: Store, taskId: string, worktree: string, mailbox:
   try {
     const normalized = normalizeStructuredJson(decoded.text);
     if (kind === "decision") {
-      const parsed = parseDecision(normalized.text);
+      const parsed = parseAsked(normalized.text);
       if (!parsed.ok) {
         return {
           state: "malformed",
@@ -1017,6 +1020,9 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
     pulseTimer = setInterval(beat, pulseMs);
     pulseTimer.unref?.();
   }
+
+  // A tool the person chose to install while planning goes in before the plan it was asked for (missing-tools.ts).
+  await underStopWatch(store, request.runId, () => installChosenTools(store, { runId: request.runId, taskId, repo: store.refById(taskRef)?.repo ?? null }, store.answeredDecisionsFor(taskId), { run, now: clock, owner: runOwnerTag(store, request.runId) }));
 
   // The live window (peek): the same transcript file the builder keeps,
   // so `toolroll peek` and the run page can watch this session too.
