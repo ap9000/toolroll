@@ -2889,7 +2889,7 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
   const pinnedBase = wholeChangeBaseOf(store, taskRef, branch) ?? baseRevision;
 
   // An update that needed no edit is the saved work on today's main: a result like any other, reviewed and finished as one.
-  if (handoff.status === "no-change" && !(dirty.length === 0 && pinnedBase !== baseRevision && onlyUpdatesSavedWork(captured))) {
+  if (handoff.status === "no-change" && !(dirty.length === 0 && pinnedBase !== baseRevision && onlyUpdatesSavedWork(captured, baseRevision))) {
     if (dirty.length > 0 && captured.investigate === undefined) {
       return {
         ok: false,
@@ -3937,8 +3937,11 @@ export const WIP_COMMIT_WORDS = "Work in progress: the agent stopped before hand
 
 /** Whether this is saved work sent back only to be brought up to date with main: Toolroll merged main before the agent
  * started, so finding that it still fits, with nothing to edit, is the whole job. */
-function onlyUpdatesSavedWork({ store, request, investigate }: CapturedBuild): boolean {
+function onlyUpdatesSavedWork({ store, request, investigate, branch }: CapturedBuild, baseRevision: string): boolean {
   if (investigate !== undefined) return false;
+  // Only from where Toolroll itself put the branch: the saved work's own commit, or the merge it recorded.
+  const source = store.revisionSourceOf(request.taskRef)?.sourceRun ?? null;
+  if (baseRevision !== store.latestBranchBaseMove(request.taskRef, branch)?.from && (source === null || baseRevision !== store.getRun(source)?.headRevision)) return false;
   const task = store.refById(request.taskRef), from = store.revisionSourceOf(request.taskRef)?.sourceRun ?? null;
   return task?.repo != null && from !== null && onlyBringsUpToDate(store.allDiffComments(from).filter(one => one.consumedBy === task.externalId), landsOn(store, task.repo));
 }
@@ -3954,7 +3957,7 @@ function onlyUpdatesSavedWork({ store, request, investigate }: CapturedBuild): b
 async function startsFromKeptWork(captured: CapturedBuild, baseRevision: string, pinnedBase: string): Promise<boolean> {
   const { store, request, git, worktree, branch } = captured;
   if (pinnedBase === baseRevision) return false;
-  if (onlyUpdatesSavedWork(captured)) return true;
+  if (onlyUpdatesSavedWork(captured, baseRevision)) return true;
   // An earlier attempt's committed work that its self-check already brought up to date with main (builder-self-check.ts):
   // it was handed off as completed and committed, so finishing it with nothing left to change is not a no-op.
   if (buildCatchUpOf(store, request.taskRef, branch) === pinnedBase) {

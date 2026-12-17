@@ -40,7 +40,8 @@ export function mergeReadyViewOf(store: Store, taskId: string, assignment: Assig
         : act.run !== receipt.runId ? null
         : { kind: "fix", action: `/r/${act.run}/comment`, note: act.note, batch: revisionBatchOf(notes), source: revisionSourceOf(store.getScope(receipt.taskId)?.digest ?? null),
           request: randomBytes(16).toString("hex"), returnTo,
-          buildNow: who.via === "cookie" && who.role === "approver" && (who.authority === "local-owner" || sessionYesPossible(store, who.name, true)) };
+          // An update says nothing new, so one press approves it. With saved notes it would: those wait for a plan and a yes.
+          buildNow: (one.key !== "up-to-date" || notes.length === 0) && who.via === "cookie" && who.role === "approver" && (who.authority === "local-owner" || sessionYesPossible(store, who.name, true)) };
       // These sentences already name their subject. A merged row just says “Merged.”
       const standalone = one.key === "build" || (list.answer !== "merged" && (one.key === "up-to-date" || one.key === "conflicts"));
       return { key: one.key, label: standalone ? "" : subjects[one.key], mark: one.mark, say: one.say, act: form };

@@ -229,6 +229,14 @@ describe("the web decision view", () => {
     expect(response.status).toBe(400);
   });
 
+  test("choosing an install is a signed-in person's answer: a token is refused, and the question stays open", async () => {
+    store.handle.prepare("UPDATE decision SET options = json_insert(options, '$[#]', json(?)) WHERE id = ?")
+      .run(JSON.stringify({ id: "install-deno", label: "Install Deno", consequence: "", reversible: true, recommended: false }), decisionId);
+    const response = await w.postTo(`/d/${decisionId}/answer`, { authorization: `Bearer alex:${approverToken}` }, { choice: "install-deno" });
+    expect(response.status).toBe(403);
+    expect(store.getDecision(decisionId)?.state).toBe("open");
+  });
+
   test("a bearer request answers without cookies, and without ceremony", async () => {
     const response = await w.postTo(`/d/${decisionId}/answer`, { authorization: `Bearer alex:${approverToken}` }, { choice: "open" });
     expect(response.status).toBe(303);

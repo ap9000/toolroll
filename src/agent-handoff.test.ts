@@ -192,6 +192,8 @@ describe("buildHandoffBrief & renderHandoffBrief (v2)", () => {
     expect(wordsOf('Use #DB_PASSWORD="two plain words" and &&DB_PASS=\'two plain words\' now')).toBe("Use #DB_PASSWORD=[hidden] and &&DB_PASS=[hidden] now");
     expect(wordsOf(`See https://x.test/a?token=""opensesame and https://x.test/a?sig='ab'plainwords`)).toBe("See https://x.test/a?token=[hidden] and https://x.test/a?sig=[hidden]");
     expect(wordsOf("The password: opensesame works")).toBe("The password: [hidden] works");
+    expect(wordsOf('Read {"token":"opensesame"} first')).toBe('Read {"token":[hidden]} first');
+    expect(wordsOf("Use Bearer abcdefghijklmnop here")).toBe("Use Bearer [hidden] here");
     expect(wordsOf("Set DB_PASSWORD=hunter2 before npm start")).toBe("Set DB_PASSWORD=[hidden] before npm start");
     expect(wordsOf("Fetch https://host/x?token=opensesame now")).toBe("Fetch https://host/x?token=[hidden] now");
     for (const secret of ["fetch https://bob:swordfish@host/x now", "use sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789 here", "-----BEGIN PRIVATE KEY-----"]) expect(wordsOf(secret)).toBe("[a line was hidden]");

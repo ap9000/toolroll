@@ -261,6 +261,9 @@ const SECRET_VALUES: readonly RegExp[] = [
   new RegExp(`(?<![?&#\\w.-])([\\w.-]*${SECRET_NAME}["']?=)${VALUE}`, "gi"),
   new RegExp(`((?:pass(?:word|wd|phrase)|secret|api[_-]?key|private[_-]?key)["']?\\s*[:=]\\s*)${VALUE}`, "gi"),
   /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@]+(?=@)/gi,
+  // A quoted field ("token": "…") is data, never prose; nor is a word this long after "Bearer".
+  new RegExp(`(["'][\\w.-]*${SECRET_NAME}["']\\s*:\\s*)${VALUE}`, "gi"),
+  /(\bbearer\s+)[^\s"',;]{16,}/gi,
 ];
 /** Shapes that are as often plain English ("a basic checkout", "pass: each test"): masked only before a credential. */
 const MAYBE_SECRET_VALUES: readonly RegExp[] = [

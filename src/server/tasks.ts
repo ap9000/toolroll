@@ -146,6 +146,7 @@ import { handoffWords, land, landedLine, landingWords, publishesThroughPullReque
 import { localActNow, localOwnerRefusal } from "../local-owner.js";
 import { localChecksRefusal } from "../local-checks.js";
 import { revisionApproval, sessionYesPossible } from "./send-back-build.js";
+import { toolOfOption } from "../missing-tools.js";
 import { firstTaskRouted } from "../welcome-facts.js";
 import { plural } from "../design/kit.js";
 
@@ -1253,6 +1254,8 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       if (inPlace) return decisionScreen(ctx, id, pageBack, `“${chosen.label}” can't be undone: tick the box to confirm it`, 400, now, { choice, note: body.get("note") });
       return refuse(response, who, 400, "an irreversible choice must be confirmed", requestedReturn === null ? `/d/${id}` : `/d/${id}?return=${encodeURIComponent(decisionBack)}`);
     }
+    // Choosing an install puts software on this computer, outside any build's sandbox: a signed-in person's act, never a token's.
+    if (who.via !== "cookie" && chosen !== undefined && toolOfOption(chosen.id) !== null) return refuse(response, who, 403, "Choosing an install takes a signed-in person. Answer this one in Toolroll.");
     const note = body.get("note");
     const answered = store.answerDecision(
       {
