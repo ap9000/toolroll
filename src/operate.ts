@@ -3402,9 +3402,10 @@ async function tickCommand(
       continue;
     }
 
-    // Old local code is worth a short wait: the remote's main may still be coming in (fresh-start.ts). Asked before the
-    // claim, so waiting holds and spends nothing.
-    if (watchOwner !== undefined && (wantsPlan || wantsScout ? ref.revisionOf === null : "freshBase" in freshBaseFor(store, id, "", base)) &&
+    // A first plan or research on old local code is worth a short wait: the remote's main may still be coming in
+    // (fresh-start.ts). Asked before the claim, so waiting holds and spends nothing. A build never waits here: it reads
+    // the plan's own base, and a remote that never answers must not hold back the first dispatch.
+    if (watchOwner !== undefined && (wantsPlan || wantsScout) && ref.revisionOf === null &&
         waitForStart(store, ref.id, await resolveStart(), clock())) {
       dispatched.push({ id, outcome: "skipped", reason: "getting-code", detail: "Getting the project's latest code." });
       continue;
