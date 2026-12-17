@@ -4,7 +4,9 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
-## Unreleased
+## 0.9.197 — 2026-12-16
+
+Work keeps going through quiet stretches, restarts and used-up plans.
 
 ### Changed
 - **A quiet agent is checked before it is stopped.** A long test run or build can say nothing for 20 minutes. Toolroll now looks at
@@ -19,6 +21,8 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 - A used-up Codex plan no longer ends your work. Toolroll asks Codex for its usage when a run stops on a
   limit, and if the plan really is used up, builds, plans and research wait and continue when it resets, with no try
   used. Before, such a build stopped for good, and planning gave up after three quick tries.
+- When Codex can't be asked because it's busy with other work, the stopped work tries again every 30 minutes, up to eight
+  times, before it counts as a failure. A build keeps its unfinished files for the next try.
 
 ## 0.9.196 — 2026-12-16
 
