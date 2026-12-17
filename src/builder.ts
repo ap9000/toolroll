@@ -5612,7 +5612,7 @@ async function commit(
     if (!stripped.ok) return { ok: false, reason: "commit-failure", message: stripped.message };
     if (stripped.notice !== null) {
       notice?.(stripped.notice);
-      summary = `${summary}\n\n${stripped.notice}`;
+      summary = beforeTrailers(summary, stripped.notice);
       if (!stripped.staged) return { ok: true, committed: false, branch, summary };
     }
   }
@@ -5729,9 +5729,19 @@ function firstLine(text: string): string {
 /** Adds one trailer line: into the message's trailer block when it ends with one (Gate-change readers read only the
  * last paragraph), else as a new last paragraph. */
 function withTrailer(message: string, line: string): string {
-  const body = message.replace(/\s+$/, ""), last = body.split(/\n\n/).at(-1) ?? "";
-  const trailers = last !== "" && last.split("\n").every(one => /^[A-Za-z][\w-]*: \S/.test(one));
-  return trailers && body.includes("\n\n") ? `${body}\n${line}` : `${body}\n\n${line}`;
+  // The same reading as scripts/gate-changes.mjs trailerBlock: CRLF folded, paragraphs split on blank lines.
+  const body = message.replace(/\r\n?/g, "\n").trim(), paragraphs = body.split(/\n[ \t]*\n/);
+  const last = paragraphs.length > 1 ? paragraphs.at(-1)!.split("\n") : [];
+  const trailers = last.length > 0 && last.every(one => /^[A-Za-z0-9][A-Za-z0-9-]*:[ \t]*\S/.test(one));
+  return trailers ? `${body}\n${line}` : `${body}\n\n${line}`;
+}
+
+/** Adds a paragraph before the message's trailer block, so the trailers stay its last paragraph. */
+function beforeTrailers(message: string, paragraph: string): string {
+  const body = message.replace(/\r\n?/g, "\n").trim(), paragraphs = body.split(/\n[ \t]*\n/);
+  const last = paragraphs.length > 1 ? paragraphs.at(-1)!.split("\n") : [];
+  if (!(last.length > 0 && last.every(one => /^[A-Za-z0-9][A-Za-z0-9-]*:[ \t]*\S/.test(one)))) return `${body}\n\n${paragraph}`;
+  return [...paragraphs.slice(0, -1), paragraph, paragraphs.at(-1)!].join("\n\n");
 }
 
 function firstSentence(goal: string): string {
