@@ -32,6 +32,7 @@ import { quietHolds, RELEASE_CHECK_WAIT_DETAIL, runningReleaseCheck } from "./re
 import { notInstalledWords } from "./agent-detect.js";
 import { ACP_AGENTS, isAcpProvider } from "./acp-agents.js";
 import { INSTALLATION_SCOPE, reviewAgentName } from "./agentconfig.js";
+import { START_HOLD_PREFIX } from "./fresh-start.js";
 import { outOfQuota, peekDispatchEntryOf, QUOTA_HOLD_PREFIX, QUOTA_STALL_DETAIL, quotaStallWords, sealedBaseAuthModeOf } from "./fallback.js";
 import { readAuthModeStrict, type AuthMode } from "./keys.js";
 
@@ -80,6 +81,8 @@ type DispatchDiagnosisCode =
   | "retry-scheduled"
   /** A planner's own backoff: the plan is tried again (stranger test round 10). */
   | "plan-retry"
+  /** The project's latest code is still coming in from its remote (fresh-start.ts waitForStart). */
+  | "getting-code"
   | "waiting-decision"
   | "waiting-incident"
   /** A planning incident (the plan or the planner's question failed its checks, or planning failed again and again):
@@ -468,6 +471,9 @@ export function diagnoseTaskDispatch(
       const parentRepo = readableRepos === null ? null : store.lookupRef(parent)?.repo ?? null;
       const hidden = readableRepos !== null && (parentRepo === null || !readableRepos.includes(parentRepo));
       return answer("waiting-dependency", "waiting", "Waiting for another task", parentWaitWords(hidden ? "a task in another project" : parent), { blockerTaskId: hidden ? null : parent });
+    }
+    if (local.ownerKind === "backoff" && (local.ownerId ?? "").startsWith(START_HOLD_PREFIX)) {
+      return answer("getting-code", "waiting", "Getting the latest code", "It starts as soon as the project's latest code is here.", { nextAt: local.until });
     }
     // A planner's own backoff (claim.ts sealPlanFailure, owner plan:<ref>): the plan is tried again, never a build.
     if (local.ownerKind === "backoff" && (local.ownerId ?? "").startsWith("plan:")) {

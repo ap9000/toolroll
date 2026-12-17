@@ -208,7 +208,7 @@ public enum RowKind: Equatable, Sendable {
         case .decide: return row?.need?.ask == .answer ? "Answer" : "Approve plan"
         case .review: return "Review result"
         case .unblock: return "Unblock"
-        case .running: return "Running"
+        case .running: return row?.status.label == "Planning" ? "Planning" : "Running"
         case .queued: return row?.waiting != nil ? "Retrying" : "Queued"
         case .done: return "Done"
         case .failed: return "Failed"
@@ -330,8 +330,8 @@ public struct InboxSection: Identifiable, Sendable {
 }
 
 public extension InboxPage {
-    /// Keep the Mac's page order outside the waiting groups. Running comes from a separate read in Needs you.
-    func sections(needsOnly: Bool, running: [WorkRow], order: NeedsOrder, unifiedDeck: Bool = false) -> [InboxSection] {
+    /// Keep the Mac's page order outside the waiting groups. Needs you lists only what waits on the person.
+    func sections(needsOnly: Bool, order: NeedsOrder, unifiedDeck: Bool = false) -> [InboxSection] {
         let waiting = rows.filter { $0.kind.isNeedsYou }
         var groups = [InboxSection.Kind: [NeedsEntry]]()
         for entry in NeedsEntry.sorted(tasks: waiting, asks: otherNeeds, order: order) {
@@ -343,9 +343,8 @@ public extension InboxPage {
             groups[review && !unifiedDeck ? .review : .decide, default: []].append(entry)
         }
         var seen = Set(waiting.map(\.id))
-        for row in needsOnly ? running : rows {
+        for row in needsOnly ? [] : rows {
             guard seen.insert(row.id).inserted else { continue }
-            if needsOnly && row.kind != .running { continue }
             let group: InboxSection.Kind
             switch row.kind {
             case .running: group = .running

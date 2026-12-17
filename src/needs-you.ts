@@ -13,7 +13,7 @@ export type NeedKey =
   | "connect-builder" | "start-builder" | "vanished" | "review-result" | "rebuild" | "replan" | "earlier-version" | "history" | "finding" | "plan-again" | "planning-stopped" | "other";
 /** What the work waits for when no person can act. */
 export type WaitKey = "build-stopping" | "build-finishing" | "build-checking" | "other-computer" | "card-reply" | "card-time" | "card-ci"
-  | "plan-next" | "research-next" | "builders-busy" | "retry-later" | "plan-retry-later" | "app-update" | "other-task" | "builder-restarting" | "release-check" | "review";
+  | "plan-next" | "research-next" | "builders-busy" | "retry-later" | "plan-retry-later" | "getting-code" | "app-update" | "other-task" | "builder-restarting" | "release-check" | "review";
 
 /** The action's code: the WorkAction that owns the act, or one of the acts a surface renders itself. */
 /** The reason a storage hold carries before the check's own words (dispose.ts holdForStorage; dispatch.ts and
@@ -182,6 +182,7 @@ export const WAITS: Readonly<Record<WaitKey, (context: NeedContext) => string>> 
     ? `Waiting: Toolroll tries attempt ${context.attempt + 1} ${context.retry ?? "soon"}, after attempt ${context.attempt} (build #${context.build}).`
     : `Waiting: Toolroll retries ${build(context)} ${context.retry ?? "soon"}.`,
   // A planner's own backoff: the plan is tried again, never "the last build".
+  "getting-code": () => "Waiting: getting the project's latest code.",
   "plan-retry-later": context => `Waiting: Toolroll tries the plan again ${context.retry ?? "soon"}.`,
   "app-update": () => "Waiting: Toolroll is updating. New work starts after it.",
   "other-task": context => context.untilLanded
@@ -260,7 +261,7 @@ export const CODE_READING: Readonly<Record<string, CodeReading>> = {
   "build-stopping": { stage: "waiting", wait: "build-stopping" }, "other-computer": { stage: "waiting", wait: "other-computer" },
   "planning-ready": { stage: "waiting", wait: "plan-next" }, "scouting-ready": { stage: "waiting", wait: "research-next" },
   "worker-at-capacity": { stage: "waiting", wait: "builders-busy" }, "retry-scheduled": { stage: "waiting", wait: "retry-later" },
-  "plan-retry": { stage: "waiting", wait: "plan-retry-later" },
+  "plan-retry": { stage: "waiting", wait: "plan-retry-later" }, "getting-code": { stage: "waiting", wait: "getting-code" },
   updating: { stage: "waiting", wait: "app-update" }, "waiting-dependency": { stage: "waiting", wait: "other-task" },
   "watch-stalled": { stage: "waiting", wait: "builder-restarting" },
   "release-check-quiet": { stage: "waiting", wait: "release-check" },

@@ -664,7 +664,7 @@ struct WorkInboxView: View {
         }
         var groups = [WorkSection](), pinned = [NeedsEntry]()
         var waitingCount = 0
-        for section in page.sections(needsOnly: filter == .needsYou, running: runningRows, order: appState.needsOrder, unifiedDeck: true) {
+        for section in page.sections(needsOnly: filter == .needsYou, order: appState.needsOrder, unifiedDeck: true) {
             var entries = [NeedsEntry]()
             for entry in section.entries {
                 let key: String
@@ -1024,11 +1024,6 @@ struct WorkInboxView: View {
                 watchTarget = LiveWatchTarget(taskId: row.id, run: runId, title: row.title)
             }
         ))
-    }
-
-    private var runningRows: [WorkRow] {
-        guard filter == .needsYou else { return [] }
-        return (appState.inbox(.running).value?.rows ?? []).filter { $0.kind == .running }
     }
 
     private var loadingState: some View {

@@ -2279,6 +2279,7 @@ const SELF_CLEARING_DISPATCH: ReadonlySet<string> = new Set([
   "ready",
   "retry-scheduled",
   "plan-retry",
+  "getting-code",
   "planning-ready",
   "scouting-ready",
   "worker-at-capacity",

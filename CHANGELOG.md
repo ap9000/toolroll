@@ -4,6 +4,16 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## Unreleased
+
+### Changed
+- On iPhone, **For you** lists only what waits on you. Running work is under **Running** in the filter menu.
+
+### Fixed
+- The first plan in a project you hadn't used for a while could start from old code. Toolroll now waits up to three minutes for
+  the latest code and says so. If it still isn't here, it starts from the copy on your Mac.
+- On iPhone, a task being planned says **Planning**, not **Running**.
+
 ## 0.9.197 — 2026-12-16
 
 Work keeps going through quiet stretches, restarts and used-up plans.

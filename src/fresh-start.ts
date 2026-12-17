@@ -11,11 +11,13 @@
  */
 import { isAbsolute } from "node:path";
 import type { RemoteMainRead, RemoteMains } from "./remote-main.js";
+import type { Store } from "./store.js";
 import { teardownGit } from "./teardown-git.js";
 import type { Runner } from "./worktree.js";
 
 /** The ref name in Toolroll's private Git directory (remote-main.ts); never written to the project repository. */
 export const REMOTE_MAIN_REF = "refs/toolroll/remote-main";
+const TOOK_TOO_LONG = "reading the remote main took too long";
 const SHA = /^[0-9a-f]{40}$/;
 
 export type StartCommit = {
@@ -24,6 +26,8 @@ export type StartCommit = {
   from: "remote" | "local";
   /** Why Toolroll stayed on the local fallback, or null when starting from the recorded remote's main. */
   why: string | null;
+  /** The read is still going: the next look may have the remote's commit. */
+  slow?: true;
 };
 
 export type StartCommitOptions = {
@@ -42,7 +46,7 @@ async function readWithBudget(read: Promise<RemoteMainRead>, waitMs: number | un
     return await Promise.race([
       read,
       new Promise<RemoteMainRead>(resolve => {
-        timer = setTimeout(() => resolve({ ok: false, why: "reading the remote main took too long" }), waitMs);
+        timer = setTimeout(() => resolve({ ok: false, why: TOOK_TOO_LONG }), waitMs);
       }),
     ]);
   } finally {
@@ -76,7 +80,7 @@ export async function startCommitFor(
   } catch {
     return local("Toolroll couldn't read the project's remote main");
   }
-  if (!read.ok) return local(read.why);
+  if (!read.ok) return read.why === TOOK_TOO_LONG ? { ...local(read.why), slow: true } : local(read.why);
 
   const sha = read.remote.main;
   if (!SHA.test(sha) || !isAbsolute(read.remote.gitDir)) {
@@ -115,4 +119,25 @@ export async function startCommitFor(
   if (ahead.code === 0) return local(`local ${localBranch} has commits the remote doesn't`);
   if (ahead.code === 1) return local(`local ${localBranch} and remote main have diverged`);
   return local(`couldn't compare local ${localBranch} with remote main`);
+}
+
+/** The hold of work waiting for the project's latest code: one row per wait, `start:<task>:<n>`. */
+export const START_HOLD_PREFIX = "start:";
+const START_WAIT_MS = 30_000;
+const START_WAITS = 6;
+
+/**
+ * True when this start is worth waiting for: the read of the remote's main is still going (a project not used for weeks
+ * has much to bring in), and starting now would build on old local code. At most three minutes, then the local copy.
+ */
+export function waitForStart(store: Store, taskRef: number, start: StartCommit, now: Date): boolean {
+  const mine = `${START_HOLD_PREFIX}${taskRef}:`, since = new Date(now.getTime() - 2 * START_WAITS * START_WAIT_MS).toISOString();
+  const rows = store.handle.prepare("SELECT owner_id, held_at FROM hold WHERE task_ref = ? AND owner_kind = 'backoff' AND substr(owner_id, 1, ?) = ?").all(taskRef, mine.length, mine);
+  const waits = rows.filter(one => String(one["held_at"]) >= since).length;
+  if (start.slow === true && waits < START_WAITS) {
+    store.holdOwned({ taskRef, ownerKind: "backoff", ownerId: `${mine}${waits + 1}`, reason: "Getting the project's latest code.", until: new Date(now.getTime() + START_WAIT_MS) }, now);
+    return true;
+  }
+  for (const row of rows) store.releaseOwnedHold("backoff", String(row["owner_id"]));
+  return false;
 }
