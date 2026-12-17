@@ -21,6 +21,9 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 - **Multi-line shell commands work inside a Mac build.** They were refused because zsh kept their text in `/tmp`.
 - **Good plans are no longer sent back for being long.** A plan could be returned to the agent because one step ran over a
   length limit or wrapped onto a second line, and each rewrite cost about two minutes. Length and line breaks no longer matter.
+- **A Gemini or other connected agent isn't stopped at one hour while it is still working.** The overall limit is now six
+  hours; one that goes quiet for 15 minutes is still stopped. Tasks approved before this update keep the old limit.
+- **Your Mac going to sleep no longer gets an agent stopped for being quiet.** Time asleep doesn't count toward any limit.
 - **Automatic reviews finish again.** A review was thrown away when the reviewer, who reads the change but can't run it,
   couldn't say whether the checks passed. Toolroll ran those checks itself, so it now settles that point and tells the reviewer.
 - **A requirement the reviewer can't confirm is yours to look at, in plain words.** How a page looks can't be read from code.

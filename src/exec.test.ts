@@ -111,6 +111,23 @@ describe("run", () => {
 });
 
 describe("the provider process group (M6.12)", () => {
+  test("the computer sleeping isn't an agent going quiet: one late tick never uses up the limit", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const pending = runStreamJsonl(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { idleTimeoutMs: 90_000, processGroup: true });
+      let stopped = false;
+      void pending.then(() => { stopped = true; });
+      // Waking fires whatever timer came due while asleep, once.
+      vi.runOnlyPendingTimers();
+      expect(vi.getTimerCount()).toBeGreaterThan(0);
+      vi.advanceTimersByTime(59_999);
+      expect(stopped).toBe(false);
+      vi.advanceTimersByTime(1);
+      vi.useRealTimers();
+      expect((await pending).timedOut).toBe(true);
+    } finally { vi.useRealTimers(); }
+  });
+
   test("an idle watchdog resets on observable progress and stops a silent provider", async () => {
     // Coordinate child progress over a loopback socket and drive the parent's watchdog timers
     // deterministically so slow Node startup or CI scheduler jitter never causes a timing flake.

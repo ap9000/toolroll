@@ -202,6 +202,11 @@ describe("shared result image selection", () => {
       diff(updated, result.taskId);
       const next = readChatResult(store, me, evidenceRoot, result.taskId, updated);
       if (!next.ok) throw Error(next.message);
+      // Not asked to build at once, an update is still refused for a result that has moved on.
+      const send = (note: string) => requestResultChanges(store, evidenceRoot, { run: updated, batch: "", source: next.snapshot.source, actor: "alex", repos: [repos.a], origin: "person", note, path: "", line: "",
+        request: "f".repeat(32), currentResult: () => "A newer build came in." }, T0);
+      expect(send(upToDateNote("main"))).toEqual({ ok: false, status: 409, message: "A newer build came in." });
+      expect(store.revisionsFromRun(updated)).toEqual([]);
       const more = freshFacts.run(facts, () => applyChatReview(store, me, evidenceRoot, { ...request, snapshot: next.snapshot, note: "Also add multiply(a, b)." }, T0, false, "person"));
       if (!more.ok) throw Error(more.message);
       expect(store.getScope(more.taskId)!.approvedDigest).toBeNull();

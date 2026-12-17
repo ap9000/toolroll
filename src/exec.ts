@@ -709,6 +709,10 @@ export const DEFAULT_TIMEOUT_MS = 15_000;
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 20 * 60_000;
 export const DEFAULT_MAX_BUFFER = 8 * 1024 * 1024;
 
+/** How long one timer runs. A clock counts ticks, never the wall: a tick that ends late because the computer slept
+ * costs one tick, so an agent isn't stopped for being quiet while nothing could run. */
+const WATCHDOG_TICK_MS = 30_000;
+
 function createWatchdog(
   clocks: { hardMs?: number; idleMs?: number },
   onTimeout: () => void,
@@ -716,8 +720,13 @@ function createWatchdog(
 ): { touch: () => void; stop: () => void } {
   const { hardMs, idleMs } = clocks;
   let fired = false;
-  let hardTimer: ReturnType<typeof setTimeout> | undefined;
-  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  const timers: { hard?: ReturnType<typeof setTimeout>; idle?: ReturnType<typeof setTimeout> } = {};
+  const countDown = (which: "hard" | "idle", leftMs: number, done: () => void): void => {
+    const tick = Math.min(leftMs, WATCHDOG_TICK_MS);
+    const timer = setTimeout(() => leftMs > tick ? countDown(which, leftMs - tick, done) : done(), tick);
+    timer.unref?.();
+    timers[which] = timer;
+  };
 
   const fire = (): void => {
     if (fired) return;
@@ -732,21 +741,17 @@ function createWatchdog(
   };
   const armIdle = (): void => {
     if (idleMs === undefined || fired) return;
-    if (idleTimer !== undefined) clearTimeout(idleTimer);
-    idleTimer = setTimeout(idle, idleMs);
-    idleTimer.unref?.();
+    clearTimeout(timers.idle);
+    countDown("idle", idleMs, idle);
   };
-  if (hardMs !== undefined) {
-    hardTimer = setTimeout(fire, hardMs);
-    hardTimer.unref?.();
-  }
+  if (hardMs !== undefined) countDown("hard", hardMs, fire);
   armIdle();
 
   return {
     touch: armIdle,
     stop: () => {
-      if (hardTimer !== undefined) clearTimeout(hardTimer);
-      if (idleTimer !== undefined) clearTimeout(idleTimer);
+      clearTimeout(timers.hard);
+      clearTimeout(timers.idle);
     },
   };
 }

@@ -1440,14 +1440,16 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       const buildNow = body.get("approve") === "1" && (localBuild || sessionBuild);
       // A re-check or remembered password spent by the yes is given back if the revision itself is refused.
       const result = spendingOnlyOnSuccess(() => requestResultChanges(store, evidenceRoot, {
-        ...(buildNow ? {
-          // Only the exact result this form was drawn for, while it is still its task's current one.
+        // Only the exact result this form was drawn for, while it is still its task's current one.
+        ...(who.via === "cookie" ? {
           currentResult: () => {
             const task = store.externalIdFor(found.taskRef);
             const current = task === null ? null : assignmentOf(store, task, now, { principal: "operator", repos: admissionList() }, evidenceRoot);
             return current !== null && current.activeTaskId === task && current.receipt?.runId === id ? null
               : "A newer build of this task came in since this page was drawn. Open the current result, then send it back.";
           },
+        } : {}),
+        ...(buildNow ? {
           approveNow: (child: string) => sessionYesNow(store, child, who.name, now),
         } : {}),
         run: id, batch: body.get("batch"), source: body.get("source"), actor: who.name,
