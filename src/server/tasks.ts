@@ -146,6 +146,7 @@ import { handoffWords, land, landedLine, landingWords, publishesThroughPullReque
 import { localActNow, localOwnerRefusal } from "../local-owner.js";
 import { localChecksRefusal } from "../local-checks.js";
 import { revisionApproval, sessionYesPossible } from "./send-back-build.js";
+import { toolOfOption } from "../missing-tools.js";
 import { firstTaskRouted } from "../welcome-facts.js";
 import { plural } from "../design/kit.js";
 
@@ -1253,6 +1254,8 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       if (inPlace) return decisionScreen(ctx, id, pageBack, `“${chosen.label}” can't be undone: tick the box to confirm it`, 400, now, { choice, note: body.get("note") });
       return refuse(response, who, 400, "an irreversible choice must be confirmed", requestedReturn === null ? `/d/${id}` : `/d/${id}?return=${encodeURIComponent(decisionBack)}`);
     }
+    // Choosing an install puts software on this computer, outside any build's sandbox: a signed-in person's act, never a token's.
+    if (who.via !== "cookie" && chosen !== undefined && toolOfOption(chosen.id) !== null) return refuse(response, who, 403, "Choosing an install takes a signed-in person. Answer this one in Toolroll.");
     const note = body.get("note");
     const answered = store.answerDecision(
       {
@@ -1437,14 +1440,16 @@ export function createTasksHandlers(runtime: ServerRuntime) {
       const buildNow = body.get("approve") === "1" && (localBuild || sessionBuild);
       // A re-check or remembered password spent by the yes is given back if the revision itself is refused.
       const result = spendingOnlyOnSuccess(() => requestResultChanges(store, evidenceRoot, {
-        ...(buildNow ? {
-          // Only the exact result this form was drawn for, while it is still its task's current one.
+        // Only the exact result this form was drawn for, while it is still its task's current one.
+        ...(who.via === "cookie" ? {
           currentResult: () => {
             const task = store.externalIdFor(found.taskRef);
             const current = task === null ? null : assignmentOf(store, task, now, { principal: "operator", repos: admissionList() }, evidenceRoot);
             return current !== null && current.activeTaskId === task && current.receipt?.runId === id ? null
               : "A newer build of this task came in since this page was drawn. Open the current result, then send it back.";
           },
+        } : {}),
+        ...(buildNow ? {
           approveNow: (child: string) => sessionYesNow(store, child, who.name, now),
         } : {}),
         run: id, batch: body.get("batch"), source: body.get("source"), actor: who.name,
@@ -1564,7 +1569,8 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     const back = resultReturnTarget(body.get("return"), id, runTasks(found.taskRef));
     const approveNow = body.get("approve") === "1" && who.via === "cookie" && who.role === "approver" ? revisionApproval(store, who.name, now) : undefined;
     const result = createResultRevision(store, evidenceRoot, {
-      ...(approveNow === undefined ? {} : { approveNow, currentResult: () => {
+      ...(approveNow === undefined ? {} : { approveNow }),
+      ...(who.via !== "cookie" ? {} : { currentResult: () => {
         const task = store.externalIdFor(found.taskRef);
         const current = task === null ? null : assignmentOf(store, task, now, { principal: "operator", repos: admissionList() }, evidenceRoot);
         return current !== null && current.activeTaskId === task && current.receipt?.runId === id ? null : "A newer result is current. Open it before sending back.";

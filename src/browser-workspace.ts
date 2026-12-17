@@ -454,6 +454,9 @@ export type BrowserTaskLanding = {
   canUndo: boolean;
   onBranch: boolean;
   kept: { commitShort: string; branch: string; command: string | null; words: string } | null;
+  /** The branch moved on, so landing would be refused: what the checklist says about it, and the send back that rebuilds
+   * this work on the branch as it is now (null when that can't help, or this viewer can't). */
+  behind?: { say: string; act: Extract<MergeReadyAct, { kind: "fix" }> | null } | null;
 };
 export type BrowserTaskAgentsCard = {
   taskId: string;

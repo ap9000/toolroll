@@ -17,7 +17,8 @@ import { codexOfflineDependencySuggestion, failedAttemptSentence, latestFinished
 import { pendingAgentChangeOf, planSourceOf, retryPinsOf } from "./local-owner-acts.js";
 import { assignmentOf, owedAcceptance, personCompletionRefusal, type AssignmentSnapshot } from "./assignment.js";
 import { assignmentCardOf } from "./assignment-presentation.js";
-import { behindMainOf, landedNowOf, upToDateNote } from "./merge-checklist.js";
+import { behindMainOf, landedNowOf } from "./merge-checklist.js";
+import { upToDateNote } from "./revision-catch-up.js";
 import { publishesThroughPullRequests } from "./local-landing.js";
 import { liveQuickCommand } from "./check-levels.js";
 import { assignmentStageOf, stageOfCode } from "./task-status.js";

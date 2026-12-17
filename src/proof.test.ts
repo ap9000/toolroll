@@ -959,6 +959,11 @@ describe("reasons in a person's words (records keep their exact text)", () => {
     expect(manualReviewCriterionOf(manual)).toBe("c1");
     expect(manualReviewCriterionOf("the approved verification command could not be run")).toBeNull();
     expect(manualReviewOnly({ verdict: "short", reasons: [manual] })).toBe(true);
+    // Another requirement whose evidence passed, not yet judged, leaves the same thing: the person's check.
+    const row = (id: string, state: "missing" | "manual-review", evidenceState: "pass" | "missing" | "manual-review") =>
+      ({ id, statement: id, requiredEvidence: [], assessment: { evidenceState, detail: [] }, state, detail: [], answered: [], review: null });
+    const left = (other: "pass" | "missing") => manualReviewOnly({ verdict: "short", reasons: [manual], matrix: [row("c1", "manual-review", "manual-review"), row("c2", "missing", other)] });
+    expect([left("pass"), left("missing")]).toEqual([true, false]);
     expect(personCheckWords("The empty state reads clearly.")).toBe("You check this one: The empty state reads clearly.");
     expect(personCheckWords(null)).toBe("You check this one yourself.");
     expect(plainReasonWords(manual)).toBe("A requirement needs your own check.");

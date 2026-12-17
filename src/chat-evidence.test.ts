@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+import { upToDateNote } from "./revision-catch-up.js";
 import { builderRevisionContext } from "./builder-revision.js";
 import { skillsGrant, checkSkillsManifest } from "./skills-manifest.js";
 import { fenceFor, runFolders } from "./agent-fence.js";
@@ -154,7 +156,7 @@ describe("shared result image selection", () => {
     rmSync(context.attachments!.directory, { recursive: true, force: true });
   });
 
-  test.each(["unchanged", "changed-terms", "planned"])("a solo chat revision freezes immediate approval and replans when needed (%s)", condition => {
+  test.each(["unchanged", "changed-terms", "planned", "planned-behind", "planned-behind-and-more"])("a solo chat revision freezes immediate approval and replans when needed (%s)", condition => {
     store.recordAction({ at: T0.toISOString(), actor: "alex", repo: null, taskId: null, runId: null, action: PASSWORDLESS_ACTION, outcome: "on", source: "access" });
     const ref = task("chat-revision", repos.a), run = finished("chat-revision", ref, "chat-revision");
     diff(run, "chat-revision");
@@ -176,21 +178,40 @@ describe("shared result image selection", () => {
     const facts = { actor: "alex", local: true, allowlisted: true, live: () => true, passwordAt: () => null,
       ssoReauthAt: () => null, ssoNow: () => null, floor: () => 0, stamp: () => {}, consumeSsoNow: () => () => {} };
     if (condition === "changed-terms") store.setProjectWrites(repos.a, "anywhere", "alex", T0);
-    if (condition === "planned") {
+    if (condition.startsWith("planned")) {
       const route = store.routeAuthorityFor(ref, "planner");
       if (!route?.ok) throw Error("plan route");
       const planRun = store.startRun({ taskRef: ref, route: route.stamp, role: "planner", leaseId: "revision-plan", runner: "planner", branch: "so/chat-revision", worktree: repos.a, now: T0 });
       mkdirSync(join(evidenceRoot, String(planRun)));
       artifact(planRun, "plan", "plan.md", Buffer.from("## Approach\nKeep the current behaviour.\n"));
       store.finishRun(planRun, { outcome: "built", now: T0 });
-      request.note = "Also add multiply(a, b), with its own test.";
+      // Only brought up to date with main: the approved plan stands. Anything more is compared with it by a planner.
+      request.note = condition === "planned-behind" ? upToDateNote("main")
+        : `${condition === "planned" ? "" : `${upToDateNote("main")}\n\n`}Also add multiply(a, b), with its own test.`;
     }
+    if (condition.startsWith("planned-behind")) execFileSync("git", ["init", "-q", "-b", "main", repos.a]);
     const result = freshFacts.run(facts, () => applyChatReview(store, me, evidenceRoot, request, T0, false, "person"));
     expect(result.ok).toBe(true);
     if (!result.ok) throw Error(result.message);
     const scope = store.getScope(result.taskId)!;
-    expect(scope.approvedDigest === scope.digest).toBe(condition === "unchanged");
-    expect(store.lookupRef(result.taskId)?.plan === "requested").toBe(condition !== "unchanged");
+    expect(scope.approvedDigest === scope.digest).toBe(["unchanged", "planned-behind"].includes(condition));
+    expect(store.lookupRef(result.taskId)?.plan === "requested").toBe(!["unchanged", "planned-behind"].includes(condition));
+    if (condition === "planned-behind") {
+      // The update has no plan of its own, but its terms are the plan's: asking it for more is still planned first.
+      const updated = finished(result.taskId, store.lookupRef(result.taskId)!.id, "chat-revision-2");
+      diff(updated, result.taskId);
+      const next = readChatResult(store, me, evidenceRoot, result.taskId, updated);
+      if (!next.ok) throw Error(next.message);
+      // Not asked to build at once, an update is still refused for a result that has moved on.
+      const send = (note: string) => requestResultChanges(store, evidenceRoot, { run: updated, batch: "", source: next.snapshot.source, actor: "alex", repos: [repos.a], origin: "person", note, path: "", line: "",
+        request: "f".repeat(32), currentResult: () => "A newer build came in." }, T0);
+      expect(send(upToDateNote("main"))).toEqual({ ok: false, status: 409, message: "A newer build came in." });
+      expect(store.revisionsFromRun(updated)).toEqual([]);
+      const more = freshFacts.run(facts, () => applyChatReview(store, me, evidenceRoot, { ...request, snapshot: next.snapshot, note: "Also add multiply(a, b)." }, T0, false, "person"));
+      if (!more.ok) throw Error(more.message);
+      expect(store.getScope(more.taskId)!.approvedDigest).toBeNull();
+      expect(store.lookupRef(more.taskId)?.plan).toBe("requested");
+    }
   });
 
   test.each(["wrong-run", "digest", "private", "deleted", "stale", "changed-after-proposal"])("image feedback refuses %s without saving or consuming notes", cause => {

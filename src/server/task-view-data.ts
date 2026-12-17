@@ -544,7 +544,8 @@ export function taskControlData(
     surface,
     inert,
     stopElsewhere,
-    folded: control.kind === "paused" || control.kind === "review-stopped" || control.kind === "stopping",
+    // A paused build needs its Resume: shown, never behind a fold.
+    folded: control.kind === "review-stopped" || control.kind === "stopping",
     control,
     livePause,
   };
@@ -1364,7 +1365,12 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
   }
   if (data.family != null && data.family.root.id !== task.id) links.push({ label: "Parent", parts: [{ label: data.family.root.title, href: `${taskHref(data.family.root.id)}?version=${encodeURIComponent(data.family.root.id)}` }] });
   const blockers = data.waitsFor ?? [];
-  if (blockers.length > 0) links.push({ label: "Blocked by", vital: "Blocked by", parts: blockers.flatMap((one, index) => [...(index === 0 ? [] : [", "]), one.admitted ? { label: one.title ?? one.id, href: taskHref(one.id) } : one.id]) });
+  // A task it waited for that has finished (and landed, where it waited for that) holds nothing up any more.
+  const cleared = (one: (typeof blockers)[number]) => one.state === "done" && one.untilLanded !== true;
+  const named = (some: typeof blockers) => some.flatMap((one, index) => [...(index === 0 ? [] : [", "]), one.admitted ? { label: one.title ?? one.id, href: taskHref(one.id) } : one.id]);
+  const open = blockers.filter(one => !cleared(one)), past = blockers.filter(cleared);
+  if (open.length > 0) links.push({ label: "Blocked by", vital: "Blocked by", parts: named(open) });
+  if (past.length > 0) links.push({ label: "Waited for", parts: named(past) });
   const laterVersions = (data.family?.versions ?? []).filter((_, index, all) => index > all.findIndex(version => version.id === task.id) && all.findIndex(version => version.id === task.id) >= 0);
   if (laterVersions.length > 0) links.push({ label: "Follow-ups", parts: laterVersions.flatMap((one, index) => [...(index === 0 ? [] : [", "]), { label: one.title, href: `${taskHref(data.family!.root.id)}?version=${encodeURIComponent(one.id)}` }]) });
   const published = facts.find(one => one.label === "Published");
@@ -1543,6 +1549,7 @@ export function buildTaskView(data: TaskViewInput): BrowserTaskView {
     canLand: data.landing.canLand && data.csrf !== "",
     canUndo: data.landing.canUndo && data.csrf !== "",
     onBranch: data.landing.onBranch === true,
+    behind: data.landing.canLand && data.csrf !== "" ? data.landing.behind ?? null : null,
     kept: data.landing.landed === null && data.landing.kept != null ? {
       commitShort: data.landing.kept.commit.slice(0, 7),
       branch: data.landing.kept.branch,

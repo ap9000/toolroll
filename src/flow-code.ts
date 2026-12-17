@@ -15,6 +15,7 @@
  *   keys are out of reach), under a time limit, with the setup's plain
  *   environment rather than this process's.
  */
+import { tempEnv } from "./temp-env.js";
 import { prepareProtectedStorage, storageRefusalOf } from "./protected-storage.js";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
@@ -190,7 +191,7 @@ export async function flowLaunch(store: Store, options: { repo: string; folder: 
   const dispose = () => rmSync(own, { recursive: true, force: true });
   const temp = join(own, "tmp");
   mkdirSync(temp, { mode: 0o700 });
-  const env: Record<string, string> = { TMPDIR: temp, TMP: temp, TEMP: temp };
+  const env: Record<string, string> = tempEnv(temp);
   if (!fenced) return { folder: own, env, dispose };
   try {
     const poolRoots = [join(dirname(databaseFile), "worktrees"), options.scratch, ...store.listWorktrees().map(record => poolRootOf(record.path, record.repo))];

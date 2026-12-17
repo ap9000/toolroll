@@ -254,6 +254,9 @@ describe("what stays for a person", () => {
     { name: "manual-only criteria", arrange: run => world.store.saveProofVerdict(run, "short", [MANUAL], NOW, [
       { id: "c1", statement: "it works", requiredEvidence: ["check"], state: "pass", detail: [], answered: [{ kind: "check", ref: "true" }], review: null },
       { id: "c2", statement: "Reads well on a phone", requiredEvidence: ["manual-review"], state: "manual-review", detail: [MANUAL], answered: [], review: null }] as never, "short") },
+    { name: "manual-only criteria while the review still owes its judgement", arrange: run => world.store.saveProofVerdict(run, "short", ["The saved evidence is awaiting independent goal assessment."], NOW, [
+      { id: "c1", statement: "it works", requiredEvidence: ["check"], state: "pass", detail: [], answered: [{ kind: "check", ref: "true" }], review: null },
+      { id: "c2", statement: "Reads well on a phone", requiredEvidence: ["manual-review"], state: "manual-review", detail: [MANUAL], answered: [], review: null }] as never, "short") },
     { name: "an unresolved requirement", arrange: run => world.store.saveProofVerdict(run, "short", ["no proof for c2"], NOW, [
       { id: "c1", statement: "it works", requiredEvidence: ["check"], state: "pass", detail: [], answered: [{ kind: "check", ref: "true" }], review: null },
       { id: "c2", statement: "Reads well on a phone", requiredEvidence: ["screenshot"], state: "missing", detail: ["no proof for c2"], answered: [], review: null }] as never, "short") },

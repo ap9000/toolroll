@@ -12,13 +12,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run as exec } from "./exec.js";
 import { EXIT, runOperate } from "./operate.js";
-import { openStore } from "./store.js";
+import { openStore, taskVersionLanded } from "./store.js";
 import { familyStartOf, taskBaseOf, wholeChangeBaseOf } from "./task-base.js";
 import { BUILD_CATCH_UP_ACTION, CATCH_UP_ACTION, buildCatchUpOf, catchUpMergeOf, catchUpRevision, recordBuildCatchUp } from "./revision-catch-up.js";
 import { hardenedGit } from "./teardown-git.js";
 import { mergeChecklistOf } from "./merge-checklist.js";
 import { stepCardsOf } from "./engine-reads.js";
 import type { Runner } from "./builder.js";
+import { setOwnerMode } from "./owner-mode.js";
 import { AGENT_SAID, OK, concludeDone, registerRunner } from "../test/tick-kit.js";
 import { termsArgs } from "../test/approval-terms.js";
 
@@ -37,6 +38,8 @@ describe("work behind main gets a working way forward", () => {
   let base: string, repo: string, db: string, pool: string, lines: string[] = [];
   /** What each attempt's agent saw in its folder when it started: does it have the other task's file? */
   const sawOther: Record<string, boolean> = {};
+  /** When set, an update's agent edits nothing and says this. */
+  let updateSays: "completed" | "no-change" | null = null;
   const git = async (args: string[], cwd = repo) => (await exec("git", args, { cwd })).stdout.trim();
   /** The stand-in agent: t-b and its revisions write b.txt, anything else a.txt; it notes what it saw. */
   const building: Runner = async (_file, args, options) => {
@@ -49,6 +52,13 @@ describe("work behind main gets a working way forward", () => {
     }
     const task = (await git(["symbolic-ref", "--short", "HEAD"], cwd)).replace(/^toolroll\//, "");
     sawOther[task] = existsSync(join(cwd, "a.txt"));
+    if (updateSays !== null && task.startsWith("t-b-")) {
+      // The merged work still fits: it edits nothing, and keeps a picture as proof.
+      mkdirSync(join(cwd, "evidence"), { recursive: true });
+      await writeFile(join(cwd, "evidence", "phone.png"), "png");
+      await concludeDone(cwd, args, updateSays);
+      return { ...OK, stdout: AGENT_SAID };
+    }
     const file = task.startsWith("t-b") ? "b.txt" : "a.txt";
     await writeFile(join(cwd, file), `${task} was here\n`);
     await concludeDone(cwd, args);
@@ -66,6 +76,7 @@ describe("work behind main gets a working way forward", () => {
   const as = () => ["--as", "alex", "--token", approver];
 
   beforeEach(async () => {
+    updateSays = null;
     base = realpathSync(mkdtempSync(join(tmpdir(), "so-catch-up-")));
     repo = join(base, "repo");
     db = join(base, "queue.db");
@@ -105,13 +116,12 @@ describe("work behind main gets a working way forward", () => {
     await git(["merge", "--ff-only", commit!]);
     return null;
   };
-  /** Send back, as the task page's "Ask the agent to fix" does, then plan it and approve the plan: the revision is
-   * ready to build. */
+  /** Send back with only that note, then approve: the terms didn't change, so no planner runs and it is ready to build. */
   const sendBack = async (id: string, now: Date): Promise<string> => {
     expect(await run(["task", "revise", id, "--feedback", "main moved on since this work started. Make sure the work still fits with main's newer changes.", ...as(), "--json"], now), said()).toBe(EXIT.ok);
     const revision = payload().result.id as string;
-    await tick(now);
-    expect(payload().dispatched, said()).toMatchObject([{ id: revision, outcome: "planned" }]);
+    const store = openStore(db);
+    try { expect(store.lookupRef(revision)?.plan ?? null).not.toBe("requested"); } finally { store.close(); }
     await run(["task", "approve", revision, "--json"], now);
     expect(await run(["task", "approve", revision, "--yes", "--digest", payload().scope.digest as string, ...termsArgs(db, revision), ...as()], now), said()).toBe(EXIT.ok);
     return revision;
@@ -188,6 +198,39 @@ describe("work behind main gets a working way forward", () => {
     expect(await git(["show", "main:b.txt"])).toBe(`${revision} was here`);
   });
 
+  test.each(["completed", "no-change"] as const)("an update that needs no edit is a result like any other, whichever way the agent says so (%s)", async says => {
+    await file("t-a");
+    await file("t-b");
+    await tick(T0);
+    await tick(later(1));
+    await complete("t-a", later(2));
+    await complete("t-b", later(2));
+    expect(await land("t-a", later(3))).toBeNull();
+    updateSays = says;
+    const revision = await sendBack("t-b", later(5));
+    await tick(later(6));
+    const built = await headOf(revision);
+    expect(built, JSON.stringify(built)).toMatchObject({ outcome: "built", committed: true, headRevision: built.baseRevision });
+    await complete(revision, later(7));
+
+    // Work waits for it, in a project with no remote to push to. In Fast mode, landing it is enough.
+    await file("t-c");
+    const waits = () => { const store = openStore(db); try { return !taskVersionLanded(store, "t-b"); } finally { store.close(); } };
+    { const store = openStore(db); try {
+      store.handle.prepare("INSERT INTO task_edge (blocked, blocker, until_landed) VALUES ('t-c', ?, 1)").run(revision);
+      setOwnerMode(store, "fast", "alex", later(8));
+    } finally { store.close(); } }
+    const reconcile = (now: Date) => run(["reconcile", "--runner", "builder-1", "--token", runner, "--repo", repo, "--pool", pool, "--json"], now);
+    await reconcile(later(8));
+    expect(waits()).toBe(true);
+    expect(await run(["task", "land", revision, "--into", "main", "--json"], later(9)), said()).toBe(EXIT.ok);
+    expect(await run(["task", "land", revision, "--into", "main", "--yes", "--key", payload().plan.key as string, ...as(), "--json"], later(9)), said()).toBe(EXIT.ok);
+    expect(await git(["show", "main:a.txt"])).toBe("t-a was here");
+    expect(await git(["show", "main:b.txt"])).toBe("t-b was here");
+    await reconcile(later(10));
+    expect(waits(), said()).toBe(false);
+  });
+
   test("a merge that conflicts makes nothing: the revision starts from the earlier work, and Land says how to bring them together", async () => {
     await file("t-b");
     await tick(T0);
@@ -200,7 +243,11 @@ describe("work behind main gets a working way forward", () => {
     expect(await land("t-b", later(2))).toContain("Send it back");
 
     const b = await headOf("t-b");
+    const sizing = { size: "large", risky: false, source: "heuristic", reason: "many parts" } as const;
+    { const store = openStore(db); try { store.writeSizing(store.lookupRef("t-b")!.id, sizing); } finally { store.close(); } }
     const revision = await sendBack("t-b", later(3));
+    // The same work keeps its size: it sets the effort, and the terms an update compares with the approved ones.
+    { const store = openStore(db); try { expect(store.lookupRef(revision)?.sizing).toEqual(sizing); } finally { store.close(); } }
     await tick(later(4));
     const built = await headOf(revision);
     expect(built.outcome).toBe("built");

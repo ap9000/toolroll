@@ -158,6 +158,11 @@ type CandidateBlocker = {
   sourceRun: number | null;
 };
 
+/** How a finished review says which requirements it left to the person (build-review.ts writes it, every reader finds it by this). */
+export const UNCONFIRMED_PREFIX = "The reviewer couldn't confirm from the code alone:";
+const unconfirmedOf = (pass: ReviewPassView | null): string | null =>
+  pass !== null && pass.state === "reviewed" && pass.reason?.startsWith(UNCONFIRMED_PREFIX) === true ? pass.reason : null;
+
 export type CandidateReviewStanding = {
   runId: number;
   head: string | null;
@@ -172,6 +177,8 @@ export type CandidateReviewStanding = {
   finalRetriesExhausted?: boolean;
   mismatchReason: string | null;
   unreadable: boolean;
+  /** Requirements the review left to a person, in words: a person may accept the result; nothing finishes by itself. */
+  unconfirmed: string | null;
   passed: boolean;
 };
 
@@ -2184,6 +2191,7 @@ export function candidateReviewStanding(
     finalRetriesExhausted,
     mismatchReason,
     unreadable,
+    unconfirmed: [unconfirmedOf(primary), unconfirmedOf(finalPass)].filter(one => one !== null).join(" ") || null,
     passed,
   };
 }

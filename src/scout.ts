@@ -28,7 +28,8 @@ import type { Store } from "./store.js";
 import { isDatabaseBusy } from "./store.js";
 import { currentClaim, heartbeat } from "./claim.js";
 import { heartbeat as runnerHeartbeat, RUNNER_HEARTBEAT_MS } from "./runner.js";
-import { parseDecision, type ParsedDecision, type Problem } from "./decision.js";
+import { type ParsedDecision, type Problem } from "./decision.js";
+import { parseAsked } from "./asked-question.js";
 import { scoutHandbackSchema } from "./contracts/scout-report.js";
 import { parseReport, REPORT_IMAGE_FILE, REPORT_LIMITS, REPORT_VERSION, SCOUT_OUTPUT_JSON_SCHEMA, type ParsedReport, type ReportImage, type ReportProblem } from "./scout-report.js";
 import { TOKEN_ENVS as TELEGRAM_TOKEN_ENVS } from "./telegram.js";
@@ -627,7 +628,7 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
   const handback = structured ? structuredHandback(result.structuredOutput ?? null) : null;
   if (asked.ok || handback?.kind === "question") {
     const raw = asked.ok ? asked.raw : Buffer.from(handback?.kind === "question" ? handback.raw : "", "utf8");
-    const parsed = parseDecision(raw.toString("utf8"));
+    const parsed = parseAsked(store, taskId, raw.toString("utf8"));
     // An invalid structured question still yields to a valid report file.
     const filed = !parsed.ok && !asked.ok ? readReportFile(worktree, reportFile)?.parsed ?? null : null;
     cleanup(worktree, [mailbox, reportFile]);

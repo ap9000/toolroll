@@ -149,7 +149,6 @@ try {
       await page.locator('.proposal-task_action.refused').scrollIntoViewIfNeeded();
       await shot(page, name === 'phone' ? 'phone-refusal-draft' : 'desktop-refusal-draft');
       // Complete the same task-owned ceremony, entered from the focused chat.
-      await page.locator('#task-control-details > summary').click();
       await submit(page, page.locator('.task-resume-form button'));
       await page.locator('.resume-form [name="token"]').fill(fixture.password);
       await submit(page, page.locator('.resume-form button'));

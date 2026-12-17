@@ -24,7 +24,7 @@ import { ACCEPT_NEEDS_REASON, cantAcceptYetOf } from "./result-acts.js";
 import { requiredCheckCommandFor, runCheckLevel, type CheckLevel } from "./check-levels.js";
 import { FOLLOW_UP_LOG, FOLLOW_UP_RECEIPT, followUpChecksOf, withFollowUps } from "./result-follow-ups.js";
 import { buildReviewOf, findingWords, type BuildReviewView } from "./review-switch.js";
-import { candidateReviewStanding } from "./findings.js";
+import { candidateReviewStanding, UNCONFIRMED_PREFIX } from "./findings.js";
 import { reviewAgentName } from "./agentconfig.js";
 import { NEEDS, WAITS, processNeedOf, questionWhileReviewingWords, resultHoldUpSentence, type NeedKey, type WaitKey } from "./needs-you.js";
 import { assignmentStageOf, checkBackingOf, completionBlockersOf, receiptChecksOf, requirementWordOf, reviewStandingBlockers, type ChecksBatch, type CompletionBlocker } from "./task-status.js";
@@ -497,6 +497,7 @@ function readAssignment(store: Store, taskId: string, now: Date, access: Assignm
   }
   if (review !== null && review.sentBackAs === null) {
     if (review.state === "not-reviewed") attention.push(`Not reviewed: ${review.reason ?? "the automatic review did not finish"}.`);
+    else if (review.reason?.startsWith(UNCONFIRMED_PREFIX) === true) attention.push(review.reason);
     attention.push(...review.high.map(one => `Review: ${findingWords(one)}`));
   }
   if (state !== "complete") completion = null;
@@ -625,6 +626,8 @@ function acknowledgeCurrent(store: Store, current: AssignmentSnapshot, receiptDi
     if (blockers.length > 0) return { ok: false, reason: "not-ready", message: blockers.map(one => one.message).join(" ") };
     const standing = olderStoreSafe(() => candidateReviewStanding(store, receipt.runId, receipt.head, receipt.scopeDigest), null);
     if (standing !== null) {
+      // A requirement the review left to a person is answered by a person: never by the lead, a coordinator or an API run.
+      if (person === null && standing.unconfirmed !== null) return { ok: false, reason: "person-required", message: `${standing.unconfirmed} A person checks that and accepts it.` };
       const standingBlockers = reviewStandingBlockers(standing, { report: receipt.completionKind === "research-report" });
       if (standingBlockers.length > 0) return { ok: false, reason: "not-ready", message: standingBlockers.map(one => one.message).join(" ") };
     }
@@ -733,6 +736,11 @@ export function notGreenReason(store: Store, receipt: AssignmentReceipt, current
     return { reason: "not-ready", message: "Only a result whose automatic review finished with no HIGH finding finishes automatically." };
   }
   if (blockers.length > 0) return { reason: "not-ready", message: blockers.map(one => one.message).join(" ") };
+  // Read from the requirements themselves: the stored reasons can say only that the review is still owed, which hides that
+  // a requirement is a person's to check. Nothing but their acceptance answers one.
+  if (receipt.proofAcceptance === null && (receipt.proof?.matrix ?? []).some(row => row.state === "manual-review")) {
+    return { reason: "person-required", message: "A person still needs to check this result." };
+  }
   if (owedAcceptance(receipt, blockers) !== null) return { reason: "person-required", message: "A person still needs to check this result." };
   return null;
 }

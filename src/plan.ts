@@ -57,8 +57,9 @@ export type ExecutionPlanDocumentResult =
   | { ok: false; problems: PlanProblem[] };
 
 const EXECUTION_PLAN_SECTIONS = ["approach", "milestones", "dependencies", "risks", "proof"] as const;
-const EXECUTION_PLAN_LIST_CAP = 12;
-const EXECUTION_PLAN_ITEM_CAP = TEXT_LIMITS.planItem;
+/** The document's own byte cap bounds its text. Length is never a reason to send back a plan that says its work: every
+ * rewrite is another model turn. This only bounds how many milestones a build tracks. */
+const EXECUTION_PLAN_LIST_CAP = 40;
 
 /** Parse the planner's human-readable artifact without executing Markdown.
  * Older free-form plan artifacts remain renderable through the caller's
@@ -109,19 +110,22 @@ export function parseExecutionPlanDocument(raw: string): ExecutionPlanDocumentRe
 
   const approach = (sections.get("approach") ?? []).join("\n").trim();
   if (approach === "") problems.push({ reason: "plan-empty-approach", message: "Approach must say how the work will be done" });
-  if (approach.length > TEXT_LIMITS.planApproach) problems.push({ reason: "plan-approach-too-long", message: `Approach is over ${TEXT_LIMITS.planApproach} characters` });
 
   const list = (name: "milestones" | "dependencies" | "risks" | "proof"): string[] => {
     const items: string[] = [];
+    let indent = 0;
     for (const line of sections.get(name) ?? []) {
       if (line.trim() === "") continue;
       const item = /^(?:[-*]\s+|\d+[.)]\s+)(.+)$/.exec(line.trim())?.[1]?.trim();
-      if (item === undefined || item === "") {
-        problems.push({ reason: `plan-bad-${name}-item`, message: `${name} entries must be bullets or numbered items` });
+      const depth = line.length - line.trimStart().length;
+      if (items.length === 0) indent = depth;
+      // A bullet nested under another, or a line that isn't a bullet, is the rest of the one above it.
+      if (items.length > 0 && (item === undefined || depth > indent)) {
+        items[items.length - 1] += ` ${item ?? line.trim()}`;
         continue;
       }
-      if (item.length > EXECUTION_PLAN_ITEM_CAP) {
-        problems.push({ reason: `plan-${name}-item-too-long`, message: `${name} entries are capped at ${EXECUTION_PLAN_ITEM_CAP} characters` });
+      if (item === undefined || item === "") {
+        problems.push({ reason: `plan-bad-${name}-item`, message: `${name} entries must be bullets or numbered items` });
         continue;
       }
       items.push(item);

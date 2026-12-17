@@ -145,6 +145,9 @@ describe("what went wrong with a failed attempt, in one line", () => {
     // Nothing on stderr: the last line it printed that names a failure.
     expect(lastErrorLineOf("$ npm test\n(exit 1)\n\n--- stdout ---\n1 failed\ndone\n\n--- stderr ---\n")).toEqual({ line: 5, text: "1 failed" });
     expect(lastErrorLineOf("$ npm test\n(exit 1)\n\n--- stdout ---\n\n--- stderr ---\n")).toBeNull();
+    // npm's warnings about its own settings, and a stack's frames, are never the reason.
+    expect(lastErrorLineOf("$ npm test\n(exit 1)\n\n--- stdout ---\n✖ refunds\n  Error: `initdb` was not found on the PATH.\n      at onErrorNT (node:internal/child_process:525:16)\n\n--- stderr ---\nnpm warn Unknown env config \"store-dir\". This will stop working.\n"))
+      .toEqual({ line: 6, text: "Error: `initdb` was not found on the PATH." });
     // A silent check: the log's own section header is never offered as the failing line.
     expect(lastErrorLineOf("=== tweak-footer on its own · full check on 1a2b3c4 ===\n$ npm test\n(exit 1)\n\n--- stdout ---\n\n--- stderr ---\n")).toBeNull();
   });

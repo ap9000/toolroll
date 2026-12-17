@@ -1,6 +1,7 @@
 /**
  * Unified sandbox fences, launch gates, egress launcher, and coding permission/skill profiles for `agent-thread`.
  */
+import { tempEnv } from "../temp-env.js";
 import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, lstatSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -260,7 +261,7 @@ export function flexibleThreadFence(store: Store, input: FlexibleThreadLaunchInp
   return { ok: true, launch: { ...made, fenceGrants: { ...rest, readable: [...rest.readable, objects], exactFiles: [...rest.exactFiles ?? [], objects], noSharedTemp: true, readDenyOnly: [state], ownReadBack: [paths.repo, paths.tmp, paths.cache, paths.home], ...(unread === undefined ? {} : { pool: unread }) } }, paths, thread };
 }
 export const flexibleThreadEnv = (paths: FlexibleThreadPaths, proxy: Record<string, string>, base: Readonly<Record<string, string | undefined>> = process.env, identity: GitIdentity = THREAD_IDENTITY): Record<string, string> => ({
-  ...plainAgentEnv(base), HOME: real(homedir()), TMPDIR: paths.tmp, ...buildCacheEnv(paths.cache), GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1", ...proxy, ...identityEnv(identity),
+  ...plainAgentEnv(base), HOME: real(homedir()), ...tempEnv(paths.tmp), ...buildCacheEnv(paths.cache), GIT_TERMINAL_PROMPT: "0", GIT_CONFIG_NOSYSTEM: "1", ...proxy, ...identityEnv(identity),
 });
 const outerEnv = (env: Record<string, string>, platform: NodeJS.Platform) => (platform === "linux" ? { ...env, TMPDIR: tmpdir() } : env);
 function spawnProblem(spawned: { file: string; args: string[]; env: Record<string, string> }, platform: NodeJS.Platform): string | null {

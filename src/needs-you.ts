@@ -314,6 +314,7 @@ export const RUN_REASON_WORDS: Readonly<Record<string, string>> = {
   agent: "the agent failed",
   "agent-reported": "the agent reported it could not finish",
   "no-op": "nothing changed when something should have",
+  handoff: "the agent found nothing to change",
   "usage-exhausted": "the agent ran out of its plan, so its work moved to the next approved agent",
   "fallback-signed-out": "the next approved agent isn't signed in to its plan here, so it didn't run; sign it in, then retry",
   "no-handoff": "the agent stopped before handing off; its work was kept and it is being resumed",
@@ -362,6 +363,7 @@ export const RUN_REASON_WORDS: Readonly<Record<string, string>> = {
   "malformed-report": "the research report was malformed",
   "attempts-exhausted": "it failed too many times in a row",
   "plan-revised": "the plan changed, so a fresh attempt took over",
+  "plan-drafted": "the plan was written",
 };
 
 /** A run's recorded reason in words. A recorded code is never shown as it is

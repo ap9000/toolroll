@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { describe, expect, test } from "vitest";
 import { build, type Runner } from "./builder.js";
 import { readVerifiedArtifact } from "./evidence.js";
-import { parseHandoffResult } from "./result-evidence-readers.js";
+import { parseHandoffResult, structuredHandoffView } from "./result-evidence-readers.js";
 import { wholeChangeBaseOf } from "./task-base.js";
 import { OK, T0, doneFrom, gitIn, makeFixture, promptOf } from "../test/build-checkout.js";
 
@@ -176,8 +176,9 @@ describe("builder self-check on current main", () => {
         notes: ["Fixed broken export."],
       });
       expect(store.runsFor(taskRef).filter(one => one.parentRun === runId && one.reason === "self-check")).toHaveLength(1);
-      // A problem first reported in the repair turn still reaches Needs you.
+      // A problem first reported in the repair turn is on record, and the result the person reads lists it.
       expect(openHarnessProblems(store, {}).map(one => one.kind)).toContain("tool-failure");
+      expect(structuredHandoffView(store.artifactsFor(runId), evidence)?.report.risks).toContain("quick-check binary printed no version");
     } finally {
       store.close();
     }

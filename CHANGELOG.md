@@ -4,7 +4,57 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
-## Unreleased
+## 0.9.196 — 2026-12-16
+
+Good work is no longer thrown away, and limits stop stuck agents, not working ones.
+
+### New
+- **Toolroll asks before a build goes without a missing tool.** When the work needs a program this computer doesn't have, such as
+  Deno or PostgreSQL, you get one card with **Install**. Toolroll installs it with Homebrew and the build continues.
+- **A build can wait for another task.** When work depends on something that hasn't landed, its question offers to wait, and the
+  task starts again by itself once the other one lands.
+
+### Changed
+- **Needs you shows an agent's problem only when you can act on it**, such as an expired sign-in. Anything the agent
+  worked around is listed in its result instead.
+
+### Fixed
+- **Approve and build works on the iPhone's plan screen.** It always answered that the plan had changed.
+- **Multi-line shell commands work inside a Mac build.** They were refused because zsh kept their text in `/tmp`.
+- **Good plans are no longer sent back for being long.** A plan could be returned to the agent because one step ran over a
+  length limit or wrapped onto a second line, and each rewrite cost about two minutes. Length and line breaks no longer matter.
+- **A Gemini or other connected agent isn't stopped at one hour while it is still working.** The overall limit is now six
+  hours; one that goes quiet for 15 minutes is still stopped. Tasks approved before this update keep the old limit.
+- **Your Mac going to sleep no longer gets an agent stopped for being quiet.** Time asleep doesn't count toward any limit.
+- **Automatic reviews finish again.** A review was thrown away when the reviewer, who reads the change but can't run it,
+  couldn't say whether the checks passed. Toolroll ran those checks itself, so it now settles that point and tells the reviewer.
+- **A requirement the reviewer can't confirm is yours to look at, in plain words.** How a page looks can't be read from code.
+  The review and its findings now stand, the result says what to look at, and you can accept it. Nothing finishes by itself
+  while something is left to you, and an uncertain answer about a protected file still holds the result.
+- **The agent gets your request whole.** A handoff could hide an entire line because a phrase like "a basic checkout" looked
+  like a password. Now only the secret itself is masked.
+- **In Fast mode on a Mac, a build can prove its own work.** The sandbox stopped it from opening a browser to look at a page, and
+  from starting a Postgres of its own to try a database change. Both now work for the build and for the checks that judge it.
+  Secure mode still refuses them.
+- **A project's check finds the same programs your terminal does.** Started in the background, Toolroll had a shorter list, so
+  tests could pass for the agent and then fail in the check with "not found".
+- **A build is no longer thrown away over its own screenshots.** When nothing needed changing, the pictures taken to prove it
+  counted as an unexplained change, and every try failed.
+- **An update that needs no edits finishes like any other build.** It was marked as "nothing built", so it wasn't reviewed and
+  never finished by itself.
+- **A result with something only you can check no longer finishes by itself.** It could, when the review hadn't judged that item.
+  It now waits for your "Looks right".
+- **"Update and check again" no longer asks you to approve the same plan twice.** The follow-up forgot how big the task was, so its
+  terms looked new. It also kept a large task's follow-up from getting the same effort.
+- **Resume is a real button on a stopped build.** It was hidden behind "Preserved work and resume" and looked like plain text.
+- **A task that waited for another one stops saying "Blocked by" once that one lands.**
+- **In Fast mode, work waiting for another task starts when you land it.** It used to wait until the landing was also pushed to the project's
+  remote, and never started in a project without one.
+- **A failed check shows its real error.** It often showed one of npm's warnings instead.
+- **Work that fell behind main can be updated in one tap,** on the web and iPhone. It used to offer Land it and then refuse.
+- **Land it comes back after you switch to Fast mode** on a result whose git command was already shown.
+- A finished plan's history said it "stopped unexpectedly". It says the plan was written. Agents without a to-do tool no longer
+  look for one or report it missing.
 
 ## 0.9.195 — 2026-12-16
 

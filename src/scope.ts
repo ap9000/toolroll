@@ -153,9 +153,10 @@ export const PI_LIMITS = {
   timeoutSeconds: 1200,
   repairTimeoutSeconds: 300,
 } as const;
-/** An ACP agent runs under two clocks at once: the whole attempt, and silence (no line from the agent). */
+/** An ACP agent runs under two clocks at once: the whole attempt, and silence (no line from the agent). Silence finds a
+ * stuck one; the whole-attempt clock is only for one that never ends. At an hour it stopped builds still at work. */
 export const ACP_LIMITS = {
-  timeoutSeconds: 3600,
+  timeoutSeconds: 6 * 3600,
   idleTimeoutSeconds: 900,
   repairTimeoutSeconds: 900,
   repairIdleTimeoutSeconds: 300,

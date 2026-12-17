@@ -1,0 +1,39 @@
+/**
+ * A worker started by the system (launchd, systemd) has a shorter list of program folders than the person's terminal,
+ * while an agent's own shell reads their profile. So tests passed for the agent and then failed in the project's check
+ * with "not found" (a Postgres.app `initdb`). At start the worker asks the person's login shell for its list and adds
+ * the folders it lacks, after its own, so what already resolved still resolves to the same program.
+ */
+import { execFile } from "node:child_process";
+import { statSync, type Stats } from "node:fs";
+import { delimiter, isAbsolute } from "node:path";
+import { addKegFolders } from "./missing-tools.js";
+
+const MARK = "__toolroll_path__";
+const isFolder = (path: string): boolean => { let at: Stats | undefined; try { at = statSync(path); } catch { return false; } return at.isDirectory(); };
+
+/** `current` with the folders of `shell` it lacks added after it: absolute, existing, never a project's own. */
+export function withShellFolders(current: string, shell: string, exists: (path: string) => boolean = isFolder): string {
+  const have = current.split(delimiter).filter(one => one !== "");
+  const more = shell.split(delimiter).filter(one => isAbsolute(one) && !/[\u0000-\u001f]/.test(one) && !one.includes("/node_modules/") && exists(one));
+  return [...new Set([...have, ...more])].join(delimiter);
+}
+
+/** The login shell's own PATH, or null when it can't say within `timeoutMs`. Its profile's other output is ignored. */
+export function shellPathOf(shell: string, env: NodeJS.ProcessEnv = process.env, timeoutMs = 8_000): Promise<string | null> {
+  return new Promise(done => {
+    const child = execFile(shell, ["-ilc", `printf '%s%s%s' ${MARK} "$PATH" ${MARK}`], { timeout: timeoutMs, killSignal: "SIGKILL", maxBuffer: 1 << 20,
+      env: { ...env, TERM: "dumb", DISABLE_AUTO_UPDATE: "true" } }, (_error, stdout) => done(stdout.split(MARK)[1] ?? null));
+    child.stdin?.end();
+    child.unref();
+  });
+}
+
+/** Give this process, and all it starts from now on, the person's program folders. Never fails the start. */
+export async function addShellPath(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, brews?: readonly string[]): Promise<void> {
+  const shell = env["SHELL"] ?? (platform === "darwin" ? "/bin/zsh" : undefined);
+  if (platform === "win32" || env["CI"] !== undefined || shell === undefined || !/^\/[\w./-]+\/(?:zsh|bash)$/.test(shell)) return;
+  const found = await shellPathOf(shell, env).catch(() => null);
+  if (found !== null) env["PATH"] = withShellFolders(env["PATH"] ?? "", found);
+  addKegFolders(env, brews);
+}

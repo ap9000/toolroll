@@ -123,7 +123,7 @@ export function statusBrief(name: string, steerFolder: string | null): string {
   return [
     "",
     "Status for the person watching (the Agents board):",
-    "- Before editing, use your todo tool for 3 to 8 checkable outcomes. Keep exactly one in progress.",
+    "- If you have a todo tool, list 3 to 8 checkable outcomes in it before editing and keep exactly one in progress. Without one, the progress file is enough; do not look for one or report it.",
     "  Mark done only when true. Update a changed plan and explain why in your next status.",
     `- Append one JSON object per line to ${name} in the worktree root. Never rewrite or delete it; it is never committed.`,
     '  {"status":"working","note":"<what you are doing, one short line>"}',

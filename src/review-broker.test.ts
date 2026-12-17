@@ -3,6 +3,7 @@
  * terminal-diff custody verification, derived invariants, proposal-only closure, incremental review
  * with exact reuse / full-pass fallback, Codex sessions: null isolation, and detached checkout cleanup.
  */
+import { reviewStandingBlockers } from "./task-status.js";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -902,7 +903,7 @@ describe("Slice 3: derived invariants, proposal-only closure, custody & incremen
     expect(partDisagreeViolated.synthesizedFindings).toHaveLength(1);
   });
 
-  test("B3 settlement: violated required invariant with findings:[] blocks clean standing; cannot-tell and multipart disagreements settle incomplete", async () => {
+  test("B3 settlement: violated required invariant with findings:[] blocks clean standing; an unconfirmed requirement is left to the person; an unconfirmed protected path settles incomplete", async () => {
     const dir = scratch("so-b3-settle-");
     const dbPath = join(dir, "toolroll", "orders.db");
     const evidenceRoot = join(dir, "toolroll", "evidence");
@@ -1016,7 +1017,7 @@ describe("Slice 3: derived invariants, proposal-only closure, custody & incremen
     const synthFindings = findingsOfTask(store, "t-b3-rev");
     expect(synthFindings.some(f => f.invariantId === "trust-boundary:paths" && f.invariantClass === "trust-boundary" && f.tier === "blocker")).toBe(true);
 
-    // Case 2: Unresolved required invariant (cannot-tell) with findings: [] -> explicit incomplete outcome (not-reviewed)!
+    // Case 2: a requirement the reviewer can't confirm -> the review stands and says what is left; only automatic finish is held.
     const { runId: unresRunId, scopeDigest: unresScope } = setupTaskRun("t-b3-unres", head1, patch1, 4);
     const rUnres = await buildReviewPass(store, {
       runner: "worker-b3",
@@ -1044,11 +1045,36 @@ describe("Slice 3: derived invariants, proposal-only closure, custody & incremen
         };
       },
     });
-    expect(rUnres[0]).toMatchObject({ outcome: "not-reviewed" });
-    expect(rUnres[0]!.detail).toMatch(/incomplete review: unresolved required invariant/i);
-    expect(candidateReviewStanding(store, unresRunId, head1, unresScope)).toMatchObject({ passed: false, reviewState: "not-reviewed" });
+    expect(rUnres[0]).toMatchObject({ outcome: "reviewed" });
+    const left = "The reviewer couldn't confirm from the code alone: Auth stays fail-closed — Need runtime trace.";
+    const standingUnres = candidateReviewStanding(store, unresRunId, head1, unresScope);
+    expect(standingUnres).toMatchObject({ primary: { state: "reviewed" }, unconfirmed: left });
+    const held = (requireReview: boolean) => reviewStandingBlockers({ ...standingUnres, final: null, finalPassBlocker: null, reviewState: "reviewed", passed: true }, { requireReview }).map(one => one.message);
+    expect(held(false)).toEqual([]);
+    expect(held(true)).toEqual([`${left} Check that yourself, then accept it.`]);
 
-    // Case 3: Multipart disagreement (Part 1 satisfied vs Part 2 cannot-tell) -> explicit incomplete outcome!
+    // The independent final review agreeing doesn't erase what the first left to a person.
+    store.handle.prepare("DELETE FROM review_pass WHERE source_run = ? AND pass_kind = 'final'").run(unresRunId);
+    store.handle.prepare(`INSERT INTO review_pass (source_run, task_id, repo, pass_kind, pass_mode, state, base_head, reviewed_head, scope_digest, queued_at, finished_at)
+      VALUES (?, 't-b3-unres', ?, 'final', 'full', 'reviewed', ?, ?, ?, ?, ?)`).run(unresRunId, repo.dir, baseSha, head1, unresScope, at(5).toISOString(), at(5).toISOString());
+    expect(candidateReviewStanding(store, unresRunId, head1, unresScope)).toMatchObject({ passed: true, unconfirmed: left });
+
+    // Case 2b: the same answer about a protected path is never left open.
+    const { runId: guardRunId, scopeDigest: guardScope } = setupTaskRun("t-b3-guard", head1, patch1, 5);
+    const rGuard = await buildReviewPass(store, {
+      runner: "worker-b3", token: runnerToken, repos: [repo.dir], root: evidenceRoot, clock: () => at(5), remotes: remotesFor(patch1, baseSha),
+      agent: async (_f, _a, opts) => {
+        opts?.onSpawn?.(fakePid(29));
+        return { ...OK, stdout: JSON.stringify({ structured_output: { version: 1, findings: [], invariants: [
+          { id: "acc:c1", status: "satisfied", note: "Read it." }, { id: "trust-boundary:paths", status: "cannot-tell", note: "Unsure." },
+        ] }, session_id: "rev-b3-guard" }) };
+      },
+    });
+    expect(rGuard[0]).toMatchObject({ outcome: "not-reviewed" });
+    expect(rGuard[0]!.detail).toMatch(/incomplete review: unresolved required invariant/i);
+    expect(candidateReviewStanding(store, guardRunId, head1, guardScope)).toMatchObject({ passed: false, reviewState: "not-reviewed", unconfirmed: null });
+
+    // Case 3: one part satisfied, the other can't tell -> never clean: left to the person, with both parts' answers.
     const bigA = Array.from({ length: 1600 }, (_, i) => `export const a${i} = "${"x".repeat(45)}";`).join("\n") + "\n";
     const bigB = Array.from({ length: 1600 }, (_, i) => `export const b${i} = "${"y".repeat(45)}";`).join("\n") + "\n";
     const headBig = repo.commit({ "src/big-a.ts": bigA, "src/big-b.ts": bigB }, "big two-part diff");
@@ -1085,9 +1111,8 @@ describe("Slice 3: derived invariants, proposal-only closure, custody & incremen
       },
     });
     expect(mpCall, JSON.stringify(rMpDisagree)).toBeGreaterThanOrEqual(2);
-    expect(rMpDisagree[0]).toMatchObject({ outcome: "not-reviewed" });
-    expect(rMpDisagree[0]!.detail).toMatch(/multipart invariant disagreement/i);
-    expect(candidateReviewStanding(store, mpDisagreeRunId, headBig, mpDisagreeScope)).toMatchObject({ passed: false, reviewState: "not-reviewed" });
+    expect(rMpDisagree[0]).toMatchObject({ outcome: "reviewed" });
+    expect(candidateReviewStanding(store, mpDisagreeRunId, headBig, mpDisagreeScope).unconfirmed).toMatch(/Auth stays fail-closed — .*multipart disagreement/);
 
     // Case 4: Multipart disagreement (Part 1 satisfied vs Part 2 violated with findings: []) -> blocks clean standing (sends back)!
     const { runId: mpViolRunId } = setupTaskRun("t-b3-mp-viol", headBig, patchBig, 8);
@@ -1252,6 +1277,9 @@ describe("Slice 3: derived invariants, proposal-only closure, custody & incremen
     expect(calls).toBe(1);
     expect(brief1).toContain("read_review_patch");
     expect(brief1).not.toContain("REVIEW-DIFF.patch");
+    // The sealed pass on this head settles the check: the reviewer is told, never asked.
+    expect(brief1).toContain("ran the project's approved check on this exact commit and it passed");
+    expect(brief1).not.toContain("check:verification");
 
     // Run 2: identical head, base, scope, check, route, and policy -> reuses verbatim (no agent call).
     queueSameHeadRun("lease-fu-2", 3);

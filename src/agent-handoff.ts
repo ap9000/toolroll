@@ -16,7 +16,7 @@ import { checkRepairsOfTask, checkRepairWords } from "./check-repair.js";
 import { readVerifiedArtifact, scanForSecrets } from "./evidence.js";
 import { evidencePairsOf, evidenceWords, failingFirstOf, failingFirstWords } from "./evidence-pair.js";
 import { findingLine, findingsOfTask, findingStandingWords } from "./findings.js";
-import { cleanLiveText, HIDDEN_LINE, liveSecretHit } from "./live-records.js";
+import { cleanLiveText, HIDDEN_LINE, keyBlockLine, liveSecretHit } from "./live-records.js";
 import { failedAttemptSentence } from "./needs-you.js";
 import { isProviderId, validModelId, type ProviderId } from "./provider.js";
 import { localActNow } from "./local-owner.js";
@@ -248,12 +248,51 @@ export type ExecuteTaskHandoffResult =
       error: string;
     };
 
+/** Whether a word could be a credential rather than English: a digit in it, or capitals inside a long run. */
+const credentialShaped = (word: string): boolean => word.length >= 6 && (/[0-9]/.test(word) || (word.length >= 8 && /[a-z]/.test(word) && /.[A-Z]/.test(word)));
+const MASKED = "[hidden]";
+/** A value: a quoted run to its closing quote (or the line's end), else up to the next space. */
+const VALUE = String.raw`(?:"[^"]*"?|'[^']*'?|[^\s"',;]+)`;
+const SECRET_NAME = String.raw`(?:pass(?:word|wd|phrase)?|secret|token|auth|api[_-]?key|key|credentials?|private[_-]?key|session(?:[_-]?(?:id|key|token))?|cookie)`;
+const QUERY_SECRET = new RegExp(`([?&#][\\w.-]*(?:${SECRET_NAME}|sig|signature|pwd|code)=)(?:"[^"]*"?|'[^']*'?|[^&\\s"'])+`, "gi");
+/** Shapes whose value is a secret whatever it looks like. A header's whole value goes: its scheme and its parts vary. */
+const SECRET_VALUES: readonly RegExp[] = [
+  /(\b(?:authorization|(?:set-)?cookie)["']?\s*[:=]\s*)\S.*$/gi,
+  new RegExp(`(?<![?&#\\w.-])([\\w.-]*${SECRET_NAME}["']?=)${VALUE}`, "gi"),
+  new RegExp(`((?:pass(?:word|wd|phrase)|secret|api[_-]?key|private[_-]?key)["']?\\s*[:=]\\s*)${VALUE}`, "gi"),
+  /(\b[a-z][a-z0-9+.-]*:\/\/)[^\s/@]+(?=@)/gi,
+  // A quoted field ("token": "…") is data, never prose; nor is a word this long after "Bearer".
+  new RegExp(`(["'][\\w.-]*${SECRET_NAME}["']\\s*:\\s*)${VALUE}`, "gi"),
+  /(\bbearer\s+)[^\s"',;]{16,}/gi,
+];
+/** Shapes that are as often plain English ("a basic checkout", "pass: each test"): masked only before a credential. */
+const MAYBE_SECRET_VALUES: readonly RegExp[] = [
+  /(\b(?:bearer|basic)\s+)([^\s"',;]+)/gi,
+  new RegExp(`(${SECRET_NAME}["']?\\s*[:=]\\s*)(${VALUE})`, "gi"),
+  /()(\beyJ[\w-]*\.[\w-]+\.[\w-]+)/g,
+];
+
+/**
+ * A handoff's line with its secrets masked and its words kept: what a person asked for is the work, so a look-alike
+ * costs at most one word. A line the evidence scanner is sure about, one of a private key's own, or one that still holds
+ * a credential-shaped word beside a secret's name after masking, is hidden whole.
+ */
+function withoutSecrets(line: string): string {
+  if (scanForSecrets(line).length > 0 || keyBlockLine(line)) return HIDDEN_LINE;
+  // A signed link's parameters ("X-Amz-Signature=") go first: the scanner doesn't know every name one can have.
+  let shown = line.replace(QUERY_SECRET, `$1${MASKED}`);
+  if (shown === line && !liveSecretHit(line)) return line;
+  for (const shape of SECRET_VALUES) shown = shown.replace(shape, `$1${MASKED}`);
+  for (const shape of MAYBE_SECRET_VALUES) shown = shown.replace(shape, (whole: string, before: string, value: string) => !value.startsWith(MASKED) && credentialShaped(value.replace(/["']/g, "")) ? `${before}${MASKED}` : whole);
+  const rest = shown.replaceAll(MASKED, " ");
+  return liveSecretHit(rest) && rest.split(/[\s"',;]+/).some(word => word.length >= 12 && credentialShaped(word)) ? HIDDEN_LINE : shown;
+}
+
 function sanitizePlainLine(raw: unknown): string {
   if (typeof raw !== "string") return "";
   const cleaned = cleanLiveText(raw).replace(/\s+/g, " ").trim();
   if (cleaned === "") return "";
-  if (liveSecretHit(cleaned) || scanForSecrets(cleaned).length > 0) return HIDDEN_LINE;
-  return cleaned;
+  return withoutSecrets(cleaned);
 }
 
 function sanitizeMultiline(raw: unknown): string {
@@ -264,8 +303,7 @@ function sanitizeMultiline(raw: unknown): string {
     .map(line => {
       const cleaned = cleanLiveText(line);
       if (cleaned.trim() === "") return "";
-      if (liveSecretHit(cleaned) || scanForSecrets(cleaned).length > 0) return HIDDEN_LINE;
-      return cleaned;
+      return withoutSecrets(cleaned);
     })
     .join("\n")
     .trim();

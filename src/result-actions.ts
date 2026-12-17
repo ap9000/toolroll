@@ -11,6 +11,8 @@ import { validateNote, hasForbiddenControls } from "./decision.js";
 import { TASK_TEXT_LIMITS, validateTaskText } from "./task-text.js";
 import { modeFilingCoverage } from "./scope.js";
 import { recordRevisionOrigin } from "./route-store.js";
+import { onlyBringsUpToDate } from "./revision-catch-up.js";
+import { landsOn } from "./merge-checklist.js";
 import type { RevisionOrigin } from "./contracts/route-results.js";
 
 export type RevisionResult = { ok: true; id: string } | { ok: false; status: number; message: string };
@@ -158,7 +160,8 @@ export function createResultRevision(store: Store, evidenceRoot: string, input: 
       return fail(409, `some of these notes were already sealed into revision ${[...consumers].join(", ")}; the others are still waiting — reload the result to see the current batch`);
     }
     // (A replay above returns its own revision.) Send back and build approves only the exact current result its form was drawn for (everyday-8 #7, Codex P1-4).
-    if (input.approveNow !== undefined) {
+    // So does an update: saved notes keep it from building at once, not from going to a result that moved on.
+    if (input.approveNow !== undefined || (input.currentResult !== undefined && batch.some(one => onlyBringsUpToDate([one], repo === null ? null : landsOn(store, repo))))) {
       const stale = input.currentResult === undefined ? "Reload the result before sending it back to build." : input.currentResult();
       if (stale !== null) return fail(409, stale);
     }
@@ -269,7 +272,7 @@ export function createResultRevision(store: Store, evidenceRoot: string, input: 
       // The person's own Send back and build approves exactly this revision (its inherited terms and these notes, bound
       // above to the displayed batch and source digest) in the same act; refused, it replans as ever.
       const approvedNow = result.ok && coverage === null && input.approveNow !== undefined && input.approveNow(result.id);
-      if (result.ok && coverage === null && !approvedNow && input.requestPlan !== false) {
+      if (result.ok && coverage === null && !approvedNow && input.requestPlan !== false && !onlyBringsUpToDate(comments, repo === null ? null : landsOn(store, repo))) {
         const ref = store.lookupRef(result.id);
         if (ref !== null) store.requestPlan(ref.id, now);
       }

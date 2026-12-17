@@ -179,6 +179,25 @@ describe("buildHandoffBrief & renderHandoffBrief (v2)", () => {
     expect(rendered).toContain("do not touch: src/billing/**");
     expect(rendered).not.toContain("sk-ant-api03");
 
+    // Plain words that only look like a credential stay; a real one is masked where it stands.
+    const wordsOf = (objective: string) => buildHandoffBrief({ userWords: null, objective, mode: "build" }).objective;
+    for (const plain of ["If there is none, add a basic checkout page with a total.", "Every list must pass: each item shows its price.", "Explain the bearer identity and the remote-oauth: OAuth step."]) expect(wordsOf(plain)).toBe(plain);
+    expect(wordsOf("Call it with Authorization: Bearer abcdefghij1234 and retry")).toBe("Call it with Authorization: [hidden]");
+    expect(wordsOf('Send Authorization: Digest username="bob", response="opensesame"')).toBe("Send Authorization: [hidden]");
+    expect(wordsOf("Set password=\"two plain words\" then token=opensesame and run")).toBe("Set password=[hidden] then token=[hidden] and run");
+    expect(wordsOf("Cookie: session=opensesame; theme=dark")).toBe("Cookie: [hidden]");
+    expect(wordsOf("Set password=open&sesame now")).toBe("Set password=[hidden] now");
+    for (const name of ["GITHUB_TOKEN", "DB_PASS", "my.secret"]) expect(wordsOf(`Run ${name}=opensesame npm test`)).toBe(`Run ${name}=[hidden] npm test`);
+    for (const name of ["sig", "signature", "pwd", "code", "refresh_token", "session", "X-Amz-Signature"]) expect(wordsOf(`See https://x.test/a?${name}=plainwords&page=2`)).toBe(`See https://x.test/a?${name}=[hidden]&page=2`);
+    expect(wordsOf('Use #DB_PASSWORD="two plain words" and &&DB_PASS=\'two plain words\' now')).toBe("Use #DB_PASSWORD=[hidden] and &&DB_PASS=[hidden] now");
+    expect(wordsOf(`See https://x.test/a?token=""opensesame and https://x.test/a?sig='ab'plainwords`)).toBe("See https://x.test/a?token=[hidden] and https://x.test/a?sig=[hidden]");
+    expect(wordsOf("The password: opensesame works")).toBe("The password: [hidden] works");
+    expect(wordsOf('Read {"token":"opensesame"} first')).toBe('Read {"token":[hidden]} first');
+    expect(wordsOf("Use Bearer abcdefghijklmnop here")).toBe("Use Bearer [hidden] here");
+    expect(wordsOf("Set DB_PASSWORD=hunter2 before npm start")).toBe("Set DB_PASSWORD=[hidden] before npm start");
+    expect(wordsOf("Fetch https://host/x?token=opensesame now")).toBe("Fetch https://host/x?token=[hidden] now");
+    for (const secret of ["fetch https://bob:swordfish@host/x now", "use sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789 here", "-----BEGIN PRIVATE KEY-----"]) expect(wordsOf(secret)).toBe("[a line was hidden]");
+
     // null userWords is rendered explicitly as "User words: none".
     const noWords = buildHandoffBrief({ userWords: null, objective: "Run nightly cleanup", mode: "fix" });
     expect(noWords.userWords).toBeNull();

@@ -34,6 +34,8 @@ import { commitObserved, OBSERVE_ROUNDS } from "./sweep-gate.js";
 import { WORKSPACE_REVISION_KEY } from "./workspace-revision.js";
 import { CheckoutBusy, withCheckoutLock } from "./git-views.js";
 import { holdLanding } from "./landing-holds.js";
+import { landingOf } from "./local-landing.js";
+import { wholeChangeBaseOf } from "./task-base.js";
 import { hasFollowUpParentWaiter } from "./follow-up-parent.js";
 import { homedir } from "node:os";
 import type { RemoteMainRead, RemoteMains } from "./remote-main.js";
@@ -159,6 +161,25 @@ export async function remoteLandedProof(remote: () => Promise<RemoteMainRead>, r
   return workIn((_cwd, args) => read.remote.git(args), "", head, read.remote.main, true);
 }
 
+/** The commit a person's Land made of this exact result (local-landing.ts) and its branch: Toolroll's own record of a
+ * landing it made, or of one handed over that the person then confirmed. No build can write it, so a kept commit that
+ * merely turns up in the local branch is not one. Null when there is none, or it was undone. */
+function landedHereAs(store: Store, taskRef: number, run: number, head: string | null): { ref: string; commit: string } | null {
+  const task = store.refById(taskRef);
+  const root = task === null ? null : store.taskFamilyOf(task.externalId, null, true)?.root.id ?? null;
+  if (task === null || task.repo === null || root === null) return null;
+  const landing = landingOf(store, root);
+  return landing !== null && !landing.undone && landing.intent.run === run && landing.intent.candidate === head ? landing.intent : null;
+}
+
+/** That landing, once its commit is in its branch. Trusted like a merge, so what waits for it starts without a push. */
+async function landedHere(store: Store, git: Git, repo: string, taskRef: number, run: number, head: string | null): Promise<LandedProof | null> {
+  const landing = landedHereAs(store, taskRef, run, head);
+  const branch = landing === null ? null : await commitOf(git, repo, landing.ref);
+  return landing !== null && branch !== null && branch !== "error" && await within(git, repo, landing.commit, branch) === true
+    ? { landed: true, how: "in-main", reason: "it was landed here", trusted: true } : null;
+}
+
 // ---- finding landed results ------------------------------------------------
 
 type LandedTarget = { kind: "checkout" | "branch"; target: string; expect: string };
@@ -255,7 +276,11 @@ function pullRequestOf(store: Store, runId: number): PullRequestFact | null {
 function resultProblem(store: Store, runId: number, head: string | null): string | null {
   const run = store.getRun(runId);
   if (run === null || run.role !== "builder" || run.finishedAt === null || head === null || run.headRevision !== head) return "its result couldn't be read";
-  return run.outcome === "no-change" || run.baseRevision === head ? "its result has no new work" : null;
+  // A result a person landed here had work in it, whatever its last attempt did.
+  if (landedHereAs(store, run.taskRef, runId, head) !== null) return null;
+  if (run.outcome === "no-change") return "its result has no new work";
+  // The whole change, not the last attempt's own edits: an update that needed none still lands the work it carries.
+  return ((run.branch === null ? null : wholeChangeBaseOf(store, run.taskRef, run.branch)) ?? run.baseRevision) === head ? "its result has no new work" : null;
 }
 
 /** Use the current manual completion guards. Only a recorded merge of this exact result can settle them. Also why a
@@ -322,15 +347,16 @@ export async function landedResults(store: Store, git: Git, remotes: RemoteMains
     const merged = pullRequest?.merged === true && pullRequest.headSha === row.head;
     // A result to complete, or a family with an unmet until-landed or follow-up waiter, is read against the recorded remote's main;
     // a manually completed result with no waiter uses local main for teardown only.
-    const needsRemote = !row.completed || hasWaiter;
+    const here = await landedHere(store, git, repo, row.ref, row.run, row.head);
+    const needsRemote = here === null && (!row.completed || hasWaiter);
     const read = !needsRemote || merged ? null : await remote();
     const against = read === null ? `local:${main}` : read.ok ? `remote:${read.remote.url}\u0000${read.remote.main}` : `none:${read.why}`;
     const key = `${repo}\u0000${row.run}`;
-    const seen = `${row.head}:${against}:${pullRequest?.merged === true}:${pullRequest?.headSha}:${row.completed}:${needsRemote}`;
+    const seen = `${row.head}:${against}:${pullRequest?.merged === true}:${pullRequest?.headSha}:${row.completed}:${needsRemote}:${here !== null}`;
     if (options.memo === true && notLanded.get(key) === seen) continue;
     if (options.limit !== undefined && looked >= options.limit) break;
     looked++;
-    const proof = needsRemote ? await remoteLandedProof(remote, repo, row.head, pullRequest) : await landedProof(git, repo, row.head, pullRequest);
+    const proof = here ?? (needsRemote ? await remoteLandedProof(remote, repo, row.head, pullRequest) : await landedProof(git, repo, row.head, pullRequest));
     if (!proof.landed) {
       if (options.memo === true) notLanded.set(key, seen);
       kept.push({ repo, what: row.id, why: proof.why });

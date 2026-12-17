@@ -19,7 +19,7 @@ import { setOwnerMode } from "./owner-mode.js";
 import { acceptAndCompleteAsOperator, assignmentOf } from "./assignment.js";
 import { verifyApproverStanding } from "./principal.js";
 import { asLocalOwner } from "./local-owner.js";
-import { land, LAND_INTENT, pendingLocalLandOf, queueLandWhenClean, readLanding, reconcileUnfinishedLandings, resolveUnresolvedLanding, runPendingLocalLands, unresolvedLandingOf } from "./local-landing.js";
+import { keptHandoffOf, land, LAND_INTENT, pendingLocalLandOf, queueLandWhenClean, readLanding, reconcileUnfinishedLandings, resolveUnresolvedLanding, runPendingLocalLands, unresolvedLandingOf } from "./local-landing.js";
 import { recordActionWhole } from "./action-ledger.js";
 import type { Runner } from "./backend.js";
 import { run as execRun } from "./exec.js";
@@ -133,6 +133,14 @@ describe("Land without a terminal (B5, Codex round-2 corrected)", () => {
       const cookie = login.headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
       const csrf = /name="csrf" value="((?:m[0-9a-f]{64})?[0-9a-f]{64})"/.exec((await serverRequest(server, "/settings/general", { cookie })).body)?.[1] ?? "";
 
+      // main moves on, then comes back: while it's ahead the card offers the update that works, never a Land that can't.
+      const before = execFileSync("git", ["rev-parse", "main"], { cwd: repo, encoding: "utf8" }).trim();
+      execFileSync("git", ["commit", "--allow-empty", "-qm", "Someone else's change"], { cwd: repo, encoding: "utf8" });
+      const behind = (await serverRequest(server, `/t/${taskId}`, { cookie })).body;
+      expect(behind).toContain("Update and check again");
+      expect(behind).not.toContain(">Land it<");
+      execFileSync("git", ["reset", "-q", "--hard", before], { cwd: repo, encoding: "utf8" });
+
       // Step 1: preview Land (main is checked out and clean → in-place FF, NO handoff command!)
       const preview = await serverRequest(server, `/t/${taskId}/land`, { cookie, origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" }, {
         method: "POST",
@@ -157,6 +165,26 @@ describe("Land without a terminal (B5, Codex round-2 corrected)", () => {
       await new Promise<void>(resolve => server.close(() => resolve()));
       store.close();
     }
+  });
+
+  test("a commit handed over in Secure mode doesn't hide Land after a switch to Fast", async () => {
+    const { repo, evidenceRoot, store, taskId, head } = setupCompletedTask("so-land-switch-");
+    try {
+      setOwnerMode(store, "secure", "alex", NOW);
+      const verified = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [repo]);
+      if (!verified.ok) throw new Error("standing");
+      const access = { repos: [repo] }, options = { root: evidenceRoot };
+      const land1 = async () => {
+        const look = await readLanding(store, taskId, access, NOW, options);
+        if (!look.ok || !("plan" in look)) throw new Error("nothing to land");
+        return land(store, taskId, { key: look.plan.key }, { kind: "person", who: verified.who }, access, NOW, options);
+      };
+      expect(await land1()).toMatchObject({ ok: true, mode: "handoff" });
+      expect(keptHandoffOf(store, repo, taskId, head)).not.toBeNull();
+      setOwnerMode(store, "fast", "alex", NOW);
+      expect(keptHandoffOf(store, repo, taskId, head)).toBeNull();
+      expect(await land1()).toMatchObject({ ok: true, mode: "files" });
+    } finally { store.close(); }
   });
 
   test("diverged main refuses to create an unchecked merge and directs to Send back (revision catch-up)", async () => {

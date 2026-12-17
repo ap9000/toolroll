@@ -18,6 +18,7 @@ import { logEvent } from "./computer-use/retention.js";
  * `invokeAgent`.
  */
 
+import { tempEnv } from "./temp-env.js";
 import { takeEvalDispatch } from "./eval-gate.js";
 import { leadTokenEnvNames, TELEGRAM_TOKEN_ENVS, withoutLeadTokenEnv } from "./names.js";
 import { launchSettingsGrants, removeLaunchSettings, settingsNeedFile, writeLaunchSettings } from "./launch-settings.js";
@@ -59,7 +60,7 @@ import type { Runner } from "./worktree.js";
 import { basename, dirname, join } from "node:path";
 import { poolRootOf } from "./worktree.js";
 import { prepareProtectedStorage, storageRefusalOf, type ProtectedStorage } from "./protected-storage.js";
-import { computerNetwork, checkLaunchRoot, githubSignInGrants, signInGrants, signInIsItself, type NetworkFence, type SignInGrants } from "./agent-fence.js";
+import { ownToolsInFastMode, computerNetwork, checkLaunchRoot, githubSignInGrants, signInGrants, signInIsItself, type NetworkFence, type SignInGrants } from "./agent-fence.js";
 import { localModeOn } from "./local-owner.js";
 import { ownerMode } from "./owner-mode.js";
 import { CHECK_STAMP_VERSION, EVERYWHERE, unfencedStamp, type CheckStamp } from "./check-stamp.js";
@@ -954,6 +955,8 @@ export async function invokeAgent(
   if (fence.length > 0 && (spec.provider === "antigravity" || (fastMode && invocation.phase !== "review")) && process.platform === "darwin") {
     grants.machLookup = [...new Set([...grants.machLookup ?? [], "com.apple.trustd.agent"])];
   }
+  // By the run's recorded role: a planner fixing its own plan's format also launches in the repair phase.
+  if (fence.length > 0 && fastMode && !readOnlyWorkspace && (run.role === "builder" || run.role === "repair")) Object.assign(grants, ownToolsInFastMode(grants));
   // Operator home defaults on non-review phases: model applies only when spec.model is null, while effort and
   // alwaysThinking apply even on sealed models whenever not already sealed on the invocation.
   const inherited = invocation.phase !== "review" ? inheritedDefaults(spec.provider, { ...process.env, ...runOptions.env }, keyHome ?? homedir()) : undefined;
@@ -1138,9 +1141,7 @@ export async function invokeAgent(
     ...(egress === null || !("policy" in network) ? {} : proxyEnv(egress, network.policy.loopback)),
     // Its own temp folder, where its tools' sockets may live (the only one its fence admits besides its checkout).
     ...(runTemp === null ? {} : {
-      TMPDIR: runTemp,
-      TMP: runTemp,
-      TEMP: runTemp,
+      ...tempEnv(runTemp),
       ...(fenceOf.cache === undefined ? { npm_config_cache: join(runTemp, "npm-cache"), XDG_CACHE_HOME: join(runTemp, "cache") } : {}),
     }),
     // Claude's own working folder goes there too (it is otherwise the shared /tmp/claude-<uid>).
@@ -2131,7 +2132,7 @@ export function fencedCommands(store: Store, runId: number, writes: WritesMode, 
       // while local mode is on (easy-start C5): then they run in the fence, sandboxed.
       if (unsandboxed) {
         stampLaunch(store, [runId], unfencedStamp());
-        return await inner(file, args, { ...options, env: { ...checkoutEnv, ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp } });
+        return await inner(file, args, { ...options, env: { ...checkoutEnv, ...options?.env, ...tempEnv(temp) } });
       }
       const fenced = await runFence(store, runId, "command", undefined, own, writes, sandbox, null, customEvidenceRoot, false, checkoutDbDir === null ? [] : [checkoutDbDir]);
       if (fenced.problem !== undefined) return { code: 1, stdout: "", stderr: `${fenced.problem}\n`, timedOut: false, notFound: false };
@@ -2139,7 +2140,8 @@ export function fencedCommands(store: Store, runId: number, writes: WritesMode, 
       // A self-hosted check's own database (child-database.ts) is the command's to write too.
       const database = options?.env?.["TOOLROLL_DB"];
       const checkData = database === undefined || fenced.grants.writes === undefined ? null : grantFolder(dirname(database), false);
-      const grants: FenceGrants = checkData === null ? fenced.grants : { ...fenced.grants, writes: { ...fenced.grants.writes!, subpaths: [...fenced.grants.writes!.subpaths, checkData] } };
+      const sealed: FenceGrants = checkData === null ? fenced.grants : { ...fenced.grants, writes: { ...fenced.grants.writes!, subpaths: [...fenced.grants.writes!.subpaths, checkData] } };
+      const grants = ownerMode(store) === "fast" ? ownToolsInFastMode(sealed) : sealed;
       const signIns = access !== "sign-ins" ? null : checkout === null ? { problem: "The check's checkout is unknown, so its sign-ins can't be granted." }
         : network === undefined ? { problem: "A check with sign-ins has no network sealed for it, so nothing ran." }
         : await signInsLaunch(temp, checkout, network);
@@ -2166,7 +2168,7 @@ export function fencedCommands(store: Store, runId: number, writes: WritesMode, 
           fence: fenced.fence,
           fenceGrants: given,
           confinement: "required",
-          env: withoutLeadTokenEnv({ ...checkoutEnv, ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp, ...(fenced.cache === undefined || fenced.grants.writes === undefined ? {} : buildCacheEnv(fenced.cache)), ...signIns?.env, ...fastGh?.env }),
+          env: withoutLeadTokenEnv({ ...checkoutEnv, ...options?.env, ...tempEnv(temp), ...(fenced.cache === undefined || fenced.grants.writes === undefined ? {} : buildCacheEnv(fenced.cache)), ...signIns?.env, ...fastGh?.env }),
           ...(signIns === null ? {} : { omitEnv: [...(options?.omitEnv ?? []), ...SIGN_INS_OMITTED_ENV] }),
         });
       } finally {
@@ -2209,7 +2211,7 @@ export function fencedCheckoutCommands(store: Store, repo: string, checkout: str
       if (unsandboxed) {
         beforeLaunch?.();
         stampLaunch(store, stampRuns, unfencedStamp());
-        return await inner(file, args, { ...options, env: { ...checkoutEnv, ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp } });
+        return await inner(file, args, { ...options, env: { ...checkoutEnv, ...options?.env, ...tempEnv(temp) } });
       }
       let binding: WorktreeBinding;
       try { binding = trustedWorktreeBinding(repo, checkout); } catch {
@@ -2241,7 +2243,7 @@ export function fencedCheckoutCommands(store: Store, repo: string, checkout: str
       const launch = fenceFor("check", { databaseFile, worktree: checkout, boundary, binding, runFolders: folders, poolRoots, storage, evidenceRoot: customEvidenceRoot, extra: allowed?.deny ?? [], linked: linkedFor(store, checkout),
         readDeny: sandbox.readDeny.map(one => readDenyPath(one, homedir())), machLookup: sandbox.machLookup, policy: sandbox.policy,
         writes: allowed === null ? null : { writes: { ...allowed.writes, subpaths: [...allowed.writes.subpaths, ...(checkData === null ? [] : [checkData])] }, readOnly: allowed.readOnly } });
-      const grants = launch.fenceGrants;
+      const grants = ownerMode(store) === "fast" ? ownToolsInFastMode(launch.fenceGrants) : launch.fenceGrants;
       // With sign-ins, under the network its caller proved for it (the narrowest of its results' sealed check networks and
       // the project's current one): none given, nothing runs.
       const signIns = access !== "sign-ins" ? null : network === undefined ? { problem: "A check with sign-ins has no network sealed for it, so nothing ran." }
@@ -2268,7 +2270,7 @@ export function fencedCheckoutCommands(store: Store, repo: string, checkout: str
           fence: launch.fence,
           fenceGrants: given,
           confinement: launch.confinement,
-          env: withoutLeadTokenEnv({ ...checkoutEnv, ...options?.env, TMPDIR: temp, TMP: temp, TEMP: temp, ...(allowed === null ? {} : buildCacheEnv(cache)), ...signIns?.env, ...fastGh?.env }),
+          env: withoutLeadTokenEnv({ ...checkoutEnv, ...options?.env, ...tempEnv(temp), ...(allowed === null ? {} : buildCacheEnv(cache)), ...signIns?.env, ...fastGh?.env }),
           ...(signIns === null ? {} : { omitEnv: [...(options?.omitEnv ?? []), ...SIGN_INS_OMITTED_ENV] }),
         });
       } finally {
@@ -2439,9 +2441,7 @@ export function fencedReviewCheckRunner(config: ReviewCheckRunnerOptions): Runne
         omitEnv,
         env: withoutLeadTokenEnv({
           ...options?.env,
-          TMPDIR: temp,
-          TMP: temp,
-          TEMP: temp,
+          ...tempEnv(temp),
           npm_config_cache: join(temp, "npm-cache"),
           npm_config_logs_dir: join(temp, "npm-logs"),
           XDG_CACHE_HOME: join(temp, "cache"),

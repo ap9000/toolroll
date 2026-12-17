@@ -85,10 +85,13 @@ function keyBodyShaped(line: string): boolean {
   return bare.length >= 24 && /^[A-Za-z0-9+/]+={0,2}$/.test(bare) && /[A-Z]/.test(bare) && /[a-z]/.test(bare) && /[0-9]/.test(bare);
 }
 
+/** Whether a line is part of a private key: its BEGIN or END line, or a run of its body. */
+export const keyBlockLine = (line: string): boolean => reduceForm(line).match(KEY_MARKERS) !== null || keyBodyShaped(line);
+
 /** Whether a line looks like it carries a credential (best effort). */
 export function liveSecretHit(line: string): boolean {
   if (scanForSecrets(line).length > 0) return true;
-  return reduceForm(line).match(KEY_MARKERS) !== null || keyBodyShaped(line) || LIVE_SECRET_SHAPES.some(shape => shape.test(line));
+  return keyBlockLine(line) || LIVE_SECRET_SHAPES.some(shape => shape.test(line));
 }
 
 /** Controls, ANSI escapes and bidi overrides out; tabs to spaces (terminal-text.ts, the one sanitizer). */

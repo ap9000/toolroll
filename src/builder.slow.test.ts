@@ -1458,6 +1458,9 @@ describe("what the builder does afterwards", () => {
   test.each([
     ["?? STANDING-ORDERS-PROOF-0123456789abcdef.json\n", true],
     ["?? nested/STANDING-ORDERS-PROOF-0123456789abcdef.json\n", false],
+    ["?? evidence/phone.png\n?? \"evidence/wide screen.jpg\"\n", true],
+    ["?? evidence/notes.ts\n", false],
+    [" M evidence/phone.png\n", false],
   ])("no-change excludes a root protocol receipt, but not unrelated work: %s", async (status, success) => {
     const result = await withGit(async (_f, args) => {
       if (args.includes("symbolic-ref")) return symref(args);
