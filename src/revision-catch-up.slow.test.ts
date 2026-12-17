@@ -37,6 +37,8 @@ describe("work behind main gets a working way forward", () => {
   let base: string, repo: string, db: string, pool: string, lines: string[] = [];
   /** What each attempt's agent saw in its folder when it started: does it have the other task's file? */
   const sawOther: Record<string, boolean> = {};
+  /** When set, an update's agent edits nothing and says this. */
+  let updateSays: "completed" | "no-change" | null = null;
   const git = async (args: string[], cwd = repo) => (await exec("git", args, { cwd })).stdout.trim();
   /** The stand-in agent: t-b and its revisions write b.txt, anything else a.txt; it notes what it saw. */
   const building: Runner = async (_file, args, options) => {
@@ -49,6 +51,13 @@ describe("work behind main gets a working way forward", () => {
     }
     const task = (await git(["symbolic-ref", "--short", "HEAD"], cwd)).replace(/^toolroll\//, "");
     sawOther[task] = existsSync(join(cwd, "a.txt"));
+    if (updateSays !== null && task.startsWith("t-b-")) {
+      // The merged work still fits: it edits nothing, and keeps a picture as proof.
+      mkdirSync(join(cwd, "evidence"), { recursive: true });
+      await writeFile(join(cwd, "evidence", "phone.png"), "png");
+      await concludeDone(cwd, args, updateSays);
+      return { ...OK, stdout: AGENT_SAID };
+    }
     const file = task.startsWith("t-b") ? "b.txt" : "a.txt";
     await writeFile(join(cwd, file), `${task} was here\n`);
     await concludeDone(cwd, args);
@@ -66,6 +75,7 @@ describe("work behind main gets a working way forward", () => {
   const as = () => ["--as", "alex", "--token", approver];
 
   beforeEach(async () => {
+    updateSays = null;
     base = realpathSync(mkdtempSync(join(tmpdir(), "so-catch-up-")));
     repo = join(base, "repo");
     db = join(base, "queue.db");
@@ -185,6 +195,25 @@ describe("work behind main gets a working way forward", () => {
     expect(await git(["rev-parse", "main^"])).toBe(mainAfterA);
     expect(await git(["show", "main:a.txt"])).toBe("t-a was here");
     expect(await git(["show", "main:b.txt"])).toBe(`${revision} was here`);
+  });
+
+  test.each(["completed", "no-change"] as const)("an update that needs no edit is a result like any other, whichever way the agent says so (%s)", async says => {
+    await file("t-a");
+    await file("t-b");
+    await tick(T0);
+    await tick(later(1));
+    await complete("t-a", later(2));
+    await complete("t-b", later(2));
+    expect(await land("t-a", later(3))).toBeNull();
+    updateSays = says;
+    const revision = await sendBack("t-b", later(5));
+    await tick(later(6));
+    const built = await headOf(revision);
+    expect(built, JSON.stringify(built)).toMatchObject({ outcome: "built", committed: true, headRevision: built.baseRevision });
+    await complete(revision, later(7));
+    expect(await land(revision, later(8))).toBeNull();
+    expect(await git(["show", "main:a.txt"])).toBe("t-a was here");
+    expect(await git(["show", "main:b.txt"])).toBe("t-b was here");
   });
 
   test("a merge that conflicts makes nothing: the revision starts from the earlier work, and Land says how to bring them together", async () => {

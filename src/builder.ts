@@ -2888,7 +2888,8 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
   // its family's original start on main instead, earlier attempts' work that's still in it included.
   const pinnedBase = wholeChangeBaseOf(store, taskRef, branch) ?? baseRevision;
 
-  if (handoff.status === "no-change") {
+  // An update that needed no edit is the saved work on today's main: a result like any other, reviewed and finished as one.
+  if (handoff.status === "no-change" && !(dirty.length === 0 && pinnedBase !== baseRevision && onlyUpdatesSavedWork(captured))) {
     if (dirty.length > 0 && captured.investigate === undefined) {
       return {
         ok: false,
@@ -3934,6 +3935,14 @@ export const NO_HANDOFF_WORDS = "The agent stopped before handing off; its work 
 /** The body of the work-in-progress commit an unresumable no-handoff attempt leaves on its branch. */
 export const WIP_COMMIT_WORDS = "Work in progress: the agent stopped before handing off. Kept so the next attempt continues from it.";
 
+/** Whether this is saved work sent back only to be brought up to date with main: Toolroll merged main before the agent
+ * started, so finding that it still fits, with nothing to edit, is the whole job. */
+function onlyUpdatesSavedWork({ store, request, investigate }: CapturedBuild): boolean {
+  if (investigate !== undefined) return false;
+  const task = store.refById(request.taskRef), from = store.revisionSourceOf(request.taskRef)?.sourceRun ?? null;
+  return task?.repo != null && from !== null && onlyBringsUpToDate(store.allDiffComments(from).filter(one => one.consumedBy === task.externalId), landsOn(store, task.repo));
+}
+
 /**
  * Whether this attempt starts from the work-in-progress commit an earlier
  * no-handoff attempt of this task left (keepUnhandedWork), with changes
@@ -3945,10 +3954,7 @@ export const WIP_COMMIT_WORDS = "Work in progress: the agent stopped before hand
 async function startsFromKeptWork(captured: CapturedBuild, baseRevision: string, pinnedBase: string): Promise<boolean> {
   const { store, request, git, worktree, branch } = captured;
   if (pinnedBase === baseRevision) return false;
-  // Saved work sent back only to be brought up to date with main: Toolroll merged main before the agent started, so
-  // finding that it still fits, with nothing to edit, is the whole job.
-  const task = store.refById(request.taskRef), from = store.revisionSourceOf(request.taskRef)?.sourceRun ?? null;
-  if (task?.repo != null && from !== null && onlyBringsUpToDate(store.allDiffComments(from).filter(one => one.consumedBy === task.externalId), landsOn(store, task.repo))) return true;
+  if (onlyUpdatesSavedWork(captured)) return true;
   // An earlier attempt's committed work that its self-check already brought up to date with main (builder-self-check.ts):
   // it was handed off as completed and committed, so finishing it with nothing left to change is not a no-op.
   if (buildCatchUpOf(store, request.taskRef, branch) === pinnedBase) {
