@@ -9,6 +9,8 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 ### Changed
 - **A quiet agent is checked before it is stopped.** A long test run or build can say nothing for 20 minutes. Toolroll now looks at
   whether its programs are still working and lets them finish. One that is silent and idle, or silent for three hours, is stopped.
+- **Planning picks up where it left off after a restart.** The agent continues the same conversation instead of reading the whole
+  project again. Research does too. If the code or the agent changed in between, it starts fresh.
 
 ## 0.9.196 — 2026-12-16
 

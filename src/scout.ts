@@ -1,3 +1,4 @@
+import { PICK_UP_NOTE, pickUpInterrupted } from "./plan-resume.js";
 import { readSnapshot, REFERENCE_LIMIT, referenceWords } from "./task-source.js";
 import { formatAgentLimits, type AgentBudgetLimits } from "./agent-limits.js";
 import { buildsOnly, ownSignInOf } from "./acp-agents.js";
@@ -491,13 +492,15 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
     const research = proxy === null ? NO_RESEARCH : connectedResearch(store, request.taskRef, request.runId);
     const proxyEnv = proxy === null ? {} : scoutProxyEnv(proxy.url, browserServer?.url ?? null, research.local);
     const briefBrowser = browserProblem !== null ? { problem: browserProblem } : browser === null ? null : { folder: imageFolder, demoUrl };
+    const pickedUp = pickUpInterrupted(store, request.runId);
+    if (pickedUp !== null) store.addRunNote(request.runId, "Toolroll", "The research picked up where it left off before the restart.", clock());
     invoked = await invokeAgent(
       store,
       request.runId,
       { provider: request.provider ?? "claude", model: request.model ?? null },
       {
         phase: "plan",
-        brief: projectSkillContext + scoutBrief(request.taskTitle, request.goal, request.outOfScope, mailbox, reportFile, request.answers ?? [], structured, briefBrowser, proxy !== null, research.services, outsideReferenceOf(store, request.taskId), {
+        brief: (pickedUp === null ? "" : PICK_UP_NOTE) + projectSkillContext + scoutBrief(request.taskTitle, request.goal, request.outOfScope, mailbox, reportFile, request.answers ?? [], structured, briefBrowser, proxy !== null, research.services, outsideReferenceOf(store, request.taskId), {
           idleTimeoutMs: timeoutMs,
           ...((request.provider ?? "claude") === "claude" ? { maxTurns } : {}),
           ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
@@ -513,11 +516,11 @@ async function scoutWith(store: Store, request: ScoutRequest, outputDir: string)
         readOnlyTools: research.reads,
         ...(research.withheld === undefined ? {} : { researchWithheld: research.withheld }),
         skipPermissions: false,
-        resumeSession: null,
+        resumeSession: pickedUp,
         effort: request.effort ?? defaultEffortFor("plan", "routine"),
         ...(structured ? { jsonSchema: SCOUT_OUTPUT_JSON_SCHEMA } : {}),
         ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
-        ...(auditOf(request.provider ?? "claude").sessionIdentity === "minted" ? { startSessionId: randomUUID() } : {}),
+        ...(pickedUp === null && auditOf(request.provider ?? "claude").sessionIdentity === "minted" ? { startSessionId: randomUUID() } : {}),
       },
       {
         cwd: worktree,

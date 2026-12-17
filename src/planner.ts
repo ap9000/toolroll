@@ -1,3 +1,4 @@
+import { PICK_UP_NOTE, pickUpInterrupted } from "./plan-resume.js";
 import { buildsOnly, ownSignInOf } from "./acp-agents.js";
 import { formatAgentLimits, type AgentBudgetLimits } from "./agent-limits.js";
 import { autoResolveHarnessProblemsOnSuccess, recordHarnessProblems } from "./harness-problems.js";
@@ -1325,13 +1326,15 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
       if (waitingParents.length > 0) return { ok: true, waiting: { parents: waitingParents } };
       return draftedOutcome(root, request.runId, committee.plan);
     }
+    const pickedUp = adopting ? null : pickUpInterrupted(store, request.runId);
+    if (pickedUp !== null) store.addRunNote(request.runId, "Toolroll", "Planning picked up where it left off before the restart.", clock());
     const invoked = await invokeAgent(
       store,
       request.runId,
       { provider, model },
       {
         phase: "plan",
-        brief: (() => {
+        brief: (pickedUp === null ? "" : PICK_UP_NOTE) + (() => {
           const planRepo = store.refForId(request.taskRef)?.repo ?? store.getWorktree(worktree)?.repo ?? undefined;
           const standingText = renderStandingDirectionsPrompt(store, planRepo === undefined ? {} : { project: planRepo });
           const landedParents = landedAnsweredParents(store, request.answers ?? []);
@@ -1347,9 +1350,9 @@ export async function plan(store: Store, request: PlanRequest): Promise<PlanOutc
         // own ~/.claude/plans file and refuses the nonce-bound handoff file.
         permissionMode: request.permissionMode ?? "acceptEdits",
         skipPermissions: false,
-        resumeSession: null,
+        resumeSession: pickedUp,
         effort: request.effort ?? defaultEffortFor("plan", "routine"),
-        ...(auditOf(provider).sessionIdentity === "minted" ? { startSessionId: randomUUID() } : {}),
+        ...(pickedUp === null && auditOf(provider).sessionIdentity === "minted" ? { startSessionId: randomUUID() } : {}),
         ...(request.maxBudgetUsd === undefined ? {} : { maxBudgetUsd: request.maxBudgetUsd }),
         ...(structured ? { jsonSchema: PLAN_MODEL_SCHEMA } : {}),
       },
