@@ -190,7 +190,7 @@ export type TaskChatFocus = {
     releaseCiRunning?: boolean;
     summary?: import("../approval-summary.js").ApprovalSummary | null;
   } | null;
-  decisions: (Decision & { taskId: string; repo: string | null })[];
+  decisions: (Decision & { taskId: string; repo: string | null; provider?: string | null })[];
   publication: Publication | null;
   result: CompletionReceiptView | null;
 };
@@ -325,7 +325,7 @@ export function taskChatFocusData(
       recap: oneLineOf(one.recap, 160),
       linkOnly: focus.approval !== null || inert,
       href: focus.approval !== null || inert ? `/d/${one.id}?return=${encodeURIComponent(taskChatHref(focus.id))}` : null,
-      card: focus.approval !== null || inert ? null : decisionCardData({ ...one, taskId: focus.id, repo: one.repo }, focus.now, false, taskChatHref(focus.id), false),
+      card: focus.approval !== null || inert ? null : decisionCardData({ ...one, taskId: focus.id, repo: one.repo }, focus.now, false, taskChatHref(focus.id), false, one.provider ?? null),
     })),
     previousResult: focus.result !== null && !receiptLeads ? completionReceiptData(focus.result, focus.id, "chat") : null,
     publication: publication === null ? null : {

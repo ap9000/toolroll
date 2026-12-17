@@ -156,12 +156,14 @@ public struct TaskQuestion: Codable, Sendable, Equatable, Identifiable {
     public let id: Int
     public let text: String
     public let recap: String
+    public let agent: String?
     public let options: [QuestionOption]
 
-    public init(id: Int, text: String, recap: String = "", options: [QuestionOption] = []) {
+    public init(id: Int, text: String, recap: String = "", agent: String? = nil, options: [QuestionOption] = []) {
         self.id = id
         self.text = text
         self.recap = recap
+        self.agent = agent
         self.options = options
     }
 }

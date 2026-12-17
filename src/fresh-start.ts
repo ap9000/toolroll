@@ -131,11 +131,13 @@ const START_WAITS = 6;
  * has much to bring in), and starting now would build on old local code. At most three minutes, then the local copy.
  */
 export function waitForStart(store: Store, taskRef: number, start: StartCommit, now: Date): boolean {
-  const mine = `${START_HOLD_PREFIX}${taskRef}:`, since = new Date(now.getTime() - 2 * START_WAITS * START_WAIT_MS).toISOString();
+  const mine = `${START_HOLD_PREFIX}${taskRef}:`;
   const rows = store.handle.prepare("SELECT owner_id, held_at FROM hold WHERE task_ref = ? AND owner_kind = 'backoff' AND substr(owner_id, 1, ?) = ?").all(taskRef, mine.length, mine);
-  const waits = rows.filter(one => String(one["held_at"]) >= since).length;
-  if (start.slow === true && waits < START_WAITS) {
-    store.holdOwned({ taskRef, ownerKind: "backoff", ownerId: `${mine}${waits + 1}`, reason: "Getting the project's latest code.", until: new Date(now.getTime() + START_WAIT_MS) }, now);
+  // Three minutes from the first wait, however far apart the ticks are: a slow tick never stretches it.
+  const first = rows.reduce<string | null>((low, one) => low === null || String(one["held_at"]) < low ? String(one["held_at"]) : low, null);
+  const within = first === null || now.getTime() - Date.parse(first) < START_WAITS * START_WAIT_MS;
+  if (start.slow === true && within && rows.length < START_WAITS) {
+    store.holdOwned({ taskRef, ownerKind: "backoff", ownerId: `${mine}${rows.length + 1}`, reason: "Getting the project's latest code.", until: new Date(now.getTime() + START_WAIT_MS) }, now);
     return true;
   }
   for (const row of rows) store.releaseOwnedHold("backoff", String(row["owner_id"]));

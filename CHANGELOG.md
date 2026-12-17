@@ -13,6 +13,8 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 - The first plan in a project you hadn't used for a while could start from old code. Toolroll now waits up to three minutes for
   the latest code and says so. If it still isn't here, it starts from the copy on your Mac.
 - On iPhone, a task being planned says **Planning**, not **Running**.
+- "… has your answer" names the agent that asked, on the web, iPhone and Mac. Before, it named whichever agent ran last,
+  or said "The agent" in chat.
 
 ## 0.9.197 — 2026-12-16
 

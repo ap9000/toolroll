@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "5f0c56bf63e406bcfced6d865182bc3576119a05a95f080cc6de096270e06226";
+    "ef3f2e29906c6788d705ea4a2ec6898adde191f12b5fa7a0d79e8ddbff10ce5c";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -410,6 +410,8 @@ pub struct Question {
     pub id: i64,
     pub text: String,
     pub recap: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
     pub options: Vec<QuestionOption>,
 }
 

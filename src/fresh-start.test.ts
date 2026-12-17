@@ -306,4 +306,8 @@ test("work waits for a slow first read, at most three minutes, then starts from 
   expect(store.activeHolds(ref, at(100 + 6 * 31))).toEqual([]);
   // Any other trouble (offline, moved) starts from the local copy at once, as before.
   expect(waitForStart(store, ref, { commit: "main", from: "local", why: "offline" }, at(900))).toBe(false);
+  // Ticks a minute apart still stop at three minutes from the first wait, never later.
+  const sparse = Array.from({ length: 4 }, (_, n) => waitForStart(store, ref, slow, at(1000 + n * 61)));
+  expect(sparse).toEqual([true, true, true, false]);
+  expect(store.activeHolds(ref, at(1000 + 3 * 61 + 1))).toEqual([]);
 });
