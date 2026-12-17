@@ -4,7 +4,9 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
-## Unreleased
+## 0.9.196 — 2026-12-16
+
+Good work is no longer thrown away, and limits stop stuck agents, not working ones.
 
 ### New
 - **Toolroll asks before a build goes without a missing tool.** When the work needs a program this computer doesn't have, such as
