@@ -149,29 +149,36 @@ describe("F1 & F2 — Web Console (SSR + React), Signal Accent & Zero-Amber UI",
   });
 
   // ---- F2 Tier 1 (5 checks) ----
-  describe("F2 Tier 1 — Unified Signal Accent & Zero-Amber", () => {
-    test("2. GET / with so-accent=3b82f6 injects <style data-accent>", async () => {
+  // The look lives on the account (appearance.ts); the old so-theme / so-accent cookies only start its one-time move there.
+  describe("F2 Tier 1 — Account appearance & Zero-Amber", () => {
+    test("2. GET / with an old so-accent=3b82f6 cookie never paints that colour: the accent is Auto until the account says otherwise", async () => {
       const res = await admin.get("/", { cookie: `${admin.cookie}; so-accent=3b82f6` });
       expect(res.status).toBe(200);
       const html = await res.text();
-      expect(html).toContain('data-accent="#3b82f6"');
-      expect(html).toContain("--so-signal:");
-      expect(html).toContain("--so-accent:");
+      expect(html).toContain('data-accent="auto"');
+      expect(html).not.toMatch(/3b82f6/i);
     });
 
-    test("3. GET / with so-theme=dark renders data-theme=\"dark\" without amber tokens", async () => {
+    test("3. GET / with an old so-theme=dark cookie renders a known theme without amber tokens", async () => {
       const res = await admin.get("/", { cookie: `${admin.cookie}; so-theme=dark` });
       expect(res.status).toBe(200);
       const html = await res.text();
-      expect(html).toContain('data-theme="dark"');
+      expect(html).toContain('data-theme="system"');
+      expect(html).not.toContain('data-theme="dark"');
       expect(html).not.toMatch(/#ab6400|#ffca16|#fff4d5|--so-warning/i);
     });
 
-    test("4. POST /settings/appearance persists so-accent cookie", async () => {
-      const res = await admin.postForm("/settings/appearance", { accent: "009473", theme: "light", return: "/settings" });
+    test("4. POST /settings/appearance saves the look to the account, clears the old cookies, and the next page shows it", async () => {
+      const res = await admin.postForm("/settings/appearance", { theme: "night-ferry", scheme: "dark", interface: "glass", accent: "auto", return: "/settings" });
       expect(res.status).toBe(303);
       const setCookies = res.headers.getSetCookie?.().join("; ") ?? "";
-      expect(setCookies).toContain("so-accent=009473");
+      expect(setCookies).toContain("so-theme=; SameSite=Lax; Path=/; Max-Age=0");
+      expect(setCookies).toContain("so-accent=; SameSite=Lax; Path=/; Max-Age=0");
+      const html = await (await admin.get("/")).text();
+      expect(html).toContain('data-theme="night-ferry"');
+      expect(html).toContain('data-scheme="dark"');
+      const back = await admin.postForm("/settings/appearance", { theme: "system", scheme: "auto", interface: "glass", accent: "auto", return: "/settings" });
+      expect(back.status).toBe(303);
     });
 
     test("5. Served /assets/workspace CSS has zero amber/warning consumption", async () => {
@@ -190,7 +197,8 @@ describe("F1 & F2 — Web Console (SSR + React), Signal Accent & Zero-Amber UI",
       const baseRes = await admin.get(basePath!);
       expect(baseRes.status).toBe(200);
       const baseCss = await baseRes.text();
-      expect(baseCss).toMatch(/--so-needs:\s*var\(--so-signal\)/);
+      // "Needs you" is ink, never amber (DESIGN.md).
+      expect(baseCss).toMatch(/--so-needs:\s*var\(--tr-text-primary\)/);
       const baseWithoutTokenDefs = baseCss
         .replace(/--so-warning(?:-soft)?:\s*(?:#ab6400|#ffca16|#fff4d5|rgb\(255 202 22 \/ \.12\));?/gi, "");
       expect(baseWithoutTokenDefs).not.toMatch(
@@ -208,7 +216,7 @@ describe("F1 & F2 — Web Console (SSR + React), Signal Accent & Zero-Amber UI",
     ])("%s", async (_label, cookiePart) => {
       expect(pinnedAccent(cookiePart)).toBeNull();
       const html = await (await admin.get("/", { cookie: `${admin.cookie}; ${cookiePart}` })).text();
-      expect(html).not.toContain("data-accent=");
+      expect(html).toContain('data-accent="auto"');
       expect(html).not.toContain("background:url(x)");
     });
 

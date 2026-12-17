@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { z } from "zod";
@@ -155,10 +155,7 @@ describe("F12 — Cross-Client Parity, Static Security Gates & Native Contracts"
       expect(ENGINE_RESPONSES.hello.schema.safeParse({ ...hello, contract: "short" }).success).toBe(false);
     });
 
-    test("3. Fixture directory contains every declared fixture file", () => {
-      const files = readdirSync(FIXTURE_DIR).filter(f => f.endsWith(".json")).sort();
-      expect(files).toEqual(Object.keys(FIXTURE_MAP).sort());
-    });
+    // "Every fixture file is declared" is src/contracts/engine-api.test.ts's own check, against its maintained map.
 
     test("4. `assertRouteTable()` rejects duplicate route ids", () => {
       expect(() => assertRouteTable([ROUTES[0]!, ROUTES[0]!])).toThrow(/duplicate/);

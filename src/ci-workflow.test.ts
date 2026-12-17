@@ -1144,7 +1144,7 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     const journeys = workflow("journeys.yml");
     expect(journeys.on).toEqual({ pull_request: null, workflow_call: null });
     expect(journeys.permissions).toEqual({ contents: "read" });
-    const job = journeys.jobs["journeys"]!;
+    let job = journeys.jobs["journeys"]!;
     expect(job.if).toBeUndefined();
     const names = checks(job, "journeys", pr(["src/x.ts"]), "journeys.yml").map(one => one.name).sort();
     expect(names).toEqual([...JOURNEY_CHECKS].sort());
@@ -1160,6 +1160,14 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     expect(Object.entries(ADVISORY_PR_CHECKS).filter(([, file]) => file === JOURNEYS_APP).map(([name]) => name)).toEqual(["journeys · app (scripted)"]);
     expect(Object.values(PROOF_EVENTS)).toHaveLength(2);
     expect(Object.keys(PROOF_EVENTS)).not.toContain(JOURNEYS_APP);
+    // The core lane's own steps (the end-to-end contract suite) are journeys.yml's alone; every other step is shared.
+    const coreOnly = (one: NonNullable<Job["steps"]>[number]) => String(one.if ?? "").includes("matrix.lane == 'core'");
+    const contract = (job.steps ?? []).filter(coreOnly);
+    expect(contract.map(step => [step.name, step.if, step.run])).toEqual([
+      ["End-to-end contract suite (core lane)", "${{ !cancelled() && matrix.lane == 'core' }}", "npx vitest run --config test/e2e/vitest.config.ts"],
+      ["Decide deck journeys (core lane)", "${{ !cancelled() && matrix.lane == 'core' }}", "node scripts/decide-deck-e2e.mjs --journeys scripted --skip-build --output \"$RUNNER_TEMP/journeys/decide-deck\""],
+    ]);
+    job = { ...job, steps: (job.steps ?? []).filter(step => !coreOnly(step)) };
     const stepNames = (one: Job) => (one.steps ?? []).map(step => step.name ?? step.uses ?? step.run);
     expect(stepNames(appJob)).toEqual(stepNames(job));
     const journeyStep = (one: Job) => (one.steps ?? []).find(step => step.name === "Scripted journeys, groups side by side")!;

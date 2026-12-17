@@ -149,14 +149,16 @@ describe("F6 & F7 — 4 Chat Channels, Lead Actions & Interactive Agent Threads"
         expect(() => core.prepare("SELECT 1")).toThrow(/provider/);
         mem.close();
       }],
-      ["localOwnerMayConfirm refuses scope/next/repair/tool_add and allows task/answer/steer", () => {
-        for (const blocked of ["scope", "next", "repair", "agents", "review", "control", "reserve"] as const) {
+      // review became a local-owner act in 0.9.134 (local-owner.ts LOCAL_OWNER_PROPOSALS).
+      ["localOwnerMayConfirm refuses scope/next/repair/tool_add and allows task/answer/steer/review", () => {
+        for (const blocked of ["scope", "next", "repair", "agents", "control", "reserve"] as const) {
           expect(localOwnerMayConfirm(blocked)).toBe(false);
         }
         expect(localOwnerMayConfirm("tool_add")).toBe(false);
         expect(localOwnerMayConfirm("task")).toBe(true);
         expect(localOwnerMayConfirm("answer")).toBe(true);
         expect(localOwnerMayConfirm("steer")).toBe(true);
+        expect(localOwnerMayConfirm("review")).toBe(true);
       }],
     ])("%s", async (_label, fn) => { await fn(); });
   });

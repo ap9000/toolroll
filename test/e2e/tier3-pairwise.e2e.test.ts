@@ -77,15 +77,17 @@ describe("Tier 3 — Cross-Feature Pairwise Combinations (P1–P20)", () => {
     stepCardsSchema.parse((await admin.getJson(`/t/${taskId}/steps`)).data);
   });
 
-  test("P2: Web Console × Signal Accent — POST /settings/appearance preserves zero-amber across SSR views", async () => {
-    const app = await admin.postForm("/settings/appearance", { accent: "009473", theme: "dark" });
+  test("P2: Web Console × Appearance — a saved theme holds across SSR views with zero amber", async () => {
+    const app = await admin.postForm("/settings/appearance", { theme: "violet-index", scheme: "dark", interface: "glass", accent: "theme" });
     expect(app.status).toBe(303);
     for (const path of ["/", "/projects", "/flows", "/settings"]) {
-      const html = await (await admin.get(path, { cookie: `${admin.cookie}; so-accent=009473; so-theme=dark` })).text();
-      expect(html).toContain('data-accent="#009473"');
-      expect(html).toContain('data-theme="dark"');
+      const html = await (await admin.get(path)).text();
+      expect(html).toContain('data-accent="theme"');
+      expect(html).toContain('data-theme="violet-index"');
+      expect(html).toContain('data-scheme="dark"');
       expect(html).not.toMatch(/#ab6400|#ffca16|#fff4d5|--so-warning/i);
     }
+    expect((await admin.postForm("/settings/appearance", { theme: "system", scheme: "auto", interface: "glass", accent: "auto" })).status).toBe(303);
   });
 
   test("P3: Web Console × SSE Live Bus — /live emits change on POST /tasks/add", async () => {
