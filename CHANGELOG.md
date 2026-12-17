@@ -6,6 +6,10 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## Unreleased
 
+## 0.9.198 — 2026-12-17
+
+Plans start sooner and say why they wait; answers name the agent that asked.
+
 ### Changed
 - On iPhone, **For you** lists only what waits on you. Running work is under **Running** in the filter menu.
 - Planning and research no longer count against a project's limit on builds at once. A plan starts even while the project's
