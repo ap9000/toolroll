@@ -329,7 +329,7 @@ export type LiveRooms<K, V extends LiveViewer> = {
 };
 
 /** `minIntervalMs`: a busy room says `change` at most this often — the first at once, the latest after. */
-export type LiveRoomOptions = { bus?: LiveBus | null; safetyNetMs?: number; minIntervalMs?: number;
+export type LiveRoomOptions<K = unknown, V extends LiveViewer = LiveViewer, W = undefined> = { bus?: LiveBus | null; safetyNetMs?: number; minIntervalMs?: number;
   /** A room whose read is costly reads at most once per this window after a signal; every viewer is still re-proved
    * the moment a signal arrives (and again at the read). */
   readSettleMs?: number;
@@ -337,13 +337,17 @@ export type LiveRoomOptions = { bus?: LiveBus | null; safetyNetMs?: number; minI
   onEmpty?: (key: unknown) => void;
   /** What a `change` says of a fingerprint (default `{ at: fingerprint }`): a room whose fingerprint holds more than
    * its snapshot splits it here. */
-  frame?: (fingerprint: string | null) => Record<string, unknown> };
+  frame?: (fingerprint: string | null) => Record<string, unknown>;
+  /** Optional wave builder: runs ONCE per emitted change wave (only while valid viewers remain) to collect shared delta facts. */
+  prepareWave?: (context: { key: K; fingerprint: string | null; previous: string | null; revision: string | null; cursor: number }) => W;
+  /** Optional per-viewer frame builder: runs ONLY after `viewer.valid()` succeeds so no unauthorized delta ever builds or leaves. */
+  viewerFrame?: (context: { key: K; viewer: V; fingerprint: string | null; previous: string | null; revision: string | null; cursor: number; initial: boolean; wave: W | undefined }) => Record<string, unknown> };
 
 const PRESENCE_SETTLE_MS = 150;
 
 type Room<V> = {
   pending: AbortController | null; trailing: boolean; joining: Map<V, () => void>;
-  viewers: Map<V, () => void>; last: string | null; timer: NodeJS.Timeout; settling: NodeJS.Timeout | null; retry: NodeJS.Timeout | null;
+  viewers: Map<V, () => void>; last: string | null; sentLast: string | null; cursor: number; timer: NodeJS.Timeout; settling: NodeJS.Timeout | null; retry: NodeJS.Timeout | null;
   saidAt: number; holding: NodeJS.Timeout | null; revision: string | null; reading: NodeJS.Timeout | null;
   /** The order of the read `last` came from; 0 before any read. `order`: the room's last order handed out
    * (liveOrderAfter). */
@@ -356,13 +360,15 @@ type Room<V> = {
  * gone (fingerprint null) sends everyone `gone`. A connection with no rooms
  * left ends.
  */
-export function createLiveRooms<K, V extends LiveViewer>(fingerprint: ((key: K) => string | null) | { read: (key: K, signal: AbortSignal) => Promise<string | null> },
-  presence: ((viewers: readonly V[], me: string) => unknown) | null, options: LiveRoomOptions = {}): LiveRooms<K, V> {
+export function createLiveRooms<K, V extends LiveViewer, W = undefined>(fingerprint: ((key: K) => string | null) | { read: (key: K, signal: AbortSignal) => Promise<string | null> },
+  presence: ((viewers: readonly V[], me: string) => unknown) | null, options: LiveRoomOptions<K, V, W> = {}): LiveRooms<K, V> {
   const bus = options.bus ?? null;
   const safetyNetMs = options.safetyNetMs ?? SAFETY_NET_MS;
   const minIntervalMs = options.minIntervalMs ?? 0;
   const readSettleMs = options.readSettleMs ?? 0;
   const frameOf = options.frame ?? ((at: string | null) => ({ at }));
+  const prepareWave = options.prepareWave;
+  const viewerFrame = options.viewerFrame;
   const rooms = new Map<K, Room<V>>();
   let unsubscribe: (() => void) | null = null;
 
@@ -399,7 +405,7 @@ export function createLiveRooms<K, V extends LiveViewer>(fingerprint: ((key: K) 
     if (rooms.size === 0 && unsubscribe !== null) { unsubscribe(); unsubscribe = null; }
   };
   /** The final delivery boundary, including queued frames and sends that may overflow. */
-  const deliver = (key: K, room: Room<V>, viewer: V, event?: "change" | "here" | "gone", data: Record<string, unknown> = {}, order?: number): boolean => {
+  const deliver = (key: K, room: Room<V>, viewer: V, event?: "change" | "here" | "gone", data: Record<string, unknown> | (() => Record<string, unknown>) = {}, order?: number): boolean => {
     if (rooms.get(key) !== room || !room.viewers.has(viewer)) return false;
     if (!viewer.connection.open) { leave(key, viewer); return false; }
     let valid = false;
@@ -410,7 +416,7 @@ export function createLiveRooms<K, V extends LiveViewer>(fingerprint: ((key: K) 
       finally { if (valid) leave(key, viewer); else viewer.connection.refuse(() => leave(key, viewer)); }
       return false;
     }
-    if (event !== undefined) viewer.connection.send(viewer.room, event, data, order);
+    if (event !== undefined) viewer.connection.send(viewer.room, event, typeof data === "function" ? data() : data, order);
     return viewer.connection.open && room.viewers.has(viewer);
   };
   // An async room never serves a prior snapshot on join. New readers may share the current read. Signals
@@ -471,12 +477,25 @@ export function createLiveRooms<K, V extends LiveViewer>(fingerprint: ((key: K) 
     room.revision = revision ?? bus?.revision() ?? null;
     if (room.holding !== null) return;
     const wait = room.saidAt + minIntervalMs - Date.now();
-    if (wait > 0) { room.holding = setTimeout(() => { room.holding = null; if (rooms.get(key) === room) say(key, room); }, wait); room.holding.unref(); return; }
-    say(key, room);
+    if (wait > 0) { room.holding = setTimeout(() => { room.holding = null; if (rooms.get(key) === room) say(key, room, true); }, wait); room.holding.unref(); return; }
+    say(key, room, false);
   };
-  const say = (key: K, room: Room<V>): void => {
+  const say = (key: K, room: Room<V>, reproveFirst: boolean): void => {
+    if (reproveFirst) {
+      for (const viewer of [...room.viewers.keys()]) deliver(key, room, viewer);
+      if (rooms.get(key) !== room) return;
+    }
     room.saidAt = Date.now();
-    for (const viewer of [...room.viewers.keys()]) deliver(key, room, viewer, "change", { ...frameOf(room.last), revision: room.revision }, room.lastOrder || undefined);
+    room.cursor += 1;
+    const previous = room.sentLast;
+    const wave = prepareWave?.({ key, fingerprint: room.last, previous, revision: room.revision, cursor: room.cursor });
+    for (const viewer of [...room.viewers.keys()]) {
+      deliver(key, room, viewer, "change", viewerFrame === undefined
+        ? { ...frameOf(room.last), revision: room.revision }
+        : () => viewerFrame({ key, viewer, fingerprint: room.last, previous, revision: room.revision, cursor: room.cursor, initial: false, wave }),
+        room.lastOrder || undefined);
+    }
+    room.sentLast = room.last;
   };
   const heard = (change: LiveChange): void => {
     for (const [key, room] of [...rooms]) {
@@ -496,7 +515,7 @@ export function createLiveRooms<K, V extends LiveViewer>(fingerprint: ((key: K) 
       if (room === undefined) {
         let last: string | null = null, lastOrder = 0;
         if (typeof fingerprint === "function") try { last = fingerprint(key); lastOrder = liveOrderAfter(0); } catch { /* the next signal or the safety net reads it */ }
-        const created: Room<V> = { pending: null, joining: new Map(), trailing: false, viewers: new Map(), last, timer: setInterval(() => refresh(key, created, null), safetyNetMs), settling: null, retry: null, saidAt: 0, holding: null, revision: null, reading: null, lastOrder, order: lastOrder };
+        const created: Room<V> = { pending: null, joining: new Map(), trailing: false, viewers: new Map(), last, sentLast: last, cursor: 1, timer: setInterval(() => refresh(key, created, null), safetyNetMs), settling: null, retry: null, saidAt: 0, holding: null, revision: null, reading: null, lastOrder, order: lastOrder };
         created.timer.unref();
         room = created;
         rooms.set(key, room);
@@ -512,7 +531,11 @@ export function createLiveRooms<K, V extends LiveViewer>(fingerprint: ((key: K) 
         void readRoom(key, room);
         return;
       }
-      if (!deliver(key, room, viewer, "change", { ...frameOf(room.last), revision: bus?.revision() ?? null }, room.lastOrder || undefined) || presence === null) return;
+      const revision = bus?.revision() ?? null;
+      if (!deliver(key, room, viewer, "change", viewerFrame === undefined
+        ? { ...frameOf(room.last), revision }
+        : () => viewerFrame({ key, viewer, fingerprint: room.last, previous: null, revision, cursor: room.cursor, initial: true, wave: undefined }),
+        room.lastOrder || undefined) || presence === null) return;
       if (deliver(key, room, viewer, "here", { people: presence([...room.viewers.keys()], viewer.name) }, room.order = liveOrderAfter(room.order))) announce(key, room);
     },
     close() {

@@ -78,7 +78,8 @@ import { evaluateRoutePolicy,holdsRole,routePrincipalOf,withEdgePolicy } from ".
 import { matchRoute,ROUTES } from "./server/route-table.js";
 import { createTaskViews } from "./server/task-views.js";
 import { runActivityOf } from "./task-activity.js";
-import { createTaskRooms,taskFingerprint } from "./task-live.js";
+import { createTaskRooms, decodeTaskParts, encodeTaskParts, liveTaskNowWave, taskFingerprintParts } from "./task-live.js";
+import type { LiveDelta } from "./live-delta.js";
 import type { TeamChatProviderResolver } from './team-chat-authorization.js';
 import type { TeamResponse } from './team-contract.js';
 import { createTeamRuntime } from './team-runtime.js';
@@ -753,7 +754,32 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const liveBus = createLiveBus();
   const liveFollower = followWorkspace(store, () => workspaceRevision.current(), liveBus, { file: store.databaseFile() });
   const flowRooms = createFlowRooms(flow => flowFingerprint(store, flow), { bus: liveBus });
-  const taskRooms = createTaskRooms(root => taskFingerprint(store, root, clock()), { bus: liveBus });
+  const taskRooms = createTaskRooms(
+    root => encodeTaskParts(taskFingerprintParts(store, root, clock())),
+    {
+      bus: liveBus,
+      prepareWave: ({ key, fingerprint, previous }) => {
+        const prev = decodeTaskParts(previous);
+        const next = decodeTaskParts(fingerprint);
+        if (prev !== null && next !== null && prev.structural === next.structural && prev.now !== next.now) {
+          try { return liveTaskNowWave(store, key, clock()); } catch { return null; }
+        }
+        return null;
+      },
+      viewerFrame: ({ viewer, fingerprint, revision, cursor, initial, wave }) => {
+        const at = decodeTaskParts(fingerprint)?.at ?? fingerprint;
+        if (!viewer.connection.frames) return { at, revision };
+        if (initial) return { at, revision, cursor };
+        if (wave != null) {
+          try {
+            const activity = wave.activityFor(viewer.localOwner === true);
+            return { at, revision, cursor, delta: { kind: "task-now", taskId: wave.taskId, rootId: wave.rootId, runId: wave.runId, activity } satisfies LiveDelta };
+          } catch { /* fall back to resync below */ }
+        }
+        return { at, revision, cursor, delta: { kind: "resync" } satisfies LiveDelta };
+      },
+    },
+  );
   const teamChatProvider = (project: string | null = null): ReturnType<TeamChatProviderResolver> => { const enabled = chatEnablement(project); return enabled.ok ? { config: enabled.config, key: enabled.key } : null; };
   const team = createTeamRuntime({ store, repos: codingProjects, evidenceRoot, clock, workspaceRevision,
     ...(options.chatFetcher ? { fetcher: options.chatFetcher } : {}),
