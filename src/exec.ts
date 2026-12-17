@@ -16,6 +16,7 @@ import { isLeadTokenEnvName, withoutLeadTokenEnv } from "./names.js";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { drainPipesAfterExit, PIPES_HELD_NOTE } from "./pipes-after-exit.js";
 import { closeSync, constants as fsConstants, fstatSync, openSync, readlinkSync, readSync, realpathSync } from "node:fs";
+import { QUIET_CEILING_MS, QUIET_SAMPLE_MS, sampleCpu, usedProcessor } from "./quiet-check.js";
 import { observeProcessTree, stopProcessTree, type ProcessTreeObserver } from "./process-tree.js";
 import { jsonlDiscriminants } from "./jsonl-discriminants.js";
 import { createContainer, currentContainment, type AttachOutcome, type Container, type ContainmentBackendId } from "./containment.js";
@@ -717,9 +718,14 @@ function createWatchdog(
   clocks: { hardMs?: number; idleMs?: number },
   onTimeout: () => void,
   onIdle?: () => boolean,
+  /** The process whose silence is judged: a quiet one that is busy isn't stopped (quiet-check.ts). */
+  pid?: () => number | undefined,
 ): { touch: () => void; stop: () => void } {
   const { hardMs, idleMs } = clocks;
   let fired = false;
+  /** Raised by every sign of life, so a measurement that started before it decides nothing. */
+  let heard = 0;
+  let quietMs = 0;
   const timers: { hard?: ReturnType<typeof setTimeout>; idle?: ReturnType<typeof setTimeout> } = {};
   const countDown = (which: "hard" | "idle", leftMs: number, done: () => void): void => {
     const tick = Math.min(leftMs, WATCHDOG_TICK_MS);
@@ -736,11 +742,25 @@ function createWatchdog(
   const idle = (): void => {
     let handled = false;
     try { handled = onIdle?.() === true; } catch { handled = false; }
-    if (handled) armIdle();
-    else fire();
+    if (handled) return armIdle();
+    quietMs += idleMs ?? 0;
+    if (pid === undefined || quietMs >= QUIET_CEILING_MS) return fire();
+    const at = heard, sampleMs = Math.min(QUIET_SAMPLE_MS, idleMs!);
+    void sampleCpu(pid()).then(before => {
+      if (at !== heard || fired) return;
+      if (before === null) return fire();
+      countDown("idle", sampleMs, () => void sampleCpu(pid()).then(after => {
+        if (at !== heard || fired) return;
+        if (after === null || !usedProcessor(before, after, sampleMs)) return fire();
+        quietMs += sampleMs;
+        countDown("idle", idleMs!, idle);
+      }));
+    });
   };
   const armIdle = (): void => {
     if (idleMs === undefined || fired) return;
+    heard++;
+    quietMs = 0;
     clearTimeout(timers.idle);
     countDown("idle", idleMs, idle);
   };
@@ -750,6 +770,7 @@ function createWatchdog(
   return {
     touch: armIdle,
     stop: () => {
+      heard++;
       clearTimeout(timers.hard);
       clearTimeout(timers.idle);
     },
@@ -769,12 +790,13 @@ function streamWatchdog(
   /** The idle limit was reached: true when the caller ended the wait its own way (a paused live session closes
    * stdin), so the same limit runs again for the process to exit before it is killed. */
   onIdle?: () => boolean,
+  pid?: () => number | undefined,
 ): { touch: () => void; stop: () => void } {
   // Streaming transports run long-lived agents, never short shell commands: when neither clock is supplied, arm an
   // activity-based idle watchdog rather than falling back to DEFAULT_TIMEOUT_MS (15 s hard wall-clock kill).
   const hardMs = options.timeoutMs;
   const idleMs = options.idleTimeoutMs ?? (options.timeoutMs === undefined ? DEFAULT_STREAM_IDLE_TIMEOUT_MS : undefined);
-  return createWatchdog({ ...(hardMs === undefined ? {} : { hardMs }), ...(idleMs === undefined ? {} : { idleMs }) }, onTimeout, onIdle);
+  return createWatchdog({ ...(hardMs === undefined ? {} : { hardMs }), ...(idleMs === undefined ? {} : { idleMs }) }, onTimeout, onIdle, pid);
 }
 
 const MAX_BUFFER_ERROR = "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
@@ -1506,7 +1528,7 @@ export function runStreamJsonl(
       timedOut = true;
       if (options.processGroup === true) killGroup(child);
       else child.kill("SIGKILL");
-    });
+    }, undefined, () => child.pid);
 
     child.stdout?.on("data", (chunk: Buffer) => {
       watchdog.touch();
@@ -1700,7 +1722,7 @@ export function runGeminiStreamJsonl(
       timedOut = true;
       if (options.processGroup === true) killGroup(child);
       else child.kill("SIGKILL");
-    });
+    }, undefined, () => child.pid);
 
     child.stdout?.on("data", (chunk: Buffer) => {
       watchdog.touch();
@@ -2055,7 +2077,7 @@ export function runAcpSession(
     const watchdog = streamWatchdog(options, () => {
       timedOut = true;
       forceKill();
-    });
+    }, undefined, () => child.pid);
 
     child.stdout?.on("data", (chunk: Buffer) => {
       watchdog.touch();
@@ -2412,7 +2434,7 @@ export function runClaudeStreamJsonl(
       timedOut = true;
       if (options.processGroup === true) killGroup(child);
       else child.kill("SIGKILL");
-    }, live === null ? undefined : () => live.idleLimit());
+    }, live === null ? undefined : () => live.idleLimit(), () => child.pid);
 
     child.stdout?.on("data", (chunk: Buffer) => {
       watchdog.touch();

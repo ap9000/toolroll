@@ -4,6 +4,12 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## Unreleased
+
+### Changed
+- **A quiet agent is checked before it is stopped.** A long test run or build can say nothing for 20 minutes. Toolroll now looks at
+  whether its programs are still working and lets them finish. One that is silent and idle, or silent for three hours, is stopped.
+
 ## 0.9.196 — 2026-12-16
 
 Good work is no longer thrown away, and limits stop stuck agents, not working ones.
