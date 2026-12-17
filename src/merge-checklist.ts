@@ -15,7 +15,7 @@ import { approvedCheckStateOf, completedByOf, requirementWordOf } from "./task-s
 import { projectCheckSet } from "./check-levels.js";
 import { projectName } from "./project.js";
 import { landingBranchOf, landingHistoryOf, publishesThroughPullRequests, shownName } from "./local-landing.js";
-import { catchUpConflictOf } from "./revision-catch-up.js";
+import { catchUpConflictOf, upToDateNote } from "./revision-catch-up.js";
 import { recentGitReads, type GitRead, type TaskBaseView } from "./task-base.js";
 
 /** The bounded git reads a checklist's landing history uses (display only, answers kept for a moment). */
@@ -227,8 +227,6 @@ export function checklistFromAssignment(store: Store, taskId: string, assignment
   return { taskId, activeTaskId: active, run, head, answer, sentence, rows };
 }
 
-/** Send back's prefilled feedback for work behind main: true whether or not the merge Toolroll makes first succeeds. */
-export const upToDateNote = (main: string): string => `${main} moved on since this work started. Make sure the work still fits with ${main}'s newer changes.`;
 /** A few conflicted names, made safe to show. */
 const conflictNames = (files: readonly string[]): string => files.length === 0 ? "" : ` in ${files.slice(0, 3).map(one => shownName(one)).join(", ")}${files.length > 3 ? ", …" : ""}`;
 

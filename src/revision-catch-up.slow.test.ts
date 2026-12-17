@@ -105,13 +105,12 @@ describe("work behind main gets a working way forward", () => {
     await git(["merge", "--ff-only", commit!]);
     return null;
   };
-  /** Send back, as the task page's "Ask the agent to fix" does, then plan it and approve the plan: the revision is
-   * ready to build. */
+  /** Send back with only that note, then approve: the terms didn't change, so no planner runs and it is ready to build. */
   const sendBack = async (id: string, now: Date): Promise<string> => {
     expect(await run(["task", "revise", id, "--feedback", "main moved on since this work started. Make sure the work still fits with main's newer changes.", ...as(), "--json"], now), said()).toBe(EXIT.ok);
     const revision = payload().result.id as string;
-    await tick(now);
-    expect(payload().dispatched, said()).toMatchObject([{ id: revision, outcome: "planned" }]);
+    const store = openStore(db);
+    try { expect(store.lookupRef(revision)?.plan ?? null).not.toBe("requested"); } finally { store.close(); }
     await run(["task", "approve", revision, "--json"], now);
     expect(await run(["task", "approve", revision, "--yes", "--digest", payload().scope.digest as string, ...termsArgs(db, revision), ...as()], now), said()).toBe(EXIT.ok);
     return revision;

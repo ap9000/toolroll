@@ -9,6 +9,7 @@
 import { currentLocalOwner, withLocalAct } from "../local-owner.js";
 import { agentChangeToolsUnchanged, approve, approvalOf, canonicalProfileJson, spendingOnlyOnSuccess, freshnessFor, passwordlessSessionFor, ssoNowAvailable, withFreshness } from "../scope.js";
 import type { Store } from "../store.js";
+import { onlyBringsUpToDate } from "../revision-catch-up.js";
 
 /** `preview`: asked from a page (a GET) about the act its form posts to: for whether to show the box, never to authorise. */
 export function sessionYesPossible(store: Store, by: string, preview: boolean): boolean {
@@ -28,9 +29,12 @@ export function revisionApproval(store: Store, by: string, now: Date): ((child: 
           const ref = store.lookupRef(child);
           const source = ref?.revisionOf == null ? null : store.getScope(ref.revisionOf);
           const sourceRef = ref?.revisionOf == null ? null : store.lookupRef(ref.revisionOf);
+          // Work only brought up to date with main asks for nothing new (revision-catch-up.ts): its approved plan stands.
+          const from = ref === null ? null : store.revisionSourceOf(ref.id)?.sourceRun ?? null;
+          const unchanged = from !== null && onlyBringsUpToDate(store.allDiffComments(from).filter(one => one.consumedBy === child));
           // Feedback can ask for more than a drafted plan allowed. Only the planner can compare that ask with the
           // filed contract and record an amendment; a same-terms shortcut must never skip that negotiation.
-          if (sourceRef === null || sourceRef.plan !== null || store.latestPlanArtifact(sourceRef.id) !== null) throw REVISION_NOT_SEALED;
+          if (sourceRef === null || (!unchanged && (sourceRef.plan !== null || store.latestPlanArtifact(sourceRef.id) !== null))) throw REVISION_NOT_SEALED;
           // The child may resolve newer project defaults. A yes to the source terms never covers those.
           if (source === null || !approvalOf(source).approved || source.termsProblem != null || scope?.termsProblem != null
               || source.approvedProfile == null || scope?.profile == null
