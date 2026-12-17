@@ -81,7 +81,8 @@ import { witnessedRunner } from "./process-custody.js";
 import { runWithIsolatedDatabase } from "./child-database.js";
 import { recordWorktreeProcess, saveWorkPatch } from "./worktree.js";
 import { OWNER_CHOICES_RULE } from "./owner-choices.js";
-import { installChosenTools, MISSING_TOOL_RULE, parseAsked } from "./missing-tools.js";
+import { installChosenTools, MISSING_TOOL_RULE } from "./missing-tools.js";
+import { parseAsked, WAIT_FOR_TASK_RULE } from "./asked-question.js";
 import type { Decision, RunCheckSuite, SteerNote, Store } from "./store.js";
 import { clearUnstartedResume, isDatabaseBusy, recordRunAcpCapabilities, runAcpCapabilities } from "./store.js";
 import { freshSessionNote, selectBuilderResume, type BuilderResumeCause } from "./send-back-resume.js";
@@ -4696,11 +4697,12 @@ async function ingestPark(args: {
 
   const first = ingest("park.json");
   if (first === null) return null;
+  const taskId = store.refForId(request.taskRef)?.externalId ?? "";
 
   let problems: Problem[];
   let lastRaw: string | null = null;
   if ("raw" in first) {
-    const parsed = parseAsked(first.raw.toString("utf8"));
+    const parsed = parseAsked(store, taskId, first.raw.toString("utf8"));
     if (parsed.ok) return accept(parsed.decision);
     problems = parsed.problems;
     lastRaw = first.raw.toString("utf8");
@@ -4872,7 +4874,7 @@ async function ingestPark(args: {
       continue;
     }
     if ("raw" in rewritten) {
-      const parsed = parseAsked(rewritten.raw.toString("utf8"));
+      const parsed = parseAsked(store, taskId, rewritten.raw.toString("utf8"));
       if (parsed.ok) {
         store.finishRun(repairRun, { outcome: "built", reason: "repaired-park", now: clock() });
         return accept(parsed.decision);
@@ -5343,7 +5345,7 @@ export function brief(
     ...OWNER_CHOICES_RULE.map((line, index) => (index === 0 ? `- ${line}` : `  ${line}`)),
     "  If the scope, the plan or an earlier answer doesn't settle one, park it as below",
     "  before you build on it. Never pick a default and flag it afterwards.",
-    ...MISSING_TOOL_RULE.map((line, index) => (index === 0 ? `- ${line}` : `  ${line}`)),
+    ...[MISSING_TOOL_RULE, WAIT_FOR_TASK_RULE].flatMap(rule => rule.map((line, index) => (index === 0 ? `- ${line}` : `  ${line}`))),
     "- If the goal needs work outside the scope above, or you reach a judgement",
     "  call somebody else must make — an irreversible choice, a tradeoff the",
     "  scope does not settle — do not guess and do not widen the scope. Park it:",

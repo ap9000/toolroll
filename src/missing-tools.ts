@@ -11,7 +11,7 @@ import { homedir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { recordActionWhole } from "./action-ledger.js";
 import { plainAgentEnv } from "./agent-fence.js";
-import { parseDecision, type ParsedDecision, type ParseResult, type Problem } from "./decision.js";
+import type { ParsedDecision, ParseResult, Problem } from "./decision.js";
 import type { ExecResult, RunOptions } from "./exec.js";
 import type { Decision, Store } from "./store.js";
 
@@ -47,7 +47,7 @@ const programAt = (one: Tool, path: string): string | null =>
 /** Toolroll's own words for the option: what runs, or what the person does first where it can't run. */
 function optionWords(one: Tool, canInstall: boolean): { label: string; consequence: string; reversible: true } {
   return canInstall
-    ? { label: `Install ${one.name}`, consequence: `Toolroll runs \`brew install ${one.formula}\` on this computer, then continues. Every project can use it.`, reversible: true }
+    ? { label: `Install ${one.name}`, consequence: `Toolroll runs brew install ${one.formula} on this computer, then continues. Every project can use it.`, reversible: true }
     : { label: `${one.name} is installed now`, consequence: `Install ${one.name} on the computer that builds first, then choose this to continue.`, reversible: true };
 }
 
@@ -60,12 +60,6 @@ export function withInstallOptions(decision: ParsedDecision, canInstall = brewOf
     const one = toolOfOption(option.id);
     return one === null ? option : { ...option, ...optionWords(one, canInstall) };
   }) } };
-}
-
-/** A parked question as every caller reads it: parseDecision, with Toolroll's own options in its own words. */
-export function parseAsked(raw: string): ParseResult {
-  const read = parseDecision(raw);
-  return read.ok ? withInstallOptions(read.decision) : read;
 }
 
 /** What every agent that can ask is told. */

@@ -36,7 +36,8 @@ import { currentClaim, heartbeat } from "./claim.js";
 import { heartbeat as runnerHeartbeat, RUNNER_HEARTBEAT_MS } from "./runner.js";
 import { type ParsedDecision, type Problem } from "./decision.js";
 import { OWNER_CHOICES_RULE } from "./owner-choices.js";
-import { installChosenTools, MISSING_TOOL_RULE, parseAsked } from "./missing-tools.js";
+import { installChosenTools, MISSING_TOOL_RULE } from "./missing-tools.js";
+import { parseAsked } from "./asked-question.js";
 import { parsePlan, type ParsedPlan, type PlanProblem } from "./plan.js";
 import { PLAN_MODEL_SCHEMA, PLAN_OWNER_QUESTIONS, PLAN_WAITS_ON, readPlanOwnerQuestions, type PlanOwnerQuestion } from "./contracts/plan.js";
 import { TEXT_LIMITS } from "./text-limits.js";
@@ -193,29 +194,6 @@ function landedAnsweredParents(
   return landed;
 }
 
-/** Reject `wait-for-<id>` decision options that cannot record a valid until_landed edge (unknown task, own family, or cycle). */
-function waitOptionProblems(store: Store, taskId: string, decision: ParsedDecision): Problem[] {
-  const problems: Problem[] = [];
-  for (let i = 0; i < decision.options.length; i += 1) {
-    const option = decision.options[i]!;
-    const parentId = waitForParentId(option.id);
-    if (parentId === null) continue;
-    const issue = waitUntilLandedProblem(store, taskId, parentId);
-    if (issue === null) continue;
-    const reason =
-      issue === "unknown-task"
-        ? "unknown-wait-parent"
-        : issue === "self-family"
-          ? "self-wait-parent"
-          : "cycle-wait-parent";
-    problems.push({
-      reason,
-      message: waitUntilLandedReason(issue, parentId, `options[${i}].id ("${option.id}")`),
-    });
-  }
-  return problems;
-}
-
 /** Reject structured `waitsOn` entries that cannot record a valid until_landed edge (unknown task, own family, or cycle). */
 function waitsOnProblems(store: Store, taskId: string, waitsOn: readonly string[]): PlanProblem[] {
   const problems: PlanProblem[] = [];
@@ -257,10 +235,9 @@ function ownerChoicesOf(store: Store, taskId: string, plan: ParsedPlan): { decis
   const decisions: ParsedDecision[] = [];
   const problems: PlannerProblem[] = [];
   (plan.ownerQuestions ?? []).forEach((one, index) => {
-    const asked = parseAsked(JSON.stringify({ urgency: "blocking", ...one }));
-    const wrong = asked.ok ? waitOptionProblems(store, taskId, asked.decision) : asked.problems;
-    if (asked.ok && wrong.length === 0) decisions.push(asked.decision);
-    problems.push(...wrong.map(problem => ({ reason: "ownerQuestions", message: `ownerQuestions.${index}: ${problem.message}` })));
+    const asked = parseAsked(store, taskId, JSON.stringify({ urgency: "blocking", ...one }));
+    if (asked.ok) decisions.push(asked.decision);
+    else problems.push(...asked.problems.map(problem => ({ reason: "ownerQuestions", message: `ownerQuestions.${index}: ${problem.message}` })));
   });
   return { decisions, problems };
 }
@@ -671,7 +648,7 @@ function plannerPayload(store: Store, taskId: string, worktree: string, mailbox:
   try {
     const normalized = normalizeStructuredJson(decoded.text);
     if (kind === "decision") {
-      const parsed = parseAsked(normalized.text);
+      const parsed = parseAsked(store, taskId, normalized.text);
       if (!parsed.ok) {
         return {
           state: "malformed",
@@ -685,20 +662,7 @@ function plannerPayload(store: Store, taskId: string, worktree: string, mailbox:
           repairable: raw.length > 0,
         };
       }
-      const waitProblems = waitOptionProblems(store, taskId, parsed.decision);
-      return waitProblems.length === 0
-        ? { state: "decision", kind, raw, sourceBytesOriginal: raw.length, normalized: normalized.changed, decision: parsed.decision, authorityAnchor: null }
-        : {
-            state: "malformed",
-            kind,
-            expectedKind: kind,
-            raw,
-            sourceBytesOriginal: raw.length,
-            normalized: normalized.changed,
-            problems: waitProblems,
-            authorityAnchor: null,
-            repairable: raw.length > 0,
-          };
+      return { state: "decision", kind, raw, sourceBytesOriginal: raw.length, normalized: normalized.changed, decision: parsed.decision, authorityAnchor: null };
     }
 
     const anchor = planAuthorityAnchor(decoded.text);

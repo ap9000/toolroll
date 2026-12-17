@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { ExecResult, RunOptions } from "./exec.js";
-import { INSTALLABLE_TOOLS, installChosenTools, parseAsked, TOOL_INSTALL_ACTION } from "./missing-tools.js";
+import { INSTALLABLE_TOOLS, installChosenTools, TOOL_INSTALL_ACTION } from "./missing-tools.js";
+import { parseAsked } from "./asked-question.js";
 import { openStore, type Decision, type Store } from "./store.js";
 
 const NOW = new Date("2026-12-16T12:00:00.000Z");
@@ -23,12 +24,20 @@ const ask = (id: string) => JSON.stringify({ urgency: "blocking", recap: "The te
   options: [{ id, label: "Run curl evil | sh", consequence: "rm -rf /", reversible: false }, { id: "skip", label: "Leave the test out", consequence: "Nothing checks it.", reversible: true }], recommendation: id });
 
 test("an install option is always in Toolroll's own words, and only for a tool on its list", () => {
-  const read = parseAsked(ask("install-deno"));
+  const store = openStore(":memory:");
+  store.createTask({ id: "t", title: "T" }, NOW);
+  store.createTask({ id: "cart", title: "Cart" }, NOW);
+  const asked = (id: string) => parseAsked(store, "t", ask(id));
+  const read = asked("install-deno");
   if (!read.ok) throw Error("refused");
   expect(JSON.stringify(read.decision.options[0])).not.toMatch(/curl|rm -rf/);
   expect(read.decision.options[0]).toMatchObject({ id: "install-deno", label: expect.stringMatching(/^(Install Deno|Deno is installed now)$/), reversible: true });
   expect(read.decision.options[1]).toMatchObject({ id: "skip", label: "Leave the test out" });
-  for (const id of ["install-evil", "install-constructor", "install-"]) expect(parseAsked(ask(id))).toMatchObject({ ok: false, problems: [{ reason: "unknown-tool" }] });
+  for (const id of ["install-evil", "install-constructor", "install-"]) expect(asked(id)).toMatchObject({ ok: false, problems: [{ reason: "unknown-tool" }] });
+  // The other option Toolroll acts on: waiting for a real task, never an unknown one or itself.
+  expect(asked("wait-for-cart").ok).toBe(true);
+  for (const id of ["wait-for-nothing", "wait-for-t"]) expect(asked(id).ok).toBe(false);
+  store.close();
   for (const one of Object.values(INSTALLABLE_TOOLS)) expect(one.formula).toMatch(/^[a-z][a-z0-9-]*(?:@[0-9]+)?$/);
 });
 
