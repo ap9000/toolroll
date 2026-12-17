@@ -165,14 +165,16 @@ refresh --run <ci run id> [--run <id>]...`, each file's median over the runs,
 see what each shard would take with `node
 scripts/ci-timings.mjs plan`), and a newer push to a pull request cancels the
 older run (never a `release-*` branch's). `journeys.yml` runs the scripted
-journeys on every pull request in four lanes. Three are required checks:
+journeys on every pull request as three required checks:
 `journeys · core (scripted)` (app-e2e's task, console, onboarding, easy-start
 and flows groups), `journeys · flows (scripted)` (flows-e2e) and
-`journeys · roadmap (scripted)` (roadmap-e2e). `journeys · app (scripted)`
-runs app-e2e's other groups and stays advisory. Each lane names its groups with
-`--every-group`, so a group with no scripted journeys fails the lane instead of
-passing empty, and `src/ci-workflow.test.ts` holds the core and app lanes to
-every scripted group, each in exactly one. A flaky required journey is
+`journeys · roadmap (scripted)` (roadmap-e2e). `journeys-app.yml` runs
+app-e2e's other groups as `journeys · app (scripted)`, advisory, in a workflow
+of its own so it never holds publication, which waits for `journeys.yml`'s whole
+run. Every lane runs with `--every-group`: a named group with no scripted
+journeys, an empty group list, or a script with none at all fails the lane
+instead of passing empty. `src/ci-workflow.test.ts` holds the core and app
+lanes to every scripted group, each in exactly one. A flaky required journey is
 quarantined with a tracking issue, never deleted or loosened.
 `install-smoke.yml` (advisory too, on Ubuntu and macOS) runs on a pull request
 that changes what gets packed or installed (package.json, install.sh, the bin,

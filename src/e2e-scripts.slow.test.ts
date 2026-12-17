@@ -296,6 +296,17 @@ describe("e2e-parallel.mjs", () => {
     expect(required.runs).toEqual([]);
     expect(required.stderr).toContain("No real journeys in gamma: every named group must run.");
     rmSync(dir!, { recursive: true, force: true });
+    // An empty --run-groups never stands for "nothing to check".
+    const blank = runParallel({ STAND_IN_KINDS: "1" }, ["--journeys", "scripted", "--run-groups", "", "--every-group"]);
+    expect(blank.code).toBe(2);
+    expect(blank.runs).toEqual([]);
+    expect(blank.stderr).toContain("--run-groups named no group: --every-group never runs empty.");
+    rmSync(dir!, { recursive: true, force: true });
+    // Without --run-groups (the flows and roadmap lanes) it runs every group that has some, as before.
+    const whole = runParallel({ STAND_IN_KINDS: "1" }, ["--journeys", "scripted", "--at-once", "1", "--every-group"]);
+    expect(whole.code, whole.stdout + whole.stderr).toBe(0);
+    expect(new Set(whole.runs.map(one => one.group))).toEqual(new Set(["alpha", "gamma"]));
+    rmSync(dir!, { recursive: true, force: true });
     const bad = runParallel({ STAND_IN_KINDS: "1", TOOLROLL_CHECK_PROVIDERS: "many" }, ["--journeys", "real"]);
     expect(bad.code).toBe(2);
     expect(bad.runs).toEqual([]);

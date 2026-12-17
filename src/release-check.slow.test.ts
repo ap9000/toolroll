@@ -224,6 +224,7 @@ console.log(JSON.stringify(process.argv.at(-1).includes('/attempts/')
     });
     const ciYml = readFileSync(resolve(import.meta.dirname, "../.github/workflows/ci.yml"), "utf8");
     const journeysYml = readFileSync(resolve(import.meta.dirname, "../.github/workflows/journeys.yml"), "utf8");
+    const journeysAppYml = readFileSync(resolve(import.meta.dirname, "../.github/workflows/journeys-app.yml"), "utf8");
     const upgradeYml = readFileSync(resolve(import.meta.dirname, "../.github/workflows/upgrade-path.yml"), "utf8");
     const collectSteps = (reqs: readonly { job: string; steps: readonly (string | readonly string[])[] }[]) => {
       const map: Record<string, string[]> = {};
@@ -238,9 +239,11 @@ console.log(JSON.stringify(process.argv.at(-1).includes('/attempts/')
     };
     const ciNames = ciJobNames(ciYml);
     const journeyNames = ciJobNames(journeysYml);
+    const journeyAppNames = ciJobNames(journeysAppYml);
     const upgradeNames = ciJobNames(upgradeYml);
     const ciSteps = collectSteps([...CI_PART_EVIDENCE.typecheck, ...CI_PART_EVIDENCE.build.darwin, ...CI_PART_EVIDENCE.build.linux, ...CI_PART_EVIDENCE.units, ...CI_PART_EVIDENCE.macos]);
     const journeySteps = collectSteps(CI_PART_EVIDENCE.journeys);
+    const journeyAppSteps = collectSteps(CI_PART_EVIDENCE.journeysApp);
     const upgradeSteps = collectSteps(CI_PART_EVIDENCE.upgrade);
     const gh = `#!/usr/bin/env node
 const { execFileSync } = require('node:child_process');
@@ -255,6 +258,8 @@ const ciNames = ${JSON.stringify(ciNames)};
 const ciSteps = ${JSON.stringify(ciSteps)};
 const journeyNames = ${JSON.stringify(journeyNames)};
 const journeySteps = ${JSON.stringify(journeySteps)};
+const journeyAppNames = ${JSON.stringify(journeyAppNames)};
+const journeyAppSteps = ${JSON.stringify(journeyAppSteps)};
 const upgradeNames = ${JSON.stringify(upgradeNames)};
 const upgradeSteps = ${JSON.stringify(upgradeSteps)};
 if (path.includes('/workflows/ci.yml/runs')) {
@@ -265,6 +270,10 @@ if (path.includes('/workflows/ci.yml/runs')) {
   console.log(JSON.stringify([{ workflow_runs: [ok({ id: 102, run_attempt: 1, path: '.github/workflows/journeys.yml' })] }]));
 } else if (path.includes('/runs/102/attempts/1/jobs')) {
   console.log(JSON.stringify([{ jobs: journeyNames.map(name => ok({ name, run_id: 102, steps: makeSteps(journeySteps[name]) })) }]));
+} else if (path.includes('/workflows/journeys-app.yml/runs')) {
+  console.log(JSON.stringify([{ workflow_runs: [ok({ id: 104, run_attempt: 1, path: '.github/workflows/journeys-app.yml' })] }]));
+} else if (path.includes('/runs/104/attempts/1/jobs')) {
+  console.log(JSON.stringify([{ jobs: journeyAppNames.map(name => ok({ name, run_id: 104, steps: makeSteps(journeyAppSteps[name]) })) }]));
 } else if (path.includes('/workflows/upgrade-path.yml/runs')) {
   console.log(JSON.stringify([{ workflow_runs: [ok({ id: 103, run_attempt: 1, path: '.github/workflows/upgrade-path.yml' })] }]));
 } else if (path.includes('/runs/103/attempts/1/jobs')) {
@@ -282,6 +291,7 @@ if (path.includes('/workflows/ci.yml/runs')) {
       "scripts/upgrade-path.mjs": "console.log('LOCAL_UPGRADE ' + process.argv.slice(2).join(' '))",
       ".github/workflows/ci.yml": ciYml,
       ".github/workflows/journeys.yml": journeysYml,
+      ".github/workflows/journeys-app.yml": journeysAppYml,
       ".github/workflows/upgrade-path.yml": upgradeYml,
       "src/native.test.ts": "// macOS-only test fixture (covered by ci.yml macos-latest)\n",
       "src/codex-only.test.ts": "// uses codexSandbox()\n",
@@ -837,6 +847,14 @@ describe("release check speed without weakening checks", () => {
         }
       }
     }
+    const journeyAppStepMap = workflowStepsByJob(readFileSync(resolve(import.meta.dirname, "../.github/workflows/journeys-app.yml"), "utf8"));
+    for (const { job, steps } of CI_PART_EVIDENCE.journeysApp) {
+      for (const req of steps) {
+        for (const stepName of Array.isArray(req) ? req : [req]) {
+          expect(journeyAppStepMap.get(job)?.has(stepName), `journeys-app.yml job ${job} missing step ${stepName}`).toBe(true);
+        }
+      }
+    }
     const upgradeStepMap = workflowStepsByJob(upgradeText);
     for (const { job, steps } of CI_PART_EVIDENCE.upgrade) {
       for (const req of steps) {
@@ -992,10 +1010,12 @@ describe("release check speed without weakening checks", () => {
     const workflows = {
       ci: () => readFileSync(resolve(import.meta.dirname, "../.github/workflows/ci.yml"), "utf8"),
       journeys: () => readFileSync(resolve(import.meta.dirname, "../.github/workflows/journeys.yml"), "utf8"),
+      journeysApp: () => readFileSync(resolve(import.meta.dirname, "../.github/workflows/journeys-app.yml"), "utf8"),
       upgrade: () => readFileSync(resolve(import.meta.dirname, "../.github/workflows/upgrade-path.yml"), "utf8"),
     };
     const ciNames = ciJobNames(workflows.ci());
     const journeyNames = ciJobNames(workflows.journeys());
+    const journeyAppNames = ciJobNames(workflows.journeysApp());
     const upgradeNames = ciJobNames(workflows.upgrade());
     const buildSteps = (reqs: readonly { job: string; steps: readonly (string | readonly string[])[] }[]) => {
       const map = new Map<string, { name: string; status: string; conclusion: string }[]>();
@@ -1011,7 +1031,9 @@ describe("release check speed without weakening checks", () => {
     };
     const ciStepMap = buildSteps([...CI_PART_EVIDENCE.typecheck, ...CI_PART_EVIDENCE.build.darwin, ...CI_PART_EVIDENCE.build.linux, ...CI_PART_EVIDENCE.units, ...CI_PART_EVIDENCE.macos]);
     const journeyStepMap = buildSteps(CI_PART_EVIDENCE.journeys);
+    const journeyAppStepMap = buildSteps(CI_PART_EVIDENCE.journeysApp);
     const upgradeStepMap = buildSteps(CI_PART_EVIDENCE.upgrade);
+    let appConclusion = "success";
 
     const ok = (extra: Record<string, unknown>) => ({ event: "pull_request", head_sha: sha, status: "completed", conclusion: "success", repository: repo, head_repository: repo, ...extra });
     let upgradeConclusion = "success";
@@ -1031,6 +1053,10 @@ describe("release check speed without weakening checks", () => {
       if (endpoint.includes("/runs/2/attempts/1/jobs")) {
         return JSON.stringify([{ jobs: journeyNames.map(name => ok({ name, run_id: 2, steps: applySkips(name, journeyStepMap.get(name) ?? []) })) }]);
       }
+      if (endpoint.includes("/workflows/journeys-app.yml/runs")) return JSON.stringify([{ workflow_runs: [ok({ id: 4, run_attempt: 1, path: ".github/workflows/journeys-app.yml", conclusion: appConclusion })] }]);
+      if (endpoint.includes("/runs/4/attempts/1/jobs")) {
+        return JSON.stringify([{ jobs: journeyAppNames.map(name => ok({ name, run_id: 4, conclusion: appConclusion, steps: applySkips(name, journeyAppStepMap.get(name) ?? []) })) }]);
+      }
       if (endpoint.includes("/workflows/upgrade-path.yml/runs")) return JSON.stringify([{ workflow_runs: [ok({ id: 3, run_attempt: 1, path: ".github/workflows/upgrade-path.yml" })] }]);
       if (endpoint.includes("/runs/3/attempts/1/jobs")) {
         return JSON.stringify([{ jobs: upgradeNames.map(name => ok({ name, run_id: 3, conclusion: name === "upgrade path" ? upgradeConclusion : "success", steps: applySkips(name, upgradeStepMap.get(name) ?? []) })) }]);
@@ -1045,6 +1071,10 @@ describe("release check speed without weakening checks", () => {
     expect(all.ci.covers).toEqual({ typecheck: true, build: true, units: true, macos: true });
     expect(all.journeys.passed).toBe(true);
     expect(all.upgrade.passed).toBe(true);
+    // The release check runs every app group, so the advisory app lane's run stands in only when it passed too.
+    appConclusion = "failure";
+    expect(passedCandidateProofs({ git, exec, workflows, want: { ci: false, journeys: true, upgrade: false }, platform: "darwin" }).journeys.passed).toBe(false);
+    appConclusion = "success";
 
     // 2. Jobs all conclude success, but test/typecheck/build/journey/upgrade steps are skipped -> every part runs locally.
     skipStepsFor = [

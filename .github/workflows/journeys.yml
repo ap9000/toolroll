@@ -4,9 +4,10 @@ name: Journeys
 # scripts/flows-e2e.mjs, scripts/roadmap-e2e.mjs with --journeys scripted: the real console, worker and browser, the
 # model scripted, no model calls), their groups side by side, each in a world of its own (scripts/e2e-parallel.mjs).
 # Required: the core lanes below are REQUIRED_PR_CHECKS (src/release.ts), so a pull request, a release and publication
-# wait for them and fail on them. The rest of app-e2e's groups run as `journeys · app (scripted)`, advisory
-# (release.ts ADVISORY_PR_CHECKS). src/ci-workflow.test.ts holds the core and app group lists to every scripted group,
-# each in exactly one. The lanes are a plain list, so the release check can prove them by name (release-check-ci.mjs).
+# wait for them and fail on them, and publication waits for this whole run. The rest of app-e2e's groups run advisory in
+# journeys-app.yml, a run of its own so an advisory lane still going (or rerun) never holds publication's proof.
+# src/ci-workflow.test.ts holds the core and app group lists to every scripted group, each in exactly one, and the two
+# files to the same steps. The lanes are a plain list, so the release check can prove them by name (release-check-ci.mjs).
 
 on:
   pull_request:
@@ -31,8 +32,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # core, flows and roadmap are required; app is advisory. Each lane's script and groups: the journeys step.
-        lane: [core, flows, roadmap, app]
+        # Each lane's script and groups: the journeys step.
+        lane: [core, flows, roadmap]
     steps:
       - uses: actions/checkout@v5
         with:
@@ -78,13 +79,13 @@ jobs:
               :
             else
               echo "::warning::Linux tools: the pinned packages did not install, using Ubuntu's mirrors"
-              sudo dpkg -r bubblewrap socat ripgrep >/dev/null 2>&1 || true
+              sudo dpkg -r bubblewrap socat ripgrep >/dev/null 2>&1 || true # guard: allow best-effort removal of a half-installed pinned package before the mirrors; the have check after the loop fails setup if the tools are still missing
             fi
           fi
-          have || timeout 60 $apt install -y --no-install-recommends $pkgs || true
+          have || timeout 60 $apt install -y --no-install-recommends $pkgs || true # guard: allow the first mirror attempt may fail, the retry loop follows; the have check after the loop fails setup if the tools are still missing
           for attempt in 1 2 3; do
             have && break
-            sudo dpkg --configure -a || true
+            sudo dpkg --configure -a || true # guard: allow best-effort repair of the image's dpkg state; the have check after the loop fails setup if the tools are still missing
             timeout 60 $apt update || echo "::warning::Linux tools: refreshing the package lists failed, trying the install anyway"
             timeout 60 $apt install -y --no-install-recommends $pkgs && break
             echo "::warning::Linux tools: attempt $attempt failed, retrying"; sleep 10
@@ -139,15 +140,14 @@ jobs:
           TOOLROLL_RELEASE_NO_RETRY: "1"
           TOOLROLL_CHECK_KEEP_GOING: "1"
           TOOLROLL_RELEASE_SCRIPTED_TIMEOUT_SECONDS: "90"
-        # A lane that names its groups runs every one of them or fails (--every-group): never green by running nothing.
+        # Every lane runs every group it names, or at least one, or fails (--every-group): never green by running nothing.
         run: |
           case "$LANE" in
             core) script=app; groups="task,console,onboarding,easy-start,flows" ;;
-            app) script=app; groups="watch,pages,stop,lead,maya,rosa,memory,mail,direct-chat,update" ;;
             flows|roadmap) script="$LANE"; groups="" ;;
             *) echo "unknown lane $LANE" >&2; exit 2 ;;
           esac
-          node scripts/e2e-parallel.mjs "scripts/$script-e2e.mjs" --skip-build --journeys scripted --at-once 3 --output "$RUNNER_TEMP/journeys" ${groups:+--run-groups "$groups" --every-group}
+          node scripts/e2e-parallel.mjs "scripts/$script-e2e.mjs" --skip-build --journeys scripted --at-once 3 --output "$RUNNER_TEMP/journeys" ${groups:+--run-groups "$groups"} --every-group
       - if: ${{ failure() }}
         uses: actions/upload-artifact@v4
         with:

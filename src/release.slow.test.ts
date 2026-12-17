@@ -1545,8 +1545,8 @@ describe("toolroll release: approve automatically when checks pass", () => {
     }
   });
 
-  test("required journeys: core, flows and roadmap hold and fail a release from journeys.yml; the app lane is advisory; a name from elsewhere still counts", () => {
-    const CI_YML = ".github/workflows/ci.yml", RC_YML = ".github/workflows/release-candidate.yml", JOURNEYS_YML = ".github/workflows/journeys.yml";
+  test("required journeys: core, flows and roadmap hold and fail a release from journeys.yml; the app lane is advisory from journeys-app.yml; a name from elsewhere still counts", () => {
+    const CI_YML = ".github/workflows/ci.yml", RC_YML = ".github/workflows/release-candidate.yml", JOURNEYS_YML = ".github/workflows/journeys.yml", JOURNEYS_APP_YML = ".github/workflows/journeys-app.yml";
     const all = (extra: (name: string) => Partial<CheckRun> = () => ({})): CheckRun[] => REQUIRED_PR_CHECKS.map((name, i) => {
       const file = REQUIRED_PR_CHECKS_WORKFLOW[name], rc = file === RC_YML, jy = file === JOURNEYS_YML;
       return { id: 100 + i, name, status: "completed", conclusion: "success", app: "github-actions", head: SHA, suite: rc ? 6 : jy ? 7 : 5, workflow: rc ? 2 : jy ? 5 : 1, workflowPath: file, ...extra(name) };
@@ -1564,15 +1564,21 @@ describe("toolroll release: approve automatically when checks pass", () => {
         expect(verdict(all(one => one === name ? { workflowPath: CI_YML, workflow: 1, suite: 5 } : {})), name).toMatchObject({ state: "failed" });
         // Left out, the release waits for it.
         expect(verdict(all().filter(one => one.name !== name)), name).toMatchObject({ state: "pending" });
+        // A passing lookalike from another app, beside the real one, is an ordinary check that fails the verdict; alone
+        // it never stands for the required one.
+        const lookalike = { ...all().find(one => one.name === name)!, id: 500, app: "some-app" };
+        expect(verdict([...all(), { ...lookalike, conclusion: "failure" }]), name).toMatchObject({ state: "failed" });
+        expect(verdict([...all().filter(one => one.name !== name), lookalike]), name).not.toMatchObject({ state: "passed" });
       }
       // The advisory app lane: failed, cancelled or running, the release stands on its required checks.
-      const app = (over: Partial<CheckRun>): CheckRun => ({ id: 400, name: "journeys · app (scripted)", status: "completed", conclusion: "failure", app: "github-actions", head: SHA, suite: 7, workflow: 5, workflowPath: JOURNEYS_YML, ...over });
-      expect(ADVISORY_PR_CHECKS["journeys · app (scripted)"]).toBe(JOURNEYS_YML);
+      const app = (over: Partial<CheckRun>): CheckRun => ({ id: 400, name: "journeys · app (scripted)", status: "completed", conclusion: "failure", app: "github-actions", head: SHA, suite: 8, workflow: 6, workflowPath: JOURNEYS_APP_YML, ...over });
+      expect(ADVISORY_PR_CHECKS["journeys · app (scripted)"]).toBe(JOURNEYS_APP_YML);
       expect(verdict([...all(), app({})])).toMatchObject({ state: "passed", failures: [] });
       expect(verdict([...all(), app({ conclusion: "cancelled" })])).toMatchObject({ state: "passed", failures: [] });
       expect(verdict([...all(), app({ status: "in_progress", conclusion: null })])).toMatchObject({ state: "passed" });
       // The same name from another workflow or app is an ordinary check: it fails the verdict.
       expect(verdict([...all(), app({ workflowPath: CI_YML, workflow: 1, suite: 5 })])).toMatchObject({ state: "failed" });
+      expect(verdict([...all(), app({ workflowPath: JOURNEYS_YML, workflow: 5, suite: 7 })])).toMatchObject({ state: "failed" });
       expect(verdict([...all(), app({ app: "some-app" })])).toMatchObject({ state: "failed" });
     }
   });

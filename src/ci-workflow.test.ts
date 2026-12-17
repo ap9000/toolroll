@@ -37,7 +37,7 @@ const workflows: Workflow[] = readdirSync(folder).filter(file => /\.ya?ml$/.test
   return { file, on, jobs: raw.jobs, permissions: raw.permissions };
 });
 const workflow = (file: string) => workflows.find(one => one.file === file)!;
-const CI = ".github/workflows/ci.yml", RC = ".github/workflows/release-candidate.yml", JOURNEYS = ".github/workflows/journeys.yml";
+const CI = ".github/workflows/ci.yml", RC = ".github/workflows/release-candidate.yml", JOURNEYS = ".github/workflows/journeys.yml", JOURNEYS_APP = ".github/workflows/journeys-app.yml";
 
 /** GitHub's filter globs as these files use them: `*` within a name. */
 const matches = (patterns: unknown, value: string) => Array.isArray(patterns) && patterns.some(pattern => new RegExp(`^${String(pattern).replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*")}$`).test(value));
@@ -193,9 +193,9 @@ describe("the CI workflows", () => {
 
   test("the Linux tools step is one sturdy step everywhere: bounded retries, checked tools, inline as root", () => {
     // Oct–Nov 2026: 97 of 113 failed CI jobs were `apt-get update` failing to reach Ubuntu's mirrors, once for 3 hours.
-    const steps = ["ci.yml", "release-candidate.yml", "native-lanes.yml", "journeys.yml"].flatMap(file =>
+    const steps = ["ci.yml", "release-candidate.yml", "native-lanes.yml", "journeys.yml", "journeys-app.yml"].flatMap(file =>
       Object.values(workflow(file).jobs).flatMap(job => (job.steps ?? []).filter(step => (step.run ?? "").includes("apt-get")).map(step => ({ file, step }))));
-    expect(new Set(steps.map(one => one.file)).size).toBe(4);
+    expect(new Set(steps.map(one => one.file)).size).toBe(5);
     // One shape, differing only in the package and binary lists.
     const shape = (run: string) => run.replace(/^pkgs=".*"$/m, "pkgs=…").replace(/for b in [^;]+;/, "for b in …;");
     expect(new Set(steps.map(one => shape(one.step.run!))).size).toBe(1);
@@ -1147,23 +1147,50 @@ describe("ci-speed: superseded runs, the macOS lane and the scripted journeys", 
     const job = journeys.jobs["journeys"]!;
     expect(job.if).toBeUndefined();
     const names = checks(job, "journeys", pr(["src/x.ts"]), "journeys.yml").map(one => one.name).sort();
-    const advisory = Object.entries(ADVISORY_PR_CHECKS).filter(([, file]) => file === JOURNEYS).map(([name]) => name);
-    expect(advisory).toEqual(["journeys · app (scripted)"]);
-    expect(names.filter(name => (REQUIRED_PR_CHECKS as readonly string[]).includes(name))).toEqual([...JOURNEY_CHECKS].sort());
-    expect(names).toEqual([...JOURNEY_CHECKS, ...advisory].sort());
+    expect(names).toEqual([...JOURNEY_CHECKS].sort());
+    expect(Object.entries(ADVISORY_PR_CHECKS).filter(([, file]) => file === JOURNEYS)).toEqual([]);
+    // The advisory app lane: a workflow of its own (publication waits for journeys.yml's whole run), the same steps.
+    const appFile = workflow("journeys-app.yml");
+    expect(appFile.on).toEqual({ pull_request: null });
+    expect(appFile.permissions).toEqual({ contents: "read" });
+    const appJob = appFile.jobs["journeys"]!;
+    expect(Object.keys(appFile.jobs)).toEqual(["journeys"]);
+    expect(appJob.if).toBeUndefined();
+    expect(checks(appJob, "journeys", pr(["src/x.ts"]), "journeys-app.yml").map(one => one.name)).toEqual(["journeys · app (scripted)"]);
+    expect(Object.entries(ADVISORY_PR_CHECKS).filter(([, file]) => file === JOURNEYS_APP).map(([name]) => name)).toEqual(["journeys · app (scripted)"]);
+    expect(Object.values(PROOF_EVENTS)).toHaveLength(2);
+    expect(Object.keys(PROOF_EVENTS)).not.toContain(JOURNEYS_APP);
+    const stepNames = (one: Job) => (one.steps ?? []).map(step => step.name ?? step.uses ?? step.run);
+    expect(stepNames(appJob)).toEqual(stepNames(job));
+    const journeyStep = (one: Job) => (one.steps ?? []).find(step => step.name === "Scripted journeys, groups side by side")!;
+    for (const [index, step] of (appJob.steps ?? []).entries()) {
+      if (step === journeyStep(appJob)) continue;
+      const same = (job.steps ?? [])[index]!;
+      // The failure upload differs by its artifact's name alone.
+      const artifact = (one: typeof step) => one.uses === "actions/upload-artifact@v4" ? { ...one, with: { ...(one.with as object), name: undefined } } : one;
+      expect(artifact(step), `journeys-app.yml step ${index}`).toEqual(artifact(same));
+      if (step.uses === "actions/upload-artifact@v4") expect((step.with as Record<string, unknown>)["name"]).toBe("journeys-app");
+    }
+    const { LANE: _lane, ...appEnv } = journeyStep(job).env ?? {};
+    expect(journeyStep(appJob).env).toEqual(appEnv);
+    expect({ ...appJob, steps: undefined }).toEqual({ ...job, name: "journeys · app (scripted)", strategy: undefined, steps: undefined });
     for (const name of JOURNEY_CHECKS) expect((REQUIRED_PR_CHECKS_WORKFLOW as Record<string, string>)[name], name).toBe(JOURNEYS);
     // The core and app lanes split app-e2e's scripted groups: every one in exactly one lane, so a new group never
     // runs nowhere, and the core lane is the required set (task, console, onboarding, easy start, flows).
     const lanes = runsOf(job).find(one => one.includes("case \"$LANE\""))!;
-    const groupsOf = (lane: string) => (new RegExp(`\\b${lane}\\) script=app; groups="([^"]+)"`).exec(lanes)?.[1] ?? "").split(",").filter(Boolean);
-    const core = groupsOf("core"), app = groupsOf("app");
+    const core = (/\bcore\) script=app; groups="([^"]+)"/.exec(lanes)?.[1] ?? "").split(",").filter(Boolean);
+    const appRun = runsOf(appJob).find(one => one.includes("e2e-parallel.mjs"))!;
+    const app = (/groups="([^"]+)"/.exec(appRun)?.[1] ?? "").split(",").filter(Boolean);
     expect(core).toEqual(["task", "console", "onboarding", "easy-start", "flows"]);
     const listed = spawnSync(process.execPath, ["scripts/app-e2e.mjs", "--groups", "--json"], { encoding: "utf8" });
     const scripted = (JSON.parse(listed.stdout) as { name: string; ownScripted: number }[]).filter(one => one.ownScripted > 0).map(one => one.name);
     expect([...core, ...app].sort()).toEqual([...scripted].sort());
     expect(core.filter(one => app.includes(one))).toEqual([]);
-    // A named lane runs every group it names or fails (scripts/e2e-parallel.mjs --every-group).
-    expect(lanes).toContain('${groups:+--run-groups "$groups" --every-group}');
+    // Every lane runs every group it names, or at least one, or fails (scripts/e2e-parallel.mjs --every-group).
+    expect(lanes).toContain('${groups:+--run-groups "$groups"} --every-group');
+    expect(appRun).toContain('--run-groups "$groups" --every-group');
+    expect(appRun).toContain("--journeys scripted");
+    expect(JSON.stringify(appFile)).not.toMatch(/secrets\.|API_KEY|--journeys (real|all)/);
     const run = runsOf(job).find(one => one.includes("e2e-parallel.mjs"))!;
     expect(run).toContain("--journeys scripted");
     // No model calls: no secret, no provider key, and never another --journeys.
@@ -1399,7 +1426,8 @@ describe("test-matrix: the release proof (scripts/release-verify.mjs)", () => {
   type JobRecord = { name: string; run_id: number; head_sha: string; status: string; conclusion: string | null; completed_at?: string | null };
   const jobsFor = (id: number, path: string): JobRecord[] => Object.entries(required).filter(([, file]) => file === path).map(([name]) => ({ name, run_id: id, head_sha: HEAD, status: "completed", conclusion: "success", completed_at: "2026-10-29T23:59:00Z" }));
   const world = () => {
-    const runs = [run(10, CI), run(11, RC), run(12, JOURNEYS)];
+    // The advisory app lane's own run, still going: publication never waits for it (it isn't in PROOF_EVENTS).
+    const runs = [run(10, CI), run(11, RC), run(12, JOURNEYS), run(13, JOURNEYS_APP, { status: "in_progress" })];
     return {
       repo: REPO, sha: TAG, required,
       commit: { sha: TAG, tree: { sha: TREE }, parents: [{ sha: "d".repeat(40) }] },
@@ -1408,8 +1436,8 @@ describe("test-matrix: the release proof (scripts/release-verify.mjs)", () => {
       runs, runsTotal: runs.length,
       branchPulls: [{ number: 258, base: { ref: "main", repo: { full_name: REPO } }, head: { ref: BRANCH, repo: { full_name: REPO } } }],
       jobs: new Map<number, JobRecord[]>([[10, [...jobsFor(10, CI), { name: SCOPE, run_id: 10, head_sha: HEAD, status: "completed", conclusion: "success" }]], [11, jobsFor(11, RC)],
-        // The required journeys, and the advisory app lane beside them in the same run (its result is never asked).
-        [12, [...jobsFor(12, JOURNEYS), { name: "journeys · app (scripted)", run_id: 12, head_sha: HEAD, status: "completed", conclusion: "failure" }]]]),
+        [12, jobsFor(12, JOURNEYS)],
+        [13, [{ name: "journeys · app (scripted)", run_id: 13, head_sha: HEAD, status: "in_progress", conclusion: null }]]]),
     };
   };
   type World = ReturnType<typeof world>;
@@ -1418,6 +1446,13 @@ describe("test-matrix: the release proof (scripts/release-verify.mjs)", () => {
 
   test("the tagged commit, squash-merged from a pull request whose head tree it is and on which every required check passed, is proven", () => {
     expect(proofProblem(world())).toBeNull();
+    // Codex r1 H1: the advisory app lane finished failed, or a rerun of it alone is still going: still proven.
+    for (const app of [{ status: "completed", conclusion: "failure" }, { status: "in_progress", conclusion: null }]) {
+      const w = world();
+      w.runs[3] = run(13, JOURNEYS_APP, { status: app.status, run_attempt: 2 });
+      setJob(w, 13, "journeys · app (scripted)", app);
+      expect(proofProblem(w), JSON.stringify(app)).toBeNull();
+    }
   });
 
   test("Node 22 is nightly, not a release requirement: a release pull request with no Node 22 run at all is proven", () => {
@@ -1454,6 +1489,8 @@ describe("test-matrix: the release proof (scripts/release-verify.mjs)", () => {
     ["the core journeys failed", (w: World) => { setJob(w, 12, "journeys · core (scripted)", { conclusion: "failure" }); }, /journeys · core \(scripted\): failure/],
     ["the roadmap journeys were skipped", (w: World) => { setJob(w, 12, "journeys · roadmap (scripted)", { conclusion: "skipped" }); }, /a skipped job is not a tested one/],
     ["the flows journeys are still running", (w: World) => { w.runs[2]!.status = "in_progress"; }, /hasn't finished/],
+    // The advisory app lane failing, or rerun alone, in its own run never touches the required journeys' proof.
+    ["a journeys check reported only by the app lane's workflow", (w: World) => { w.runs = w.runs.filter(one => one.path !== JOURNEYS); w.runsTotal = w.runs.length; w.jobs.set(13, [...jobsFor(12, JOURNEYS).map(job => ({ ...job, run_id: 13 }))]); }, /no \.github\/workflows\/journeys\.yml run/],
     ["a journeys check from a lookalike workflow", (w: World) => { w.runs[2]!.path = ".github/workflows/journeys.yml@evil.yml"; }, /no \.github\/workflows\/journeys\.yml run/],
     ["an empty required map", (w: World) => { w.required = {}; }, /no list/],
     ["duplicate run ids hide an incomplete list", (w: World) => { w.runs.push({ ...w.runs[0]! }); w.runsTotal++; }, /can't be read whole/],
@@ -1554,10 +1591,10 @@ globalThis.fetch = async (url, options) => {
     ["the run list errors", (r: Replies) => { r["actions/runs?page=1"] = [{ status: 500 }]; }, false],
     ["jobs cannot be read", (r: Replies) => { r["actions/runs/10/attempts/1/jobs?page=1"] = [{ error: "network unavailable" }]; }, false],
     ["a retry starts while jobs are read", (r: Replies) => {
-      r["actions/runs?page=1"]!.push({ body: { total_count: 3, workflow_runs: [run(10, CI, { run_attempt: 2, status: "in_progress" }), run(11, RC), run(12, JOURNEYS)] } });
+      r["actions/runs?page=1"]!.push({ body: { total_count: 4, workflow_runs: [run(10, CI, { run_attempt: 2, status: "in_progress" }), ...world().runs.slice(1)] } });
     }, false],
     ["a newer run starts while jobs are read", (r: Replies) => {
-      r["actions/runs?page=1"]!.push({ body: { total_count: 4, workflow_runs: [...world().runs, run(13, CI, { status: "queued" })] } });
+      r["actions/runs?page=1"]!.push({ body: { total_count: 5, workflow_runs: [...world().runs, run(14, CI, { status: "queued" })] } });
     }, false],
     ["an ambiguous merge hidden on page two", (r: Replies) => {
       const pull = world().pulls[0]!;

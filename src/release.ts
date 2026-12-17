@@ -61,7 +61,7 @@ export const REQUIRED_PR_CHECKS = [
   // The unit suite on macOS (ci.yml jobs "macos-shard" and "macos"; pipeline-speed.md, item 3a), Node 24.
   "node 24 · macos-latest",
   // The core scripted journeys (journeys.yml): a task end to end, the console, onboarding, the easy start and flows,
-  // then flows-e2e and roadmap-e2e whole. The other app groups stay advisory (`journeys · app (scripted)`).
+  // then flows-e2e and roadmap-e2e whole. The other app groups stay advisory (`journeys · app (scripted)`, journeys-app.yml).
   "journeys · core (scripted)",
   "journeys · flows (scripted)",
   "journeys · roadmap (scripted)",
@@ -105,7 +105,7 @@ export const PROTECTION_MINIMUM_CHECKS: readonly string[] = REQUIRED_PR_CHECKS.f
  * Only listed GitHub Actions jobs from their own workflow are advisory. A required check always counts.
  */
 export const ADVISORY_PR_CHECKS: Readonly<Record<string, string>> = {
-  "journeys · app (scripted)": ".github/workflows/journeys.yml",
+  "journeys · app (scripted)": ".github/workflows/journeys-app.yml",
   "upgrade path · scope": ".github/workflows/upgrade-path.yml",
   "upgrade path": ".github/workflows/upgrade-path.yml",
   // The install smoke (scripts/install-smoke.mjs): advisory until it has a run of green pull requests behind it.

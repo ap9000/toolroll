@@ -88,11 +88,16 @@ export const CI_PART_EVIDENCE = Object.freeze({
     }),
   ]),
   journeys: Object.freeze(
-    ["core", "flows", "roadmap", "app"].map(lane => Object.freeze({
+    ["core", "flows", "roadmap"].map(lane => Object.freeze({
       job: `journeys · ${lane} (scripted)`,
       steps: Object.freeze(["Tested commit", "Scripted journeys, groups side by side"]),
     })),
   ),
+  // journeys-app.yml: app-e2e's other groups, advisory on a pull request, but the release check runs every group, so it
+  // stands in for them only when this run passed too.
+  journeysApp: Object.freeze([
+    Object.freeze({ job: "journeys · app (scripted)", steps: Object.freeze(["Tested commit", "Scripted journeys, groups side by side"]) }),
+  ]),
   upgrade: Object.freeze([
     Object.freeze({
       job: "upgrade path",
@@ -247,12 +252,12 @@ function checkWorkflowOnSha({ sha, workflowFile, workflowPath, exec, workflowTex
 }
 
 /**
- * Verify exact-commit green CI across `ci.yml` (typecheck, build, Linux + macOS units), `journeys.yml` (scripted flows,
+ * Verify exact-commit green CI across `ci.yml` (typecheck, build, Linux + macOS units), `journeys.yml` and `journeys-app.yml` (scripted flows,
  * app, and roadmap journeys), and `upgrade-path.yml` (default upgrade sample, never `--full` and never skipped). Every
  * workflow and part fails closed independently on actual job+step execution evidence: anything unknown, missing,
  * skipped, cancelled, red, dirty, or unreadable runs locally.
  *
- * @param {{ full?: boolean, git: (...args: string[]) => string, exec?: (file: string, args: string[], options?: object) => string | Buffer, workflows?: { ci?: () => string, journeys?: () => string, upgrade?: () => string }, want?: { ci?: boolean, journeys?: boolean, upgrade?: boolean }, platform?: NodeJS.Platform }} options
+ * @param {{ full?: boolean, git: (...args: string[]) => string, exec?: (file: string, args: string[], options?: object) => string | Buffer, workflows?: { ci?: () => string, journeys?: () => string, journeysApp?: () => string, upgrade?: () => string }, want?: { ci?: boolean, journeys?: boolean, upgrade?: boolean }, platform?: NodeJS.Platform }} options
  */
 export function passedCandidateProofs({
   full = false,
@@ -277,6 +282,7 @@ export function passedCandidateProofs({
   }
   const readCi = workflows.ci ?? (() => readFileSync(".github/workflows/ci.yml", "utf8"));
   const readJourneys = workflows.journeys ?? (() => readFileSync(".github/workflows/journeys.yml", "utf8"));
+  const readJourneysApp = workflows.journeysApp ?? (() => readFileSync(".github/workflows/journeys-app.yml", "utf8"));
   const readUpgrade = workflows.upgrade ?? (() => readFileSync(".github/workflows/upgrade-path.yml", "utf8"));
 
   let ci = { ...no("not requested"), covers: { ...EMPTY_COVERAGE } };
@@ -306,7 +312,15 @@ export function passedCandidateProofs({
         workflowText,
         requiredEvidence: CI_PART_EVIDENCE.journeys,
       });
-      journeys = { passed: true, runId: res.runId, why: res.why };
+      const app = checkWorkflowOnSha({
+        sha,
+        workflowFile: "journeys-app.yml",
+        workflowPath: ".github/workflows/journeys-app.yml",
+        exec,
+        workflowText: readJourneysApp(),
+        requiredEvidence: CI_PART_EVIDENCE.journeysApp,
+      });
+      journeys = { passed: true, runId: res.runId, why: `${res.why}; ${app.why}` };
     } catch (error) {
       journeys = no(`Journeys CI unknown or incomplete: ${error.message}`);
     }

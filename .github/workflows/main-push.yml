@@ -108,8 +108,7 @@ jobs:
       actions: read
       pull-requests: read
 
-  # The wire budgets on main (wire-budgets.yml): its report artifact is what a pull request's run compares against.
-  # Advisory, like its pull-request run; nothing a release waits for.
+  # The required journeys (journeys.yml), whenever the merge commit isn't proven tested, like the full CI above.
   journeys:
     name: main · journeys
     needs: proof
@@ -118,6 +117,8 @@ jobs:
     permissions:
       contents: read
 
+  # The wire budgets on main (wire-budgets.yml): its report artifact is what a pull request's run compares against.
+  # Advisory, like its pull-request run; nothing a release waits for.
   wire:
     name: main · wire budgets
     uses: ./.github/workflows/wire-budgets.yml
