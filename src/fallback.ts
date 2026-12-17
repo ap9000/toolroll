@@ -328,7 +328,7 @@ export function outOfQuota(
   store: Store,
   spec: { provider: string; model: string | null; authMode?: "subscription" | "api-key" | "agent-login" },
   now: Date,
-  options: { runners?: readonly string[] } = {},
+  options: { runners?: readonly string[]; /** Only what the provider itself says of its plan: never one worker's own record, which a probe also writes. */ readingOnly?: boolean } = {},
 ): OutOfQuota | null {
   if (spec.model === null) return null;
   const model = spec.model;
@@ -340,6 +340,7 @@ export function outOfQuota(
       found.push({ window: windowWord(one.window, one.windowMinutes), resetAt: one.resetsAt });
     }
   }
+  if (options.readingOnly === true) return latestReset(found);
   const authFilter = spec.authMode === undefined ? "" : " AND auth_mode = ?";
   const quotaRows = (spec.authMode === undefined
     ? store.handle.prepare(`SELECT runner, reset_at FROM quota WHERE provider = ? AND scope IN (?, '') AND state = 'exhausted' AND (reset_at IS NULL OR reset_at > ?)`).all(spec.provider, model, stamp)
@@ -379,13 +380,15 @@ export function outOfQuota(
       found.push({ window: null, resetAt: null });
     }
   }
-  return found.reduce<OutOfQuota | null>((best, one) => {
-    if (best === null) return one;
-    if (one.resetAt === null) return best;
-    if (best.resetAt === null) return one;
-    return Date.parse(one.resetAt) > Date.parse(best.resetAt) ? one : best;
-  }, null);
+  return latestReset(found);
 }
+
+const latestReset = (found: readonly OutOfQuota[]): OutOfQuota | null => found.reduce<OutOfQuota | null>((best, one) => {
+  if (best === null) return one;
+  if (one.resetAt === null) return best;
+  if (best.resetAt === null) return one;
+  return Date.parse(one.resetAt) > Date.parse(best.resetAt) ? one : best;
+}, null);
 
 /** A reset as this computer's short local time: "16:40", "tomorrow 09:00", "Dec 9 09:00"; "it resets" when unknown. */
 function quotaResetWords(resetAt: string | null, now: Date, zone: string = viewerZone()): string {
@@ -397,7 +400,7 @@ function quotaResetWords(resetAt: string | null, now: Date, zone: string = viewe
 export type QuotaWindowWords = { window: "weekly" | "5-hour" | null; resetAt: string | null };
 
 /** The one sentence for an agent out of quota: "gemini-3-pro is out of weekly quota until Dec 9 09:00". */
-function outOfQuotaWords(model: string, out: QuotaWindowWords, now: Date, zone: string = viewerZone()): string {
+export function outOfQuotaWords(model: string, out: QuotaWindowWords, now: Date, zone: string = viewerZone()): string {
   return `${model} is out of ${out.window === null ? "" : `${out.window} `}quota until ${quotaResetWords(out.resetAt, now, zone)}`;
 }
 
@@ -405,6 +408,12 @@ function outOfQuotaWords(model: string, out: QuotaWindowWords, now: Date, zone: 
  * repeat) spaces the next try this far apart (claim.ts sealFailure). */
 export const QUOTA_HOLD_PREFIX = "quota:";
 export const QUOTA_WAIT_MS = 30 * 60_000;
+
+/** Says on the task which limit it waits for. Short, so a changed agent or an early reset is noticed soon. */
+export function holdForQuota(store: Store, taskRef: number, model: string, out: OutOfQuota, now: Date): void {
+  const until = new Date(Math.min(out.resetAt === null ? Infinity : Date.parse(out.resetAt), now.getTime() + QUOTA_WAIT_MS));
+  store.holdOwned({ taskRef, ownerKind: "backoff", ownerId: `${QUOTA_HOLD_PREFIX}${taskRef}`, reason: outOfQuotaWords(model, out, now), until }, now);
+}
 
 /** Whether this run spent on an approved fallback chain (bound to a walk). Read only. */
 export const onFallbackChain = (store: Store, runId: number): boolean => hasTables(store) && (bindingOf(store, runId)?.chainCycle ?? null) !== null;

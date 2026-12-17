@@ -4,6 +4,26 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## 0.9.197 — 2026-12-16
+
+Work keeps going through quiet stretches, restarts and used-up plans.
+
+### Changed
+- **A quiet agent is checked before it is stopped.** A long test run or build can say nothing for 20 minutes. Toolroll now looks at
+  whether its programs are still working and lets them finish. One that is silent and idle, or silent for three hours, is stopped.
+- **Planning picks up where it left off after a restart.** The agent continues the same conversation instead of reading the whole
+  project again. Research does too. If the code or the agent changed in between, it starts fresh.
+- The lead tries stuck work once more before it reaches you. When work stops after failing several times, the lead reads
+  why, writes a note on what to do differently, and sets it going once more. The approved plan, agents and limits stay
+  the same, and it's one try per plan. The alert waits up to eight minutes for this, then goes out by itself. Work an
+  agent ended with its own error, and work you stopped, still waits for you.
+- Work that stops again after a retry alerts you again. Before, each task could send that alert only once, ever.
+- A used-up Codex plan no longer ends your work. Toolroll asks Codex for its usage when a run stops on a
+  limit, and if the plan really is used up, builds, plans and research wait and continue when it resets, with no try
+  used. Before, such a build stopped for good, and planning gave up after three quick tries.
+- When Codex can't be asked because it's busy with other work, the stopped work tries again every 30 minutes, up to eight
+  times, before it counts as a failure. A build keeps its unfinished files for the next try.
+
 ## 0.9.196 — 2026-12-16
 
 Good work is no longer thrown away, and limits stop stuck agents, not working ones.

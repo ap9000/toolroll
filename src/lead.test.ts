@@ -404,6 +404,21 @@ describe("the lead's turn", () => {
     expect(unfoundScript.bodies[1]).toContain("propose_flow isn't available in this step");
   });
 
+  test.each([["claude-opus-5", true], ["claude-sonnet-5", false]] as const)("stuck work in an update offers one direct retry, for those tasks only (%s)", async (model, announced) => {
+    const config: ChatConfig = { ...CONFIG, model };
+    const script = scripted([answer([call("try_stuck_again", { task: "in-1" })]), text("Nothing to do.")]);
+    await turn("Look at the update", script.fetcher, { config, session: session(200_000_000), automatic: true, updateTasks: ["in-1"], stuckTasks: ["other"] } as never);
+    const first = JSON.parse(script.bodies[0]!) as { tools: { name: string }[]; messages: { role: string }[] };
+    expect(first.tools.map(one => one.name)).toContain("try_stuck_again");
+    if (announced) expect(JSON.stringify(first.messages.at(-1))).toContain("try_stuck_again");
+    // Work that isn't stuck in this update is refused, whatever the model asks.
+    expect(script.bodies[1]).toContain("isn't stuck work in this update");
+
+    const ordinary = scripted([answer([call("try_stuck_again", { task: "in-1" })]), text("Nothing to do.")]);
+    await turn("Look at the update", ordinary.fetcher, { config, session: session(200_000_000) });
+    expect(ordinary.bodies[1]).toContain("try_stuck_again isn't available in this step");
+  });
+
   test("per-step stamps stay pinned in history across steps 1–3 so earlier messages before replayed thinking blocks stay byte-identical and caching stays intact", async () => {
     const redacted = { type: "redacted_thinking" as const, data: "EmwKAhgB_stamp_pin_blob" };
     const thought1 = { type: "thinking" as const, thinking: "Step 1 reasoning.", signature: "sig-stamp-1" };

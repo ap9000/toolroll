@@ -18,6 +18,7 @@ import { logEvent } from "./computer-use/retention.js";
  * `invokeAgent`.
  */
 
+import { askLimits } from "./provider-limits.js";
 import { tempEnv } from "./temp-env.js";
 import { takeEvalDispatch } from "./eval-gate.js";
 import { leadTokenEnvNames, TELEGRAM_TOKEN_ENVS, withoutLeadTokenEnv } from "./names.js";
@@ -551,6 +552,7 @@ export async function invokeAgent(
       && adoptSessionProblem === null
       && !(adoptResult.code === 0 && adoptEnvelope.structuralTerminal?.failed === true);
     store.stampTerminalClass(runId, adoptAuthMode, adoptTerminalClass === "usage-exhausted" && !adoptProtocolClean ? "not-exhausted" : adoptTerminalClass);
+    if (adoptTerminalClass === "transient-throttle" && adoptAuthMode === "subscription") await askLimits(spec.provider, runId);
     // A stop may have taken effect after the previous worker gave up waiting for exit proof.
     if (adoptExit.stopped) return { kind: "refused", reason: "stopped", diagnostic: stopWords(store, runId, run.worktree, "Toolroll stopped the agent."), providerVersion: adoptInv?.providerVersion ?? null };
     if (adoptEnvelope.protocolError !== null) {
@@ -1784,6 +1786,8 @@ export async function invokeAgent(
     && sessionIdentityProblem === null
     && !(result.code === 0 && envelope.structuralTerminal?.failed === true);
   store.stampTerminalClass(runId, authMode, terminalClass === "usage-exhausted" && !protocolClean ? "not-exhausted" : terminalClass);
+  // It named a limit: its own usage reading, not those words, says whether the work waits for the reset (claim.ts).
+  if (terminalClass === "transient-throttle" && authMode === "subscription") await askLimits(spec.provider, runId);
   // What the provider said on its way out, saved for a person (provider-capture.ts). Nothing routes on it.
   if (!tools?.computerUse && terminalClass !== "auth-expired" && !result.timedOut && !result.notFound && (result.code !== 0 || envelope.structuralTerminal?.failed === true)) {
     captureProviderFailure(store, { run: runId, provider: spec.provider, model: spec.model ?? null, authMode, exitCode: result.code, code: envelope.structuralTerminal?.code ?? null,

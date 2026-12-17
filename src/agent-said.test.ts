@@ -80,9 +80,10 @@ describe("the agent's last words, kept short and safe", () => {
     const word = "%2F" + unit.repeat(Math.ceil(2044 / unit.length)).slice(0, 2044);
     const sample = (word + " " + word + "\n").repeat(16);
     expect(sample).toHaveLength(65_536);
-    const started = performance.now();
-    const kept = agentSaidTail(sample);
-    expect(performance.now() - started).toBeLessThan(100);
+    // The fastest of three: a busy machine slows one run, a pattern that blows up slows them all.
+    let kept: ReturnType<typeof agentSaidTail> = [];
+    const took = [1, 2, 3].map(() => { const started = performance.now(); kept = agentSaidTail(sample); return performance.now() - started; });
+    expect(Math.min(...took)).toBeLessThan(100);
     expect(kept).toHaveLength(AGENT_SAID_LINES);
   });
   test("a line too long to read keeps its end after \"… \", never emptied; a read that starts at a line keeps that line", () => {

@@ -120,6 +120,7 @@ configuration and pairing. Slack transport tests also use scripted responses.
 | `roadmap_update` | direct | Edits the Lead's own unpromoted Inbox item directly, or drafts a confirmation card through the shared confirm door for any other Roadmap item. | `roadmap-agents.test.ts` (Lead tool `roadmap_update`: own unpromoted Inbox direct vs shared confirm card) | none |
 | `propose_roadmap_task` | direct | Drafts a stale-safe confirmation card through the shared confirm door to turn a Roadmap item into a Toolroll task; never promotes directly. | `roadmap-agents.test.ts` (Lead tool `propose_roadmap_task` stale-safe confirmation card) | none |
 | `report_harness_problem` | direct | Runs during a turn: records an idempotent Needs-you attention item for a harness problem (credential, missing file, tool failure, sandbox refusal) without blocking the reply. | `harness-problems.test.ts` (Lead tool `report_harness_problem` idempotent Needs-you reporting) | none |
+| `try_stuck_again` | direct | Runs inside an automatic update turn; the reply says what the lead did. | `lead.test.ts` and `lead-unstick.test.ts` (one more try on the same approval, only for stuck work the update named) | none |
 
 ## Shared actions (2026-09-17)
 

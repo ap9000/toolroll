@@ -17,7 +17,7 @@ describe("recognisers come from real runs", () => {
 
   test.each([
     ["a success payload", "You've hit your weekly limit · resets 12am", {}, false, "unknown"],
-    ["another provider", FIXTURE.terminal.text, { provider: "codex" }, true, "not-exhausted"],
+    ["another provider", FIXTURE.terminal.text, { provider: "codex" }, true, "transient-throttle"],
     ["an API key account", FIXTURE.terminal.text, { authMode: "api-key" }, true, "not-exhausted"],
     ["a CLI older than the evidence", FIXTURE.terminal.text, { version: "2.1.289 (Claude Code)" }, true, "not-exhausted"],
     ["a CLI line nobody has seen", FIXTURE.terminal.text, { version: "2.2.0 (Claude Code)" }, true, "not-exhausted"],

@@ -794,6 +794,53 @@ describe("planning mode, against real git", () => {
     } finally { store.close(); }
   });
 
+  test("planning lost to a restart continues its own conversation; one that failed, or is on other code, starts fresh", async () => {
+    const { runnerToken, approverToken } = await setup();
+    await run(["task", "plan", "limiter", "--as", "alex", "--token", approverToken, "--json"], planningAgent);
+    const turns: string[][] = [];
+    const silent: Runner = async (_file, args) => { turns.push([...args]); return { ...OK, code: 1, timedOut: true, stdout: saidInSession(after("--resume") ?? `session-${turns.length}`) }; };
+    const after = (flag: string) => { const args = turns.at(-1)!; return args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined; };
+    // The service died while the newest attempt's agent worked: what recovery records for it.
+    const loseNewest = () => {
+      const store = openStore(db);
+      store.handle.prepare("UPDATE run SET outcome = 'failed', reason = 'interrupted' WHERE id = (SELECT MAX(id) FROM run)").run();
+      const id = Number(store.handle.prepare("SELECT MAX(id) AS id FROM run").get()!["id"]);
+      store.recordRunProcess(id, 2_000_000_000, T0); // A process id no computer gives out: its agent is gone.
+      store.recordRunProcessExits(id, T0);
+      store.handle.prepare("UPDATE task_ref SET plan_strikes = 0").run(); // A restart is never the plan's failure.
+      store.handle.prepare("UPDATE claim SET released_by = 'recovered' WHERE lease_id = (SELECT lease_id FROM run ORDER BY id DESC LIMIT 1)").run();
+      store.close();
+    };
+    const later = (hours: number) => new Date(T0.getTime() + hours * 3_600_000);
+
+    await tick(runnerToken, silent);
+    expect(after("--resume")).toBeUndefined();
+    loseNewest();
+    await tick(runnerToken, silent, later(1));
+    expect(after("--resume")).toBe("session-1");
+    expect(after("-p")).toContain("this is the same conversation");
+    expect(after("-p")).toMatch(PLAN_FILE);
+
+    // That one ran out of time by itself: no second try of the same conversation.
+    await tick(runnerToken, silent, later(2));
+    expect(turns).toHaveLength(3);
+    expect(after("--resume")).toBeUndefined();
+    expect(after("-p")).not.toContain("this is the same conversation");
+
+    // The code it read has moved on: start over.
+    loseNewest();
+    await writeFile(join(repo, "README.md"), "moved on\n");
+    await git(["commit", "-qam", "second"]);
+    await tick(runnerToken, silent, later(4));
+    expect(turns).toHaveLength(4);
+    expect(after("--resume")).toBeUndefined();
+
+    const store = openStore(db);
+    const runs = store.runsFor(store.refFor("built-in", "limiter").id).sort((a, b) => a.id - b.id);
+    expect(runs.map(one => [one.parentRun, one.sessionId])).toEqual([[null, "session-1"], [null, "session-1"], [null, "session-3"], [null, "session-4"]]);
+    store.close();
+  });
+
   test("a planning turn that timed out keeps what the agent said (stranger test round 10)", async () => {
     const { runnerToken, approverToken } = await setup();
     await run(["task", "plan", "limiter", "--as", "alex", "--token", approverToken, "--json"], planningAgent);

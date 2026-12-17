@@ -40,7 +40,7 @@ import { parseHandoff } from "./decision.js";
 import { slimBytes, storageSizes } from "./storage.js";
 import { loopSlicer } from "./loop-yield.js";
 import { markNeverIndex } from "./never-index.js";
-import { endedInterrupted } from "./run-ending.js";
+import { cutOff } from "./run-ending.js";
 import { removeCheckoutBuildCache } from "./agent-fence.js";
 import { sharedDepsRoot } from "./shared-deps.js";
 import { verifyWarmSetup } from "./warm-attach.js";
@@ -883,9 +883,9 @@ export class WorktreePool {
     // failed/interrupted source required here.
     // A later builder whose agent started owns its own conversation and draft, even if it inherited this checkout;
     // one cut off while still preparing added nothing, so the draft stays its parent's.
-    if (prior.parentRun !== null && !(prior.role === "builder" && endedInterrupted(prior) && prior.providerStartedAt !== null)) {
+    if (prior.parentRun !== null && !(prior.role === "builder" && cutOff(prior) && prior.providerStartedAt !== null)) {
       const source = this.store.getRun(prior.parentRun);
-      if (source !== null && endedInterrupted(source)) {
+      if (source !== null && cutOff(source)) {
         return { runId: source.id, kind: "partial" };
       }
     }
@@ -899,7 +899,7 @@ export class WorktreePool {
     const attemptOf = (one: Run | null): Run | null =>
       one !== null && one.role === "repair" && one.parentRun !== null ? this.store.getRun(one.parentRun) ?? one : one;
     const brokeTree = (one: Run | null): boolean =>
-      one !== null && one.outcome === "failed" && one.reason !== "no-handoff" && one.reason !== "interrupted" && one.reason !== "auth-expired";
+      one !== null && one.outcome === "failed" && one.reason !== "no-handoff" && !cutOff(one) && one.reason !== "auth-expired";
     const attempt = attemptOf(prior)!;
     const later = latestRun !== null && latestRun > runId ? attemptOf(this.store.getRun(latestRun)) : null;
     const unhanded = attempt.outcome === "failed" && attempt.reason === "no-handoff"
@@ -908,7 +908,7 @@ export class WorktreePool {
     if (unhanded !== null && unhanded.outcome === "failed" && unhanded.reason === "no-handoff") {
       return brokeTree(attempt) || brokeTree(later) ? null : { runId: unhanded.id, kind: "partial" };
     }
-    if (prior.outcome !== null && !endedInterrupted(prior)) return null;
+    if (prior.outcome !== null && !cutOff(prior)) return null;
     let names: string[];
     try {
       names = readdirSync(path).filter(name => name.startsWith(HANDOFF_PREFIX) && name.endsWith(MAILBOX_SUFFIX));

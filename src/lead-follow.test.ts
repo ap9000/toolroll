@@ -10,7 +10,8 @@ import { fileTaskProposal } from "./proposal.js";
 import { leadChatOf } from "./engine-chat.js";
 import { PersonalQueue } from "./lead-queue.js";
 import { register } from "./runner.js";
-import { acquire } from "./claim.js";
+import { acquire, finalize } from "./claim.js";
+import { tryStuckWorkAgain } from "./lead-unstick.js";
 import { mintCoordinator } from "./coordinator.js";
 import { ReadExecutor } from "./read-executor.js";
 import { carryLeadFollow, configureLeadFollow, hasUnreadWorkerDoneReceipts, leadObservations, leadFollowStatus, recordLeadFollowFailure, runLeadFollowPass, startLeadFollowWake } from "./lead-follow.js";
@@ -303,6 +304,34 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     expect(asked).toHaveLength(1);
     expect(asked[0]!.context).toContain("first");
     expect(asked[0]!.context).toContain("second");
+  });
+
+  test.each([true, false])("stuck work goes to the lead first, and to the person only if it still needs them (lead tried: %s)", async tries => {
+    follow(t0);
+    file("stuck", at(1));
+    const ref = store.lookupRef("stuck")!;
+    for (const [index, minute] of [2, 12, 32].entries()) {
+      const leaseId = `stuck-${index}`, now = at(minute);
+      store.touchRunner("builder-1", now);
+      if (!acquire(store, ref.id, "builder-1", { token: "tok-builder-1", now, ttlMs: 60 * 60_000, newLeaseId: () => leaseId }).ok) throw Error("claim");
+      const authority = store.routeAuthorityFor(ref.id, "builder");
+      if (!authority?.ok) throw Error("route");
+      const runId = store.startRun({ taskRef: ref.id, leaseId, runner: "builder-1", branch: "so/stuck", worktree: "/pool/stuck", route: authority.stamp, now });
+      finalize(store, leaseId, { kind: "failure", runId, taskId: "stuck", failureClass: "unknown", message: "boom", worktree: "/pool/stuck", now });
+    }
+    const turn = async (input: LeadTurnInput) => {
+      const done = await runTurn(input);
+      if (tries) expect(tryStuckWorkAgain(store, who, "stuck", "Run the checks from the api folder.", input.clock!())).toMatchObject({ ok: true });
+      return done;
+    };
+    for (const minute of [33, 36]) {
+      store.touchRunner("builder-1", at(minute));
+      await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(minute), provider: () => ({ config: {} as ChatConfig, key: null }), runTurn: turn });
+    }
+    expect(asked).toHaveLength(1);
+    expect(asked[0]!.context).toContain("call try_stuck_again");
+    expect(store.getTask("stuck")!.state).toBe(tries ? "queued" : "failed");
+    expect(notifications()).toHaveLength(tries ? 0 : 1);
   });
 
   test("old failures are baselines, a newly failed task still reaches the person", async () => {

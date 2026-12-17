@@ -4,6 +4,7 @@ import { isCanvasTool, type CanvasTool } from "./contracts/canvas.js";
 import { reproveApprover } from "./principal.js";
 import { localOwnerBinding } from "./store.js";
 import { sessionStandsIn } from "./install-mode.js";
+import { tryStuckWorkAgain } from "./lead-unstick.js";
 import { currentLocalOwner } from "./local-owner.js";
 import { sessionYesPossible } from "./server/send-back-build.js";
 import { attachmentByHandle, attachmentTextOf, textPiece, type AttachmentFiles } from "./companion/attachments.js";
@@ -129,6 +130,8 @@ export type LeadToolContext = {
   /** The conversation and turn this call runs in: where a promise (commit_to) is reported. Absent: no promise can be kept. */
   thread?: number;
   turn?: number;
+  /** The stuck tasks in the automatic update this turn answers: the only ones try_stuck_again may act on. */
+  stuckTasks?: readonly string[];
   /** The verbatim human message for this turn (null on automated wake/follow turns), used as default HandoffBrief.userWords. */
   operatorMessage?: string | null;
   /** The chat this turn arrived on, where a promise is reported; absent: the console or terminal conversation. */
@@ -870,6 +873,17 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
       }
       if(operation==='skill_test')input['nonce']=randomUUID();
       return draftSharedAction(ctx, operation, input, { catchErrors: false });
+    },
+  },
+  try_stuck_again: {
+    description: "In automatic updates: one more try for stuck work, noting what to do differently.",
+    handle: (ctx, args) => {
+      const task = taskIdOf(args);
+      if (task === null || admittedRef(ctx, task) === null) return notFound();
+      if (!ctx.stuckTasks?.includes(task)) return { ok: false, message: "That task isn't stuck work in this update. Propose a retry with propose_task_action." };
+      if (args["note"] !== undefined && !honest(args["note"], LIMITS.note)) return { ok: false, message: `a note is plain text up to ${LIMITS.note} characters` };
+      const tried = tryStuckWorkAgain(ctx.store, ctx.who, task, args["note"] ?? null, ctx.now);
+      return tried.ok ? { ok: true, body: { done: tried.said } } : tried;
     },
   },
   propose_task_action: {

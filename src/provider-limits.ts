@@ -112,6 +112,15 @@ export function pushLimitSink(next: (reading: LimitReading) => void): () => void
   sinks.push(next);
   return () => { const at = sinks.lastIndexOf(next); if (at !== -1) sinks.splice(at, 1); };
 }
+/** Asks one provider for its limits now (Codex never says them in a run), for the run that just ended. One asker at a time. */
+let asker: ((provider: string, endedRun: number) => Promise<void>) | null = null;
+export function setLimitAsker(next: (provider: string, endedRun: number) => Promise<void>): () => void {
+  asker = next;
+  return () => { if (asker === next) asker = null; };
+}
+export async function askLimits(provider: string, endedRun: number): Promise<void> {
+  try { await asker?.(provider, endedRun); } catch { /* No reading: the run keeps its ordinary ending. */ }
+}
 /** A reading from a stream; never throws into the run that carried it. */
 export function noteLimits(reading: LimitReading | null): void {
   const sink = sinks[sinks.length - 1];

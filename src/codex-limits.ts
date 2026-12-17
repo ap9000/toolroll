@@ -3,7 +3,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { tmpdir } from "node:os";
 import { codingEnvironment } from "./agent-thread/providers.js";
-import { codexLimitsOf, record, type LimitReading } from "./provider-limits.js";
+import { codexLimitsOf, record, type LimitReading, setLimitAsker } from "./provider-limits.js";
 import { refreshSubscriptions, type SubscriptionReaders } from "./subscription-usage.js";
 import { directChatRunning, onPlanLimitsViewed, planLimitsWanted, type ProcessAlive } from "./plan-limits-demand.js";
 import { billingOf, type Billing } from "./spend.js";
@@ -104,6 +104,12 @@ export function startCodexLimits(store: Store, signedIn: () => Promise<boolean>,
   return scheduleLimitsLoop(store, { signedIn }, everyMs);
 }
 
+/** In every process that runs agents: when a Codex run ends naming a limit, Codex is asked once for its usage. */
+export function askCodexAfterRuns(store: Store): () => void {
+  if (process.env["VITEST"] !== undefined || envValue(process.env, "NO_PLAN_PROBE") !== undefined || store.isDemo()) return () => {};
+  return setLimitAsker(async (provider, endedRun) => { if (provider === "codex") await codexLimitsPass(store, { signedIn: async () => true, endedRun }); });
+}
+
 /**
  * One pass of the limits loop: Codex's app server is started only for a Codex signed in to its ChatGPT plan (eight
  * stranger 2: a signed-out Codex was started every five minutes). `signedIn` is the cached sign-in check (its status
@@ -112,10 +118,12 @@ export function startCodexLimits(store: Store, signedIn: () => Promise<boolean>,
  */
 export async function codexLimitsPass(store: Store, seams: { signedIn: () => Promise<boolean>; stopped?: () => boolean; read?: () => Promise<LimitReading | null>;
   /** Asked again right before the read (the sign-in check awaits): false (the work ended meanwhile) starts nothing. */
-  stillWanted?: () => boolean }): Promise<"read" | "skipped"> {
+  stillWanted?: () => boolean;
+  /** A run whose Codex has ended though its record is still open. */
+  endedRun?: number }): Promise<"read" | "skipped"> {
   if (billingOf("codex") !== "subscription") return "skipped";
   const recent = new Date(Date.now() - 6 * 3_600_000).toISOString();
-  if (store.handle.prepare("SELECT 1 AS live FROM run WHERE provider = 'codex' AND outcome IS NULL AND started_at > ? LIMIT 1").get(recent) !== undefined) return "skipped";
+  if (store.handle.prepare("SELECT 1 AS live FROM run WHERE provider = 'codex' AND outcome IS NULL AND started_at > ? AND id <> ? LIMIT 1").get(recent, seams.endedRun ?? 0) !== undefined) return "skipped";
   if (directChatRunning(store, "codex", new Date())) return "skipped";
   if (!(await seams.signedIn())) return "skipped";
   if (seams.stillWanted?.() === false) return "skipped";

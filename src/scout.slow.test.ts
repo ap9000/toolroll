@@ -10,10 +10,11 @@ import * as projectSkills from "./project-skills.js";
  */
 
 import { describe, test, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { realpathSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { claudeProjectFolder } from "./agent-fence.js";
 import { runOperate, EXIT } from "./operate.js";
 import { run as exec } from "./exec.js";
 import { openStore } from "./store.js";
@@ -970,6 +971,35 @@ describe("scout tasks, against real git", () => {
     const done = await runner(file, args, options);
     return { ...done, stdout: JSON.stringify({ ...JSON.parse(done.stdout), session_id: "scout-session-1" }) };
   };
+
+  test("research lost to a restart continues its own conversation in its new folder", async () => {
+    const { runnerToken } = await setup();
+    const claude = join(base, "claude-home"), session = "11111111-2222-4333-8444-555555555555";
+    vi.stubEnv("CLAUDE_CONFIG_DIR", claude);
+    try {
+      const turns: { args: string[]; cwd: string }[] = [];
+      const silent: Runner = async (_file, args, options) => {
+        turns.push({ args: [...args], cwd: String(options?.cwd) });
+        return { ...OK, code: 1, timedOut: true, stdout: JSON.stringify({ ...JSON.parse(SAID), session_id: session }) };
+      };
+      await tick(runnerToken, silent);
+      const folder = (cwd: string) => join(claude, "projects", basename(claudeProjectFolder("/", cwd).path));
+      await mkdir(folder(turns[0]!.cwd), { recursive: true });
+      await writeFile(join(folder(turns[0]!.cwd), `${session}.jsonl`), "{}\n");
+      const store = openStore(db);
+      store.handle.prepare("UPDATE run SET outcome = 'failed', reason = 'interrupted'").run();
+      store.recordRunProcess(1, 2_000_000_000, T0); // A process id no computer gives out: its agent is gone.
+      store.recordRunProcessExits(1, T0);
+      store.handle.prepare("UPDATE claim SET released_by = 'recovered'").run();
+      store.handle.prepare("DELETE FROM hold").run();
+      store.close();
+      await tick(runnerToken, silent, new Date(T0.getTime() + 3_600_000));
+      expect(turns).toHaveLength(2);
+      expect(turns[1]!.cwd).not.toBe(turns[0]!.cwd);
+      expect(turns[1]!.args[turns[1]!.args.indexOf("--resume") + 1]).toBe(session);
+      expect(readFileSync(join(folder(turns[1]!.cwd), `${session}.jsonl`), "utf8")).toBe("{}\n");
+    } finally { vi.unstubAllEnvs(); }
+  });
 
   test("a summary over its limit is asked once to shorten in the same session", async () => {
     const { runnerToken } = await setup();

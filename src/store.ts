@@ -179,7 +179,7 @@ import { NO_RULES, filerFor, isProtectedWork, protectedChanges, rulesWords, type
 import { configBase, envValue, namedPath, headWithin, withoutLeadTokenEnv } from "./names.js";
 import { chatMicrousd, chatTurnAmountOf, combineReportedModels, providerTurnsOf, reportedCostUsdOf, reportedModelOf, runAmountOf, type ReportedAmount } from "./reported-usage.js";
 import { usageOf } from "./run-efficiency.js";
-import { endedInterrupted, wasInterrupted } from "./run-ending.js";
+import { cutOff, endedInterrupted, wasInterrupted } from "./run-ending.js";
 import { YOUIYOUX_FILED_VIA } from "./contracts/youiyoux-request.js";
 import { cardShowsScope, cardTermsDigest, shownTermsDigest } from "./chat-terms.js";
 import { CLEAR_LAUNCH_HOLD_SQL, markedRunningSql, moveTask } from "./task-moves.js";
@@ -5327,7 +5327,7 @@ export class Store {
    * Open rows cover a runner that vanished before takeover settlement;
    * interrupted rows and their explicit recovery children preserve lineage. */
   latestRecoverableRunInWorktree(path: string): number | null {
-    const row = this.getOne(`SELECT id FROM run WHERE worktree = ? AND (outcome IS NULL OR reason IN ('interrupted', 'no-handoff') OR parent_run IS NOT NULL) ORDER BY id DESC LIMIT 1`, path) as { id: number } | undefined;
+    const row = this.getOne(`SELECT id FROM run WHERE worktree = ? AND (outcome IS NULL OR reason IN ('interrupted', 'no-handoff', 'usage-exhausted') OR parent_run IS NOT NULL) ORDER BY id DESC LIMIT 1`, path) as { id: number } | undefined;
     return row === undefined ? null : Number(row.id);
   }
 
@@ -7306,6 +7306,7 @@ export class Store {
       moveTask(this.db, taskId, "retry", now);
       // The stall's page is answered by the act itself.
       this.resolveEpisode(`stalled:${taskRef}`, now);
+      this.resolveEpisodes(`stalled:${taskRef}`, now);
       this.noteLifecycle(
         {
           taskRef, kind: "task-requeued", identity: `t${taskRef}`,
@@ -7577,6 +7578,10 @@ export class Store {
         this.resolvePlanRevision(id, "rejected", "toolroll", now);
         this.releaseOwnedHold("revision", String(id));
       }
+      // What stopped the old round stops with it, or its hold would keep the new one waiting for good.
+      const stopped = this.mapAll(`SELECT incident.id FROM incident JOIN run ON run.id = incident.run WHERE run.task_ref = ? AND run.role = 'planner' AND incident.resolved_at IS NULL
+        AND incident.kind IN (${[...PLANNER_INCIDENT_KINDS].map(() => "?").join(",")})`, row => Number(row["id"]), taskRef, ...PLANNER_INCIDENT_KINDS);
+      for (const id of stopped) this.resolveIncidentLocked(id, "toolroll", now);
       this.recordAction({
         at: now.toISOString(), actor: currentActor() === null ? "system" : actorLabel(currentActor()!), repo: ref["repo"] === null ? null : String(ref["repo"]),
         taskId: String(ref["external_id"]), runId: null, action: "planning restarted", outcome: "scope changed", source: "work",
@@ -9355,7 +9360,7 @@ export class Store {
     if (parent.worktree !== run.worktree || parent.branch !== run.branch) return `run #${parent.id} left its draft in ${parent.worktree ?? "no worktree"} on ${parent.branch ?? "no branch"}, not ${run.worktree} on ${run.branch}`;
     // An attempt that stopped before its handoff (run 2085) left its work in
     // place for exactly this: the retry inherits it, like an interrupted one's.
-    const interrupted = parent.outcome === null || endedInterrupted(parent) || (parent.outcome === "failed" && parent.reason === "no-handoff");
+    const interrupted = parent.outcome === null || cutOff(parent) || (parent.outcome === "failed" && parent.reason === "no-handoff");
     if (!interrupted) return `run #${parent.id} ended as ${parent.outcome}${parent.reason === null ? "" : ` (${parent.reason})`} — only an interrupted attempt's draft is recovered`;
     if (parent.outcome === null && this.liveClaimByLease(parent.leaseId, now) !== null) return `run #${parent.id} is still being built under lease ${parent.leaseId} — nothing recovers a live attempt's draft`;
     // THE RESUME GRANT (v52): an operator-stopped attempt's draft is
@@ -11222,6 +11227,9 @@ export class Store {
       };
       const key = keys[kind];
       if (key !== undefined) this.resolveEpisode(key, now);
+      if (kind === "malformed-decision") this.resolveEpisode(`malformed-decision:${run}`, now); // a planning turn's page
+      // A stall's page carries its own incident, so stopping again after a retry pages again (the bare key is older).
+      if (key !== undefined && kind.endsWith("attempts-exhausted")) this.resolveEpisodes(key, now);
     }
     this.bumpWake();
     return true;
