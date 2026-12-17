@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run as exec } from "./exec.js";
 import { EXIT, runOperate } from "./operate.js";
-import { openStore } from "./store.js";
+import { openStore, taskVersionLanded } from "./store.js";
 import { familyStartOf, taskBaseOf, wholeChangeBaseOf } from "./task-base.js";
 import { BUILD_CATCH_UP_ACTION, CATCH_UP_ACTION, buildCatchUpOf, catchUpMergeOf, catchUpRevision, recordBuildCatchUp } from "./revision-catch-up.js";
 import { hardenedGit } from "./teardown-git.js";
@@ -214,6 +214,14 @@ describe("work behind main gets a working way forward", () => {
     expect(await land(revision, later(8))).toBeNull();
     expect(await git(["show", "main:a.txt"])).toBe("t-a was here");
     expect(await git(["show", "main:b.txt"])).toBe("t-b was here");
+
+    // Work waiting for it to land starts again by itself, though this project has no remote to push to.
+    await file("t-c");
+    const waits = () => { const store = openStore(db); try { return !taskVersionLanded(store, "t-b"); } finally { store.close(); } };
+    { const store = openStore(db); try { store.handle.prepare("INSERT INTO task_edge (blocked, blocker, until_landed) VALUES ('t-c', ?, 1)").run(revision); } finally { store.close(); } }
+    expect(waits()).toBe(true);
+    await run(["reconcile", "--runner", "builder-1", "--token", runner, "--repo", repo, "--pool", pool, "--json"], later(9));
+    expect(waits(), said()).toBe(false);
   });
 
   test("a merge that conflicts makes nothing: the revision starts from the earlier work, and Land says how to bring them together", async () => {
