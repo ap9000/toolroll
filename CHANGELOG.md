@@ -6,6 +6,10 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## Unreleased
 
+## 0.9.199 — 2026-12-17
+
+Clearer commit titles, and chats and replaced tasks pick up where they left off.
+
 ### Fixed
 - A build's commit is titled with the goal's first line. Before, it started with the task's id cut mid-word, and the next
   line of the goal ran into it. The task id is now a `Toolroll-Task:` line at the end of the message.
