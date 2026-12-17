@@ -38,7 +38,7 @@
   --tr-text-primary: light-dark(#401f11, #ffebd9);
   --so-ink: light-dark(#401f11, #ffebd9);
   --so-nav-current-ink: light-dark(#401f11, #ffebd9);
-  --so-muted: light-dark(#715242, #c1ab9b);
+  --so-muted: light-dark(#624233, #e5d1c0);
   --tr-separator: light-dark(#d1c8c3, #644e44);
   --so-line: light-dark(#d1c8c3, #644e44);
 }
@@ -87,7 +87,7 @@
   --tr-text-primary: light-dark(#16321a, #e0f7e5);
   --so-ink: light-dark(#16321a, #e0f7e5);
   --so-nav-current-ink: light-dark(#16321a, #e0f7e5);
-  --so-muted: light-dark(#49634c, #a0b8a8);
+  --so-muted: light-dark(#3a543c, #c6ddcc);
   --tr-separator: light-dark(#c6cdc6, #465d50);
   --so-line: light-dark(#c6cdc6, #465d50);
 }
@@ -136,7 +136,7 @@
   --tr-text-primary: light-dark(#103337, #e5eeff);
   --so-ink: light-dark(#103337, #e5eeff);
   --so-nav-current-ink: light-dark(#103337, #e5eeff);
-  --so-muted: light-dark(#436367, #a3afc6);
+  --so-muted: light-dark(#335458, #cad4e7);
   --tr-separator: light-dark(#c3cdce, #46536d);
   --so-line: light-dark(#c3cdce, #46536d);
 }
@@ -185,7 +185,7 @@
   --tr-text-primary: light-dark(#441a30, #ffe7f2);
   --so-ink: light-dark(#441a30, #ffe7f2);
   --so-nav-current-ink: light-dark(#441a30, #ffe7f2);
-  --so-muted: light-dark(#744e60, #c1a7b5);
+  --so-muted: light-dark(#653e51, #e6cdd9);
   --tr-separator: light-dark(#d2c7cd, #654b5b);
   --so-line: light-dark(#d2c7cd, #654b5b);
 }
@@ -234,7 +234,7 @@
   --tr-text-primary: light-dark(#103337, #dff6f9);
   --so-ink: light-dark(#103337, #dff6f9);
   --so-nav-current-ink: light-dark(#103337, #dff6f9);
-  --so-muted: light-dark(#436367, #9cb7bb);
+  --so-muted: light-dark(#335458, #c4dce0);
   --tr-separator: light-dark(#c3cdce, #405b60);
   --so-line: light-dark(#c3cdce, #405b60);
 }
@@ -283,7 +283,7 @@
   --tr-text-primary: light-dark(#261a43, #eee8ff);
   --so-ink: light-dark(#261a43, #eee8ff);
   --so-nav-current-ink: light-dark(#261a43, #eee8ff);
-  --so-muted: light-dark(#594f73, #afa9c3);
+  --so-muted: light-dark(#493e64, #d4cee6);
   --tr-separator: light-dark(#cac7d2, #544e6a);
   --so-line: light-dark(#cac7d2, #544e6a);
 }

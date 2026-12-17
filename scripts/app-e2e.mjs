@@ -1604,9 +1604,11 @@ await journey("console", SCRIPTED, "Models: Check now reads the live model lists
 // not just the accent: each role's element on a real page, and its token in both the --tr and the --so layer, must read
 // differently from System in the same scheme. 0.9.183's themes changed little more than the accent on the web unnoticed.
 await journey("console", SCRIPTED, "Themes: each theme repaints the window, cards, text and borders in light and dark, not just the accent", [], async () => {
-  const themes = readdirSync(new URL("../design/themes/", import.meta.url)).filter(file => file.endsWith(".json")).sort()
-    .map(file => JSON.parse(readFileSync(new URL(`../design/themes/${file}`, import.meta.url), "utf8")).name);
-  if (themes.length !== 6) throw new Error(`expected the 6 themes in design/themes, found ${themes.length}: ${themes.join(", ")}`);
+  // The themes and the colors each must paint come from the generator itself (scripts/design-tokens.mjs), not a copy.
+  const { loadThemes, derivedChrome } = await import("./design-tokens.mjs");
+  const files = readdirSync(new URL("../design/themes/", import.meta.url)).filter(file => file.endsWith(".json"));
+  const themes = loadThemes().filter(one => one.id !== "system");
+  if (files.length !== 6 || themes.length !== 6) throw new Error(`expected the 6 themes in design/themes, found ${files.length} files and ${themes.length} themes`);
   await watchHydration(page);
   await page.goto(`${base}/settings/general#appearance`);
   await untilHydrated(page);
@@ -1619,45 +1621,67 @@ await journey("console", SCRIPTED, "Themes: each theme repaints the window, card
     ]);
     if (!saved.ok() || !(await saved.json()).saved) throw new Error("Appearance didn't save");
   };
-  // Each role: the element a person sees, and the tokens that paint it in both layers.
+  // Each role: the derived color it must show, the element a person sees it on, and the tokens that paint it in both layers.
   const ROLES = {
-    window: { element: [".so-rail", "background-color"], tokens: ["--tr-surface-window", "--so-ground"] },
-    card: { element: [".so-main-column", "background-color"], tokens: ["--tr-surface-cell", "--so-paper"] },
-    text: { element: [".so-workspace", "color"], tokens: ["--tr-text-primary", "--so-ink"] },
-    border: { element: [".so-workspace-header", "border-bottom-color"], tokens: ["--tr-separator", "--so-line"] },
+    window: { color: "surface.window", element: [".so-rail", "background-color"], tokens: ["--tr-surface-window", "--so-ground"] },
+    card: { color: "surface.cell", element: [".so-main-column", "background-color"], tokens: ["--tr-surface-cell", "--so-paper"] },
+    text: { color: "text.primary", element: [".so-workspace", "color"], tokens: ["--tr-text-primary", "--so-ink"] },
+    border: { color: "separator", element: [".so-workspace-header", "border-bottom-color"], tokens: ["--tr-separator", "--so-line"] },
   };
-  // Work is a page every fresh world has, with the rail, the main column and its header.
+  const rgb = hex => { const n = parseInt(hex.slice(1, 7), 16); return `rgb(${n >> 16}, ${(n >> 8) & 255}, ${n & 255})`; };
+  // Work is a page every fresh world has, with the rail, the main column and its header. Every token is resolved to the
+  // color it paints (a probe element resolves light-dark() for the page's scheme); an unset token resolves to nothing.
   const sample = async () => {
     await gotoSettled(page, `${base}/work`);
-    return page.evaluate(roles => Object.fromEntries(Object.entries(roles).map(([role, { element: [selector, prop], tokens }]) => {
-      const el = document.querySelector(selector);
-      const root = getComputedStyle(document.documentElement);
-      return [role, {
-        element: el ? getComputedStyle(el).getPropertyValue(prop) : `no ${selector}`,
-        ...Object.fromEntries(tokens.map(name => [name, root.getPropertyValue(name).trim()])),
-      }];
-    })), ROLES);
+    return page.evaluate(roles => {
+      const probe = document.createElement("div");
+      document.body.append(probe);
+      const resolve = name => {
+        if (getComputedStyle(document.documentElement).getPropertyValue(name).trim() === "") return "unset";
+        probe.style.color = "rgb(1, 2, 3)"; probe.style.color = `var(${name})`;
+        return getComputedStyle(probe).color;
+      };
+      const read = Object.fromEntries(Object.entries(roles).map(([role, { element: [selector, prop], tokens }]) => {
+        const el = document.querySelector(selector);
+        const box = el?.getBoundingClientRect();
+        return [role, {
+          element: !el ? `no ${selector}` : box.width === 0 || box.height === 0 ? `hidden ${selector}` : getComputedStyle(el).getPropertyValue(prop),
+          ...Object.fromEntries(tokens.map(name => [name, resolve(name)])),
+        }];
+      }));
+      probe.remove();
+      return { look: [document.documentElement.dataset.theme, document.documentElement.dataset.scheme], read };
+    }, ROLES);
   };
   const failed = [], seen = {};
   for (const scheme of ["Light", "Dark"]) {
+    const mode = scheme.toLowerCase();
     await page.goto(`${base}/settings/general#appearance`);
     await untilHydrated(page);
     await choose(option("Color scheme", scheme));
     await choose(theme("System"));
     const system = await sample();
-    await shot(`theme-system-${scheme.toLowerCase()}`);
-    for (const [role, values] of Object.entries(system)) if (values.element.startsWith("no ")) throw new Error(`Work has ${values.element} to read the ${role} from`);
-    for (const name of themes) {
+    await shot(`theme-system-${mode}`);
+    if (system.look.join("/") !== `system/${mode}`) throw new Error(`Work shows ${system.look.join("/")} after choosing System in ${scheme}`);
+    for (const [role, values] of Object.entries(system.read)) for (const [probe, value] of Object.entries(values)) {
+      if (!value.startsWith("rgb")) throw new Error(`System (${scheme}): ${role} ${probe} reads ${value}`);
+    }
+    for (const one of themes) {
       await page.goto(`${base}/settings/general#appearance`);
       await untilHydrated(page);
-      await choose(theme(name));
-      const look = await page.locator("html").evaluate(el => [el.dataset.scheme, el.dataset.theme]);
+      await choose(theme(one.name));
       const got = await sample();
-      seen[`${name} ${scheme}`] = got;
-      await shot(`theme-${name.toLowerCase().replace(/ /g, "-")}-${scheme.toLowerCase()}`);
-      for (const [role, values] of Object.entries(got)) {
+      seen[`${one.name} ${scheme}`] = got.read;
+      await shot(`theme-${one.id}-${mode}`);
+      // The page sampled must be the theme just saved, in the scheme chosen: never a reload of an earlier one.
+      if (got.look.join("/") !== `${one.id}/${mode}`) { failed.push(`${one.name} (${scheme}): Work shows ${got.look.join("/")}`); continue; }
+      const want = derivedChrome(one[mode], mode);
+      for (const [role, values] of Object.entries(got.read)) {
+        const expected = rgb(want[ROLES[role].color]);
         for (const [probe, value] of Object.entries(values)) {
-          if (value === system[role][probe]) failed.push(`${name} (${scheme}, ${look.join("/")}): ${role} ${probe === "element" ? ROLES[role].element.join(" ") : probe} stays ${value || "unset"}, as in System`);
+          const what = `${one.name} (${scheme}): ${role} ${probe === "element" ? ROLES[role].element.join(" ") : probe}`;
+          if (value !== expected) failed.push(`${what} is ${value}, expected ${expected} (${ROLES[role].color})`);
+          else if (value === system.read[role][probe]) failed.push(`${what} stays ${value}, as in System`);
         }
       }
     }
@@ -1666,7 +1690,7 @@ await journey("console", SCRIPTED, "Themes: each theme repaints the window, card
   await untilHydrated(page);
   await choose(theme("System"));
   await choose(option("Color scheme", "Auto"));
-  if (failed.length > 0) throw new Error(`${failed.length} theme colors match System:\n${failed.join("\n")}`);
+  if (failed.length > 0) throw new Error(`${failed.length} theme colors wrong:\n${failed.join("\n")}`);
   return { themes: themes.length, schemes: 2, roles: Object.keys(ROLES).length, seen };
 });
 

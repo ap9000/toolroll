@@ -1042,7 +1042,8 @@ details.result-request-open > summary::marker { content: ""; }
 .kbd-help kbd { font-family: var(--so-font-mono); font-size: .75rem; background: var(--tr-surface-raised); border-radius: .3rem; padding: .05rem .35rem; }
 @media (max-width: 760px) { .kbd-help { top: auto; bottom: 0; left: 0; right: 0; transform: none; width: auto; border-radius: 10px 10px 0 0; padding-bottom: calc(1rem + env(safe-area-inset-bottom, 0rem)); } }
 
-/* Opaque work surfaces only. The window and its controls keep their system colors. */
+/* Opaque work surfaces take the theme's content color. The window, cards, text and borders take its derived colors
+   through the --tr and --so tokens (themes.css); controls keep their system tint rules. */
 :root:not([data-theme="system"])[data-theme] :is(.so-conversation,.so-thread,.approval-editor textarea,textarea[name="plan-document"],.recipe-editor textarea,.fl-canvas .fl-vp,.so-ba-lightbox-canvas,.so-workspace pre) {
   background-color: var(--tr-surface-content);
 }
