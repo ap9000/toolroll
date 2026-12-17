@@ -118,6 +118,7 @@ import { admitTrialRun, bumpModelsGeneration, forgetProjectRoutes, liveEarnedRul
  * nobody has designed yet is a column that will be wrong when they do.
  */
 
+import { AsyncResource } from "node:async_hooks";
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, statSync, unlinkSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -1500,6 +1501,27 @@ export function databasePath(env: Record<string, string | undefined>, home: stri
   return namedPath(configBase(env, home), ["orders.db"]);
 }
 
+export type WalCheckpointInfo = { reason: "quiet" | "frame-cap" | "age-cap" | "close"; busy: number; log: number; checkpointed: number };
+
+export type WalCheckpointOptions = {
+  /** Quiet window after the last committed write before running PRAGMA wal_checkpoint(PASSIVE). Default: 2,000 ms. */
+  quietMs?: number;
+  /** Hard cap on uncheckpointed WAL frames (or committed write units during WAL reuse) before a synchronous PASSIVE checkpoint. Default: 1,000. */
+  maxFrames?: number;
+  /** Hard cap on time since the first uncheckpointed write before a synchronous PASSIVE checkpoint. Default: 5,000 ms. */
+  maxAgeMs?: number;
+  /** Monotonic millisecond clock (test seam). */
+  clock?: () => number;
+  /** Observer invoked after each PASSIVE checkpoint attempt (test seam). */
+  onCheckpoint?: (info: WalCheckpointInfo) => void;
+};
+
+/** Batched WAL checkpoint defaults for writable file-backed Store connections: avoid synchronous per-commit
+ * autocheckpoint stalls during streaming writes while keeping WAL growth strictly bounded even if timers never fire. */
+export const WAL_CHECKPOINT_QUIET_MS = 2_000;
+export const WAL_CHECKPOINT_MAX_FRAMES = 1_000;
+export const WAL_CHECKPOINT_MAX_AGE_MS = 5_000;
+
 export type OpenOptions = {
   /** Substituted in tests; production opens node:sqlite itself. */
   connect?: (file: string) => Database;
@@ -1508,6 +1530,8 @@ export type OpenOptions = {
   createdBy?: "laptop";
   /** Test seam only: told after each migration step (V191_STEPS..V196_STEPS); a throw stops the open there, as a crash would. */
   migrationStep?: (step: MigrationStep) => void;
+  /** Optional overrides for batched WAL checkpointing on writable file-backed WAL connections. */
+  walCheckpoint?: WalCheckpointOptions;
 };
 
 /** Every connection's wait at SQLite's lock boundary, in milliseconds. */
@@ -1657,7 +1681,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   if (read === null) {
     createBaseline(db, file, options.createdBy);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
-    return new Store(db);
+    return new Store(db, { walCheckpoint: options.walCheckpoint, walInitialDirty: true });
   }
   // Core history checks (v190..v193): never recreate dropped core tables empty.
   const requiredTables: [readonly string[], string][] = [
@@ -1682,7 +1706,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     removeImportedPiSidecar(db, file);
-    return new Store(db);
+    return new Store(db, { walCheckpoint: options.walCheckpoint });
   }
   // Existing v190..v195 (or interrupted -190..-195): verify v187..v190 shapes, then stamp -preflight and run v191..v196.
   const preProblem = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db);
@@ -1758,7 +1782,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
   // Only now, with v196 committed, may the Pi side file go (importPiThreads read it inside the migration).
   removeImportedPiSidecar(db, file);
-  return new Store(db);
+  return new Store(db, { walCheckpoint: options.walCheckpoint, walInitialDirty: true });
 }
 
 /** The refusal for a schema older than v190: words a person can act on, before anything is altered. */
@@ -1927,7 +1951,7 @@ export function openStoreNoMigrate(file: string, options: OpenOptions = {},): { 
       seen === null ? "it carries no schema version" : seen < 0 ? `a migration is mid-flight (epoch ${-seen})` : `it is schema v${seen} and this build speaks v${SCHEMA_VERSION}`;
     return { ok: false, reason: "version", message: `${file}: ${said} — open it with the CLI or console first` };
   }
-  return { ok: true, store: new Store(db) };
+  return { ok: true, store: new Store(db, { walCheckpoint: options.walCheckpoint }) };
 }
 
 /** The bounded review-retry law (v50): a source run takes at most this
@@ -2059,7 +2083,7 @@ export function openStoreReadOnly(file: string): Store | null {
       db.close();
       return null;
     }
-    return new Store(db);
+    return new Store(db, { readOnly: true });
   } catch {
     db?.close();
     return null;
@@ -2086,6 +2110,320 @@ function defaultConnect(file: string): Database {
   return new DatabaseSync(file);
 }
 
+const WAL_WRITE_VERB = /^(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|VACUUM)\b/i;
+const WAL_TEMP_ONLY_VERB = /^(?:CREATE\s+TEMP(?:ORARY)?\b|(?:INSERT\s+(?:OR\s+\w+\s+)?INTO|DELETE\s+FROM|UPDATE(?:\s+OR\s+\w+)?|DROP\s+TABLE(?:\s+IF\s+EXISTS)?)\s+temp\.)/i;
+const WAL_COMMIT_SQL = /^(?:\s|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*(?:COMMIT|END|RELEASE)\b/i;
+const WAL_ROLLBACK_ONLY_SQL = /^(?:\s|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*ROLLBACK\b(?!\s+(?:TRANSACTION\s+)?TO\b)/i;
+
+/** Strip leading comments/whitespace and any `WITH ...` CTE prelude so `WITH ... SELECT ... 'update'` is never mistaken for a write. */
+function walLeadingStatement(sql: string): string {
+  const text = sql.replace(/^(?:\s|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)+/, "");
+  if (!/^WITH\b/i.test(text)) return text;
+  let depth = 0;
+  let quote: string | null = null;
+  let sawParen = false;
+  for (let i = 4; i < text.length; i++) {
+    const c = text[i]!;
+    if (quote !== null) { if (c === quote) quote = null; continue; }
+    if (c === "'" || c === '"' || c === "`") { quote = c; continue; }
+    if (c === "-" && text[i + 1] === "-") { const nl = text.indexOf("\n", i + 2); if (nl < 0) return ""; i = nl; continue; }
+    if (c === "/" && text[i + 1] === "*") { const end = text.indexOf("*/", i + 2); if (end < 0) return ""; i = end + 1; continue; }
+    if (c === "(") { depth++; sawParen = true; continue; }
+    if (c === ")") { if (depth > 0) depth--; continue; }
+    if (depth === 0 && sawParen && /[A-Za-z]/.test(c)) {
+      const rest = text.slice(i);
+      if (/^(?:SELECT|INSERT|UPDATE|DELETE|REPLACE|VALUES)\b/i.test(rest)) return rest;
+    }
+  }
+  return text;
+}
+
+function isWalWriteStatement(sql: string): boolean {
+  const body = walLeadingStatement(sql);
+  return WAL_WRITE_VERB.test(body) && !WAL_TEMP_ONLY_VERB.test(body);
+}
+
+/**
+ * Batched WAL checkpointer for one writable file-backed Store connection.
+ *
+ * SQLite's default synchronous `wal_autocheckpoint` (1,000 pages) runs a full checkpoint inside whichever COMMIT
+ * crosses page 1,000 — stalling streaming writes on the Node event loop. Store disables `wal_autocheckpoint` on
+ * writable WAL connections and delegates checkpointing here:
+ * - While writes are active, a quiet-window timer (~2 s) debounces `PRAGMA wal_checkpoint(PASSIVE)` until streaming pauses.
+ * - Hard caps (1,000 uncheckpointed frames OR 5 s since the first dirty write) trigger `PRAGMA wal_checkpoint(PASSIVE)`
+ *   synchronously right after the commit that hits the cap, so the WAL stays bounded even if the event loop never yields
+ *   to timers.
+ * - `close()` cancels any pending timer and runs a final `PRAGMA wal_checkpoint(PASSIVE)` if writes occurred.
+ * - Runs on the raw underlying Database (below `instrumentDatabase` and `trackWorkspaceWrites`) and inside an
+ *   `AsyncResource` captured at Store creation, so background checkpoints never invalidate `work-reads.ts` caches or
+ *   leak into request SQL tallies. Safe alongside `toolroll-engine`'s own checkpointer because PASSIVE is non-blocking.
+ */
+class WalCheckpointer {
+  private readonly db: Database;
+  private readonly native: Database & { isTransaction?: unknown; isOpen?: unknown };
+  private readonly walPath: string;
+  private readonly frameBytes: number;
+  private readonly quietMs: number;
+  private readonly maxFrames: number;
+  private readonly maxAgeMs: number;
+  private readonly clock: () => number;
+  private readonly onCheckpoint?: WalCheckpointOptions["onCheckpoint"];
+  private readonly asyncScope = new AsyncResource("store-wal-checkpoint");
+  private checkpointStmt: Statement | null = null;
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private dirty = false;
+  private firstDirtyAt: number | null = null;
+  private dirtyWriteUnits = 0;
+  private baselineWalBytes = 0;
+  private pinnedBaselineFrames = 0;
+  private closed = false;
+
+  constructor(db: Database, dbFile: string, pageSize: number, options: WalCheckpointOptions = {}, initialDirty = false) {
+    this.db = db;
+    this.native = db as Database & { isTransaction?: unknown; isOpen?: unknown };
+    this.walPath = `${dbFile}-wal`;
+    this.frameBytes = Math.max(512, pageSize) + 24;
+    this.quietMs = Math.max(1, options.quietMs ?? WAL_CHECKPOINT_QUIET_MS);
+    this.maxFrames = Math.max(1, options.maxFrames ?? WAL_CHECKPOINT_MAX_FRAMES);
+    this.maxAgeMs = Math.max(1, options.maxAgeMs ?? WAL_CHECKPOINT_MAX_AGE_MS);
+    this.clock = options.clock ?? (() => performance.now());
+    this.onCheckpoint = options.onCheckpoint;
+    this.baselineWalBytes = this.walBytes();
+    if (initialDirty) {
+      this.dirty = true;
+      this.firstDirtyAt = this.clock();
+      this.armQuietTimer();
+    }
+  }
+
+  private walBytes(): number {
+    try { return statSync(this.walPath).size; } catch { return 0; }
+  }
+
+  private handleClosed(): boolean {
+    if (this.native.isOpen !== false) return false;
+    this.closed = true;
+    this.dirty = false;
+    this.checkpointStmt = null;
+    if (this.timer !== null) { clearTimeout(this.timer); this.timer = null; }
+    return true;
+  }
+
+  onCommit(writeUnits = 1): void {
+    if (this.closed || this.handleClosed()) return;
+    const now = this.clock();
+    const bytes = this.walBytes();
+    if (bytes < this.baselineWalBytes) {
+      this.baselineWalBytes = bytes;
+      this.pinnedBaselineFrames = 0;
+    }
+    if (!this.dirty) {
+      this.dirty = true;
+      this.firstDirtyAt = now;
+      this.dirtyWriteUnits = 0;
+    }
+    this.dirtyWriteUnits += Math.max(1, writeUnits);
+
+    // Hard cap 1 (frames): once `-wal` grows past its post-checkpoint size, every frame from 0 to EOF is live in the
+    // current WAL cycle (`totalFileFrames`), minus any frames pinned by a reader at the last PASSIVE attempt. During
+    // in-place WAL reuse (`bytes === baselineWalBytes`), `dirtyWriteUnits` bounds uncheckpointed writes.
+    const totalFileFrames = bytes > 32 ? Math.floor((bytes - 32) / this.frameBytes) : 0;
+    const liveFrames = bytes > this.baselineWalBytes
+      ? Math.max(0, totalFileFrames - this.pinnedBaselineFrames)
+      : this.dirtyWriteUnits;
+    if (liveFrames >= this.maxFrames || this.dirtyWriteUnits >= this.maxFrames) {
+      this.checkpointNow("frame-cap");
+      return;
+    }
+
+    // Hard cap 2 (age): sustained streaming writes that keep resetting the quiet timer still checkpoint at maxAgeMs.
+    if (this.firstDirtyAt !== null && now - this.firstDirtyAt >= this.maxAgeMs) {
+      this.checkpointNow("age-cap");
+      return;
+    }
+
+    this.armQuietTimer();
+  }
+
+  private armQuietTimer(): void {
+    if (this.closed || this.handleClosed()) return;
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = setTimeout(() => {
+      this.timer = null;
+      this.asyncScope.runInAsyncScope(() => {
+        if (this.closed || !this.dirty || this.handleClosed()) return;
+        if (this.native.isTransaction === true) { this.armQuietTimer(); return; }
+        this.checkpointNow("quiet");
+      });
+    }, this.quietMs);
+    this.timer.unref?.();
+  }
+
+  private checkpointNow(reason: WalCheckpointInfo["reason"]): void {
+    if (this.timer !== null) { clearTimeout(this.timer); this.timer = null; }
+    if (this.closed && reason !== "close") return;
+    if (this.handleClosed()) return;
+    if (this.native.isTransaction === true && reason !== "close") { this.armQuietTimer(); return; }
+    let busy = 0, log = 0, checkpointed = 0;
+    try {
+      const stmt = (this.checkpointStmt ??= this.db.prepare("PRAGMA wal_checkpoint(PASSIVE)"));
+      const row = stmt.get() as Record<string, unknown> | undefined;
+      busy = Number(row?.["busy"] ?? 0);
+      log = Number(row?.["log"] ?? 0);
+      checkpointed = Number(row?.["checkpointed"] ?? 0);
+    } catch (error) {
+      if (this.handleClosed() || /not open|closed/i.test(error instanceof Error ? error.message : String(error))) {
+        this.closed = true;
+        this.dirty = false;
+        this.checkpointStmt = null;
+        return;
+      }
+      if (reason !== "close") {
+        this.dirtyWriteUnits = 0;
+        this.firstDirtyAt = this.clock();
+        this.baselineWalBytes = this.walBytes();
+        this.armQuietTimer();
+      }
+      return;
+    }
+    this.onCheckpoint?.({ reason, busy, log, checkpointed });
+    const bytesAfter = this.walBytes();
+    const totalAfter = bytesAfter > 32 ? Math.floor((bytesAfter - 32) / this.frameBytes) : 0;
+    const fullyCheckpointed = busy === 0 && checkpointed >= log;
+    this.baselineWalBytes = bytesAfter;
+    this.dirtyWriteUnits = 0;
+    if (fullyCheckpointed || reason === "close") {
+      this.pinnedBaselineFrames = 0;
+      this.dirty = false;
+      this.firstDirtyAt = null;
+    } else {
+      // A concurrent reader pinned the WAL: record the pinned watermark so subsequent writes don't spin-retry PASSIVE
+      // on every commit, and re-arm the quiet timer so the remainder checkpoints once the reader finishes.
+      this.pinnedBaselineFrames = totalAfter;
+      this.dirty = true;
+      this.firstDirtyAt = this.clock();
+      this.armQuietTimer();
+    }
+  }
+
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.timer !== null) { clearTimeout(this.timer); this.timer = null; }
+    if (this.dirty) this.checkpointNow("close");
+    this.checkpointStmt = null;
+  }
+}
+
+function walPassThrough<T extends object>(native: T, methods: T): T {
+  return new Proxy(methods, {
+    get(target, property) {
+      if (Object.hasOwn(target, property)) return Reflect.get(target, property);
+      const value: unknown = Reflect.get(native, property, native);
+      return typeof value === "function" ? value.bind(native) : value;
+    },
+    has: (target, property) => Reflect.has(target, property) || Reflect.has(native, property),
+    getPrototypeOf: () => Object.getPrototypeOf(native),
+  });
+}
+
+/** Observe committed main-database writes on a raw connection with zero extra SQL statements on reads or writes. */
+function trackWalWrites(db: Database, checkpointer: WalCheckpointer): Database {
+  const native = db as Database & { isTransaction?: unknown };
+  const inTransaction = (): boolean => native.isTransaction === true;
+  let txnDirty = false;
+  let txnUnits = 0;
+  const noteWrite = (units: number): void => {
+    const count = Math.max(1, units);
+    if (inTransaction()) {
+      txnDirty = true;
+      txnUnits += count;
+    } else {
+      checkpointer.onCommit(count);
+    }
+  };
+  const flushIfCommitted = (): void => {
+    if (!inTransaction() && txnDirty) {
+      const units = txnUnits;
+      txnDirty = false;
+      txnUnits = 0;
+      checkpointer.onCommit(units);
+    }
+  };
+  const methods: Database = {
+    exec(sql: string) {
+      const isWrite = isWalWriteStatement(sql);
+      const isMulti = /;\s*\S/.test(sql.replace(/^(?:\s|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)+/, ""));
+      db.exec(sql);
+      if (isMulti) {
+        // Multi-statement script: may contain writes, BEGIN, COMMIT, or ROLLBACK.
+        if (isWrite || /\b(?:INSERT|UPDATE|DELETE|REPLACE|CREATE|DROP|ALTER|VACUUM)\b/i.test(sql)) {
+          if (inTransaction()) { txnDirty = true; txnUnits += 1; }
+          else { const units = txnUnits + 1; txnDirty = false; txnUnits = 0; checkpointer.onCommit(units); }
+        } else if (!inTransaction() && txnDirty && !WAL_ROLLBACK_ONLY_SQL.test(sql)) {
+          flushIfCommitted();
+        }
+        return;
+      }
+      if (WAL_ROLLBACK_ONLY_SQL.test(sql)) {
+        if (!inTransaction()) { txnDirty = false; txnUnits = 0; }
+        return;
+      }
+      if (WAL_COMMIT_SQL.test(sql)) { flushIfCommitted(); return; }
+      if (isWrite) noteWrite(1);
+    },
+    prepare(sql: string): Statement {
+      const statement = db.prepare(sql);
+      const isWrite = isWalWriteStatement(sql);
+      const isCommit = !isWrite && WAL_COMMIT_SQL.test(sql);
+      const isRollback = !isWrite && WAL_ROLLBACK_ONLY_SQL.test(sql);
+      if (!isWrite && !isCommit && !isRollback) return statement;
+      const wrapped: Statement = {
+        run: (...params: unknown[]) => {
+          const res = statement.run(...params);
+          if (isRollback) { if (!inTransaction()) { txnDirty = false; txnUnits = 0; } }
+          else if (isCommit) flushIfCommitted();
+          else if (isWrite) {
+            const changes = Number(res.changes ?? 0);
+            if (changes > 0 || /^(?:\s|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*(?:CREATE|DROP|ALTER|VACUUM)\b/i.test(sql)) {
+              // 1 unit per single-row write; bulk writes count ~1 unit per 16 rows so reused WAL files still respect the cap.
+              noteWrite(changes > 16 ? Math.ceil(changes / 16) : 1);
+            }
+          }
+          return res;
+        },
+        get: (...params: unknown[]) => {
+          const res = statement.get(...params);
+          if (isRollback) { if (!inTransaction()) { txnDirty = false; txnUnits = 0; } }
+          else if (isCommit) flushIfCommitted();
+          else if (isWrite) noteWrite(1);
+          return res;
+        },
+        all: (...params: unknown[]) => {
+          const res = statement.all(...params);
+          if (isRollback) { if (!inTransaction()) { txnDirty = false; txnUnits = 0; } }
+          else if (isCommit) flushIfCommitted();
+          else if (isWrite) noteWrite(Math.max(1, res.length > 16 ? Math.ceil(res.length / 16) : 1));
+          return res;
+        },
+      };
+      const withIterate = statement as Statement & { iterate?: (...params: unknown[]) => unknown };
+      if (typeof withIterate.iterate === "function") {
+        Object.assign(wrapped, {
+          iterate: (...params: unknown[]) => {
+            const iter = withIterate.iterate!(...params);
+            if (isWrite) noteWrite(1);
+            return iter;
+          },
+        });
+      }
+      return walPassThrough(statement, wrapped);
+    },
+    close() { db.close(); },
+  };
+  return walPassThrough(db, methods);
+}
+
 /** A proved review binding changed; database/runtime errors keep their own category. */
 export class ReviewBindingError extends Error {
   constructor(message: string) { super(message); this.name = "ReviewBindingError"; }
@@ -2099,9 +2437,10 @@ export class Store {
   workerShutdown?: { handoff: boolean; hardAt?: number };
   readonly telemetry: ServerTelemetry;
   private readonly db: Database;
+  private readonly walCheckpointer: WalCheckpointer | null;
   private readonly cachedDatabaseFile: string | null;
   readonly openedFileIdentity: string | null;
-  constructor(db: Database) {
+  constructor(db: Database, options: { readOnly?: boolean; walCheckpoint?: WalCheckpointOptions | undefined; walInitialDirty?: boolean } = {}) {
     this.telemetry = new ServerTelemetry();
     if ("function" in db && typeof db.function === "function") db.function("chat_microusd", chatMicrousd);
     // Every connection's settings (db-tuning.ts), before anything runs on it.
@@ -2112,9 +2451,22 @@ export class Store {
     const mainFile = mainDb === undefined ? "" : String(mainDb["file"] ?? "");
     this.cachedDatabaseFile = mainFile === "" ? null : mainFile;
     this.openedFileIdentity = this.fileIdentity();
+    let checkpointer: WalCheckpointer | null = null;
+    if (this.cachedDatabaseFile !== null && options.readOnly !== true) {
+      try {
+        const mode = String((db.prepare("PRAGMA journal_mode").get() as Record<string, unknown> | undefined)?.["journal_mode"] ?? "").toLowerCase();
+        if (mode === "wal") {
+          db.exec("PRAGMA wal_autocheckpoint = 0");
+          const pageSize = Number((db.prepare("PRAGMA page_size").get() as Record<string, unknown> | undefined)?.["page_size"] ?? 4096) || 4096;
+          checkpointer = new WalCheckpointer(db, this.cachedDatabaseFile, pageSize, options.walCheckpoint, options.walInitialDirty === true);
+        }
+      } catch { /* in-memory, mock, or non-WAL connection */ }
+    }
+    this.walCheckpointer = checkpointer;
     // Outside in: telemetry (with the connection's statement cache), then the workspace revision (one bump per
-    // committed meaningful write), then SQLite.
-    this.db = instrumentDatabase(trackWorkspaceWrites(db), this.telemetry, { cacheStatements: true });
+    // committed meaningful write), then WAL write tracking (batched PASSIVE checkpointing), then SQLite.
+    const walTracked = checkpointer === null ? db : trackWalWrites(db, checkpointer);
+    this.db = instrumentDatabase(trackWorkspaceWrites(walTracked), this.telemetry, { cacheStatements: true });
     // And on each instance: the sealed methods as its own locked properties, so nothing shadows one later.
     lockStoreMoneyMethods(this);
     // This machine's recorded names (v150), for the custody checks that hold no store (machine-identity.ts).
@@ -2146,7 +2498,12 @@ export class Store {
 
   private closed = false;
   get isClosed(): boolean { return this.closed; }
-  close(): void { this.db.close(); this.closed = true; }
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.walCheckpointer?.close();
+    this.db.close();
+  }
 
   /** The digest of the sealing key Toolroll made for its tool secrets; null before it made one (or in an older database). */
   toolSecretKeyDigest(): string | null { if (!tableExists(this.db, "tool_secret_key")) return null; return this.mapOne("SELECT digest FROM tool_secret_key WHERE id = 1", (row) => String(row["digest"])); }
