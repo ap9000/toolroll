@@ -41,6 +41,7 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
   It now waits for your "Looks right".
 - **"Update and check again" no longer asks you to approve the same plan twice.** The follow-up forgot how big the task was, so its
   terms looked new. It also kept a large task's follow-up from getting the same effort.
+- **Resume is a real button on a stopped build.** It was hidden behind "Preserved work and resume" and looked like plain text.
 - **A task that waited for another one stops saying "Blocked by" once that one lands.**
 - **In Fast mode, work waiting for another task starts when you land it.** It used to wait until the landing was also pushed to the project's
   remote, and never started in a project without one.

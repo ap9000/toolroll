@@ -48,7 +48,7 @@ describe("the exact-run control on the console (v52)", () => {
   const page = async (cookie: string, path: string): Promise<string> => nativePage(await (await fetch(url(path), { headers: { cookie } })).text());
   const post = (cookie: string, path: string, fields: Record<string, string>) =>
     w.postForm(path, cookie, fields);
-  const controlOf = (html: string): string => /<section class="card task-control" id="task-control"(.*?)<\/section>/s.exec(html)?.[0] ?? "";
+  const controlOf = (html: string): string => /<section class="card task-control so-native-region" id="task-control"(.*?)<\/section>/s.exec(html)?.[0] ?? "";
 
   const seed = (id: string, repo = resolve("/repo/main")): number => {
     store.createTask({ id, title: `Harden ${id}` }, T0);

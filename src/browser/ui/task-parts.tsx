@@ -339,7 +339,7 @@ export function TaskControlCard({ data, className }: { data: BrowserTaskControl;
 
   let body: ReactElement;
   if (control.kind === "stop" && surface === "chat") {
-    body = <section className={cn("card task-control", className)} id="task-control" data-task-control="stop" data-control-run={control.run}>
+    body = <section className={cn("card task-control so-native-region", className)} id="task-control" data-task-control="stop" data-control-run={control.run}>
       <details className="chat-stop-confirm">
         <summary>Stop task</summary>
         <p>{taskId} · {roleLabel} #{control.run}</p>
@@ -352,7 +352,7 @@ export function TaskControlCard({ data, className }: { data: BrowserTaskControl;
       </details>
     </section>;
   } else if (control.kind === "stop") {
-    body = <section className={cn("card task-control", className)} id="task-control" data-task-control="stop" data-control-run={control.run} aria-label="stop this attempt">
+    body = <section className={cn("card task-control so-native-region", className)} id="task-control" data-task-control="stop" data-control-run={control.run} aria-label="stop this attempt">
       <div className="task-control-copy">
         <details>
           <summary>Stop details · {roleLabel} #{control.run}</summary>
@@ -369,7 +369,7 @@ export function TaskControlCard({ data, className }: { data: BrowserTaskControl;
         : <button type="button" className="danger task-control-button" disabled>Stop</button>)}
     </section>;
   } else if (control.kind === "stopping") {
-    body = <section className={cn("card task-control", className)} id="task-control" data-task-control="stopping" data-control-run={control.run} aria-label="stopping this attempt" aria-busy="true">
+    body = <section className={cn("card task-control so-native-region", className)} id="task-control" data-task-control="stopping" data-control-run={control.run} aria-label="stopping this attempt" aria-busy="true">
       <div className="task-control-copy">
         <span className="eyebrow">stop requested</span>
         <strong><span className="live-dot" aria-hidden="true" />Stopping {roleLabel} #{control.run}…</strong>
@@ -384,7 +384,7 @@ export function TaskControlCard({ data, className }: { data: BrowserTaskControl;
     </section>;
   } else if (control.kind === "paused") {
     const settled = control.stop.settledAt === null ? null : <Fragment> · settled <WhenTime iso={control.stop.settledAt} /> ({control.stop.settlement ?? "?"})</Fragment>;
-    body = <section className={cn("card task-control", className)} id="task-control" data-task-control="paused" data-control-run={control.run} aria-label="paused attempt">
+    body = <section className={cn("card task-control so-native-region", className)} id="task-control" data-task-control="paused" data-control-run={control.run} aria-label="paused attempt">
       <div className="task-control-copy">
         <span className="eyebrow">paused</span>
         <strong>This {roleLabel} was paused</strong>
@@ -410,7 +410,7 @@ export function TaskControlCard({ data, className }: { data: BrowserTaskControl;
         : <button type="button" className="task-control-button" disabled>Resume</button>}
     </section>;
   } else {
-    body = <details className={cn("card task-control", className)} id="task-control" data-task-control="review-stopped">
+    body = <details className={cn("card task-control so-native-region", className)} id="task-control" data-task-control="review-stopped">
       <summary>Previous assessment stopped</summary>
       <p>Build #{control.run} was stopped by {control.stop.requestedBy}. The saved result is unchanged.</p>
     </details>;
@@ -418,7 +418,7 @@ export function TaskControlCard({ data, className }: { data: BrowserTaskControl;
 
   if (folded) {
     return <details id="task-control-details" className={className}>
-      <summary>{control.kind === "paused" ? "Preserved work and resume" : "Stop details"}</summary>
+      <summary>Stop details</summary>
       {body}
     </details>;
   }

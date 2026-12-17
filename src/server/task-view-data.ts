@@ -544,7 +544,8 @@ export function taskControlData(
     surface,
     inert,
     stopElsewhere,
-    folded: control.kind === "paused" || control.kind === "review-stopped" || control.kind === "stopping",
+    // A paused build needs its Resume: shown, never behind a fold.
+    folded: control.kind === "review-stopped" || control.kind === "stopping",
     control,
     livePause,
   };
