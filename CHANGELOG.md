@@ -37,7 +37,9 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
   counted as an unexplained change, and every try failed.
 - **An update that needs no edits finishes like any other build.** It was marked as "nothing built", so it wasn't reviewed and
   never finished by itself.
-- **Work waiting for another task starts when you land it.** It used to wait until the landing was also pushed to the project's
+- **A result that finished by itself no longer says "You check 1".** The review had already confirmed it. A task that waited for
+  another one also stops saying "Blocked by" once that one lands.
+- **In Fast mode, work waiting for another task starts when you land it.** It used to wait until the landing was also pushed to the project's
   remote, and never started in a project without one.
 - **A failed check shows its real error.** It often showed one of npm's warnings instead.
 - **Work that fell behind main can be updated in one tap,** on the web and iPhone. It used to offer Land it and then refuse.

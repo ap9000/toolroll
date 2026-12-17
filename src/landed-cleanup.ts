@@ -34,7 +34,7 @@ import { commitObserved, OBSERVE_ROUNDS } from "./sweep-gate.js";
 import { WORKSPACE_REVISION_KEY } from "./workspace-revision.js";
 import { CheckoutBusy, withCheckoutLock } from "./git-views.js";
 import { holdLanding } from "./landing-holds.js";
-import { handoffsOf, landingOf } from "./local-landing.js";
+import { landingOf } from "./local-landing.js";
 import { wholeChangeBaseOf } from "./task-base.js";
 import { hasFollowUpParentWaiter } from "./follow-up-parent.js";
 import { homedir } from "node:os";
@@ -161,15 +161,15 @@ export async function remoteLandedProof(remote: () => Promise<RemoteMainRead>, r
   return workIn((_cwd, args) => read.remote.git(args), "", head, read.remote.main, true);
 }
 
-/** The commit a person's Land made of this exact result (local-landing.ts) and the branch it is for: landed in place, or
- * handed over for them to bring in. Toolroll's own record, which no build can write; null when none, or it was undone. */
+/** The commit a person's Land made of this exact result (local-landing.ts) and its branch: Toolroll's own record of a
+ * landing it made, or of one handed over that the person then confirmed. No build can write it, so a kept commit that
+ * merely turns up in the local branch is not one. Null when there is none, or it was undone. */
 function landedHereAs(store: Store, taskRef: number, run: number, head: string | null): { ref: string; commit: string } | null {
   const task = store.refById(taskRef);
   const root = task === null ? null : store.taskFamilyOf(task.externalId, null, true)?.root.id ?? null;
   if (task === null || task.repo === null || root === null) return null;
   const landing = landingOf(store, root);
-  if (landing !== null) return !landing.undone && landing.intent.run === run && landing.intent.candidate === head ? landing.intent : null;
-  return handoffsOf(store, task.repo, root).find(one => one.run === run && one.candidate === head) ?? null;
+  return landing !== null && !landing.undone && landing.intent.run === run && landing.intent.candidate === head ? landing.intent : null;
 }
 
 /** That landing, once its commit is in its branch. Trusted like a merge, so what waits for it starts without a push. */

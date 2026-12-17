@@ -1062,7 +1062,7 @@ export function resultPanelData(detail: ResultDetail, o: ResultPanelOptions): Br
   }
   if (detail.ciFailing && publication !== null && taskStatus === null) attention.push(`CI is failing on PR #${publication.prNumber} at the last check.`);
 
-  const personChecks = proof === null || proof.accepted !== null || detail.landed === true || (detail.assignment?.state === "complete" && detail.assignment.completion?.person !== undefined)
+  const personChecks = proof === null || proof.accepted !== null || detail.landed === true || (detail.assignment?.state === "complete" && (detail.assignment.completion?.person !== undefined || detail.assignment.completion?.automatic === true))
     ? []
     : [
         ...proof.matrix.filter(row => row.state === "manual-review").map(row => personCheckWords(row.statement)),

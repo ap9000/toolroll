@@ -19,6 +19,7 @@ import { hardenedGit } from "./teardown-git.js";
 import { mergeChecklistOf } from "./merge-checklist.js";
 import { stepCardsOf } from "./engine-reads.js";
 import type { Runner } from "./builder.js";
+import { setOwnerMode } from "./owner-mode.js";
 import { AGENT_SAID, OK, concludeDone, registerRunner } from "../test/tick-kit.js";
 import { termsArgs } from "../test/approval-terms.js";
 
@@ -211,16 +212,22 @@ describe("work behind main gets a working way forward", () => {
     const built = await headOf(revision);
     expect(built, JSON.stringify(built)).toMatchObject({ outcome: "built", committed: true, headRevision: built.baseRevision });
     await complete(revision, later(7));
-    expect(await land(revision, later(8))).toBeNull();
-    expect(await git(["show", "main:a.txt"])).toBe("t-a was here");
-    expect(await git(["show", "main:b.txt"])).toBe("t-b was here");
 
-    // Work waiting for it to land starts again by itself, though this project has no remote to push to.
+    // Work waits for it, in a project with no remote to push to. In Fast mode, landing it is enough.
     await file("t-c");
     const waits = () => { const store = openStore(db); try { return !taskVersionLanded(store, "t-b"); } finally { store.close(); } };
-    { const store = openStore(db); try { store.handle.prepare("INSERT INTO task_edge (blocked, blocker, until_landed) VALUES ('t-c', ?, 1)").run(revision); } finally { store.close(); } }
+    { const store = openStore(db); try {
+      store.handle.prepare("INSERT INTO task_edge (blocked, blocker, until_landed) VALUES ('t-c', ?, 1)").run(revision);
+      setOwnerMode(store, "fast", "alex", later(8));
+    } finally { store.close(); } }
+    const reconcile = (now: Date) => run(["reconcile", "--runner", "builder-1", "--token", runner, "--repo", repo, "--pool", pool, "--json"], now);
+    await reconcile(later(8));
     expect(waits()).toBe(true);
-    await run(["reconcile", "--runner", "builder-1", "--token", runner, "--repo", repo, "--pool", pool, "--json"], later(9));
+    expect(await run(["task", "land", revision, "--into", "main", "--json"], later(9)), said()).toBe(EXIT.ok);
+    expect(await run(["task", "land", revision, "--into", "main", "--yes", "--key", payload().plan.key as string, ...as(), "--json"], later(9)), said()).toBe(EXIT.ok);
+    expect(await git(["show", "main:a.txt"])).toBe("t-a was here");
+    expect(await git(["show", "main:b.txt"])).toBe("t-b was here");
+    await reconcile(later(10));
     expect(waits(), said()).toBe(false);
   });
 
