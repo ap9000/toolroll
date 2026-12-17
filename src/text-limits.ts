@@ -129,7 +129,8 @@ export const TEXT_LIMITS = {
   /** A parked decision (src/contracts/decision.ts): its recap and question, an option's id, label and consequence, and who it is for. */
   decisionRecap: 2_000,
   decisionQuestion: 2_000,
-  decisionOptionId: 40,
+  /** Room for `wait-for-<task-id>` on any task name; the phone answers with the same cap. */
+  decisionOptionId: 120,
   /** A decision's recommendation: an option's id, optionally followed by ": " and why. */
   decisionRecommendation: 500,
   decisionLabel: 120,

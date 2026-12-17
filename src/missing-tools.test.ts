@@ -7,6 +7,7 @@ import { INSTALLABLE_TOOLS, installChosenTools, TOOL_INSTALL_ACTION } from "./mi
 import { parseAsked } from "./asked-question.js";
 import { openStore, type Decision, type Store } from "./store.js";
 
+const LONG = "add-a-cart-to-the-shop-page-an-add-button-on-each-produc-v2";
 const NOW = new Date("2026-12-16T12:00:00.000Z");
 const presented = (
   s: Pick<import("./store.js").Store, "routeAuthorityFor">,
@@ -26,7 +27,7 @@ const ask = (id: string) => JSON.stringify({ urgency: "blocking", recap: "The te
 test("an install option is always in Toolroll's own words, and only for a tool on its list", () => {
   const store = openStore(":memory:");
   store.createTask({ id: "t", title: "T" }, NOW);
-  store.createTask({ id: "cart", title: "Cart" }, NOW);
+  store.createTask({ id: LONG, title: "Cart" }, NOW);
   const asked = (id: string) => parseAsked(store, "t", ask(id));
   const read = asked("install-deno");
   if (!read.ok) throw Error("refused");
@@ -35,7 +36,7 @@ test("an install option is always in Toolroll's own words, and only for a tool o
   expect(read.decision.options[1]).toMatchObject({ id: "skip", label: "Leave the test out" });
   for (const id of ["install-evil", "install-constructor", "install-"]) expect(asked(id)).toMatchObject({ ok: false, problems: [{ reason: "unknown-tool" }] });
   // The other option Toolroll acts on: waiting for a real task, never an unknown one or itself.
-  expect(asked("wait-for-cart").ok).toBe(true);
+  expect(asked(`wait-for-${LONG}`).ok).toBe(true);
   for (const id of ["wait-for-nothing", "wait-for-t"]) expect(asked(id).ok).toBe(false);
   store.close();
   for (const one of Object.values(INSTALLABLE_TOOLS)) expect(one.formula).toMatch(/^[a-z][a-z0-9-]*(?:@[0-9]+)?$/);
