@@ -39,7 +39,7 @@ const savedLoginOf = state => existsSync(join(state, ".toolroll-secrets", "up-lo
  * real-model is scripted: it tests Toolroll's own behaviour with the model scripted. */
 const GROUPS = {
   watch: { journeys: 6, about: "Follow the current step and plan on a running build" },
-  console: { journeys: 16, about: "Sign-in and its hardening, sessions and tokens, approval rules and audit, monitoring, spend, the command line, putting old tasks away, projects and their network, knowledge, skills, tools, models, old routine links" },
+  console: { journeys: 17, about: "Sign-in and its hardening, sessions and tokens, approval rules and audit, monitoring, spend, the command line, putting old tasks away, projects and their network, knowledge, skills, tools, models, old routine links, every theme in light and dark" },
   pages: { journeys: 11, about: "Every main page on desktop and phone, settings, search, pages changing in place, a task with a question opened and answered in place and its result reviewed in place, identity provider, the demo and its scripted lead, the release approval sheet, a running release check, signing out" },
   task: { journeys: 5, about: "A task from an idea to an accepted result, then sent back twice; the same by keyboard alone" },
   builds: { journeys: 1, real: 1, about: "A build that asks a question" },
@@ -1599,6 +1599,76 @@ await journey("console", SCRIPTED, "Models: Check now reads the live model lists
 });
 
 // ------------------------------------------------------------------ old routine links, settings, search, signing out
+
+// Every named theme (design/themes/*.json) in light and dark repaints the window, the cards, the text and the borders,
+// not just the accent: each role's element on a real page, and its token in both the --tr and the --so layer, must read
+// differently from System in the same scheme. 0.9.183's themes changed little more than the accent on the web unnoticed.
+await journey("console", SCRIPTED, "Themes: each theme repaints the window, cards, text and borders in light and dark, not just the accent", [], async () => {
+  const themes = readdirSync(new URL("../design/themes/", import.meta.url)).filter(file => file.endsWith(".json")).sort()
+    .map(file => JSON.parse(readFileSync(new URL(`../design/themes/${file}`, import.meta.url), "utf8")).name);
+  if (themes.length !== 6) throw new Error(`expected the 6 themes in design/themes, found ${themes.length}: ${themes.join(", ")}`);
+  await watchHydration(page);
+  await page.goto(`${base}/settings/general#appearance`);
+  await untilHydrated(page);
+  const option = (group, name) => page.getByRole("group", { name: group, exact: true }).getByRole("button", { name, exact: true });
+  const theme = name => page.getByRole("radiogroup", { name: "Theme" }).getByRole("radio", { name, exact: true });
+  const choose = async control => {
+    const [saved] = await Promise.all([
+      page.waitForResponse(r => new URL(r.url()).pathname === "/settings/appearance" && r.request().method() === "POST"),
+      control.click(),
+    ]);
+    if (!saved.ok() || !(await saved.json()).saved) throw new Error("Appearance didn't save");
+  };
+  // Each role: the element a person sees, and the tokens that paint it in both layers.
+  const ROLES = {
+    window: { element: [".so-rail", "background-color"], tokens: ["--tr-surface-window", "--so-ground"] },
+    card: { element: [".so-main-column", "background-color"], tokens: ["--tr-surface-cell", "--so-paper"] },
+    text: { element: [".so-workspace", "color"], tokens: ["--tr-text-primary", "--so-ink"] },
+    border: { element: [".so-workspace-header", "border-bottom-color"], tokens: ["--tr-separator", "--so-line"] },
+  };
+  // Work is a page every fresh world has, with the rail, the main column and its header.
+  const sample = async () => {
+    await gotoSettled(page, `${base}/work`);
+    return page.evaluate(roles => Object.fromEntries(Object.entries(roles).map(([role, { element: [selector, prop], tokens }]) => {
+      const el = document.querySelector(selector);
+      const root = getComputedStyle(document.documentElement);
+      return [role, {
+        element: el ? getComputedStyle(el).getPropertyValue(prop) : `no ${selector}`,
+        ...Object.fromEntries(tokens.map(name => [name, root.getPropertyValue(name).trim()])),
+      }];
+    })), ROLES);
+  };
+  const failed = [], seen = {};
+  for (const scheme of ["Light", "Dark"]) {
+    await page.goto(`${base}/settings/general#appearance`);
+    await untilHydrated(page);
+    await choose(option("Color scheme", scheme));
+    await choose(theme("System"));
+    const system = await sample();
+    await shot(`theme-system-${scheme.toLowerCase()}`);
+    for (const [role, values] of Object.entries(system)) if (values.element.startsWith("no ")) throw new Error(`Work has ${values.element} to read the ${role} from`);
+    for (const name of themes) {
+      await page.goto(`${base}/settings/general#appearance`);
+      await untilHydrated(page);
+      await choose(theme(name));
+      const look = await page.locator("html").evaluate(el => [el.dataset.scheme, el.dataset.theme]);
+      const got = await sample();
+      seen[`${name} ${scheme}`] = got;
+      await shot(`theme-${name.toLowerCase().replace(/ /g, "-")}-${scheme.toLowerCase()}`);
+      for (const [role, values] of Object.entries(got)) {
+        for (const [probe, value] of Object.entries(values)) {
+          if (value === system[role][probe]) failed.push(`${name} (${scheme}, ${look.join("/")}): ${role} ${probe === "element" ? ROLES[role].element.join(" ") : probe} stays ${value || "unset"}, as in System`);
+        }
+      }
+    }
+  }
+  await page.goto(`${base}/settings/general#appearance`);
+  await untilHydrated(page);
+  await choose(theme("System"));
+  await choose(option("Color scheme", "Auto"));
+  if (failed.length > 0) throw new Error(`${failed.length} theme colors match System:\n${failed.join("\n")}`);
+  return { themes: themes.length, schemes: 2, roles: Object.keys(ROLES).length, seen };
+});
 
 await journey("console", SCRIPTED, "Scheduled work: an old link to routines lands on Flows, where schedules now live", [], async () => {
   await page.goto(`${base}/routines/1`);
