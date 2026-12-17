@@ -18808,6 +18808,11 @@ function createBuiltinReplacement(store: Store, input: { id: string; title: stri
         const placed = store.placeTask(ref, canonicalProject(input.repo) ?? resolve(input.repo));
         if (typeof placed === "object" && !placed.ok) throw new BuiltinReplacementRefused("scoped");
       }
+      // Work that waited on the old task waits on its replacement, never on a cancelled task forever.
+      for (const row of store.handle.prepare("SELECT blocked FROM task_edge WHERE blocker = ?").all(input.replaces)) {
+        const repointed = store.replaceEdge(String(row["blocked"]), input.replaces, task.id);
+        if (!repointed.ok) throw new BuiltinReplacementRefused(repointed.reason);
+      }
       const moved = store.setTaskState(input.replaces, "cancelled", input.now, {}, undefined, task.id);
       if (!moved.ok) throw new BuiltinReplacementRefused(moved.reason);
       return { ok: true as const, task };
