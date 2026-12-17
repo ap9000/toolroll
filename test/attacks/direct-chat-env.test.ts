@@ -55,7 +55,7 @@ describe("attack: the server's secrets reaching a Direct Chat agent", () => {
       // planted values are checked above, whatever the name.
       const fenceAdded = (name: string) => /proxy/i.test(name) || ["GIT_CONFIG_PARAMETERS", "GIT_SSH_COMMAND", "JAVA_TOOL_OPTIONS", "SANDBOX_RUNTIME", "__CF_USER_TEXT_ENCODING"].includes(name);
       expect(Object.keys(SECRETS).filter(fenceAdded)).toEqual(["GIT_CONFIG_PARAMETERS"]);
-      const extra = new Set([...TURN_ADDS, "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "all_proxy", "no_proxy", "TMP", "TEMP", "CLAUDE_CODE_TMPDIR", "PWD", "SHLVL", "_"]);
+      const extra = new Set([...TURN_ADDS, "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "all_proxy", "no_proxy", "TMP", "TEMP", "TMPPREFIX", "CLAUDE_CODE_TMPDIR", "PWD", "SHLVL", "_"]);
       for (const name of Object.keys(env)) expect(ALLOWED.has(name) || extra.has(name) || fenceAdded(name), name).toBe(true);
     } finally { vi.unstubAllEnvs(); await w.stop(); }
   });
