@@ -27,9 +27,10 @@ export type ReadJob =
   | { kind: 'lead-observations'; now: string; job: LeadObservationJob }
   | { kind: 'ledger-chain'; now: string; fileIdentity: string }
   | { kind: 'warm'; now: string };
+export type ReadLane = 'interactive' | 'background';
 export type ReadReply = { id: number; ok: true; value: unknown } | { id: number; ok: false; error: { name: string; message: string } };
 
-/** More queued reads than this fail at once instead of growing without bound. */
+/** More queued reads per lane than this fail at once instead of growing without bound. */
 const READ_QUEUE_MAX = 1_000;
 /** Exact-version completed read cache cap and TTL (short enough that relative-time words stay fresh). */
 const READ_CACHE_MAX = 64;
@@ -37,8 +38,10 @@ const READ_CACHE_TTL_MS = 1_000;
 /** Max age for coalescing concurrent identical reads onto an already-running worker job. */
 const INFLIGHT_COALESCE_MS = 250;
 
-type Pending = { id: number; job: ReadJob; resolve: (value: unknown) => void; reject: (error: Error) => void };
-type Slot = { worker: Worker; busy: Pending | null };
+type Pending = { id: number; job: ReadJob; lane: ReadLane; resolve: (value: unknown) => void; reject: (error: Error) => void };
+/** `dedicated`: reserved exclusively for interactive reads (page/thread opens) and startup warmup. Shared slots run
+ * background scans and also serve overflow interactive bursts when dedicated slots are busy. */
+type Slot = { worker: Worker; dedicated: boolean; busy: Pending | null };
 type CacheEntry = { value: unknown; dataVersion: number; at: number };
 type InflightEntry = { promise: Promise<unknown>; startedAt: number };
 
@@ -78,8 +81,11 @@ export class ReadQueueFull extends ReadExecutorError {}
 export class ReadExecutor {
   readonly #file: string;
   readonly #size: number;
+  readonly #interactiveReserved: number;
+  readonly #backgroundMax: number;
   readonly #slots: Slot[] = [];
-  readonly #queue: Pending[] = [];
+  readonly #interactiveQueue: Pending[] = [];
+  readonly #backgroundQueue: Pending[] = [];
   readonly #cache = new Map<string, CacheEntry>();
   readonly #inflight = new Map<string, InflightEntry>();
   #probeDb: Database | null | undefined = undefined;
@@ -90,9 +96,16 @@ export class ReadExecutor {
   constructor(file: string, size = defaultReadWorkers()) {
     this.#file = file;
     this.#size = Math.max(1, Math.floor(size));
+    // Reserve 1 dedicated interactive worker on 2-worker pools and 2 on >=3-worker pools so page/thread opens
+    // never wait behind background scans (ledger-chain, lead-observations, sweeps). A 1-worker pool shares its
+    // single worker while still prioritizing the interactive queue ahead of queued background jobs.
+    this.#interactiveReserved = this.#size <= 1 ? 0 : this.#size === 2 ? 1 : 2;
+    this.#backgroundMax = Math.max(1, this.#size - this.#interactiveReserved);
   }
 
   get size(): number { return this.#size; }
+  get interactiveWorkers(): number { return this.#interactiveReserved; }
+  get backgroundWorkers(): number { return this.#backgroundMax; }
 
   /** Cheap read-only SQLite `PRAGMA data_version` probe (~3 µs) to detect any committed write across all connections. */
   dataVersion(): number | null {
@@ -116,7 +129,7 @@ export class ReadExecutor {
   /** workIndexPage(store, now, access, options) on a worker's read-only connection: same rows, same errors. */
   async workIndexPage(now: Date, access: WorkSummaryAccess, options: WorkIndexOptions): Promise<WorkIndexPage> {
     try {
-      return await this.#run({ kind: 'work-index-page', now: now.toISOString(), access, options }) as WorkIndexPage;
+      return await this.#run({ kind: 'work-index-page', now: now.toISOString(), access, options }, 'interactive') as WorkIndexPage;
     } catch (error) {
       if (error instanceof Error && error.name === 'WorkIndexCursorError') throw new WorkIndexCursorError();
       throw error;
@@ -125,19 +138,19 @@ export class ReadExecutor {
 
   /** workCountsByProject(store, now, access) on a worker: the console's Tasks count and live beat. */
   async workCounts(now: Date, access: WorkSummaryAccess): Promise<WorkProjectCounts[]> {
-    return await this.#run({ kind: 'work-counts', now: now.toISOString(), access }) as WorkProjectCounts[];
+    return await this.#run({ kind: 'work-counts', now: now.toISOString(), access }, 'interactive') as WorkProjectCounts[];
   }
 
   /** projectSummaryOf (console-chrome.ts) on a worker: the sidebar's project states for one already-admitted reader. */
   async projectSummary(now: Date, access: WorkSummaryAccess, actor: string, projects: readonly SidebarProject[], evidenceRoot: string | undefined): Promise<BrowserProjectState[]> {
-    return await this.#run({ kind: 'project-summary', now: now.toISOString(), access, actor, projects: projects.map(one => ({ path: one.path, name: one.name })), evidenceRoot: evidenceRoot ?? null }) as BrowserProjectState[];
+    return await this.#run({ kind: 'project-summary', now: now.toISOString(), access, actor, projects: projects.map(one => ({ path: one.path, name: one.name })), evidenceRoot: evidenceRoot ?? null }, 'interactive') as BrowserProjectState[];
   }
 
   /** One visit's chrome and work index pages, read together on a worker (work-snapshots.ts readSnapshot). Never cached
-   * or coalesced here: work-snapshots.ts keeps them by revision. */
-  async snapshot(job: SnapshotJob, signal?: AbortSignal): Promise<WorkSnapshot> {
+   * or coalesced here: work-snapshots.ts keeps them by revision. Proactive background sweeps pass `lane = 'background'`. */
+  async snapshot(job: SnapshotJob, signal?: AbortSignal, lane: ReadLane = 'interactive'): Promise<WorkSnapshot> {
     try {
-      return await this.#run({ kind: 'snapshot', now: job.now, job }, signal) as WorkSnapshot;
+      return await this.#run({ kind: 'snapshot', now: job.now, job }, lane, signal) as WorkSnapshot;
     } catch (error) {
       if (error instanceof Error && error.name === 'WorkIndexCursorError') throw new WorkIndexCursorError();
       throw error;
@@ -147,31 +160,44 @@ export class ReadExecutor {
   /** lead-follow.ts leadObservations on a worker: the lead follow scan's projections, off the console's event loop. Never
    * cached or coalesced: each root carries the workspace revision it was read at, and the write is decided on that. */
   async leadObservations(job: LeadObservationJob): Promise<LeadObservation[]> {
-    return await this.#run({ kind: 'lead-observations', now: job.now, job }) as LeadObservation[];
+    return await this.#run({ kind: 'lead-observations', now: job.now, job }, 'background') as LeadObservation[];
   }
 
   /** A full walk on one read snapshot. Only the server Store remembers a verified head or a break. */
   async verifyLedger(fileIdentity: string, checkedAt: string): Promise<LedgerChainReport> {
-    return await this.#run({ kind: 'ledger-chain', now: checkedAt, fileIdentity }) as LedgerChainReport;
+    return await this.#run({ kind: 'ledger-chain', now: checkedAt, fileIdentity }, 'background') as LedgerChainReport;
   }
 
   /** Start every reader now and run one discarded, read-only Work count on each, so the first person to open Work
    * after a start or an update doesn't pay for the thread, the connection and cold caches (0.9.172 measured ~1 s).
+   * Warm the dedicated interactive workers first so background scans cannot steal them.
    * Best effort and fire-and-forget: a failure only means the first real read warms that reader instead. */
   warm(now: Date): void {
     if (this.#closed) return;
     // Two readers cover a normal visit's list and chrome; more start on demand, as before.
-    while (this.#slots.length < Math.min(this.#size, 2)) {
+    const target = Math.min(this.#size, 2);
+    while (this.#slots.length < target) {
+      const dedicated = this.#slotCount(true) < this.#interactiveReserved;
       let slot: Slot;
-      try { slot = this.#spawn(); } catch { return; }
+      try { slot = this.#spawn(dedicated); } catch { return; }
       const id = this.#next++;
       const done = () => {};
-      slot.busy = { id, job: { kind: 'warm', now: now.toISOString() }, resolve: done, reject: done };
+      slot.busy = { id, job: { kind: 'warm', now: now.toISOString() }, lane: dedicated ? 'interactive' : 'background', resolve: done, reject: done };
       try { slot.worker.postMessage({ id, job: slot.busy.job }); } catch { slot.busy = null; }
     }
   }
 
-  #run(job: ReadJob, signal?: AbortSignal): Promise<unknown> {
+  #queueFor(lane: ReadLane): Pending[] {
+    return lane === 'interactive' ? this.#interactiveQueue : this.#backgroundQueue;
+  }
+
+  #slotCount(dedicated: boolean): number {
+    let count = 0;
+    for (const slot of this.#slots) if (slot.dedicated === dedicated) count++;
+    return count;
+  }
+
+  #run(job: ReadJob, lane: ReadLane, signal?: AbortSignal): Promise<unknown> {
     if (signal?.aborted) return Promise.reject(new ReadExecutorError('The request ended.'));
     if (this.#closed) return Promise.reject(new ReadExecutorError('The server is closing.'));
     const version = job.kind === 'work-index-page' || job.kind === 'work-counts' || job.kind === 'project-summary' ? this.dataVersion() : null;
@@ -190,15 +216,16 @@ export class ReadExecutor {
         return running.promise.then(value => structuredClone(value));
       }
     }
-    if (this.#queue.length >= READ_QUEUE_MAX) return Promise.reject(new ReadQueueFull('The server is too busy to read this now; try again shortly.'));
+    const queue = this.#queueFor(lane);
+    if (queue.length >= READ_QUEUE_MAX) return Promise.reject(new ReadQueueFull('The server is too busy to read this now; try again shortly.'));
     const promise = new Promise<unknown>((resolve, reject) => {
-      const pending: Pending = { id: this.#next++, job, resolve, reject };
+      const pending: Pending = { id: this.#next++, job, lane, resolve, reject };
       if (signal !== undefined) {
         // Unshared jobs only. Remove queued work immediately. A running SQLite call owns its slot until it
         // replies, but no longer holds the request or settles it again.
         const abort = () => {
-          const at = this.#queue.indexOf(pending);
-          if (at >= 0) this.#queue.splice(at, 1);
+          const at = queue.indexOf(pending);
+          if (at >= 0) queue.splice(at, 1);
           pending.resolve = pending.reject = () => {};
           reject(new ReadExecutorError('The request ended.'));
         };
@@ -206,7 +233,7 @@ export class ReadExecutor {
         pending.resolve = value => { signal.removeEventListener('abort', abort); resolve(value); };
         pending.reject = error => { signal.removeEventListener('abort', abort); reject(error); };
       }
-      this.#queue.push(pending);
+      queue.push(pending);
       this.#pump();
     });
     if (key !== null && version !== null) {
@@ -232,27 +259,54 @@ export class ReadExecutor {
     return promise;
   }
 
-  #pump(): void {
-    while (this.#queue.length > 0) {
-      let slot = this.#slots.find(one => one.busy === null);
-      if (slot === undefined && this.#slots.length < this.#size) {
-        try { slot = this.#spawn(); }
-        catch { this.#queue.shift()!.reject(new ReadExecutorError('Could not start a reader.')); continue; }
+  #takeSlot(lane: ReadLane): Slot | null | 'spawn-failed' {
+    if (lane === 'interactive') {
+      const dedicatedIdle = this.#slots.find(one => one.dedicated && one.busy === null);
+      if (dedicatedIdle !== undefined) return dedicatedIdle;
+      if (this.#slotCount(true) < this.#interactiveReserved) {
+        try { return this.#spawn(true); }
+        catch { return 'spawn-failed'; }
       }
-      if (slot === undefined) return;
-      const pending = this.#queue.shift()!;
-      slot.busy = pending;
-      try { slot.worker.postMessage({ id: pending.id, job: pending.job }); }
-      catch { slot.busy = null; pending.reject(new ReadExecutorError('Could not send the read.')); }
+    }
+    // Background jobs only use shared slots; interactive bursts may spill into idle shared slots.
+    const sharedIdle = this.#slots.find(one => !one.dedicated && one.busy === null);
+    if (sharedIdle !== undefined) return sharedIdle;
+    if (this.#slotCount(false) < this.#backgroundMax) {
+      try { return this.#spawn(false); }
+      catch { return 'spawn-failed'; }
+    }
+    return null;
+  }
+
+  #dispatch(slot: Slot, pending: Pending): void {
+    slot.busy = pending;
+    try { slot.worker.postMessage({ id: pending.id, job: pending.job }); }
+    catch { slot.busy = null; pending.reject(new ReadExecutorError('Could not send the read.')); }
+  }
+
+  #pump(): void {
+    // Always drain the interactive lane first so page/thread opens jump ahead of queued background scans.
+    while (this.#interactiveQueue.length > 0) {
+      const slot = this.#takeSlot('interactive');
+      if (slot === null) break;
+      if (slot === 'spawn-failed') { this.#interactiveQueue.shift()!.reject(new ReadExecutorError('Could not start a reader.')); continue; }
+      this.#dispatch(slot, this.#interactiveQueue.shift()!);
+    }
+    // Background scans run only on shared slots, leaving dedicated interactive slots untouched.
+    while (this.#backgroundQueue.length > 0) {
+      const slot = this.#takeSlot('background');
+      if (slot === null) break;
+      if (slot === 'spawn-failed') { this.#backgroundQueue.shift()!.reject(new ReadExecutorError('Could not start a reader.')); continue; }
+      this.#dispatch(slot, this.#backgroundQueue.shift()!);
     }
   }
 
-  #spawn(): Slot {
+  #spawn(dedicated: boolean): Slot {
     // The installed server runs the built sibling; tests run the TypeScript source through tsx.
     const worker = import.meta.url.endsWith('.ts')
       ? new Worker(`import('tsx/esm/api').then(tsx => { tsx.register(); return import(${JSON.stringify(new URL('./read-executor-worker.ts', import.meta.url).href)}); });`, { eval: true, workerData: { file: this.#file }, env: withoutLeadTokenEnv(process.env) })
       : new Worker(new URL('./read-executor-worker.js', import.meta.url), { workerData: { file: this.#file }, env: withoutLeadTokenEnv(process.env) });
-    const slot: Slot = { worker, busy: null };
+    const slot: Slot = { worker, dedicated, busy: null };
     this.#slots.push(slot);
     worker.on('message', (reply: ReadReply) => {
       const pending = slot.busy;
@@ -288,17 +342,19 @@ export class ReadExecutor {
     this.#probeDb = null;
     this.#probeStmt = null;
     const stopped = new ReadExecutorError('The server is closing.');
-    for (const pending of this.#queue.splice(0)) pending.reject(stopped);
+    for (const pending of this.#interactiveQueue.splice(0)) pending.reject(stopped);
+    for (const pending of this.#backgroundQueue.splice(0)) pending.reject(stopped);
     const slots = this.#slots.splice(0);
     for (const slot of slots) { slot.busy?.reject(stopped); slot.busy = null; }
     await Promise.all(slots.map(slot => slot.worker.terminate().catch(() => 0)));
   }
 }
 
-/** Half the cores, at most eight: the measured 20-engineer load needs over four (docs/server-performance.md),
- * and the rest stay with the event loop and local agents. Workers start only when reads arrive. */
+/** Half the cores, at least two (one dedicated interactive worker plus one background worker) and at most eight: the
+ * measured 20-engineer load needs over four (docs/server-performance.md), and the rest stay with the event loop and
+ * local agents. Workers start only when reads arrive. */
 export function defaultReadWorkers(): number {
-  return Math.max(1, Math.min(8, Math.floor(availableParallelism() / 2)));
+  return Math.max(2, Math.min(8, Math.floor(availableParallelism() / 2)));
 }
 
 /** Fail closed unless `db` refuses writes to its database: a write statement that matches no row (it changes nothing

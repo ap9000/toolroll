@@ -158,7 +158,7 @@ export class WorkSnapshots {
   readonly #kept = new Map<string, Kept>();
   readonly #revision: WorkspaceRevision;
   readonly #clock: () => Date;
-  readonly #read: (job: SnapshotJob) => Promise<WorkSnapshot>;
+  readonly #read: (job: SnapshotJob, options?: { background?: boolean }) => Promise<WorkSnapshot>;
   readonly #watchMs: number;
   /** The watch outlives the request that armed it, so its own check runs as the server's work, never as that request's. */
   readonly #outside = new AsyncResource("work-snapshots");
@@ -167,7 +167,7 @@ export class WorkSnapshots {
   #closed = false;
 
   /** `watchMs`: how often an active reader's revision is looked at (0: never read ahead; tests). */
-  constructor(revision: WorkspaceRevision, clock: () => Date, read: (job: SnapshotJob) => Promise<WorkSnapshot>, options: { watchMs?: number } = {}) {
+  constructor(revision: WorkspaceRevision, clock: () => Date, read: (job: SnapshotJob, options?: { background?: boolean }) => Promise<WorkSnapshot>, options: { watchMs?: number } = {}) {
     this.#revision = revision;
     this.#clock = clock;
     this.#read = read;
@@ -273,12 +273,12 @@ export class WorkSnapshots {
   }
 
   /** One more job for this key, unless two run already (then null). */
-  #start(kept: Kept, started: number): Flight | null {
+  #start(kept: Kept, started: number, background = false): Flight | null {
     if (kept.flights.length >= 2 || this.#closed) return null;
     const job: SnapshotJob = { ...kept.job, now: this.#clock().toISOString() };
     const keys = job.pages.map(one => pageKey(one.access, one.options, one.kind));
     const flight: Flight = { started, promise: Promise.resolve(null) };
-    flight.promise = this.#read(job).then(read => {
+    flight.promise = this.#read(job, background ? { background: true } : undefined).then(read => {
       const snapshot: WorkSnapshot = { ...read, keys };
       const latest = kept.latest;
       if (latest === null || revisionNumber(snapshot.revision) >= revisionNumber(latest.revision)) kept.latest = snapshot;
@@ -291,7 +291,7 @@ export class WorkSnapshots {
   /** Read this key again at `wanted`, unless a job started there already runs. */
   #refresh(kept: Kept, wanted: number): void {
     if (kept.flights.some(flight => flight.started >= wanted)) return;
-    this.#start(kept, wanted);
+    this.#start(kept, wanted, true);
   }
 
   /** While any reader is active, read it again when the revision moves (never more than two jobs at once per reader). */

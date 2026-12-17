@@ -407,7 +407,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // (console-chrome.ts), and filled from a read worker before a page renders when one is attached.
   const chromeReads = new RevisionCache(workspaceRevision, clock);
   // One page visit's chrome and work index pages, read together on a read worker, kept by revision (work-snapshots.ts).
-  const snapshots = reads === null ? null : new WorkSnapshots(workspaceRevision, clock, job => reads.snapshot(job));
+  const snapshots = reads === null ? null : new WorkSnapshots(workspaceRevision, clock, (job, opts) => reads.snapshot(job, undefined, opts?.background ? 'background' : 'interactive'));
   /** The work index pages each address asked for last time, by address and reader (work-snapshots.ts reads them ahead). */
   const learnedPages = new Map<string, SnapshotPage[]>();
   const workspaceIncarnation = randomBytes(16).toString('hex');
@@ -2228,7 +2228,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       });
       const access = workAccess(), projects = sidebarProjects();
       const answer = await reads.snapshot({ now: clock().toISOString(), pages: [],
-        chrome: { actor: account, access, projects, evidenceRoot } }, signal);
+        chrome: { actor: account, access, projects, evidenceRoot } }, signal, 'background');
       if (signal.aborted || projectScopeFor(account) !== scope) return null;
       if (!snapshotStands(handlerRuntime, answer) || !answer.summary || !answer.counts
         || JSON.stringify(projects) !== JSON.stringify(sidebarProjects())) throw Error("Summary changed during read.");
