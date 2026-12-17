@@ -2,6 +2,11 @@
 import type { Store } from "./store.js";
 
 export const LEAD_TRY_AGAIN_ACTION = "lead tried stuck work again";
+/** What one more try is for: this approved plan, or this planning round. A changed one may be tried again. */
+function tryRoundOf(store: Store, runId: number, taskId: string): string {
+  const run = store.getRun(runId);
+  return run?.role === "planner" ? `plan:${run.planningGeneration}` : `build:${run?.scopeDigest ?? store.getScope(taskId)?.digest ?? ""}`;
+}
 /** How long an alert about stuck work waits for the lead, which wakes after two quiet minutes. It then goes out by itself, whatever the lead did. */
 const LEAD_FIRST_MS = 8 * 60_000;
 const STUCK_KINDS: ReadonlySet<string> = new Set(["attempts-exhausted", "plan-attempts-exhausted", "malformed-plan", "malformed-decision"]);
@@ -13,7 +18,7 @@ export function leadGoesFirstUntil(store: Store, row: { kind: string; run: numbe
   if (!(until > now)) return null;
   const stuck = store.handle.prepare("SELECT r.reason, t.repo, t.external_id FROM run r JOIN task_ref t ON t.id = r.task_ref WHERE r.id = ?").get(row.run);
   if (stuck === undefined || stuck["reason"] === "agent-error") return null;
-  if (store.handle.prepare("SELECT 1 FROM action_ledger WHERE task_id = ? AND action = ? LIMIT 1").get(String(stuck["external_id"]), LEAD_TRY_AGAIN_ACTION) !== undefined) return null;
+  if (store.handle.prepare("SELECT 1 FROM action_ledger WHERE task_id = ? AND action = ? AND outcome = ? LIMIT 1").get(String(stuck["external_id"]), LEAD_TRY_AGAIN_ACTION, tryRoundOf(store, row.run, String(stuck["external_id"]))) !== undefined) return null;
   const follow = store.handle.prepare("SELECT outcome FROM action_ledger WHERE actor = ? AND action = 'lead follow configured' AND source = 'work' ORDER BY id DESC LIMIT 1").get(account);
   try {
     const grant = JSON.parse(String(follow?.["outcome"])) as { enabled?: unknown; repos?: unknown };

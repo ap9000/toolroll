@@ -69,6 +69,13 @@ test.each(["builder", "planner"] as const)("a %s whose plan still has room keeps
   expect(seal(role, runId)).toMatchObject({ ok: true, disposition: "backoff", strikes: 1 });
 });
 
+test("one worker's own quota record, which its next probe also writes, never excuses a failure", () => {
+  const { runId } = ended("builder");
+  store.stampQuota({ runner: "builder-1", provider: "codex", scope: "gpt-5", reason: "probe", resetAt: at(5), authMode: "subscription" }, t0);
+  store.stampTerminalClass(runId, "subscription", "not-exhausted");
+  expect(seal("builder", runId)).toMatchObject({ ok: true, disposition: "backoff", strikes: 1 });
+});
+
 test("only Codex's own failure naming a limit asks for a reading", () => {
   const classed = (provider: string, text: string, failed = true) => classifyTerminal({ terminal: { failed, text, code: null }, run: { provider, authMode: "subscription", version: null } });
   expect(classed("codex", "You've hit your usage limit. Try again later.")).toBe("transient-throttle");

@@ -9,6 +9,8 @@ import { withoutLeadTokenEnv } from "./names.js";
 
 /** How long the processes are measured once the quiet limit is reached. */
 export const QUIET_SAMPLE_MS = 60_000;
+/** Looks taken in that minute, so a compiler that starts and ends inside it is seen. */
+export const QUIET_LOOKS = 12;
 /** The share of one processor that counts as work; an agent only waiting for its provider uses far less. */
 const WORKING_SHARE = 0.05;
 /** The longest silence busy processes can excuse: a program stuck in a loop is busy forever. */
@@ -36,10 +38,18 @@ export function cpuUnder(table: string, root: number): CpuSample {
   return new Map(rows.filter(row => inside.has(row.pid)).map(row => [row.pid, row.cpu]));
 }
 
-/** True when the `ms` between two samples were spent working: growth of each process, and all of a new one's. */
-export function usedProcessor(before: CpuSample, after: CpuSample, ms: number): boolean {
+/** True when the looks, `ms` from first to last, show work: processor time growing, or programs starting and ending
+ * (one that ended takes its own time with it, so it counts by itself). */
+export function usedProcessor(looks: readonly CpuSample[], ms: number): boolean {
   let used = 0;
-  for (const [pid, cpu] of after) used += Math.max(0, cpu - (before.get(pid) ?? 0));
+  for (let at = 1; at < looks.length; at++) {
+    const before = looks[at - 1]!, after = looks[at]!;
+    for (const pid of before.keys()) if (!after.has(pid)) return true;
+    for (const [pid, cpu] of after) {
+      if (!before.has(pid)) return true;
+      used += Math.max(0, cpu - before.get(pid)!);
+    }
+  }
   return used >= ms * WORKING_SHARE;
 }
 

@@ -1412,7 +1412,7 @@ function sealAuthExpired(store: Store, run: Run, taskId: string, now: Date): { d
 function sealPlanUsedUp(store: Store, run: Run, taskId: string, now: Date): { disposition: "out-of-quota"; provider: string } | null {
   if (run.terminalClass !== "usage-exhausted" && run.terminalClass !== "transient-throttle" && run.terminalClass !== "not-exhausted") return null;
   if (run.authMode !== "subscription" || run.model === null) return null;
-  const out = outOfQuota(store, { provider: run.provider, model: run.model, authMode: "subscription" }, now, { runners: [run.runner] });
+  const out = outOfQuota(store, { provider: run.provider, model: run.model, authMode: "subscription" }, now, { readingOnly: true });
   if (out === null || out.resetAt === null) return null;
   store.finishRun(run.id, { outcome: "failed", reason: "usage-exhausted", now });
   moveTask(store.handle, taskId, "requeue", now);

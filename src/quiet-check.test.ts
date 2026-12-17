@@ -9,9 +9,12 @@ describe("a quiet agent is stuck only when nothing it runs is working", () => {
   });
 
   test("waiting for a provider isn't work; a test run is, also when its processes come and go", () => {
-    const before = new Map([[10, 60_000], [11, 500_000]]);
-    expect(usedProcessor(before, new Map([[10, 60_070]]), 60_000)).toBe(false);
-    expect(usedProcessor(before, new Map([[10, 60_070], [12, 3_000]]), 60_000)).toBe(true);
+    const agent = (cpu: number, ...others: [number, number][]) => new Map([[10, cpu], ...others]);
+    expect(usedProcessor([agent(60_000), agent(60_030), agent(60_070)], 60_000)).toBe(false);
+    expect(usedProcessor([agent(60_000), agent(61_500), agent(63_000)], 60_000)).toBe(true);
+    // A compiler seen once, gone by the last look, took its processor time with it.
+    expect(usedProcessor([agent(60_000), agent(60_000, [12, 10]), agent(60_000)], 60_000)).toBe(true);
+    expect(usedProcessor([agent(60_000, [11, 500_000]), agent(60_010)], 60_000)).toBe(true);
   });
 
   // Linux counts processor time in whole seconds, too coarse for a short test.

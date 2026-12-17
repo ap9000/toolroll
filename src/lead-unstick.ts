@@ -13,7 +13,7 @@ export function tryStuckWorkAgain(store: Store, who: VerifiedApprover, taskId: s
   const no = (message: string) => ({ ok: false as const, message });
   return store.transact(() => {
     const ref = store.lookupRef(taskId);
-    if (store.isDemo() || ref === null || ref.repo === null || !who.repos.includes(ref.repo)) return no("That task is unavailable in your projects.");
+    if (store.isDemo() || ref === null || ref.repo === null || !who.repos.includes(ref.repo) || !store.accountCanAccess(who.name, ref.repo)) return no("That task is unavailable in your projects.");
     const incident = store.handle.prepare(`SELECT incident.id, incident.kind, run.id AS run, run.role, run.reason FROM incident JOIN run ON run.id = incident.run
       WHERE run.task_ref = ? AND incident.resolved_at IS NULL ORDER BY incident.id DESC LIMIT 1`).get(ref.id);
     const planning = incident?.["role"] === "planner" && PLANNER_INCIDENT_KINDS.has(String(incident["kind"]));
@@ -23,7 +23,9 @@ export function tryStuckWorkAgain(store: Store, who: VerifiedApprover, taskId: s
     if (store.applicableStopFor(Number(incident["run"])) !== null) return no("A person stopped this work, so a person resumes it.");
     const scope = store.getScope(taskId);
     if (!planning && (scope === null || scope.approvedDigest !== scope.digest || !store.modeApprovalLive(ref.id, now))) return no("Its approval no longer stands, so a person approves it first.");
-    const round = planning ? `plan:${store.getRun(Number(incident["run"]))?.planningGeneration ?? 0}` : `build:${scope!.digest}`;
+    const ended = store.getRun(Number(incident["run"]));
+    if (ended === null || (planning ? ended.planningGeneration !== ref.planningGeneration : (ended.scopeDigest != null && ended.scopeDigest !== scope!.digest))) return no("The request changed after that stopped, so there is nothing to try again. Read the task again.");
+    const round = planning ? `plan:${ended.planningGeneration}` : `build:${scope!.digest}`;
     if (store.handle.prepare("SELECT 1 FROM action_ledger WHERE task_id = ? AND action = ? AND outcome = ? LIMIT 1").get(taskId, LEAD_TRY_AGAIN_ACTION, round) !== undefined) {
       return no("You already tried this again once and it stopped again. Tell the person what is wrong and what you suggest.");
     }

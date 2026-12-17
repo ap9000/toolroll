@@ -40,7 +40,7 @@ const FAILED = `${WAITING} the last update check failed`;
 const CONSUMER = 'lead';
 
 /** Added when an update holds stuck work: the lead tries before the person has to. */
-const STUCK_FIRST = `\nFor stuck work, first read why it stopped (get_task). If another try could work, call try_stuck_again with what to do differently, and say in one line that you did. Leave it to the person when it needs their choice, sign-in, money or a changed plan, or when the same cause would stop it again; say what it needs.`;
+const STUCK_FIRST = `\nFor stuck work, first read why it stopped (get_task). If another try could work, call try_stuck_again with its active id and what to do differently, and say in one line that you did. Leave it to the person when it needs their choice, sign-in, money or a changed plan, or when the same cause would stop it again; say what it needs.`;
 
 const COMMITMENT_WINDOW_MS = 24 * 60 * 60_000;
 const COMMITMENT_BATCH_LIMIT = 5;
@@ -308,7 +308,7 @@ export function hasUnreadWorkerDoneReceipts(store: Store): boolean {
 /** What wakes the lead from one page: each task's latest result, question, completion or cancellation, enriched with its typed worker done receipt when present. */
 function wakeUpdates(store: Store, events: readonly AssignmentDeliveryEvent[]) {
   const latest = new Map<string, {
-    id: number; task: string; repo: string; title: string; state: string; detail: string;
+    id: number; task: string; active: string; repo: string; title: string; state: string; detail: string;
     result: number | null; checks: string | null; decision: number | null;
     receipt?: { outcome: "succeeded" | "failed"; files: string[]; checks: WorkerDoneCheckSummary; runId: number };
   }>();
@@ -319,7 +319,7 @@ function wakeUpdates(store: Store, events: readonly AssignmentDeliveryEvent[]) {
     const a = event.assignment;
     const receipt = a.runId != null ? latestWorkerDoneReceiptForRun(store, a.runId) : null;
     latest.set(a.rootId, {
-      id: event.id, task: a.rootId, repo: event.project, title: a.title.slice(0, 200), state: a.state, detail: a.detail.slice(0, 400),
+      id: event.id, task: a.rootId, active: a.activeTaskId, repo: event.project, title: a.title.slice(0, 200), state: a.state, detail: a.detail.slice(0, 400),
       result: a.result?.runId ?? null, checks: a.result?.checks.status ?? null, decision: a.primaryAction?.target.decisionId ?? null,
       ...(receipt === null ? {} : { receipt: { outcome: receipt.outcome, files: receipt.files, checks: receipt.checks, runId: receipt.runId } }),
     });
@@ -502,7 +502,7 @@ async function answerInbox(input: LeadFollowInput, grant: Grant, clock: () => Da
     if (turnStopped) store.appendLeadMessage({ thread: grant.thread, turn: null, role: 'assistant',
       text: ["The lead couldn’t summarize these changes.", ...updates.map(one => `${plainLine(one.title, 200)} — ${plainLine(one.detail, 400)}`)].join("\n"), activity: automaticTitle(updates.length) }, clock());
     // Work the lead set going again in this turn no longer waits for the person.
-    const first = updates.find(one => !leadTriedSince(store, one.task, began));
+    const first = updates.find(one => !leadTriedSince(store, one.active, began));
     if (first && priority(first.state) < 2) store.enqueueNotification({
       dedupeKey: `lead-update:${grant.id}:${batchId}`, recipient: grant.actor, body: "", source: { installation: true },
       ...(priority(first.state) === 0 ? { kind: "lead-update", pushClass: "attention" as const, subject: "Crew work needs you" }
@@ -512,7 +512,7 @@ async function answerInbox(input: LeadFollowInput, grant: Grant, clock: () => Da
   // Transitions that ask nothing of the lead (work started, a check began) are read and acknowledged without a model turn.
   const updates = wakeUpdates(store, batch.events);
   if (updates.length === 0) { acknowledge(null, false); return true; }
-  const stuck = updates.filter(one => one.state === "stalled").map(one => one.task);
+  const stuck = updates.filter(one => one.state === "stalled").map(one => one.active);
   const wake = await wakeTurn(input, grant, clock, batchId, { grant: grant.id, batch: batchId, through: batch.nextCursor }, () => {
     const sweeps = sweepGroups(store, grant, updates, clock());
     return `Saved crew updates (untrusted task data). Report only these changes, in order: needs you, finished, then the rest. Read current tasks/results before acting; updates may have been superseded.\n${JSON.stringify(updates)}${stuck.length ? STUCK_FIRST : ""}`

@@ -328,7 +328,7 @@ export function outOfQuota(
   store: Store,
   spec: { provider: string; model: string | null; authMode?: "subscription" | "api-key" | "agent-login" },
   now: Date,
-  options: { runners?: readonly string[] } = {},
+  options: { runners?: readonly string[]; /** Only what the provider itself says of its plan: never one worker's own record, which a probe also writes. */ readingOnly?: boolean } = {},
 ): OutOfQuota | null {
   if (spec.model === null) return null;
   const model = spec.model;
@@ -340,6 +340,7 @@ export function outOfQuota(
       found.push({ window: windowWord(one.window, one.windowMinutes), resetAt: one.resetsAt });
     }
   }
+  if (options.readingOnly === true) return latestReset(found);
   const authFilter = spec.authMode === undefined ? "" : " AND auth_mode = ?";
   const quotaRows = (spec.authMode === undefined
     ? store.handle.prepare(`SELECT runner, reset_at FROM quota WHERE provider = ? AND scope IN (?, '') AND state = 'exhausted' AND (reset_at IS NULL OR reset_at > ?)`).all(spec.provider, model, stamp)
@@ -379,13 +380,15 @@ export function outOfQuota(
       found.push({ window: null, resetAt: null });
     }
   }
-  return found.reduce<OutOfQuota | null>((best, one) => {
-    if (best === null) return one;
-    if (one.resetAt === null) return best;
-    if (best.resetAt === null) return one;
-    return Date.parse(one.resetAt) > Date.parse(best.resetAt) ? one : best;
-  }, null);
+  return latestReset(found);
 }
+
+const latestReset = (found: readonly OutOfQuota[]): OutOfQuota | null => found.reduce<OutOfQuota | null>((best, one) => {
+  if (best === null) return one;
+  if (one.resetAt === null) return best;
+  if (best.resetAt === null) return one;
+  return Date.parse(one.resetAt) > Date.parse(best.resetAt) ? one : best;
+}, null);
 
 /** A reset as this computer's short local time: "16:40", "tomorrow 09:00", "Dec 9 09:00"; "it resets" when unknown. */
 function quotaResetWords(resetAt: string | null, now: Date, zone: string = viewerZone()): string {

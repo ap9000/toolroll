@@ -16,7 +16,7 @@ import { isLeadTokenEnvName, withoutLeadTokenEnv } from "./names.js";
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { drainPipesAfterExit, PIPES_HELD_NOTE } from "./pipes-after-exit.js";
 import { closeSync, constants as fsConstants, fstatSync, openSync, readlinkSync, readSync, realpathSync } from "node:fs";
-import { QUIET_CEILING_MS, QUIET_SAMPLE_MS, sampleCpu, usedProcessor } from "./quiet-check.js";
+import { QUIET_LOOKS, QUIET_CEILING_MS, QUIET_SAMPLE_MS, sampleCpu, usedProcessor, type CpuSample } from "./quiet-check.js";
 import { observeProcessTree, stopProcessTree, type ProcessTreeObserver } from "./process-tree.js";
 import { jsonlDiscriminants } from "./jsonl-discriminants.js";
 import { createContainer, currentContainment, type AttachOutcome, type Container, type ContainmentBackendId } from "./containment.js";
@@ -726,6 +726,8 @@ function createWatchdog(
   /** Raised by every sign of life, so a measurement that started before it decides nothing. */
   let heard = 0;
   let quietMs = 0;
+  /** The wait now counting down: the quiet limit, or what is left before the ceiling. */
+  let idleLeft = idleMs ?? 0;
   const timers: { hard?: ReturnType<typeof setTimeout>; idle?: ReturnType<typeof setTimeout> } = {};
   const countDown = (which: "hard" | "idle", leftMs: number, done: () => void): void => {
     const tick = Math.min(leftMs, WATCHDOG_TICK_MS);
@@ -743,24 +745,26 @@ function createWatchdog(
     let handled = false;
     try { handled = onIdle?.() === true; } catch { handled = false; }
     if (handled) return armIdle();
-    quietMs += idleMs ?? 0;
+    quietMs += idleLeft;
     if (pid === undefined || quietMs >= QUIET_CEILING_MS) return fire();
-    const at = heard, sampleMs = Math.min(QUIET_SAMPLE_MS, idleMs!);
-    void sampleCpu(pid()).then(before => {
+    const at = heard, sampleMs = Math.min(QUIET_SAMPLE_MS, idleMs!, QUIET_CEILING_MS - quietMs), looks: CpuSample[] = [];
+    const look = (): void => void sampleCpu(pid()).then(seen => {
       if (at !== heard || fired) return;
-      if (before === null) return fire();
-      countDown("idle", sampleMs, () => void sampleCpu(pid()).then(after => {
-        if (at !== heard || fired) return;
-        if (after === null || !usedProcessor(before, after, sampleMs)) return fire();
-        quietMs += sampleMs;
-        countDown("idle", idleMs!, idle);
-      }));
+      if (seen === null) return fire();
+      looks.push(seen);
+      if (looks.length <= QUIET_LOOKS) return countDown("idle", sampleMs / QUIET_LOOKS, look);
+      if (!usedProcessor(looks, sampleMs)) return fire();
+      quietMs += sampleMs;
+      idleLeft = Math.min(idleMs!, QUIET_CEILING_MS - quietMs);
+      countDown("idle", idleLeft, idle);
     });
+    look();
   };
   const armIdle = (): void => {
     if (idleMs === undefined || fired) return;
     heard++;
     quietMs = 0;
+    idleLeft = idleMs;
     clearTimeout(timers.idle);
     countDown("idle", idleMs, idle);
   };

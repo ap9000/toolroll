@@ -108,6 +108,14 @@ test("stuck planning gets one more try and approves nothing", () => {
   expect(tryStuckWorkAgain(store, who, "plan-it", null, at(33))).toMatchObject({ ok: false });
 });
 
+test("a request rewritten after planning stopped starts its own round: the old stop gives no try", () => {
+  file("rewritten", true);
+  stall("rewritten", true);
+  expect(store.restartPlanning(ref("rewritten"), at(31))).toBe(true);
+  expect(tryStuckWorkAgain(store, who, "rewritten", null, at(32))).toMatchObject({ ok: false, message: expect.stringContaining("changed after that stopped") });
+  expect(store.lookupRef("rewritten")).toMatchObject({ plan: "requested", planStrikes: 0 });
+});
+
 test("the lead leaves an agent's own error, work that isn't stuck, and other people's projects alone", () => {
   file("errored");
   fail("errored", at(1), { failureClass: "agent-error" });

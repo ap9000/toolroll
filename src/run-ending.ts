@@ -10,6 +10,11 @@ export function wasInterrupted(run: { outcome: string | null; reason?: string | 
   return run.outcome === "interrupted" || (run.outcome === "failed" && run.reason === "interrupted");
 }
 
+/** Ended from outside, with nothing said about its work: lost by Toolroll, or its plan ran out. Its draft is kept for the next attempt. */
+export function cutOff(run: { outcome: unknown; reason?: unknown }): boolean {
+  return endedInterrupted(run) || (run.outcome === "failed" && run.reason === "usage-exhausted");
+}
+
 /**
  * The spelling written today, and only it. The roads that hand an interrupted attempt's draft to the next attempt
  * (salvage in the checkout, the recovery grant, the check a run never reached) ask this one: they were built for the

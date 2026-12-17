@@ -3,20 +3,22 @@
  * new attempt continues it instead of reading the whole project again. Anything that doesn't match starts fresh.
  */
 
+import { claudeConfigDir } from "./provider-home.js";
+import { carryClaudeTranscript } from "./send-back-resume.js";
 import { endedInterrupted } from "./run-ending.js";
 import { BUILDER_SESSION_ID, RELIABLE_RESTART_RESUME_PROVIDERS, type Store } from "./store.js";
 
 /** Put first in the brief of a continued conversation: the brief itself is whole and current, its file names are new. */
 export const PICK_UP_NOTE = `Toolroll restarted while you were working on this, and this is the same conversation. Don't start over: use what you
 already read and decided, and finish what is left. The instructions below are current. Where they differ from the earlier
-ones (the output file's name always does), follow these.
+ones (the output file's name always does, and the folder may), follow these.
 
 `;
 
 /**
  * The conversation this attempt continues, recorded on its run, or null to start fresh. Only the newest earlier attempt
  * whose agent started can supply it, and only when Toolroll lost it: never past a failure, a finished plan, a correction
- * or a person's stop. Same agent, model, folder, commit and planning round.
+ * or a person's stop. Same agent, model, commit and planning round, and the same folder for a plan.
  */
 export function pickUpInterrupted(store: Store, runId: number): string | null {
   return store.transact(() => {
@@ -33,10 +35,13 @@ export function pickUpInterrupted(store: Store, runId: number): string | null {
     const lost = earlier === undefined ? null : store.getRun(Number(earlier["id"]));
     if (lost === null || !endedInterrupted(lost) || earlier?.["same_round"] !== 1 ||
         !["interrupted", "recovered", "reaped"].includes(String(earlier["released_by"]))) return null;
-    if (lost.parentRun !== null || lost.provider !== run.provider || lost.model !== run.model || lost.worktree === null ||
-        lost.worktree !== run.worktree || lost.branch !== run.branch || lost.baseRevision !== run.baseRevision) return null;
+    if (lost.parentRun !== null || lost.provider !== run.provider || lost.model !== run.model || lost.worktree === null || run.worktree === null ||
+        (run.role === "planner" && (lost.worktree !== run.worktree || lost.branch !== run.branch)) || lost.baseRevision !== run.baseRevision) return null;
     if (lost.sessionId === null || !BUILDER_SESSION_ID.test(lost.sessionId)) return null;
     if (store.applicableStopFor(lost.id) !== null || store.stopQuiescenceProblem(lost.id) !== null) return null;
+    // Research gets a fresh folder every time. Claude keeps conversations by folder, so this one is copied over; Codex by task.
+    if (lost.worktree !== run.worktree && run.provider !== "codex" &&
+        (run.provider !== "claude" || carryClaudeTranscript(claudeConfigDir(), lost.worktree, run.worktree, lost.sessionId) !== null)) return null;
     store.stampRun(runId, { sessionId: lost.sessionId });
     return lost.sessionId;
   });

@@ -79,12 +79,12 @@ import { buildHandoff, handoffLines, loginAccount, runOnboard, type HandoffLogin
 import { autoSelectFirstRunDefault, detectFirstRunAgents, formatFirstRunAgentsTable, type FirstRunDetection } from "./first-run-detect.js";
 import { backupFiles, backupFolderOf, backupOwner, backupNow, restoreDatabase, startBackups } from "./backup.js";
 import { startLiveBackups } from "./live-backup.js";
-import { pushLimitSink, setLimitAsker } from "./provider-limits.js";
+import { pushLimitSink } from "./provider-limits.js";
 import { filingSizing, installFilingSizer, ownerSizer, refineFiledSizing, setTaskSizing, settleSizings, taskSizingSetting, type Sizer } from "./task-sizing.js";
 import { tierLines, tierReport } from "./tier-report.js";
 import { savingsLines, savingsReportOrError } from "./route-savings.js";
 import { limitsView } from "./settings-data.js";
-import { codexLimitsPass, codexSignedInNow, startCodexLimits } from "./codex-limits.js";
+import { askCodexAfterRuns, codexSignedInNow, startCodexLimits } from "./codex-limits.js";
 import { packageVersion, startMonitoring, targetOf } from "./monitoring.js";
 import { origin, readMonitoring } from "./monitoring-settings.js";
 import { logEvent } from "./log.js";
@@ -1547,8 +1547,7 @@ async function dispatchOn(
   const { store, write, json, file, now } = base;
   // v105: a Claude turn anywhere in this command says its plan's usage windows; keep the latest.
   const dropLimitSink = pushLimitSink(reading => store.recordProviderLimits(reading, new Date()));
-  const dropLimitAsker = process.env["VITEST"] !== undefined || store.isDemo() ? () => {}
-    : setLimitAsker(async (provider, endedRun) => { if (provider === "codex") await codexLimitsPass(store, { signedIn: async () => true, endedRun }); });
+  const dropLimitAsker = askCodexAfterRuns(store);
   // Filed tasks are sized by the owner's own fast classifier (never in tests, the demo, or with NO_TASK_CLASSIFIER).
   const sizer = options.filingSizer ?? (process.env["VITEST"] !== undefined || envValue(process.env, "NO_TASK_CLASSIFIER") !== undefined || store.isDemo() ? null : ownerSizer());
   const dropSizer = sizer === null ? () => {} : installFilingSizer(sizer);
@@ -3239,8 +3238,10 @@ async function tickCommand(
     if (fallback === null) {
       const out = outOfQuota(store, { ...spec, authMode: baseAuthMode }, clock(), { runners: [runner] });
       if (out !== null && spec.model !== null) {
-        // Only a build's status reads the limit for itself; planning and research say it through their hold.
-        if (wantsPlan || wantsScout) holdForQuota(store, ref.id, spec.model, out, clock());
+        // Only a build's status reads the limit for itself; planning and research say it through their hold. One worker's
+        // own record holds nothing here: another worker may still have room.
+        const plan = wantsPlan || wantsScout ? outOfQuota(store, { ...spec, authMode: baseAuthMode }, clock(), { readingOnly: true }) : null;
+        if (plan !== null) holdForQuota(store, ref.id, spec.model, plan, clock());
         dispatched.push({ id, outcome: "skipped", reason: "provider-quota", detail: `${wantsPlan || wantsScout ? outOfQuotaWords(spec.model, out, clock()) : quotaStallWords(spec.model, out, clock())}. ${QUOTA_STALL_DETAIL}` });
         continue;
       }
@@ -20825,6 +20826,9 @@ export function hostDispatchWorker(port: import("node:worker_threads").MessagePo
   if (!opened.ok) throw new Error(opened.message);
   const store = opened.store;
   if (setup.engineActive) disableNodeAutoCheckpoint(store.handle);
+  // Readings live per thread: what a turn says of its plan, and the question asked after a run ends on a limit.
+  pushLimitSink(reading => store.recordProviderLimits(reading, new Date()));
+  askCodexAfterRuns(store);
 
   const admissionView = new Int32Array(setup.admissionState);
   const stateDir = dirname(setup.databaseFile);

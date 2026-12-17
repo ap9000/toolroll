@@ -537,7 +537,7 @@ describe("the pool, against real git", () => {
     if (next.ok) expect((await pool.release(next.worktree.path, later(2_000))).ok).toBe(true);
   });
 
-  test("a completed interrupted draft stays in place for a freshly fenced retry", async () => {
+  test.each(["interrupted", "usage-exhausted"])("a completed draft cut off (%s) stays in place for a freshly fenced retry", async reason => {
     const pool = new WorktreePool(store, { root: join(base, "pool") });
     const evidence = join(base, "evidence");
     store.createTask({ id: "t-resume", title: "recover completed work" }, T0);
@@ -566,7 +566,7 @@ describe("the pool, against real git", () => {
       join(first.worktree.path, "STANDING-ORDERS-DONE-0123456789abcdef.json"),
       JSON.stringify({ version: 2, status: "completed", conclusion: "The draft is ready.", changes: [], verification: [], followUps: [] }),
     );
-    store.finishRun(runId, { outcome: "failed", reason: "interrupted", now: later(1_000) });
+    store.finishRun(runId, { outcome: "failed", reason, now: later(1_000) });
     expect(await pool.release(first.worktree.path, later(2_000))).toMatchObject({ ok: false, reason: "dirty" });
 
     const resumed = await pool.lease({

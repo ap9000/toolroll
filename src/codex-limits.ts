@@ -3,7 +3,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { tmpdir } from "node:os";
 import { codingEnvironment } from "./agent-thread/providers.js";
-import { codexLimitsOf, record, type LimitReading } from "./provider-limits.js";
+import { codexLimitsOf, record, type LimitReading, setLimitAsker } from "./provider-limits.js";
 import { refreshSubscriptions, type SubscriptionReaders } from "./subscription-usage.js";
 import { directChatRunning, onPlanLimitsViewed, planLimitsWanted, type ProcessAlive } from "./plan-limits-demand.js";
 import { billingOf, type Billing } from "./spend.js";
@@ -102,6 +102,12 @@ export function readCodexLimits(options: { command?: string; timeoutMs?: number;
 export function startCodexLimits(store: Store, signedIn: () => Promise<boolean>, everyMs = 5 * 60_000): () => void {
   if (process.env["VITEST"] !== undefined || envValue(process.env, "NO_PLAN_PROBE") !== undefined || store.isDemo()) return () => {};
   return scheduleLimitsLoop(store, { signedIn }, everyMs);
+}
+
+/** In every process that runs agents: when a Codex run ends naming a limit, Codex is asked once for its usage. */
+export function askCodexAfterRuns(store: Store): () => void {
+  if (process.env["VITEST"] !== undefined || envValue(process.env, "NO_PLAN_PROBE") !== undefined || store.isDemo()) return () => {};
+  return setLimitAsker(async (provider, endedRun) => { if (provider === "codex") await codexLimitsPass(store, { signedIn: async () => true, endedRun }); });
 }
 
 /**
