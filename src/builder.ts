@@ -5660,7 +5660,7 @@ async function commit(
   // is never cut here: the filing and planning prompts ask for a short
   // imperative first sentence (Alex's ruling: naming is guidance, not a host rule).
   // The task id (a slug, often cut mid-word) is a trailer, never the start of the subject.
-  const message = [firstSentence(scope.goal), "", summary, "", `Toolroll-Task: ${taskId}`].join("\n");
+  const message = withTrailer([firstSentence(scope.goal), "", summary].join("\n"), `Toolroll-Task: ${taskId}`);
   // Hooks are code the repository controls, and this commit is made by an
   // unattended agent that may well have just written some of it. A pre-commit
   // hook here would run outside every boundary above it — and an interactive
@@ -5726,6 +5726,14 @@ function firstLine(text: string): string {
 }
 
 /** The goal's first sentence, whole, on one line: the commit's subject. */
+/** Adds one trailer line: into the message's trailer block when it ends with one (Gate-change readers read only the
+ * last paragraph), else as a new last paragraph. */
+function withTrailer(message: string, line: string): string {
+  const body = message.replace(/\s+$/, ""), last = body.split(/\n\n/).at(-1) ?? "";
+  const trailers = last !== "" && last.split("\n").every(one => /^[A-Za-z][\w-]*: \S/.test(one));
+  return trailers && body.includes("\n\n") ? `${body}\n${line}` : `${body}\n\n${line}`;
+}
+
 function firstSentence(goal: string): string {
   // A goal's first line is its title: the sentence never runs on into the next line.
   const flat = (goal.trim().split(/\n/)[0] ?? "").replace(/\s+/g, " ").trim();

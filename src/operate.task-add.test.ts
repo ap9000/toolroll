@@ -57,6 +57,18 @@ describe("task add filing contract", () => {
     } finally { store.close(); }
   });
 
+  test("a replacement never rewires another project's waiting work", async () => {
+    expect(await cli.run(["task", "add", "Earlier task", "--id", "earlier", "--repo", cli.dir])).toBe(EXIT.ok);
+    expect(await cli.run(["task", "add", "Elsewhere", "--id", "elsewhere"])).toBe(EXIT.ok);
+    let store = openStore(cli.db);
+    try { expect(store.addEdge("elsewhere", "earlier")).toEqual({ ok: true }); } finally { store.close(); }
+    expect(await cli.run(["task", "add", "Earlier, again", "--id", "again", "--repo", cli.dir, "--replaces", "earlier"]), cli.out()).toBe(EXIT.ok);
+    store = openStore(cli.db);
+    try {
+      expect(store.handle.prepare("SELECT blocker FROM task_edge WHERE blocked = 'elsewhere'").all()).toEqual([{ blocker: "earlier" }]);
+    } finally { store.close(); }
+  });
+
   test("replacement keeps the new goal and planning choice", async () => {
     expect(await cli.run(["task", "add", "Earlier task", "--id", "earlier"])).toBe(EXIT.ok);
     expect(await cli.run(["task", "add", "Fix filing", "--id", "filed", "--repo", cli.dir, "--replaces", "earlier", "--goal", goal, "--plan", "--json"]), cli.out()).toBe(EXIT.ok);

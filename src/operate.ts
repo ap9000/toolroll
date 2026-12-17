@@ -18808,8 +18808,11 @@ function createBuiltinReplacement(store: Store, input: { id: string; title: stri
         const placed = store.placeTask(ref, canonicalProject(input.repo) ?? resolve(input.repo));
         if (typeof placed === "object" && !placed.ok) throw new BuiltinReplacementRefused("scoped");
       }
-      // Work that waited on the old task waits on its replacement, never on a cancelled task forever.
+      // Work that waited on the old task waits on its replacement, never on a cancelled task forever. Only work in the
+      // replaced task's own project moves: one project's token never rewires another project's tasks.
+      const home = store.lookupRef(input.replaces)?.repo ?? null;
       for (const row of store.handle.prepare("SELECT blocked FROM task_edge WHERE blocker = ?").all(input.replaces)) {
+        if ((store.lookupRef(String(row["blocked"]))?.repo ?? null) !== home) continue;
         const repointed = store.replaceEdge(String(row["blocked"]), input.replaces, task.id);
         if (!repointed.ok) throw new BuiltinReplacementRefused(repointed.reason);
       }

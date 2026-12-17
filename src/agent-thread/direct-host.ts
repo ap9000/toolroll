@@ -111,8 +111,8 @@ function replayWindow(priorTurns: readonly Pick<DirectChatTurnRow, "userPrompt" 
 /** Why the chat's last turn ended early when nobody asked it to stop (Toolroll's own limit, a crash), else null. */
 export function cutShortBy(last: Pick<DirectChatTurnRow, "status" | "stopRequestedAt" | "errorText"> | undefined): string | null {
   if (last === undefined || (last.status !== "failed" && last.status !== "interrupted") || last.stopRequestedAt !== null) return null;
-  const words = (last.errorText ?? "").replace(/\s+/g, " ").trim().slice(0, 300);
-  return words === "" ? "it stopped before it finished" : words;
+  // Toolroll's own fixed words only: the recorded error can carry the agent's or a tool's text, never trusted here.
+  return /made no progress for/.test(last.errorText ?? "") ? "a time limit: it made no progress for too long" : "it stopped before it finished";
 }
 
 export function buildTurnPrompt(input: { userPrompt: string; branch: string; isFirstTurnForProvider: boolean; priorTurns: readonly Pick<DirectChatTurnRow, "userPrompt" | "assistantText">[]; skillsPrompt?: string; handoffPrompt?: string; cutShort?: string | null }): string {
