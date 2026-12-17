@@ -5612,7 +5612,7 @@ async function commit(
     if (!stripped.ok) return { ok: false, reason: "commit-failure", message: stripped.message };
     if (stripped.notice !== null) {
       notice?.(stripped.notice);
-      summary = `${summary}\n\n${stripped.notice}`;
+      summary = beforeTrailers(summary, stripped.notice);
       if (!stripped.staged) return { ok: true, committed: false, branch, summary };
     }
   }
@@ -5659,7 +5659,8 @@ async function commit(
   // person already agreed to, which is exactly what a subject line wants. It
   // is never cut here: the filing and planning prompts ask for a short
   // imperative first sentence (Alex's ruling: naming is guidance, not a host rule).
-  const message = [`${taskId}: ${firstSentence(scope.goal)}`, "", summary].join("\n");
+  // The task id (a slug, often cut mid-word) is a trailer, never the start of the subject.
+  const message = withTrailer([firstSentence(scope.goal), "", summary].join("\n"), `Toolroll-Task: ${taskId}`);
   // Hooks are code the repository controls, and this commit is made by an
   // unattended agent that may well have just written some of it. A pre-commit
   // hook here would run outside every boundary above it — and an interactive
@@ -5725,8 +5726,27 @@ function firstLine(text: string): string {
 }
 
 /** The goal's first sentence, whole, on one line: the commit's subject. */
+/** Adds one trailer line: into the message's trailer block when it ends with one (Gate-change readers read only the
+ * last paragraph), else as a new last paragraph. */
+function withTrailer(message: string, line: string): string {
+  // The same reading as scripts/gate-changes.mjs trailerBlock: CRLF folded, paragraphs split on blank lines.
+  const body = message.replace(/\r\n?/g, "\n").trim(), paragraphs = body.split(/\n[ \t]*\n/);
+  const last = paragraphs.length > 1 ? paragraphs.at(-1)!.split("\n") : [];
+  const trailers = last.length > 0 && last.every(one => /^[A-Za-z0-9][A-Za-z0-9-]*:[ \t]*\S/.test(one));
+  return trailers ? `${body}\n${line}` : `${body}\n\n${line}`;
+}
+
+/** Adds a paragraph before the message's trailer block, so the trailers stay its last paragraph. */
+function beforeTrailers(message: string, paragraph: string): string {
+  const body = message.replace(/\r\n?/g, "\n").trim(), paragraphs = body.split(/\n[ \t]*\n/);
+  const last = paragraphs.length > 1 ? paragraphs.at(-1)!.split("\n") : [];
+  if (!(last.length > 0 && last.every(one => /^[A-Za-z0-9][A-Za-z0-9-]*:[ \t]*\S/.test(one)))) return `${body}\n\n${paragraph}`;
+  return [...paragraphs.slice(0, -1), paragraph, paragraphs.at(-1)!].join("\n\n");
+}
+
 function firstSentence(goal: string): string {
-  const flat = goal.replace(/\s+/g, " ").trim();
+  // A goal's first line is its title: the sentence never runs on into the next line.
+  const flat = (goal.trim().split(/\n/)[0] ?? "").replace(/\s+/g, " ").trim();
   const stop = flat.indexOf(". ");
   return stop > 0 ? flat.slice(0, stop) : flat;
 }

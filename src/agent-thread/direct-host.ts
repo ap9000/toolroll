@@ -108,7 +108,14 @@ function replayWindow(priorTurns: readonly Pick<DirectChatTurnRow, "userPrompt" 
   return { entries, left: priorTurns.length - entries.length };
 }
 
-export function buildTurnPrompt(input: { userPrompt: string; branch: string; isFirstTurnForProvider: boolean; priorTurns: readonly Pick<DirectChatTurnRow, "userPrompt" | "assistantText">[]; skillsPrompt?: string; handoffPrompt?: string }): string {
+/** Why the chat's last turn ended early when nobody asked it to stop (Toolroll's own limit, a crash), else null. */
+export function cutShortBy(last: Pick<DirectChatTurnRow, "status" | "stopRequestedAt" | "errorText"> | undefined): string | null {
+  if (last === undefined || (last.status !== "failed" && last.status !== "interrupted") || last.stopRequestedAt !== null) return null;
+  // Toolroll's own fixed words only: the recorded error can carry the agent's or a tool's text, never trusted here.
+  return /made no progress for/.test(last.errorText ?? "") ? "a time limit: it made no progress for too long" : "it stopped before it finished";
+}
+
+export function buildTurnPrompt(input: { userPrompt: string; branch: string; isFirstTurnForProvider: boolean; priorTurns: readonly Pick<DirectChatTurnRow, "userPrompt" | "assistantText">[]; skillsPrompt?: string; handoffPrompt?: string; cutShort?: string | null }): string {
   const parts: string[] = [];
   if (input.isFirstTurnForProvider) {
     parts.push(`[Workspace boundary: you are working in an isolated local clone on branch ${input.branch} with no remote. Work only inside this directory; never push, force-reset, or delete files outside this workspace. Leave your changes in the working tree — do not run git commit or git push, because Toolroll commits and ships snapshots for you.]`);
@@ -122,6 +129,10 @@ export function buildTurnPrompt(input: { userPrompt: string; branch: string; isF
     }
   } else if (input.handoffPrompt && input.handoffPrompt.trim() !== "") {
     parts.push(input.handoffPrompt.trim());
+  }
+  // As Infinitary tells its first mate: a cut the person didn't make is named, so the agent never blames them for it.
+  if (input.cutShort != null) {
+    parts.push(`[Toolroll: your previous turn in this chat ended early, and the person did not stop it (${input.cutShort}). A tool call there that reads "interrupted by the user" was Toolroll's stop. Check what already took effect before repeating a step.]`);
   }
   parts.push(input.userPrompt);
   return parts.join("\n\n");
@@ -727,7 +738,7 @@ export class DirectChatHost {
     const handoffPrompt = this.pendingHandoffPrompt.get(thread.id);
     // A replay agent starts a fresh session every turn, so every turn is its first: the earlier ones ride in the prompt.
     const replay = directChatHistoryOf(thread.provider) === "replay", spoken = priorTurns.filter(t => t.assistantText !== "" || t.userPrompt !== "");
-    const prompt = buildTurnPrompt({ userPrompt: trimmed, branch: thread.branch, isFirstTurnForProvider: replay || !thread.providerSessionId, priorTurns: spoken, ...(turnSkills.prompt !== "" ? { skillsPrompt: turnSkills.prompt } : {}), ...(handoffPrompt !== undefined ? { handoffPrompt } : {}) });
+    const prompt = buildTurnPrompt({ userPrompt: trimmed, branch: thread.branch, isFirstTurnForProvider: replay || !thread.providerSessionId, priorTurns: spoken, cutShort: cutShortBy(priorTurns.at(-1)), ...(turnSkills.prompt !== "" ? { skillsPrompt: turnSkills.prompt } : {}), ...(handoffPrompt !== undefined ? { handoffPrompt } : {}) });
     const left = replay && handoffPrompt === undefined ? replayWindow(spoken).left : 0;
     const notice = owned !== null ? owned.notice : left === 0 ? null : `${directChatProviderLabel(thread.provider)} starts fresh each turn and was given the last ${spoken.length - left} ${spoken.length - left === 1 ? "exchange" : "exchanges"} of this chat; ${left} older ${left === 1 ? "one was" : "ones were"} left out.`;
     const cli = owned !== null && isChatTurnProvider(thread.provider) && this.chatTurnCommand !== null ? thread.provider : null;
