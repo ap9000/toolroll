@@ -88,8 +88,8 @@ export const CI_PART_EVIDENCE = Object.freeze({
     }),
   ]),
   journeys: Object.freeze(
-    ["app", "flows", "roadmap"].map(script => Object.freeze({
-      job: `journeys · ${script} (scripted)`,
+    ["core", "flows", "roadmap", "app"].map(lane => Object.freeze({
+      job: `journeys · ${lane} (scripted)`,
       steps: Object.freeze(["Tested commit", "Scripted journeys, groups side by side"]),
     })),
   ),

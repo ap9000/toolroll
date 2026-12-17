@@ -24,7 +24,7 @@ jobs:
     outputs:
       proven: ${{ steps.prove.outputs.proven }}
     env:
-      # src/release.ts REQUIRED_PR_CHECKS that come from ci.yml (src/ci-workflow.test.ts holds them equal).
+      # src/release.ts REQUIRED_PR_CHECKS, each with its workflow (src/ci-workflow.test.ts holds them equal).
       REQUIRED_CHECKS: >-
         {"node 24 · ubuntu-latest": ".github/workflows/ci.yml",
         "node 24 · macos-latest": ".github/workflows/ci.yml",
@@ -32,7 +32,10 @@ jobs:
         "linux fence · sandbox-runtime": ".github/workflows/ci.yml",
         "Windows Job Object containment": ".github/workflows/ci.yml",
         "git 2.41 · debian trixie": ".github/workflows/ci.yml",
-        "git 2.47 · debian trixie": ".github/workflows/ci.yml"}
+        "git 2.47 · debian trixie": ".github/workflows/ci.yml",
+        "journeys · core (scripted)": ".github/workflows/journeys.yml",
+        "journeys · flows (scripted)": ".github/workflows/journeys.yml",
+        "journeys · roadmap (scripted)": ".github/workflows/journeys.yml"}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -107,6 +110,14 @@ jobs:
 
   # The wire budgets on main (wire-budgets.yml): its report artifact is what a pull request's run compares against.
   # Advisory, like its pull-request run; nothing a release waits for.
+  journeys:
+    name: main · journeys
+    needs: proof
+    if: ${{ always() && !(needs.proof.result == 'success' && needs.proof.outputs.proven == 'true') }}
+    uses: ./.github/workflows/journeys.yml
+    permissions:
+      contents: read
+
   wire:
     name: main · wire budgets
     uses: ./.github/workflows/wire-budgets.yml

@@ -10,9 +10,10 @@
  * for a slot comes before a group starts, so it never eats into a journey's own
  * time. A scripted run never touches the gate.
  *
- *   npm run e2e:app:parallel      (or: node scripts/e2e-parallel.mjs scripts/app-e2e.mjs [--no-retry] [--at-once <n>] [--run-groups <a,b>] [--journeys scripted|real|all] [--output <dir>] [--keep] [--only <pattern>] …)
+ *   npm run e2e:app:parallel      (or: node scripts/e2e-parallel.mjs scripts/app-e2e.mjs [--no-retry] [--at-once <n>] [--run-groups <a,b> [--every-group]] [--journeys scripted|real|all] [--output <dir>] [--keep] [--only <pattern>] …)
  *
- * --run-groups runs just those groups. --journeys (passed to every group, see
+ * --run-groups runs just those groups; with --every-group, each named group must have journeys of the kind asked for,
+ * or the run fails before anything starts (a required lane never passes by running nothing). --journeys (passed to every group, see
  * e2e-kit.mjs) runs only the groups that have journeys of that kind: scripted
  * ones, real-model ones, or all. The summary counts the model calls the groups
  * made: scripted, and real turns.
@@ -103,13 +104,17 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   const picked = pickAt === -1 ? null : (given[pickAt + 1] ?? "").split(",").filter(Boolean);
   const journeys = given.includes("--journeys") ? given[given.indexOf("--journeys") + 1] : "all";
   const own = new Set([at, onceAt, pickAt].filter(one => one !== -1).flatMap(one => [one, one + 1]));
-  const rest = given.filter((one, index) => one !== "--no-retry" && !own.has(index));
+  const every = given.includes("--every-group");
+  if (every && picked === null) { console.error("--every-group needs --run-groups."); process.exit(2); }
+  const rest = given.filter((one, index) => one !== "--no-retry" && one !== "--every-group" && !own.has(index));
   const listed = JSON.parse(execFileSync(process.execPath, [script, "--groups", "--json"], { encoding: "utf8" }));
   const unknown = (picked ?? []).filter(one => !listed.some(each => each.name === one));
   if (unknown.length > 0) { console.error(`No group ${unknown.join(", ")}. The groups: ${listed.map(one => one.name).join(", ")}`); process.exit(2); }
   // A group with nothing of the kind asked for doesn't start a world at all.
   const hasKind = one => journeys === "scripted" ? (one.ownScripted ?? one.scripted ?? 1) > 0 : journeys === "real" ? (one.real ?? 1) > 0 : true;
   const filtered = listed.filter(one => (picked === null || picked.includes(one.name)) && hasKind(one));
+  const empty = every ? picked.filter(one => !filtered.some(each => each.name === one)) : [];
+  if (empty.length > 0) { console.error(`No ${journeys === "all" ? "" : `${journeys} `}journeys in ${empty.join(", ")}: every named group must run.`); process.exit(2); }
   const name = basename(script, ".mjs").replace(/-e2e$/, "");
   const groups = picked === null ? orderGroups(filtered, name) : filtered;
   if (groups.length === 0) {

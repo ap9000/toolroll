@@ -56,7 +56,10 @@ jobs:
         "linux fence · sandbox-runtime": ".github/workflows/ci.yml",
         "Windows Job Object containment": ".github/workflows/ci.yml",
         "git 2.41 · debian trixie": ".github/workflows/ci.yml",
-        "git 2.47 · debian trixie": ".github/workflows/ci.yml"}
+        "git 2.47 · debian trixie": ".github/workflows/ci.yml",
+        "journeys · core (scripted)": ".github/workflows/journeys.yml",
+        "journeys · flows (scripted)": ".github/workflows/journeys.yml",
+        "journeys · roadmap (scripted)": ".github/workflows/journeys.yml"}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
