@@ -1569,7 +1569,8 @@ export function createTasksHandlers(runtime: ServerRuntime) {
     const back = resultReturnTarget(body.get("return"), id, runTasks(found.taskRef));
     const approveNow = body.get("approve") === "1" && who.via === "cookie" && who.role === "approver" ? revisionApproval(store, who.name, now) : undefined;
     const result = createResultRevision(store, evidenceRoot, {
-      ...(approveNow === undefined ? {} : { approveNow, currentResult: () => {
+      ...(approveNow === undefined ? {} : { approveNow }),
+      ...(who.via !== "cookie" ? {} : { currentResult: () => {
         const task = store.externalIdFor(found.taskRef);
         const current = task === null ? null : assignmentOf(store, task, now, { principal: "operator", repos: admissionList() }, evidenceRoot);
         return current !== null && current.activeTaskId === task && current.receipt?.runId === id ? null : "A newer result is current. Open it before sending back.";
