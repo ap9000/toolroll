@@ -640,9 +640,8 @@ await journey("promote", "Leave feedback on promoted task result and Send back c
     ?? rows(`SELECT external_id AS id FROM task_ref WHERE revision_of IS NOT NULL ORDER BY id DESC LIMIT 1`)[0]?.id;
   assert(revisionId && revisionId !== promotedTaskId, `Send back did not create a revision: ${page.url()}`);
 
-  // Wait for planner's updated scope on the revision, approve it, and wait for the rebuilt result.
-  await until(`${revisionId} planner draft`, async () => refOf(revisionId)?.plan === "drafted" && rows(`SELECT 1 FROM task_scope WHERE task_id = '${revisionId}'`).length > 0, { timeoutMs: 45_000, everyMs: 300 });
-  await approveTaskOnPage(revisionId);
+  // "Build again right away" is ticked, and this task's size needs no plan: the one press approves exactly the follow-up's terms.
+  assert(rows(`SELECT 1 FROM task_scope WHERE task_id = '${revisionId}' AND approved_digest = digest`).length === 1, `Send back and build left ${revisionId} waiting for a second yes`);
   const revRun = await waitBuiltAndChecked(revisionId);
   const revTest = branchFile(revRun.branch, "test/math.test.js");
   assert(revTest.includes("-3"), `expected revision test to verify -3, got: ${revTest}`);
