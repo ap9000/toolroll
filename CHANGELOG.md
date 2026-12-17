@@ -8,6 +8,10 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ### Changed
 - On iPhone, **For you** lists only what waits on you. Running work is under **Running** in the filter menu.
+- Planning and research no longer count against a project's limit on builds at once. A plan starts even while the project's
+  builds are full, and a build no longer waits behind someone else's plan.
+- A build waiting for its project's limit says so: "This project builds 2 tasks at once. It starts when one finishes."
+  The task list says "Waiting its turn to start." instead of "Waiting for a builder."
 
 ### Fixed
 - The first plan in a project you hadn't used for a while could start from old code. Toolroll now waits up to three minutes for

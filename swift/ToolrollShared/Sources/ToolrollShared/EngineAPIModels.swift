@@ -427,12 +427,14 @@ public struct StepQuestion: Codable, Equatable, Sendable {
     public let id: Int
     public let text: String
     public let recap: String
+    public let agent: String?
     public let options: [Option]
 
-    public init(id: Int, text: String, recap: String, options: [Option]) {
+    public init(id: Int, text: String, recap: String, agent: String? = nil, options: [Option]) {
         self.id = id
         self.text = text
         self.recap = recap
+        self.agent = agent
         self.options = options
     }
 }

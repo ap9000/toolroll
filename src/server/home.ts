@@ -10,7 +10,7 @@ import type { BrowserHomeAsk, BrowserHomeRow, BrowserHomeView, WorkNeedsGroup } 
 import { browserWorkActionHref } from "../browser-crew.js";
 import { NO_REASON_RECORDED } from "../needs-you.js";
 import { projectName } from "../project.js";
-import { providerName } from "../provider-auth.js";
+import { askingAgent } from "../provider-auth.js";
 import type { Store } from "../store.js";
 import { workIndexPage, type WorkIndexItem, type WorkIndexPage } from "../work-index.js";
 import type { WorkSummaryAccess } from "../work-summary.js";
@@ -86,12 +86,6 @@ export function leadLineOf(text: string): string {
 /** Midnight today on this computer's clock: "finished today" starts here. */
 export function startOfToday(now: Date): Date {
   return new Date(now.getFullYear(), now.getMonth(), now.getDate());
-}
-
-/** Who asked: the asking run's agent ("Claude", "Codex"), so a phone's "<agent> has your answer" names the right one. */
-export function askingAgent(store: Store, run: number): string | null {
-  const asker = store.getRun(run);
-  return asker === null ? null : providerName(asker.provider);
 }
 
 function rowOf(store: Store, item: WorkIndexItem, now: Date, multi: boolean, canAnswer: boolean, closedDoor: HomeFacts["closedDoor"], state: BrowserHomeRow["state"],

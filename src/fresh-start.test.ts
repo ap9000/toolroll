@@ -310,4 +310,8 @@ test("work waits for a slow first read, at most three minutes, then starts from 
   const sparse = Array.from({ length: 4 }, (_, n) => waitForStart(store, ref, slow, at(1000 + n * 61)));
   expect(sparse).toEqual([true, true, true, false]);
   expect(store.activeHolds(ref, at(1000 + 3 * 61 + 1))).toEqual([]);
+  // A wait that starts near the end stops at three minutes from the first, not 30 seconds later.
+  expect(waitForStart(store, ref, slow, at(2000))).toBe(true);
+  expect(waitForStart(store, ref, slow, at(2170))).toBe(true);
+  expect(store.activeHolds(ref, at(2171)).map(one => one.until)).toContain(at(2180).toISOString());
 });

@@ -214,6 +214,8 @@ export function needSentence(key: NeedKey, reason: string | null, context: NeedC
  * already says it is kept. */
 const WAITS_WITH_FACTS: Readonly<Partial<Record<WaitKey, (context: NeedContext) => boolean>>> = {
   "retry-later": context => context.retry != null, "other-task": context => context.task != null,
+  // The recorded reason says whose turn it waits for: the builders, or the project's own limit.
+  "builders-busy": () => false,
 };
 export function waitSentence(key: WaitKey | undefined, reason: string | null, context: NeedContext = {}): string {
   const plain = reason?.trim() || null;

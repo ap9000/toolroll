@@ -13,6 +13,7 @@ import { LAUNCH_HOLD_PREFIX, launchHoldSentence } from "./launch-failures.js";
 import { authorityStandsSql } from "./approval-authority.js";
 import { leadPlanSealStillStands } from "./lead-plan-approval.js";
 import { isAlive, type Runner } from "./runner.js";
+import { effectiveConcurrency, PROJECT_CONCURRENCY_DEFAULT, projectConcurrency } from "./project-concurrency.js";
 import { updateAdmissionPaused, UPDATE_PAUSED } from "./update-gate.js";
 import { approvalOf, type ExecutionProfile } from "./scope.js";
 import { plannerSourceProblemOf } from "./planner-source.js";
@@ -638,6 +639,16 @@ export function diagnoseTaskDispatch(
   // Plane-enforced quiet (release-quiet.ts): the claim refuses the same fact, inside its transaction.
   if (quietHolds(role) && runningReleaseCheck(store, now, ref.id) !== null) return answer("release-check-quiet", "waiting", "Waiting for a release check", RELEASE_CHECK_WAIT_DETAIL, { role });
   if (role === "scout") return answer("scouting-ready", "retrying", "Waiting to research", "A builder can write the report next.", { role });
+  if (role === "builder" && ref.repo !== null) {
+    // As the engine decides (scheduler.rs): each free builder holds this project to its own limit, builds only.
+    const file = store.databaseFile(), setting = file === null ? PROJECT_CONCURRENCY_DEFAULT : projectConcurrency(file, ref.repo);
+    const limits = available.map(one => effectiveConcurrency(setting, one.capacity));
+    if (available.every((one, at) => (store.liveClaimCountsByRepo(one.name, now).get(ref.repo!) ?? 0) >= limits[at]!)) {
+      const limit = Math.max(...limits);
+      return answer("worker-at-capacity", "retrying", "Waiting its turn",
+        `This project builds ${limit === 1 ? "one task" : `${limit} tasks`} at once. It starts when one finishes.`, { role });
+    }
+  }
   return answer("ready", "retrying", "Ready to run", "A builder is free and nothing is in the way.", { role });
 }
 

@@ -426,7 +426,7 @@ function sentenceOf(headline: Headline, facts: TaskStatusFacts): string {
   const reason = facts.reason?.trim() || null;
   const sha = short(facts.checks?.head ?? null);
   switch (headline) {
-    case "Queued": return reason ?? "Waiting for a builder.";
+    case "Queued": return reason ?? "Waiting its turn to start.";
     case "Planning": return reason ?? "The lead is writing the plan.";
     // One plain sentence per need (needs-you.ts); a recorded reason only where the need keeps one.
     case "Needs you": return facts.stage === "finished" ? resultAsk(facts) ?? needSentence("review-result", reason, facts.needContext) : needSentence(facts.need ?? "other", reason, facts.needContext);

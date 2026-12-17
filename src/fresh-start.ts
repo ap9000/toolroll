@@ -137,7 +137,8 @@ export function waitForStart(store: Store, taskRef: number, start: StartCommit, 
   const first = rows.reduce<string | null>((low, one) => low === null || String(one["held_at"]) < low ? String(one["held_at"]) : low, null);
   const within = first === null || now.getTime() - Date.parse(first) < START_WAITS * START_WAIT_MS;
   if (start.slow === true && within && rows.length < START_WAITS) {
-    store.holdOwned({ taskRef, ownerKind: "backoff", ownerId: `${mine}${rows.length + 1}`, reason: "Getting the project's latest code.", until: new Date(now.getTime() + START_WAIT_MS) }, now);
+    const end = Math.min(now.getTime() + START_WAIT_MS, (first === null ? now.getTime() : Date.parse(first)) + START_WAITS * START_WAIT_MS);
+    store.holdOwned({ taskRef, ownerKind: "backoff", ownerId: `${mine}${rows.length + 1}`, reason: "Getting the project's latest code.", until: new Date(end) }, now);
     return true;
   }
   for (const row of rows) store.releaseOwnedHold("backoff", String(row["owner_id"]));

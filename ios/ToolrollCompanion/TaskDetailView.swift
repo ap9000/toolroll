@@ -114,6 +114,7 @@ struct TaskDetailView: View {
                 id: q.id,
                 text: q.text,
                 recap: q.recap,
+                agent: q.agent,
                 options: q.options.map { StepQuestion.Option(id: $0.id, label: $0.label, consequence: $0.consequence, recommended: $0.recommended, reversible: true) }
             )
         }
@@ -1777,7 +1778,7 @@ struct TaskDetailView: View {
 
     /// The agent that asked this question: the console's own word on the row, else the agent on the task now.
     private func asker(_ question: StepQuestion) -> String? {
-        (row?.need?.question?.id == question.id ? row?.need?.question?.agent : nil) ?? agent
+        question.agent ?? (row?.need?.question?.id == question.id ? row?.need?.question?.agent : nil) ?? agent
     }
 
     private func questionContent(_ question: StepQuestion) -> some View {

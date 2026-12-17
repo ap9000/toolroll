@@ -269,6 +269,27 @@ describe("Never Stuck dispatch diagnosis", () => {
     expect(workIndexTask(store, "t-plan", T0, { principal: "operator", repos: null, includeUnplaced: true })?.status.detail).toBe(sentence);
   });
 
+  test("a build waits for the project's own limit in plain words, and planning never counts against it", () => {
+    register(store, { name: "worker", host: "test", capacity: 3, repos: [REPO], now: T0, newToken: () => TOKEN });
+    const runOf = (id: string, role: "builder" | "planner") => {
+      const ref = file(store, id), lease = `lease-${id}`;
+      const taken = acquireIfReady(store, ref, "worker", { token: TOKEN, repo: REPO, now: T0, newLeaseId: () => lease });
+      if (!taken.ok) throw new Error(`claim refused: ${taken.reason}`);
+      return Number(store.raw().prepare("INSERT INTO run (task_ref, lease_id, runner, role, provider, branch, worktree, started_at) VALUES (?, ?, 'worker', ?, 'claude', 'b', '/tmp/w', ?)").run(ref, lease, role, T0.toISOString()).lastInsertRowid);
+    };
+    runOf("t-one", "builder");
+    const planning = runOf("t-two", "planner");
+    file(store, "t-next");
+    // One build and one plan: the project (two at once by default) still has room for a build.
+    expect(diagnoseTaskDispatch(store, "t-next", T0)).toMatchObject({ code: "ready" });
+    store.raw().prepare("UPDATE run SET role = 'builder' WHERE id = ?").run(planning);
+    expect(diagnoseTaskDispatch(store, "t-next", T0)).toMatchObject({
+      code: "worker-at-capacity", detail: "This project builds 2 tasks at once. It starts when one finishes." });
+    // The list says only what is true of every queued task; the task's own line above says why.
+    expect(workIndexTask(store, "t-next", T0, { principal: "operator", repos: null, includeUnplaced: true })?.status.detail)
+      .toBe("Waiting its turn to start.");
+  });
+
   describe("a running release check holds other builds on this Mac (plane-enforced quiet)", () => {
     const at = (ms: number) => new Date(T0.getTime() + ms);
     const TWO = "two-builder-token";

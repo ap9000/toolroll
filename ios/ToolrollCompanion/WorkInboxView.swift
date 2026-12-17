@@ -985,7 +985,7 @@ struct WorkInboxView: View {
     private var activeChats: [DirectChatSummary] {
         guard !appState.isOffline, filter != .archived, filter != .done, appState.workProject == nil else { return [] }
         return (appState.leadChat.directList ?? []).filter {
-            !$0.readOnly && ($0.live?.status == .working || ($0.live?.status == .stuck && filter != .running))
+            !$0.readOnly && (($0.live?.status == .working && filter != .needsYou) || ($0.live?.status == .stuck && filter != .running))
         }
     }
 

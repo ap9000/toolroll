@@ -53,6 +53,7 @@ import { projectName } from "../project.js";
 import { activePasskeyLease } from "./passkey-gate.js";
 import type { CompanionReadHandlers, PairedDevicePrincipal } from "./daemon.js";
 import type { LiveDevice, LiveDeviceRecord } from "../live-device.js";
+import { askingAgent } from "../provider-auth.js";
 
 /** A refusal the phone sees as an RPC error code (daemon.ts sends `{code, message}`). */
 const CompanionReadError = EngineError;
@@ -430,6 +431,7 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
         id: openDecision.id,
         text: openDecision.question,
         recap: openDecision.recap,
+        agent: askingAgent(store, openDecision.run),
         options: openDecision.options.map(one => ({
           id: one.id,
           label: one.label,

@@ -41,6 +41,12 @@ export function providerName(provider: string): string {
   return (PROVIDER_IDS as readonly string[]).includes(provider) ? NAMES[provider as ProviderId] : provider;
 }
 
+/** Who asked: the asking run's agent ("Claude", "Codex"), so "<agent> has your answer" names the right one. */
+export function askingAgent(store: { getRun(id: number): { provider: string } | null }, run: number): string | null {
+  const asker = store.getRun(run);
+  return asker === null ? null : providerName(asker.provider);
+}
+
 /** The plain reason: "Claude needs you to sign in again". */
 export function signInReason(pause: Pick<AuthPause, "provider" | "authMode">): string {
   const name = providerName(pause.provider);

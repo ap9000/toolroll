@@ -15,9 +15,9 @@ import { sealVerificationReceipt } from "./verification-evidence.js";
 import { verifyApproverByPassword } from "./principal.js";
 import { assignmentOf, checkAssignmentAsOperator } from "./assignment.js";
 import { openStore, type Store } from "./store.js";
-import { providerName } from "./provider-auth.js";
+import { askingAgent, providerName } from "./provider-auth.js";
 import { workIndexPage, type WorkIndexItem } from "./work-index.js";
-import { askingAgent, homeView, HOME_NEEDS_SHOWN, startOfToday, type HomeFacts } from "./server/home.js";
+import { homeView, HOME_NEEDS_SHOWN, startOfToday, type HomeFacts } from "./server/home.js";
 
 const item = (views: string[], label = "Needs you") => ({ status: { views, label } });
 
