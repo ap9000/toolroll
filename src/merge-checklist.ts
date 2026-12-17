@@ -131,7 +131,6 @@ export function checklistFromAssignment(store: Store, taskId: string, assignment
   const criteria = assignment.readiness?.blockers.filter(one => one.key === "criteria" || one.key === "high" || one.key === "review-final" || one.key === "review-standing") ?? [];
   if (receipt === null) row("requirements", "waiting", "Waits for a build.");
   else if (acceptedByPerson) { const by = completedByOf(assignment.completion); row("requirements", "yes", by === null ? "Accepted." : `Accepted by ${by}.`); }
-  else if (accepted && assignment.completion!.automatic === true) row("requirements", "yes", "Confirmed by the review.");
   else if (criteria.length > 0) row("requirements", "no", criteria[0]!.message, { kind: "fix", run: receipt.runId, note: criteria.map(one => one.message).join("\n") });
   else if (assignment.readiness?.verdict === "refuted") row("requirements", "no", "The result doesn't match its plan.", { kind: "fix", run: receipt.runId, note: "The result doesn't match its plan. Fix it so it does." });
   else {

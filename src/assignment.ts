@@ -736,6 +736,11 @@ export function notGreenReason(store: Store, receipt: AssignmentReceipt, current
     return { reason: "not-ready", message: "Only a result whose automatic review finished with no HIGH finding finishes automatically." };
   }
   if (blockers.length > 0) return { reason: "not-ready", message: blockers.map(one => one.message).join(" ") };
+  // Read from the requirements themselves: the stored reasons can say only that the review is still owed, which hides that
+  // a requirement is a person's to check. Nothing but their acceptance answers one.
+  if (receipt.proofAcceptance === null && (receipt.proof?.matrix ?? []).some(row => row.state === "manual-review")) {
+    return { reason: "person-required", message: "A person still needs to check this result." };
+  }
   if (owedAcceptance(receipt, blockers) !== null) return { reason: "person-required", message: "A person still needs to check this result." };
   return null;
 }

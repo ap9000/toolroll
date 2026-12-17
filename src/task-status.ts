@@ -322,8 +322,6 @@ export type TaskStatusFacts = {
   completedBy?: string | null;
   /** Completed by a person themselves (assignment completion `person`): their yes answers the requirements they check. */
   personCompleted?: true;
-  /** It finished by itself (auto-finish.ts), which the review confirming every requirement allows: none is left to check. */
-  reviewCompleted?: true;
   /** Marked complete by Toolroll because its work landed: why, in a few words ("its pull request merged"). */
   landed?: string | null;
   /** Finished by Toolroll on its own in Fast mode (auto-finish.ts): a green result nobody needed to look at. */
@@ -529,7 +527,7 @@ function detailsOf(headline: Headline, facts: TaskStatusFacts): StatusDetail[] {
     const atRelease = req.atRelease ?? 0;
     // Complete by a person: their completion answered every requirement a person checks; none still waits on "You check".
     // Work a machine or the lead completed keeps them open.
-    const yours = headline === "Complete" && (facts.personCompleted === true || facts.reviewCompleted === true) ? 0 : req.yours, met = req.met + req.yours - yours;
+    const yours = headline === "Complete" && facts.personCompleted === true ? 0 : req.yours, met = req.met + req.yours - yours;
     const unmet = req.total - met - yours - atRelease;
     const text = `${met} of ${req.total} met${atRelease > 0 ? ` · ${atRelease} at release` : ""}${yours > 0 ? ` · You check ${yours}` : ""}`;
     row("requirements", "Requirements", text, unmet > 0 ? problem(headline) : met === req.total ? "ok" : "none",
@@ -835,7 +833,6 @@ export function assignmentStatusFacts(assignment: AssignmentSnapshot, options: {
     evidence: withResult ? options.evidence ?? evidenceOf(receipt, [...(receipt?.caveats ?? []), ...assignment.attention]) : null,
     completedBy: completedByOf(assignment.completion),
     ...(assignment.completion?.person !== undefined ? { personCompleted: true as const } : {}),
-    ...(assignment.completion?.automatic === true ? { reviewCompleted: true as const } : {}),
     ...(assignment.completion?.landed === undefined ? {} : { landed: assignment.completion.landed }),
     ...(assignment.completion?.automatic === true && assignment.completion.person === undefined ? { automatic: true as const } : {}),
     action: options.action ?? null,
