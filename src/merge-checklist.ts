@@ -227,6 +227,10 @@ export function checklistFromAssignment(store: Store, taskId: string, assignment
   return { taskId, activeTaskId: active, run, head, answer, sentence, rows };
 }
 
+/** The branch `repo`'s work lands on: the recorded destination, else the branch the project folder stands on. */
+export function landsOn(store: Store, repo: string, read: GitRead = landingReads): string | null {
+  return landingBranchOf(store, repo, null) ?? (read(repo, ["symbolic-ref", "--short", "-q", "HEAD"]) || null);
+}
 /** A few conflicted names, made safe to show. */
 const conflictNames = (files: readonly string[]): string => files.length === 0 ? "" : ` in ${files.slice(0, 3).map(one => shownName(one)).join(", ")}${files.length > 3 ? ", …" : ""}`;
 

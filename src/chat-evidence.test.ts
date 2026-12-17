@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { upToDateNote } from "./revision-catch-up.js";
 import { builderRevisionContext } from "./builder-revision.js";
 import { skillsGrant, checkSkillsManifest } from "./skills-manifest.js";
@@ -188,12 +189,24 @@ describe("shared result image selection", () => {
       request.note = condition === "planned-behind" ? upToDateNote("main")
         : `${condition === "planned" ? "" : `${upToDateNote("main")}\n\n`}Also add multiply(a, b), with its own test.`;
     }
+    if (condition.startsWith("planned-behind")) execFileSync("git", ["init", "-q", "-b", "main", repos.a]);
     const result = freshFacts.run(facts, () => applyChatReview(store, me, evidenceRoot, request, T0, false, "person"));
     expect(result.ok).toBe(true);
     if (!result.ok) throw Error(result.message);
     const scope = store.getScope(result.taskId)!;
     expect(scope.approvedDigest === scope.digest).toBe(["unchanged", "planned-behind"].includes(condition));
     expect(store.lookupRef(result.taskId)?.plan === "requested").toBe(!["unchanged", "planned-behind"].includes(condition));
+    if (condition === "planned-behind") {
+      // The update has no plan of its own, but its terms are the plan's: asking it for more is still planned first.
+      const updated = finished(result.taskId, store.lookupRef(result.taskId)!.id, "chat-revision-2");
+      diff(updated, result.taskId);
+      const next = readChatResult(store, me, evidenceRoot, result.taskId, updated);
+      if (!next.ok) throw Error(next.message);
+      const more = freshFacts.run(facts, () => applyChatReview(store, me, evidenceRoot, { ...request, snapshot: next.snapshot, note: "Also add multiply(a, b)." }, T0, false, "person"));
+      if (!more.ok) throw Error(more.message);
+      expect(store.getScope(more.taskId)!.approvedDigest).toBeNull();
+      expect(store.lookupRef(more.taskId)?.plan).toBe("requested");
+    }
   });
 
   test.each(["wrong-run", "digest", "private", "deleted", "stale", "changed-after-proposal"])("image feedback refuses %s without saving or consuming notes", cause => {

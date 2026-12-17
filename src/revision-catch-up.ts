@@ -37,11 +37,12 @@ export type CatchUp =
 /** Send back's own feedback for work behind main: true whether or not the merge Toolroll makes first succeeds. */
 export const upToDateNote = (main: string): string => `${main} moved on since this work started. Make sure the work still fits with ${main}'s newer changes.`;
 
-/** Whether these notes ask for nothing but that: Toolroll's own words, alone, on no file. Such a revision changes no
+/** Whether these notes ask for nothing but that: Toolroll's own words about `main`, the project's own landing branch
+ * (merge-checklist.ts landsOn; never a name read from the note), alone, on no file. Such a revision changes no
  * term, so the plan already approved stands and no planner runs. */
-export function onlyBringsUpToDate(notes: readonly { note: string; path: string | null; image?: unknown }[]): boolean {
+export function onlyBringsUpToDate(notes: readonly { note: string; path: string | null; image?: unknown }[], main: string | null): boolean {
   const one = notes.length === 1 ? notes[0]! : null;
-  return one !== null && one.path === null && one.image == null && one.note === upToDateNote(one.note.split(" ", 1)[0]!);
+  return one !== null && main !== null && one.path === null && one.image == null && one.note === upToDateNote(main);
 }
 
 const OID = /^[0-9a-f]{40}$/;

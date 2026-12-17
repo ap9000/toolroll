@@ -12,6 +12,7 @@ import { TASK_TEXT_LIMITS, validateTaskText } from "./task-text.js";
 import { modeFilingCoverage } from "./scope.js";
 import { recordRevisionOrigin } from "./route-store.js";
 import { onlyBringsUpToDate } from "./revision-catch-up.js";
+import { landsOn } from "./merge-checklist.js";
 import type { RevisionOrigin } from "./contracts/route-results.js";
 
 export type RevisionResult = { ok: true; id: string } | { ok: false; status: number; message: string };
@@ -270,7 +271,7 @@ export function createResultRevision(store: Store, evidenceRoot: string, input: 
       // The person's own Send back and build approves exactly this revision (its inherited terms and these notes, bound
       // above to the displayed batch and source digest) in the same act; refused, it replans as ever.
       const approvedNow = result.ok && coverage === null && input.approveNow !== undefined && input.approveNow(result.id);
-      if (result.ok && coverage === null && !approvedNow && input.requestPlan !== false && !onlyBringsUpToDate(comments)) {
+      if (result.ok && coverage === null && !approvedNow && input.requestPlan !== false && !onlyBringsUpToDate(comments, repo === null ? null : landsOn(store, repo))) {
         const ref = store.lookupRef(result.id);
         if (ref !== null) store.requestPlan(ref.id, now);
       }

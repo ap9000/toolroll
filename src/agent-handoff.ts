@@ -254,7 +254,7 @@ const MASKED = "[hidden]";
 /** A value: a quoted run to its closing quote (or the line's end), else up to the next space. */
 const VALUE = String.raw`(?:"[^"]*"?|'[^']*'?|[^\s"',;]+)`;
 const SECRET_NAME = String.raw`(?:pass(?:word|wd|phrase)?|secret|token|auth|api[_-]?key|key|credentials?|private[_-]?key|session(?:[_-]?(?:id|key|token))?|cookie)`;
-const QUERY_SECRET = new RegExp(`([?&#][\\w.-]*(?:${SECRET_NAME}|sig|signature|pwd|code)=)(?:"[^"]*"?|'[^']*'?|[^&\\s]+)`, "gi");
+const QUERY_SECRET = new RegExp(`([?&#][\\w.-]*(?:${SECRET_NAME}|sig|signature|pwd|code)=)(?:"[^"]*"?|'[^']*'?|[^&\\s"'])+`, "gi");
 /** Shapes whose value is a secret whatever it looks like. A header's whole value goes: its scheme and its parts vary. */
 const SECRET_VALUES: readonly RegExp[] = [
   /(\b(?:authorization|(?:set-)?cookie)["']?\s*[:=]\s*)\S.*$/gi,
