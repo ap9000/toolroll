@@ -44,8 +44,8 @@ function makeV226Db(): string {
 
 describe("schema v227 (flow passkey challenges)", () => {
   test("upgrades v226 to v227: the kind CHECK adds 'flow', rows stay, the shape is the baseline's, update-safe and idempotent", () => {
-    expect(SCHEMA_VERSION).toBe(231);
-    expect(BASELINE_SCHEMA_VERSION).toBe(231);
+    expect(SCHEMA_VERSION).toBe(232);
+    expect(BASELINE_SCHEMA_VERSION).toBe(232);
     expect(UPDATE_SAFE_MIGRATIONS).toContain(227);
     expect(updateSafeSchema(226)).toBe(true);
 
@@ -53,8 +53,8 @@ describe("schema v227 (flow passkey challenges)", () => {
     const steps: string[] = [];
     const store = openStore(file, { migrationStep: step => steps.push(step) });
     try {
-      expect(steps.slice(-5)).toEqual(["passkey-flow-verb", "list-preference", "phone-terminal", "agent-now", "ledger-run-index"]);
-      expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: 231 });
+      expect(steps.slice(-6)).toEqual(["passkey-flow-verb", "list-preference", "phone-terminal", "agent-now", "ledger-run-index", "lead-thread-summary"]);
+      expect(readSchemaVersion(store.handle)).toEqual({ ok: true, version: 232 });
       expect(passkeyFlowVerbShapeProblem(store.handle)).toBeNull();
       // The earlier widenings' checks still read a v227 table as theirs.
       expect(passkeyUpdateVerbShapeProblem(store.handle)).toBeNull();

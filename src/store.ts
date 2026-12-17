@@ -54,6 +54,7 @@ import { codeMapRemoteChanged, forgetCodeMap } from "./code-map-store.js";
 import { readStamps, stampDigest, stampRefusal, type CheckStamp, type StampReading } from "./check-stamp.js";
 import { LEAD_FAILURE_DETAILS, LEAD_ROUTES, type LeadFailureDetail, type LeadRoute } from "./lead-latency-schema.js";
 import { V231_LEDGER_RUN_INDEX_DDL, V190_DROPPED_INDEXES, V190_INDEXES, V190_STEPS } from "./query-index-schema.js";
+import { adoptLeadThreadSummary, leadThreadSummaryShapeProblem, V232_STEPS } from "./lead-thread-summary-schema.js";
 import { V177_SCHEMA, V177_OBJECTS, WORKSPACE_ID_PATTERN, RECOVERY_GENERATION_PATTERN, type WorkspaceIdentity } from "./workspace-identity-schema.js";
 import { adoptChatAttachments, adoptCompanionPushTokens, adoptPhoneVia, chatAttachmentShapeProblem, companionChatShapeProblem, companionPasskeyShapeProblem, companionPushTokensShapeProblem, companionShapeProblem, phoneViaShapeProblem, V191_STEPS, V192_STEPS, V194_STEPS } from "./companion/schema.js";
 import { triggerApnsWithdrawalsForStore } from "./companion/push.js";
@@ -314,7 +315,7 @@ export type CheckProgress = CheckProgressSnapshot & { run: number; updatedAt: st
 const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
-export const SCHEMA_VERSION = 231;
+export const SCHEMA_VERSION = 232;
 export const V230_STEPS = Object.freeze(["agent-now"] as const);
 export const V231_STEPS = Object.freeze(["ledger-run-index"] as const);
 
@@ -341,10 +342,10 @@ export const MIN_COMPAT_SCHEMA_VERSION = 190;
 const LIMIT_SAMPLE_SAME_MS = 5 * 60_000;
 const LIMIT_SAMPLE_KEEP_MS = 90 * 86_400_000;
 const LEDGER_WALK_MS = 10 * 60_000;
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231]);
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232]);
 /** v201, v202, v204, v207, v208, v211 and v222 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V218_STEPS, V219_STEPS, V220_STEPS, V221_STEPS, V223_STEPS, V224_STEPS, V225_STEPS, V226_STEPS, V227_STEPS, V228_STEPS, V229_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number] | (typeof V218_STEPS)[number] | (typeof V219_STEPS)[number] | (typeof V220_STEPS)[number] | (typeof V221_STEPS)[number] | (typeof V223_STEPS)[number] | (typeof V224_STEPS)[number] | (typeof V225_STEPS)[number] | (typeof V226_STEPS)[number] | (typeof V227_STEPS)[number] | (typeof V228_STEPS)[number] | (typeof V229_STEPS)[number] | (typeof V230_STEPS)[number] | (typeof V231_STEPS)[number];
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V218_STEPS, V219_STEPS, V220_STEPS, V221_STEPS, V223_STEPS, V224_STEPS, V225_STEPS, V226_STEPS, V227_STEPS, V228_STEPS, V229_STEPS, V232_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number] | (typeof V218_STEPS)[number] | (typeof V219_STEPS)[number] | (typeof V220_STEPS)[number] | (typeof V221_STEPS)[number] | (typeof V223_STEPS)[number] | (typeof V224_STEPS)[number] | (typeof V225_STEPS)[number] | (typeof V226_STEPS)[number] | (typeof V227_STEPS)[number] | (typeof V228_STEPS)[number] | (typeof V229_STEPS)[number] | (typeof V230_STEPS)[number] | (typeof V231_STEPS)[number] | (typeof V232_STEPS)[number];
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -1677,7 +1678,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db) ?? passkeyUpdateVerbShapeProblem(db) ?? passkeyFlowVerbShapeProblem(db) ?? waitUntilLandedShapeProblem(db) ?? dispatchSkipShapeProblem(db) ?? projectReviewCheckShapeProblem(db) ?? grokCredentialShapeProblem(db) ?? moveToRoadmapShapeProblem(db) ?? planCommitteeShapeProblem(db) ?? libraryShapeProblem(db) ?? appearanceShapeProblem(db) ?? computerUseShapeProblem(db) ?? chatTimelineShapeProblem(db) ?? listPreferenceShapeProblem(db) ?? terminalShapeProblem(db) ?? agentNowShapeProblem(db) ?? ledgerRunIndexProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db) ?? passkeyUpdateVerbShapeProblem(db) ?? passkeyFlowVerbShapeProblem(db) ?? waitUntilLandedShapeProblem(db) ?? dispatchSkipShapeProblem(db) ?? projectReviewCheckShapeProblem(db) ?? grokCredentialShapeProblem(db) ?? moveToRoadmapShapeProblem(db) ?? planCommitteeShapeProblem(db) ?? libraryShapeProblem(db) ?? appearanceShapeProblem(db) ?? computerUseShapeProblem(db) ?? chatTimelineShapeProblem(db) ?? listPreferenceShapeProblem(db) ?? terminalShapeProblem(db) ?? agentNowShapeProblem(db) ?? ledgerRunIndexProblem(db) ?? leadThreadSummaryShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     removeImportedPiSidecar(db, file);
@@ -1748,6 +1749,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("phone-terminal", adoptTerminal, terminalShapeProblem, true);
   runStep("agent-now", db => { agentNowShapeProblem(db, true); }, agentNowShapeProblem);
   runStep("ledger-run-index", db => { if (!dbExists(db, "SELECT 1 FROM sqlite_master WHERE name = 'action_ledger_run'")) db.exec(V231_LEDGER_RUN_INDEX_DDL); }, ledgerRunIndexProblem);
+  runStep("lead-thread-summary", adoptLeadThreadSummary, leadThreadSummaryShapeProblem);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
   if (Number(dbRun(db, "UPDATE schema_version SET version = ? WHERE version = ?", SCHEMA_VERSION, expectedMarker).changes) !== 1) {
@@ -8298,7 +8300,10 @@ export class Store {
    */
   recordInstallationFact(key: string, value: string, now: Date): void { this.runSql("INSERT OR IGNORE INTO installation_fact (key, value, created_at) VALUES (?, ?, ?)", key, value, now.toISOString()); }
 
-  installationFact(key: string): string | null { return this.mapOne("SELECT value FROM installation_fact WHERE key = ?", (row) => String(row["value"]), key); }
+  installationFact(key: string): string | null {
+    const row = throughRequestReads(this).handle.prepare("SELECT value FROM installation_fact WHERE key = ?").get(key);
+    return row === undefined ? null : String(row["value"]);
+  }
 
   /** A database stamped as a demo sandbox: every spending or external-effect
    * entry point fails closed on it (adoption review, finding 8). */
@@ -11927,8 +11932,7 @@ export class Store {
     // An all-projects history never ends because the registry changed. A deliberate
     // New conversation keeps its words under Earlier only.
     if (row === undefined || row["ceiling_digest"] === ALL_PROJECTS_HISTORY || row["ceiling_digest"] === current.ceilingDigest) return null;
-    const previous = readLeadThread(row);
-    return !this.exists("SELECT 1 FROM lead_message WHERE thread = ? LIMIT 1", previous.id) ? null : previous;
+    return Number(row["message_count"]) > 0 ? readLeadThread(row) : null;
   }
 
   /** The task a paired chat is talking about (v78), or null for the lead conversation. */
@@ -12713,10 +12717,10 @@ export class Store {
   /** The approver's live personal threads that have messages, most recent
    * first — the chat list. Team conversations list themselves. */
   listLeadThreads(approver: string, limit = 30): LeadThreadSummary[] {
-    const rows = this.getAll(`SELECT t.*, (SELECT MAX(m.created_at) FROM lead_message m WHERE m.thread = t.id) AS last_message_at, (SELECT m.text FROM lead_message m WHERE m.thread = t.id ORDER BY m.id DESC LIMIT 1) AS
-                               last_message, (SELECT COUNT(*) FROM lead_message m WHERE m.thread = t.id) AS messages FROM lead_thread t WHERE t.approver = ? AND t.closed_at IS NULL AND NOT EXISTS (SELECT 1 FROM
-                               team_conversation tc WHERE tc.thread = t.id) AND EXISTS (SELECT 1 FROM lead_message m WHERE m.thread = t.id) ORDER BY last_message_at DESC, t.id DESC LIMIT ?`, approver, Math.max(1, Math.min(100, limit)));
-    return rows.map(row => ({ ...readLeadThread(row), lastMessageAt: optStr(row["last_message_at"]), lastMessage: optStr(row["last_message"]), messages: Number(row["messages"]) }));
+    const rows = this.getAll(`SELECT t.* FROM lead_thread t WHERE t.approver = ? AND t.closed_at IS NULL AND t.message_count > 0
+      AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread = t.id)
+      ORDER BY t.last_message_at DESC, t.id DESC LIMIT ?`, approver, Math.max(1, Math.min(100, limit)));
+    return rows.map(row => ({ ...readLeadThread(row), lastMessageAt: optStr(row["last_message_at"]), lastMessage: optStr(row["last_message_text"]), messages: Number(row["message_count"]) }));
   }
 
   getLeadThread(id: number): LeadThread | null { return this.mapOne("SELECT * FROM lead_thread WHERE id = ?", readLeadThread, id); }
@@ -12739,18 +12743,18 @@ export class Store {
   /** The approver's earlier personal conversations (closed, words kept), newest first: each with its first words as a
    * title. Ended ones (`--end`) have no words left and never list. Team threads list themselves. */
   pastLeadThreads(approver: string, limit = 10): (LeadThread & { title: string; lastMessageAt: string })[] {
-    const rows = this.getAll(`SELECT t.*, (SELECT m.text FROM lead_message m WHERE m.thread = t.id AND m.role = 'operator' ORDER BY m.id LIMIT 1) AS first_words,
-        (SELECT MAX(m.created_at) FROM lead_message m WHERE m.thread = t.id) AS last_message_at
-      FROM lead_thread t WHERE t.approver = ? AND t.closed_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread = t.id)
-        AND EXISTS (SELECT 1 FROM lead_message m WHERE m.thread = t.id) ORDER BY t.closed_at DESC, t.id DESC LIMIT ?`, approver, Math.max(1, Math.min(50, limit)));
+    const rows = this.getAll(`SELECT t.*, (SELECT m.text FROM lead_message m WHERE m.thread = t.id AND m.role = 'operator' ORDER BY m.id LIMIT 1) AS first_words
+      FROM lead_thread t WHERE t.approver = ? AND t.closed_at IS NOT NULL AND t.message_count > 0
+        AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread = t.id)
+      ORDER BY t.closed_at DESC, t.id DESC LIMIT ?`, approver, Math.max(1, Math.min(50, limit)));
     return rows.map(row => ({ ...readLeadThread(row), title: pastConversationTitle(optStr(row["first_words"])), lastMessageAt: String(row["last_message_at"] ?? row["closed_at"]) }));
   }
 
   /** One of the approver's earlier personal conversations, or null: someone else's, a team thread, still open, or ended. */
   pastLeadThreadFor(approver: string, id: number): LeadThread | null {
     if (!Number.isSafeInteger(id) || id <= 0) return null;
-    return this.mapOne(`SELECT * FROM lead_thread t WHERE t.id = ? AND t.approver = ? AND t.closed_at IS NOT NULL
-      AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread = t.id) AND EXISTS (SELECT 1 FROM lead_message m WHERE m.thread = t.id)`, readLeadThread, id, approver);
+    return this.mapOne(`SELECT * FROM lead_thread t WHERE t.id = ? AND t.approver = ? AND t.closed_at IS NOT NULL AND t.message_count > 0
+      AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread = t.id)`, readLeadThread, id, approver);
   }
 
   /** `--end` and revocation: the thread's text and every proposal in it are

@@ -99,8 +99,7 @@ import { chatMoney } from "./chrome-helpers.js";
 import { refuse } from "./refuse.js";
 import { chatPanelResultHref,chatReturnWithLatest,chatRefusal,chatReturnWithSaid,jsonBodyOf,projectChatHref,redirect,respond,safeChatReturn,safeReturn,taskChatHref,taskHref } from "./http.js";
 import { rereadBrowser } from "./live.js";
-import { chatRecovery,coordinatorProposalData,decisionsFor,leadBrowserMessages,leadChatVersion,NOT_STARTED_SESSION,PHONE_CARD_FACT,replacedBrowserMessages,TASK_COMPOSER_MODES,taskChatFocusData,teamProposalCardData,type AssignmentChatSnapshot,type ChatEnablement,type LeadThreadRows,type LiveTurn,type TaskChatFocus,type TaskComposerMode } from "./chat-projection.js";
-import { type ProjectPeek } from "../task-projection.js";
+import { chatRecovery,coordinatorProposalData,decisionsFor,leadBrowserMessages,leadChatVersion,NOT_STARTED_SESSION,PHONE_CARD_FACT,replacedBrowserMessages,TASK_COMPOSER_MODES,taskChatFocusData,teamProposalCardData,type ChatEnablement,type LeadThreadRows,type LiveTurn,type TaskChatFocus,type TaskComposerMode } from "./chat-projection.js";
 import { hardBlockerOf,homePhaseWords,owedAcceptanceOf,resultPanelData } from "../result-projection.js";
 import { drawFocusTask,viewerOf } from "../workspace-ssr.js";
 import { browserCaller,oneLineUa,type ChatCandidate,type Session,type Who } from "./session.js";
@@ -114,7 +113,7 @@ export function createChatHandlers(
     sharedBrowser?: import("./shared-browser.js").SharedBrowserLeadRunner;
   },
 ) {
-  const { firstRunStepsNow, managedRepos, leadWords, store, options, phoneSetup, visible, liveTurns, leadSaid, evidenceRoot, clock, sessions, CHAT_CANDIDATE_TTL_MS, chatFetcher, CHAT_CANDIDATES_PER_APPROVER, workAccess, familyOf, firstTasks, leadPrincipal, taskChatFocus, chatScopeOf, leadConversationRows, demoLeadHere, sendScreen, chromeFor, teamBrowserReply, team, teamChatProvider, runVisible, runIsLive, resultDetailOf, pullRequestTargetOf, chatEnablement, sharedIndexPage, startLeadConversation, projectFamilyPeek, needsYouBadge, liveRefreshSeconds, chatCatalog, checkLocalAgents, agentSignInCommand, bustBadge, authenticateApprover, revisionDestination, armTaskResume } = runtime;
+  const { firstRunStepsNow, managedRepos, leadWords, store, options, phoneSetup, visible, liveTurns, leadSaid, evidenceRoot, clock, sessions, CHAT_CANDIDATE_TTL_MS, chatFetcher, CHAT_CANDIDATES_PER_APPROVER, workAccess, familyOf, firstTasks, leadPrincipal, taskChatFocus, chatScopeOf, leadConversationRows, demoLeadHere, sendScreen, chromeFor, teamBrowserReply, team, teamChatProvider, runVisible, runIsLive, resultDetailOf, pullRequestTargetOf, chatEnablement, sharedIndexPage, startLeadConversation, liveRefreshSeconds, chatCatalog, checkLocalAgents, agentSignInCommand, bustBadge, authenticateApprover, revisionDestination, armTaskResume } = runtime;
 
 
   // The read-only refresh (package 2): the same JSON status as before —
@@ -335,29 +334,6 @@ export function createChatHandlers(
     const ceilingStale = !notStarted && enabled.ok && leadSession !== null && principal !== null && !principal.acceptsCeiling(leadSession.ceilingDigest);
     const brief = assignmentCatchUp(store, now, { principal: "operator", repos }, { limit: 6 }, evidenceRoot);
     const catchUpData = leadBriefData(brief);
-    const chatProjects = repos.map((repo, index) => {
-      let peek: ProjectPeek | null = null;
-      try {
-        peek = projectFamilyPeek(repo, now);
-      } catch {
-        // The project rail is orientation, like chrome's project peek: a
-        // failed count must not make the conversation itself disappear.
-      }
-      return { id: `r${index + 1}`, label: projectName(repo), path: repo, peek };
-    });
-    let fleetSnapshot: AssignmentChatSnapshot | null = null;
-    if (repos.length > 0) {
-      try {
-        fleetSnapshot = store.chatSnapshot(repos, now);
-        const summaries = sharedIndexPage({ principal: 'operator', repos, includeUnplaced: false, viewer: who.name }, { limit: 100, ...(evidenceRoot === undefined ? {} : { root: evidenceRoot }) }).items;
-        fleetSnapshot.assignmentStates = Object.fromEntries(summaries.flatMap(value =>
-          [value.rootId, value.activeTaskId].map(id => [id, { state: value.assignmentState, label: value.status.label, detail: value.status.detail }])));
-        fleetSnapshot.attentionCount = needsYouBadge(null);
-      } catch {
-        // The project rail already degrades each pulse independently.
-        // A failed briefing query must not make the conversation vanish.
-      }
-    }
     // The first run belongs to the lead conversation, for someone who can act on it.
     const firstRun = focusTask === null && principal?.allProjects ? chatFirstRun(now, chatProject) : undefined;
     const phone = focusTask === null && who.via === "cookie" ? phoneCard(who, now) : undefined;
@@ -412,7 +388,7 @@ export function createChatHandlers(
       turnsToday: store.chatTurnsToday(who.name, now),
       weeklyEstimated: enabled.ok && chatEstimates(store.handle, enabled.credentialKey, null, who.name, now).weekly,
       weeklySpent: enabled.ok ? store.chatWeeklySpendMicrousd(enabled.credentialKey, now) : 0,
-      projectsCount: chatProjects.length,
+      projectsCount: repos.length,
       focusTask,
       canManage: enabled.ok ? who.role === "approver" : principal?.allProjects === true,
       problem: problemText,
