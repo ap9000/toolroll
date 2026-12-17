@@ -112,7 +112,9 @@ test("a request rewritten after planning stopped starts its own round: the old s
   file("rewritten", true);
   stall("rewritten", true);
   expect(store.restartPlanning(ref("rewritten"), at(31))).toBe(true);
-  expect(tryStuckWorkAgain(store, who, "rewritten", null, at(32))).toMatchObject({ ok: false, message: expect.stringContaining("changed after that stopped") });
+  expect(tryStuckWorkAgain(store, who, "rewritten", null, at(32))).toMatchObject({ ok: false });
+  expect(store.openIncidents()).toEqual([]);
+  expect(store.activeHolds(ref("rewritten"), at(32))).toEqual([]);
   expect(store.lookupRef("rewritten")).toMatchObject({ plan: "requested", planStrikes: 0 });
 });
 

@@ -7578,6 +7578,10 @@ export class Store {
         this.resolvePlanRevision(id, "rejected", "toolroll", now);
         this.releaseOwnedHold("revision", String(id));
       }
+      // What stopped the old round stops with it, or its hold would keep the new one waiting for good.
+      const stopped = this.mapAll(`SELECT incident.id FROM incident JOIN run ON run.id = incident.run WHERE run.task_ref = ? AND run.role = 'planner' AND incident.resolved_at IS NULL
+        AND incident.kind IN (${[...PLANNER_INCIDENT_KINDS].map(() => "?").join(",")})`, row => Number(row["id"]), taskRef, ...PLANNER_INCIDENT_KINDS);
+      for (const id of stopped) this.resolveIncidentLocked(id, "toolroll", now);
       this.recordAction({
         at: now.toISOString(), actor: currentActor() === null ? "system" : actorLabel(currentActor()!), repo: ref["repo"] === null ? null : String(ref["repo"]),
         taskId: String(ref["external_id"]), runId: null, action: "planning restarted", outcome: "scope changed", source: "work",

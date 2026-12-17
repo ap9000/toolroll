@@ -31,7 +31,7 @@ beforeEach(() => {
 afterEach(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
 
 /** A run of this task that Codex ended by naming a limit, not yet sealed. */
-const ended = (role: "builder" | "planner") => {
+const ended = (role: "builder" | "planner", said = "You've hit your usage limit. Try again later.") => {
   const made = fileTaskProposal(store, { id: "work", title: "Fix checkout", repo, filedVia: "cli", planning: role === "planner" ? "required" : "skip" }, t0);
   if (!made.ok) throw Error(made.message);
   if (role === "builder") {
@@ -44,7 +44,7 @@ const ended = (role: "builder" | "planner") => {
   const authority = store.routeAuthorityFor(ref, role) ?? store.routeAuthorityFor(ref, role, { provider: "codex", model: "gpt-5" });
   if (!authority?.ok) throw Error("route");
   const runId = store.startRun({ taskRef: ref, leaseId: "lease", runner: "builder-1", role, provider: "codex", model: "gpt-5", branch: "so/work", worktree: "/pool/work", route: authority.stamp, now: t0 });
-  store.stampTerminalClass(runId, "subscription", classifyTerminal({ terminal: { failed: true, text: "You've hit your usage limit. Try again later.", code: null }, run: { provider: "codex", authMode: "subscription", version: null } }));
+  store.stampTerminalClass(runId, "subscription", classifyTerminal({ terminal: { failed: true, text: said, code: null }, run: { provider: "codex", authMode: "subscription", version: null } }));
   return { ref, runId };
 };
 const seal = (role: "builder" | "planner", runId: number) => role === "builder"
@@ -69,11 +69,30 @@ test.each(["builder", "planner"] as const)("a %s whose plan still has room keeps
   expect(seal(role, runId)).toMatchObject({ ok: true, disposition: "backoff", strikes: 1 });
 });
 
+test("a limit nobody could confirm waits 30 minutes with no try spent, but not forever", () => {
+  const { ref, runId } = ended("builder");
+  expect(seal("builder", runId)).toMatchObject({ ok: true, disposition: "out-of-quota" });
+  expect(store.lookupRef("work")).toMatchObject({ strikes: 0 });
+  expect(store.activeHolds(ref, at(2))).toMatchObject([{ reason: expect.stringContaining("said it reached a usage limit") }]);
+  expect(store.activeHolds(ref, at(32))).toEqual([]);
+
+  // Eight in a row is a failure like any other.
+  const copy = store.handle.prepare("SELECT * FROM run WHERE id = ?").get(runId)!;
+  const columns = Object.keys(copy).filter(name => name !== "id");
+  for (let n = 1; n < 8; n++) store.handle.prepare(`INSERT INTO run(${columns.join(",")}) VALUES(${columns.map(() => "?").join(",")})`).run(...columns.map(name => copy[name]!));
+  if (!acquire(store, ref, "builder-1", { token: "tok-builder-1", now: at(40), ttlMs: 60 * 60_000, newLeaseId: () => "lease-2" }).ok) throw Error("claim");
+  const authority = store.routeAuthorityFor(ref, "builder")!;
+  if (!authority.ok) throw Error("route");
+  const last = store.startRun({ taskRef: ref, leaseId: "lease-2", runner: "builder-1", role: "builder", provider: "codex", model: "gpt-5", branch: "so/work", worktree: "/pool/work", route: authority.stamp, now: at(40) });
+  store.stampTerminalClass(last, "subscription", "transient-throttle");
+  expect(finalize(store, "lease-2", { kind: "failure", runId: last, taskId: "work", failureClass: "agent-error", message: "limit", worktree: "/pool/work", now: at(41) }))
+    .toMatchObject({ ok: true, disposition: "backoff", strikes: 1 });
+});
+
 test("one worker's own quota record, which its next probe also writes, never excuses a failure", () => {
-  const { runId } = ended("builder");
+  const { runId } = ended("builder", "The tests failed.");
   store.stampQuota({ runner: "builder-1", provider: "codex", scope: "gpt-5", reason: "probe", resetAt: at(5), authMode: "subscription" }, t0);
-  store.stampTerminalClass(runId, "subscription", "not-exhausted");
-  expect(seal("builder", runId)).toMatchObject({ ok: true, disposition: "backoff", strikes: 1 });
+  expect(seal("builder", runId)).toMatchObject({ ok: true, strikes: 1 });
 });
 
 test("only Codex's own failure naming a limit asks for a reading", () => {

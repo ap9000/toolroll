@@ -1413,12 +1413,29 @@ function sealPlanUsedUp(store: Store, run: Run, taskId: string, now: Date): { di
   if (run.terminalClass !== "usage-exhausted" && run.terminalClass !== "transient-throttle" && run.terminalClass !== "not-exhausted") return null;
   if (run.authMode !== "subscription" || run.model === null) return null;
   const out = outOfQuota(store, { provider: run.provider, model: run.model, authMode: "subscription" }, now, { readingOnly: true });
-  if (out === null || out.resetAt === null) return null;
+  const unconfirmed = (out === null || out.resetAt === null) && limitUnconfirmed(store, run);
+  if ((out === null || out.resetAt === null) && !unconfirmed) return null;
   store.finishRun(run.id, { outcome: "failed", reason: "usage-exhausted", now });
   moveTask(store.handle, taskId, "requeue", now);
-  holdForQuota(store, run.taskRef, run.model, out, now);
+  if (out !== null && out.resetAt !== null) holdForQuota(store, run.taskRef, run.model, out, now);
+  else store.holdOwned({ taskRef: run.taskRef, ownerKind: "backoff", ownerId: `${QUOTA_HOLD_PREFIX}${run.taskRef}`,
+    reason: `${run.model} said it reached a usage limit. Toolroll tries again in 30 minutes`, until: new Date(now.getTime() + QUOTA_WAIT_MS) }, now);
   store.bumpWake();
   return { disposition: "out-of-quota", provider: run.provider };
+}
+
+/** How often in a row a limit nobody could confirm is waited out, 30 minutes each, before it counts as an ordinary failure. */
+const UNCONFIRMED_LIMIT_WAITS = 8;
+
+/**
+ * Codex named a limit, but no reading was taken since this run began: another Codex run was using the sign-in, so it
+ * couldn't be asked (codex-limits.ts). Waiting costs nothing, and the next look may be able to ask. Bounded.
+ */
+function limitUnconfirmed(store: Store, run: Run): boolean {
+  if (run.provider !== "codex" || run.terminalClass !== "transient-throttle") return false;
+  if (store.providerLimits().some(one => one.provider === "codex" && one.observedAt >= run.startedAt)) return false;
+  const before = store.handle.prepare("SELECT reason FROM run WHERE task_ref = ? AND role = ? AND id < ? ORDER BY id DESC LIMIT ?").all(run.taskRef, run.role, run.id, UNCONFIRMED_LIMIT_WAITS);
+  return before.length < UNCONFIRMED_LIMIT_WAITS || before.some(one => one["reason"] !== "usage-exhausted");
 }
 
 /** Untrusted text on its way into a subject line: one line, bounded. */

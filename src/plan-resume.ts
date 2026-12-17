@@ -18,7 +18,7 @@ ones (the output file's name always does, and the folder may), follow these.
 /**
  * The conversation this attempt continues, recorded on its run, or null to start fresh. Only the newest earlier attempt
  * whose agent started can supply it, and only when Toolroll lost it: never past a failure, a finished plan, a correction
- * or a person's stop. Same agent, model, commit and planning round, and the same folder for a plan.
+ * or a person's stop. Same agent, model, commit, terms and planning round, and the same folder for a plan.
  */
 export function pickUpInterrupted(store: Store, runId: number): string | null {
   return store.transact(() => {
@@ -37,6 +37,8 @@ export function pickUpInterrupted(store: Store, runId: number): string | null {
         !["interrupted", "recovered", "reaped"].includes(String(earlier["released_by"]))) return null;
     if (lost.parentRun !== null || lost.provider !== run.provider || lost.model !== run.model || lost.worktree === null || run.worktree === null ||
         (run.role === "planner" && (lost.worktree !== run.worktree || lost.branch !== run.branch)) || lost.baseRevision !== run.baseRevision) return null;
+    // Rewritten terms start over: the old conversation may hold what the new ones leave out.
+    if ((lost.scopeDigest ?? "") !== (run.scopeDigest ?? "") || (lost.profileDigest ?? "") !== (run.profileDigest ?? "") || (run.role === "scout" && !run.scopeDigest)) return null;
     if (lost.sessionId === null || !BUILDER_SESSION_ID.test(lost.sessionId)) return null;
     if (store.applicableStopFor(lost.id) !== null || store.stopQuiescenceProblem(lost.id) !== null) return null;
     // Research gets a fresh folder every time. Claude keeps conversations by folder, so this one is copied over; Codex by task.
