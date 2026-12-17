@@ -7306,6 +7306,7 @@ export class Store {
       moveTask(this.db, taskId, "retry", now);
       // The stall's page is answered by the act itself.
       this.resolveEpisode(`stalled:${taskRef}`, now);
+      this.resolveEpisodes(`stalled:${taskRef}`, now);
       this.noteLifecycle(
         {
           taskRef, kind: "task-requeued", identity: `t${taskRef}`,
@@ -11222,6 +11223,8 @@ export class Store {
       };
       const key = keys[kind];
       if (key !== undefined) this.resolveEpisode(key, now);
+      // A stall's page carries its own incident, so stopping again after a retry pages again (the bare key is older).
+      if (key !== undefined && kind.endsWith("attempts-exhausted")) this.resolveEpisodes(key, now);
     }
     this.bumpWake();
     return true;

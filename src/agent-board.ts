@@ -26,6 +26,7 @@
  * if the question is still open or the run still unseen (watchedPing).
  * Display state, never evidence: nothing here changes a run's outcome.
  */
+import { leadGoesFirstUntil } from "./lead-try-again.js";
 import { randomBytes } from "node:crypto";
 import { safeProgress, type LiveChecklistItem } from "./live-records.js";
 import { V230_COLUMNS } from "./store-baseline.js";
@@ -473,9 +474,11 @@ export function attentionSubjectOf(store: Store, row: { kind: string; run: numbe
  * A watched ping (cockpit §3, R11), decided when its delivery is claimed AND again at every channel's final send
  * fence, after the permanent rules in store.pingAllowed: held until the watch lapses while this person has its
  * subject's agent open; then skipped when it was news about a finished run they have since seen; otherwise sent.
- * A ping about nothing anyone watches is sent. (A delivery already handed to the network can't be recalled.)
+ * One about stuck work first waits a few minutes for the person's lead. A ping about nothing anyone watches is sent. (A delivery already handed to the network can't be recalled.)
  */
-export function watchedPing(store: Store, row: { kind: string; run: number | null; taskRef?: number | null }, account: string, now: Date): { hold: string } | "skip" | "send" {
+export function watchedPing(store: Store, row: { kind: string; run: number | null; taskRef?: number | null; createdAt?: string }, account: string, now: Date): { hold: string } | "skip" | "send" {
+  const leadFirst = leadGoesFirstUntil(store, row, account, now);
+  if (leadFirst !== null) return { hold: leadFirst };
   const subject = attentionSubjectOf(store, row);
   if (subject === null) return "send";
   const until = watchingAgentUntil(store, account, subject.run, now);

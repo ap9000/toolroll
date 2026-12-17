@@ -1341,7 +1341,7 @@ describe("the failure taxonomy, fenced", () => {
     expect(sealed).toMatchObject({ ok: true, disposition: "stalled", strikes: 3 });
     expect(store.getTask("t-1")?.state).toBe("failed");
     expect(store.openIncidents()).toMatchObject([{ kind: "attempts-exhausted", taskId: "t-1" }]);
-    expect(store.listNotifications("pending").map(n => n.dedupeKey)).toContain(`stalled:${task}`);
+    expect(store.listNotifications("pending").map(n => n.dedupeKey)).toContain(`stalled:${task}:${store.openIncidents()[0]!.id}`);
 
     const back = store.requeueTask("t-1", "alex", later(300_000));
     expect(back).toMatchObject({ ok: true, resolvedIncidents: 1 });
@@ -1349,6 +1349,11 @@ describe("the failure taxonomy, fenced", () => {
     expect(store.refForId(task)?.strikes).toBe(0);
     expect(store.openIncidents()).toHaveLength(0);
     expect(store.listReady(later(301_000)).map(r => r.externalId)).toEqual(["t-1"]);
+    expect(store.listNotifications("pending").filter(n => n.kind === "attempts-exhausted")).toHaveLength(0);
+
+    // Stopping again after that Retry is news: it pages again, once.
+    for (const [lease, at] of [["lease-4", 400_000], ["lease-5", 500_000], ["lease-6", 700_000]] as const) failIt(lease, attempt(lease, later(at)), later(at + 1_000));
+    expect(store.listNotifications("pending").filter(n => n.kind === "attempts-exhausted")).toHaveLength(1);
   });
 
   test("a success resets the streak", () => {

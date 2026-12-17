@@ -1329,7 +1329,7 @@ function sealFailure(store: Store, leaseId: string, args: FailureSeal): FailureD
     store.enqueueNotification(
       {
         source: { run: runId },
-        dedupeKey: `stalled:${run.taskRef}`,
+        dedupeKey: `stalled:${run.taskRef}:${incidentId}`,
         kind: "attempts-exhausted",
         pushClass: "attention",
         link: `/r/${runId}`,
@@ -1865,7 +1865,7 @@ function sealPlanFailure(store: Store, leaseId: string, args: PlanFailureSeal): 
     store.enqueueNotification(
       {
         source: { run: runId },
-        dedupeKey: `plan-stalled:${run.taskRef}`,
+        dedupeKey: `plan-stalled:${run.taskRef}:${incidentId}`,
         kind: "plan-attempts-exhausted",
         pushClass: "attention",
         link: `/r/${runId}`,
@@ -2053,7 +2053,7 @@ function sealScoutFailure(store: Store, leaseId: string, args: ScoutFailureSeal)
     store.enqueueNotification(
       {
         source: { run: runId },
-        dedupeKey: `stalled:${run.taskRef}`,
+        dedupeKey: `stalled:${run.taskRef}:${incidentId}`,
         kind: "attempts-exhausted",
         pushClass: "attention",
         link: `/r/${runId}`,

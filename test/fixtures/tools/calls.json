@@ -18,6 +18,7 @@
       { "operation": "result_accept", "task": "t-42", "run": 7, "note": "Looks right on the phone too." },
       { "operation": "task_cancel", "task": "t-42" }
     ],
+    "try_stuck_again": [{ "task": "t-42", "note": "Run the checks from the api folder." }, { "task": "t-42" }],
     "propose_task_action": [{ "task": "t-42", "operation": "retry" }, { "task": "t-42", "operation": "stop", "run": 9 }, { "task": "t-42", "operation": "wait_for", "dependency": "t-41" }],
     "get_controls": [{}],
     "show_control": [{ "control": "task", "task": "t-42" }, { "control": "tools", "repo": "r1" }, { "control": "acceptance", "task": "t-42", "run": 7 }, { "control": "integrations" }],

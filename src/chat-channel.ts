@@ -947,6 +947,11 @@ export const CHAT_ACTION_PARITY: Record<
     how: "Confirm retry/unlink/replace through the shared door with both projects re-checked.",
     gap: null,
   },
+  try_stuck_again: {
+    support: "direct",
+    how: "Runs inside an automatic update turn; the reply says what the lead did.",
+    gap: null,
+  },
   propose_task_action: {
     support: "direct",
     how: "stop, retry, plan, wait_for and stop_waiting confirm through the shared door (a stop is audited via telegram); resume, on a person's own tap, lifts the stop.",
