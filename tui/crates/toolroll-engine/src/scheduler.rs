@@ -617,11 +617,15 @@ impl Scheduler {
                     // 1. Deduplicated active task_refs for this runner (a task in BOTH `claim` and `g.pending` counts ONCE!).
                     let mut active_refs: HashSet<i64> = HashSet::new();
                     let mut active_by_repo: HashMap<String, usize> = HashMap::new();
+                    // Every active task, builds or not: the fair-share order between projects.
+                    let mut all_by_repo: HashMap<String, usize> = HashMap::new();
+                    let pending_builds: HashMap<i64, bool> =
+                        pending_tasks.iter().map(|(tr, _, b)| (*tr, *b)).collect();
                     {
                         let mut stmt = conn
                             .prepare(
                                 "SELECT c.task_ref, COALESCE(tr.repo, ''),
-                                        COALESCE((SELECT r.role FROM run r WHERE r.lease_id = c.lease_id ORDER BY r.id DESC LIMIT 1), 'builder')
+                                        (SELECT r.role FROM run r WHERE r.task_ref = c.task_ref AND r.lease_id = c.lease_id ORDER BY r.id DESC LIMIT 1)
                                  FROM claim c
                                  JOIN task_ref tr ON tr.id = c.task_ref
                                  WHERE c.runner = ?1 AND c.released_at IS NULL AND c.expires_at > ?2
@@ -630,20 +634,32 @@ impl Scheduler {
                             .map_err(|e| format!("live claims by repo: {e}"))?;
                         let rows = stmt
                             .query_map(params![&runner_owned, &now_str_read], |r| {
-                                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
+                                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))
                             })
                             .map_err(|e| format!("live claims map: {e}"))?;
                         // Every live claim takes a builder slot; only builds count against the project's limit,
                         // so planning and research never hold a project's builds back.
-                        for row in rows.flatten() {
-                            if active_refs.insert(row.0) && row.2 != "planner" && row.2 != "scout" {
-                                *active_by_repo.entry(row.1).or_insert(0) += 1;
+                        // A claim whose run isn't written yet keeps the role it was popped with.
+                        for (tr, repo, role) in rows.flatten() {
+                            if !active_refs.insert(tr) {
+                                continue;
+                            }
+                            let builds = match role.as_deref() {
+                                Some(role) => role != "planner" && role != "scout",
+                                None => pending_builds.get(&tr).copied().unwrap_or(true),
+                            };
+                            *all_by_repo.entry(repo.clone()).or_insert(0) += 1;
+                            if builds {
+                                *active_by_repo.entry(repo).or_insert(0) += 1;
                             }
                         }
                     }
                     for (tr, repo, builds) in &pending_tasks {
-                        if active_refs.insert(*tr) && *builds {
-                            *active_by_repo.entry(repo.clone()).or_insert(0) += 1;
+                        if active_refs.insert(*tr) {
+                            *all_by_repo.entry(repo.clone()).or_insert(0) += 1;
+                            if *builds {
+                                *active_by_repo.entry(repo.clone()).or_insert(0) += 1;
+                            }
                         }
                     }
                     let active_total = active_refs.len();
@@ -686,7 +702,8 @@ impl Scheduler {
                             .max(1);
                         // A project at its limit still plans and researches: only another build waits.
                         let last = repo_order.get(repo).copied().unwrap_or(0);
-                        eligible_repos.push((active_here, last, repo.clone(), active_here >= limit));
+                        let busy = all_by_repo.get(repo).copied().unwrap_or(0);
+                        eligible_repos.push((busy, last, repo.clone(), active_here >= limit));
                     }
                     eligible_repos.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
 

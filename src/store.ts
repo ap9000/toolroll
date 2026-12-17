@@ -14389,7 +14389,7 @@ export class Store {
   liveClaimCountsByRepo(runner: string, now: Date): Map<string, number> {
     const rows = this.getAll(`SELECT task_ref.repo AS repo, COUNT(*) AS n FROM claim JOIN task_ref ON task_ref.id = claim.task_ref WHERE claim.runner = ? AND claim.released_at IS NULL AND claim.expires_at > ? AND
                                claim.lease_generation = ( SELECT MAX(newest.lease_generation) FROM claim AS newest WHERE newest.task_ref = claim.task_ref )
-                               AND COALESCE((SELECT run.role FROM run WHERE run.lease_id = claim.lease_id ORDER BY run.id DESC LIMIT 1), 'builder') NOT IN ('planner', 'scout')
+                               AND COALESCE((SELECT run.role FROM run WHERE run.task_ref = claim.task_ref AND run.lease_id = claim.lease_id ORDER BY run.id DESC LIMIT 1), 'builder') NOT IN ('planner', 'scout')
                              GROUP BY task_ref.repo`, runner, now.toISOString());
     const counts = new Map<string, number>();
     for (const row of rows) if (row["repo"] != null) counts.set(String(row["repo"]), Number(row["n"]));
@@ -14402,7 +14402,7 @@ export class Store {
     // scheduler.rs counts the same way).
     const rows = this.getAll(`SELECT task_ref.repo AS repo, COUNT(*) AS n FROM claim JOIN task_ref ON task_ref.id = claim.task_ref WHERE claim.released_at IS NULL AND claim.expires_at > ? AND claim.lease_generation = (
                                SELECT MAX(newest.lease_generation) FROM claim AS newest WHERE newest.task_ref = claim.task_ref )
-                               AND COALESCE((SELECT run.role FROM run WHERE run.lease_id = claim.lease_id ORDER BY run.id DESC LIMIT 1), 'builder') NOT IN ('planner', 'scout')
+                               AND COALESCE((SELECT run.role FROM run WHERE run.task_ref = claim.task_ref AND run.lease_id = claim.lease_id ORDER BY run.id DESC LIMIT 1), 'builder') NOT IN ('planner', 'scout')
                              GROUP BY task_ref.repo`, now.toISOString());
     const counts = new Map<string, number>();
     for (const row of rows) if (row["repo"] != null) counts.set(String(row["repo"]), Number(row["n"]));
