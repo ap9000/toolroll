@@ -4,6 +4,26 @@ Each release opens with one line on its theme, then **New**, **Changed**, **Fixe
 the ones it has). Each item is at most two lines and says where to find it. Notes for maintainers (CI, the release
 tooling) go on the GitHub release, not here. Entries before 0.9.104 use the older format.
 
+## Unreleased
+
+## 0.9.198 — 2026-12-17
+
+Plans start sooner and say why they wait; answers name the agent that asked.
+
+### Changed
+- On iPhone, **For you** lists only what waits on you. Running work is under **Running** in the filter menu.
+- Planning and research no longer count against a project's limit on builds at once. A plan starts even while the project's
+  builds are full, and a build no longer waits behind someone else's plan.
+- A build waiting for its project's limit says so: "This project builds 2 tasks at once. It starts when one finishes."
+  The task list says "Waiting its turn to start." instead of "Waiting for a builder."
+
+### Fixed
+- The first plan in a project you hadn't used for a while could start from old code. Toolroll now waits up to three minutes for
+  the latest code and says so. If it still isn't here, it starts from the copy on your Mac.
+- On iPhone, a task being planned says **Planning**, not **Running**.
+- "… has your answer" names the agent that asked, on the web, iPhone and Mac. Before, it named whichever agent ran last,
+  or said "The agent" in chat.
+
 ## 0.9.197 — 2026-12-16
 
 Work keeps going through quiet stretches, restarts and used-up plans.

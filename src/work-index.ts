@@ -176,7 +176,7 @@ const SETTLED = `c.state IN ('done','cancelled','failed')`;
 const unlessSettled = (sql: string) => `CASE WHEN ${SETTLED} THEN NULL ELSE ${sql} END`;
 /** The index codes that wait on nobody: finished or running work, and every wait (needs-you.ts CODE_READING). */
 export const WAITING_CODES: readonly string[] = ['cancelled', 'complete', 'running', 'queued',
-  ...['stopping', 'reviewing', 'review-pending', 'updating', 'retry-scheduled', 'plan-retry', 'waiting-dependency', 'worker-at-capacity', 'watch-stalled', 'release-check-quiet', 'planning-ready', 'scouting-ready'].filter(code => isWaitCode(code))];
+  ...['stopping', 'reviewing', 'review-pending', 'updating', 'retry-scheduled', 'plan-retry', 'getting-code', 'waiting-dependency', 'worker-at-capacity', 'watch-stalled', 'release-check-quiet', 'planning-ready', 'scouting-ready'].filter(code => isWaitCode(code))];
 const WAITING_SQL = WAITING_CODES.map(code => `'${code}'`).join(',');
 /** The words on a state's own act (a need's act wears its need's label). */
 const STATE_ACT_LABEL: Readonly<Record<string, string>> = {
@@ -397,6 +397,7 @@ const PROJECTION = `WITH RECURSIVE admitted AS MATERIALIZED (
     WHEN hold_kind='backoff' AND substr(hold_owner,1,7)='launch:' AND hold_until IS NULL THEN 'launch-blocked'
     -- A planner's own backoff (claim.ts sealPlanFailure: owner plan:<ref>) tries the plan again, never a build.
     WHEN hold_kind='backoff' AND substr(hold_owner,1,5)='plan:' THEN 'plan-retry'
+    WHEN hold_kind='backoff' AND substr(hold_owner,1,6)='start:' THEN 'getting-code'
     -- A follow-up waiting for its parent's work to land on main (follow-up-parent.ts, owner parent:<ref>): never a retry.
     WHEN hold_kind='backoff' AND substr(hold_owner,1,${PARENT_WAIT_OWNER.length})='${PARENT_WAIT_OWNER}' THEN 'waiting-dependency'
     WHEN hold_kind='backoff' THEN 'retry-scheduled'
@@ -1270,7 +1271,7 @@ function itemOf(row: Row, principal: WorkSummaryAccess['principal'], probe?: (ta
   let actionCode: WorkAction['code'] | null = (meaning?.act ?? null) as WorkAction['code'] | null;
   let actionLabel = actionCode === null ? '' : STATE_ACT_LABEL[code] ?? (meaning?.need === undefined ? '' : NEEDS[meaning.need].action.label);
   // A countdown also changes before the hold itself ends.
-  if (s(row, 'hold_until') !== null && ['storage-blocked', 'plan-retry', 'retry-scheduled'].includes(code)) limitWorkReuse();
+  if (s(row, 'hold_until') !== null && ['storage-blocked', 'plan-retry', 'getting-code', 'retry-scheduled'].includes(code)) limitWorkReuse();
   const rawHoldReason = s(row, 'hold_reason');
   const rawParentWait = s(row, 'hold_kind') === 'backoff' && rawHoldReason !== null ? parentOfWaitReason(rawHoldReason) : null;
   const parentWaitVisible = rawParentWait !== null && (canSeeTask?.(rawParentWait) ?? false);

@@ -15,6 +15,7 @@ import { sealVerificationReceipt } from "./verification-evidence.js";
 import { verifyApproverByPassword } from "./principal.js";
 import { assignmentOf, checkAssignmentAsOperator } from "./assignment.js";
 import { openStore, type Store } from "./store.js";
+import { askingAgent, providerName } from "./provider-auth.js";
 import { workIndexPage, type WorkIndexItem } from "./work-index.js";
 import { homeView, HOME_NEEDS_SHOWN, startOfToday, type HomeFacts } from "./server/home.js";
 
@@ -63,6 +64,15 @@ describe("Home's view", () => {
     mkdirSync(join(root, "evidence"), { recursive: true });
   });
   afterEach(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
+
+  test("a question names the agent that asked it, not whichever runs now", () => {
+    const now = new Date();
+    store.recordInstallationFact("demo", "1", now);
+    seedDemo(store, repos, join(root, "evidence"), now);
+    const decision = store.getDecision(1)!;
+    expect(askingAgent(store, decision.run)).toBe(providerName(store.getRun(decision.run)!.provider));
+    expect(askingAgent(store, 99_999)).toBeNull();
+  });
 
   test("on the demo's work: every row that waits on you is in exactly one ask group, in the index's order", () => {
     const now = new Date();

@@ -66,6 +66,8 @@ pub struct DispatchReport {
 
 struct PendingSlot {
     repo: String,
+    /// A build (not planning or research): only builds count against a project's limit.
+    builds: bool,
     expires_at: Instant,
 }
 
@@ -577,11 +579,11 @@ impl Scheduler {
                 .unwrap_or(1)
                 .max(1) as usize;
             let mut skip = HashSet::new();
-            let mut p_tasks: Vec<(i64, String)> = Vec::new();
+            let mut p_tasks: Vec<(i64, String, bool)> = Vec::new();
             for ((r, tr), slot) in &g.pending {
                 if r == runner {
                     skip.insert(*tr);
-                    p_tasks.push((*tr, slot.repo.clone()));
+                    p_tasks.push((*tr, slot.repo.clone(), slot.builds));
                 }
             }
             for &tr in g.landing_holds.keys() {
@@ -615,10 +617,16 @@ impl Scheduler {
                     // 1. Deduplicated active task_refs for this runner (a task in BOTH `claim` and `g.pending` counts ONCE!).
                     let mut active_refs: HashSet<i64> = HashSet::new();
                     let mut active_by_repo: HashMap<String, usize> = HashMap::new();
+                    // Every active task, builds or not: the fair-share order between projects.
+                    let mut all_by_repo: HashMap<String, usize> = HashMap::new();
+                    let pending_builds: HashMap<i64, bool> =
+                        pending_tasks.iter().map(|(tr, _, b)| (*tr, *b)).collect();
                     {
                         let mut stmt = conn
                             .prepare(
-                                "SELECT c.task_ref, COALESCE(tr.repo, '') FROM claim c
+                                "SELECT c.task_ref, COALESCE(tr.repo, ''),
+                                        (SELECT r.role FROM run r WHERE r.task_ref = c.task_ref AND r.lease_id = c.lease_id ORDER BY r.id DESC LIMIT 1)
+                                 FROM claim c
                                  JOIN task_ref tr ON tr.id = c.task_ref
                                  WHERE c.runner = ?1 AND c.released_at IS NULL AND c.expires_at > ?2
                                    AND c.lease_generation = (SELECT MAX(c2.lease_generation) FROM claim c2 WHERE c2.task_ref = c.task_ref)",
@@ -626,18 +634,32 @@ impl Scheduler {
                             .map_err(|e| format!("live claims by repo: {e}"))?;
                         let rows = stmt
                             .query_map(params![&runner_owned, &now_str_read], |r| {
-                                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?))
                             })
                             .map_err(|e| format!("live claims map: {e}"))?;
-                        for row in rows.flatten() {
-                            if active_refs.insert(row.0) {
-                                *active_by_repo.entry(row.1).or_insert(0) += 1;
+                        // Every live claim takes a builder slot; only builds count against the project's limit,
+                        // so planning and research never hold a project's builds back.
+                        // A claim whose run isn't written yet keeps the role it was popped with.
+                        for (tr, repo, role) in rows.flatten() {
+                            if !active_refs.insert(tr) {
+                                continue;
+                            }
+                            let builds = match role.as_deref() {
+                                Some(role) => role != "planner" && role != "scout",
+                                None => pending_builds.get(&tr).copied().unwrap_or(true),
+                            };
+                            *all_by_repo.entry(repo.clone()).or_insert(0) += 1;
+                            if builds {
+                                *active_by_repo.entry(repo).or_insert(0) += 1;
                             }
                         }
                     }
-                    for (tr, repo) in &pending_tasks {
+                    for (tr, repo, builds) in &pending_tasks {
                         if active_refs.insert(*tr) {
-                            *active_by_repo.entry(repo.clone()).or_insert(0) += 1;
+                            *all_by_repo.entry(repo.clone()).or_insert(0) += 1;
+                            if *builds {
+                                *active_by_repo.entry(repo.clone()).or_insert(0) += 1;
+                            }
                         }
                     }
                     let active_total = active_refs.len();
@@ -669,7 +691,7 @@ impl Scheduler {
                     }
 
                     // 2. Fair-share ordering of candidate repos: fewest active builds first, then least-recently served.
-                    let mut eligible_repos: Vec<(usize, u64, String)> = Vec::new();
+                    let mut eligible_repos: Vec<(usize, u64, String, bool)> = Vec::new();
                     for repo in &repos_owned {
                         let active_here = active_by_repo.get(repo).copied().unwrap_or(0);
                         let limit = project_limits
@@ -678,21 +700,22 @@ impl Scheduler {
                             .unwrap_or(PROJECT_CONCURRENCY_DEFAULT)
                             .min(capacity)
                             .max(1);
-                        if active_here < limit {
-                            let last = repo_order.get(repo).copied().unwrap_or(0);
-                            eligible_repos.push((active_here, last, repo.clone()));
-                        }
+                        // A project at its limit still plans and researches: only another build waits.
+                        let last = repo_order.get(repo).copied().unwrap_or(0);
+                        let busy = all_by_repo.get(repo).copied().unwrap_or(0);
+                        eligible_repos.push((busy, last, repo.clone(), active_here >= limit));
                     }
                     eligible_repos.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
 
                     // 3. For each eligible repo in fair-share order, run the 2-pass covering-index pop!
-                    for (_, _, repo) in eligible_repos {
+                    for (_, _, repo, planning_only) in eligible_repos {
                         if let Some(cand) = pop_best_in_repo(
                             conn,
                             &repo,
                             &runner_owned,
                             &gates,
                             &skip_refs,
+                            planning_only,
                         )? {
                             return Ok((Some(cand), oldest_age, next_timer));
                         }
@@ -718,6 +741,7 @@ impl Scheduler {
                     (runner.to_string(), cand.task_ref),
                     PendingSlot {
                         repo: cand.repo.clone(),
+                        builds: cand.dispatch_role == "builder",
                         expires_at: Instant::now() + PENDING_DISPATCH_TTL,
                     },
                 );
@@ -812,6 +836,7 @@ fn pop_best_in_repo(
     runner: &str,
     gates: &GateTable,
     skip_refs: &HashSet<i64>,
+    planning_only: bool,
 ) -> Result<Option<DispatchCandidate>, String> {
     // Check distinct (provider_key, auth_key) pairs ready in this repo (typically 1..5 pairs).
     let mut pair_stmt = conn
@@ -860,12 +885,16 @@ fn pop_best_in_repo(
                             provider_key, auth_key
                      FROM task_dispatch_state
                      WHERE state = 'ready' AND repo = ?1 AND runner_slot = ?2
+                       AND (?4 = 0 OR COALESCE(dispatch_role, 'builder') <> 'builder')
                      ORDER BY priority DESC, created_at ASC, task_ref ASC
                      LIMIT ?3",
                 )
                 .map_err(|e| format!("slot pop: {e}"))?;
             let rows = stmt
-                .query_map(params![repo, slot, limit], read_candidate_row)
+                .query_map(
+                    params![repo, slot, limit, planning_only as i64],
+                    read_candidate_row,
+                )
                 .map_err(|e| format!("slot pop map: {e}"))?;
             for row in rows.flatten() {
                 if skip_refs.contains(&row.task_ref) {
@@ -884,13 +913,17 @@ fn pop_best_in_repo(
                      FROM task_dispatch_state
                      WHERE state = 'ready' AND repo = ?1 AND runner_slot = ?2
                        AND provider_key = ?3 AND auth_key = ?4
+                       AND (?6 = 0 OR COALESCE(dispatch_role, 'builder') <> 'builder')
                      ORDER BY priority DESC, created_at ASC, task_ref ASC
                      LIMIT ?5",
                 )
                 .map_err(|e| format!("provider pop: {e}"))?;
             for (prov, auth) in &unpaused_pairs {
                 let rows = stmt
-                    .query_map(params![repo, slot, prov, auth, limit], read_candidate_row)
+                    .query_map(
+                        params![repo, slot, prov, auth, limit, planning_only as i64],
+                        read_candidate_row,
+                    )
                     .map_err(|e| format!("provider pop map: {e}"))?;
                 for row in rows.flatten() {
                     if skip_refs.contains(&row.task_ref) {
@@ -975,7 +1008,7 @@ mod tests {
                  CREATE TABLE task_edge (blocked TEXT NOT NULL, blocker TEXT NOT NULL, PRIMARY KEY (blocked, blocker));
                  CREATE TABLE external_mirror (local_task_id TEXT PRIMARY KEY, remote_state TEXT NOT NULL, dispatch_ok INTEGER NOT NULL);
                  CREATE TABLE fallback_walk (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, scope_digest TEXT NOT NULL, chain_digest TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0, tail_run INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open');
-                 CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, outcome TEXT);
+                 CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, outcome TEXT, lease_id TEXT, role TEXT NOT NULL DEFAULT 'builder');
                  CREATE TABLE run_check (run INTEGER PRIMARY KEY, release INTEGER NOT NULL DEFAULT 0);
                  CREATE TABLE runner (name TEXT PRIMARY KEY, capacity INTEGER NOT NULL, repos TEXT NOT NULL, retired_at TEXT);
                  CREATE TABLE quota (runner TEXT NOT NULL, provider TEXT NOT NULL, scope TEXT NOT NULL DEFAULT '', auth_mode TEXT NOT NULL DEFAULT 'subscription', credential_fp TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, reset_at TEXT);
@@ -1139,7 +1172,7 @@ mod tests {
                  CREATE TABLE task_edge (blocked TEXT NOT NULL, blocker TEXT NOT NULL, PRIMARY KEY (blocked, blocker));
                  CREATE TABLE external_mirror (local_task_id TEXT PRIMARY KEY, remote_state TEXT NOT NULL, dispatch_ok INTEGER NOT NULL);
                  CREATE TABLE fallback_walk (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, scope_digest TEXT NOT NULL, chain_digest TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0, tail_run INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open');
-                 CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, outcome TEXT);
+                 CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, outcome TEXT, lease_id TEXT, role TEXT NOT NULL DEFAULT 'builder');
                  CREATE TABLE run_check (run INTEGER PRIMARY KEY, release INTEGER NOT NULL DEFAULT 0);
                  CREATE TABLE runner (name TEXT PRIMARY KEY, capacity INTEGER NOT NULL, repos TEXT NOT NULL, retired_at TEXT);
                  CREATE TABLE quota (runner TEXT NOT NULL, provider TEXT NOT NULL, scope TEXT NOT NULL DEFAULT '', auth_mode TEXT NOT NULL DEFAULT 'subscription', credential_fp TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, reset_at TEXT);
@@ -1198,6 +1231,100 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[tokio::test]
+    async fn planning_never_counts_against_a_project_limit() {
+        let dir = std::env::temp_dir().join(format!("tr-sched-plan-{}", uuid::Uuid::new_v4()));
+        let home = dir.join("home");
+        std::fs::create_dir_all(&home).unwrap();
+        let db_path = dir.join("orders.db");
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute_batch(
+                "PRAGMA journal_mode = WAL;
+                 CREATE TABLE task (id TEXT PRIMARY KEY, title TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, priority INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE task_ref (id INTEGER PRIMARY KEY AUTOINCREMENT, backend TEXT NOT NULL, external_id TEXT NOT NULL, repo TEXT, assigned_runner TEXT, plan TEXT, deliverable TEXT);
+                 CREATE TABLE task_scope (task_id TEXT PRIMARY KEY, digest TEXT NOT NULL, approved_at TEXT, approved_digest TEXT, approved_route_json TEXT, proposed_route_json TEXT, approved_profile_json TEXT, approved_chain_json TEXT);
+                 CREATE TABLE task_archive (task_ref INTEGER PRIMARY KEY);
+                 CREATE TABLE hold (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, owner_kind TEXT NOT NULL, owner_id TEXT NOT NULL, reason TEXT NOT NULL, until TEXT, held_at TEXT NOT NULL);
+                 CREATE TABLE claim (lease_id TEXT PRIMARY KEY, task_ref INTEGER NOT NULL, lease_generation INTEGER NOT NULL, runner TEXT NOT NULL, acquired_at TEXT NOT NULL, expires_at TEXT NOT NULL, heartbeat_at TEXT NOT NULL, released_at TEXT);
+                 CREATE TABLE task_edge (blocked TEXT NOT NULL, blocker TEXT NOT NULL, PRIMARY KEY (blocked, blocker));
+                 CREATE TABLE external_mirror (local_task_id TEXT PRIMARY KEY, remote_state TEXT NOT NULL, dispatch_ok INTEGER NOT NULL);
+                 CREATE TABLE fallback_walk (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, scope_digest TEXT NOT NULL, chain_digest TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0, tail_run INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open');
+                 CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, outcome TEXT, lease_id TEXT, role TEXT NOT NULL DEFAULT 'builder');
+                 CREATE TABLE run_check (run INTEGER PRIMARY KEY, release INTEGER NOT NULL DEFAULT 0);
+                 CREATE TABLE runner (name TEXT PRIMARY KEY, capacity INTEGER NOT NULL, repos TEXT NOT NULL, retired_at TEXT);
+                 CREATE TABLE quota (runner TEXT NOT NULL, provider TEXT NOT NULL, scope TEXT NOT NULL DEFAULT '', auth_mode TEXT NOT NULL DEFAULT 'subscription', credential_fp TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, reset_at TEXT);
+                 CREATE TABLE provider_readiness (runner TEXT NOT NULL, provider TEXT NOT NULL, state TEXT NOT NULL, probe TEXT);
+                 CREATE TABLE provider_auth_pause (id INTEGER PRIMARY KEY AUTOINCREMENT, provider TEXT NOT NULL, opened_at TEXT NOT NULL, lifted_at TEXT, last_trial_at TEXT);
+                 CREATE TABLE task_dispatch_state (
+                   task_ref INTEGER PRIMARY KEY, task_id TEXT NOT NULL UNIQUE, repo TEXT, runner_slot TEXT NOT NULL DEFAULT '',
+                   priority INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, state TEXT NOT NULL, dispatch_role TEXT,
+                   blocker_code TEXT, next_eval_at TEXT, provider_key TEXT NOT NULL DEFAULT '', auth_key TEXT NOT NULL DEFAULT '', updated_at TEXT NOT NULL
+                 );
+                 CREATE INDEX task_dispatch_ready_slot_idx ON task_dispatch_state (repo, runner_slot, priority DESC, created_at ASC, task_ref ASC) WHERE state = 'ready';
+                 CREATE INDEX task_dispatch_ready_provider_idx ON task_dispatch_state (repo, runner_slot, provider_key, auth_key, priority DESC, created_at ASC, task_ref ASC) WHERE state = 'ready';
+                 CREATE INDEX task_dispatch_next_eval_idx ON task_dispatch_state (next_eval_at) WHERE next_eval_at IS NOT NULL;
+                 CREATE TABLE engine_dirty (seq INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, key_id TEXT NOT NULL, created_at TEXT NOT NULL);
+                 CREATE TABLE housekeeping_cursor (key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at TEXT NOT NULL);
+                 INSERT INTO runner VALUES ('mac', 3, '[\"/repo\"]', NULL);
+                 INSERT INTO task VALUES ('t-1', 'First', 'queued', '2026-12-07T00:00:01.000Z', '2026-12-07T00:00:01.000Z', 0);
+                 INSERT INTO task VALUES ('t-2', 'Second', 'queued', '2026-12-07T00:00:02.000Z', '2026-12-07T00:00:02.000Z', 0);
+                 INSERT INTO task VALUES ('t-3', 'Third', 'queued', '2026-12-07T00:00:03.000Z', '2026-12-07T00:00:03.000Z', 0);
+                 INSERT INTO task_ref (id, backend, external_id, repo) VALUES (1, 'built-in', 't-1', '/repo');
+                 INSERT INTO task_ref (id, backend, external_id, repo) VALUES (2, 'built-in', 't-2', '/repo');
+                 INSERT INTO task_ref (id, backend, external_id, repo) VALUES (3, 'built-in', 't-3', '/repo');
+                 INSERT INTO task_scope (task_id, digest, approved_at, approved_digest) VALUES ('t-1', 'd1', '2026-12-07T00:00:01.000Z', 'd1');
+                 INSERT INTO task_scope (task_id, digest, approved_at, approved_digest) VALUES ('t-2', 'd2', '2026-12-07T00:00:02.000Z', 'd2');
+                 INSERT INTO task_scope (task_id, digest, approved_at, approved_digest) VALUES ('t-3', 'd3', '2026-12-07T00:00:03.000Z', 'd3');",
+            )
+            .unwrap();
+        }
+
+        std::fs::write(dir.join("project-concurrency.json"), r#"{"/repo":1}"#).unwrap();
+        {
+            // t-1 is being planned: a live claim whose run is a planner.
+            let conn = Connection::open(&db_path).unwrap();
+            let now_ms = now_epoch_ms();
+            let now_s = format_utc_ms(now_ms);
+            let exp_s = format_utc_ms(now_ms + 900_000);
+            conn.execute(
+                "INSERT INTO claim (lease_id, task_ref, lease_generation, runner, acquired_at, expires_at, heartbeat_at)
+                 VALUES ('lease-plan', 1, 1, 'mac', ?1, ?2, ?1)",
+                params![&now_s, &exp_s],
+            )
+            .unwrap();
+            conn.execute("INSERT INTO run (task_ref, outcome, lease_id, role) VALUES (1, NULL, 'lease-plan', 'planner')", []).unwrap();
+            conn.execute(
+                "INSERT INTO engine_dirty (kind, key_id, created_at) VALUES ('task', '1', ?1)",
+                params![&now_s],
+            )
+            .unwrap();
+        }
+
+        let metrics = Arc::new(EngineMetrics::new());
+        let db = EngineDb::open(&db_path, 2, metrics, false).unwrap();
+        let sched = Scheduler::new(db.clone(), dir.clone(), home.clone());
+        let repos = vec!["/repo".to_string()];
+
+        // The project builds one at a time, and planning t-1 takes none of it: t-2 builds.
+        let p1 = sched.pop_next_for("mac", &repos).await.expect("pop1");
+        assert_eq!(
+            p1.candidate
+                .expect("a build must start beside planning")
+                .task_id,
+            "t-2"
+        );
+        // Now one build runs: t-3, another build, waits for it.
+        let p2 = sched.pop_next_for("mac", &repos).await.expect("pop2");
+        assert!(
+            p2.candidate.is_none(),
+            "a second build must wait for the project's one"
+        );
+
+        db.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Regression for shadow dispatch-proof latency failure (0.9.157):
     /// A popped task that already acquired its live SQLite `claim` (while still in-flight before
     /// `/v1/dispatch/report`) MUST be counted ONCE against runner capacity and project concurrency,
@@ -1221,7 +1348,7 @@ mod tests {
                  CREATE TABLE task_edge (blocked TEXT NOT NULL, blocker TEXT NOT NULL, PRIMARY KEY (blocked, blocker));
                  CREATE TABLE external_mirror (local_task_id TEXT PRIMARY KEY, remote_state TEXT NOT NULL, dispatch_ok INTEGER NOT NULL);
                  CREATE TABLE fallback_walk (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, scope_digest TEXT NOT NULL, chain_digest TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0, tail_run INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open');
-                 CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, outcome TEXT);
+                 CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, outcome TEXT, lease_id TEXT, role TEXT NOT NULL DEFAULT 'builder');
                  CREATE TABLE run_check (run INTEGER PRIMARY KEY, release INTEGER NOT NULL DEFAULT 0);
                  CREATE TABLE runner (name TEXT PRIMARY KEY, capacity INTEGER NOT NULL, repos TEXT NOT NULL, retired_at TEXT);
                  CREATE TABLE quota (runner TEXT NOT NULL, provider TEXT NOT NULL, scope TEXT NOT NULL DEFAULT '', auth_mode TEXT NOT NULL DEFAULT 'subscription', credential_fp TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, reset_at TEXT);
@@ -1323,7 +1450,7 @@ mod tests {
                  CREATE TABLE task_edge (blocked TEXT NOT NULL, blocker TEXT NOT NULL, PRIMARY KEY (blocked, blocker));
                  CREATE TABLE external_mirror (local_task_id TEXT PRIMARY KEY, remote_state TEXT NOT NULL, dispatch_ok INTEGER NOT NULL);
                  CREATE TABLE fallback_walk (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, scope_digest TEXT NOT NULL, chain_digest TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0, tail_run INTEGER NOT NULL, state TEXT NOT NULL DEFAULT 'open');
-                 CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, outcome TEXT);
+                 CREATE TABLE run (id INTEGER PRIMARY KEY AUTOINCREMENT, task_ref INTEGER NOT NULL, outcome TEXT, lease_id TEXT, role TEXT NOT NULL DEFAULT 'builder');
                  CREATE TABLE run_check (run INTEGER PRIMARY KEY, release INTEGER NOT NULL DEFAULT 0);
                  CREATE TABLE runner (name TEXT PRIMARY KEY, capacity INTEGER NOT NULL, repos TEXT NOT NULL, retired_at TEXT);
                  CREATE TABLE quota (runner TEXT NOT NULL, provider TEXT NOT NULL, scope TEXT NOT NULL DEFAULT '', auth_mode TEXT NOT NULL DEFAULT 'subscription', credential_fp TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, reset_at TEXT);

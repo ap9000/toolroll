@@ -1299,12 +1299,14 @@ function generateSwift(contract, schemas, ir) {
   out.push("    public let id: Int");
   out.push("    public let text: String");
   out.push("    public let recap: String");
+  out.push("    public let agent: String?");
   out.push("    public let options: [Option]");
   out.push("");
-  out.push("    public init(id: Int, text: String, recap: String, options: [Option]) {");
+  out.push("    public init(id: Int, text: String, recap: String, agent: String? = nil, options: [Option]) {");
   out.push("        self.id = id");
   out.push("        self.text = text");
   out.push("        self.recap = recap");
+  out.push("        self.agent = agent");
   out.push("        self.options = options");
   out.push("    }");
   out.push("}");

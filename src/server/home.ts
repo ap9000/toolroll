@@ -10,6 +10,7 @@ import type { BrowserHomeAsk, BrowserHomeRow, BrowserHomeView, WorkNeedsGroup } 
 import { browserWorkActionHref } from "../browser-crew.js";
 import { NO_REASON_RECORDED } from "../needs-you.js";
 import { projectName } from "../project.js";
+import { askingAgent } from "../provider-auth.js";
 import type { Store } from "../store.js";
 import { workIndexPage, type WorkIndexItem, type WorkIndexPage } from "../work-index.js";
 import type { WorkSummaryAccess } from "../work-summary.js";
@@ -105,7 +106,7 @@ function rowOf(store: Store, item: WorkIndexItem, now: Date, multi: boolean, can
   const open = decision !== null && decision.state === "open" && decision.supersededReason === null;
   // An irreversible option is armed behind a confirmation on its own page; Home answers only what one click may.
   const question = state === "needs" && open && canAnswer && decision.options.every(option => option.reversible) ? {
-    id: decision.id, text: decision.question, recap: decision.recap,
+    id: decision.id, text: decision.question, recap: decision.recap, agent: askingAgent(store, decision.run),
     options: decision.options.map(option => ({ id: option.id, label: option.label, consequence: option.consequence, recommended: option.id === decision.recommendation })),
   } : null;
   // Anyone else reads a release as the plan it is.

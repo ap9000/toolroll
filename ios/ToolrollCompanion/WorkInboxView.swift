@@ -664,7 +664,7 @@ struct WorkInboxView: View {
         }
         var groups = [WorkSection](), pinned = [NeedsEntry]()
         var waitingCount = 0
-        for section in page.sections(needsOnly: filter == .needsYou, running: runningRows, order: appState.needsOrder, unifiedDeck: true) {
+        for section in page.sections(needsOnly: filter == .needsYou, order: appState.needsOrder, unifiedDeck: true) {
             var entries = [NeedsEntry]()
             for entry in section.entries {
                 let key: String
@@ -985,7 +985,7 @@ struct WorkInboxView: View {
     private var activeChats: [DirectChatSummary] {
         guard !appState.isOffline, filter != .archived, filter != .done, appState.workProject == nil else { return [] }
         return (appState.leadChat.directList ?? []).filter {
-            !$0.readOnly && ($0.live?.status == .working || ($0.live?.status == .stuck && filter != .running))
+            !$0.readOnly && (($0.live?.status == .working && filter != .needsYou) || ($0.live?.status == .stuck && filter != .running))
         }
     }
 
@@ -1024,11 +1024,6 @@ struct WorkInboxView: View {
                 watchTarget = LiveWatchTarget(taskId: row.id, run: runId, title: row.title)
             }
         ))
-    }
-
-    private var runningRows: [WorkRow] {
-        guard filter == .needsYou else { return [] }
-        return (appState.inbox(.running).value?.rows ?? []).filter { $0.kind == .running }
     }
 
     private var loadingState: some View {

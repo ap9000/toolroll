@@ -10,7 +10,7 @@ import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "./exec.js";
-import { REMOTE_MAIN_REF, startCommitFor } from "./fresh-start.js";
+import { REMOTE_MAIN_REF, startCommitFor, waitForStart } from "./fresh-start.js";
 import { NO_RECORDED_REMOTE, REMOTE_MOVED, RemoteMains, forgetRecordedMains } from "./remote-main.js";
 import { openStore, type Store } from "./store.js";
 import type { Runner } from "./worktree.js";
@@ -285,4 +285,33 @@ test("trust boundary: a tampered or symbolic refs/toolroll/remote-main is ignore
   } finally {
     await rm2.close();
   }
+});
+
+test("work waits for a slow first read, at most three minutes, then starts from the local copy", async () => {
+  const f = fixture();
+  const never = new Promise<never>(() => {});
+  const slow = await startCommitFor({ read: () => never } as unknown as RemoteMains, f.runner, f.repo, "main", { waitMs: 1 });
+  expect(slow).toMatchObject({ from: "local", commit: "main", slow: true });
+
+  store.createTask({ id: "late", title: "late" }, new Date());
+  const ref = store.refFor("built-in", "late").id, at = (seconds: number) => new Date(Date.parse("2026-12-16T21:00:00Z") + seconds * 1000);
+  expect(waitForStart(store, ref, slow, at(0))).toBe(true);
+  expect(store.activeHolds(ref, at(1))).toMatchObject([{ reason: "Getting the project's latest code.", until: at(30).toISOString() }]);
+  // The code arrived: it starts, and nothing is left holding it.
+  expect(waitForStart(store, ref, { commit: "a".repeat(40), from: "remote", why: null }, at(31))).toBe(false);
+  expect(store.activeHolds(ref, at(32))).toEqual([]);
+
+  const waits = Array.from({ length: 7 }, (_, n) => waitForStart(store, ref, slow, at(100 + n * 31)));
+  expect(waits).toEqual([true, true, true, true, true, true, false]);
+  expect(store.activeHolds(ref, at(100 + 6 * 31))).toEqual([]);
+  // Any other trouble (offline, moved) starts from the local copy at once, as before.
+  expect(waitForStart(store, ref, { commit: "main", from: "local", why: "offline" }, at(900))).toBe(false);
+  // Ticks a minute apart still stop at three minutes from the first wait, never later.
+  const sparse = Array.from({ length: 4 }, (_, n) => waitForStart(store, ref, slow, at(1000 + n * 61)));
+  expect(sparse).toEqual([true, true, true, false]);
+  expect(store.activeHolds(ref, at(1000 + 3 * 61 + 1))).toEqual([]);
+  // A wait that starts near the end stops at three minutes from the first, not 30 seconds later.
+  expect(waitForStart(store, ref, slow, at(2000))).toBe(true);
+  expect(waitForStart(store, ref, slow, at(2170))).toBe(true);
+  expect(store.activeHolds(ref, at(2171)).map(one => one.until)).toContain(at(2180).toISOString());
 });

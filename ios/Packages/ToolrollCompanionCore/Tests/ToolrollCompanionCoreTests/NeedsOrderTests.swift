@@ -101,20 +101,20 @@ func inboxSectionsPreserveWork() throws {
     let rows = try CompanionDemoFixtures.workRows().rows
     let running = try #require(rows.first { $0.id == CompanionDemoFixtures.runningTask })
     let page = InboxPage(rows: rows + [task("another", at(1))], otherNeeds: [need("setup", at(2))], next: nil)
-    let sections = page.sections(needsOnly: false, running: [], order: .oldest)
+    let sections = page.sections(needsOnly: false, order: .oldest)
     #expect(sections.map(\.id) == [.decide, .review, .running, .finished])
     #expect(sections.flatMap(\.entries).count == page.rows.count + 1)
     #expect(sections.first?.entries.prefix(2).map(\.id) == ["task:another", "ask:setup"])
-    let needs = page.sections(needsOnly: true, running: [running, rows[0]], order: .newest)
-    #expect(needs.map(\.id) == [.decide, .review, .running])
+    // Running work has its own list: Needs you shows only what waits on the person.
+    let needs = page.sections(needsOnly: true, order: .newest)
+    #expect(needs.map(\.id) == [.decide, .review])
+    #expect(running.kind.word(for: running) == "Running")
     #expect(needs.first?.entries.first?.id == "ask:setup")
-    #expect(needs.last?.entries == [.task(running)])
-    let home = page.sections(needsOnly: true, running: [running, rows[0]], order: .newest, unifiedDeck: true)
-    #expect(home.map(\.id) == [.decide, .running])
+    let home = page.sections(needsOnly: true, order: .newest, unifiedDeck: true)
+    #expect(home.map(\.id) == [.decide])
     #expect(home.first?.entries == NeedsEntry.sorted(tasks: page.rows.filter { $0.kind.isNeedsYou },
                                                     asks: page.otherNeeds, order: .newest))
-    #expect(home.last?.entries == [.task(running)])
-    #expect(InboxPage(rows: [], otherNeeds: [], next: nil).sections(needsOnly: true, running: [], order: .newest).isEmpty)
+    #expect(InboxPage(rows: [], otherNeeds: [], next: nil).sections(needsOnly: true, order: .newest).isEmpty)
 }
 
 @Test("Work symbols distinguish verified results from waiting, failing and unverified work")

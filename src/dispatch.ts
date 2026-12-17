@@ -13,6 +13,7 @@ import { LAUNCH_HOLD_PREFIX, launchHoldSentence } from "./launch-failures.js";
 import { authorityStandsSql } from "./approval-authority.js";
 import { leadPlanSealStillStands } from "./lead-plan-approval.js";
 import { isAlive, type Runner } from "./runner.js";
+import { effectiveConcurrency, PROJECT_CONCURRENCY_DEFAULT, projectConcurrency } from "./project-concurrency.js";
 import { updateAdmissionPaused, UPDATE_PAUSED } from "./update-gate.js";
 import { approvalOf, type ExecutionProfile } from "./scope.js";
 import { plannerSourceProblemOf } from "./planner-source.js";
@@ -32,6 +33,7 @@ import { quietHolds, RELEASE_CHECK_WAIT_DETAIL, runningReleaseCheck } from "./re
 import { notInstalledWords } from "./agent-detect.js";
 import { ACP_AGENTS, isAcpProvider } from "./acp-agents.js";
 import { INSTALLATION_SCOPE, reviewAgentName } from "./agentconfig.js";
+import { START_HOLD_PREFIX } from "./fresh-start.js";
 import { outOfQuota, peekDispatchEntryOf, QUOTA_HOLD_PREFIX, QUOTA_STALL_DETAIL, quotaStallWords, sealedBaseAuthModeOf } from "./fallback.js";
 import { readAuthModeStrict, type AuthMode } from "./keys.js";
 
@@ -80,6 +82,8 @@ type DispatchDiagnosisCode =
   | "retry-scheduled"
   /** A planner's own backoff: the plan is tried again (stranger test round 10). */
   | "plan-retry"
+  /** The project's latest code is still coming in from its remote (fresh-start.ts waitForStart). */
+  | "getting-code"
   | "waiting-decision"
   | "waiting-incident"
   /** A planning incident (the plan or the planner's question failed its checks, or planning failed again and again):
@@ -469,6 +473,9 @@ export function diagnoseTaskDispatch(
       const hidden = readableRepos !== null && (parentRepo === null || !readableRepos.includes(parentRepo));
       return answer("waiting-dependency", "waiting", "Waiting for another task", parentWaitWords(hidden ? "a task in another project" : parent), { blockerTaskId: hidden ? null : parent });
     }
+    if (local.ownerKind === "backoff" && (local.ownerId ?? "").startsWith(START_HOLD_PREFIX)) {
+      return answer("getting-code", "waiting", "Getting the latest code", "It starts as soon as the project's latest code is here.", { nextAt: local.until });
+    }
     // A planner's own backoff (claim.ts sealPlanFailure, owner plan:<ref>): the plan is tried again, never a build.
     if (local.ownerKind === "backoff" && (local.ownerId ?? "").startsWith("plan:")) {
       return answer("plan-retry", "retrying", "Retry scheduled", local.until === null ? "The plan is tried again soon." : `The plan is tried again ${retryWhenWords(local.until, now)}.`, { nextAt: local.until });
@@ -632,6 +639,16 @@ export function diagnoseTaskDispatch(
   // Plane-enforced quiet (release-quiet.ts): the claim refuses the same fact, inside its transaction.
   if (quietHolds(role) && runningReleaseCheck(store, now, ref.id) !== null) return answer("release-check-quiet", "waiting", "Waiting for a release check", RELEASE_CHECK_WAIT_DETAIL, { role });
   if (role === "scout") return answer("scouting-ready", "retrying", "Waiting to research", "A builder can write the report next.", { role });
+  if (role === "builder" && ref.repo !== null) {
+    // As the engine decides (scheduler.rs): each free builder holds this project to its own limit, builds only.
+    const file = store.databaseFile(), setting = file === null ? PROJECT_CONCURRENCY_DEFAULT : projectConcurrency(file, ref.repo);
+    const limits = available.map(one => effectiveConcurrency(setting, one.capacity));
+    if (available.every((one, at) => (store.liveClaimCountsByRepo(one.name, now).get(ref.repo!) ?? 0) >= limits[at]!)) {
+      const limit = Math.max(...limits);
+      return answer("worker-at-capacity", "retrying", "Waiting its turn",
+        `This project builds ${limit === 1 ? "one task" : `${limit} tasks`} at once. It starts when one finishes.`, { role });
+    }
+  }
   return answer("ready", "retrying", "Ready to run", "A builder is free and nothing is in the way.", { role });
 }
 

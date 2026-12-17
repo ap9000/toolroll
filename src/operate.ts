@@ -55,7 +55,7 @@ import { reconcileFollowUpParentsAsync, redactParentWaitHold } from "./follow-up
 import { accessOf, applyTidy, approverStandsNow, withinLens, familyRepoOf, releaseFactsFor, runTidy, tidyDays, tidyDigest, tidyGroups, tidyPreview, TIDY_DEFAULT_DAYS, TIDY_PASS_LIMIT, type TidyItem } from "./tidy.js";
 import { personProof } from "./person-proof.js";
 import { NO_RECORDED_REMOTE, RemoteMains, sweepRemoteMainLeftovers } from "./remote-main.js";
-import { startCommitFor, type StartCommit } from "./fresh-start.js";
+import { startCommitFor, waitForStart, type StartCommit } from "./fresh-start.js";
 import { joinLoopLag, type LoopLag } from "./loop-lag.js";
 import { cancelledGitRead, joinHousekeeper, type BranchDeletionResult, type FromHousekeeper, type Housekeeper, type HousekeeperStart, type ToHousekeeper } from "./housekeeper.js";
 import { retryWriteOnBusy } from "./busy-retry.js";
@@ -3399,6 +3399,15 @@ async function tickCommand(
     // the day's start is reserved below, so waiting spends nothing. The claim refuses the same fact in its transaction.
     if (!wantsPlan && runningReleaseCheck(store, clock(), ref.id) !== null) {
       dispatched.push({ id, outcome: "skipped", reason: "release-check", detail: RELEASE_CHECK_WAIT });
+      continue;
+    }
+
+    // A first plan or research on old local code is worth a short wait: the remote's main may still be coming in
+    // (fresh-start.ts). Asked before the claim, so waiting holds and spends nothing. A build never waits here: it reads
+    // the plan's own base, and a remote that never answers must not hold back the first dispatch.
+    if (watchOwner !== undefined && (wantsPlan || wantsScout) && ref.revisionOf === null &&
+        waitForStart(store, ref.id, await resolveStart(), clock())) {
+      dispatched.push({ id, outcome: "skipped", reason: "getting-code", detail: "Getting the project's latest code." });
       continue;
     }
 

@@ -426,7 +426,7 @@ function sentenceOf(headline: Headline, facts: TaskStatusFacts): string {
   const reason = facts.reason?.trim() || null;
   const sha = short(facts.checks?.head ?? null);
   switch (headline) {
-    case "Queued": return reason ?? "Waiting for a builder.";
+    case "Queued": return reason ?? "Waiting its turn to start.";
     case "Planning": return reason ?? "The lead is writing the plan.";
     // One plain sentence per need (needs-you.ts); a recorded reason only where the need keeps one.
     case "Needs you": return facts.stage === "finished" ? resultAsk(facts) ?? needSentence("review-result", reason, facts.needContext) : needSentence(facts.need ?? "other", reason, facts.needContext);
@@ -582,7 +582,7 @@ const ALWAYS_NEEDS: ReadonlySet<string> = new Set(["planner-source", "signed-out
 
 /** Queue reasons worth a sentence of their own; any other queued or
  * building reason is scheduler wording, and the default sentence is plainer. */
-const QUEUED_REASONS = new Set(["worker-at-capacity", "watch-stalled", "release-check-quiet", "waiting-dependency", "retry-scheduled", "plan-retry", "updating", "planning-ready", "scouting-ready", "provider-quota"]);
+const QUEUED_REASONS = new Set(["worker-at-capacity", "watch-stalled", "release-check-quiet", "waiting-dependency", "retry-scheduled", "plan-retry", "getting-code", "updating", "planning-ready", "scouting-ready", "provider-quota"]);
 export function plainReasonOf(stage: TaskStage, code: string, detail: string | null | undefined): string | null {
   if (stage === "building" || stage === "checking" || stage === "reviewing" || stage === "planning") return null;
   if (stage === "queued") return QUEUED_REASONS.has(code) ? detail ?? null : null;

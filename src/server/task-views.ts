@@ -823,7 +823,7 @@ export function createTaskViews(runtime: TaskViewsRuntime) {
             },
       decisions: (view?.decisions ?? runtime.store.decisionsForTask(ref.id))
         .filter(one => one.state === "open" || one.state === "expired")
-        .map(one => ({ ...one, taskId: task.id, repo: ref.repo })),
+        .map(one => ({ ...one, taskId: task.id, repo: ref.repo, provider: runtime.store.getRun(one.run)?.provider ?? null })),
       publication: view?.publication ?? null,
       result:
         view?.completion?.receipt !== undefined && view.completion.receipt !== null

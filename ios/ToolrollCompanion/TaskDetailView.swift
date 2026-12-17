@@ -114,6 +114,7 @@ struct TaskDetailView: View {
                 id: q.id,
                 text: q.text,
                 recap: q.recap,
+                agent: q.agent,
                 options: q.options.map { StepQuestion.Option(id: $0.id, label: $0.label, consequence: $0.consequence, recommended: $0.recommended, reversible: true) }
             )
         }
@@ -1775,15 +1776,20 @@ struct TaskDetailView: View {
 
     // MARK: Question & Unblock (Wave 2)
 
+    /// The agent that asked this question: the console's own word on the row, else the agent on the task now.
+    private func asker(_ question: StepQuestion) -> String? {
+        question.agent ?? (row?.need?.question?.id == question.id ? row?.need?.question?.agent : nil) ?? agent
+    }
+
     private func questionContent(_ question: StepQuestion) -> some View {
         let layout = dynamicTypeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading))
             : AnyLayout(HStackLayout(spacing: 16))
         let muted = Color.primary.opacity(0.74)
         return VStack(alignment: .leading, spacing: 16) {
             layout {
-                AgentFace(agent: agent ?? "Agent", status: .asking, size: 56)
+                AgentFace(agent: asker(question) ?? "Agent", status: .asking, size: 56)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("\(agent ?? "The agent") needs your answer").font(.headline)
+                    Text("\(asker(question) ?? "The agent") needs your answer").font(.headline)
                     // Irreversible questions have only the question text on the inbox row.
                     if let need = row?.need, need.ask == .answer,
                        need.question?.id == question.id || (need.question == nil && need.line == question.text) {
@@ -1880,7 +1886,7 @@ struct TaskDetailView: View {
         guard activeQuestion == question, question.options.contains(option), !sendingAnswer, !appState.actionInFlight else { return }
         let note = answerNote
         let scope = appState.chatScope
-        let name = agent ?? "The agent"
+        let name = asker(question) ?? "The agent"
         sendingQuestion = question.id
         Task {
             defer { if sendingQuestion == question.id { sendingQuestion = nil } }

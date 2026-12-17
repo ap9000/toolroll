@@ -1969,7 +1969,7 @@ export type BrowserHomeRow = {
    * Home: its one link opens its own page. */
   action: { label: string; href: string } | null;
   /** An agent's question, answered in place (POST /d/<id>/answer, one click); null when it must be answered on its page. */
-  question: { id: number; text: string; recap: string; options: { id: string; label: string; consequence: string; recommended: boolean }[] } | null;
+  question: { id: number; text: string; recap: string; agent?: string | null; options: { id: string; label: string; consequence: string; recommended: boolean }[] } | null;
   /** Untrusted agent-reported text isolated in an attributed quote block (never title or Toolroll copy). */
   agentQuote?: { attribution: string; text: string; count?: number } | null;
 };

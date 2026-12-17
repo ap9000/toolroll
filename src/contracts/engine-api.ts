@@ -220,6 +220,8 @@ const needRowSchema = z.object({
   reason: z.string().nullable(), line: z.string().nullable(),
   action: z.object({ label: z.string(), href: z.string() }).nullable(),
   question: z.object({ id: z.number().int(), text: z.string(), recap: z.string(),
+    /** The agent that asked, in words ("Claude"); absent from an older console. */
+    agent: z.string().nullable().optional(),
     options: z.array(z.object({ id: z.string(), label: z.string(), consequence: z.string(), recommended: z.boolean() })) }).nullable(),
   /** Untrusted agent-reported text isolated in an attributed quote block; absent on ordinary rows. */
   agentQuote: agentReportQuoteSchema.nullable().optional(),

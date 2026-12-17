@@ -16,7 +16,8 @@ private struct AcceptedAnswer {
 
 private struct CockpitIrreversibleConfirmation: Identifiable {
     let id = UUID()
-    let questionId: Int
+    let question: TaskQuestion
+    var questionId: Int { question.id }
     let option: QuestionOption
 }
 
@@ -178,7 +179,7 @@ public struct TaskCockpitView: View {
             if let pending = confirmIrreversible {
                 Button("Confirm", role: .destructive) {
                     confirmIrreversible = nil
-                    sendAnswer(pending.questionId, option: pending.option)
+                    sendAnswer(pending.question, option: pending.option)
                 }
             }
             Button("Cancel", role: .cancel) {
@@ -1886,8 +1887,8 @@ public struct TaskCockpitView: View {
         (try? Date(iso, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true))) ?? (try? Date(iso, strategy: .iso8601))
     }
 
-    private var askingAgent: String? {
-        latestAgent.map { AgentChatProvider(rawValue: $0.provider).displayName }
+    private func askingAgent(_ question: TaskQuestion) -> String? {
+        question.agent ?? latestAgent.map { AgentChatProvider(rawValue: $0.provider).displayName }
     }
 
     private var latestAgent: StepAgent? {
@@ -1898,9 +1899,9 @@ public struct TaskCockpitView: View {
         let muted = Color.primary.opacity(0.74)
         return VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 14) {
-                AgentFace(agent: askingAgent ?? "Agent", status: .asking, size: 48)
+                AgentFace(agent: askingAgent(question) ?? "Agent", status: .asking, size: 48)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("\(askingAgent ?? "The agent") needs your answer").font(.headline)
+                    Text("\(askingAgent(question) ?? "The agent") needs your answer").font(.headline)
                     if let at = row.need?.at.flatMap(Self.date) {
                         Text("Paused for \(at, style: .relative)").font(.subheadline).foregroundStyle(muted)
                     }
@@ -1923,9 +1924,9 @@ public struct TaskCockpitView: View {
             }, note: $questionNote, busy: store.busyLabel != nil, direct: true) { id in
                 guard let option = question.options.first(where: { $0.id == id }) else { return }
                 if option.reversible {
-                    sendAnswer(question.id, option: option)
+                    sendAnswer(question, option: option)
                 } else {
-                    confirmIrreversible = CockpitIrreversibleConfirmation(questionId: question.id, option: option)
+                    confirmIrreversible = CockpitIrreversibleConfirmation(question: question, option: option)
                 }
             }
             .disabled(store.busyLabel != nil)
@@ -1936,9 +1937,10 @@ public struct TaskCockpitView: View {
         .background(DesignTokens.surfaceQuestion, in: RoundedRectangle(cornerRadius: DesignTokens.radiusXl, style: .continuous))
     }
 
-    private func sendAnswer(_ questionId: Int, option: QuestionOption) {
+    private func sendAnswer(_ question: TaskQuestion, option: QuestionOption) {
+        let questionId = question.id
         guard let task = store.selectedTaskId else { return }
-        let agent = askingAgent ?? "The agent"
+        let agent = askingAgent(question) ?? "The agent"
         Task {
             guard await store.answerQuestion(questionId: questionId, optionId: option.id, note: questionNote, advance: false),
                   store.selectedTaskId == task else { return }
