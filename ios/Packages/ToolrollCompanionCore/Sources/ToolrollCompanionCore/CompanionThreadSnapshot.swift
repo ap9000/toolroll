@@ -449,7 +449,8 @@ public struct DirectSnapshotMemoryCache: Sendable {
     }
 }
 
-/// Lightweight on-disk snapshot of recent thread lists and message tails for ~0 ms cold open before the relay connects.
+/// Lightweight on-disk snapshot of recent thread lists for ~0 ms cold open before the relay connects. Message tails are
+/// held in memory only (`persisted()` drops them before every write).
 ///
 /// Security invariants:
 /// - Stores ONLY minimal display metadata (thread ids, titles, agent/project names, allowlisted status tokens) and
@@ -463,7 +464,8 @@ public struct DirectSnapshotMemoryCache: Sendable {
 ///   atomically via `CompanionPairingTombstones` so an older in-flight write can never overwrite a refusal scrub or
 ///   recreate deleted pairing data.
 public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
-    public static let version = 3
+    /// 4: message bodies are never written to disk (thread lists only); earlier files are deleted on load.
+    public static let version = 4
     public static let maxDirectThreads = 40
     public static let maxLeadTails = 6
     public static let maxDirectTails = 12
@@ -1055,6 +1057,22 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
         )
     }
 
+    /// What is written to disk: the sanitized thread list only. Message bodies (Lead and Direct Chat tails) are never
+    /// persisted — no pattern list can prove a free-form message holds no password (`mysql -p…`, `redis-cli -a …`), so
+    /// tails live only in the in-memory preview cache and are re-read from the Mac.
+    public func persisted() -> CompanionThreadSnapshot {
+        let clean = sanitized()
+        return CompanionThreadSnapshot(
+            machineId: clean.machineId,
+            deviceId: clean.deviceId,
+            savedAt: clean.savedAt,
+            directListSavedAt: clean.directListSavedAt,
+            directThreads: clean.directThreads,
+            leadTails: [:],
+            directTails: [:]
+        )
+    }
+
     // MARK: - Updates
 
     /// Replaces the cached Direct Chat list, updates `directListSavedAt`, and purges any persisted Direct Chat tails
@@ -1338,12 +1356,12 @@ public struct CompanionThreadSnapshotStore: Sendable {
     }
 
     /// Saves `snapshot` only if `revision` is still the latest claimed revision for its pairing (and newer than the
-    /// last committed write) and the pairing has not been tombstoned. Always re-sanitizes before encoding.
+    /// last committed write) and the pairing has not been tombstoned. Always writes `persisted()`: thread lists, never message bodies.
     @discardableResult
     public func save(_ snapshot: CompanionThreadSnapshot, revision: UInt64) throws -> Bool {
         guard !snapshot.machineId.isEmpty, !snapshot.deviceId.isEmpty, revision > 0 else { return false }
         let key = CompanionPairingTombstones.key(machineId: snapshot.machineId, deviceId: snapshot.deviceId)
-        let clean = snapshot.sanitized()
+        let clean = snapshot.persisted()
         return try writeGate.writeIfCurrent(key, revision: revision) {
             try writeFileIfLive(clean, key: key)
         }
@@ -1354,7 +1372,7 @@ public struct CompanionThreadSnapshotStore: Sendable {
     public func save(_ snapshot: CompanionThreadSnapshot) throws -> Bool {
         guard !snapshot.machineId.isEmpty, !snapshot.deviceId.isEmpty else { return false }
         let key = CompanionPairingTombstones.key(machineId: snapshot.machineId, deviceId: snapshot.deviceId)
-        let clean = snapshot.sanitized()
+        let clean = snapshot.persisted()
         return try writeGate.writeLatest(key) {
             try writeFileIfLive(clean, key: key)
         }
@@ -1384,10 +1402,13 @@ public struct CompanionThreadSnapshotStore: Sendable {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .millisecondsSince1970
         guard let snapshot = try? decoder.decode(CompanionThreadSnapshot.self, from: data),
-              snapshot.v == CompanionThreadSnapshot.version,
-              snapshot.machineId == machineId,
-              snapshot.deviceId == deviceId
-        else { return nil }
+              snapshot.v == CompanionThreadSnapshot.version
+        else {
+            // An older file may hold message bodies (version 3 and earlier): remove it rather than leave it on disk.
+            try? FileManager.default.removeItem(at: url(machineId: machineId, deviceId: deviceId))
+            return nil
+        }
+        guard snapshot.machineId == machineId, snapshot.deviceId == deviceId else { return nil }
         return snapshot
     }
 

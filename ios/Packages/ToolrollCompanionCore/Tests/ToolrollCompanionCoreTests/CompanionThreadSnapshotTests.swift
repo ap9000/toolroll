@@ -2,7 +2,7 @@ import Foundation
 import Testing
 @testable import ToolrollCompanionCore
 
-@Test("CompanionThreadSnapshot persists bounded thread lists and message tails and isolates pairings")
+@Test("CompanionThreadSnapshot persists bounded thread lists (never message tails) and isolates pairings")
 func threadSnapshotRoundTripAndIsolation() throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("thread-snap-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -81,12 +81,18 @@ func threadSnapshotRoundTripAndIsolation() throws {
     #expect(loaded.hydratedDirectSummaries.first?.title == "Thread 1")
     #expect(loaded.directListSavedAt == now)
 
-    let hydratedLead = try #require(loaded.hydratedLeadChat(for: "task:t-8"))
+    // Message tails stay in memory, bounded; the file holds the thread list only (v4).
+    #expect(loaded.leadTails.isEmpty)
+    #expect(loaded.directTails.isEmpty)
+    #expect(loaded.hydratedLeadChat(for: "task:t-8") == nil)
+    #expect(loaded.hydratedDirectSnapshot(for: "d-1") == nil)
+
+    let hydratedLead = try #require(snapshot.hydratedLeadChat(for: "task:t-8"))
     #expect(hydratedLead.chat.messages.count == CompanionThreadSnapshot.maxMessagesPerTail)
     #expect(hydratedLead.chat.busy == false)
     #expect(hydratedLead.chat.canSend == false)
 
-    let hydratedDirect = try #require(loaded.hydratedDirectSnapshot(for: "d-1"))
+    let hydratedDirect = try #require(snapshot.hydratedDirectSnapshot(for: "d-1"))
     #expect(hydratedDirect.snapshot.version.isEmpty)
     #expect(hydratedDirect.snapshot.running == false)
     #expect(hydratedDirect.snapshot.waiting == nil)
@@ -268,50 +274,23 @@ func threadSnapshotRedactsCredentialsAndPersistsMinimumFields() throws {
     #expect(firstThread["title"] as? String == "")
     #expect(firstThread["titleNotCached"] as? Bool == true)
 
-    let serializedDirectTails = try #require(json["directTails"] as? [String: [String: Any]])
-    let serializedTurns = try #require(serializedDirectTails["d-sec"]?["turns"] as? [[String: Any]])
-    let firstTurn = try #require(serializedTurns.first)
-    #expect(firstTurn["origin"] == nil)
-    #expect(firstTurn["receipt"] == nil)
-    #expect(firstTurn["status"] == nil)
-    #expect(firstTurn["prompt"] as? String == "")
-    #expect(firstTurn["reply"] as? String == "")
-    #expect(firstTurn["promptNotCached"] as? Bool == true)
-    #expect(firstTurn["replyNotCached"] as? Bool == true)
+    // Message bodies are never written to disk (v4), safe-looking ones included: no pattern list proves a free-form
+    // message holds no password (`mysql -p…`, `redis-cli -a …`, `docker login -p …`).
+    #expect((json["directTails"] as? [String: Any])?.isEmpty == true)
+    #expect((json["leadTails"] as? [String: Any])?.isEmpty == true)
+    for body in [
+        "Check layout alignment on iPhone.",
+        "Verified DirectChatView.swift compiles cleanly.",
+        "Updated ios/ToolrollCompanion/LeadChatView.swift and ran 453 checks.",
+    ] {
+        #expect(!rawText.contains(body), "a message body reached the snapshot file")
+    }
 
-    let secondTurn = serializedTurns[1]
-    #expect(secondTurn["prompt"] as? String == "Check layout alignment on iPhone.")
-    #expect(secondTurn["reply"] as? String == "Verified DirectChatView.swift compiles cleanly.")
-    #expect(secondTurn["promptNotCached"] as? Bool == false)
-    #expect(secondTurn["replyNotCached"] as? Bool == false)
-
-    let thirdTurn = serializedTurns[2]
-    #expect(thirdTurn["reply"] as? String == "")
-    #expect(thirdTurn["replyNotCached"] as? Bool == false)
-
-    let serializedLeadTails = try #require(json["leadTails"] as? [String: [String: Any]])
-    let policyMsgs = try #require(serializedLeadTails["task:t-policy"]?["messages"] as? [[String: Any]])
-    #expect(policyMsgs[0]["text"] as? String == "")
-    #expect(policyMsgs[0]["notCached"] as? Bool == true)
-    #expect(policyMsgs[1]["text"] as? String == "")
-    #expect(policyMsgs[1]["notCached"] as? Bool == true)
-    #expect(policyMsgs[2]["text"] as? String == "Verified DirectChatView.swift compiles cleanly.")
-    #expect(policyMsgs[2]["notCached"] as? Bool == false)
-    #expect(policyMsgs[3]["text"] as? String == "Updated ios/ToolrollCompanion/LeadChatView.swift and ran 453 checks.")
-    #expect(policyMsgs[3]["notCached"] as? Bool == false)
-
-    // 3. Cold-open hydration renders placeholder text for notCached entries while keeping genuine empties empty.
+    // 3. Cold open shows the thread list (an unsafe title as the placeholder) and no message content from disk.
     let loaded = try #require(store.load(machineId: "mac-sec", deviceId: "dev-sec"))
     #expect(loaded.hydratedDirectSummaries.first?.title == CompanionThreadSnapshot.notCachedTitle)
-    let hydratedPolicy = try #require(loaded.hydratedLeadChat(for: "task:t-policy"))
-    #expect(hydratedPolicy.chat.messages[0].text == CompanionThreadSnapshot.notCachedMessage)
-    #expect(hydratedPolicy.chat.messages[1].text == CompanionThreadSnapshot.notCachedMessage)
-    #expect(hydratedPolicy.chat.messages[2].text == "Verified DirectChatView.swift compiles cleanly.")
-    let hydratedDirect = try #require(loaded.hydratedDirectSnapshot(for: "d-sec"))
-    #expect(hydratedDirect.snapshot.turns[0].prompt == CompanionThreadSnapshot.notCachedMessage)
-    #expect(hydratedDirect.snapshot.turns[0].reply == CompanionThreadSnapshot.notCachedMessage)
-    #expect(hydratedDirect.snapshot.turns[1].reply == "Verified DirectChatView.swift compiles cleanly.")
-    #expect(hydratedDirect.snapshot.turns[2].reply == "")
+    #expect(loaded.hydratedLeadChat(for: "task:t-policy") == nil)
+    #expect(loaded.hydratedDirectSnapshot(for: "d-sec") == nil)
 
     // 4. Defense in depth: directly constructed unredacted snapshot is structurally scrubbed inside store.save().
     let rawUnredacted = CompanionThreadSnapshot(
@@ -344,19 +323,18 @@ func threadSnapshotRedactsCredentialsAndPersistsMinimumFields() throws {
     #expect(!rawTextAfter.contains("canaryDirectBypass1"))
     #expect(!rawTextAfter.contains("canaryDirectBypass2"))
     let afterJSON = try #require(try JSONSerialization.jsonObject(with: Data(rawTextAfter.utf8)) as? [String: Any])
-    let rawTailJSON = try #require((afterJSON["directTails"] as? [String: [String: Any]])?["d-raw"])
-    #expect(rawTailJSON["title"] as? String == "")
-    #expect(rawTailJSON["titleNotCached"] as? Bool == true)
-    let rawTurnJSON = try #require((rawTailJSON["turns"] as? [[String: Any]])?.first)
-    #expect(rawTurnJSON["prompt"] as? String == "")
-    #expect(rawTurnJSON["reply"] as? String == "")
-    #expect(rawTurnJSON["promptNotCached"] as? Bool == true)
-    #expect(rawTurnJSON["replyNotCached"] as? Bool == true)
+    #expect((afterJSON["directTails"] as? [String: Any])?.isEmpty == true)
 
     // 5. Legacy v2 snapshot files on disk are ignored on load so older partially-redacted caches cannot resurface.
     let legacyV2JSON = #"{"v":2,"machineId":"mac-sec","deviceId":"dev-sec","savedAt":1800000000000,"directThreads":[],"leadTails":{},"directTails":{}}"#
     try Data(legacyV2JSON.utf8).write(to: rawPath)
     #expect(store.load(machineId: "mac-sec", deviceId: "dev-sec") == nil)
+
+    // 6. A v3 file (which could hold message bodies) is not loaded and is deleted from disk.
+    let legacyV3JSON = #"{"v":3,"machineId":"mac-sec","deviceId":"dev-sec","savedAt":1800000000000,"directThreads":[],"leadTails":{},"directTails":{}}"#
+    try Data(legacyV3JSON.utf8).write(to: rawPath)
+    #expect(store.load(machineId: "mac-sec", deviceId: "dev-sec") == nil)
+    #expect(!FileManager.default.fileExists(atPath: rawPath.path))
 }
 
 @Test("Sign-out tombstones the pairing so late saves cannot resurrect cleared thread snapshots")
@@ -431,7 +409,8 @@ func threadSnapshotAccessRefusalsAndVanishedThreads() throws {
     try store.save(snapshot)
     let afterListRefresh = try #require(store.load(machineId: "mac-1", deviceId: "dev-1"))
     #expect(afterListRefresh.hydratedDirectSnapshot(for: "d-a") == nil)
-    #expect(afterListRefresh.hydratedDirectSnapshot(for: "d-b") != nil)
+    #expect(afterListRefresh.directThreads.map(\.id) == ["d-b"])
+    #expect(afterListRefresh.directTails.isEmpty)  // tails never reach disk (v4); d-b's stays in memory above
 
     // 2. Direct Chat refusal (`not_allowed`) purges all remaining Direct Chat entries & tails while keeping Lead tails.
     snapshot.forgetAllDirect()
@@ -441,7 +420,7 @@ func threadSnapshotAccessRefusalsAndVanishedThreads() throws {
     #expect(afterNotAllowed.directTails.isEmpty)
     #expect(afterNotAllowed.directListSavedAt == nil)
     #expect(afterNotAllowed.hydratedDirectSnapshot(for: "d-b") == nil)
-    #expect(afterNotAllowed.leadTails["lead"] != nil)
+    #expect(snapshot.leadTails["lead"] != nil)  // the in-memory Lead tail survives a Direct Chat refusal
 
     // 3. Lead thread refusal scrubs only that thread; `.notApprover` scrubs everything.
     snapshot.forget(.thread, threadKeys: ["task:t-1"])
@@ -656,8 +635,9 @@ func threadListFreshnessTrackedSeparatelyFromTails() throws {
     try store.save(snapshot)
     let loaded = try #require(store.load(machineId: "mac-1", deviceId: "dev-1"))
     #expect(loaded.directListSavedAt == listTime)
-    #expect(loaded.leadTails["lead"]?.savedAt == leadTime)
-    #expect(loaded.directTails["d-1"]?.savedAt == directTailTime)
+    #expect(snapshot.leadTails["lead"]?.savedAt == leadTime)
+    #expect(snapshot.directTails["d-1"]?.savedAt == directTailTime)
+    #expect(loaded.leadTails.isEmpty && loaded.directTails.isEmpty)
 }
 
 @Test("Cold-open snapshot load and hydration paints 40 threads and 18 message tails in low milliseconds")
@@ -879,7 +859,7 @@ func directChatDiffRefusalPurgesCachedConversationFromMemoryAndDisk() throws {
     #expect(coordinator.cachedSnapshot(for: "d-proj-1", persisted: afterNotFound) == nil)
     #expect(afterNotFound.hydratedDirectSnapshot(for: "d-proj-1") == nil)
     #expect(afterNotFound.directThreads.map(\.id) == ["d-proj-2"])
-    #expect(afterNotFound.hydratedDirectSnapshot(for: "d-proj-2") != nil)
+    #expect(try #require(persisted).hydratedDirectSnapshot(for: "d-proj-2") != nil)  // kept in memory; disk holds no tails
 
     // 2. `chat.direct.diff` returns `not_allowed` -> purges ALL remaining Direct Chats via the same purge function.
     let diffNotAllowed = CompanionRPCError(code: "not_allowed", message: "Direct chat disabled")
@@ -954,7 +934,7 @@ func lateDirectRefusalAfterMacSwitchDoesNotPurgeActiveMac() throws {
     #expect(macBBook.outbox.first?.state == .sending)
     let reloadedB = try #require(store.load(machineId: "mac-b", deviceId: "dev-b"))
     #expect(reloadedB.directThreads.map(\.id) == ["d-b1"])
-    #expect(reloadedB.hydratedDirectSnapshot(for: "d-b1") != nil)
+    #expect(reloadedB.directTails.isEmpty)  // tails never reach disk (v4); d-b1's is still cached in memory above
 
     // 5. Even switching back to Mac A creates a new fence generation, so the pre-switch macATicket stays rejected.
     fence.enter("mac-a\u{0}dev-a")
