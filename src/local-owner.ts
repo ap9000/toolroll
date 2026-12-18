@@ -221,7 +221,7 @@ export const LOCAL_OWNER_PROPOSALS: Readonly<Record<LeadProposalKind, "allow" | 
   repair: "refuse",
   agents: "refuse",
   review: "allow",
-  control: "refuse",
+  control: "allow",
 });
 /** Kinds whose allow also needs the operation itself to be a local-owner act. */
 export const OPERATION_KINDS: ReadonlySet<LeadProposalKind> = new Set<LeadProposalKind>(["action", "task_action"]);
