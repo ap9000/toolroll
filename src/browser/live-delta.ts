@@ -149,11 +149,14 @@ export function applyLiveDelta(
   }
 
   if (delta.kind === "chat-read") {
+    // Stored, never drawn on its own: the tab that read keeps its own mark (lead-chat.tsx), and redrawing the
+    // conversation for a receipt moved a reader who had scrolled up (the app journey's phone chat check, under load).
+    // The stored page still equals a fresh read; the next drawn change carries the mark.
     const chat = workspace.conversation;
     if (chat === null || chat.past != null) return ok(workspace, false);
     if (chat.threadKey !== `lead:${delta.threadId}`) return fail;
     const same = chat.readMark?.key === delta.readMark?.key && chat.readMark?.at === delta.readMark?.at;
-    return ok(same ? workspace : { ...workspace, conversation: { ...chat, readMark: delta.readMark } }, !same);
+    return ok(same ? workspace : { ...workspace, conversation: { ...chat, readMark: delta.readMark } }, false);
   }
 
   // delta.kind === "task-state": NEVER derive Complete/Ready/Failed/Queued/Building/Cancelled,

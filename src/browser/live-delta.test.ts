@@ -972,7 +972,7 @@ describe("useWorkspace mounted React regressions (H2, H3, H4, M2, M3)", () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
-  test("N7: Chat patches narrow chat-read delta with 0 fetches and rejects mismatched threadId", async () => {
+  test("N7: Chat stores a narrow chat-read delta without redrawing, with 0 fetches, and rejects mismatched threadId", async () => {
     const fetcher = vi.fn<typeof fetch>();
     vi.stubGlobal("fetch", fetcher);
     const initialChat = makeChatWorkspace(null, {
@@ -993,9 +993,15 @@ describe("useWorkspace mounted React regressions (H2, H3, H4, M2, M3)", () => {
       });
     });
     expect(fetcher).not.toHaveBeenCalled();
-    expect(get().workspace.conversation?.readMark).toEqual({ key: "lm:1", at: "2026-10-07T11:55:00.000Z" });
-    expect(get().workspace.conversation?.version).toBe("v1");
-    expect(get().workspace.liveRevision).toBe("v1:2");
+    // Stored, never drawn on its own: a receipt redrawing the conversation moved a reader who had scrolled up.
+    const drawn = get().workspace;
+    expect(drawn.conversation?.readMark).toBeNull();
+    expect(drawn.conversation?.version).toBe("v1");
+    // What is stored (and drawn with the next change) equals the fresh read: the mark, at the receipt's revision.
+    const stored = applyLiveDelta(drawn, { kind: "chat-read", threadId: 1, readMark: { key: "lm:1", at: "2026-10-07T11:55:00.000Z" } }, { room: "chat", revision: "v1:2" });
+    expect(stored).toMatchObject({ patched: true, changed: false });
+    expect(stored.patched && stored.workspace.conversation?.readMark).toEqual({ key: "lm:1", at: "2026-10-07T11:55:00.000Z" });
+    expect(stored.patched && stored.workspace.liveRevision).toBe("v1:2");
 
     // Wrong threadId fails closed to resync.
     expect(applyLiveDelta(get().workspace, { kind: "chat-read", threadId: 99, readMark: null }, { room: "chat", revision: "v1:3" }))
