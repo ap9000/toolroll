@@ -22,6 +22,10 @@ export const V232_LEAD_THREAD_COLUMNS = Object.freeze([
 const V232_LEAD_THREAD_INDEX_DDL =
   "CREATE INDEX lead_thread_active_order ON lead_thread (approver, last_message_at DESC, id DESC) WHERE closed_at IS NULL AND message_count > 0";
 
+/** Supports O(log N) MAX(created_at) recomputation in delete/update triggers even when many messages share a timestamp. */
+const V232_LEAD_MESSAGE_CREATED_INDEX_DDL =
+  "CREATE INDEX lead_message_thread_created ON lead_message (thread, created_at)";
+
 const V232_LEAD_MESSAGE_TRIGGERS: readonly string[] = Object.freeze([
   `CREATE TRIGGER lead_message_summary_insert AFTER INSERT ON lead_message
 BEGIN
@@ -41,16 +45,55 @@ BEGIN
       END
   WHERE id = NEW.thread;
 END`,
-  `CREATE TRIGGER lead_message_summary_update AFTER UPDATE OF text, created_at ON lead_message
+  `CREATE TRIGGER lead_message_summary_update AFTER UPDATE OF id, thread, text, created_at ON lead_message
 BEGIN
   UPDATE lead_thread
-  SET last_message_at = CASE
+  SET message_count = MAX(0, message_count - 1),
+      last_message_at = CASE
+        WHEN message_count <= 1 THEN NULL
+        WHEN OLD.created_at = last_message_at THEN (SELECT MAX(m.created_at) FROM lead_message m WHERE m.thread = OLD.thread)
+        ELSE last_message_at
+      END,
+      last_message_id = CASE
+        WHEN message_count <= 1 THEN NULL
+        WHEN OLD.id = last_message_id THEN (SELECT MAX(m.id) FROM lead_message m WHERE m.thread = OLD.thread)
+        ELSE last_message_id
+      END,
+      last_message_text = CASE
+        WHEN message_count <= 1 THEN NULL
+        WHEN OLD.id = last_message_id THEN (SELECT m.text FROM lead_message m WHERE m.thread = OLD.thread ORDER BY m.id DESC LIMIT 1)
+        ELSE last_message_text
+      END
+  WHERE id = OLD.thread AND NEW.thread != OLD.thread;
+  UPDATE lead_thread
+  SET message_count = CASE
+        WHEN NEW.thread != OLD.thread THEN message_count + 1
+        ELSE message_count
+      END,
+      last_message_at = CASE
+        WHEN NEW.thread != OLD.thread THEN CASE
+          WHEN last_message_at IS NULL OR NEW.created_at > last_message_at THEN NEW.created_at
+          ELSE last_message_at
+        END
         WHEN NEW.created_at != OLD.created_at THEN (SELECT MAX(m.created_at) FROM lead_message m WHERE m.thread = NEW.thread)
         ELSE last_message_at
       END,
       last_message_text = CASE
+        WHEN NEW.thread != OLD.thread THEN CASE
+          WHEN last_message_id IS NULL OR NEW.id >= last_message_id THEN NEW.text
+          ELSE last_message_text
+        END
+        WHEN NEW.id != OLD.id THEN (SELECT m.text FROM lead_message m WHERE m.thread = NEW.thread ORDER BY m.id DESC LIMIT 1)
         WHEN last_message_id = NEW.id THEN NEW.text
         ELSE last_message_text
+      END,
+      last_message_id = CASE
+        WHEN NEW.thread != OLD.thread THEN CASE
+          WHEN last_message_id IS NULL OR NEW.id >= last_message_id THEN NEW.id
+          ELSE last_message_id
+        END
+        WHEN NEW.id != OLD.id THEN (SELECT MAX(m.id) FROM lead_message m WHERE m.thread = NEW.thread)
+        ELSE last_message_id
       END
   WHERE id = NEW.thread;
 END`,
@@ -79,29 +122,34 @@ END`,
 
 export const V232_ALL_ADDED_DDL: readonly string[] = Object.freeze([
   V232_LEAD_THREAD_INDEX_DDL,
+  V232_LEAD_MESSAGE_CREATED_INDEX_DDL,
   ...V232_LEAD_MESSAGE_TRIGGERS,
 ]);
 
 const EXPECTED_OBJECTS: readonly (readonly [type: "index" | "trigger", name: string, ddl: string])[] = [
   ["index", "lead_thread_active_order", V232_LEAD_THREAD_INDEX_DDL],
+  ["index", "lead_message_thread_created", V232_LEAD_MESSAGE_CREATED_INDEX_DDL],
   ["trigger", "lead_message_summary_insert", V232_LEAD_MESSAGE_TRIGGERS[0]!],
   ["trigger", "lead_message_summary_update", V232_LEAD_MESSAGE_TRIGGERS[1]!],
   ["trigger", "lead_message_summary_delete", V232_LEAD_MESSAGE_TRIGGERS[2]!],
 ];
 
-const EXPECTED_COLUMNS: readonly (readonly [name: string, type: string, notnull: number])[] = [
-  ["message_count", "INTEGER", 1],
-  ["last_message_id", "INTEGER", 0],
-  ["last_message_at", "TEXT", 0],
-  ["last_message_text", "TEXT", 0],
+const EXPECTED_COLUMNS: readonly (readonly [name: string, type: string, notnull: number, dflt: string | null])[] = [
+  ["message_count", "INTEGER", 1, "0"],
+  ["last_message_id", "INTEGER", 0, null],
+  ["last_message_at", "TEXT", 0, null],
+  ["last_message_text", "TEXT", 0, null],
 ];
 
 export function leadThreadSummaryShapeProblem(db: Database): string | null {
   const columns = db.prepare("PRAGMA table_info(lead_thread)").all();
-  for (const [name, type, notnull] of EXPECTED_COLUMNS) {
+  for (const [name, type, notnull, dflt] of EXPECTED_COLUMNS) {
     const existing = columns.find(row => row["name"] === name);
     if (existing === undefined) return `lead_thread is missing ${name}`;
-    if (existing["type"] !== type || existing["notnull"] !== notnull) return `lead_thread.${name} has an unknown shape`;
+    const dfltValue = existing["dflt_value"] === null || existing["dflt_value"] === undefined ? null : String(existing["dflt_value"]);
+    if (existing["type"] !== type || existing["notnull"] !== notnull || dfltValue !== dflt) {
+      return `lead_thread.${name} has an unknown shape`;
+    }
   }
   for (const [type, name, ddl] of EXPECTED_OBJECTS) {
     const row = db.prepare("SELECT type, sql FROM sqlite_master WHERE name = ?").get(name);

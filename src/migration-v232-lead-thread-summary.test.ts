@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { expect, test } from "vitest";
 import { v231Schema, V231_SHAPE_SHA256 } from "../test/schema-history.js";
 import { BASELINE_SHAPE_SHA256, schemaShape } from "./store-baseline.js";
+import { leadThreadSummaryShapeProblem } from "./lead-thread-summary-schema.js";
 import { openStore, type Database } from "./store.js";
 
 test("v232 upgrades from v231, backfills lead_thread summaries, removes correlated lead_message subqueries, and maintains counts via triggers", () => {
@@ -57,12 +58,17 @@ test("v232 upgrades from v231, backfills lead_thread summaries, removes correlat
       ]);
 
       // Verify EXPLAIN QUERY PLAN: single ordered index scan on lead_thread_active_order, zero lead_message scans, no temp sort.
-      const plan = store.handle.prepare(`EXPLAIN QUERY PLAN SELECT t.* FROM lead_thread t WHERE t.approver = ? AND t.closed_at IS NULL AND t.message_count > 0
+      const plan = store.handle.prepare(`EXPLAIN QUERY PLAN SELECT t.id, t.approver, t.ceiling_digest, t.opened_at, t.last_turn_at, t.closed_at, t.scope_kind, t.scope_key, t.message_count, t.last_message_at, t.last_message_text FROM lead_thread t WHERE t.approver = ? AND t.closed_at IS NULL AND t.message_count > 0
         AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread = t.id)
         ORDER BY t.last_message_at DESC, t.id DESC LIMIT ?`).all("alex", 16).map(row => String(row["detail"]));
       expect(plan.some(line => line.includes("USING INDEX lead_thread_active_order (approver=?)"))).toBe(true);
       expect(plan.some(line => /lead_message/i.test(line))).toBe(false);
       expect(plan.some(line => /USE TEMP B-TREE FOR ORDER BY/i.test(line))).toBe(false);
+
+      // Verify MAX(created_at) recomputation uses covering index lead_message_thread_created (non-quadratic bulk delete).
+      const maxCreatedPlan = store.handle.prepare("EXPLAIN QUERY PLAN SELECT MAX(m.created_at) FROM lead_message m WHERE m.thread = ?")
+        .all(t1).map(row => String(row["detail"]));
+      expect(maxCreatedPlan.some(line => line.includes("USING COVERING INDEX lead_message_thread_created (thread=?)"))).toBe(true);
 
       // Trigger maintenance on INSERT: adding a message to t2 at 06:00 promotes t2 to the top.
       const msg3 = store.appendLeadMessage({ thread: t2, turn: null, role: "assistant", text: "fresh reply in t2", pending: true }, new Date("2026-12-01T06:00:00.000Z"));
@@ -93,5 +99,72 @@ test("v232 upgrades from v231, backfills lead_thread summaries, removes correlat
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("v232 shape validation rejects wrong column defaults such as message_count DEFAULT 1", () => {
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(v231Schema());
+    db.exec("ALTER TABLE lead_thread ADD COLUMN message_count INTEGER NOT NULL DEFAULT 1");
+    db.exec("ALTER TABLE lead_thread ADD COLUMN last_message_id INTEGER");
+    db.exec("ALTER TABLE lead_thread ADD COLUMN last_message_at TEXT");
+    db.exec("ALTER TABLE lead_thread ADD COLUMN last_message_text TEXT");
+    expect(leadThreadSummaryShapeProblem(db as unknown as Database)).toBe("lead_thread.message_count has an unknown shape");
+  } finally {
+    db.close();
+  }
+});
+
+test("v232 update trigger maintains both affected thread summaries on thread or id changes", () => {
+  const store = openStore(":memory:");
+  try {
+    const insThread = store.handle.prepare("INSERT INTO lead_thread (approver, ceiling_digest, opened_at, scope_kind, scope_key) VALUES (?, ?, ?, ?, ?)");
+    const t1 = Number(insThread.run("alex", "c1", "2026-12-01T01:00:00.000Z", "project", "/repo/a").lastInsertRowid);
+    const t2 = Number(insThread.run("alex", "c1", "2026-12-01T02:00:00.000Z", "project", "/repo/b").lastInsertRowid);
+    const insMsg = store.handle.prepare("INSERT INTO lead_message (thread, turn, role, text, created_at) VALUES (?, NULL, ?, ?, ?)");
+    const m1 = Number(insMsg.run(t1, "operator", "first in t1", "2026-12-01T03:00:00.000Z").lastInsertRowid);
+    const m2 = Number(insMsg.run(t1, "assistant", "second in t1", "2026-12-01T05:00:00.000Z").lastInsertRowid);
+
+    // Move m2 from t1 -> t2: both t1 and t2 summaries must update accurately.
+    store.handle.prepare("UPDATE lead_message SET thread = ? WHERE id = ?").run(t2, m2);
+    expect(store.handle.prepare("SELECT message_count, last_message_id, last_message_at, last_message_text FROM lead_thread WHERE id = ?").get(t1)).toEqual({
+      message_count: 1, last_message_id: m1, last_message_at: "2026-12-01T03:00:00.000Z", last_message_text: "first in t1",
+    });
+    expect(store.handle.prepare("SELECT message_count, last_message_id, last_message_at, last_message_text FROM lead_thread WHERE id = ?").get(t2)).toEqual({
+      message_count: 1, last_message_id: m2, last_message_at: "2026-12-01T05:00:00.000Z", last_message_text: "second in t1",
+    });
+
+    // Move m1 from t1 -> t2 as well (emptying t1) and re-ID m1 past m2 so it becomes the latest id in t2.
+    store.handle.prepare("UPDATE lead_message SET thread = ? WHERE id = ?").run(t2, m1);
+    expect(store.handle.prepare("SELECT message_count, last_message_id, last_message_at, last_message_text FROM lead_thread WHERE id = ?").get(t1)).toEqual({
+      message_count: 0, last_message_id: null, last_message_at: null, last_message_text: null,
+    });
+    const newId = m2 + 100;
+    store.handle.prepare("UPDATE lead_message SET id = ? WHERE id = ?").run(newId, m1);
+    expect(store.handle.prepare("SELECT message_count, last_message_id, last_message_at, last_message_text FROM lead_thread WHERE id = ?").get(t2)).toEqual({
+      message_count: 2, last_message_id: newId, last_message_at: "2026-12-01T05:00:00.000Z", last_message_text: "first in t1",
+    });
+  } finally {
+    store.close();
+  }
+});
+
+test("v232 bulk delete of 3,000 tied-timestamp messages stays linear and leaves summary zeroed", () => {
+  const store = openStore(":memory:");
+  try {
+    const stamp = "2026-12-01T12:00:00.000Z";
+    const tid = Number(store.handle.prepare("INSERT INTO lead_thread (approver, ceiling_digest, opened_at, scope_kind, scope_key) VALUES (?, ?, ?, ?, ?)")
+      .run("alex", "c1", stamp, "lead", null).lastInsertRowid);
+    const ins = store.handle.prepare("INSERT INTO lead_message (thread, turn, role, text, created_at) VALUES (?, NULL, ?, ?, ?)");
+    store.transact(() => {
+      for (let i = 0; i < 3_000; i++) ins.run(tid, "operator", `tied-${i}`, stamp);
+    });
+    store.handle.prepare("DELETE FROM lead_message WHERE thread = ?").run(tid);
+    expect(store.handle.prepare("SELECT message_count, last_message_id, last_message_at, last_message_text FROM lead_thread WHERE id = ?").get(tid)).toEqual({
+      message_count: 0, last_message_id: null, last_message_at: null, last_message_text: null,
+    });
+  } finally {
+    store.close();
   }
 });

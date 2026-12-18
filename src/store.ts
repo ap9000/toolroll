@@ -12492,7 +12492,7 @@ export class Store {
 
   /** The approver's live thread for one scope, read only — null when none is open. */
   liveLeadThreadFor(approver: string, scope: LeadThreadScope = LEAD_THREAD): LeadThread | null {
-    return this.mapOne("SELECT * FROM lead_thread WHERE approver = ? AND scope_kind = ? AND scope_key IS ? AND closed_at IS NULL AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread=lead_thread.id) ORDER BY id DESC LIMIT 1", readLeadThread, approver, scope.kind, scope.kind === "lead" ? null : scope.key);
+    return this.mapOne(`SELECT ${LEAD_THREAD_META_COLUMNS} FROM lead_thread WHERE approver = ? AND scope_kind = ? AND scope_key IS ? AND closed_at IS NULL AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread=lead_thread.id) ORDER BY id DESC LIMIT 1`, readLeadThread, approver, scope.kind, scope.kind === "lead" ? null : scope.key);
   }
 
   /** The lead thread a ceiling change closed just before `current` (ruling 9),
@@ -12501,7 +12501,7 @@ export class Store {
    * gone), or when it closed under the same ceiling. */
   replacedLeadThread(current: LeadThread): LeadThread | null {
     if (current.scope.kind !== "lead") return null;
-    const row = this.getOne(`SELECT * FROM lead_thread WHERE approver = ? AND scope_kind = 'lead' AND scope_key IS NULL AND id < ? AND closed_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread=lead_thread.id) ORDER BY id DESC LIMIT 1`, current.approver, current.id);
+    const row = this.getOne(`SELECT ${LEAD_THREAD_META_COLUMNS}, message_count FROM lead_thread WHERE approver = ? AND scope_kind = 'lead' AND scope_key IS NULL AND id < ? AND closed_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread=lead_thread.id) ORDER BY id DESC LIMIT 1`, current.approver, current.id);
     // An all-projects history never ends because the registry changed. A deliberate
     // New conversation keeps its words under Earlier only.
     if (row === undefined || row["ceiling_digest"] === ALL_PROJECTS_HISTORY || row["ceiling_digest"] === current.ceilingDigest) return null;
@@ -13290,13 +13290,13 @@ export class Store {
   /** The approver's live personal threads that have messages, most recent
    * first — the chat list. Team conversations list themselves. */
   listLeadThreads(approver: string, limit = 30): LeadThreadSummary[] {
-    const rows = this.getAll(`SELECT t.* FROM lead_thread t WHERE t.approver = ? AND t.closed_at IS NULL AND t.message_count > 0
+    const rows = this.getAll(`SELECT ${LEAD_THREAD_META_COLUMNS_T}, t.message_count, t.last_message_at, t.last_message_text FROM lead_thread t WHERE t.approver = ? AND t.closed_at IS NULL AND t.message_count > 0
       AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread = t.id)
       ORDER BY t.last_message_at DESC, t.id DESC LIMIT ?`, approver, Math.max(1, Math.min(100, limit)));
     return rows.map(row => ({ ...readLeadThread(row), lastMessageAt: optStr(row["last_message_at"]), lastMessage: optStr(row["last_message_text"]), messages: Number(row["message_count"]) }));
   }
 
-  getLeadThread(id: number): LeadThread | null { return this.mapOne("SELECT * FROM lead_thread WHERE id = ?", readLeadThread, id); }
+  getLeadThread(id: number): LeadThread | null { return this.mapOne(`SELECT ${LEAD_THREAD_META_COLUMNS} FROM lead_thread WHERE id = ?`, readLeadThread, id); }
 
   /** New conversation: the approver's live thread in this scope closes with its words and cards kept (unlike `--end`,
    * which deletes them), and the next message opens a fresh one. Its open proposals expire, as a ceiling change's do.
@@ -13316,7 +13316,7 @@ export class Store {
   /** The approver's earlier personal conversations (closed, words kept), newest first: each with its first words as a
    * title. Ended ones (`--end`) have no words left and never list. Team threads list themselves. */
   pastLeadThreads(approver: string, limit = 10): (LeadThread & { title: string; lastMessageAt: string })[] {
-    const rows = this.getAll(`SELECT t.*, (SELECT m.text FROM lead_message m WHERE m.thread = t.id AND m.role = 'operator' ORDER BY m.id LIMIT 1) AS first_words
+    const rows = this.getAll(`SELECT ${LEAD_THREAD_META_COLUMNS_T}, t.last_message_at, (SELECT m.text FROM lead_message m WHERE m.thread = t.id AND m.role = 'operator' ORDER BY m.id LIMIT 1) AS first_words
       FROM lead_thread t WHERE t.approver = ? AND t.closed_at IS NOT NULL AND t.message_count > 0
         AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread = t.id)
       ORDER BY t.closed_at DESC, t.id DESC LIMIT ?`, approver, Math.max(1, Math.min(50, limit)));
@@ -13326,7 +13326,7 @@ export class Store {
   /** One of the approver's earlier personal conversations, or null: someone else's, a team thread, still open, or ended. */
   pastLeadThreadFor(approver: string, id: number): LeadThread | null {
     if (!Number.isSafeInteger(id) || id <= 0) return null;
-    return this.mapOne(`SELECT * FROM lead_thread t WHERE t.id = ? AND t.approver = ? AND t.closed_at IS NOT NULL AND t.message_count > 0
+    return this.mapOne(`SELECT ${LEAD_THREAD_META_COLUMNS_T} FROM lead_thread t WHERE t.id = ? AND t.approver = ? AND t.closed_at IS NOT NULL AND t.message_count > 0
       AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread = t.id)`, readLeadThread, id, approver);
   }
 
@@ -16220,6 +16220,10 @@ function readLeadSession(row: Record<string, unknown>): LeadSession {
            termsDigest: String(row["terms_digest"]), mintedAt: String(row["minted_at"]), endedAt: optStr(row["ended_at"]), endedBy: optStr(row["ended_by"]),
          };
 }
+
+/** Metadata columns on `lead_thread` read by `readLeadThread` — avoids fetching `last_message_text` on metadata lookups. */
+const LEAD_THREAD_META_COLUMNS = "id, approver, ceiling_digest, opened_at, last_turn_at, closed_at, scope_kind, scope_key";
+const LEAD_THREAD_META_COLUMNS_T = "t.id, t.approver, t.ceiling_digest, t.opened_at, t.last_turn_at, t.closed_at, t.scope_kind, t.scope_key";
 
 function readLeadThread(row: Record<string, unknown>): LeadThread {
   return {
