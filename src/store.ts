@@ -9182,24 +9182,25 @@ export class Store {
    * where not — the same arithmetic the admission transaction uses. */
   chatWeeklySpendMicrousd(credentialKey: string, now: Date): number {
     const since7 = new Date(now.getTime() - 7 * 24 * 3_600_000).toISOString();
-    const liveLead = this.getOne("SELECT COALESCE(SUM(reserved_microusd), 0) AS n FROM mate_turn WHERE credential_key = ? AND state IN ('queued','running') AND created_at >= ?", credentialKey, since7);
-    const settledLead = this.getOne("SELECT COALESCE(SUM(settled_microusd), 0) AS n FROM mate_turn WHERE credential_key = ? AND state IN ('answered','failed') AND created_at >= ?", credentialKey, since7);
-    return this.chatOnlyWeeklySpendMicrousd(credentialKey, now) + Number(liveLead?.["n"] ?? 0) + Number(settledLead?.["n"] ?? 0);
-  }
-
-  private chatOnlyWeeklySpendMicrousd(credentialKey: string, now: Date): number {
-    const since = new Date(now.getTime() - 7 * 24 * 3_600_000).toISOString();
-    const row = this.getOne(`SELECT COALESCE(SUM(COALESCE(settled_microusd, reserved_microusd)), 0) AS spent FROM chat_turn WHERE credential_key = ? AND created_at >= ? AND kind = 'chat'`, credentialKey, since);
-    return Number(row?.["spent"] ?? 0);
+    const row = this.getOne(
+      `SELECT COALESCE((SELECT SUM(reserved_microusd) FROM mate_turn WHERE credential_key = ? AND state IN ('queued','running') AND created_at >= ?), 0)
+        + COALESCE((SELECT SUM(settled_microusd) FROM mate_turn WHERE credential_key = ? AND state IN ('answered','failed') AND created_at >= ?), 0)
+        + COALESCE((SELECT SUM(COALESCE(settled_microusd, reserved_microusd)) FROM chat_turn WHERE credential_key = ? AND created_at >= ? AND kind = 'chat'), 0) AS n`,
+      credentialKey, since7, credentialKey, since7, credentialKey, since7,
+    );
+    return Number(row?.["n"] ?? 0);
   }
 
   /** The day's turns: fleet chat turns plus lead turns — a lead turn is
    * one turn however many steps it took (slice-1 review, finding 11). */
   chatTurnsToday(approver: string, now: Date): number {
     const dayStart = `${now.toISOString().slice(0, 10)}T00:00:00.000Z`;
-    const chat = this.getOne("SELECT COUNT(*) AS n FROM chat_turn WHERE approver = ? AND created_at >= ? AND kind = 'chat'", approver, dayStart);
-    const mate = this.getOne("SELECT COUNT(*) AS n FROM mate_turn WHERE approver = ? AND created_at >= ?", approver, dayStart);
-    return Number(chat?.["n"] ?? 0) + Number(mate?.["n"] ?? 0);
+    const row = this.getOne(
+      `SELECT (SELECT COUNT(*) FROM chat_turn WHERE approver = ? AND created_at >= ? AND kind = 'chat')
+        + (SELECT COUNT(*) FROM mate_turn WHERE approver = ? AND created_at >= ?) AS n`,
+      approver, dayStart, approver, dayStart,
+    );
+    return Number(row?.["n"] ?? 0);
   }
 
   /** Provenance for filing paths that create their ref outside
@@ -10254,13 +10255,14 @@ export class Store {
    * id and title — what `peek` watches. An orphaned null-outcome run (a
    * crashed worker's) is the reconciler's, not a pane. */
   liveRuns(now: Date): (Run & { taskId: string; title: string; repo: string | null })[] {
-    return this.mapAll(`SELECT run.*, task_ref.external_id AS task_id, task_ref.repo AS task_repo, task.title AS task_title FROM run INDEXED BY work_unfinished JOIN task_ref ON task_ref.id = run.task_ref LEFT JOIN task ON task_ref.backend = ?
+    const rows = throughRequestReads(this).handle.prepare(`SELECT run.*, task_ref.external_id AS task_id, task_ref.repo AS task_repo, task.title AS task_title FROM run INDEXED BY work_unfinished JOIN task_ref ON task_ref.id = run.task_ref LEFT JOIN task ON task_ref.backend = ?
                          AND task.id = task_ref.external_id WHERE run.outcome IS NULL AND EXISTS (SELECT 1 FROM claim WHERE claim.lease_id = run.lease_id AND claim.released_at IS NULL AND claim.expires_at > ?) ORDER BY
-                         run.id`, row => ({
-                                      ...readRun(row as Record<string, unknown>), taskId: String(row["task_id"]),
-                                      title: row["task_title"] === null || row["task_title"] === undefined ? String(row["task_id"]) : String(row["task_title"]),
-                                      repo: optStr(row["task_repo"]),
-                                    }), BUILT_IN, now.toISOString());
+                         run.id`).all(BUILT_IN, now.toISOString());
+    return rows.map(row => ({
+      ...readRun(row as Record<string, unknown>), taskId: String(row["task_id"]),
+      title: row["task_title"] === null || row["task_title"] === undefined ? String(row["task_id"]) : String(row["task_title"]),
+      repo: optStr(row["task_repo"]),
+    }));
   }
 
   getRun(id: number): Run | null { return decodeRow(resultRowsOf(this)?.byRun.get(id), () => this.getOne("SELECT * FROM run WHERE id = ?", id), readRun); }
@@ -12492,7 +12494,10 @@ export class Store {
 
   /** The approver's live thread for one scope, read only — null when none is open. */
   liveLeadThreadFor(approver: string, scope: LeadThreadScope = LEAD_THREAD): LeadThread | null {
-    return this.mapOne(`SELECT ${LEAD_THREAD_META_COLUMNS} FROM lead_thread WHERE approver = ? AND scope_kind = ? AND scope_key IS ? AND closed_at IS NULL AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread=lead_thread.id) ORDER BY id DESC LIMIT 1`, readLeadThread, approver, scope.kind, scope.kind === "lead" ? null : scope.key);
+    const row = throughRequestReads(this).handle
+      .prepare(`SELECT ${LEAD_THREAD_META_COLUMNS} FROM lead_thread WHERE approver = ? AND scope_kind = ? AND scope_key IS ? AND closed_at IS NULL AND NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread=lead_thread.id) ORDER BY id DESC LIMIT 1`)
+      .get(approver, scope.kind, scope.kind === "lead" ? null : scope.key);
+    return row === undefined ? null : readLeadThread(row);
   }
 
   /** The lead thread a ceiling change closed just before `current` (ruling 9),
@@ -13795,7 +13800,10 @@ export class Store {
       args.push(filter.taskId);
     }
     args.push(Math.max(1, Math.min(filter.limit ?? 100, 500)));
-    return this.mapAll(`SELECT * FROM coordinator_proposal WHERE ${clauses.join(" AND ")} ORDER BY id DESC LIMIT ?`, readCoordinatorProposal, ...args);
+    return throughRequestReads(this).handle
+      .prepare(`SELECT * FROM coordinator_proposal WHERE ${clauses.join(" AND ")} ORDER BY id DESC LIMIT ?`)
+      .all(...args)
+      .map(readCoordinatorProposal);
   }
 
   /** Proposals this credential filed in the window — they share the filing rate with file_proposal. */
@@ -13862,11 +13870,11 @@ export class Store {
 
   /** Most recently opened first — the opener page's order. */
   listProjects(): { path: string; name: string; addedAt: string; lastOpenedAt: string; remoteUrl: string | null }[] {
-    return this.mapAll("SELECT * FROM project ORDER BY last_opened_at DESC", row => ({
-                                                                                       path: String(row["path"]), name: String(row["name"]), addedAt: String(row["added_at"]),
-                                                                                       lastOpenedAt: String(row["last_opened_at"]),
-                                                                                       remoteUrl: typeof row["remote_url"] === "string" ? row["remote_url"] : null,
-                                                                                     }));
+    return throughRequestReads(this).handle.prepare("SELECT * FROM project ORDER BY last_opened_at DESC").all().map(row => ({
+      path: String(row["path"]), name: String(row["name"]), addedAt: String(row["added_at"]),
+      lastOpenedAt: String(row["last_opened_at"]),
+      remoteUrl: typeof row["remote_url"] === "string" ? row["remote_url"] : null,
+    }));
   }
 
   /**

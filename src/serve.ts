@@ -2401,32 +2401,45 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // Receipt reconciliation, task and result reads read work afresh (and teach nothing).
     if (snapshots !== null && requestContext.getStore()?.freshWork !== true) {
       try {
-        const facts = requestContext.getStore();
-        const actor = facts?.actor ?? "";
-        const access = workAccess(), projects = sidebarProjects();
-        const query = new URLSearchParams(url.searchParams);
-        query.delete("format");
-        const learn = JSON.stringify([route.id, url.pathname, query.toString(), actor, accessKey(access)]);
-        const result = route.id === "task.page" && url.searchParams.get("tab") === "result";
-        // The task pane follows the session project except for a restricted reader.
-        // Ask for Crew on the very first visit, under its own exact access key.
-        const pages = learnedPages.get(learn) ?? [];
-        const task = result && restricted() ? matchTaskPath(url.pathname, "") : null;
-        const project = task ? resultReaderOf(store).lookupRef(task.taskId)?.repo ?? null : who.session.project;
-        const job: SnapshotJob = { now: clock().toISOString(), chrome: { access, actor, projects, evidenceRoot: evidenceRoot ?? null },
-          pages: result ? [{ access: { principal: "operator", repos: managedRepos(), includeUnplaced: false, viewer: actor },
-            options: { limit: BROWSER_CREW_LIMIT, project, ...(evidenceRoot === undefined ? {} : { root: evidenceRoot }) } }] : pages };
-        const snapshot = await snapshots.take(job, result);
-        if (snapshot !== null && facts !== undefined) {
-          if (result) facts.resultChrome = { revision: snapshot.revision, expiresAt: snapshot.expiresAt };
-          const held = facts.chromeReads ??= new Map();
-          if (snapshot.counts !== null) held.set(countsKey(access), structuredClone(snapshot.counts));
-          if (snapshot.summary !== null) held.set(summaryKey(actor, access, projects), structuredClone(snapshot.summary));
+        const prepared = withWorkReads(() => {
+          const facts = requestContext.getStore();
+          const actor = facts?.actor ?? "";
+          const access = workAccess(), projects = sidebarProjects();
+          const query = new URLSearchParams(url.searchParams);
+          query.delete("format");
+          const learn = JSON.stringify([route.id, url.pathname, query.toString(), actor, accessKey(access)]);
+          const result = route.id === "task.page" && url.searchParams.get("tab") === "result";
+          const chatLanding = route.id === "chat.page" && demoLeadHere() === null
+            && !["project", "room", "team", "conversation", "task", "past"].some(name => url.searchParams.has(name));
+          // The task pane follows the session project except for a restricted reader.
+          // Ask for Crew (and on the chat landing, the home views, catch-up brief, and Crew) on the very first visit,
+          // each under its own exact access key so cold document loads run their work projection on the worker too.
+          const learned = learnedPages.get(learn);
+          const managed = chatLanding && learned === undefined ? managedRepos() : null;
+          const pages: SnapshotPage[] = learned ?? (chatLanding ? [
+            { access: { principal: "operator", repos: managed!, includeUnplaced: false }, options: { view: "all", limit: 19 } },
+            ...chatHomeViews().map(options => ({ access, options })),
+            { access: { principal: "operator", repos: managed!, includeUnplaced: false, viewer: facts?.actor ?? null },
+              options: { limit: BROWSER_CREW_LIMIT, project: null, ...(evidenceRoot === undefined ? {} : { root: evidenceRoot }) } },
+          ] : []);
+          const task = result && restricted() ? matchTaskPath(url.pathname, "") : null;
+          const project = task ? resultReaderOf(store).lookupRef(task.taskId)?.repo ?? null : who.session.project;
+          const job: SnapshotJob = { now: clock().toISOString(), chrome: { access, actor, projects, evidenceRoot: evidenceRoot ?? null },
+            pages: result ? [{ access: { principal: "operator", repos: managedRepos(), includeUnplaced: false, viewer: actor },
+              options: { limit: BROWSER_CREW_LIMIT, project, ...(evidenceRoot === undefined ? {} : { root: evidenceRoot }) } }] : pages };
+          return { facts, actor, access, projects, learn, result, job };
+        });
+        const snapshot = await snapshots.take(prepared.job, prepared.result);
+        if (snapshot !== null && prepared.facts !== undefined) {
+          if (prepared.result) prepared.facts.resultChrome = { revision: snapshot.revision, expiresAt: snapshot.expiresAt };
+          const held = prepared.facts.chromeReads ??= new Map();
+          if (snapshot.counts !== null) held.set(countsKey(prepared.access), structuredClone(snapshot.counts));
+          if (snapshot.summary !== null) held.set(summaryKey(prepared.actor, prepared.access, prepared.projects), structuredClone(snapshot.summary));
           const pages = new Map<string, unknown>();
           snapshot.keys.forEach((one, at) => { const page = snapshot.pages[at]; if (page != null) pages.set(one, page); });
-          return { pages, learn, snapshot: { revision: snapshot.revision, expiresAt: snapshot.expiresAt } };
+          return { pages, learn: prepared.learn, snapshot: { revision: snapshot.revision, expiresAt: snapshot.expiresAt } };
         }
-        return { pages: new Map(), learn };
+        return { pages: new Map(), learn: prepared.learn };
       } catch { /* the page computes what is missing */ }
     }
     await prefetchChromeEach(route, url, who);
