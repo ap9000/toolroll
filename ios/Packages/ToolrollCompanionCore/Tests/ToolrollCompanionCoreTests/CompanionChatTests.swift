@@ -724,27 +724,71 @@ func phoneCardDisplay() throws {
     #expect(cut.display == nil && !cut.canConfirm && cut.actionLabel == nil)
 }
 
-@Test("DirectChat.Authority keeps send/retry/stop disabled on cached snapshots until an authoritative read confirms state (H4)")
+@Test("DirectChat.Authority binds actions to (pairing, connectionGeneration, readRevision), drops on quiet reconnect or leaving, and revalidates before dispatch (H4)")
 func directChatAuthorityGatesActionsUntilAuthoritativeRead() {
     var authority = DirectChat.Authority()
     let summary = DirectChatSummary(id: "d-1", agent: "Claude", title: "Fix auth", project: "toolroll")
+    let pairingA = "mac-a\u{0}dev-1"
+    let pairingB = "mac-b\u{0}dev-2"
 
     // 1. Cached cold-open snapshot: even once connected, actions stay disabled and readVersion forces a full read.
     authority.showCached()
-    #expect(!authority.isAuthoritative)
-    #expect(authority.readVersion(pushed: true) == nil)
-    #expect(!authority.canAct(connected: true, busy: false, readError: nil, readOnly: false))
+    let ctx1 = authority.currentContext(pairing: pairingA, connectionGeneration: 1)!
+    #expect(!authority.isAuthoritative(for: ctx1))
+    #expect(authority.readVersion(pushed: true, for: ctx1) == nil)
+    #expect(!authority.canAct(context: ctx1, connected: true, active: true, busy: false, readError: nil, readOnly: false))
 
     // 2. Empty-version hydrated snapshots cannot grant authority.
     let cachedSnap = DirectSnapshot(chat: summary, version: "", running: false, stopping: false, earlier: false, turns: [])
-    authority.confirm(cachedSnap)
-    #expect(!authority.isAuthoritative)
-    #expect(!authority.canAct(connected: true, busy: false, readError: nil, readOnly: false))
+    let confirmedCached = authority.confirm(cachedSnap, captured: ctx1, current: ctx1)
+    #expect(!confirmedCached)
+    #expect(!authority.isAuthoritative(for: ctx1))
+    #expect(!authority.canAct(context: ctx1, connected: true, active: true, busy: false, readError: nil, readOnly: false))
 
-    // 3. Authoritative live read (carrying held message state) grants authority.
+    // 3. Authoritative live read grants authority bound to (pairingA, gen=1, readRevision).
     let liveSnap = DirectSnapshot(
         chat: summary,
         version: "v-live-42",
+        running: false,
+        stopping: false,
+        waiting: nil,
+        held: false,
+        earlier: false,
+        turns: []
+    )
+    let confirmedLive = authority.confirm(liveSnap, captured: ctx1, current: ctx1)
+    #expect(confirmedLive)
+    #expect(authority.isAuthoritative(for: ctx1))
+    #expect(authority.readVersion(pushed: true, for: ctx1) == "v-live-42")
+    #expect(authority.readVersion(pushed: false, for: ctx1) == nil)
+    #expect(authority.canAct(context: ctx1, connected: true, active: true, busy: false, readError: nil, readOnly: false))
+    #expect(!authority.canAct(context: ctx1, connected: true, active: false, busy: false, readError: nil, readOnly: false))
+    #expect(!authority.canAct(context: ctx1, connected: true, active: true, busy: true, readError: nil, readOnly: false))
+    #expect(!authority.canAct(context: ctx1, connected: true, active: true, busy: false, readError: "Timed out", readOnly: false))
+    #expect(!authority.canAct(context: ctx1, connected: true, active: true, busy: false, readError: nil, readOnly: true))
+    #expect(!authority.canAct(context: ctx1, connected: false, active: true, busy: false, readError: nil, readOnly: false))
+
+    // 4. QUIET RECONNECT: socket drops and reconnects quietly while `connected` stays `true` throughout!
+    // Connection generation bumps 1 -> 2 (drop) -> 3 (adopt). Even before invalidate() runs, authority drops immediately!
+    let preDropGrant = authority.dispatchGrant(context: ctx1, connected: true, active: true, busy: false, readError: nil, readOnly: false)!
+    let quietDropCtx = authority.currentContext(pairing: pairingA, connectionGeneration: 2)!
+    #expect(!authority.isAuthoritative(for: quietDropCtx))
+    #expect(!authority.canAct(context: quietDropCtx, connected: true, active: true, busy: false, readError: nil, readOnly: false))
+    #expect(authority.readVersion(pushed: true, for: quietDropCtx) == nil)
+    // Pre-drop dispatch grant fails revalidation after async unlock / quiet reconnect.
+    #expect(!authority.admitsDispatch(preDropGrant, current: quietDropCtx, connected: true, active: true, readError: nil, readOnly: false))
+
+    // Invalidation advances readRevision; a stale read started under gen=1 cannot confirm under gen=3!
+    authority.invalidate()
+    let reconnectedCtx = authority.currentContext(pairing: pairingA, connectionGeneration: 3)!
+    let confirmedStale = authority.confirm(liveSnap, captured: ctx1, current: reconnectedCtx)
+    #expect(!confirmedStale)
+    #expect(!authority.canAct(context: reconnectedCtx, connected: true, active: true, busy: false, readError: nil, readOnly: false))
+
+    // Fresh authoritative read on gen=3 (revealing a held instruction queued during the drop) re-establishes authority.
+    let heldAfterDrop = DirectSnapshot(
+        chat: summary,
+        version: "v-live-43",
         running: false,
         stopping: false,
         waiting: "Earlier held instruction",
@@ -753,21 +797,94 @@ func directChatAuthorityGatesActionsUntilAuthoritativeRead() {
         earlier: false,
         turns: []
     )
-    authority.confirm(liveSnap)
-    #expect(authority.isAuthoritative)
-    #expect(authority.readVersion(pushed: true) == "v-live-42")
-    #expect(authority.readVersion(pushed: false) == nil)
-    #expect(authority.canAct(connected: true, busy: false, readError: nil, readOnly: false))
-    #expect(!authority.canAct(connected: true, busy: true, readError: nil, readOnly: false))
-    #expect(!authority.canAct(connected: true, busy: false, readError: "Timed out", readOnly: false))
-    #expect(!authority.canAct(connected: true, busy: false, readError: nil, readOnly: true))
-    #expect(!authority.canAct(connected: false, busy: false, readError: nil, readOnly: false))
+    let confirmedAfterDrop = authority.confirm(heldAfterDrop, captured: reconnectedCtx, current: reconnectedCtx)
+    #expect(confirmedAfterDrop)
+    #expect(authority.canAct(context: reconnectedCtx, connected: true, active: true, busy: false, readError: nil, readOnly: false))
 
-    // 4. Disconnect / background / failed refresh invalidates authority and forces a full read on resume.
+    // 5. Post-unlock dispatch revalidation catches snapshot version drift, leaving conversation, and pairing switch.
+    let grant43 = authority.dispatchGrant(context: reconnectedCtx, connected: true, active: true, busy: false, readError: nil, readOnly: false)!
+    #expect(authority.admitsDispatch(grant43, current: reconnectedCtx, connected: true, active: true, readError: nil, readOnly: false))
+
+    // 5a. A pushed update changes snapshot version mid-unlock -> old grant rejected so user sees new state first.
+    let newerSnap = DirectSnapshot(chat: summary, version: "v-live-44", running: false, stopping: false, earlier: false, turns: [])
+    let confirmedNewer = authority.confirm(newerSnap, captured: reconnectedCtx, current: reconnectedCtx)
+    #expect(confirmedNewer)
+    #expect(!authority.admitsDispatch(grant43, current: reconnectedCtx, connected: true, active: true, readError: nil, readOnly: false))
+
+    // 5b. Leaving the conversation (tab switch, Changes push, background, disappear) invalidates authority.
+    let grant44 = authority.dispatchGrant(context: reconnectedCtx, connected: true, active: true, busy: false, readError: nil, readOnly: false)!
     authority.invalidate()
-    #expect(!authority.isAuthoritative)
-    #expect(authority.readVersion(pushed: true) == nil)
-    #expect(!authority.canAct(connected: true, busy: false, readError: nil, readOnly: false))
+    let returnedCtx = authority.currentContext(pairing: pairingA, connectionGeneration: 3)!
+    #expect(returnedCtx.readRevision > reconnectedCtx.readRevision)
+    #expect(!authority.canAct(context: returnedCtx, connected: true, active: true, busy: false, readError: nil, readOnly: false))
+    #expect(!authority.admitsDispatch(grant44, current: returnedCtx, connected: true, active: true, readError: nil, readOnly: false))
+    #expect(authority.readVersion(pushed: true, for: returnedCtx) == nil)
+
+    // 5c. Pairing mismatch fails closed even at the same connectionGeneration and readRevision.
+    let confirmedReturned = authority.confirm(newerSnap, captured: returnedCtx, current: returnedCtx)
+    #expect(confirmedReturned)
+    let otherPairingCtx = authority.currentContext(pairing: pairingB, connectionGeneration: 3)!
+    #expect(!authority.isAuthoritative(for: otherPairingCtx))
+    #expect(!authority.canAct(context: otherPairingCtx, connected: true, active: true, busy: false, readError: nil, readOnly: false))
+}
+
+@Test("LeadChatAvailability keeps Send, Retry, Stop, and Card controls aligned with model guards (LOW)")
+func leadChatAvailabilityMatchesModelGuards() {
+    // Connected, live, streaming, sendable: everything enabled.
+    let live = LeadChatAvailability(
+        canRunActions: true,
+        stale: false,
+        blocked: false,
+        chatCanSend: true,
+        isStreaming: true,
+        supportsChatCards: true
+    )
+    #expect(live.canSend)
+    #expect(live.canRetry)
+    #expect(live.canStop)
+    #expect(live.canActOnCards)
+
+    // Connection failure marks the active conversation stale -> Stop, Retry, Send, and Cards ALL disable together.
+    let staleStreaming = LeadChatAvailability(
+        canRunActions: true,
+        stale: true,
+        blocked: false,
+        chatCanSend: true,
+        isStreaming: true,
+        supportsChatCards: true
+    )
+    #expect(!staleStreaming.canSend)
+    #expect(!staleStreaming.canRetry)
+    #expect(!staleStreaming.canStop)
+    #expect(!staleStreaming.canActOnCards)
+
+    // Offline -> everything disabled.
+    let offline = LeadChatAvailability(
+        canRunActions: false,
+        stale: false,
+        blocked: false,
+        chatCanSend: true,
+        isStreaming: true,
+        supportsChatCards: true
+    )
+    #expect(!offline.canSend)
+    #expect(!offline.canRetry)
+    #expect(!offline.canStop)
+    #expect(!offline.canActOnCards)
+
+    // Connected, live, not streaming, chat read-only -> Send/Retry/Stop disabled, Cards still depend on supportsChatCards.
+    let readOnly = LeadChatAvailability(
+        canRunActions: true,
+        stale: false,
+        blocked: false,
+        chatCanSend: false,
+        isStreaming: false,
+        supportsChatCards: true
+    )
+    #expect(!readOnly.canSend)
+    #expect(!readOnly.canRetry)
+    #expect(!readOnly.canStop)
+    #expect(readOnly.canActOnCards)
 }
 
 @Test("DirectChat.ReadLifecycle makes refusals terminal so no automatic re-request loops without user retry or genuine access change")

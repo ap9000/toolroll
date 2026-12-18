@@ -44,6 +44,18 @@ struct DirectChatView: View {
 
     private var active: Bool { visible && !changes && phase == .active && app.chatScope == scope && (chat.tab == .threads || (!chat.usesTabs && chat.tab == .lead)) }
 
+    /// Remains true while the system passkey sheet (`app.presentingSystemUI`) is transiently over this conversation on
+    /// the foreground app, while immediately turning false on background, tab switch, Changes push, disappear, or Mac switch.
+    private var conversationActive: Bool {
+        visible && !changes && app.appIsActive && (phase == .active || app.presentingSystemUI)
+            && app.chatScope == scope
+            && (chat.tab == .threads || (!chat.usesTabs && chat.tab == .lead))
+    }
+
+    private var currentAuthorityContext: DirectChat.Authority.Context? {
+        authority.currentContext(pairing: scope == app.chatScope ? scope : nil, connectionGeneration: app.connectionGeneration)
+    }
+
     private enum DirectRowItem: Identifiable {
         case prompt(DirectTurn)
         case reply(DirectTurn, streaming: Bool)
@@ -132,12 +144,21 @@ struct DirectChatView: View {
         }
         .onDisappear {
             visible = false
+            authority.invalidate()
             scrollThrottler.cancel()
             prewarmTask?.cancel()
             prewarmTask = nil
         }
+        .onChange(of: conversationActive) { _, isActive in
+            if !isActive { authority.invalidate() }
+        }
         .onChange(of: phase) { _, newPhase in
-            if newPhase != .active { authority.invalidate() }
+            if newPhase == .background || (newPhase != .active && !app.presentingSystemUI) {
+                authority.invalidate()
+            }
+        }
+        .onChange(of: app.connectionGeneration) { _, _ in
+            authority.invalidate()
         }
         .onChange(of: app.canRunActions) { _, canRun in
             if !canRun { authority.invalidate() }
@@ -161,24 +182,29 @@ struct DirectChatView: View {
         }
         .task(id: readTaskID) {
             guard active, app.isDemoMode || app.connection == .connected,
-                  scope == app.chatScope, let pairingTicket = chat.ticket()
+                  scope == app.chatScope, let pairingTicket = chat.ticket(),
+                  let capturedContext = currentAuthorityContext
             else { return }
             let readTicket = chat.beginDirectRead()
             do {
                 try await DirectChat.follow(pushed: app.pushesThreads, visible: {
-                    active && chat.admits(pairingTicket) && chat.admitsDirectRead(readTicket) && scope == app.chatScope
+                    active && chat.admits(pairingTicket) && chat.admitsDirectRead(readTicket)
+                        && scope == app.chatScope && currentAuthorityContext == capturedContext
                 }, read: { version in
-                    let tag = version ?? authority.readVersion(pushed: app.pushesThreads)
+                    let tag = version ?? authority.readVersion(pushed: app.pushesThreads, for: currentAuthorityContext)
                     let read = try await app.chatFetch(scope: scope) { [id] in try await $0.directRead(id, version: tag) }
                     guard active, !Task.isCancelled,
-                          chat.admits(pairingTicket), chat.admitsDirectRead(readTicket), scope == app.chatScope
+                          chat.admits(pairingTicket), chat.admitsDirectRead(readTicket),
+                          scope == app.chatScope, currentAuthorityContext == capturedContext
                     else { throw CancellationError() }
                     readError = nil
                     return read
                 }, update: { next in
                     guard chat.admits(pairingTicket), chat.admitsDirectRead(readTicket), scope == app.chatScope else { return }
+                    guard authority.confirm(next, captured: capturedContext, current: currentAuthorityContext, allowEmptyVersion: app.isDemoMode) else {
+                        return
+                    }
                     snapshot = next
-                    authority.confirm(next, allowEmptyVersion: app.isDemoMode)
                     cachedSavedAt = Date()
                     readError = nil
                     readLifecycle.noteAuthorizedRead()
@@ -209,7 +235,7 @@ struct DirectChatView: View {
             active: active,
             connected: app.isDemoMode || app.connection == .connected,
             scope: scope,
-            connectionGeneration: 0,
+            connectionGeneration: app.connectionGeneration,
             liveThreadsTick: app.liveThreadsTick,
             refreshTick: app.refreshTick,
             pushesThreads: app.pushesThreads
@@ -218,6 +244,7 @@ struct DirectChatView: View {
 
     private func retryRead() {
         readError = nil
+        authority.invalidate()
         readLifecycle.requestManualRetry()
         if !app.isDemoMode && app.connection != .connected {
             Task { _ = await app.reconnect(quiet: false) }
@@ -225,11 +252,20 @@ struct DirectChatView: View {
     }
 
     private func canAct(on value: DirectSnapshot) -> Bool {
-        authority.canAct(connected: app.canRunActions, busy: busy, readError: readError, readOnly: value.chat.readOnly)
+        authority.canAct(
+            context: currentAuthorityContext,
+            connected: app.canRunActions,
+            active: conversationActive,
+            busy: busy,
+            readError: readError,
+            readOnly: value.chat.readOnly
+        )
     }
 
     private func subtitle(for info: DirectChatSummary) -> String {
-        if !authority.isAuthoritative && !app.isOffline && readError == nil { return "\(info.agent) · Updating…" }
+        if !authority.isAuthoritative(for: currentAuthorityContext) && !app.isOffline && readError == nil {
+            return "\(info.agent) · Updating…"
+        }
         return info.project.isEmpty ? info.agent : "\(info.agent) · \(info.project)"
     }
 
@@ -410,21 +446,55 @@ struct DirectChatView: View {
     private func write(_ message: String?, retry: Bool = false) {
         guard let current = snapshot,
               let pairingTicket = chat.ticket(),
-              canAct(on: current), active, scope == app.chatScope
+              scope == app.chatScope,
+              let dispatchGrant = authority.dispatchGrant(
+                  context: currentAuthorityContext,
+                  connected: app.canRunActions,
+                  active: conversationActive,
+                  busy: busy,
+                  readError: readError,
+                  readOnly: current.chat.readOnly
+              ),
+              !retry || (!current.running && !current.held)
         else { return }
+        let validateBeforeDispatch: @MainActor @Sendable () throws -> Void = {
+            guard chat.admits(pairingTicket), scope == app.chatScope else {
+                throw CompanionMacRoutingError.notActive
+            }
+            guard authority.admitsDispatch(
+                dispatchGrant,
+                current: currentAuthorityContext,
+                connected: app.canRunActions,
+                active: conversationActive,
+                readError: readError,
+                readOnly: snapshot?.chat.readOnly ?? true
+            ) else {
+                throw ApprovalLocalRefusal("Conversation updated — check the latest messages and try again.")
+            }
+        }
         busy = true
         writeError = nil
         Task {
             defer { busy = false }
             do {
                 if let message {
-                    try await chat.sendDirect(message, thread: id, scope: scope, pairingTicket: pairingTicket)
+                    try await chat.sendDirect(
+                        message,
+                        thread: id,
+                        scope: scope,
+                        pairingTicket: pairingTicket,
+                        validateBeforeDispatch: validateBeforeDispatch
+                    )
                     guard chat.admits(pairingTicket), scope == app.chatScope else { return }
                     let currentDraft = chat.book.drafts["direct:" + id] ?? ""
                     if !retry, currentDraft == message { chat.setDirectDraft("", thread: id) }
                     sentTick += 1
                 } else {
-                    try await app.chatFetch(scope: scope) { [id] in try await $0.directStop(id) }
+                    try validateBeforeDispatch()
+                    try await app.chatFetch(scope: scope) { [id] source in
+                        try await MainActor.run { try validateBeforeDispatch() }
+                        try await source.directStop(id)
+                    }
                     guard chat.admits(pairingTicket), scope == app.chatScope else { return }
                 }
                 readLifecycle.requestRefresh()
@@ -440,6 +510,8 @@ struct DirectChatView: View {
                     readLifecycle.noteRefusal(scope: scope)
                     readError = loadFailureMessage(error)
                     writeError = nil
+                } else if let local = error as? ApprovalLocalRefusal {
+                    writeError = local.message
                 } else {
                     writeError = (error as? CompanionRPCError)?.message ?? loadFailureMessage(error)
                 }
@@ -529,7 +601,7 @@ private struct DirectChanges: View {
                 } else if let problem {
                     Text(problem)
                     Button("Try again") {
-                        problem = nil
+                        self.problem = nil
                         retry += 1
                     }.buttonStyle(PillButtonStyle(filled: true))
                 } else {

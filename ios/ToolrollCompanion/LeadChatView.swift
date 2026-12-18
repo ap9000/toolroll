@@ -915,6 +915,7 @@ struct LeadChatView: View {
                             onOpenOnMac: { task in handoffTask = task; showOpenOnMac = true },
                             taskLink: { appState.handoffURL(task: $0) },
                             onRetry: { chat.retry($0) },
+                            canRetry: chat.canRetry,
                             onEdit: { chat.edit($0) },
                             onRemove: { chat.remove($0) },
                             loader: chat.attachmentLoader,
@@ -1126,6 +1127,7 @@ struct LeadChatView: View {
     @State private var stoppingReply = false
 
     private func stopReply() {
+        guard chat.canStopTurn else { return }
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         guard !scenes.contains(where: { $0.keyWindow?.composingText == true }) else { return }
         stoppingReply = true
@@ -1179,6 +1181,7 @@ private struct LeadComposerDock: View {
                     onRetryAttachment: { chat.retryAttachment($0) },
                     onStop: chat.isStreaming ? onStop : nil,
                     stopping: stoppingReply,
+                    canStop: chat.canStopTurn,
                     onSend: { chat.send() }
                 )
                 if let caption = chat.composerCaption {

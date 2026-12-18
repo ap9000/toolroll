@@ -626,10 +626,26 @@ final class LeadChatModel {
         return app.macFeatures?.contains(ChatLimits.attachFeature) == true
     }
 
-    /// Whether the Mac supports inline card confirm & dismiss (`chat.cards.v1`) and the shown conversation is live.
-    var canActOnCards: Bool {
-        app?.supportsChatCards == true && app?.canRunActions == true && !stale
+    /// Single availability snapshot shared by Lead Chat controls (Send, Retry, Stop, Cards) and model guards.
+    var actionAvailability: LeadChatAvailability {
+        LeadChatAvailability(
+            canRunActions: app?.canRunActions == true,
+            stale: stale,
+            blocked: phase == .notApprover || phase == .unsupported,
+            chatCanSend: chat?.canSend ?? false,
+            isStreaming: live != nil && live?.done != true,
+            supportsChatCards: app?.supportsChatCards == true
+        )
     }
+
+    /// Whether the Mac supports inline card confirm & dismiss (`chat.cards.v1`) and the shown conversation is live.
+    var canActOnCards: Bool { actionAvailability.canActOnCards }
+
+    /// Whether Stop can cancel the currently streaming reply (controls and `stopTurn()` share this exact rule).
+    var canStopTurn: Bool { actionAvailability.canStop }
+
+    /// Whether Retry can resend a refused outbox message (controls and `retry(_:)` share this exact rule).
+    var canRetry: Bool { actionAvailability.canRetry }
 
     func setDirectDraft(_ text: String, thread: String) {
         ensureBook()
@@ -641,15 +657,22 @@ final class LeadChatModel {
         _ message: String,
         thread: String,
         scope: String?,
-        pairingTicket: CompanionSessionFence.Ticket? = nil
+        pairingTicket: CompanionSessionFence.Ticket? = nil,
+        validateBeforeDispatch: @escaping @MainActor @Sendable () throws -> Void = {}
     ) async throws {
         guard let app, app.chatScope == scope, scope == bookIdentity else { throw CompanionMacRoutingError.notActive }
         let owner = cardOwner(app)
         if let pairingTicket, !fence.admits(pairingTicket) { throw CompanionMacRoutingError.notActive }
         let checkTicket = pairingTicket ?? owner.book
+        try validateBeforeDispatch()
         do {
             let _: String = try await unlockedWrite(.directSend(thread: thread, message: message), app: app, owner: owner, ridesWindow: true) { key in
-                try await app.chatFetch(scope: scope) { try await $0.directSend(thread, message: message, key: key) }
+                // Revalidate right after any asynchronous passkey unlock or lock settlement, and again right before wire dispatch.
+                try validateBeforeDispatch()
+                return try await app.chatFetch(scope: scope) { source in
+                    try await MainActor.run { try validateBeforeDispatch() }
+                    return try await source.directSend(thread, message: message, key: key)
+                }
             }
         } catch {
             // Revalidate pairing ownership before propagating any RPC error so a switched Mac cannot be purged.
@@ -1149,10 +1172,7 @@ final class LeadChatModel {
     }
 
     /// Whether a tap on Send goes out now (the Mac is connected, the thread has an authoritative read, and it accepts messages).
-    var canSendNow: Bool {
-        guard let app, app.canRunActions, !stale, phase != .notApprover, phase != .unsupported else { return false }
-        return chat?.canSend ?? false
-    }
+    var canSendNow: Bool { actionAvailability.canSend }
 
     /// The line under the composer when Send is off, or nil.
     var composerCaption: String? {
@@ -1586,7 +1606,7 @@ final class LeadChatModel {
     }
 
     func stopTurn() async {
-        guard let app, app.canRunActions, !stale, let live, !live.done else { return }
+        guard canStopTurn, let app, let live else { return }
         let scope = bookIdentity, target = thread, turn = live.turn
         do {
             let stopped = try await app.chatFetch(scope: scope) { try await $0.chatStop(thread: target, turn: turn) }
@@ -1636,7 +1656,7 @@ final class LeadChatModel {
 
     /// Retry after a refusal: a new tap, so a new key (the refused one is never reused).
     func retry(_ key: String) {
-        guard let index = book.outbox.firstIndex(where: { $0.key == key }), canSendNow else { return }
+        guard canRetry, let index = book.outbox.firstIndex(where: { $0.key == key }) else { return }
         let old = book.outbox.remove(at: index)
         let entry = ChatOutboxEntry(key: UUID().uuidString.lowercased(), threadKey: old.threadKey, text: old.text, createdAt: Date(), attachments: old.attachments)
         answeredAsks[entry.key] = answeredAsks.removeValue(forKey: key)

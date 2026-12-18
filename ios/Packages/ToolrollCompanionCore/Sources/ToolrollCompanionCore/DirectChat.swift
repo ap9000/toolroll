@@ -149,47 +149,138 @@ public enum DirectChat {
     public static let liveFeature = "threads.live.v1"
     public static let feature = "chat.direct.v1"
 
-    /// Tracks whether the displayed Direct Chat snapshot came from an authoritative Mac read for the current active
-    /// session. Cached snapshots render immediately while keeping drafts editable, whereas Send, Retry, and Stop stay
-    /// disabled until an authoritative read confirms the conversation's live state (including any held follow-up).
+    /// Tracks whether the displayed Direct Chat snapshot came from an authoritative Mac read bound to the exact
+    /// `(pairing, connectionGeneration, readRevision)` currently active on screen.
+    ///
+    /// Cached snapshots render immediately while keeping drafts editable, whereas Send, Retry, and Stop stay disabled
+    /// until an authoritative read confirms the conversation's live state (including any held follow-up). Any reconnect
+    /// (quiet or visible), leaving the conversation, read error, or access change immediately invalidates authority
+    /// until a fresh authoritative read re-establishes it.
     public struct Authority: Equatable, Sendable {
-        public private(set) var isAuthoritative = false
-        public private(set) var confirmedVersion: String?
+        public struct Context: Equatable, Sendable {
+            public let pairing: String
+            public let connectionGeneration: UInt64
+            public let readRevision: UInt64
+
+            public init(pairing: String, connectionGeneration: UInt64, readRevision: UInt64) {
+                self.pairing = pairing
+                self.connectionGeneration = connectionGeneration
+                self.readRevision = readRevision
+            }
+        }
+
+        public struct Grant: Equatable, Sendable {
+            public let context: Context
+            public let version: String?
+
+            public init(context: Context, version: String?) {
+                self.context = context
+                self.version = version
+            }
+        }
+
+        public private(set) var grant: Grant?
+        public private(set) var readRevision: UInt64 = 0
 
         public init() {}
 
-        /// Marks the displayed snapshot as cached/unverified (drafts remain editable; actions stay disabled).
+        /// True only when an unrevoked grant exists AND matches `current` `(pairing, connectionGeneration, readRevision)`.
+        public func isAuthoritative(for current: Context?) -> Bool {
+            guard let grant, let current else { return false }
+            return grant.context == current
+        }
+
+        /// Builds the live binding context for the active pairing and connection generation.
+        public func currentContext(pairing: String?, connectionGeneration: UInt64) -> Context? {
+            guard let pairing, !pairing.isEmpty else { return nil }
+            return Context(pairing: pairing, connectionGeneration: connectionGeneration, readRevision: readRevision)
+        }
+
+        /// Marks the displayed snapshot as cached/unverified and advances `readRevision`.
         public mutating func showCached() {
-            isAuthoritative = false
-            confirmedVersion = nil
+            grant = nil
+            readRevision &+= 1
         }
 
-        /// Version token to send on `chat.direct.read`: `nil` while unverified so the Mac returns a full authoritative
-        /// snapshot instead of `.unchanged`.
-        public func readVersion(pushed: Bool) -> String? {
-            guard pushed, isAuthoritative, let confirmedVersion, !confirmedVersion.isEmpty else { return nil }
-            return confirmedVersion
+        /// Version token to send on `chat.direct.read`: `nil` unless we hold a valid grant for `current`, so any
+        /// cold open, reconnect (quiet or not), or return to the conversation forces a full authoritative snapshot.
+        public func readVersion(pushed: Bool, for current: Context?) -> String? {
+            guard pushed, isAuthoritative(for: current), let version = grant?.version, !version.isEmpty else { return nil }
+            return version
         }
 
-        /// Records an authoritative `.changed(snapshot)` read from the Mac.
-        public mutating func confirm(_ snapshot: DirectSnapshot, allowEmptyVersion: Bool = false) {
-            guard allowEmptyVersion || !snapshot.version.isEmpty else {
-                isAuthoritative = false
-                confirmedVersion = nil
-                return
+        /// Records an authoritative `.changed(snapshot)` read ONLY if `captured` still matches `current`
+        /// `(pairing, connectionGeneration, readRevision)` and the snapshot carries a live version (unless demo mode).
+        @discardableResult
+        public mutating func confirm(
+            _ snapshot: DirectSnapshot,
+            captured: Context,
+            current: Context?,
+            allowEmptyVersion: Bool = false
+        ) -> Bool {
+            guard let current, captured == current else {
+                grant = nil
+                return false
             }
-            isAuthoritative = true
-            confirmedVersion = snapshot.version.isEmpty ? nil : snapshot.version
+            guard allowEmptyVersion || !snapshot.version.isEmpty else {
+                grant = nil
+                return false
+            }
+            grant = Grant(context: current, version: snapshot.version.isEmpty ? nil : snapshot.version)
+            return true
         }
 
-        /// Invalidates authority (disconnect, background, read failure, or access change) while keeping cached UI visible.
+        /// Invalidates authority (disconnect, quiet reconnect, background, leaving conversation, read error, or access
+        /// change) and advances `readRevision` so no earlier in-flight read or pre-unlock dispatch grant can apply.
         public mutating func invalidate() {
-            isAuthoritative = false
+            grant = nil
+            readRevision &+= 1
         }
 
-        /// True only when Send, Retry, and Stop may act on this conversation.
-        public func canAct(connected: Bool, busy: Bool, readError: String?, readOnly: Bool) -> Bool {
-            connected && isAuthoritative && !busy && readError == nil && !readOnly
+        /// True only when Send, Retry, and Stop may act on this conversation right now.
+        public func canAct(
+            context current: Context?,
+            connected: Bool,
+            active: Bool,
+            busy: Bool,
+            readError: String?,
+            readOnly: Bool
+        ) -> Bool {
+            connected && active && !busy && readError == nil && !readOnly && isAuthoritative(for: current)
+        }
+
+        /// Captures a dispatch grant at tap time, or returns `nil` if the conversation is not authoritative right now.
+        public func dispatchGrant(
+            context current: Context?,
+            connected: Bool,
+            active: Bool,
+            busy: Bool,
+            readError: String?,
+            readOnly: Bool
+        ) -> Grant? {
+            guard canAct(context: current, connected: connected, active: active, busy: busy, readError: readError, readOnly: readOnly) else {
+                return nil
+            }
+            return grant
+        }
+
+        /// Revalidates a dispatch grant immediately before sending an RPC (including after an asynchronous passkey
+        /// unlock or connection retry). Fails closed if pairing, connection generation, read revision, snapshot
+        /// version, active state, or read-only status changed in between.
+        public func admitsDispatch(
+            _ captured: Grant,
+            current: Context?,
+            connected: Bool,
+            active: Bool,
+            readError: String?,
+            readOnly: Bool
+        ) -> Bool {
+            guard connected, active, readError == nil, !readOnly,
+                  let current, let grant,
+                  grant == captured,
+                  captured.context == current
+            else { return false }
+            return true
         }
     }
 

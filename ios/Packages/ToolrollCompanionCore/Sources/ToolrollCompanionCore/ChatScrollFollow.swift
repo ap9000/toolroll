@@ -41,7 +41,8 @@ public struct ChatScrollMetrics: Equatable, Sendable {
 public struct ChatScrollFollowState: Equatable, Sendable {
     public static let bottomThreshold: Double = 80
     public static let catchUpThreshold: Double = 4
-    public static let scrollUpTolerance: Double = 12
+    public static let scrollUpTolerance: Double = 4
+    public static let stepUpTolerance: Double = 2
 
     public enum GeometryAction: Equatable, Sendable {
         case none
@@ -52,7 +53,7 @@ public struct ChatScrollFollowState: Equatable, Sendable {
     public private(set) var newReply = false
     private var lastMetrics: ChatScrollMetrics?
     /// Highest non-rubber-banded `contentOffsetY` observed while pinned near the bottom. Used to detect slow
-    /// multi-frame upward drags on iOS 17 where scroll-phase callbacks do not exist.
+    /// multi-frame upward drags (including on iOS 17 where scroll-phase callbacks do not exist) before crossing 80 pt.
     private var pinnedOffsetY: Double?
     /// True while a programmatic jump-to-bottom is in flight toward the end.
     private var jumpingToBottom = false
@@ -61,6 +62,9 @@ public struct ChatScrollFollowState: Equatable, Sendable {
 
     /// Processes a scroll geometry update. Returns `.catchUp` when content growth (streaming or asynchronous Markdown
     /// parsing) pushed the bottom out of view while the user intends to follow the bottom.
+    ///
+    /// Any upward drag away from the bottom disengages bottom-following immediately — even before crossing 80 pt — so a
+    /// streaming update never interrupts an active upward drag.
     public mutating func observe(_ metrics: ChatScrollMetrics, userScrolling: Bool) -> GeometryAction {
         let previous = lastMetrics
         lastMetrics = metrics
@@ -68,20 +72,8 @@ public struct ChatScrollFollowState: Equatable, Sendable {
         guard metrics.viewportHeight > 0 else { return .none }
         let gap = metrics.distanceFromBottom
         let near = gap <= Self.bottomThreshold
+        let atBottom = gap <= Self.catchUpThreshold
         let clampedOffset = min(metrics.contentOffsetY, metrics.bottomOffsetY)
-
-        if userScrolling {
-            jumpingToBottom = false
-            if near {
-                followingBottom = true
-                newReply = false
-                pinnedOffsetY = clampedOffset
-            } else {
-                followingBottom = false
-                pinnedOffsetY = nil
-            }
-            return .none
-        }
 
         let heightGrew = previous.map { metrics.contentHeight > $0.contentHeight + 1 } ?? false
         let heightShrank = previous.map { metrics.contentHeight < $0.contentHeight - 1 } ?? false
@@ -90,33 +82,31 @@ public struct ChatScrollFollowState: Equatable, Sendable {
         }
 
         let movedUpFromPin = pinnedOffsetY.map { metrics.contentOffsetY < $0 - Self.scrollUpTolerance } ?? false
-        let movedUpFromPrev = previous.map { metrics.contentOffsetY < $0.contentOffsetY - 4 } ?? false
+        let movedUpFromPrev = previous.map { metrics.contentOffsetY < $0.contentOffsetY - Self.stepUpTolerance } ?? false
         let movedDownFromPrev = previous.map { metrics.contentOffsetY > $0.contentOffsetY + 1 } ?? false
         let viewportUnchanged = previous.map { metrics.viewportHeight >= $0.viewportHeight - 1 } ?? true
-        let scrolledUp = movedUpFromPin || (movedUpFromPrev && !heightShrank)
+        let scrolledUp = !atBottom && !heightShrank && (movedUpFromPin || movedUpFromPrev)
 
-        if near {
+        if userScrolling {
             jumpingToBottom = false
-            if followingBottom {
-                if gap <= Self.catchUpThreshold {
+            if scrolledUp {
+                followingBottom = false
+                pinnedOffsetY = nil
+            } else if atBottom || (near && (movedDownFromPrev || (followingBottom && !movedUpFromPrev))) {
+                followingBottom = true
+                newReply = false
+                if atBottom {
                     pinnedOffsetY = max(pinnedOffsetY ?? clampedOffset, clampedOffset)
                 } else if pinnedOffsetY == nil {
                     pinnedOffsetY = clampedOffset
                 }
-                newReply = false
-                if heightGrew && gap > Self.catchUpThreshold {
-                    return .catchUp
-                }
-                return .none
-            } else {
-                followingBottom = true
-                newReply = false
-                pinnedOffsetY = clampedOffset
-                return .none
+            } else if !near {
+                followingBottom = false
+                pinnedOffsetY = nil
             }
+            return .none
         }
 
-        // Not near bottom (gap > 80 pt):
         if scrolledUp {
             jumpingToBottom = false
             followingBottom = false
@@ -124,6 +114,31 @@ public struct ChatScrollFollowState: Equatable, Sendable {
             return .none
         }
 
+        if near {
+            jumpingToBottom = false
+            if followingBottom {
+                if atBottom {
+                    pinnedOffsetY = max(pinnedOffsetY ?? clampedOffset, clampedOffset)
+                } else if pinnedOffsetY == nil {
+                    pinnedOffsetY = clampedOffset
+                }
+                newReply = false
+                if heightGrew && !atBottom {
+                    return .catchUp
+                }
+                return .none
+            } else if atBottom || movedDownFromPrev {
+                followingBottom = true
+                newReply = false
+                pinnedOffsetY = clampedOffset
+                return .none
+            } else {
+                // User already disengaged inside the near zone; stay disengaged across streaming updates.
+                return .none
+            }
+        }
+
+        // Not near bottom (gap > 80 pt):
         if jumpingToBottom {
             // Programmatic jump in progress (moving down toward bottom): stay in follow mode until settled.
             return heightGrew ? .catchUp : .none

@@ -29,6 +29,8 @@ struct Loadable<Value: Equatable>: Equatable {
 struct CompanionCache {
     var lists = ListPreferences()
     var inbox: [WorkView: Loadable<InboxPage>] = [:]
+    /// Last successful refresh timestamp per inbox view (`WorkView`), never advanced by unrelated task/diff/fleet reads.
+    var inboxUpdatedAt: [WorkView: Date] = [:]
     var needsCount: Int?
     var rows: [String: WorkRow] = [:]
     var steps: [String: Loadable<StepCards>] = [:]
@@ -124,6 +126,9 @@ final class CompanionAppState {
     private(set) var workspaceLabel: String = "Your Mac"
     /// The last time live data was fetched successfully (or when the offline snapshot was saved).
     private(set) var lastUpdated: Date?
+    /// Monotonically incremented whenever the transport disconnects, drops, reconnects (quietly or visibly), adopts a
+    /// session, enters background, or switches pairing/mode. Direct Chat action authority is bound to this generation.
+    private(set) var connectionGeneration: UInt64 = 0
     /// Bumped after a quiet reconnect so visible screens reload.
     private(set) var refreshTick = 0
     /// The room stream (`workspace.events`) is open: screens read on its events and don't poll.
@@ -239,7 +244,10 @@ final class CompanionAppState {
             UserDefaults.standard.set(needsOrder.rawValue, forKey: Self.needsOrderKey)
             guard needsOrder != oldValue else { return }
             // The Mac sorts and pages it: what was loaded in the other order goes, and Needs you reads again from page 1.
-            for view in WorkView.allCases where InboxTicket.ordered(view) { cache.inbox[view] = nil }
+            for view in WorkView.allCases where InboxTicket.ordered(view) {
+                cache.inbox[view] = nil
+                cache.inboxUpdatedAt[view] = nil
+            }
             Task { await loadInbox(.needsYou) }
         }
     }
@@ -248,6 +256,7 @@ final class CompanionAppState {
         didSet {
             guard workProject != oldValue else { return }
             cache.inbox = [:]
+            cache.inboxUpdatedAt = [:]
         }
     }
     /// The projects Work can show one of (`task.projects`); the menu appears with two or more.
@@ -526,6 +535,7 @@ final class CompanionAppState {
     // MARK: Reads for views
 
     func inbox(_ view: WorkView) -> Loadable<InboxPage> { cache.inbox[view] ?? Loadable() }
+    func inboxUpdatedAt(_ view: WorkView) -> Date? { cache.inboxUpdatedAt[view] }
     var needsCount: Int? {
         guard let total = cache.needsCount else { return nil }
         guard let page = cache.inbox[.needsYou]?.value ?? cache.inbox[.all]?.value else { return total }
@@ -560,6 +570,7 @@ final class CompanionAppState {
         cancelPairing()
         cancelRetry()
         epoch += 1
+        connectionGeneration &+= 1
         roadmapGuard.resetSession()
         disconnectAll()
         pairingError = nil
@@ -577,6 +588,7 @@ final class CompanionAppState {
 
     func exitDemoMode() {
         epoch += 1
+        connectionGeneration &+= 1
         roadmapGuard.resetSession()
         demoCache = CompanionCache()
         liveCache = CompanionCache()
@@ -627,6 +639,7 @@ final class CompanionAppState {
         for (raw, page) in snapshot.inbox {
             guard let view = WorkView(rawValue: raw) else { continue }
             c.inbox[view] = Loadable(value: page, phase: .loaded)
+            c.inboxUpdatedAt[view] = snapshot.inboxSavedAt?[raw] ?? snapshot.savedAt
             for row in page.rows { c.rows[row.id] = row }
         }
         c.needsCount = snapshot.needsCount
@@ -669,9 +682,16 @@ final class CompanionAppState {
             roadmapNextUp: c.roadmapNextUp, update: lastUpdateStatus, updateSeenAt: lastUpdateSeenAt
         )
         snapshot.lists = c.lists
+        var inboxSavedAt: [String: Date] = [:]
         for (view, loadable) in c.inbox {
-            if let page = loadable.value { snapshot.inbox[view.rawValue] = page }
+            if let page = loadable.value {
+                snapshot.inbox[view.rawValue] = page
+                if let updated = c.inboxUpdatedAt[view] {
+                    inboxSavedAt[view.rawValue] = updated
+                }
+            }
         }
+        snapshot.inboxSavedAt = inboxSavedAt.isEmpty ? nil : inboxSavedAt
         for (task, opened) in c.opened {
             snapshot.tasks[task] = .init(row: c.rows[task], steps: c.steps[task]?.value, diff: c.diffs[task]?.value, openedAt: opened)
         }
@@ -963,6 +983,7 @@ final class CompanionAppState {
                 self.connectedPath = nil
                 self.connection = .connecting
             }
+            self.connectionGeneration &+= 1
             return await withCheckedContinuation { continuation in
                 Task {
                     await session.client.connectInBackground(
@@ -1068,6 +1089,7 @@ final class CompanionAppState {
         if !quiet, !isConnectedState {
             connection = .connecting
         }
+        connectionGeneration &+= 1
         do {
             let result = try await session.client.connect(record: record, devicePsk: keys[0], phoneNoisePriv: keys[1], deviceRelayPriv: keys[2])
             guard started == epoch, startedConnect == connectEpoch, pairedRecord == record, !isDemoMode, isCurrent(ticket, session) else {
@@ -1124,6 +1146,7 @@ final class CompanionAppState {
         macReach[session.id] = .reachable
         consoleUrl = hello.consoleUrl
         macFeatures = hello.features ?? []
+        connectionGeneration &+= 1
         connection = .connected
         restartLiveEvents()
         if lockState == .open { Task { await self.payOwedLock() } }
@@ -1138,6 +1161,7 @@ final class CompanionAppState {
     /// theirs.
     private func becomeTerminal(_ state: CompanionConnectionState) {
         epoch += 1
+        connectionGeneration &+= 1
         roadmapGuard.resetSession()
         cancelRetry()
         stopLiveEvents()
@@ -1204,6 +1228,7 @@ final class CompanionAppState {
                     await session.client.checkAlive()
                 } else if self.isActive, !self.isDemoMode, !self.isTerminal, self.isCurrent(ticket, session) {
                     self.connectedPath = nil
+                    self.connectionGeneration &+= 1
                     if self.connection == .connected { self.connection = .connecting }
                     self.startBackgroundReconnect()
                 }
@@ -1234,10 +1259,13 @@ final class CompanionAppState {
             liveTerminals.clear()
             becomeTerminal(.refused(reason: reason))
         case .rekey:
-            // The Mac's session limit: reconnect straight away, with no "Reconnecting…".
+            // The Mac's session limit: drop action authority before reconnecting quietly.
+            connectionGeneration &+= 1
             guard isActive else { return }
             if await reconnect(quiet: true) { refreshTick += 1 }
         case .lost:
+            // Drop action authority immediately even while `connection` remains `.connected` during quiet reconnect.
+            connectionGeneration &+= 1
             guard isActive else { return }
             reconnecting += 1
             let ok = await reconnect(quiet: true)
@@ -1271,6 +1299,7 @@ final class CompanionAppState {
         case .promoteConnected:
             startBackgroundReconnect()
         case .reconnect(let resetConnectedState):
+            connectionGeneration &+= 1
             if resetConnectedState {
                 connectedPath = nil
                 connection = .connecting
@@ -1285,6 +1314,7 @@ final class CompanionAppState {
     func handleBackground() async {
         liveTerminals.clear()
         isActive = false
+        connectionGeneration &+= 1
         stopLiveEvents()
         lifecycle += 1
         leadChat.background()
@@ -1362,6 +1392,7 @@ final class CompanionAppState {
             guard isCurrent(ticket, session) else { throw CompanionMacRoutingError.notActive }
             return value
         } catch CompanionConnectionError.closed {
+            connectionGeneration &+= 1
             guard isActive, await reconnect(quiet: true), isCurrent(ticket, session) else { throw OfflineError() }
             let value = try await read(session.source)
             guard isCurrent(ticket, session) else { throw CompanionMacRoutingError.notActive }
@@ -1605,6 +1636,7 @@ final class CompanionAppState {
             guard asked == inboxTicket(view) else { return }
             var c = cache
             c.inbox[view] = Loadable(value: InboxMerge.refreshed(current: c.inbox[view]?.value, firstPage: page), phase: .loaded)
+            if !isDemoMode && !isDebugFrozen { c.inboxUpdatedAt[view] = Date() }
             c.needsCount = page.needsCount
             for row in page.rows { c.rows[row.id] = row }
             cache = c
@@ -1653,6 +1685,7 @@ final class CompanionAppState {
                 return
             }
             c.inbox[view] = Loadable(value: merged, phase: .loaded)
+            if !isDemoMode && !isDebugFrozen && c.inboxUpdatedAt[view] == nil { c.inboxUpdatedAt[view] = Date() }
             c.needsCount = next.needsCount
             for row in next.rows { c.rows[row.id] = row }
             cache = c
@@ -3629,6 +3662,7 @@ final class CompanionAppState {
             return
         }
         epoch += 1
+        connectionGeneration &+= 1
         roadmapGuard.resetSession()
         cancelPairing()
         cancelRetry()
@@ -3727,6 +3761,7 @@ final class CompanionAppState {
     /// acts, comments, the Lead tab's book), and work started under it never publishes.
     private func activate(_ mac: PairedMac) {
         epoch += 1
+        connectionGeneration &+= 1
         roadmapGuard.resetSession()
         cancelRetry()
         connectTask = nil

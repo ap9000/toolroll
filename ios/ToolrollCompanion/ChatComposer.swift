@@ -61,14 +61,15 @@ struct ChatComposer: View {
                         .accessibilityLabel("Message")
                     VoiceInputButton(controller: voice, text: $text)
                     if let onStop, count == 0, attachments.isEmpty {
+                        let stopActive = canStop || stopping
                         Button(action: onStop) {
                             Image(systemName: "stop.fill")
                                 .font(.system(size: min(arrowSize, 56) * 0.43))
                                 .opacity(stopping ? 0 : 1)
                                 .overlay { if stopping { ProgressView().tint(ToolrollTheme.onInk) } }
-                                .foregroundStyle(ToolrollTheme.onInk)
+                                .foregroundStyle(stopActive ? ToolrollTheme.onInk : ToolrollTheme.muted)
                                 .frame(width: min(arrowSize, 56), height: min(arrowSize, 56))
-                                .background(ToolrollTheme.ink, in: Circle())
+                                .background(Circle().fill(stopActive ? ToolrollTheme.ink : colors.surfaceRaised))
                                 .frame(minWidth: 44, minHeight: 44)
                                 .contentShape(Rectangle())
                         }

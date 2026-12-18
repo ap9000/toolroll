@@ -15,6 +15,7 @@ struct ChatMessageRow: View {
     let onOpenOnMac: (String?) -> Void
     var taskLink: (String) -> URL? = { _ in nil }
     let onRetry: (String) -> Void
+    var canRetry = false
     let onEdit: (String) -> Void
     let onRemove: (String) -> Void
     let loader: ChatAttachmentLoader
@@ -119,6 +120,7 @@ struct ChatMessageRow: View {
                             textMenu(entry.text)
                             if entry.isRefused {
                                 Button { onRetry(entry.key) } label: { Label("Retry", systemImage: "arrow.clockwise") }
+                                    .disabled(!canRetry)
                                 Button { onEdit(entry.key) } label: { Label("Edit", systemImage: "pencil") }
                             }
                             if entry.isRefused || entry.state == .unconfirmed {
@@ -129,6 +131,7 @@ struct ChatMessageRow: View {
                         CardActionRow {
                             Button("Edit") { onEdit(entry.key) }.buttonStyle(ThemeButtonStyle(.secondary))
                             Button("Retry") { onRetry(entry.key) }
+                                .disabled(!canRetry)
                                 .accessibilityHint("Sends this message again")
                         }
                     } else if entry.state == .unconfirmed {

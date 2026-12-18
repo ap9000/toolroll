@@ -961,3 +961,74 @@ func lateDirectRefusalAfterMacSwitchDoesNotPurgeActiveMac() throws {
     #expect(fence.admits(macATicket) == false)
     #expect(coordinator.purge(.notApprover, pairingTicket: macATicket, fence: fence, persisted: &macBSnapshot) == nil)
 }
+
+@Test("CompanionSnapshot tracks inbox freshness per list so unrelated reads never advance Threads freshness (L1)")
+func inboxFreshnessTrackedPerListSeparatelyFromGlobalLastUpdated() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("snap-inbox-l1-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = CompanionSnapshotStore(directory: dir, tombstones: CompanionPairingTombstones())
+
+    let allFetchedAt = Date(timeIntervalSince1970: 1_800_000_000)
+    let needsYouFetchedAt = allFetchedAt.addingTimeInterval(600)
+    let directFetchedAt = allFetchedAt.addingTimeInterval(900)
+    let unrelatedGlobalReadAt = allFetchedAt.addingTimeInterval(3_600)
+
+    let emptyAll = InboxPage(rows: [], otherNeeds: [], next: nil)
+    let emptyNeeds = InboxPage(rows: [], otherNeeds: [], next: nil)
+
+    let snapshot = CompanionSnapshot(
+        machineId: "mac-1",
+        deviceId: "dev-1",
+        savedAt: unrelatedGlobalReadAt,
+        workspaceLabel: "My Mac",
+        inbox: [
+            WorkView.all.rawValue: emptyAll,
+            WorkView.needsYou.rawValue: emptyNeeds,
+        ],
+        inboxSavedAt: [
+            WorkView.all.rawValue: allFetchedAt,
+            WorkView.needsYou.rawValue: needsYouFetchedAt,
+        ]
+    )
+    try store.save(snapshot)
+
+    let loaded = try #require(store.load(machineId: "mac-1", deviceId: "dev-1"))
+    #expect(loaded.savedAt == unrelatedGlobalReadAt)
+    #expect(loaded.updatedAt(for: .all) == allFetchedAt)
+    #expect(loaded.updatedAt(for: .needsYou) == needsYouFetchedAt)
+    #expect(loaded.updatedAt(for: .running) == nil)
+
+    // Threads screen takes the older of directListSavedAt and inboxUpdatedAt(.all) — never unrelated global savedAt.
+    #expect(CompanionSnapshot.threadsUpdatedAt(
+        hasDirect: true,
+        directListSavedAt: directFetchedAt,
+        hasInbox: true,
+        inboxUpdatedAt: loaded.updatedAt(for: .all)
+    ) == allFetchedAt)
+    #expect(CompanionSnapshot.threadsUpdatedAt(
+        hasDirect: false,
+        directListSavedAt: directFetchedAt,
+        hasInbox: true,
+        inboxUpdatedAt: loaded.updatedAt(for: .all)
+    ) == allFetchedAt)
+    #expect(CompanionSnapshot.threadsUpdatedAt(
+        hasDirect: true,
+        directListSavedAt: directFetchedAt,
+        hasInbox: false,
+        inboxUpdatedAt: loaded.updatedAt(for: .all)
+    ) == directFetchedAt)
+
+    // Legacy v1 snapshot without `inboxSavedAt` still decodes cleanly and falls back to `savedAt`.
+    let legacy = CompanionSnapshot(
+        machineId: "mac-legacy",
+        deviceId: "dev-legacy",
+        savedAt: allFetchedAt,
+        workspaceLabel: "Legacy Mac",
+        inbox: [WorkView.all.rawValue: emptyAll],
+        inboxSavedAt: nil
+    )
+    try store.save(legacy)
+    let loadedLegacy = try #require(store.load(machineId: "mac-legacy", deviceId: "dev-legacy"))
+    #expect(loadedLegacy.inboxSavedAt == nil)
+    #expect(loadedLegacy.updatedAt(for: .all) == allFetchedAt)
+}

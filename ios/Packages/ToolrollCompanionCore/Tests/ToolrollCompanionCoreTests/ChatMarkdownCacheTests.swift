@@ -261,3 +261,55 @@ func scrollFollowStatePreservesBottomIntentOnGrowthAndDisengagesOnScrollUp() {
     #expect(follow.followingBottom == true)
     #expect(follow.newReply == false)
 }
+
+@Test("Streaming updates never interrupt an upward drag even before crossing 80 points (M6)")
+func streamingUpdateDoesNotInterruptUpwardDragBefore80Points() {
+    // Case A: iOS 17 fallback (userScrolling always false) — user drags up 20 pt while streaming tokens arrive.
+    var follow17 = ChatScrollFollowState()
+    #expect(follow17.observe(ChatScrollMetrics(contentOffsetY: 1400, contentHeight: 2000, viewportHeight: 600), userScrolling: false) == .none)
+    #expect(follow17.followingBottom == true)
+
+    // User begins dragging up by 10 pt (gap = 10 pt, well below 80 pt!).
+    #expect(follow17.observe(ChatScrollMetrics(contentOffsetY: 1390, contentHeight: 2000, viewportHeight: 600), userScrolling: false) == .none)
+    #expect(follow17.followingBottom == false)
+
+    // Streaming update arrives right away (+24 pt, total gap = 34 pt, still < 80 pt!) -> MUST NOT catch up or re-engage!
+    #expect(follow17.observe(ChatScrollMetrics(contentOffsetY: 1390, contentHeight: 2024, viewportHeight: 600), userScrolling: false) == .none)
+    #expect(follow17.followingBottom == false)
+    #expect(follow17.noteReplyUpdate(userScrolling: false) == false)
+    #expect(follow17.newReply == true)
+
+    // Slow 2 pt/step upward drag with interleaved streaming updates stays disengaged throughout.
+    var follow17Slow = ChatScrollFollowState()
+    #expect(follow17Slow.observe(ChatScrollMetrics(contentOffsetY: 1400, contentHeight: 2000, viewportHeight: 600), userScrolling: false) == .none)
+    var y: Double = 1400
+    var h: Double = 2000
+    for step in 1...6 {
+        y -= 2
+        let action = follow17Slow.observe(ChatScrollMetrics(contentOffsetY: y, contentHeight: h, viewportHeight: 600), userScrolling: false)
+        #expect(action == .none)
+        if step >= 3 {
+            // Once 6 pt above pinned bottom, streaming growth must NOT yank back down!
+            h += 18
+            #expect(follow17Slow.observe(ChatScrollMetrics(contentOffsetY: y, contentHeight: h, viewportHeight: 600), userScrolling: false) == .none)
+            #expect(follow17Slow.followingBottom == false)
+            #expect(follow17Slow.noteReplyUpdate(userScrolling: false) == false)
+        }
+    }
+
+    // Case B: iOS 18+ interactive upward drag inside 80 pt, followed by lifting finger and a streaming chunk.
+    var follow18 = ChatScrollFollowState()
+    #expect(follow18.observe(ChatScrollMetrics(contentOffsetY: 1400, contentHeight: 2000, viewportHeight: 600), userScrolling: false) == .none)
+    #expect(follow18.observe(ChatScrollMetrics(contentOffsetY: 1370, contentHeight: 2000, viewportHeight: 600), userScrolling: true) == .none)
+    #expect(follow18.followingBottom == false)
+    // User lifts finger at gap = 30 pt (< 80 pt); streaming token grows content to gap = 55 pt (< 80 pt).
+    #expect(follow18.observe(ChatScrollMetrics(contentOffsetY: 1370, contentHeight: 2025, viewportHeight: 600), userScrolling: false) == .none)
+    #expect(follow18.followingBottom == false)
+    #expect(follow18.noteReplyUpdate(userScrolling: false) == false)
+    #expect(follow18.newReply == true)
+
+    // Scrolling back down to the bottom cleanly re-engages bottom following.
+    #expect(follow18.observe(ChatScrollMetrics(contentOffsetY: 1425, contentHeight: 2025, viewportHeight: 600), userScrolling: true) == .none)
+    #expect(follow18.followingBottom == true)
+    #expect(follow18.newReply == false)
+}
