@@ -1634,22 +1634,34 @@ await journey("console", SCRIPTED, "Themes: each theme repaints the window, card
   const sample = async () => {
     await gotoSettled(page, `${base}/work`);
     return page.evaluate(roles => {
-      const probe = document.createElement("div");
-      document.body.append(probe);
+      // The probe's parent has a colour no theme uses: a token that isn't a colour makes the probe inherit it, never a
+      // colour that happens to match.
+      const holder = document.createElement("div"), probe = document.createElement("div");
+      holder.style.color = "rgb(1, 2, 3)";
+      holder.append(probe);
+      document.body.append(holder);
       const resolve = name => {
         if (getComputedStyle(document.documentElement).getPropertyValue(name).trim() === "") return "unset";
-        probe.style.color = "rgb(1, 2, 3)"; probe.style.color = `var(${name})`;
-        return getComputedStyle(probe).color;
+        probe.style.color = `var(${name})`;
+        const got = getComputedStyle(probe).color;
+        return got === "rgb(1, 2, 3)" ? `not a color (${getComputedStyle(document.documentElement).getPropertyValue(name).trim()})` : got;
+      };
+      // Seen: displayed, not hidden or transparent, and for a border, drawn (a width and a style).
+      const unseen = (el, prop) => {
+        const style = getComputedStyle(el), box = el.getBoundingClientRect();
+        if (box.width === 0 || box.height === 0 || style.display === "none" || style.visibility !== "visible" || Number(style.opacity) === 0) return "hidden";
+        if (prop.startsWith("border-bottom") && (parseFloat(style.borderBottomWidth) === 0 || style.borderBottomStyle === "none")) return "no border drawn";
+        return null;
       };
       const read = Object.fromEntries(Object.entries(roles).map(([role, { element: [selector, prop], tokens }]) => {
         const el = document.querySelector(selector);
-        const box = el?.getBoundingClientRect();
+        const why = el && unseen(el, prop);
         return [role, {
-          element: !el ? `no ${selector}` : box.width === 0 || box.height === 0 ? `hidden ${selector}` : getComputedStyle(el).getPropertyValue(prop),
+          element: !el ? `no ${selector}` : why ? `${why}: ${selector}` : getComputedStyle(el).getPropertyValue(prop),
           ...Object.fromEntries(tokens.map(name => [name, resolve(name)])),
         }];
       }));
-      probe.remove();
+      holder.remove();
       return { look: [document.documentElement.dataset.theme, document.documentElement.dataset.scheme], read };
     }, ROLES);
   };

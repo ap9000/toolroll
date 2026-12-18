@@ -78,8 +78,11 @@ export function derivedChrome(colors, mode) {
   const text = colors["terminal.foreground"];
   return {
     ...surfaces, "text.primary": text,
-    // Secondary text: the theme's text eased toward its raised fill, AA on every surface and composer fill it sits on.
-    "text.muted": mixHex(text, surfaces["surface.raised"], mode === "dark" ? 0.14 : 0.18),
+    // Secondary text: the theme's text eased toward its raised fill, readable (AA) on every surface it sits on, and a
+    // clear step below the text.
+    "text.muted": mixHex(text, surfaces["surface.raised"], mode === "dark" ? 0.34 : 0.26),
+    // Placeholders sit on the translucent field and composer fills, so they ease less: AA there too.
+    "text.placeholder": mixHex(text, surfaces["surface.raised"], mode === "dark" ? 0.14 : 0.18),
     "separator": mixHex(surfaces["surface.cell"], text, mode === "dark" ? 0.2 : 0.24),
   };
 }
@@ -91,6 +94,7 @@ const webChrome = {
   "surface.field": ["--tr-surface-field", "--so-soft"],
   "text.primary": ["--tr-text-primary", "--so-ink", "--so-nav-current-ink"],
   "text.muted": ["--so-muted"],
+  "text.placeholder": ["--so-placeholder"],
   "separator": ["--tr-separator", "--so-line"],
 };
 
@@ -127,13 +131,14 @@ function checkTheme(name, mode, colors) {
       requireAA(`${name} ${mode} themed text on ${key}`, chrome["text.primary"], bg);
       requireAA(`${name} ${mode} muted text on ${key}`, chrome["text.muted"], bg);
     }
-    // Muted text also sits in the composer, whose fill is translucent (webCompatibility.composer) and is stacked twice in
-    // Lead chat; focus lifts it a further 3% toward the text (kit.css .k-composer:focus-within). AA on every one of those.
+    // Placeholders sit in fields and the composer, whose fill is translucent (webCompatibility.composer, the same as
+    // field) and is stacked twice in Lead chat; focus lifts it a further 3% toward the text (kit.css
+    // .k-composer:focus-within). AA on every one of those.
     const fill = tokens.webCompatibility.composer[mode === "dark" ? 1 : 0];
     for (const key of [...derivedSurfaceKeys, "surface.content"]) {
       const once = composite(fill, key === "surface.content" ? colors[key] : surfaces[key]), twice = composite(fill, once);
       for (const [where, bg] of [["composer", once], ["stacked composer", twice], ["focused composer", mixHex(twice, chrome["text.primary"], 0.03)]]) {
-        requireAA(`${name} ${mode} muted text on a ${where} over ${key}`, chrome["text.muted"], bg);
+        requireAA(`${name} ${mode} placeholder on a ${where} over ${key}`, chrome["text.placeholder"], bg);
       }
     }
     // A border you can see: the separator stands apart from every surface it can be drawn on (1.3:1 or more).

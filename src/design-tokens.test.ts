@@ -75,7 +75,7 @@ test("on the web every named theme repaints the window, cards, text, muted text 
   const roles: Record<string, string[]> = {
     "surface.window": ["--tr-surface-window", "--so-ground"], "surface.cell": ["--tr-surface-cell", "--so-paper", "--so-nav-current"],
     "surface.raised": ["--tr-surface-raised", "--so-raised"], "surface.field": ["--tr-surface-field", "--so-soft"],
-    "text.primary": ["--tr-text-primary", "--so-ink", "--so-nav-current-ink"], "text.muted": ["--so-muted"], "separator": ["--tr-separator", "--so-line"],
+    "text.primary": ["--tr-text-primary", "--so-ink", "--so-nav-current-ink"], "text.muted": ["--so-muted"], "text.placeholder": ["--so-placeholder"], "separator": ["--tr-separator", "--so-line"],
   };
   for (const theme of loadThemes().slice(1)) {
     const css = paletteCSS[theme.id]!;

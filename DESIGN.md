@@ -97,7 +97,7 @@ A theme is a layer on the native language. **System** is the default with no ove
 - Terminal background, foreground, cursor, selection and the 16 ANSI slots in order from black through bright white.
 - Syntax colors for keywords, strings, numbers, comments and functions.
 
-Each named theme derives its window, card, raised and field surfaces, its text, muted text and separators from its own palette, the same ramp on every platform (`derivedChrome` in scripts/design-tokens.mjs), each pair checked for contrast. Toolbars, sheets, glass, status colors, presence, geometry, type and motion stay with the platform. System keeps the platform's own colors throughout. ANSI yellow belongs to terminal output. Cautions use neutral words and a concrete recovery action.
+Each named theme derives its window, card, raised and field surfaces from its own palette, the same ramp on every platform (`derivedSurfaces` in scripts/design-tokens.mjs). On the web it also derives its text, muted text, placeholders and separators (`derivedChrome`), each pair checked for contrast; Mac and iPhone take those from the platform for now. Toolbars, sheets, glass, status colors, presence, geometry, type and motion stay with the platform. System keeps the platform's own colors throughout. ANSI yellow belongs to terminal output. Cautions use neutral words and a concrete recovery action.
 
 Auto resolves the scheme first. If the theme lacks that variant, take the named pair’s matching variant. Night Ferry uses Salt Air in light and keeps its own palette in dark. An explicit scheme uses the same rule. Preserve the original selection across switches. Unknown saved ids fall back to System. Reject missing pairs in source.
 

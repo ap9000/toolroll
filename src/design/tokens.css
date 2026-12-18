@@ -78,6 +78,7 @@
   --so-danger: #c4320a;
   --so-field: rgba(118,118,128,.14);
   --so-composer: rgba(118,118,128,.14);
+  --so-placeholder: var(--so-muted);
   --so-composer-control: #dcdcdf;
   --so-code-bg: #fafafa;
   --so-line: #e6e6e6;
@@ -349,6 +350,7 @@
   --so-danger: #ff977d;
   --so-field: rgba(255,255,255,.085);
   --so-composer: rgba(255,255,255,.085);
+  --so-placeholder: var(--so-muted);
   --so-composer-control: #3a3a3a;
   --so-code-bg: #111111;
   --so-line: #262626;
@@ -456,6 +458,7 @@
   --so-danger: #ff977d;
   --so-field: rgba(255,255,255,.085);
   --so-composer: rgba(255,255,255,.085);
+  --so-placeholder: var(--so-muted);
   --so-composer-control: #3a3a3a;
   --so-code-bg: #111111;
   --so-line: #262626;
