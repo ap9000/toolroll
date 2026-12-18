@@ -220,7 +220,8 @@ function readChangedTasks(
     SELECT tt.task_id, r.root AS root_id, r.broken AS root_broken, r.depth AS root_depth,
            r.root_rev_of, r.root_repo,
            t.state, t.updated_at, tr.id AS ref_id, tr.repo,
-           EXISTS(SELECT 1 FROM task_archive ta WHERE ta.task_ref = tr.id) AS archived
+           EXISTS(SELECT 1 FROM task_archive ta WHERE ta.task_ref = tr.id) AS archived,
+           EXISTS(SELECT 1 FROM task_edge te WHERE te.blocker = tt.task_id) AS has_dependents
       FROM target_tasks tt
       LEFT JOIN task t ON t.id = tt.task_id
       LEFT JOIN task_ref tr ON tr.backend = ?3 AND tr.external_id = tt.task_id
@@ -235,10 +236,11 @@ function readChangedTasks(
     const refId = row["ref_id"] == null ? null : Number(row["ref_id"]);
     if (refId === null) return null;
     seenRefs.add(refId);
-    // Fail closed on any broken provenance, cross-repo ancestry, cycle, or deleted task.
+    // Fail closed on any broken provenance, cross-repo ancestry, cycle, deleted task, or blocker with dependents.
     if (row["root_id"] == null || Number(row["root_broken"] ?? 1) !== 0 || Number(row["root_depth"] ?? 63) >= 63 || row["root_rev_of"] != null) {
       return null;
     }
+    if (Number(row["has_dependents"] ?? 0) === 1) return null;
     const repo = row["repo"] == null ? null : String(row["repo"]);
     const rootRepo = row["root_repo"] == null ? null : String(row["root_repo"]);
     if (repo !== rootRepo) return null;

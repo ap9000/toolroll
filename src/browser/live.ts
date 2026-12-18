@@ -26,7 +26,7 @@
  * fetch reader can't work here, the page keeps its EventSource exactly as before.
  */
 import { useEffect, useRef, useSyncExternalStore } from "react";
-import { isLiveDelta, readLiveCursor } from "../live-delta.js";
+import { sequenceLiveEvent } from "./live-delta.js";
 import { browserSupervisorDeps, fetchStreamsSupported, LIVE_HIDDEN_GRACE_MS, LiveSupervisor, type LiveConnectionState, type SupervisorDeps } from "./live-supervisor.js";
 
 /** `retrying`: the line dropped and the browser is reconnecting by itself (what is shown may be stale until the next
@@ -145,30 +145,7 @@ export class LiveHub {
     let data: Record<string, unknown> = {};
     try { const parsed: unknown = JSON.parse(raw); if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) data = parsed as Record<string, unknown>; } catch { /* an empty hint */ }
     const room = typeof data["room"] === "string" ? data["room"] : null;
-    if (event === "reload") {
-      this.cursors.clear();
-    } else if (event === "gone" && room !== null) {
-      this.cursors.delete(room);
-    } else if (event === "turn" && room !== null) {
-      const cursor = readLiveCursor(data);
-      if (cursor !== null && !this.cursors.has(room)) this.cursors.set(room, cursor);
-    } else if (event === "change" && room !== null) {
-      const cursor = readLiveCursor(data);
-      if (cursor !== null) {
-        const prev = this.cursors.get(room);
-        const hasDelta = data["delta"] !== undefined;
-        this.cursors.set(room, cursor);
-        if (!hasDelta) {
-          data = prev === undefined || prev === cursor
-            ? { ...data, anchor: true }
-            : { ...data, delta: { kind: "resync" }, cursorGap: true };
-        } else if (!isLiveDelta(data["delta"])) {
-          data = { ...data, delta: { kind: "resync" } };
-        } else if (prev !== undefined && cursor !== prev + 1) {
-          data = { ...data, delta: { kind: "resync" }, cursorGap: true };
-        }
-      }
-    }
+    data = sequenceLiveEvent(this.cursors, event, room, data);
     for (const one of [...this.subscriptions.values()]) if (room === null || one.room === room) one.listener(event, data);
     window.dispatchEvent(new CustomEvent(LIVE_EVENT, { detail: { room, event, data } }));
   }

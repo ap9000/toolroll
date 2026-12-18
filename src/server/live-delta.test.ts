@@ -16,7 +16,10 @@ import { register } from "../runner.js";
 import { addApprover } from "../scope.js";
 import { captureRunLiveDetail, type Store } from "../store.js";
 import { presented, T0 } from "../../test/serve-kit.js";
+import type { BrowserWorkspace } from "../browser-workspace.js";
+import { applyLiveDelta, parseLiveRevision } from "../browser/live-delta.js";
 import { LIVE_FRAMES_HEADER } from "../browser/live-supervisor.js";
+import { parseWorkspaceText } from "../browser/workspace-client.js";
 import { isLiveDelta, readLiveCursor, type LiveDelta } from "../live-delta.js";
 import { subscriptionCredentialKey } from "../converse.js";
 import { verifyApproverStanding } from "../principal.js";
@@ -726,6 +729,236 @@ describe("M4: indexed delta query plans", () => {
     for (const pattern of forbidden) {
       expect(wmPlan).not.toMatch(pattern);
       expect(chatPlan).not.toMatch(pattern);
+    }
+  });
+});
+
+describe("mixed-stream end-to-end equivalence (patched state == fresh authorized read)", () => {
+  test("after a mixed stream of chat, live-now, queue-reorder, drained-dirty and mixed writes, Work, active Task and Chat match fresh authorized reads", async () => {
+    const fixedNow = new Date("2026-10-07T12:00:00.000Z");
+    await w.boot({ repos: [repoA, repoB], clock: () => fixedNow });
+    store.setChatConfig({ provider: "claude-subscription", model: "default", dailyTurns: 200, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
+    const standing = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [repoA, repoB], "personal");
+    if (!standing.ok) throw new Error("standing failed");
+    const sessionId = store.mintLeadSession({
+      approver: "alex",
+      approverGeneration: standing.who.generation,
+      credentialKey: subscriptionCredentialKey("claude-subscription"),
+      ceilingMicrousd: 0,
+      ceilingDigest: standing.who.ceilingDigest,
+      termsDigest: "terms-test",
+    }, T0);
+    const thread = store.openLeadThread("alex", standing.who, T0, { kind: "lead" }).thread;
+    const nowIso = fixedNow.toISOString();
+    const turnId = Number(store.handle.prepare(
+      "INSERT INTO mate_turn (approver, session, thread, credential_key, state, created_at, deadline_at, reserved_microusd, finished_at) VALUES (?, ?, ?, ?, 'answered', ?, ?, 0, ?)",
+    ).run("alex", sessionId, thread.id, subscriptionCredentialKey("claude-subscription"), nowIso, nowIso, nowIso).lastInsertRowid);
+    store.handle.prepare(
+      "INSERT INTO lead_message (thread, turn, role, text, activity, created_at, pending) VALUES (?, ?, 'assistant', ?, NULL, ?, 0)",
+    ).run(thread.id, turnId, "Ready to start.", nowIso);
+    const propId = Number(store.handle.prepare(
+      "INSERT INTO lead_proposal (thread, turn, kind, payload_json, ceiling_digest, state, created_at) VALUES (?, ?, 'task', ?, ?, 'pending', ?)",
+    ).run(thread.id, turnId, JSON.stringify({ title: "Ship patch", repo: repoA, body: "Ship it" }), standing.who.ceilingDigest, nowIso).lastInsertRowid);
+
+    // Seed an active running task (with valid live lease at fixedNow) and three queued tasks.
+    register(store, { name: "builder-1", host: "here", capacity: 4, repos: [repoA, repoB], now: fixedNow, newToken: () => "tok-builder-1" });
+    const activeRef = placed("t-eq-live", repoA);
+    const activeClaim = acquire(store, activeRef, "builder-1", { token: "tok-builder-1", now: fixedNow, ttlMs: 3_600_000 });
+    if (!activeClaim.ok) throw new Error("claim failed");
+    const activeRun = store.startRun({
+      taskRef: activeRef,
+      leaseId: activeClaim.claim.leaseId,
+      runner: "builder-1",
+      branch: "b-eq-live",
+      worktree: "/pool/eq-live",
+      now: fixedNow,
+      ...presented(store, activeRef, "builder"),
+    });
+    placed("t-eq-1", repoA);
+    placed("t-eq-2", repoA);
+    placed("t-eq-3", repoB);
+
+    const alexCookie = await login("alex", alexToken);
+    const readFresh = async (path: string): Promise<BrowserWorkspace> => {
+      const sep = path.includes("?") ? "&" : "?";
+      const res = await fetch(url(`${path}${sep}format=workspace`), {
+        headers: { cookie: alexCookie, accept: "application/json", "x-toolroll-work": "1" },
+      });
+      expect(res.status, `GET ${path}`).toBe(200);
+      return parseWorkspaceText(await res.text()) as BrowserWorkspace;
+    };
+    const normalize = (ws: BrowserWorkspace) => ({
+      ...ws,
+      ...(ws.conversation === null ? {} : { conversation: { ...ws.conversation, requestId: "<req>" } }),
+      // `summary` room maintains live sidebar projectStates separately from workspace deltas.
+      projectStates: undefined,
+    });
+
+    type PageHarness = {
+      name: string;
+      path: string;
+      rooms: string[];
+      ws: BrowserWorkspace;
+      stream: Awaited<ReturnType<typeof openStream>>;
+      processed: number;
+      cursors: Map<string, number>;
+      rereads: number;
+    };
+
+    const pages: PageHarness[] = [];
+    for (const spec of [
+      { name: "Work", path: "/", rooms: ["workspace", "summary"] },
+      { name: "Task", path: "/t/t-eq-live", rooms: ["task:t-eq-live", "workspace", "summary"] },
+      { name: "Chat", path: "/chat", rooms: ["workspace", "chat", "summary"] },
+    ]) {
+      const ws = await readFresh(spec.path);
+      const stream = await openStream(live(...spec.rooms), alexCookie, { [LIVE_FRAMES_HEADER]: "1" });
+      pages.push({ ...spec, ws, stream, processed: 0, cursors: new Map(), rereads: 0 });
+    }
+
+    const drainAndSync = async (page: PageHarness) => {
+      let needReread = false;
+      while (page.processed < page.stream.events.length) {
+        const frame = page.stream.events[page.processed++]!;
+        const room = typeof frame.data["room"] === "string" ? frame.data["room"] : null;
+        if (room === null || room === "summary") continue;
+        if (frame.event === "turn" && room === "chat") {
+          const cursor = readLiveCursor(frame.data);
+          if (cursor !== null) page.cursors.set(room, cursor);
+          if (frame.data["version"] !== page.ws.conversation?.version || frame.data["sessionId"] !== page.ws.conversation?.sessionId) {
+            needReread = true;
+          }
+          continue;
+        }
+        if (frame.event !== "change") continue;
+        const cursor = readLiveCursor(frame.data);
+        const hasDelta = frame.data["delta"] !== undefined;
+        if (cursor === null) { needReread = true; continue; }
+        const prev = page.cursors.get(room);
+        page.cursors.set(room, cursor);
+        if (!hasDelta) {
+          if (prev !== undefined && prev !== cursor) needReread = true;
+          if (room === "workspace" && frame.data["at"] !== page.ws.liveRevision) needReread = true;
+          continue;
+        }
+        if (prev === undefined || cursor !== prev + 1 || !isLiveDelta(frame.data["delta"])) {
+          needReread = true;
+          continue;
+        }
+        const applied = applyLiveDelta(page.ws, frame.data["delta"], {
+          room,
+          ...(typeof frame.data["at"] === "string" ? { at: frame.data["at"] } : {}),
+          ...(typeof frame.data["revision"] === "string" ? { revision: frame.data["revision"] } : {}),
+        });
+        if (!applied.patched) needReread = true;
+        else page.ws = applied.workspace;
+      }
+      if (needReread) {
+        page.ws = await readFresh(page.path);
+        page.rereads += 1;
+      }
+    };
+
+    const waitAll = async (targetRev: number, expectChatChange = false, expectTaskChange = false) => {
+      for (const page of pages) {
+        const startChatCount = page.stream.events.filter(e => e.event === "change" && e.data["room"] === "chat").length;
+        const startTaskCount = page.stream.events.filter(e => e.event === "change" && e.data["room"] === "task:t-eq-live").length;
+        await page.stream.until(all => {
+          const wsReached = all.some(e => e.event === "change" && e.data["room"] === "workspace"
+            && (parseLiveRevision(typeof e.data["revision"] === "string" ? e.data["revision"] : String(e.data["at"] ?? "")) ?? 0) >= targetRev);
+          const chatOk = !expectChatChange || !page.rooms.includes("chat")
+            || all.filter(e => e.event === "change" && e.data["room"] === "chat").length > startChatCount;
+          const taskOk = !expectTaskChange || !page.rooms.includes("task:t-eq-live")
+            || all.filter(e => e.event === "change" && e.data["room"] === "task:t-eq-live").length > startTaskCount;
+          return wsReached && chatOk && taskOk;
+        });
+        await drainAndSync(page);
+      }
+    };
+
+    const wr = prepareWorkspaceRevision(store);
+    const revNum = () => parseLiveRevision(wr.current())!;
+
+    try {
+      for (const page of pages) {
+        await page.stream.until(all => all.some(e => e.event === "synced"));
+        await drainAndSync(page);
+        expect(page.rereads, `${page.name} initial sync`).toBe(0);
+      }
+
+      // 1. Chat write: confirm existing proposal card AND append assistant message in one tx -> 0 full workspace re-reads!
+      store.transact(() => {
+        store.handle.prepare("UPDATE lead_proposal SET state = 'confirmed', resolved_at = ?, outcome_json = ? WHERE id = ?")
+          .run(nowIso, JSON.stringify({ ok: true, id: "t-eq-1" }), propId);
+        store.handle.prepare("INSERT INTO lead_message (thread, turn, role, text, activity, created_at, pending) VALUES (?, NULL, 'assistant', ?, NULL, ?, 0)")
+          .run(thread.id, "Filed and confirmed.", nowIso);
+      });
+      await waitAll(revNum(), true, false);
+      for (const page of pages) {
+        expect(page.rereads, `${page.name} re-reads after chat write`).toBe(0);
+        expect(normalize(page.ws), `${page.name} equals fresh read after chat write`).toEqual(normalize(await readFresh(page.path)));
+      }
+
+      // 2. Active task live activity + agent_now plan update -> 0 full workspace re-reads on Work, Task, and Chat!
+      const attemptKey = String((store.handle.prepare("SELECT attempt_key FROM run WHERE id = ?").get(activeRun) as { attempt_key: string }).attempt_key);
+      store.transact(() => {
+        store.recordRunActivity(activeRun, "command", fixedNow);
+        store.handle.prepare(`INSERT INTO agent_now (task_ref, run, attempt_key, state, state_at, transcript_at, plan_json, plan_at, step_text, step_at)
+          VALUES (?, ?, ?, 'busy', ?, ?, ?, ?, ?, ?)`).run(
+          activeRef, activeRun, attemptKey, nowIso, nowIso,
+          JSON.stringify([{ text: "Compile", status: "done" }, { text: "Verify", status: "active" }]),
+          nowIso, "Running verification suite", nowIso,
+        );
+      });
+      await waitAll(revNum(), false, true);
+      for (const page of pages) {
+        expect(page.rereads, `${page.name} re-reads after active task-now`).toBe(0);
+        expect(normalize(page.ws), `${page.name} equals fresh read after active task-now`).toEqual(normalize(await readFresh(page.path)));
+      }
+
+      // 3. Chat queue insert + queue reorder -> 0 full workspace re-reads on Work, Task, and Chat!
+      const qIds: number[] = [];
+      store.transact(() => {
+        for (const i of [1, 2]) {
+          const mid = Number(store.handle.prepare(
+            "INSERT INTO lead_message (thread, turn, role, text, activity, created_at, pending) VALUES (?, NULL, 'operator', ?, NULL, ?, 0)",
+          ).run(thread.id, `Follow-up ${i}`, nowIso).lastInsertRowid);
+          qIds.push(mid);
+          store.handle.prepare(
+            `INSERT INTO lead_queue (message, thread, approver, approver_generation, session, ceiling_digest, request_id, payload_hash, context_json, status, revision, created_at)
+             VALUES (?, ?, 'alex', ?, ?, ?, ?, ?, ?, 'queued', 1, ?)`,
+          ).run(mid, thread.id, standing.who.generation, sessionId, standing.who.ceilingDigest, `eq-req-${i}`, `eq-hash-${i}`, JSON.stringify({ queueSlot: mid }), nowIso);
+        }
+      });
+      await waitAll(revNum(), true, false);
+      store.transact(() => {
+        store.handle.prepare("UPDATE lead_queue SET context_json = ?, revision = 2 WHERE message = ?").run(JSON.stringify({ queueSlot: qIds[1]! }), qIds[0]!);
+        store.handle.prepare("UPDATE lead_queue SET context_json = ?, revision = 2 WHERE message = ?").run(JSON.stringify({ queueSlot: qIds[0]! }), qIds[1]!);
+      });
+      await waitAll(revNum(), true, false);
+      for (const page of pages) {
+        expect(page.rereads, `${page.name} re-reads after queue reorder`).toBe(0);
+        expect(normalize(page.ws), `${page.name} equals fresh read after queue reorder`).toEqual(normalize(await readFresh(page.path)));
+      }
+
+      // 4. Drained engine_dirty + task cancellations (H5/H6) -> cleanly resyncs and matches fresh reads!
+      expect(store.setTaskState("t-eq-1", "cancelled", fixedNow)).toEqual({ ok: true });
+      const maxSeq = Number((store.handle.prepare("SELECT COALESCE(MAX(seq), 0) AS n FROM engine_dirty").get() as { n: number }).n);
+      store.handle.prepare("INSERT OR REPLACE INTO housekeeping_cursor (key, value, updated_at) VALUES ('engine-dirty:v1', ?, ?)").run(String(maxSeq), nowIso);
+      store.handle.prepare("DELETE FROM engine_dirty WHERE seq <= ?").run(maxSeq);
+      expect(store.setTaskState("t-eq-2", "cancelled", fixedNow)).toEqual({ ok: true });
+      await waitAll(revNum(), false, false);
+
+      // 5. Mixed write: task state + active run activity in one interval -> cleanly resyncs and matches fresh reads!
+      expect(store.setTaskState("t-eq-3", "cancelled", fixedNow)).toEqual({ ok: true });
+      store.recordRunActivity(activeRun, "edit", fixedNow);
+      await waitAll(revNum(), false, true);
+
+      for (const page of pages) {
+        expect(normalize(page.ws), `${page.name} final state equals fresh authorized read`).toEqual(normalize(await readFresh(page.path)));
+      }
+    } finally {
+      for (const page of pages) page.stream.close();
     }
   });
 });
