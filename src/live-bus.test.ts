@@ -17,6 +17,7 @@ import { heartbeat } from "./runner.js";
 import { openStore, type Store } from "./store.js";
 import { createTaskRooms, taskFingerprint } from "./task-live.js";
 import { prepareWorkspaceRevision } from "./workspace-revision.js";
+import { requestContext } from "./server/request-context.js";
 
 const now = new Date("2026-10-07T17:00:00Z");
 let store: Store, fixture: ReturnType<typeof flowTaskFixture>, bus: LiveBus, follower: WorkspaceFollower, heard: string[];
@@ -70,6 +71,24 @@ describe("the bus", () => {
     vi.advanceTimersByTime(1);
     expect(heard).toHaveLength(2);
     expect(heard[1]).not.toBe(heard[0]);
+  });
+
+  test("the bus hears a write outside the request that made it, so no viewer is judged under that route's policy (#651)", async () => {
+    // Real timers: only they carry the async context a deferred read would inherit.
+    follower.close();
+    vi.useRealTimers();
+    follower = followWorkspace(store, () => prepareWorkspaceRevision(store).current(), bus);
+    const contexts: unknown[] = [];
+    const unhear = bus.subscribe(() => contexts.push(requestContext.getStore()));
+    try {
+      // Another person's login writes (its session row) inside its own request; the publish that follows must not carry it.
+      requestContext.run({ actor: "operator:sam" } as unknown as Parameters<typeof requestContext.run>[0], () => {
+        store.handle.prepare("UPDATE flow_card SET waiting = 'Moved by a login' WHERE id = ?").run(fixture.card);
+      });
+      await new Promise(resolve => setTimeout(resolve, 30));
+      expect(contexts).toHaveLength(1);
+      expect(contexts[0]).toBeUndefined();
+    } finally { unhear(); }
   });
 
   test("a quiet write (a routine worker heartbeat) says nothing", () => {

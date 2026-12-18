@@ -25,6 +25,7 @@
  * Transport seam: a future WebSocket (live cursors) subscribes to the same
  * LiveBus beside these SSE rooms; nothing in the Store or its write wrapper changes.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { watch, type FSWatcher } from "node:fs";
 import type { ServerResponse } from "node:http";
 import type { Store } from "./store.js";
@@ -69,6 +70,10 @@ export function followWorkspace(store: Store, current: () => string, bus: LiveBu
   try { last = current(); } catch { /* the first signal reads it */ }
   let scheduled = false, closed = false;
   let timer: NodeJS.Timeout | null = null;
+  // The read runs in the context this follower was made in (the server's, no request), never in whichever request's
+  // commit scheduled it: otherwise a viewer's re-proof downstream ran under that request's route policy, and another
+  // person's login disconnected a remote-token stream (#651).
+  const outside = AsyncLocalStorage.snapshot();
   const check = (): void => {
     scheduled = false;
     timer = null;
@@ -96,7 +101,7 @@ export function followWorkspace(store: Store, current: () => string, bus: LiveBu
     // With no page open, nobody needs the read.
     if (scheduled || closed || bus.listeners() === 0) return;
     scheduled = true;
-    timer = setTimeout(check, delay);
+    timer = setTimeout(() => outside(check), delay);
     timer.unref?.();
   };
   const unhook = store.onCommit(() => schedule());
