@@ -177,20 +177,27 @@ public struct DirectSnapshotMemoryCache: Sendable {
 ///
 /// Security invariants:
 /// - Stores ONLY minimal display metadata (thread ids, titles, agent/project names, allowlisted status tokens) and
-///   bounded, aggressively secret-redacted message text tails. Never stores tokens, pairing keys, credentials, HTTP
-///   auth/cookie headers, private keys, attachment bytes, held/waiting action state, or approval acts.
+///   bounded message text tails that pass a conservative structural exclusion check (`isSafeToPersist`).
+/// - Any message body or title containing a credential-looking key (`pass`, `passwd`, `password`, `secret`, `token`,
+///   `key`, `auth`, `authorization`, `cookie`, `session`, `bearer`, `basic`, `credential`, `--user`, `-u `, private key
+///   headers, etc.) or a long high-entropy run is NEVER written to disk — an empty body plus a `notCached` marker is
+///   persisted instead, and the real content is re-read from the Mac when connected.
 /// - Kept strictly inside the app's own Application Support container (excluded from backups, `.completeFileProtection`).
 /// - Keyed and verified per `(machineId, deviceId)` pairing; serialized with a per-pairing revision gate and deleted
 ///   atomically via `CompanionPairingTombstones` so an older in-flight write can never overwrite a refusal scrub or
 ///   recreate deleted pairing data.
 public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
-    public static let version = 2
+    public static let version = 3
     public static let maxDirectThreads = 40
     public static let maxLeadTails = 6
     public static let maxDirectTails = 12
     public static let maxMessagesPerTail = 30
     public static let maxTitleCharacters = 200
     public static let maxTextCharacters = 2_000
+    /// In-memory cold-open placeholder rendered when a message body was intentionally omitted from disk (`notCached`).
+    public static let notCachedMessage = "Not cached on this device."
+    /// In-memory cold-open placeholder rendered when a thread title was intentionally omitted from disk (`titleNotCached`).
+    public static let notCachedTitle = "Conversation"
 
     private static let allowedStates: Set<String> = [
         "running", "stopping", "completed", "held", "interrupted", "failed", "stopped", "empty",
@@ -199,6 +206,7 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
     public struct DirectThreadEntry: Codable, Equatable, Sendable, Identifiable {
         public let id: String
         public let title: String
+        public let titleNotCached: Bool
         public let agent: String
         public let project: String
         public let readOnly: Bool
@@ -207,6 +215,7 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
         public init(
             id: String,
             title: String,
+            titleNotCached: Bool = false,
             agent: String,
             project: String,
             readOnly: Bool = false,
@@ -214,6 +223,7 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
         ) {
             self.id = id
             self.title = title
+            self.titleNotCached = titleNotCached
             self.agent = agent
             self.project = project
             self.readOnly = readOnly
@@ -222,19 +232,27 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
 
         public init(sanitizing summary: DirectChatSummary) {
             id = summary.id
-            title = CompanionThreadSnapshot.sanitizeText(summary.title, limit: CompanionThreadSnapshot.maxTitleCharacters).text
-            agent = CompanionThreadSnapshot.sanitizeText(summary.agent, limit: 80).text
-            project = CompanionThreadSnapshot.sanitizeText(summary.project, limit: 120).text
+            let cleanTitle = CompanionThreadSnapshot.persistableText(summary.title, limit: CompanionThreadSnapshot.maxTitleCharacters)
+            title = cleanTitle.text
+            titleNotCached = cleanTitle.notCached
+            agent = CompanionThreadSnapshot.persistableMetadata(summary.agent, limit: 80)
+            project = CompanionThreadSnapshot.persistableMetadata(summary.project, limit: 120)
             readOnly = summary.readOnly
             state = summary.live.flatMap { CompanionThreadSnapshot.sanitizeState($0.state) }
         }
 
         func sanitized() -> DirectThreadEntry {
-            DirectThreadEntry(
+            let cleanTitle = CompanionThreadSnapshot.persistableText(
+                title,
+                alreadyNotCached: titleNotCached,
+                limit: CompanionThreadSnapshot.maxTitleCharacters
+            )
+            return DirectThreadEntry(
                 id: id,
-                title: CompanionThreadSnapshot.sanitizeText(title, limit: CompanionThreadSnapshot.maxTitleCharacters).text,
-                agent: CompanionThreadSnapshot.sanitizeText(agent, limit: 80).text,
-                project: CompanionThreadSnapshot.sanitizeText(project, limit: 120).text,
+                title: cleanTitle.text,
+                titleNotCached: cleanTitle.notCached,
+                agent: CompanionThreadSnapshot.persistableMetadata(agent, limit: 80),
+                project: CompanionThreadSnapshot.persistableMetadata(project, limit: 120),
                 readOnly: readOnly,
                 state: state.flatMap(CompanionThreadSnapshot.sanitizeState)
             )
@@ -245,7 +263,7 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
             return DirectChatSummary(
                 id: id,
                 agent: agent,
-                title: title,
+                title: titleNotCached ? CompanionThreadSnapshot.notCachedTitle : title,
                 project: project,
                 changed: 0,
                 readOnly: readOnly,
@@ -260,23 +278,37 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
         public let text: String
         public let createdAt: String
         public let truncated: Bool
+        public let notCached: Bool
 
-        public init(id: Int, role: ChatRole, text: String, createdAt: String, truncated: Bool = false) {
+        public init(
+            id: Int,
+            role: ChatRole,
+            text: String,
+            createdAt: String,
+            truncated: Bool = false,
+            notCached: Bool = false
+        ) {
             self.id = id
             self.role = role
             self.text = text
             self.createdAt = createdAt
             self.truncated = truncated
+            self.notCached = notCached
         }
 
         func sanitized() -> MessageTail {
-            let clean = CompanionThreadSnapshot.sanitizeText(text, limit: CompanionThreadSnapshot.maxTextCharacters)
+            let clean = CompanionThreadSnapshot.persistableText(
+                text,
+                alreadyNotCached: notCached,
+                limit: CompanionThreadSnapshot.maxTextCharacters
+            )
             return MessageTail(
                 id: id,
                 role: role,
                 text: clean.text,
                 createdAt: CompanionThreadSnapshot.sanitizeTimestamp(createdAt),
-                truncated: truncated || clean.clipped
+                truncated: clean.notCached ? false : (truncated || clean.clipped),
+                notCached: clean.notCached
             )
         }
     }
@@ -284,14 +316,24 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
     public struct LeadThreadTail: Codable, Equatable, Sendable {
         public let threadKey: String
         public let title: String
+        public let titleNotCached: Bool
         public let leadName: String
         public let savedAt: Date
         public let earlier: Bool
         public let messages: [MessageTail]
 
-        public init(threadKey: String, title: String, leadName: String, savedAt: Date, earlier: Bool, messages: [MessageTail]) {
+        public init(
+            threadKey: String,
+            title: String,
+            titleNotCached: Bool = false,
+            leadName: String,
+            savedAt: Date,
+            earlier: Bool,
+            messages: [MessageTail]
+        ) {
             self.threadKey = threadKey
             self.title = title
+            self.titleNotCached = titleNotCached
             self.leadName = leadName
             self.savedAt = savedAt
             self.earlier = earlier
@@ -299,10 +341,16 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
         }
 
         func sanitized() -> LeadThreadTail {
-            LeadThreadTail(
+            let cleanTitle = CompanionThreadSnapshot.persistableText(
+                title,
+                alreadyNotCached: titleNotCached,
+                limit: CompanionThreadSnapshot.maxTitleCharacters
+            )
+            return LeadThreadTail(
                 threadKey: threadKey,
-                title: CompanionThreadSnapshot.sanitizeText(title, limit: CompanionThreadSnapshot.maxTitleCharacters).text,
-                leadName: CompanionThreadSnapshot.sanitizeText(leadName, limit: 80).text,
+                title: cleanTitle.text,
+                titleNotCached: cleanTitle.notCached,
+                leadName: CompanionThreadSnapshot.persistableMetadata(leadName, limit: 80),
                 savedAt: savedAt,
                 earlier: earlier,
                 messages: messages.suffix(CompanionThreadSnapshot.maxMessagesPerTail).map { $0.sanitized() }
@@ -316,30 +364,52 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
         public let prompt: String
         public let reply: String
         public let truncated: Bool
+        public let promptNotCached: Bool
+        public let replyNotCached: Bool
 
         public init(
             id: Int,
             agent: String? = nil,
             prompt: String,
             reply: String,
-            truncated: Bool = false
+            truncated: Bool = false,
+            promptNotCached: Bool = false,
+            replyNotCached: Bool = false
         ) {
             self.id = id
             self.agent = agent
             self.prompt = prompt
             self.reply = reply
             self.truncated = truncated
+            self.promptNotCached = promptNotCached
+            self.replyNotCached = replyNotCached
         }
 
         func sanitized() -> DirectTurnTail {
-            let cleanPrompt = CompanionThreadSnapshot.sanitizeText(prompt, limit: CompanionThreadSnapshot.maxTextCharacters)
-            let cleanReply = CompanionThreadSnapshot.sanitizeText(reply, limit: CompanionThreadSnapshot.maxTextCharacters)
+            let cleanPrompt = CompanionThreadSnapshot.persistableText(
+                prompt,
+                alreadyNotCached: promptNotCached,
+                limit: CompanionThreadSnapshot.maxTextCharacters
+            )
+            let cleanReply = CompanionThreadSnapshot.persistableText(
+                reply,
+                alreadyNotCached: replyNotCached,
+                limit: CompanionThreadSnapshot.maxTextCharacters
+            )
+            let cleanAgent: String? = agent.flatMap { value in
+                let cleaned = CompanionThreadSnapshot.persistableMetadata(value, limit: 80)
+                return cleaned.isEmpty ? nil : cleaned
+            }
             return DirectTurnTail(
                 id: id,
-                agent: agent.map { CompanionThreadSnapshot.sanitizeText($0, limit: 80).text },
+                agent: cleanAgent,
                 prompt: cleanPrompt.text,
                 reply: cleanReply.text,
-                truncated: truncated || cleanPrompt.clipped || cleanReply.clipped
+                truncated: (cleanPrompt.notCached && cleanReply.notCached)
+                    ? false
+                    : (truncated || cleanPrompt.clipped || cleanReply.clipped),
+                promptNotCached: cleanPrompt.notCached,
+                replyNotCached: cleanReply.notCached
             )
         }
     }
@@ -347,6 +417,7 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
     public struct DirectThreadTail: Codable, Equatable, Sendable {
         public let id: String
         public let title: String
+        public let titleNotCached: Bool
         public let agent: String
         public let project: String
         public let readOnly: Bool
@@ -357,6 +428,7 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
         public init(
             id: String,
             title: String,
+            titleNotCached: Bool = false,
             agent: String,
             project: String,
             readOnly: Bool,
@@ -366,6 +438,7 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
         ) {
             self.id = id
             self.title = title
+            self.titleNotCached = titleNotCached
             self.agent = agent
             self.project = project
             self.readOnly = readOnly
@@ -375,11 +448,17 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
         }
 
         func sanitized() -> DirectThreadTail {
-            DirectThreadTail(
+            let cleanTitle = CompanionThreadSnapshot.persistableText(
+                title,
+                alreadyNotCached: titleNotCached,
+                limit: CompanionThreadSnapshot.maxTitleCharacters
+            )
+            return DirectThreadTail(
                 id: id,
-                title: CompanionThreadSnapshot.sanitizeText(title, limit: CompanionThreadSnapshot.maxTitleCharacters).text,
-                agent: CompanionThreadSnapshot.sanitizeText(agent, limit: 80).text,
-                project: CompanionThreadSnapshot.sanitizeText(project, limit: 120).text,
+                title: cleanTitle.text,
+                titleNotCached: cleanTitle.notCached,
+                agent: CompanionThreadSnapshot.persistableMetadata(agent, limit: 80),
+                project: CompanionThreadSnapshot.persistableMetadata(project, limit: 120),
                 readOnly: readOnly,
                 savedAt: savedAt,
                 earlier: earlier,
@@ -417,93 +496,239 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
         self.directTails = directTails
     }
 
-    // MARK: - Sanitization
+    // MARK: - Structural credential exclusion (H3)
 
-    /// Broader credential patterns used specifically before persisting thread snapshots to disk.
-    /// When in doubt, the entire text field is replaced with `[hidden]` so no part of a secret survives in JSON.
-    private static let snapshotCredentialPatterns: [NSRegularExpression] = [
-        // HTTP Bearer and Authorization / Proxy-Authorization / Cookie / API-key headers
-        #"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]{8,}"#,
-        #"(?i)\b(?:Proxy-)?Authorization\s*:\s*[^\s\r\n]{3,}"#,
-        #"(?i)\b(?:Set-)?Cookie\s*:\s*[^\r\n=]+=[^\s;\r\n]{3,}"#,
-        #"(?i)\bX-(?:API|Auth|Access|Session|Secret|Client|Service|Csrf|Xsrf)[-_]?(?:Key|Token|Secret|Id)\s*:\s*[^\s\r\n]{4,}"#,
-        #"(?i)(?:^|[\s;|&])curl\b[^\r\n]{0,200}(?:-u|--user)\s+["']?[^\s"':]+:[^\s"']+"#,
-        // Private keys (PEM begin/end, OpenSSH, PGP, PuTTY private lines, age keys, ASN.1 DER & base64 key body runs)
-        #"(?i)-----(?:BEGIN|END)\s+[A-Z0-9 _-]*PRIVATE\s+KEY[A-Z0-9 _-]*-----"#,
-        #"(?i)-----(?:BEGIN|END)\s+PGP\s+PRIVATE\s+KEY\s+BLOCK-----"#,
-        #"(?i)\bPrivate-Lines\s*:\s*\d+"#,
-        #"(?i)\bAGE-SECRET-KEY-1[A-Z0-9]{20,}"#,
-        #"\bMII[A-Za-z0-9+/]{32,}={0,2}"#,
-        #"(?<![A-Za-z0-9+/=_-])[A-Za-z0-9+/]{60,}={0,2}(?![A-Za-z0-9+/=_-])"#,
-        // Generic credential assignments (env vars, JSON fields, YAML, query params):
-        // *_token=, password=, *_secret=, *_api_key=, *_private_key=, etc. (snake_case, kebab-case, camelCase)
-        #"(?i)(?:^|[^A-Za-z0-9_-])(?:[A-Za-z0-9_-]{0,40})(?:token|password|passwd|passphrase|secret|api[-_]?key|access[-_]?key|private[-_]?key|secret[-_]?key|signing[-_]?key|encryption[-_]?key|master[-_]?key|session[-_]?key|auth[-_]?key|client[-_]?key|session[-_]?id|sessionid|connection[-_]?string|database[-_]?url|credentials?)["']?\s*[:=]\s*["']?[^\s"'`,;)}\]]{2,}"#,
-        #"(?i)(?:^|[^A-Za-z0-9_-])(?:[A-Za-z0-9_-]{0,40}[-_])?(?:pwd|psk)["']?\s*[:=]\s*["']?[^\s"'`,;)}\]]{2,}"#,
-        // Additional vendor token shapes
-        #"\b(?:npm_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_-]{20,}|dop_v1_[a-f0-9]{32,}|sbp_[a-f0-9]{32,}|sb_secret_[A-Za-z0-9_-]{20,}|ya29\.[A-Za-z0-9_-]{20,})"#,
-        #"\bSG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b"#,
-        #"\bsk-[A-Za-z0-9_-]{20,}(?:\b|(?![\w-]))"#,
-        #"\bpk_(?:live|test)_[A-Za-z0-9]{24,}\b"#,
-        #"\b(?:xapp|xoxe)-\d+-[A-Za-z0-9-]{20,}"#,
+    /// Case-insensitive credential-looking keys and flags whose presence disqualifies a message body from being
+    /// persisted to disk at all (stored as `""` + `notCached: true` and re-read from the Mac when online).
+    private static let unsafeKeywordSubstrings: [String] = [
+        "pass",
+        "passwd",
+        "password",
+        "secret",
+        "token",
+        "key",
+        "auth",
+        "authorization",
+        "cookie",
+        "session",
+        "bearer",
+        "basic",
+        "credential",
+        "--user",
+        "-u ",
+        "-u=",
+        "-u\"",
+        "-u'",
+        "-----begin",
+        "-----end",
+        "private-lines",
+        "putty-user-key-file",
+    ]
+
+    /// Structural patterns not covered by simple substring checks (concatenated `-uuser:pass`, short credential
+    /// abbreviations `pwd`/`psk`/`sid`, and URL-embedded `scheme://user:pass@host`).
+    private static let unsafeStructuralPatterns: [NSRegularExpression] = [
+        #"(?:^|[\s;|&])-u[^\s:]+:[^\s]+"#,
+        #"(?:^|[^a-z0-9])(?:pwd|psk|sid)(?:$|[^a-z0-9])"#,
+        #"://[^\s/@]+:[^\s/@]+@"#,
     ].map { try! NSRegularExpression(pattern: $0) }
 
-    /// Matches standalone `Basic <payload>` so HTTP Basic credentials pasted outside an `Authorization:` header are
-    /// caught without false-positiving on plain English like `"Basic setup"`.
-    private static let basicAuthRegex = try! NSRegularExpression(pattern: #"(?i)\bBasic\s+([A-Za-z0-9+/=_-]{4,})"#)
     private static let timestampRegex = try! NSRegularExpression(pattern: #"^[0-9T:.Z+-]{1,40}$"#)
 
-    /// True when `text` matches either `CompanionSecretRedactor.containsSecret` or any broader snapshot credential rule.
-    public static func containsCredential(_ text: String) -> Bool {
-        if CompanionSecretRedactor.containsSecret(text) { return true }
-        let lines = text.split(omittingEmptySubsequences: true, whereSeparator: \.isNewline).map(String.init)
-        for candidate in [text] + lines {
-            let ascii = CompanionSecretRedactor.jsASCII(candidate)
-            let range = NSRange(ascii.startIndex..., in: ascii)
-            if snapshotCredentialPatterns.contains(where: { $0.firstMatch(in: ascii, range: range) != nil }) {
-                return true
+    /// Invisible/format scalars stripped before keyword checks so zero-width characters cannot break a keyword match.
+    private static let invisibleFormatScalars: Set<UInt32> = [
+        0x00AD, 0x200B, 0x200C, 0x200D, 0x2060, 0xFEFF,
+    ]
+
+    /// Conservative structural check: returns `true` ONLY when `text` contains no known secret shape, no
+    /// credential-looking keyword/flag, and no long high-entropy run. Fails closed on any uncertain body.
+    public static func isSafeToPersist(_ text: String) -> Bool {
+        guard !text.isEmpty else { return true }
+        if CompanionSecretRedactor.containsSecret(text) { return false }
+
+        let stripped = stripInvisibleScalars(text)
+        let compat = stripped.precomposedStringWithCompatibilityMapping
+        for candidate in [stripped, compat] {
+            let asciiLower = CompanionSecretRedactor.jsASCII(candidate).lowercased()
+            if unsafeKeywordSubstrings.contains(where: { asciiLower.contains($0) }) {
+                return false
             }
-            if containsBasicAuthPayload(in: ascii) {
-                return true
+            let range = NSRange(asciiLower.startIndex..., in: asciiLower)
+            if unsafeStructuralPatterns.contains(where: { $0.firstMatch(in: asciiLower, range: range) != nil }) {
+                return false
+            }
+            if containsHighEntropyRun(candidate) {
+                return false
+            }
+        }
+        return true
+    }
+
+    private static func stripInvisibleScalars(_ text: String) -> String {
+        guard text.unicodeScalars.contains(where: { invisibleFormatScalars.contains($0.value) }) else {
+            return text
+        }
+        return String(String.UnicodeScalarView(text.unicodeScalars.filter { !invisibleFormatScalars.contains($0.value) }))
+    }
+
+    /// Detects unlabelled secrets (raw API tokens, hex keys, base64 blobs, random passwords) via character-class
+    /// diversity and Shannon entropy.
+    static func containsHighEntropyRun(_ text: String) -> Bool {
+        let primaryTokens = text.split { ch in
+            ch.isWhitespace || ch.isNewline || "\"'`()[]{}<>,;?:&".contains(ch)
+        }
+
+        for rawToken in primaryTokens {
+            // Check raw token and `name=value` tail (preserving trailing base64 `=`/`==` padding).
+            var candidates: [Substring] = [rawToken]
+            let eqSplit = rawToken.split(separator: "=", maxSplits: 1, omittingEmptySubsequences: true)
+            if eqSplit.count == 2 {
+                candidates.append(eqSplit[0])
+                candidates.append(eqSplit[1])
+            }
+
+            for candidate in candidates {
+                let forBase64 = trimEdgePunctuation(candidate, keepEquals: true)
+                if looksLikeHighEntropyBase64(forBase64) {
+                    return true
+                }
+                for segment in candidate.split(separator: "/", omittingEmptySubsequences: true) {
+                    let clean = trimEdgePunctuation(segment, keepEquals: false)
+                    if looksLikeHighEntropyToken(clean) {
+                        return true
+                    }
+                }
             }
         }
         return false
     }
 
-    private static func containsBasicAuthPayload(in ascii: String) -> Bool {
-        let range = NSRange(ascii.startIndex..., in: ascii)
-        for match in basicAuthRegex.matches(in: ascii, range: range) {
-            guard match.numberOfRanges > 1,
-                  let tokenRange = Range(match.range(at: 1), in: ascii)
-            else { continue }
-            let token = String(ascii[tokenRange])
-            if looksLikeBasicCredential(token) { return true }
+    private static func trimEdgePunctuation(_ value: Substring, keepEquals: Bool) -> Substring {
+        let trimSet: Set<Character> = keepEquals ? [".", "!", "?", ",", ";", ":"] : [".", "!", "?", ",", ";", ":", "="]
+        var start = value.startIndex
+        var end = value.endIndex
+        while start < end, trimSet.contains(value[start]) {
+            start = value.index(after: start)
+        }
+        while end > start {
+            let prev = value.index(before: end)
+            if trimSet.contains(value[prev]) {
+                end = prev
+            } else {
+                break
+            }
+        }
+        return value[start..<end]
+    }
+
+    private static func looksLikeHighEntropyBase64(_ token: Substring) -> Bool {
+        let count = token.count
+        guard count >= 16 else { return false }
+        var eqCount = 0
+        var hasUpper = false
+        var hasLower = false
+        var hasDigit = false
+        var hasPlusOrSlash = false
+        for byte in token.utf8 {
+            if byte == 0x3D { // '='
+                eqCount += 1
+                if eqCount > 2 { return false }
+                continue
+            }
+            if eqCount > 0 { return false } // '=' only allowed as trailing padding
+            if byte >= 0x41 && byte <= 0x5A { hasUpper = true }
+            else if byte >= 0x61 && byte <= 0x7A { hasLower = true }
+            else if byte >= 0x30 && byte <= 0x39 { hasDigit = true }
+            else if byte == 0x2B || byte == 0x2F { hasPlusOrSlash = true }
+            else { return false }
+        }
+        let entropy = shannonEntropy(token)
+        if eqCount > 0 || hasPlusOrSlash {
+            if count >= 16 && (eqCount > 0 || token.contains("+")) {
+                return ((hasUpper && hasLower) || (hasDigit && (hasUpper || hasLower))) && entropy >= 3.5
+            }
+            if count >= 24 {
+                return hasUpper && hasLower && hasDigit && entropy >= 3.8
+            }
         }
         return false
     }
 
-    private static func looksLikeBasicCredential(_ token: String) -> Bool {
-        // 1. Base64-decoded `user:pass` (standard or base64url, with optional padding)
-        var normalized = token.replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
-        let rem = normalized.count % 4
-        if rem != 0 { normalized += String(repeating: "=", count: 4 - rem) }
-        if let decoded = Data(base64Encoded: normalized),
-           let utf8 = String(data: decoded, encoding: .utf8),
-           utf8.contains(":"),
-           utf8.unicodeScalars.allSatisfy({ $0.value >= 0x20 && $0.value < 0x7F }) {
+    private static func looksLikeHighEntropyToken(_ token: Substring) -> Bool {
+        let count = token.count
+        guard count >= 20 else { return false }
+
+        var hasUpper = false
+        var hasLower = false
+        var hasDigit = false
+        var hasSymbol = false
+        var hasHexAlpha = false
+        var hexDigits = 0
+        var allHexOrDash = true
+        var allOpaque = true
+
+        for byte in token.utf8 {
+            if byte >= 0x41 && byte <= 0x5A {
+                hasUpper = true
+                if byte <= 0x46 { hasHexAlpha = true; hexDigits += 1 } else { allHexOrDash = false }
+            } else if byte >= 0x61 && byte <= 0x7A {
+                hasLower = true
+                if byte <= 0x66 { hasHexAlpha = true; hexDigits += 1 } else { allHexOrDash = false }
+            } else if byte >= 0x30 && byte <= 0x39 {
+                hasDigit = true
+                hexDigits += 1
+            } else if byte == 0x2D { // '-'
+                hasSymbol = true
+            } else {
+                allHexOrDash = false
+                hasSymbol = true
+                let isOpaqueSym = byte == 0x5F || byte == 0x2B || byte == 0x2F || byte == 0x3D || byte == 0x2E
+                if !isOpaqueSym { allOpaque = false }
+            }
+        }
+
+        let entropy = shannonEntropy(token)
+
+        // 1. Long hex / UUID-shaped secret (>= 32 hex chars with both digits and a-f).
+        if allHexOrDash && hexDigits >= 32 && hasDigit && hasHexAlpha && entropy >= 3.0 {
             return true
         }
-        // 2. Explicit base64 padding or non-word base64 alphabet chars (`+`, `/`)
-        if token.hasSuffix("=") || token.contains("+") || token.contains("/") {
-            return token.count >= 6
+
+        // 2. Mixed high-entropy token/password (>= 20 chars with digits + letters).
+        let classCount = (hasUpper ? 1 : 0) + (hasLower ? 1 : 0) + (hasDigit ? 1 : 0) + (hasSymbol ? 1 : 0)
+        if hasDigit && (hasUpper || hasLower) {
+            if count >= 20 && classCount >= 3 && entropy >= 3.5 {
+                return true
+            }
+            if count >= 24 && classCount >= 2 && entropy >= 3.5 {
+                return true
+            }
         }
-        // 3. Long high-entropy synthetic token combining digits and mixed case
-        let hasDigit = token.contains(where: \.isNumber)
-        let hasUpper = token.contains(where: \.isUppercase)
-        let hasLower = token.contains(where: \.isLowercase)
-        if token.count >= 12 && hasDigit && (hasUpper || hasLower) {
+
+        // 3. Very long opaque single-token run (e.g. 40+ char unspaced random token).
+        if count >= 40 && allOpaque && entropy >= 4.0 {
             return true
         }
+
         return false
+    }
+
+    private static func shannonEntropy(_ value: Substring) -> Double {
+        let bytes = value.utf8
+        guard !bytes.isEmpty else { return 0 }
+        var counts: [UInt8: Int] = [:]
+        var total = 0
+        for byte in bytes {
+            counts[byte, default: 0] += 1
+            total += 1
+        }
+        let n = Double(total)
+        var entropy = 0.0
+        for count in counts.values {
+            let p = Double(count) / n
+            entropy -= p * log2(p)
+        }
+        return entropy
     }
 
     private static func sanitizeState(_ state: String) -> String? {
@@ -516,19 +741,32 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
         return timestampRegex.firstMatch(in: value, range: range) != nil ? value : ""
     }
 
-    /// Redacts any secret/credential shape (whole field -> `[hidden]`) and bounds length before persisting text into
-    /// the snapshot cache.
-    public static func sanitizeText(_ text: String, limit: Int = maxTextCharacters) -> (text: String, clipped: Bool) {
-        if containsCredential(text) {
-            return (CompanionSecretRedactor.mask, false)
+    /// Evaluates whether a message body or title may be written to disk. Any unsafe body becomes `("", false, true)`
+    /// so zero bytes of the body are serialized into JSON.
+    public static func persistableText(
+        _ text: String,
+        alreadyNotCached: Bool = false,
+        limit: Int = maxTextCharacters
+    ) -> (text: String, clipped: Bool, notCached: Bool) {
+        if alreadyNotCached || !isSafeToPersist(text) {
+            return ("", false, true)
         }
         if text.count > limit, limit > 1 {
-            return (String(text.prefix(limit - 1)) + "…", true)
+            return (String(text.prefix(limit - 1)) + "…", true, false)
         }
-        return (text, false)
+        return (text, false, false)
     }
 
-    /// Returns a copy with every persisted field guaranteed to satisfy length bounds and credential redaction.
+    /// Evaluates small metadata fields (`agent`, `project`, `leadName`). Unsafe values are omitted (`""`).
+    private static func persistableMetadata(_ text: String, limit: Int) -> String {
+        guard isSafeToPersist(text) else { return "" }
+        if text.count > limit, limit > 1 {
+            return String(text.prefix(limit - 1)) + "…"
+        }
+        return text
+    }
+
+    /// Returns a copy with every persisted field guaranteed to satisfy length bounds and structural credential exclusion.
     public func sanitized() -> CompanionThreadSnapshot {
         CompanionThreadSnapshot(
             machineId: machineId,
@@ -561,20 +799,22 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
     public mutating func updateLeadTail(from chat: PhoneChat, for threadKey: String, title: String, at now: Date) {
         let kept = chat.messages.suffix(Self.maxMessagesPerTail)
         let tails: [MessageTail] = kept.map { message in
-            let sanitized = Self.sanitizeText(message.text, limit: Self.maxTextCharacters)
+            let persisted = Self.persistableText(message.text, limit: Self.maxTextCharacters)
             return MessageTail(
                 id: message.id,
                 role: message.role,
-                text: sanitized.text,
+                text: persisted.text,
                 createdAt: Self.sanitizeTimestamp(message.createdAt),
-                truncated: message.truncated || sanitized.clipped
+                truncated: persisted.notCached ? false : (message.truncated || persisted.clipped),
+                notCached: persisted.notCached
             )
         }
-        let cleanTitle = Self.sanitizeText(title, limit: Self.maxTitleCharacters).text
-        let cleanLead = Self.sanitizeText(chat.leadName, limit: 80).text
+        let cleanTitle = Self.persistableText(title, limit: Self.maxTitleCharacters)
+        let cleanLead = Self.persistableMetadata(chat.leadName, limit: 80)
         leadTails[threadKey] = LeadThreadTail(
             threadKey: threadKey,
-            title: cleanTitle,
+            title: cleanTitle.text,
+            titleNotCached: cleanTitle.notCached,
             leadName: cleanLead,
             savedAt: now,
             earlier: chat.earlier || chat.messages.count > kept.count,
@@ -590,21 +830,29 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
     public mutating func updateDirectTail(from snapshot: DirectSnapshot, at now: Date) {
         let kept = snapshot.turns.suffix(Self.maxMessagesPerTail)
         let turns: [DirectTurnTail] = kept.map { turn in
-            let prompt = Self.sanitizeText(turn.prompt, limit: Self.maxTextCharacters)
-            let reply = Self.sanitizeText(turn.reply, limit: Self.maxTextCharacters)
+            let prompt = Self.persistableText(turn.prompt, limit: Self.maxTextCharacters)
+            let reply = Self.persistableText(turn.reply, limit: Self.maxTextCharacters)
+            let agent: String? = turn.agent.flatMap { value in
+                let clean = Self.persistableMetadata(value, limit: 80)
+                return clean.isEmpty ? nil : clean
+            }
             return DirectTurnTail(
                 id: turn.id,
-                agent: turn.agent.map { Self.sanitizeText($0, limit: 80).text },
+                agent: agent,
                 prompt: prompt.text,
                 reply: reply.text,
-                truncated: turn.truncated || prompt.clipped || reply.clipped
+                truncated: (prompt.notCached && reply.notCached) ? false : (turn.truncated || prompt.clipped || reply.clipped),
+                promptNotCached: prompt.notCached,
+                replyNotCached: reply.notCached
             )
         }
+        let cleanTitle = Self.persistableText(snapshot.chat.title, limit: Self.maxTitleCharacters)
         directTails[snapshot.chat.id] = DirectThreadTail(
             id: snapshot.chat.id,
-            title: Self.sanitizeText(snapshot.chat.title, limit: Self.maxTitleCharacters).text,
-            agent: Self.sanitizeText(snapshot.chat.agent, limit: 80).text,
-            project: Self.sanitizeText(snapshot.chat.project, limit: 120).text,
+            title: cleanTitle.text,
+            titleNotCached: cleanTitle.notCached,
+            agent: Self.persistableMetadata(snapshot.chat.agent, limit: 80),
+            project: Self.persistableMetadata(snapshot.chat.project, limit: 120),
             readOnly: snapshot.chat.readOnly,
             savedAt: now,
             earlier: snapshot.earlier || snapshot.turns.count > kept.count,
@@ -651,16 +899,23 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
     /// remain disabled until the authoritative live read confirms the conversation's state.
     public func hydratedLeadChat(for threadKey: String) -> (chat: PhoneChat, savedAt: Date)? {
         guard let tail = leadTails[threadKey] else { return nil }
+        let displayTitle = tail.titleNotCached ? Self.notCachedTitle : tail.title
         let thread = ChatThread(key: threadKey) ?? .lead
         let info: PhoneChatThreadInfo
         switch thread {
-        case .lead: info = PhoneChatThreadInfo(kind: "lead", title: tail.title)
-        case .project(let id): info = PhoneChatThreadInfo(kind: "project", project: id, title: tail.title)
-        case .task(let id): info = PhoneChatThreadInfo(kind: "task", task: id, title: tail.title)
-        case .past(let id): info = PhoneChatThreadInfo(kind: "past", title: tail.title, id: id)
+        case .lead: info = PhoneChatThreadInfo(kind: "lead", title: displayTitle)
+        case .project(let id): info = PhoneChatThreadInfo(kind: "project", project: id, title: displayTitle)
+        case .task(let id): info = PhoneChatThreadInfo(kind: "task", task: id, title: displayTitle)
+        case .past(let id): info = PhoneChatThreadInfo(kind: "past", title: displayTitle, id: id)
         }
         let messages = tail.messages.map {
-            PhoneChatMessage(id: $0.id, role: $0.role, text: $0.text, truncated: $0.truncated, createdAt: $0.createdAt)
+            PhoneChatMessage(
+                id: $0.id,
+                role: $0.role,
+                text: $0.notCached ? Self.notCachedMessage : $0.text,
+                truncated: $0.truncated,
+                createdAt: $0.createdAt
+            )
         }
         let chat = PhoneChat(
             key: threadKey,
@@ -681,7 +936,7 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
         let summary = DirectChatSummary(
             id: tail.id,
             agent: tail.agent,
-            title: tail.title,
+            title: tail.titleNotCached ? Self.notCachedTitle : tail.title,
             project: tail.project,
             changed: 0,
             readOnly: tail.readOnly,
@@ -691,8 +946,8 @@ public struct CompanionThreadSnapshot: Codable, Equatable, Sendable {
             DirectTurn(
                 id: $0.id,
                 agent: $0.agent,
-                prompt: $0.prompt,
-                reply: $0.reply,
+                prompt: $0.promptNotCached ? Self.notCachedMessage : $0.prompt,
+                reply: $0.replyNotCached ? Self.notCachedMessage : $0.reply,
                 status: "completed",
                 truncated: $0.truncated
             )

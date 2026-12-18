@@ -98,7 +98,7 @@ func threadSnapshotRoundTripAndIsolation() throws {
     #expect(hydratedDirect.snapshot.earlier == true)
 }
 
-@Test("CompanionThreadSnapshot redacts broad credentials and persists only minimum fields in serialized JSON (H3)")
+@Test("CompanionThreadSnapshot structurally excludes credential bodies and high-entropy runs in serialized JSON (H3)")
 func threadSnapshotRedactsCredentialsAndPersistsMinimumFields() throws {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("thread-snap-secret-\(UUID().uuidString)", isDirectory: true)
     defer { try? FileManager.default.removeItem(at: dir) }
@@ -109,6 +109,13 @@ func threadSnapshotRedactsCredentialsAndPersistsMinimumFields() throws {
     )
 
     let secretSamples: [(name: String, text: String, canary: String)] = [
+        // Codex Round-2 bypass examples
+        ("codex r2 quoted db password with space", #"DB_PASSWORD="a demoCanary321""#, "demoCanary321"),
+        ("codex r2 curl --user=", "curl --user=demo:demoCanary322 https://example.test", "demoCanary322"),
+        ("codex r2 custom service key", "MY_SERVICE_KEY=demoCanary323", "demoCanary323"),
+        ("codex r2 cli --password flag", "--password demoCanary324", "demoCanary324"),
+        ("codex r2 json cookie header", #"{"Cookie":"sid=demoCanary325"}"#, "demoCanary325"),
+        // Codex Round-1 and earlier credential examples
         ("github classic", "ghp_abcdefghijklmnopqrstuvwxyz1234567890", "ghp_abcdefghijklmnopqrstuvwxyz1234567890"),
         ("anthropic/openai", "sk-ant-api03-abcdefghijklmnopqrstuvwxyz123456", "sk-ant-api03-abcdefghijklmnopqrstuvwxyz123456"),
         ("aws access key", "AKIAIOSFODNN7EXAMPLE", "AKIAIOSFODNN7EXAMPLE"),
@@ -138,6 +145,20 @@ func threadSnapshotRedactsCredentialsAndPersistsMinimumFields() throws {
         ("base64 key body line", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCcanaryKeyBody123456==", "canaryKeyBody123456"),
         ("npm token", "npm_canaryNpmToken0123456789abcdef", "canaryNpmToken0123456789abcdef"),
         ("google oauth", "ya29.canaryGoogleOauth0123456789abcdef", "canaryGoogleOauth0123456789abcdef"),
+        // Additional adversarial & unlabelled high-entropy cases
+        ("curl -u tab", "curl -u\tdeploy:canaryTabUser11 https://example.test", "canaryTabUser11"),
+        ("curl -u concatenated", "curl -udeploy:canaryConcatUser22 https://example.test", "canaryConcatUser22"),
+        ("curl -u quoted", #"curl -u"deploy:canaryQuotedUser33" https://example.test"#, "canaryQuotedUser33"),
+        ("url embedded credentials", "https://alice:canaryUrlPass44@internal.example.test/v1", "canaryUrlPass44"),
+        ("zero-width keyword split", "p\u{200B}assword = canaryZeroWidth55", "canaryZeroWidth55"),
+        ("fullwidth keyword", "ＰＡＳＳＷＯＲＤ=canaryFullwidth66", "canaryFullwidth66"),
+        ("multiline body with custom pass", "Line 1 benign\nCUSTOM_PASS=\"with spaces canaryMultiPass77\"\nLine 3 benign", "canaryMultiPass77"),
+        ("credential word", "Saved credential value canaryCredWord88", "canaryCredWord88"),
+        ("raw high-entropy mixed token", "Paste this value: Kf9mP2vQ7nR4tW8yB5cF1hJ6", "Kf9mP2vQ7nR4tW8yB5cF1hJ6"),
+        ("raw 32-char hex secret", "Digest is 9f86d081884c7d659a2feaa0c55ad015", "9f86d081884c7d659a2feaa0c55ad015"),
+        ("raw base64 value in assignment", "val=dXNlcjpwYXNzMTIzNDU2Nzg5MA==", "dXNlcjpwYXNzMTIzNDU2Nzg5MA=="),
+        ("raw random symbol password", "Use aB3$kL9!mN2@pQ5#rS8%tU1 tomorrow", "aB3$kL9!mN2@pQ5#rS8%tU1"),
+        ("raw sendgrid-shaped blob", "Blob SG.aBcDeFgHiJkLmNoP.1234567890aBcDeF", "1234567890aBcDeF"),
     ]
 
     var snapshot = CompanionThreadSnapshot(machineId: "mac-sec", deviceId: "dev-sec")
@@ -153,38 +174,44 @@ func threadSnapshotRedactsCredentialsAndPersistsMinimumFields() throws {
     )
     snapshot.updateDirectThreads([summary], at: now)
 
-    let half = secretSamples.count / 2
-    let leadMessages1 = secretSamples[..<half].enumerated().map { idx, sample in
-        PhoneChatMessage(id: idx + 1, role: idx % 2 == 0 ? .operatorRole : .assistant, text: "Debug \(sample.text)", createdAt: "2026-12-17T10:00:00Z")
-    } + [
-        PhoneChatMessage(id: 901, role: .assistant, text: "Basic setup is complete and Basic SwiftUI navigation works.", createdAt: "2026-12-17T10:01:00Z"),
-        PhoneChatMessage(id: 902, role: .operatorRole, text: "Reset password flow and updated token refresh retry logic.", createdAt: "2026-12-17T10:02:00Z"),
-    ]
-    let leadMessages2 = secretSamples[half...].enumerated().map { idx, sample in
-        PhoneChatMessage(id: idx + 101, role: idx % 2 == 0 ? .operatorRole : .assistant, text: "Debug \(sample.text)", createdAt: "2026-12-17T10:00:00Z")
+    // Split secret samples across 3 Lead tails so every single one stays within maxMessagesPerTail (30).
+    let chunkSize = 20
+    var chunkIndex = 0
+    for start in stride(from: 0, to: secretSamples.count, by: chunkSize) {
+        chunkIndex += 1
+        let end = min(start + chunkSize, secretSamples.count)
+        let msgs = secretSamples[start..<end].enumerated().map { offset, sample in
+            PhoneChatMessage(id: start + offset + 1, role: offset % 2 == 0 ? .operatorRole : .assistant, text: "Debug \(sample.text)", createdAt: "2026-12-17T10:00:00Z")
+        }
+        let key = chunkIndex == 1 ? "lead" : "task:t-sec-\(chunkIndex)"
+        let chat = PhoneChat(
+            key: key,
+            thread: PhoneChatThreadInfo(kind: chunkIndex == 1 ? "lead" : "task", task: chunkIndex == 1 ? nil : "t-sec-\(chunkIndex)", title: "Thread \(chunkIndex)"),
+            leadName: "Lead",
+            canSend: true,
+            busy: false,
+            earlier: false,
+            messages: msgs
+        )
+        snapshot.updateLeadTail(from: chat, for: key, title: "Thread \(chunkIndex)", at: now)
     }
-    let leadChat1 = PhoneChat(
-        key: "lead",
-        thread: PhoneChatThreadInfo(kind: "lead", title: "Lead"),
+
+    // Add a dedicated Lead tail checking conservative keyword exclusion vs safe benign prose.
+    let policyChat = PhoneChat(
+        key: "task:t-policy",
+        thread: PhoneChatThreadInfo(kind: "task", task: "t-policy", title: "UI Polish"),
         leadName: "Lead",
         canSend: true,
         busy: false,
         earlier: false,
-        messages: leadMessages1
+        messages: [
+            PhoneChatMessage(id: 901, role: .assistant, text: "Basic setup is complete.", createdAt: "2026-12-17T10:01:00Z"),
+            PhoneChatMessage(id: 902, role: .operatorRole, text: "Reset password flow and session cookie handling.", createdAt: "2026-12-17T10:02:00Z"),
+            PhoneChatMessage(id: 903, role: .assistant, text: "Verified DirectChatView.swift compiles cleanly.", createdAt: "2026-12-17T10:03:00Z"),
+            PhoneChatMessage(id: 904, role: .operatorRole, text: "Updated ios/ToolrollCompanion/LeadChatView.swift and ran 453 checks.", createdAt: "2026-12-17T10:04:00Z"),
+        ]
     )
-    let leadChat2 = PhoneChat(
-        key: "task:t-sec",
-        thread: PhoneChatThreadInfo(kind: "task", task: "t-sec", title: "Security Check"),
-        leadName: "Lead",
-        canSend: true,
-        busy: false,
-        earlier: false,
-        messages: leadMessages2
-    )
-    snapshot.updateLeadTail(from: leadChat1, for: "lead", title: "Lead", at: now)
-    snapshot.updateLeadTail(from: leadChat2, for: "task:t-sec", title: "Security Check", at: now)
-    #expect(snapshot.leadTails["lead"]?.messages.count == leadMessages1.count)
-    #expect(snapshot.leadTails["task:t-sec"]?.messages.count == leadMessages2.count)
+    snapshot.updateLeadTail(from: policyChat, for: "task:t-policy", title: "UI Polish", at: now)
 
     let directTurns = [
         DirectTurn(
@@ -192,8 +219,8 @@ func threadSnapshotRedactsCredentialsAndPersistsMinimumFields() throws {
             agent: "Claude",
             origin: "From Lead",
             receipt: "used",
-            prompt: "Header Authorization: Basic dXNlcjpwYXNzMTIz",
-            reply: "Found access_token=canaryAccessToken1122 in logs",
+            prompt: #"DB_PASSWORD="a demoCanary321""#,
+            reply: #"{"Cookie":"sid=demoCanary325"}"#,
             status: "completed"
         ),
         DirectTurn(
@@ -201,9 +228,16 @@ func threadSnapshotRedactsCredentialsAndPersistsMinimumFields() throws {
             agent: "Claude",
             origin: "You",
             receipt: "used",
-            prompt: "Basic setup check",
+            prompt: "Check layout alignment on iPhone.",
             reply: "Verified DirectChatView.swift compiles cleanly.",
             status: "completed"
+        ),
+        DirectTurn(
+            id: 3,
+            agent: "Claude",
+            prompt: "Still waiting for output.",
+            reply: "",
+            status: "running"
         ),
     ]
     snapshot.updateDirectTail(from: DirectSnapshot(chat: summary, version: "v1", running: false, stopping: false, earlier: false, turns: directTurns), at: now)
@@ -214,19 +248,25 @@ func threadSnapshotRedactsCredentialsAndPersistsMinimumFields() throws {
     let rawData = try Data(contentsOf: rawPath)
     let rawText = String(decoding: rawData, as: UTF8.self)
 
-    // 1. No credential canary may appear anywhere in the serialized JSON.
+    // 1. No credential canary (and no partial text from any excluded body) may appear anywhere in serialized JSON.
     for sample in secretSamples {
         #expect(!rawText.contains(sample.canary), "\(sample.name) leaked into serialized snapshot JSON")
     }
+    #expect(!rawText.contains("Line 1 benign"))
+    #expect(!rawText.contains("Basic setup is complete."))
+    #expect(!rawText.contains("Reset password flow"))
 
-    // 2. Inspect serialized JSON structure to verify only minimum fields are persisted.
+    // 2. Inspect serialized JSON structure to verify empty body + notCached marker and minimum fields.
     let json = try #require(try JSONSerialization.jsonObject(with: rawData) as? [String: Any])
+    #expect(json["v"] as? Int == CompanionThreadSnapshot.version)
+
     let serializedThreads = try #require(json["directThreads"] as? [[String: Any]])
     let firstThread = try #require(serializedThreads.first)
     #expect(firstThread["changed"] == nil)
     #expect(firstThread["activity"] == nil)
     #expect(firstThread["problem"] == nil)
-    #expect(firstThread["title"] as? String == CompanionSecretRedactor.mask)
+    #expect(firstThread["title"] as? String == "")
+    #expect(firstThread["titleNotCached"] as? Bool == true)
 
     let serializedDirectTails = try #require(json["directTails"] as? [String: [String: Any]])
     let serializedTurns = try #require(serializedDirectTails["d-sec"]?["turns"] as? [[String: Any]])
@@ -234,18 +274,46 @@ func threadSnapshotRedactsCredentialsAndPersistsMinimumFields() throws {
     #expect(firstTurn["origin"] == nil)
     #expect(firstTurn["receipt"] == nil)
     #expect(firstTurn["status"] == nil)
-    #expect(firstTurn["prompt"] as? String == CompanionSecretRedactor.mask)
-    #expect(firstTurn["reply"] as? String == CompanionSecretRedactor.mask)
+    #expect(firstTurn["prompt"] as? String == "")
+    #expect(firstTurn["reply"] as? String == "")
+    #expect(firstTurn["promptNotCached"] as? Bool == true)
+    #expect(firstTurn["replyNotCached"] as? Bool == true)
 
-    // 3. Benign prose still passes through intact.
+    let secondTurn = serializedTurns[1]
+    #expect(secondTurn["prompt"] as? String == "Check layout alignment on iPhone.")
+    #expect(secondTurn["reply"] as? String == "Verified DirectChatView.swift compiles cleanly.")
+    #expect(secondTurn["promptNotCached"] as? Bool == false)
+    #expect(secondTurn["replyNotCached"] as? Bool == false)
+
+    let thirdTurn = serializedTurns[2]
+    #expect(thirdTurn["reply"] as? String == "")
+    #expect(thirdTurn["replyNotCached"] as? Bool == false)
+
+    let serializedLeadTails = try #require(json["leadTails"] as? [String: [String: Any]])
+    let policyMsgs = try #require(serializedLeadTails["task:t-policy"]?["messages"] as? [[String: Any]])
+    #expect(policyMsgs[0]["text"] as? String == "")
+    #expect(policyMsgs[0]["notCached"] as? Bool == true)
+    #expect(policyMsgs[1]["text"] as? String == "")
+    #expect(policyMsgs[1]["notCached"] as? Bool == true)
+    #expect(policyMsgs[2]["text"] as? String == "Verified DirectChatView.swift compiles cleanly.")
+    #expect(policyMsgs[2]["notCached"] as? Bool == false)
+    #expect(policyMsgs[3]["text"] as? String == "Updated ios/ToolrollCompanion/LeadChatView.swift and ran 453 checks.")
+    #expect(policyMsgs[3]["notCached"] as? Bool == false)
+
+    // 3. Cold-open hydration renders placeholder text for notCached entries while keeping genuine empties empty.
     let loaded = try #require(store.load(machineId: "mac-sec", deviceId: "dev-sec"))
-    let benignLead1 = loaded.leadTails["lead"]?.messages.first { $0.id == 901 }
-    let benignLead2 = loaded.leadTails["lead"]?.messages.first { $0.id == 902 }
-    #expect(benignLead1?.text == "Basic setup is complete and Basic SwiftUI navigation works.")
-    #expect(benignLead2?.text == "Reset password flow and updated token refresh retry logic.")
-    #expect(loaded.directTails["d-sec"]?.turns.last?.reply == "Verified DirectChatView.swift compiles cleanly.")
+    #expect(loaded.hydratedDirectSummaries.first?.title == CompanionThreadSnapshot.notCachedTitle)
+    let hydratedPolicy = try #require(loaded.hydratedLeadChat(for: "task:t-policy"))
+    #expect(hydratedPolicy.chat.messages[0].text == CompanionThreadSnapshot.notCachedMessage)
+    #expect(hydratedPolicy.chat.messages[1].text == CompanionThreadSnapshot.notCachedMessage)
+    #expect(hydratedPolicy.chat.messages[2].text == "Verified DirectChatView.swift compiles cleanly.")
+    let hydratedDirect = try #require(loaded.hydratedDirectSnapshot(for: "d-sec"))
+    #expect(hydratedDirect.snapshot.turns[0].prompt == CompanionThreadSnapshot.notCachedMessage)
+    #expect(hydratedDirect.snapshot.turns[0].reply == CompanionThreadSnapshot.notCachedMessage)
+    #expect(hydratedDirect.snapshot.turns[1].reply == "Verified DirectChatView.swift compiles cleanly.")
+    #expect(hydratedDirect.snapshot.turns[2].reply == "")
 
-    // 4. Defense in depth: even a directly constructed unredacted snapshot is scrubbed inside store.save().
+    // 4. Defense in depth: directly constructed unredacted snapshot is structurally scrubbed inside store.save().
     let rawUnredacted = CompanionThreadSnapshot(
         machineId: "mac-sec",
         deviceId: "dev-sec",
@@ -253,7 +321,7 @@ func threadSnapshotRedactsCredentialsAndPersistsMinimumFields() throws {
         directTails: [
             "d-raw": CompanionThreadSnapshot.DirectThreadTail(
                 id: "d-raw",
-                title: "Raw",
+                title: "MY_SERVICE_KEY=canaryRawTitle",
                 agent: "Claude",
                 project: "toolroll",
                 readOnly: false,
@@ -263,8 +331,8 @@ func threadSnapshotRedactsCredentialsAndPersistsMinimumFields() throws {
                     CompanionThreadSnapshot.DirectTurnTail(
                         id: 1,
                         agent: "Claude",
-                        prompt: "Authorization: Basic dXNlcjpwYXNzMTIz",
-                        reply: "password=canaryDirectStructBypass"
+                        prompt: "--password canaryDirectBypass1",
+                        reply: "curl --user=demo:canaryDirectBypass2 https://example.test"
                     ),
                 ]
             ),
@@ -272,8 +340,23 @@ func threadSnapshotRedactsCredentialsAndPersistsMinimumFields() throws {
     )
     try store.save(rawUnredacted)
     let rawTextAfter = try String(contentsOf: rawPath, encoding: .utf8)
-    #expect(!rawTextAfter.contains("dXNlcjpwYXNzMTIz"))
-    #expect(!rawTextAfter.contains("canaryDirectStructBypass"))
+    #expect(!rawTextAfter.contains("canaryRawTitle"))
+    #expect(!rawTextAfter.contains("canaryDirectBypass1"))
+    #expect(!rawTextAfter.contains("canaryDirectBypass2"))
+    let afterJSON = try #require(try JSONSerialization.jsonObject(with: Data(rawTextAfter.utf8)) as? [String: Any])
+    let rawTailJSON = try #require((afterJSON["directTails"] as? [String: [String: Any]])?["d-raw"])
+    #expect(rawTailJSON["title"] as? String == "")
+    #expect(rawTailJSON["titleNotCached"] as? Bool == true)
+    let rawTurnJSON = try #require((rawTailJSON["turns"] as? [[String: Any]])?.first)
+    #expect(rawTurnJSON["prompt"] as? String == "")
+    #expect(rawTurnJSON["reply"] as? String == "")
+    #expect(rawTurnJSON["promptNotCached"] as? Bool == true)
+    #expect(rawTurnJSON["replyNotCached"] as? Bool == true)
+
+    // 5. Legacy v2 snapshot files on disk are ignored on load so older partially-redacted caches cannot resurface.
+    let legacyV2JSON = #"{"v":2,"machineId":"mac-sec","deviceId":"dev-sec","savedAt":1800000000000,"directThreads":[],"leadTails":{},"directTails":{}}"#
+    try Data(legacyV2JSON.utf8).write(to: rawPath)
+    #expect(store.load(machineId: "mac-sec", deviceId: "dev-sec") == nil)
 }
 
 @Test("Sign-out tombstones the pairing so late saves cannot resurrect cleared thread snapshots")
