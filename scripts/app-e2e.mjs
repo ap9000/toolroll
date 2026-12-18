@@ -44,7 +44,7 @@ const GROUPS = {
   task: { journeys: 5, about: "A task from an idea to an accepted result, then sent back twice; the same by keyboard alone" },
   builds: { journeys: 1, real: 1, about: "A build that asks a question" },
   stop: { journeys: 1, about: "A build stopped and resumed" },
-  lead: { journeys: 5, real: 3, shared: 1, about: "The lead chat: questions, tasks and flows from plain words; the reply shown live as it is written" },
+  lead: { journeys: 6, real: 3, shared: 1, about: "The lead chat: questions, tasks and flows from plain words; the reply shown live as it is written; Frame-1 bottom scroll and SSR extras" },
   maya: { journeys: 6, real: 1, shared: 1, about: "Subagents (Maya), which the lead then changes and asks for help; messages that wait for the lead; the chat box above a phone's keyboard" },
   rosa: { journeys: 4, real: 1, shared: 1, about: "A subagent that acts with a real tool: its rules, routine, week and undo" },
   memory: { journeys: 2, shared: 1, about: "A subagent that acts with a real tool: its memory, and the looser rule it suggests" },
@@ -1425,6 +1425,249 @@ await journey("lead", SCRIPTED, "The lead's reply shows live as it is written: a
   await waitFor(page.locator("[data-lead-failed]"), "the saved failure after a reload");
   await shot("live-reply-failed");
   return { desktop: deskFacts, phone: phoneFacts };
+});
+
+await journey("lead", SCRIPTED, "Chat first open: Frame-1 bottom scroll, SSR pin/aside/older with zero mount thread fetch, zero CLS through POST /read, and compressed Show earlier (desktop and phone)", ["Turn the lead chat on (first-run setup, with your password)"], async () => {
+  const { openStore } = await import("../dist/store.js");
+  // Ensure alex's main lead thread exists (already present after the live-reply journey; created via one quick scripted turn if run via --only).
+  const readThreadId = () => {
+    const store = openStore(w.db);
+    try { return store.liveLeadThreadFor("alex", { kind: "lead", key: "" })?.id ?? null; }
+    finally { store.close(); }
+  };
+  let threadId = readThreadId();
+  if (threadId === null) {
+    script({ role: "lead", when: [/^Open thread for first-open check$/], answer: { text: "Thread opened." } });
+    await page.goto(`${base}/chat`);
+    const box = page.locator("[data-workspace-composer] textarea");
+    await waitFor(box, "the chat box");
+    await box.fill("Open thread for first-open check");
+    await page.locator('[data-workspace-composer] button[type="submit"].k-send:not(.k-stop)').click();
+    await until("alex's lead thread to open and save its reply", async () => {
+      const store = openStore(w.db);
+      try {
+        const found = store.liveLeadThreadFor("alex", { kind: "lead", key: "" });
+        if (found === null || store.liveLeadTurnFor("alex") !== null) return false;
+        return store.listLeadMessages(found.id, 10).some(m => m.role === "assistant" && m.text.includes("Thread opened."));
+      } finally { store.close(); }
+    }, { timeoutMs: 30_000, everyMs: 250 });
+    threadId = readThreadId();
+  }
+  // Park the shared desktop tab off /chat so it never sends competing POST /read receipts during our checks.
+  await page.goto("about:blank");
+  const threadKey = `lead:${threadId}`;
+  const insertedMsgIds = [];
+  let pinId = null;
+  let asideId = null;
+  let readMarkKey = null;
+  let readMarkAt = null;
+  const previousRead = (() => {
+    const store = openStore(w.db);
+    try { return store.handle.prepare("SELECT last_read_key, last_read_at, updated_at FROM thread_read WHERE thread_key = ? AND account = 'alex'").get(threadKey) ?? null; }
+    finally { store.close(); }
+  })();
+
+  // Seed 28 messages (newest is a tall multi-paragraph code reply) + 1 status pin + 1 aside + unread readMark 2 messages before the end.
+  // Place timestamps strictly after any existing message in the thread so SQLite id order and readTimeline order agree.
+  {
+    const store = openStore(w.db);
+    try {
+      const latest = store.handle.prepare("SELECT MAX(created_at) AS max_at FROM lead_message WHERE thread = ?").get(threadId);
+      const latestMs = typeof latest?.max_at === "string" ? Date.parse(latest.max_at) : NaN;
+      const baseMs = Number.isFinite(latestMs) ? latestMs + 50 : Date.now() - 5_000;
+      for (let i = 1; i <= 27; i++) {
+        const at = new Date(baseMs + i * 50);
+        const text = i % 2 === 1
+          ? `Earlier seeded history #${i}: checking queue and build readiness.`
+          : `Lead summary #${i}: all checks are green and ready for review.`;
+        const id = store.appendLeadMessage({ thread: threadId, turn: null, role: i % 2 === 1 ? "operator" : "assistant", text }, at);
+        insertedMsgIds.push(id);
+      }
+      // Put pin and aside before the final tall reply so the newest item in the timeline is an lm: message (valid for POST /read).
+      const pinAt = new Date(baseMs + 27 * 50 + 10).toISOString();
+      const pinRes = store.handle.prepare("INSERT INTO thread_pin (thread_key, pin_kind, lead, text, revision, created_at, refreshed_at) VALUES (?, 'status', NULL, 'Release checks are green; waiting on final review.', 1, ?, ?)").run(threadKey, pinAt, pinAt);
+      pinId = Number(pinRes.lastInsertRowid);
+      const asideAt = new Date(baseMs + 27 * 50 + 20).toISOString();
+      const asideRes = store.handle.prepare("INSERT INTO thread_aside (thread_key, account, text, reply_to_key, origin, created_at) VALUES (?, 'alex', 'Hold deploy until migrations finish.', NULL, 'console', ?)").run(threadKey, asideAt);
+      asideId = Number(asideRes.lastInsertRowid);
+      const tallText = [
+        "Final tall build summary for PR #1 verification.",
+        "",
+        "```ts",
+        "export function checkScroll(el: HTMLElement): boolean {",
+        "  const gap = el.scrollHeight - el.clientHeight - el.scrollTop;",
+        "  return el.scrollHeight > el.clientHeight && gap <= 2;",
+        "}",
+        "```",
+        "",
+        "Every check passed with zero layout shifts and no redundant thread fetch on open.",
+      ].join("\n");
+      const lastAt = new Date(baseMs + 28 * 50);
+      const lastId = store.appendLeadMessage({ thread: threadId, turn: null, role: "assistant", text: tallText }, lastAt);
+      insertedMsgIds.push(lastId);
+      readMarkKey = `lm:${insertedMsgIds[insertedMsgIds.length - 3]}`;
+      readMarkAt = new Date(baseMs + 26 * 50).toISOString();
+    } finally { store.close(); }
+  }
+
+  const resetReadMark = () => {
+    const store = openStore(w.db);
+    try {
+      const nowIso = new Date().toISOString();
+      store.handle.prepare("INSERT INTO thread_read (thread_key, account, last_read_key, last_read_at, updated_at) VALUES (?, 'alex', ?, ?, ?) ON CONFLICT(thread_key, account) DO UPDATE SET last_read_key = excluded.last_read_key, last_read_at = excluded.last_read_at, updated_at = excluded.updated_at").run(threadKey, readMarkKey, readMarkAt, nowIso);
+    } finally { store.close(); }
+  };
+
+  const checkViewport = async (label, ctx, viewport) => {
+    resetReadMark();
+    // 1. Pre-hydration Frame-1 check: replace workspace.js with a no-op module so React never hydrates.
+    const pre = await ctx.newPage();
+    try {
+      await pre.setViewportSize(viewport);
+      await watchHydration(pre);
+      await pre.route(/\/assets\/workspace\.[^/]+\.js$/, r => r.abort());
+      const docRes = await pre.goto(`${base}/chat`, { waitUntil: "load" });
+      const rawHtml = await docRes.text();
+      if (rawHtml.includes("standing-orders:review-draft:")) throw new Error(`${label}: /chat landing still injected RESULT_REVIEW_SCRIPT`);
+      const preFacts = await pre.evaluate(() => {
+        const scroller = document.querySelector(".ui-conversation > div");
+        const msgs = [...document.querySelectorAll("article[data-message-id]")];
+        const last = msgs.at(-1);
+        const sRect = scroller?.getBoundingClientRect() ?? null;
+        const lRect = last?.getBoundingClientRect() ?? null;
+        return {
+          hydrated: globalThis.__soRendered === true,
+          scrollTop: scroller?.scrollTop ?? -1,
+          scrollHeight: scroller?.scrollHeight ?? 0,
+          clientHeight: scroller?.clientHeight ?? 0,
+          lastVisible: sRect !== null && lRect !== null && lRect.top < sRect.bottom && lRect.bottom <= sRect.bottom + 4,
+          showEarlier: document.querySelectorAll("[data-show-earlier]").length,
+          pinText: document.querySelector(".tv-pin")?.textContent ?? "",
+          asideText: document.querySelector(".tv-aside")?.textContent ?? "",
+          unreadCount: document.querySelectorAll("[data-unread]").length,
+        };
+      });
+      if (preFacts.hydrated) throw new Error(`${label}: pre-hydration page unexpectedly hydrated`);
+      if (!(preFacts.scrollHeight > preFacts.clientHeight)) throw new Error(`${label}: thread did not overflow (${JSON.stringify(preFacts)})`);
+      if (preFacts.scrollTop < preFacts.scrollHeight - preFacts.clientHeight - 2) throw new Error(`${label}: Frame-1 scroll not at bottom (${JSON.stringify(preFacts)})`);
+      if (!preFacts.lastVisible) throw new Error(`${label}: last tall message not visible on Frame 1 (${JSON.stringify(preFacts)})`);
+      if (preFacts.showEarlier !== 1) throw new Error(`${label}: Show earlier missing from Frame 1 (${JSON.stringify(preFacts)})`);
+      if (!preFacts.pinText.includes("Release checks are green")) throw new Error(`${label}: SSR pin missing on Frame 1 (${JSON.stringify(preFacts)})`);
+      if (!preFacts.asideText.includes("Hold deploy until migrations finish")) throw new Error(`${label}: SSR aside missing on Frame 1 (${JSON.stringify(preFacts)})`);
+      if (preFacts.unreadCount !== 1) throw new Error(`${label}: SSR New unread divider missing on Frame 1 (${JSON.stringify(preFacts)})`);
+    } finally { await pre.close(); }
+
+    // 2. Full hydrated open: 0 GET /engine/chat/thread on open, CLS === 0 through POST /read, compressed Show earlier.
+    resetReadMark();
+    const live = await ctx.newPage();
+    try {
+      await live.setViewportSize(viewport);
+      await watchHydration(live);
+      await live.addInitScript(() => {
+        window.__cls = 0;
+        window.__clsSources = [];
+        new PerformanceObserver(list => {
+          for (const entry of list.getEntries()) {
+            if (!entry.hadRecentInput) {
+              window.__cls += entry.value;
+              window.__clsSources.push({
+                t: Math.round(entry.startTime),
+                value: Number(entry.value.toFixed(6)),
+                nodes: (entry.sources ?? []).map(s => ({
+                  node: s.node ? `${s.node.tagName}.${s.node.className}#${s.node.getAttribute?.("data-item") ?? ""}` : "null",
+                  prevY: Math.round(s.previousRect?.y ?? 0),
+                  currY: Math.round(s.currentRect?.y ?? 0),
+                  h: Math.round(s.currentRect?.height ?? 0),
+                })),
+              });
+            }
+          }
+        }).observe({ type: "layout-shift", buffered: true });
+      });
+      const threadGets = [];
+      const threadResponses = [];
+      live.on("request", req => {
+        if (req.method() === "GET" && req.url().includes("/engine/chat/thread/")) threadGets.push(req.url());
+      });
+      live.on("response", res => {
+        if (res.url().includes("/engine/chat/thread/")) threadResponses.push(`${res.request().method()} ${res.status()} ${res.url()}`);
+      });
+      const readPosted = live.waitForResponse(
+        res => res.request().method() === "POST" && res.url().includes("/engine/chat/thread/") && res.url().endsWith("/read"),
+        { timeout: 15_000 },
+      );
+      await live.goto(`${base}/chat`, { waitUntil: "load" });
+      await untilHydrated(live);
+      await waitFor(live.locator("[data-workspace-composer] textarea"), `${label} composer`);
+      if (threadGets.length !== 0) throw new Error(`${label}: unexpected GET /engine/chat/thread on open: ${JSON.stringify(threadGets)}`);
+      const readRes = await readPosted.catch(async err => {
+        const vis = await live.evaluate(() => ({ vis: document.visibilityState, unread: document.querySelectorAll("[data-unread]").length })).catch(() => null);
+        throw new Error(`${label} waiting for POST /read: ${err.message}; seen=${JSON.stringify(threadResponses)}; dom=${JSON.stringify(vis)}`);
+      });
+      if (readRes.status() !== 200) throw new Error(`${label}: POST /read answered ${readRes.status()}`);
+      await live.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      if (threadGets.length !== 0) throw new Error(`${label}: unexpected GET /engine/chat/thread after POST /read: ${JSON.stringify(threadGets)}`);
+      const postRead = await live.evaluate(() => {
+        const scroller = document.querySelector(".ui-conversation > div");
+        return {
+          cls: window.__cls,
+          clsSources: window.__clsSources,
+          scrollTop: scroller?.scrollTop ?? -1,
+          scrollHeight: scroller?.scrollHeight ?? 0,
+          clientHeight: scroller?.clientHeight ?? 0,
+          unreadCount: document.querySelectorAll("[data-unread]").length,
+          pinCount: document.querySelectorAll(".tv-pin").length,
+          asideCount: document.querySelectorAll(".tv-aside").length,
+          overflowX: document.scrollingElement.scrollWidth > window.innerWidth + 1,
+        };
+      });
+      if (postRead.cls !== 0) throw new Error(`${label}: non-zero CLS through POST /read (${postRead.cls}, sources=${JSON.stringify(postRead.clsSources)})`);
+      if (postRead.unreadCount !== 1) throw new Error(`${label}: New unread divider disappeared after POST /read`);
+      if (postRead.pinCount !== 1 || postRead.asideCount !== 1) throw new Error(`${label}: SSR extras missing after hydration (${JSON.stringify(postRead)})`);
+      if (postRead.scrollTop < postRead.scrollHeight - postRead.clientHeight - 2) throw new Error(`${label}: scroll moved off bottom after hydration (${JSON.stringify(postRead)})`);
+      if (postRead.overflowX) throw new Error(`${label}: horizontal overflow on /chat`);
+      await live.screenshot({ path: join(w.out, `chat-first-open-${label}.png`) }).catch(() => undefined);
+
+      // Clicking "Show earlier" fetches compressed GET /engine/chat/thread/<key>?limit=40&before=... and prepends earlier history.
+      const earlierResPromise = live.waitForResponse(
+        res => res.request().method() === "GET" && res.url().includes("/engine/chat/thread/") && res.url().includes("before="),
+        { timeout: 15_000 },
+      );
+      await live.locator("[data-show-earlier]").click();
+      const earlierRes = await earlierResPromise.catch(err => {
+        throw new Error(`${label} waiting for Show earlier GET: ${err.message}; seen=${JSON.stringify(threadResponses)}`);
+      });
+      if (earlierRes.status() !== 200) throw new Error(`${label}: Show earlier answered ${earlierRes.status()}`);
+      const encoding = earlierRes.headers()["content-encoding"] ?? "";
+      if (encoding !== "br" && encoding !== "gzip") throw new Error(`${label}: Show earlier response was not compressed (${encoding})`);
+      await waitFor(live.locator("article", { hasText: "Earlier seeded history #1:" }), `${label} earlier message #1`);
+      return { cls: postRead.cls, encoding, threadGetsOnOpen: 0 };
+    } finally { await live.close(); }
+  };
+
+  try {
+    const desk = await checkViewport("desktop", page.context(), { width: 1440, height: 900 });
+    const phone = await alexPhone("light");
+    const small = await checkViewport("phone", phone.context(), { width: 390, height: 844 });
+    await putPhoneDown();
+    return { desktop: desk, phone: small };
+  } finally {
+    const store = openStore(w.db);
+    try {
+      if (insertedMsgIds.length > 0) {
+        const marks = insertedMsgIds.map(() => "?").join(",");
+        store.handle.prepare(`DELETE FROM lead_message WHERE id IN (${marks})`).run(...insertedMsgIds);
+      }
+      if (pinId !== null) store.handle.prepare("DELETE FROM thread_pin WHERE id = ?").run(pinId);
+      if (asideId !== null) store.handle.prepare("DELETE FROM thread_aside WHERE id = ?").run(asideId);
+      if (previousRead !== null) {
+        store.handle.prepare("INSERT INTO thread_read (thread_key, account, last_read_key, last_read_at, updated_at) VALUES (?, 'alex', ?, ?, ?) ON CONFLICT(thread_key, account) DO UPDATE SET last_read_key = excluded.last_read_key, last_read_at = excluded.last_read_at, updated_at = excluded.updated_at")
+          .run(threadKey, previousRead.last_read_key, previousRead.last_read_at, previousRead.updated_at);
+      } else {
+        store.handle.prepare("DELETE FROM thread_read WHERE thread_key = ? AND account = 'alex'").run(threadKey);
+      }
+    } finally { store.close(); }
+  }
 });
 
 await journey("lead", REAL_MODEL, "The lead answers a question about the project from its files (real coding agent turn)", ["Turn the lead chat on (first-run setup, with your password)"], async () => {
