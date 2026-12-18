@@ -2,42 +2,70 @@
  * Adapted from AI Elements Conversation and Message, Copyright 2023 Vercel, Inc.
  * Apache-2.0; source and changes recorded in THIRD_PARTY_NOTICES.md.
  */
-import { useEffect, useRef, type ComponentProps } from "react";
-import { StickToBottom, useStickToBottomContext } from "use-stick-to-bottom";
+import { useLayoutEffect, useRef, useState, type ComponentProps } from "react";
+import { KButton } from "./kit/index.js";
 import { cn } from "./utils.js";
 
-export type ConversationProps = ComponentProps<typeof StickToBottom>;
-export function Conversation({ className, children, ...props }: ConversationProps) {
-  // Instant following avoids decorative motion and also respects reduced motion.
-  // The upstream hook stops following when a reader scrolls into earlier messages.
-  return <StickToBottom className={cn("ui-conversation", className)} initial="instant" resize="instant" role="log" aria-label="Conversation" {...props}>
-    {typeof children === "function" ? context => <>{children(context)}<FollowShrinkingBox /></> : <>{children}<FollowShrinkingBox /></>}
-  </StickToBottom>;
-}
-/** The hook follows the thread growing, not its own box shrinking: when a phone's keyboard rises (or the composer grows
- * a line) a reader who was at the newest message stays there instead of it sliding under the composer. */
-function FollowShrinkingBox() {
-  const { scrollRef, state, scrollToBottom } = useStickToBottomContext();
-  // The hook's own follow state, read when the box changes: "at bottom" alone is a 70px proximity, and a reader who
-  // scrolled up a little has stopped following (escapedFromLock), so the box shrinking must leave them where they are.
-  const following = useRef(() => state.isAtBottom && !state.escapedFromLock);
-  following.current = () => state.isAtBottom && !state.escapedFromLock;
-  useEffect(() => {
-    const box = scrollRef.current;
-    if (box === null || typeof ResizeObserver === "undefined") return;
-    let height = box.clientHeight;
-    const observer = new ResizeObserver(() => {
-      const next = box.clientHeight;
-      if (next < height && following.current()) void scrollToBottom({ animation: "instant" });
-      height = next;
-    });
-    observer.observe(box);
-    return () => observer.disconnect();
-  }, [scrollRef, scrollToBottom]);
-  return null;
-}
-export function ConversationContent({ className, ...props }: ComponentProps<typeof StickToBottom.Content>) {
-  return <StickToBottom.Content className={cn("ui-conversation-content", className)} {...props} />;
+export type ConversationProps = ComponentProps<"div"> & { contentClassName?: string };
+
+/** Follow the latest message until the reader scrolls up. Only scrolling back to
+ * the end or choosing Jump resumes following, never a change in layout. */
+export function Conversation({ className, contentClassName, children, ...props }: ConversationProps) {
+  const box = useRef<HTMLDivElement>(null);
+  const thread = useRef<HTMLDivElement>(null);
+  const readingTop = useRef<number | null>(null);
+  const [reading, setReading] = useState(false);
+
+  function jump() {
+    readingTop.current = null;
+    setReading(false);
+    const node = box.current!;
+    node.scrollTop = node.scrollHeight;
+  }
+
+  useLayoutEffect(() => {
+    const node = box.current!;
+    const end = () => Math.max(0, node.scrollHeight - node.clientHeight);
+    let lastTop = node.scrollTop;
+    const scroll = () => {
+      const top = Math.max(0, node.scrollTop);
+      // A scroll event from our last resize may arrive after a newer layout.
+      if (top === lastTop) return;
+      // A shrinking reply can clamp the browser to the new end. Keep the
+      // previous position so we can restore it when the reply grows back.
+      if (top < end() - 1) {
+        readingTop.current = top;
+        setReading(true);
+      } else if (top > lastTop) {
+        readingTop.current = null;
+        setReading(false);
+      }
+      lastTop = top;
+    };
+    const resize = () => {
+      const bottom = end();
+      const target = Math.min(readingTop.current ?? bottom, bottom);
+      if (node.scrollTop !== target) node.scrollTop = target;
+      lastTop = node.scrollTop;
+    };
+    resize();
+    node.addEventListener("scroll", scroll, { passive: true });
+    const observer = new ResizeObserver(resize);
+    observer.observe(thread.current!);
+    observer.observe(node); // Keyboard and composer changes resize the viewport.
+    return () => {
+      node.removeEventListener("scroll", scroll);
+      observer.disconnect();
+    };
+  }, []);
+
+  return <div className={cn("ui-conversation", className)} role="log" aria-label="Conversation" {...props}>
+    {/* Native scroll anchoring can otherwise move the reader when the New divider disappears. */}
+    <div ref={box} style={{ scrollbarGutter: "stable both-edges", overflowAnchor: "none" }}>
+      <div ref={thread} className={cn("ui-conversation-content", contentClassName)}>{children}</div>
+    </div>
+    {reading && <KButton iconOnly="chevron" label="Jump to the latest message" className="lc-jump" onClick={jump} />}
+  </div>;
 }
 export function Message({ className, from, ...props }: ComponentProps<"article"> & { from: "user" | "assistant" | "system" }) {
   return <article className={cn("ui-message", `ui-message--${from}`, className)} data-from={from} {...props} />;

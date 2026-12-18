@@ -2,7 +2,10 @@
  * line that says what a running agent did last. The room is a hint: a change asks the workspace to read itself
  * again the usual way, and the line is worded here, against this page's clock. */
 import { useEffect, useRef, useState } from "react";
+import type { BrowserWorkspace } from "../browser-workspace.js";
+import { isLiveDelta } from "../live-delta.js";
 import { useLiveRoom } from "./live.js";
+import { chatRoomFor, createLiveDeltaController, WORKSPACE_DELTA, type ReadSettledInput, type WorkspaceDeltaDetail } from "./live-delta.js";
 import { activityLine, type NowCard, type RunActivity } from "../activity-line.js";
 import { cn } from "./ui/index.js";
 import { RowStatusGlyph } from "./ui/kit/index.js";
@@ -47,13 +50,104 @@ export function useLiveTask(live: { room: string; at?: string | null } | null | 
   useEffect(() => { if (room === null) setPeople([]); }, [room]);
   useLiveRoom(room, (event, data) => {
     const nudge = () => window.dispatchEvent(new CustomEvent(WORKSPACE_NUDGE));
-    if (event === "change") { const at = data["at"]; if (typeof at !== "string" || at !== seen.current) nudge(); }
+    if (event === "change") {
+      if (data["anchor"] === true) {
+        const at = data["at"];
+        if (typeof at !== "string" || at !== seen.current) nudge();
+        return;
+      }
+      if (isLiveDelta(data["delta"])) {
+        if (data["delta"].kind === "resync") nudge();
+        else if (data["delta"].kind !== "noop" && room !== null) {
+          const at = typeof data["at"] === "string" ? data["at"] : undefined;
+          const revision = typeof data["revision"] === "string" ? data["revision"] : undefined;
+          window.dispatchEvent(new CustomEvent<WorkspaceDeltaDetail>(WORKSPACE_DELTA, {
+            detail: { room, delta: data["delta"], ...(at === undefined ? {} : { at }), ...(revision === undefined ? {} : { revision }) },
+          }));
+        }
+      } else {
+        const at = data["at"];
+        if (typeof at !== "string" || at !== seen.current) nudge();
+      }
+    }
     // The server's stream fell behind and caught up: read again whatever it last said.
     else if (event === "reload") nudge();
     else if (event === "here") { const list = data["people"]; if (Array.isArray(list)) setPeople(list.filter((one): one is string => typeof one === "string")); }
     else if (event === "gone" || event === "lost") setPeople([]);
   });
   return people;
+}
+
+/** Wire the workspace, chat and task-delta rooms into `useWorkspace`, reading and committing against
+ * the single synchronously updated authoritative workspace ref (H3) and serializing reads (H4). */
+export function useWorkspaceLive(
+  page: BrowserWorkspace,
+  epoch: number,
+  conversation: BrowserWorkspace["conversation"],
+  stale: boolean,
+  state: { current: { workspace: BrowserWorkspace; draft: { pending: unknown } } },
+  refreshTag: { current: string | null },
+  setWorkspace: (next: BrowserWorkspace) => void,
+  refresh: { current: (force: boolean) => void },
+): {
+  active: boolean;
+  replyDone: () => void;
+  adopt: (prev: BrowserWorkspace, next: BrowserWorkspace, ahead: boolean) => void;
+  readStart: () => void;
+  readEnd: (input: ReadSettledInput) => BrowserWorkspace | undefined;
+} {
+  // A task page follows its task's room, and so does the task a chat page is focused on while its
+  // status can still move; a conversation or a live page follows the workspace's.
+  const focusLive = page.view?.kind !== "task" && !page.sensitive ? page.focus?.live ?? null : null;
+  useLiveTask(focusLive);
+  const liveTask = (page.view?.kind === "task" && page.view.live != null || focusLive !== null) && !page.sensitive;
+  const livePage = (page.view?.kind === "agents" || page.view?.kind === "work" ||
+    page.view?.kind === "library" || page.view?.kind === "library-item") && !page.sensitive;
+  const followsWorkspace = Boolean(page.conversation || page.refreshSeconds || livePage);
+  const active = followsWorkspace || liveTask;
+  const controller = useRef<ReturnType<typeof createLiveDeltaController> | null>(null);
+  controller.current ??= createLiveDeltaController({
+    current: () => state.current.workspace,
+    hasPendingDraft: () => state.current.draft.pending !== null,
+    commit: (next, render) => {
+      state.current.workspace = next;
+      if (render) { refreshTag.current = null; setWorkspace(next); }
+    },
+    refresh: force => refresh.current(force),
+  });
+  const adoptStale = useRef(false);
+  const actions = useRef<{
+    replyDone: () => void;
+    adopt: (prev: BrowserWorkspace, next: BrowserWorkspace, ahead: boolean) => void;
+    readStart: () => void;
+    readEnd: (input: ReadSettledInput) => BrowserWorkspace | undefined;
+  } | null>(null);
+  actions.current ??= {
+    replyDone: () => controller.current!.onReplyDone(),
+    adopt: (prev, next, ahead) => { adoptStale.current = controller.current!.onAdopt(prev, next, ahead); },
+    readStart: () => controller.current!.onReadStart(),
+    readEnd: input => controller.current!.onReadSettled(input),
+  };
+  useEffect(() => {
+    if (!adoptStale.current) return;
+    adoptStale.current = false;
+    let cancelled = false;
+    queueMicrotask(() => { if (!cancelled) refresh.current(true); });
+    return () => { cancelled = true; };
+  }, [epoch]);
+  useLiveRoom(followsWorkspace && !stale ? "workspace" : null, (event, data) => controller.current!.onWorkspaceEvent(event, data));
+  const chatRoom = !page.sensitive && !stale ? chatRoomFor(conversation) : null;
+  useLiveRoom(chatRoom, (event, data) => controller.current!.onChatEvent(event, data));
+  useEffect(() => {
+    if (!liveTask && !livePage) return;
+    const nudge = () => refresh.current(true);
+    const onDelta = (event: Event) => controller.current!.onTaskDelta((event as CustomEvent<WorkspaceDeltaDetail>).detail);
+    window.addEventListener(WORKSPACE_NUDGE, nudge);
+    window.addEventListener(WORKSPACE_DELTA, onDelta);
+    return () => { window.removeEventListener(WORKSPACE_NUDGE, nudge); window.removeEventListener(WORKSPACE_DELTA, onDelta); };
+  }, [liveTask, livePage]);
+  useEffect(() => () => controller.current?.reset(), []);
+  return { ...actions.current, active };
 }
 
 /** The agent's plan: how far it is at a glance, and each step with the current one in bold. */

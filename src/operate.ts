@@ -57,7 +57,7 @@ import { personProof } from "./person-proof.js";
 import { NO_RECORDED_REMOTE, RemoteMains, sweepRemoteMainLeftovers } from "./remote-main.js";
 import { startCommitFor, waitForStart, type StartCommit } from "./fresh-start.js";
 import { joinLoopLag, type LoopLag } from "./loop-lag.js";
-import { cancelledGitRead, joinHousekeeper, type BranchDeletionResult, type FromHousekeeper, type Housekeeper, type HousekeeperStart, type ToHousekeeper } from "./housekeeper.js";
+import { cancelledGitRead, joinHousekeeper, setHousekeeperEngineActive, type BranchDeletionResult, type FromHousekeeper, type Housekeeper, type HousekeeperStart, type ToHousekeeper } from "./housekeeper.js";
 import { retryWriteOnBusy } from "./busy-retry.js";
 import { awaitWriter, loopSlicer, markWriterBusy, withPriorityWriter, writerFree, writerRecentlyBusy, WriterBusy, WRITER_WAIT_MS } from "./loop-yield.js";
 import { checkoutPlan, cleanCheckouts, cleanFinishedOnce, discardCheckout, finishedCheckouts, onceFileFor, populateCheckoutInspectCache, previewFinishedOnce, readOnceInventory, slimKeptCheckouts, whyWords, type CheckoutItem, type CheckoutPlan, type OnceInventory, type OnceItem } from "./checkout-cleanup.js";
@@ -434,7 +434,7 @@ import { PROVIDER_KEY_ENV, clearProviderKey, keyStatus, readAuthMode, readAuthMo
 import { OPENROUTER_MANAGEMENT, OPENROUTER_MANAGEMENT_ENV, forgetOpenRouterKey, forgetOpenRouterManagementKey, openRouterManagementKeyStatus, saveOpenRouterKey, saveOpenRouterManagementKey } from "./openrouter-key.js";
 import { attachSharedLiveProviders, attachSharedOwnedCounts, run, terminateLiveProviders, liveProviderCount, mirrorOwnedProcesses, readOwnedCounts, run as execRun } from "./exec.js";
 import { hardenedGit, lazyFetchSafeGit, noLazyFetch, PARTIAL_CLONE_REFUSAL, setActiveGitEngineClient } from "./teardown-git.js";
-import { disableNodeAutoCheckpoint } from "./db-tuning.js";
+import { disableNodeAutoCheckpoint, enableNodeBatchedCheckpoint } from "./db-tuning.js";
 import { activeEngineClient, OwnEngine, PortEngineChannel, setActiveEngineClient } from "./engine-launch.js";
 import { isPatchedNodeSqlite, nodeCandidates, nodeSqliteWarning, warnUnpatchedNodeSqliteOnce } from "./engine-sqlite-floor.js";
 import { DispatchCoordinator, startDispatchWorker, type DispatchWorkerHandle, type DispatchWorkerStart, type FromDispatchWorker, type ToDispatchWorker } from "./dispatch-worker.js";
@@ -8067,7 +8067,7 @@ async function runWatchLoop(args: {
     // with in-memory test seams (a fake git, gh or agent runner a thread can't receive) runs them here, as before.
     housekeeper = housekeepingOffLoop(context, runFor)
       ? joinHousekeeper(
-          { databaseFile: context.databaseFile, evidenceRoot: context.evidenceRoot, telegramTokenFile: context.telegramTokenFile, service: runFor === null, engineActive: engineCoordinator !== null },
+          { databaseFile: context.databaseFile, evidenceRoot: context.evidenceRoot, telegramTokenFile: context.telegramTokenFile, service: runFor === null, engineActive: engineCoordinator !== null && !store.walCheckpointerActive() },
           undefined,
           item => engineCoordinator !== null
             ? engineCoordinator.deleteBranch(item, i => deleteBranchHere(store, gitOf(context.gitRunner), i, () => new Date()))
@@ -9964,9 +9964,25 @@ async function upCommand(
             currentRepos = message.repos.filter(repo => bound.has(repo));
             consoleRole?.send({ type: "repos", repos: [...currentRepos] });
           }
+          else if (message.type === "engine-checkpoint") {
+            if (context.databaseFile !== ":memory:") {
+              if (message.active) disableNodeAutoCheckpoint(store.handle);
+              else enableNodeBatchedCheckpoint(store.handle);
+            }
+            consoleRole?.send({ type: "engine-checkpoint", active: message.active });
+          }
         },
-        onReady: (_, again) => { if (again) roleLine("worker")("started again: its builds and checks continue"); },
+        onReady: (_, again) => {
+          if (again) {
+            roleLine("worker")("started again: its builds and checks continue");
+            if (context.databaseFile !== ":memory:") disableNodeAutoCheckpoint(store.handle);
+            consoleRole?.send({ type: "engine-checkpoint", active: true });
+          }
+        },
         onEnded: (detail, restarting) => {
+          // Worker exited (with its engine): reclaim Node checkpointing until the replacement worker's engine is ready.
+          if (context.databaseFile !== ":memory:") enableNodeBatchedCheckpoint(store.handle);
+          consoleRole?.send({ type: "engine-checkpoint", active: false });
           // A builder whose credential no longer proves can't come back by restarting: the whole `up` stops, and the
           // service's next start registers it again, as before the split.
           if (restarting && authenticate(store, runnerName, runnerToken).ok) {
@@ -9986,6 +10002,9 @@ async function upCommand(
       if (!workerReady.ok && fatal === null && !stopping) {
         fatal = workerReady.detail;
         stop();
+      } else if (workerReady.ok && context.databaseFile !== ":memory:") {
+        // The worker's Rust engine now owns WAL checkpointing for this database.
+        disableNodeAutoCheckpoint(store.handle);
       }
     }
 
@@ -10136,6 +10155,7 @@ async function upCommand(
     const workerClosed = workerRole === null
       ? { problem: null }
       : await Promise.race([workerRole.done, forced.then(() => ({ problem: null }))]);
+    if (context.databaseFile !== ":memory:") enableNodeBatchedCheckpoint(store.handle);
     if (workerClosed.problem !== null && fatal === null) fatal = workerClosed.problem;
     if (runnerHeartbeat !== undefined) clearInterval(runnerHeartbeat);
     if (runTimer !== undefined) clearTimeout(runTimer);
@@ -15330,6 +15350,9 @@ async function upRoleCommand(context: Context, host: UpRoleHost): Promise<number
 /** The console role: HTTP only — serving, reading, and the person's ceremonies. It never holds the runner token. */
 async function runUpConsoleRole(context: Context, config: UpConsoleConfig, port: RolePort, build: string): Promise<number> {
   const { store, clock } = context;
+  // `up` pairs this console role with the worker's `toolroll-engine` checkpointer; keep Node's checkpointer off so
+  // only the Rust engine checkpoints the database.
+  if (context.databaseFile !== ":memory:") disableNodeAutoCheckpoint(store.handle);
   const progress = (line: string): void => port.send({ type: "log", line });
   // Mutated only by the worker's word (relayed by `up`): the console's project rail and unified chat follow the live
   // builder instead of freezing at process start.
@@ -15413,6 +15436,11 @@ async function runUpConsoleRole(context: Context, config: UpConsoleConfig, port:
           for (const one of [...activeDeferred]) if (!keep.has(one)) activeDeferred.delete(one);
           unavailableDeferred.clear();
           for (const one of message.unavailable ?? []) if (activeDeferred.has(one)) unavailableDeferred.add(one);
+        } else if (message.type === "engine-checkpoint") {
+          if (context.databaseFile !== ":memory:") {
+            if (message.active) disableNodeAutoCheckpoint(store.handle);
+            else enableNodeBatchedCheckpoint(store.handle);
+          }
         } else if (message.type === "stopping") {
           draining = true;
           try { reportLifecycle(store, lifecycleComponent, "draining", lifecycleHolder, clock(), { drainUntil: new Date(clock().getTime() + 60_000) }); } catch { /* the flag above still answers */ }
@@ -15535,7 +15563,13 @@ async function runUpWorkerRole(context: Context, config: UpWorkerConfig, port: R
   let engineDispatch: EngineDispatch | null = null;
   if (!stopping) {
     try {
-      engineDispatch = await startEngineDispatch(context, { runner: runnerName, repos: config.repos, runFor: config.forMs, progress });
+      engineDispatch = await startEngineDispatch(context, {
+        runner: runnerName,
+        repos: config.repos,
+        runFor: config.forMs,
+        progress,
+        onEngineAvailability: active => port.send({ type: "engine-checkpoint", active }),
+      });
     } catch (error) {
       if (!stopping) {
         port.send({ type: "failed", reason: "start", detail: `the worker's engine couldn't start: ${describe(error)}` });
@@ -20669,7 +20703,7 @@ async function reconcileAfterPart(gate: ReconcileGate, context: Context, during:
  * (AfterPartStopped), and a loop's storage sweep belongs to that loop (its own owner, stopped with its maintenance).
  */
 export function hostHousekeeping(port: import("node:worker_threads").MessagePort, setup: HousekeeperStart): void {
-  const opened = openStoreNoMigrate(setup.databaseFile);
+  const opened = openStoreNoMigrate(setup.databaseFile, setup.engineActive === true ? { walCheckpoint: { disabled: true } } : undefined);
   if (!opened.ok) throw new Error(opened.message);
   const store = opened.store;
   if (setup.engineActive === true) disableNodeAutoCheckpoint(store.handle);
@@ -20693,6 +20727,11 @@ export function hostHousekeeping(port: import("node:worker_threads").MessagePort
   }));
   port.on("message", (message: ToHousekeeper) => {
     if (message.type === "ping") { post({ type: "pong", id: message.id }); return; }
+    if (message.type === "engine-active") {
+      if (message.active) disableNodeAutoCheckpoint(store.handle);
+      else enableNodeBatchedCheckpoint(store.handle);
+      return;
+    }
     if (message.type === "branch-deleted") { deletions.get(message.id)?.(message.result); deletions.delete(message.id); return; }
     if (message.type === "stopping") { stoppingPasses.add(message.id); return; }
     if (message.type === "stop-sweep") { const owner = owners.get(message.loop); if (owner !== undefined) storageSweepSupervisor(setup.databaseFile).stop(owner); return; }
@@ -20839,7 +20878,7 @@ export function hostDispatchWorker(port: import("node:worker_threads").MessagePo
     setActiveEngineClient(channel);
     setActiveGitEngineClient(channel);
   }
-  const opened = openStoreNoMigrate(setup.databaseFile);
+  const opened = openStoreNoMigrate(setup.databaseFile, setup.engineActive ? { walCheckpoint: { disabled: true } } : undefined);
   if (!opened.ok) throw new Error(opened.message);
   const store = opened.store;
   if (setup.engineActive) disableNodeAutoCheckpoint(store.handle);
@@ -20863,6 +20902,11 @@ export function hostDispatchWorker(port: import("node:worker_threads").MessagePo
   });
 
   port.on("message", (message: ToDispatchWorker) => {
+    if (message.type === "engine-active") {
+      if (message.active) disableNodeAutoCheckpoint(store.handle);
+      else enableNodeBatchedCheckpoint(store.handle);
+      return;
+    }
     if (message.type === "stopping") {
       stoppingIds.add(message.id);
       return;
@@ -21033,8 +21077,19 @@ type EngineDispatch = {
  * Null only for an in-memory database (tests), which no engine can open: such a watch reconciles and reviews
  * but builds nothing.
  */
-async function startEngineDispatch(context: Context, args: { runner: string; repos: readonly string[]; runFor: number | null; progress: (line: string) => void }): Promise<EngineDispatch | null> {
+async function startEngineDispatch(
+  context: Context,
+  args: { runner: string; repos: readonly string[]; runFor: number | null; progress: (line: string) => void; onEngineAvailability?: (available: boolean) => void },
+): Promise<EngineDispatch | null> {
   if (context.databaseFile === ":memory:") return null;
+  let worker: DispatchWorkerHandle | null = null;
+  const applyEngineOwnership = (available: boolean): void => {
+    if (available) disableNodeAutoCheckpoint(context.store.handle);
+    else enableNodeBatchedCheckpoint(context.store.handle);
+    worker?.setEngineActive(available);
+    setHousekeeperEngineActive(context.databaseFile, available);
+    args.onEngineAvailability?.(available);
+  };
   const engine = await OwnEngine.start({
     dbPath: context.databaseFile,
     stateDir: dirname(context.databaseFile),
@@ -21043,12 +21098,15 @@ async function startEngineDispatch(context: Context, args: { runner: string; rep
     // `up` already emitted any unpatched Node SQLite warning once in the parent process.
     skipSqliteFloorCheck: context.upRole !== undefined,
     onLog: line => args.progress(`engine: ${line}`),
+    onAvailabilityChange: applyEngineOwnership,
   });
   setActiveEngineClient(engine);
   setActiveGitEngineClient(engine);
   disableNodeAutoCheckpoint(context.store.handle);
-  const worker = dispatchOffLoop(context, args.runFor)
-    ? startDispatchWorker({ databaseFile: context.databaseFile, evidenceRoot: context.evidenceRoot, telegramTokenFile: context.telegramTokenFile, engineActive: true, engine }, args.progress)
+  setHousekeeperEngineActive(context.databaseFile, true);
+  args.onEngineAvailability?.(true);
+  worker = dispatchOffLoop(context, args.runFor)
+    ? startDispatchWorker({ databaseFile: context.databaseFile, evidenceRoot: context.evidenceRoot, telegramTokenFile: context.telegramTokenFile, engineActive: engine.isAvailable(), engine }, args.progress)
     : null;
   const coordinator = new DispatchCoordinator({ runner: args.runner, engine, store: context.store, worker });
   return {
@@ -21068,6 +21126,7 @@ async function startEngineDispatch(context: Context, args: { runner: string; rep
       setActiveEngineClient(null);
       setActiveGitEngineClient(null);
       await engine.stop();
+      applyEngineOwnership(false);
     },
   };
 }

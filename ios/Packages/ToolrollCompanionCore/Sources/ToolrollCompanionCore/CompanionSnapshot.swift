@@ -58,6 +58,9 @@ public struct CompanionSnapshot: Codable, Equatable, Sendable {
     public var lists: ListPreferences?
     /// Work views by their server name (`needs-you`, `all`, …), page 1 and anything loaded after it.
     public var inbox: [String: InboxPage]
+    /// Per-list freshness timestamps for each cached inbox view (`needs-you`, `all`, …); never advanced by unrelated
+    /// task/diff/fleet reads. Optional for backward compatibility with existing v1 snapshots on disk.
+    public var inboxSavedAt: [String: Date]?
     public var tasks: [String: TaskEntry]
     /// Next-up column digest for the optional Roadmap Next-up widget (scrubbed with the snapshot on unpair).
     public var roadmapNextUp: RoadmapNextUpSnapshot?
@@ -67,7 +70,8 @@ public struct CompanionSnapshot: Codable, Equatable, Sendable {
 
     public init(
         machineId: String, deviceId: String, savedAt: Date, workspaceLabel: String, consoleUrl: String? = nil,
-        needsCount: Int? = nil, inbox: [String: InboxPage] = [:], tasks: [String: TaskEntry] = [:],
+        needsCount: Int? = nil, inbox: [String: InboxPage] = [:], inboxSavedAt: [String: Date]? = nil,
+        tasks: [String: TaskEntry] = [:],
         roadmapNextUp: RoadmapNextUpSnapshot? = nil, update: UpdateStatus? = nil, updateSeenAt: Date? = nil
     ) {
         self.v = Self.version
@@ -78,10 +82,34 @@ public struct CompanionSnapshot: Codable, Equatable, Sendable {
         self.consoleUrl = consoleUrl
         self.needsCount = needsCount
         self.inbox = inbox
+        self.inboxSavedAt = inboxSavedAt
         self.tasks = tasks
         self.roadmapNextUp = roadmapNextUp
         self.update = update
         self.updateSeenAt = updateSeenAt
+    }
+
+    /// Returns the freshness timestamp for one inbox list (`WorkView`), falling back to `savedAt` only for legacy
+    /// snapshots that predate per-list `inboxSavedAt`.
+    public func updatedAt(for view: WorkView) -> Date? {
+        guard inbox[view.rawValue] != nil else { return nil }
+        return inboxSavedAt?[view.rawValue] ?? savedAt
+    }
+
+    /// Computes combined freshness for the Threads screen from the Direct Chat list timestamp and the `.all` inbox
+    /// list timestamp (never global `lastUpdated`).
+    public static func threadsUpdatedAt(
+        hasDirect: Bool,
+        directListSavedAt: Date?,
+        hasInbox: Bool,
+        inboxUpdatedAt: Date?
+    ) -> Date? {
+        switch (hasDirect ? directListSavedAt : nil, hasInbox ? inboxUpdatedAt : nil) {
+        case let (directDate?, inboxDate?): return min(directDate, inboxDate)
+        case let (directDate?, nil): return directDate
+        case let (nil, inboxDate?): return inboxDate
+        case (nil, nil): return directListSavedAt ?? inboxUpdatedAt
+        }
     }
 
     /// Keeps the newest `maxTasks` opened tasks.

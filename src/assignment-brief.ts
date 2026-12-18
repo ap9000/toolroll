@@ -88,33 +88,79 @@ export function assignmentCatchUp(store: Store, now: Date, access: AssignmentAcc
       const priority = (state: AssignmentSnapshot["state"]) => state === "needs-decision" ? 0 : state === "ready-to-check" ? 1 : state === "complete" || state === "cancelled" ? 3 : 2;
       return priority(a.assignmentState) - priority(b.assignmentState) || b.updatedAt.localeCompare(a.updatedAt) || a.rootId.localeCompare(b.rootId);
     });
-    for (const item of ranked) {
-      if (result.assignments.length >= limit) { result.omissions.assignments++; continue; }
-      // Read only the chosen rows. No family hydration, artifact bytes, native
-      // process census, or repository probing belongs in a catch-up summary.
-      const goal = store.handle.prepare('SELECT substr(goal,1,1601) AS goal FROM task_scope WHERE task_id=?').get(item.activeTaskId)?.["goal"];
-      const saved = item.resultRunId === null ? undefined : store.handle.prepare(`SELECT substr(r.handoff,1,1601) AS handoff
-        FROM run r JOIN task_ref t ON t.id=r.task_ref
-        WHERE r.id=? AND t.backend='built-in' AND t.external_id=? AND t.repo IS ?`)
-        .get(item.resultRunId, item.resultTaskId, item.repo);
-      const decisions = store.handle.prepare(`WITH RECURSIVE family(id,external_id,depth) AS (
-          SELECT id,external_id,0 FROM task_ref WHERE backend='built-in' AND external_id=? AND repo IS ?
-          UNION ALL SELECT t.id,t.external_id,f.depth+1 FROM task_ref t JOIN family f ON t.revision_of=f.external_id
+    const chosen = ranked.slice(0, limit);
+    result.omissions.assignments += Math.max(0, ranked.length - limit);
+    // Batch the chosen assignments' scope goals, result handoffs, and family decisions instead of querying per item.
+    // No family hydration, artifact bytes, native process census, or repository probing belongs in a catch-up summary.
+    const goalByTask = new Map<string, string>();
+    const handoffByKey = new Map<string, string>();
+    const decisionsByRoot = new Map<string, { rows: Record<string, unknown>[]; total: number }>();
+    if (chosen.length > 0) {
+      const taskIds = [...new Set(chosen.map(item => item.activeTaskId))];
+      for (const row of store.handle.prepare("SELECT task_id, substr(goal,1,1601) AS goal FROM task_scope WHERE task_id IN (SELECT value FROM json_each(?))").all(JSON.stringify(taskIds))) {
+        if (row["goal"] != null) goalByTask.set(String(row["task_id"]), String(row["goal"]));
+      }
+      const runIds = [...new Set(chosen.map(item => item.resultRunId).filter((id): id is number => id !== null))];
+      if (runIds.length > 0) {
+        for (const row of store.handle.prepare(`SELECT r.id, t.external_id, t.repo, substr(r.handoff,1,1601) AS handoff
+          FROM json_each(?) s CROSS JOIN run r CROSS JOIN task_ref t
+          WHERE r.id=s.value AND t.id=r.task_ref AND t.backend='built-in'`).all(JSON.stringify(runIds))) {
+          if (row["handoff"] != null) {
+            handoffByKey.set(JSON.stringify([Number(row["id"]), String(row["external_id"]), row["repo"] ?? null]), String(row["handoff"]));
+          }
+        }
+      }
+      const rootInputs = [...new Map(chosen.map(item => {
+        const k = JSON.stringify([item.rootId, item.repo]);
+        return [k, { k, rootId: item.rootId, repo: item.repo }] as const;
+      })).values()];
+      // Drive both base and recursive joins from the small seed/family sets (CROSS JOIN fixes join order) so SQLite
+      // uses the unique (backend, external_id) lookup and work_family_parent(backend, revision_of, repo) instead of
+      // scanning task_ref(backend=?).
+      const decisionRows = store.handle.prepare(`WITH RECURSIVE seeds(k, root_id, repo) AS (
+          SELECT json_extract(value, '$.k'), json_extract(value, '$.rootId'), json_extract(value, '$.repo')
+          FROM json_each(?)
+        ), family(k, id, external_id, repo, depth) AS (
+          SELECT s.k, t.id, t.external_id, s.repo, 0
+          FROM seeds s CROSS JOIN task_ref t
+          WHERE t.backend='built-in' AND t.external_id=s.root_id AND t.repo IS s.repo
+          UNION ALL
+          SELECT f.k, t.id, t.external_id, f.repo, f.depth+1
+          FROM family f CROSS JOIN task_ref t
           JOIN artifact a ON a.id=t.revision_brief_artifact AND a.kind='revision-brief'
           JOIN run source ON source.id=a.run AND source.task_ref=f.id
-          WHERE t.backend='built-in' AND t.repo IS ? AND f.depth<63
-        ) SELECT d.id,d.run,substr(d.question,1,961) AS question,d.state,d.deadline,substr(d.choice,1,321) AS choice,COUNT(*) OVER() AS total
-          FROM decision d JOIN run r ON r.id=d.run WHERE r.task_ref IN (SELECT id FROM family)
-          ORDER BY (d.answered_at IS NULL) DESC,d.id DESC LIMIT 3`).all(item.rootId, item.repo, item.repo);
-      const count = Number(decisions[0]?.["total"] ?? 0);
+          WHERE t.revision_of=f.external_id AND t.backend='built-in' AND t.repo IS f.repo AND f.depth<63
+        ), matched AS (
+          SELECT DISTINCT f.k, d.id, d.run, substr(d.question,1,961) AS question, d.state, d.deadline, substr(d.choice,1,321) AS choice, d.answered_at
+          FROM decision d JOIN run r ON r.id=d.run JOIN family f ON f.id=r.task_ref
+        ), ranked AS (
+          SELECT k, id, run, question, state, deadline, choice,
+            ROW_NUMBER() OVER (PARTITION BY k ORDER BY (answered_at IS NULL) DESC, id DESC) AS rn,
+            COUNT(*) OVER (PARTITION BY k) AS total
+          FROM matched
+        ) SELECT k, id, run, question, state, deadline, choice, total
+          FROM ranked WHERE rn <= 3 ORDER BY k, rn`).all(JSON.stringify(rootInputs));
+      for (const row of decisionRows) {
+        const k = String(row["k"]);
+        let bucket = decisionsByRoot.get(k);
+        if (bucket === undefined) { bucket = { rows: [], total: Number(row["total"] ?? 0) }; decisionsByRoot.set(k, bucket); }
+        bucket.rows.push(row);
+      }
+    }
+    for (const item of chosen) {
+      const goal = goalByTask.get(item.activeTaskId);
+      const handoff = item.resultRunId === null ? undefined : handoffByKey.get(JSON.stringify([item.resultRunId, item.resultTaskId, item.repo]));
+      const decisionBucket = decisionsByRoot.get(JSON.stringify([item.rootId, item.repo]));
+      const decisions = decisionBucket?.rows ?? [];
+      const count = decisionBucket?.total ?? 0;
       const attention = [item.familyProblem,
         item.earlierActiveCount > 0 ? `${item.earlierActiveCount} earlier version${item.earlierActiveCount === 1 ? " has" : "s have"} unfinished work.` : null,
       ].filter((one): one is string => one !== null);
       const entry: AssignmentCatchUp["assignments"][number] = {
         rootId: item.rootId, taskId: item.activeTaskId, repo: item.repo, title: text(item.title, 120), state: item.assignmentState,
-        detail: text(item.status.detail, 240), goal: goal == null ? null : text(String(goal), 400), updatedAt: item.updatedAt,
+        detail: text(item.status.detail, 240), goal: goal == null ? null : text(goal, 400), updatedAt: item.updatedAt,
         runId: item.liveRunId ?? item.unfinishedRunId ?? item.resultRunId, resultRunId: item.resultRunId,
-        outcome: saved?.["handoff"] == null ? null : text(String(saved["handoff"]), 400),
+        outcome: handoff == null ? null : text(handoff, 400),
         checks: item.resultRunId === null ? null : { status: "not-read", exitCode: null, detail: "Saved checks were not revalidated. Use assignment show to inspect them." },
         nextAction: item.primaryAction, nextHref: browserWorkActionHref(item), attention: attention.slice(0, 3).map(one => text(one, 160)),
         decisions: decisions.map(row => ({ id: Number(row["id"]), runId: Number(row["run"]), question: text(String(row["question"]), 240), state: String(row["state"]),
@@ -128,9 +174,9 @@ export function assignmentCatchUp(store: Store, now: Date, access: AssignmentAcc
     // A project with settled decisions but no saved instructions yet still has knowledge to bring.
     const known = store.handle.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='project_decision'").get() === undefined ? "SELECT repo FROM project_knowledge"
       : "SELECT repo FROM project_knowledge UNION SELECT repo FROM project_decision WHERE status='active'";
-    const projectRows = store.handle.prepare(`SELECT repo FROM (${known}) WHERE ? = 1 OR repo IN (SELECT value FROM json_each(?)) ORDER BY repo LIMIT 9`)
+    const projectRows = store.handle.prepare(`SELECT repo, COUNT(*) OVER() AS total FROM (${known}) WHERE ? = 1 OR repo IN (SELECT value FROM json_each(?)) ORDER BY repo LIMIT 9`)
       .all(repos === null ? 1 : 0, JSON.stringify(repos ?? []));
-    const projectCount = Number(store.handle.prepare(`SELECT COUNT(*) AS n FROM (${known}) WHERE ? = 1 OR repo IN (SELECT value FROM json_each(?))`).get(repos === null ? 1 : 0, JSON.stringify(repos ?? []))?.["n"] ?? 0);
+    const projectCount = Number(projectRows[0]?.["total"] ?? 0);
     result.omissions.projects = Math.max(0, projectCount - 8);
     for (const project of projectRows.slice(0, 8)) {
       const repo = String(project["repo"]);

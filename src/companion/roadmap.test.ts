@@ -546,6 +546,8 @@ describe("companion roadmap.v1 RPCs and live events", () => {
         chatScopeOf: () => ({ kind: "global" }),
         liveTurns: new Map(),
         team: {} as never,
+        // /live folds the project-identity generation into each device's scope tag.
+        identities: { generation: () => 0 },
       } as unknown as ServerRuntime,
       {
         bus,
@@ -728,6 +730,8 @@ describe("companion roadmap.v1 RPCs and live events", () => {
         chatScopeOf: () => ({ kind: "global" }),
         liveTurns: new Map(),
         team: {} as never,
+        // /live folds the project-identity generation into each device's scope tag.
+        identities: { generation: () => 0 },
       } as unknown as ServerRuntime,
       {
         bus,
@@ -761,6 +765,8 @@ describe("companion roadmap.v1 RPCs and live events", () => {
         chatScopeOf: () => ({ kind: "global" }),
         liveTurns: new Map(),
         team: {} as never,
+        // /live folds the project-identity generation into each device's scope tag.
+        identities: { generation: () => 0 },
       } as unknown as ServerRuntime,
       {
         bus,

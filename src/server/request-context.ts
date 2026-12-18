@@ -75,6 +75,8 @@ export type RequestFacts = {
   reconnect?: import("./mutation-key.js").Reconnect | null;
   /** Project limit carried by a scoped API token (`Principal.projects`): null = all of the account's projects, string[] = narrowed set. */
   tokenProjects?: readonly string[] | null;
+  /** Oldest workspace revision (`v1:<n>`) backing this GET response, embedded on `BrowserWorkspace.liveRevision` for `/live` anchor continuity. */
+  liveRevision?: string;
 };
 
 /**

@@ -83,6 +83,43 @@ export function witnessLocator(sql: string): WitnessLocator | null {
 }
 const BUMP = `INSERT INTO service_cursor(key,value,updated_at) VALUES ('${KEY}',1,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
   ON CONFLICT(key) DO UPDATE SET value=service_cursor.value+1,updated_at=excluded.updated_at`;
+const BUMP_RETURNING = `${BUMP} RETURNING value`;
+const WORKSPACE_WRITE_LOG = Symbol('toolroll.workspaceWriteLog');
+const WRITE_LOG_MAX = 256;
+const TASK_STATE_COLS: ReadonlySet<string> = new Set(['state', 'updated_at']);
+
+/** Parse a `v1:<n>` workspace revision string into its integer counter, or null when absent/malformed. */
+export function parseWorkspaceRevision(revision: string | null | undefined): number | null {
+  if (typeof revision !== 'string') return null;
+  const match = /^v1:(\d+)$/.exec(revision);
+  if (match === null) return null;
+  const value = Number(match[1]);
+  return Number.isSafeInteger(value) && value >= 0 ? value : null;
+}
+
+/**
+ * Per-commit written table sets for every revision in `(afterRev, throughRev]`,
+ * or null if any revision in that range was written outside this connection, touched placement/scripts,
+ * or fell off the in-memory ring buffer. Cache metadata only; never grants access.
+ */
+export function workspaceCommitTables(db: Database, afterRev: number, throughRev: number): readonly ReadonlySet<string>[] | null {
+  const reader = (db as unknown as Record<symbol, unknown>)[WORKSPACE_WRITE_LOG];
+  if (typeof reader !== 'function') return null;
+  return (reader as (after: number, through: number) => readonly ReadonlySet<string>[] | null)(afterRev, throughRev);
+}
+
+/**
+ * Exact union of tables written in-process across every revision in `(afterRev, throughRev]`,
+ * or null if any revision in that range was written outside this connection, touched placement/scripts,
+ * or fell off the in-memory ring buffer. Cache metadata only; never grants access.
+ */
+export function workspaceWrittenTables(db: Database, afterRev: number, throughRev: number): ReadonlySet<string> | null {
+  const commits = workspaceCommitTables(db, afterRev, throughRev);
+  if (commits === null) return null;
+  const out = new Set<string>();
+  for (const commit of commits) for (const table of commit) out.add(table);
+  return out;
+}
 /** The service_cursor row a write that may move a task between projects also moves: a task's own placement or family
  * (task_ref), a project, or a write the reader can't place ('': a script). A reader limited to some projects may take a
  * snapshot one workspace revision behind only while this one stands still (work-snapshots.ts): a task moved out of
@@ -158,55 +195,107 @@ export function statementEffect(sql: string): Effect {
   return { kind: 'write', table: target.table, quiet: columns !== null && columns.every(column => quietColumns.includes(column)) };
 }
 
+function writeLogTag(sql: string, effect: Effect): string {
+  if (effect.kind !== 'write') return '';
+  if (effect.table !== 'task') return effect.table;
+  const text = sql.replace(/^(?:\s|--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)+/, '');
+  const body = /^WITH\b/i.test(text) ? text.replace(/^WITH\b[\s\S]*?(?=\b(?:INSERT|REPLACE|UPDATE|DELETE)\b)/i, '') : text;
+  const update = /^UPDATE(?:\s+OR\s+\w+)?\s+/i.exec(body);
+  if (update === null) return 'task';
+  const target = tableAt(body.slice(update[0].length));
+  const columns = target === null ? null : assigned(target.rest);
+  return columns !== null && columns.length > 0 && columns.every(col => TASK_STATE_COLS.has(col)) ? 'task' : 'task:meta';
+}
+
 /** Wrap one connection so each committed meaningful write moves the workspace revision exactly once. Native
  * extensions (scalar functions, isTransaction) pass through; a test spy on prepare/exec replaces only the facade's. */
 export function trackWorkspaceWrites(db: Database): Database {
-  const effects = new Map<string, Effect>();
-  const effectOf = (sql: string): Effect => {
-    let effect = effects.get(sql);
-    if (effect === undefined) {
-      effect = statementEffect(sql);
+  const effects = new Map<string, { effect: Effect; tag: string }>();
+  const effectOf = (sql: string): { effect: Effect; tag: string } => {
+    let entry = effects.get(sql);
+    if (entry === undefined) {
+      const effect = statementEffect(sql);
+      entry = { effect, tag: writeLogTag(sql, effect) };
       if (effects.size >= 2048) effects.clear();
-      effects.set(sql, effect);
+      effects.set(sql, entry);
     }
-    return effect;
+    return entry;
   };
   // `placed`: the transaction's meaningful writes include one that may move a task between projects (PLACEMENT).
   let open = false, dirty = false, placed = false, bySavepoint = false;
-  let savepoints: { name: string; dirty: boolean; placed: boolean }[] = [];
+  let tables = new Set<string>();
+  let savepoints: { name: string; dirty: boolean; placed: boolean; tables: Set<string> }[] = [];
+  const written = new Map<number, ReadonlySet<string>>();
+  const recordCommit = (rev: number, txTables: ReadonlySet<string>): void => {
+    if (txTables.size === 0 || txTables.has('')) return;
+    if (written.size >= WRITE_LOG_MAX) written.delete(written.keys().next().value!);
+    written.set(rev, new Set(txTables));
+  };
   const native = db as Database & { isTransaction?: unknown };
   const inTransaction = (): boolean => typeof native.isTransaction === 'boolean' ? native.isTransaction : open;
   let totals: Statement | null = null;
+  let bumpReturning: Statement | null = null;
   const total = (): number => Number((totals ??= db.prepare('SELECT total_changes() AS n')).get()?.['n'] ?? 0);
-  const bump = (placement = placed): void => {
-    try { db.exec(placement ? `${BUMP};${PLACEMENT_BUMP}` : BUMP); } catch { /* a file without the cursor (an old shape opened bare) has no revision to move */ }
+  const bump = (placement = placed): number | null => {
+    if (placement) {
+      try { db.exec(`${BUMP};${PLACEMENT_BUMP}`); } catch { /* a file without the cursor (an old shape opened bare) has no revision to move */ }
+      return null;
+    }
+    try {
+      const row = (bumpReturning ??= db.prepare(BUMP_RETURNING)).get();
+      const value = Number(row?.['value']);
+      return Number.isSafeInteger(value) ? value : null;
+    } catch {
+      try { db.exec(BUMP); } catch { /* a file without the cursor (an old shape opened bare) has no revision to move */ }
+      return null;
+    }
   };
-  const reset = (): void => { open = false; dirty = false; placed = false; bySavepoint = false; savepoints = []; };
+  const reset = (): void => { open = false; dirty = false; placed = false; bySavepoint = false; tables = new Set(); savepoints = []; };
   /** A meaningful write changed a row: its transaction's commit moves the revision, or this autocommit does now.
    * `table`: the table written ('' unknown), which also moves the placement revision when it is one of PLACEMENT. */
-  const wrote = (table = ''): void => {
+  const wrote = (table = '', tag = table): void => {
     const placement = table === '' || PLACEMENT.has(table);
-    if (inTransaction()) { dirty = true; placed ||= placement; } else bump(placement);
+    if (inTransaction()) { dirty = true; placed ||= placement; tables.add(tag); }
+    else {
+      const rev = bump(placement);
+      if (rev !== null && tag !== '') recordCommit(rev, new Set([tag]));
+    }
   };
   const control = (effect: Effect, run: () => void): void => {
     switch (effect.kind) {
       case 'begin': run(); reset(); open = true; return;
-      case 'commit': if (dirty) { bump(); dirty = false; placed = false; } run(); reset(); return;
+      case 'commit': {
+        let bumped: number | null = null;
+        const snapshot = dirty ? new Set(tables) : null;
+        if (dirty) { bumped = bump(); dirty = false; placed = false; tables = new Set(); }
+        run();
+        if (bumped !== null && snapshot !== null) recordCommit(bumped, snapshot);
+        reset();
+        return;
+      }
       case 'rollback': try { run(); } finally { reset(); } return;
       case 'savepoint':
         if (!inTransaction()) { reset(); bySavepoint = true; }
-        run(); open = true; savepoints.push({ name: effect.name, dirty, placed }); return;
+        run(); open = true; savepoints.push({ name: effect.name, dirty, placed, tables: new Set(tables) }); return;
       case 'rollback-to': {
         run();
         const at = savepoints.map(one => one.name).lastIndexOf(effect.name);
-        if (at >= 0) { dirty = savepoints[at]!.dirty; placed = savepoints[at]!.placed; savepoints.length = at + 1; }
+        if (at >= 0) {
+          dirty = savepoints[at]!.dirty;
+          placed = savepoints[at]!.placed;
+          tables = new Set(savepoints[at]!.tables);
+          savepoints.length = at + 1;
+        }
         return;
       }
       case 'release': {
         const at = savepoints.map(one => one.name).lastIndexOf(effect.name);
         // Releasing the savepoint that began the transaction commits it.
-        if (at === 0 && bySavepoint && dirty) { bump(); dirty = false; placed = false; }
+        let bumped: number | null = null;
+        const snapshot = at === 0 && bySavepoint && dirty ? new Set(tables) : null;
+        if (snapshot !== null) { bumped = bump(); dirty = false; placed = false; tables = new Set(); }
         run();
+        if (bumped !== null && snapshot !== null) recordCommit(bumped, snapshot);
         if (at >= 0) savepoints.length = at;
         if (!inTransaction()) reset();
         return;
@@ -241,7 +330,7 @@ export function trackWorkspaceWrites(db: Database): Database {
     let locator = locators.get(sql);
     if (locator === undefined) { locator = witnessLocator(sql); if (locators.size >= 256) locators.clear(); locators.set(sql, locator); }
     const before = locator === null ? null : witnessOf(locator, params);
-    if (locator === null || before === null || !before.facts.startsWith('1:')) return measured({ kind: 'write', table: WITNESS_TABLE, quiet: false }, body);
+    if (locator === null || before === null || !before.facts.startsWith('1:')) return measured({ kind: 'write', table: WITNESS_TABLE, quiet: false }, WITNESS_TABLE, body);
     const changes = total();
     const result = body();
     if (total() === changes) return result;
@@ -263,7 +352,7 @@ export function trackWorkspaceWrites(db: Database): Database {
       throw error;
     }
   };
-  const measured = <T>(effect: Effect, body: () => T): T => {
+  const measured = <T>(effect: Effect, tag: string, body: () => T): T => {
     if (effect.kind !== 'write') return body();
     if (!effect.quiet && (effect.table === '' || PLACEMENT.has(effect.table)) && !inTransaction()) return atomically(body);
     const revival = effect.quiet ? REVIVAL[effect.table] : undefined;
@@ -273,16 +362,28 @@ export function trackWorkspaceWrites(db: Database): Database {
     const changes = total();
     const result = body();
     if (total() === changes) return result;
-    if (!effect.quiet) wrote(effect.table);
+    if (!effect.quiet) wrote(effect.table, tag);
     else if (before !== null) {
       for (const [id, after] of beats()) {
         const was = before.get(id);
-        if (was !== undefined && was.h !== after.h && revival!.revived(was, after)) { wrote(effect.table); break; }
+        if (was !== undefined && was.h !== after.h && revival!.revived(was, after)) { wrote(effect.table, tag); break; }
       }
     }
     return result;
   };
-  const methods: Database = {
+  const readCommitTables = (afterRev: number, throughRev: number): readonly ReadonlySet<string>[] | null => {
+    if (!Number.isSafeInteger(afterRev) || !Number.isSafeInteger(throughRev) || throughRev <= afterRev) return [];
+    if (throughRev - afterRev > WRITE_LOG_MAX) return null;
+    const out: ReadonlySet<string>[] = [];
+    for (let rev = afterRev + 1; rev <= throughRev; rev += 1) {
+      const entry = written.get(rev);
+      if (entry === undefined) return null;
+      out.push(entry);
+    }
+    return out;
+  };
+  const methods: Database & { [WORKSPACE_WRITE_LOG]?: typeof readCommitTables } = {
+    [WORKSPACE_WRITE_LOG]: readCommitTables,
     exec(sql) {
       // A script of several statements (it may open or end its own transaction) is not read statement by statement:
       // any row it changes moves both revisions — at the enclosing transaction's commit when one is open after it, else
@@ -291,25 +392,25 @@ export function trackWorkspaceWrites(db: Database): Database {
         const changes = total();
         db.exec(sql);
         if (total() === changes) return;
-        if (inTransaction()) { dirty = true; placed = true; return; }
+        if (inTransaction()) { dirty = true; placed = true; tables.add(''); return; }
         // A script that only opened a transaction and rolled it back (it never commits or releases) kept nothing.
         // A script may commit part of itself before a ROLLBACK (`UPDATE …; BEGIN; …; ROLLBACK`): any change moves both
         // revisions; a spurious move only costs a refresh.
         bump(true);
         return;
       }
-      const effect = effectOf(sql);
-      if (effect.kind === 'write' || effect.kind === 'none') measured(effect, () => db.exec(sql));
+      const { effect, tag } = effectOf(sql);
+      if (effect.kind === 'write' || effect.kind === 'none') measured(effect, tag, () => db.exec(sql));
       else control(effect, () => db.exec(sql));
     },
     prepare(sql) {
-      const statement = db.prepare(sql), effect = effectOf(sql);
+      const statement = db.prepare(sql), { effect, tag } = effectOf(sql);
       if (effect.kind === 'none') return statement;
-      const run = <T>(body: () => T): T => effect.kind === 'write' ? measured(effect, body) : (control(effect, () => { body(); }), undefined as T);
+      const run = <T>(body: () => T): T => effect.kind === 'write' ? measured(effect, tag, body) : (control(effect, () => { body(); }), undefined as T);
       return passThrough(statement, {
         run: (...params) => effect.kind !== 'write' ? runControl(effect, control, () => statement.run(...params))
           : effect.table === WITNESS_TABLE && !effect.quiet ? witnessWrite(sql, params, () => statement.run(...params))
-          : measured(effect, () => statement.run(...params)),
+          : measured(effect, tag, () => statement.run(...params)),
         get: (...params) => run(() => statement.get(...params)),
         all: (...params) => run(() => statement.all(...params)),
       });

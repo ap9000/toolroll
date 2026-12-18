@@ -30,6 +30,16 @@ public struct DirectChatSummary: Decodable, Identifiable, Sendable {
     public let changed: Int
     public let readOnly: Bool
     public let live: ThreadLive?
+
+    public init(id: String, agent: String, title: String, project: String, changed: Int = 0, readOnly: Bool = false, live: ThreadLive? = nil) {
+        self.id = id
+        self.agent = agent
+        self.title = title
+        self.project = project
+        self.changed = changed
+        self.readOnly = readOnly
+        self.live = live
+    }
 }
 
 public struct DirectTurn: Decodable, Sendable, Identifiable {
@@ -43,6 +53,30 @@ public struct DirectTurn: Decodable, Sendable, Identifiable {
     public let retryable: Bool?
     public let status: String
     public let truncated: Bool
+
+    public init(
+        id: Int,
+        agent: String? = nil,
+        origin: String? = nil,
+        receipt: String? = nil,
+        prompt: String,
+        reply: String,
+        problem: String? = nil,
+        retryable: Bool? = nil,
+        status: String = "completed",
+        truncated: Bool = false
+    ) {
+        self.id = id
+        self.agent = agent
+        self.origin = origin
+        self.receipt = receipt
+        self.prompt = prompt
+        self.reply = reply
+        self.problem = problem
+        self.retryable = retryable
+        self.status = status
+        self.truncated = truncated
+    }
 
     // Older Macs used the problem field for a normal stop. A spending limit is still a problem.
     public var stoppedByUser: Bool {
@@ -62,6 +96,32 @@ public struct DirectSnapshot: Decodable, Sendable {
     public let holdReason: String?
     public let earlier: Bool
     public let turns: [DirectTurn]
+
+    public init(
+        chat: DirectChatSummary,
+        version: String,
+        running: Bool = false,
+        stopping: Bool = false,
+        activity: String? = nil,
+        waitingOrigin: String? = nil,
+        waiting: String? = nil,
+        held: Bool = false,
+        holdReason: String? = nil,
+        earlier: Bool = false,
+        turns: [DirectTurn]
+    ) {
+        self.chat = chat
+        self.version = version
+        self.running = running
+        self.stopping = stopping
+        self.activity = activity
+        self.waitingOrigin = waitingOrigin
+        self.waiting = waiting
+        self.held = held
+        self.holdReason = holdReason
+        self.earlier = earlier
+        self.turns = turns
+    }
 }
 
 public enum DirectRead: Decodable, Sendable {
@@ -88,6 +148,206 @@ public struct DirectDiff: Decodable, Sendable {
 public enum DirectChat {
     public static let liveFeature = "threads.live.v1"
     public static let feature = "chat.direct.v1"
+
+    /// Tracks whether the displayed Direct Chat snapshot came from an authoritative Mac read bound to the exact
+    /// `(pairing, connectionGeneration, readRevision)` currently active on screen.
+    ///
+    /// Cached snapshots render immediately while keeping drafts editable, whereas Send, Retry, and Stop stay disabled
+    /// until an authoritative read confirms the conversation's live state (including any held follow-up). Any reconnect
+    /// (quiet or visible), leaving the conversation, read error, or access change immediately invalidates authority
+    /// until a fresh authoritative read re-establishes it.
+    public struct Authority: Equatable, Sendable {
+        public struct Context: Equatable, Sendable {
+            public let pairing: String
+            public let connectionGeneration: UInt64
+            public let readRevision: UInt64
+
+            public init(pairing: String, connectionGeneration: UInt64, readRevision: UInt64) {
+                self.pairing = pairing
+                self.connectionGeneration = connectionGeneration
+                self.readRevision = readRevision
+            }
+        }
+
+        public struct Grant: Equatable, Sendable {
+            public let context: Context
+            public let version: String?
+
+            public init(context: Context, version: String?) {
+                self.context = context
+                self.version = version
+            }
+        }
+
+        public private(set) var grant: Grant?
+        public private(set) var readRevision: UInt64 = 0
+
+        public init() {}
+
+        /// True only when an unrevoked grant exists AND matches `current` `(pairing, connectionGeneration, readRevision)`.
+        public func isAuthoritative(for current: Context?) -> Bool {
+            guard let grant, let current else { return false }
+            return grant.context == current
+        }
+
+        /// Builds the live binding context for the active pairing and connection generation.
+        public func currentContext(pairing: String?, connectionGeneration: UInt64) -> Context? {
+            guard let pairing, !pairing.isEmpty else { return nil }
+            return Context(pairing: pairing, connectionGeneration: connectionGeneration, readRevision: readRevision)
+        }
+
+        /// Marks the displayed snapshot as cached/unverified and advances `readRevision`.
+        public mutating func showCached() {
+            grant = nil
+            readRevision &+= 1
+        }
+
+        /// Version token to send on `chat.direct.read`: `nil` unless we hold a valid grant for `current`, so any
+        /// cold open, reconnect (quiet or not), or return to the conversation forces a full authoritative snapshot.
+        public func readVersion(pushed: Bool, for current: Context?) -> String? {
+            guard pushed, isAuthoritative(for: current), let version = grant?.version, !version.isEmpty else { return nil }
+            return version
+        }
+
+        /// Records an authoritative `.changed(snapshot)` read ONLY if `captured` still matches `current`
+        /// `(pairing, connectionGeneration, readRevision)` and the snapshot carries a live version (unless demo mode).
+        @discardableResult
+        public mutating func confirm(
+            _ snapshot: DirectSnapshot,
+            captured: Context,
+            current: Context?,
+            allowEmptyVersion: Bool = false
+        ) -> Bool {
+            guard let current, captured == current else {
+                grant = nil
+                return false
+            }
+            guard allowEmptyVersion || !snapshot.version.isEmpty else {
+                grant = nil
+                return false
+            }
+            grant = Grant(context: current, version: snapshot.version.isEmpty ? nil : snapshot.version)
+            return true
+        }
+
+        /// Invalidates authority (disconnect, quiet reconnect, background, leaving conversation, read error, or access
+        /// change) and advances `readRevision` so no earlier in-flight read or pre-unlock dispatch grant can apply.
+        public mutating func invalidate() {
+            grant = nil
+            readRevision &+= 1
+        }
+
+        /// True only when Send, Retry, and Stop may act on this conversation right now.
+        public func canAct(
+            context current: Context?,
+            connected: Bool,
+            active: Bool,
+            busy: Bool,
+            readError: String?,
+            readOnly: Bool
+        ) -> Bool {
+            connected && active && !busy && readError == nil && !readOnly && isAuthoritative(for: current)
+        }
+
+        /// Captures a dispatch grant at tap time, or returns `nil` if the conversation is not authoritative right now.
+        public func dispatchGrant(
+            context current: Context?,
+            connected: Bool,
+            active: Bool,
+            busy: Bool,
+            readError: String?,
+            readOnly: Bool
+        ) -> Grant? {
+            guard canAct(context: current, connected: connected, active: active, busy: busy, readError: readError, readOnly: readOnly) else {
+                return nil
+            }
+            return grant
+        }
+
+        /// Revalidates a dispatch grant immediately before sending an RPC (including after an asynchronous passkey
+        /// unlock or connection retry). Fails closed if pairing, connection generation, read revision, snapshot
+        /// version, active state, or read-only status changed in between.
+        public func admitsDispatch(
+            _ captured: Grant,
+            current: Context?,
+            connected: Bool,
+            active: Bool,
+            readError: String?,
+            readOnly: Bool
+        ) -> Bool {
+            guard connected, active, readError == nil, !readOnly,
+                  let current, let grant,
+                  grant == captured,
+                  captured.context == current
+            else { return false }
+            return true
+        }
+    }
+
+    /// Controls whether a Direct Chat screen may issue automatic reads.
+    ///
+    /// A refusal (`not_found`, `denied`, `not_allowed`, `standing_revoked`, `not_approver`) is terminal for that
+    /// attempt: no automatic re-request runs when access generations, live ticks, refresh ticks, or push state
+    /// change. Automatic reads resume ONLY after an explicit user retry (`requestManualRetry()`) or a genuine access
+    /// change (`noteAccessChanged(currentScope:threadListedByMac:)`).
+    public struct ReadLifecycle: Equatable, Sendable {
+        public private(set) var isRefused = false
+        public private(set) var refusedScope: String?
+        public private(set) var revision: UInt64 = 0
+
+        public init() {}
+
+        /// SwiftUI `.task(id:)` identity for automatic `chat.direct.read` execution, or `nil` while inactive,
+        /// disconnected, or terminally refused. Deliberately omits `directAccessGeneration` so purges never loop.
+        public func taskID(
+            active: Bool,
+            connected: Bool,
+            scope: String?,
+            connectionGeneration: UInt64,
+            liveThreadsTick: Int,
+            refreshTick: Int,
+            pushesThreads: Bool
+        ) -> String? {
+            guard active, connected, !isRefused else { return nil }
+            return "\(scope ?? "")-\(connectionGeneration)-\(revision)-\(liveThreadsTick)-\(refreshTick)-\(pushesThreads)"
+        }
+
+        /// Marks the current attempt terminally refused until explicit retry or genuine access change.
+        public mutating func noteRefusal(scope: String?) {
+            isRefused = true
+            refusedScope = scope
+        }
+
+        /// Explicit user retry (Try again / Retry / pull-to-refresh).
+        public mutating func requestManualRetry() {
+            isRefused = false
+            refusedScope = nil
+            revision &+= 1
+        }
+
+        /// Triggers a normal refresh after a successful local mutation (send/stop). Never overrides a terminal refusal.
+        public mutating func requestRefresh() {
+            guard !isRefused else { return }
+            revision &+= 1
+        }
+
+        /// Clears terminal refusal ONLY on a genuine access change: pairing changed, or a fresh authoritative list
+        /// from the Mac now includes this thread again.
+        public mutating func noteAccessChanged(currentScope: String?, threadListedByMac: Bool) {
+            guard isRefused else { return }
+            if currentScope != refusedScope || threadListedByMac {
+                isRefused = false
+                refusedScope = nil
+                revision &+= 1
+            }
+        }
+
+        /// Records an authoritative read succeeding.
+        public mutating func noteAuthorizedRead() {
+            isRefused = false
+            refusedScope = nil
+        }
+    }
 
     /// A navigation choice supersedes any start still waiting for the Mac.
     public struct Selection {

@@ -148,6 +148,31 @@ public final class MacSessions {
         return session
     }
 
+    /// Revalidates that an already-connected `session` and its verified `live` connect result may still be promoted and
+    /// adopted on screen right now (called immediately *after* the final suspension on `liveSession`).
+    public func canPromote(
+        ticket: Ticket?,
+        session: MacSession,
+        live: CompanionConnectResult,
+        expectedRecord: PairedWorkspaceRecord,
+        currentRecord: PairedWorkspaceRecord?,
+        storedRecord: PairedWorkspaceRecord?,
+        startedEpoch: Int,
+        currentEpoch: Int,
+        startedConnectEpoch: Int,
+        currentConnectEpoch: Int
+    ) -> Bool {
+        guard current(ticket) === session,
+              startedEpoch == currentEpoch,
+              startedConnectEpoch == currentConnectEpoch,
+              let currentRecord,
+              currentRecord == expectedRecord,
+              storedRecord == currentRecord,
+              CompanionMacPin(record: live.record) == session.pin
+        else { return false }
+        return true
+    }
+
     /// Sends `session`'s owed lock over that session (never another's). `send` answers whether the Mac confirmed the
     /// lock (`PasskeyLockResponse.confirmsLocked`). The debt clears only on that confirmation, and only for the obligation
     /// the lock was sent for: any error (a refusal such as too_many_streams, a closed connection, an unknown outcome)
@@ -261,6 +286,21 @@ public final class CompanionPairingTombstones: @unchecked Sendable {
     }
 
     public func isBuried(_ key: String) -> Bool { lock.withLock { buried.contains(key) } }
+}
+
+/// Decides what foreground resume should do based on the client's actual socket state rather than a potentially stale
+/// UI `.connected` flag left over after background grace closed the socket.
+public enum CompanionForegroundReconnectDecision: Equatable, Sendable {
+    case checkAlive
+    case promoteConnected
+    case reconnect(resetConnectedState: Bool)
+
+    public static func decide(clientConnected: Bool, appReportsConnected: Bool) -> Self {
+        if clientConnected {
+            return appReportsConnected ? .checkAlive : .promoteConnected
+        }
+        return .reconnect(resetConnectedState: appReportsConnected)
+    }
 }
 
 /// An approval (or any act that may open an approvals window) run on one Mac: if the person left the app or that Mac

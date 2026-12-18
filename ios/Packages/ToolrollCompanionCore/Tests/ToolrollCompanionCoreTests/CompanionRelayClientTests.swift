@@ -547,3 +547,136 @@ func chatWatchReattach() async throws {
     do { _ = try await last.next(); Issue.record("expected a dropped socket") } catch {}
     #expect(await !h.client.isConnected)
 }
+
+@Test("connectInBackground returns immediately when the Mac host is asleep and transitions to offline without blocking")
+func backgroundReconnectNonBlockingWhenMacAsleep() async throws {
+    let clock = ManualClock()
+    let h = try Harness(timing: .init(connect: .seconds(15), call: .seconds(5), ping: .seconds(60)), clock: clock)
+    h.box.setMode(.hosted, .stallBeforeReply)
+    let record = await h.mac.record(paths: [hostedRelay])
+    let states = StateLog()
+    await h.client.setReconnectStateHandler { states.add($0) }
+    let outcome = Flag<Result<CompanionConnectResult, Error>?>(nil)
+
+    let wall = ContinuousClock()
+    let returnElapsed = await wall.measure {
+        await h.client.connectInBackground(
+            record: record,
+            devicePsk: h.mac.devicePsk,
+            phoneNoisePriv: X25519KeyPair.generate().privateKey,
+            deviceRelayPriv: Curve25519.Signing.PrivateKey().rawRepresentation
+        ) { result in
+            outcome.set(result)
+        }
+    }
+    let returnMs = Double(returnElapsed.components.seconds) * 1_000.0 + Double(returnElapsed.components.attoseconds) / 1e15
+    print(String(format: "[ReconnectBench] connectInBackground return latency while Mac asleep: %.3fms", returnMs))
+    #expect(returnMs < 100.0)
+
+    try await waitUntil("background dial enters connecting state and opens socket") {
+        await h.client.reconnectState == .connecting && h.box.sockets.count == 1 && clock.pending > 0
+    }
+    // Advance past the 15 s connect deadline: transitions calmly to offline without throwing to the caller.
+    clock.advance(by: .seconds(16))
+    try await waitUntil("background dial settles to offline") {
+        if case .offline = await h.client.reconnectState, outcome.value != nil { return true }
+        return false
+    }
+    #expect(states.all.contains(.connecting))
+    #expect(await h.client.isConnected == false)
+}
+
+@Test("Concurrent connectInBackground calls coalesce onto one handshake and replay updates in the background")
+func backgroundReconnectCoalescesAndReplays() async throws {
+    let h = try Harness()
+    let record = await h.mac.record(paths: [hostedRelay])
+    let replayGate = Signal()
+    let replayStarted = Signal()
+    let replayCount = Flag(0)
+    await h.client.setReconnectReplayHandler { _ in
+        replayCount.set(replayCount.value + 1)
+        await replayStarted.fire()
+        await replayGate.wait()
+    }
+
+    let waiter1 = Flag(false)
+    let waiter2 = Flag(false)
+    let psk = h.mac.devicePsk
+    let noisePriv = X25519KeyPair.generate().privateKey
+    let relayPriv = Curve25519.Signing.PrivateKey().rawRepresentation
+
+    await h.client.connectInBackground(record: record, devicePsk: psk, phoneNoisePriv: noisePriv, deviceRelayPriv: relayPriv) { result in
+        if case .success = result { waiter1.set(true) }
+    }
+    await h.client.connectInBackground(record: record, devicePsk: psk, phoneNoisePriv: noisePriv, deviceRelayPriv: relayPriv) { result in
+        if case .success = result { waiter2.set(true) }
+    }
+
+    // Waiters complete even while background replay is still blocked on `replayGate`.
+    try await waitUntil("both coalesced waiters succeeded without waiting on replay") {
+        let state = await h.client.reconnectState
+        return waiter1.value && waiter2.value && state == .connected
+    }
+    try await waitUntil("background replay started off the critical path") { await replayStarted.isFired }
+    #expect(h.box.sockets.count == 1)
+    #expect(replayCount.value == 1)
+    await replayGate.fire()
+}
+
+@Test("disconnect cancels an in-flight background dial and prevents stale replay")
+func backgroundReconnectDisconnectCancels() async throws {
+    let clock = ManualClock()
+    let h = try Harness(timing: .init(connect: .seconds(15), call: .seconds(5), ping: .seconds(60)), clock: clock)
+    h.box.setMode(.hosted, .stallBeforeReply)
+    let record = await h.mac.record(paths: [hostedRelay])
+    let replayCalled = Flag(false)
+    let closedSeen = Flag(false)
+    await h.client.setReconnectReplayHandler { _ in replayCalled.set(true) }
+
+    await h.client.connectInBackground(
+        record: record,
+        devicePsk: h.mac.devicePsk,
+        phoneNoisePriv: X25519KeyPair.generate().privateKey,
+        deviceRelayPriv: Curve25519.Signing.PrivateKey().rawRepresentation
+    ) { result in
+        if case .failure(let error) = result, error as? CompanionConnectionError == .closed {
+            closedSeen.set(true)
+        }
+    }
+
+    try await waitUntil("dial started") { h.box.sockets.count == 1 }
+    await h.client.disconnect()
+    try await waitUntil("cancelled waiter notified with closed") { closedSeen.value }
+    #expect(await h.client.reconnectState == .idle)
+    #expect(replayCalled.value == false)
+}
+
+@Test("Terminal refusal during background reconnect sets terminal state and skips replay")
+func backgroundReconnectTerminalRefusalSkipsReplay() async throws {
+    let h = try Harness()
+    h.box.setMode(.hosted, .relayRefusal(CompanionRelayRefusal(status: 403, code: "device_revoked")))
+    let record = await h.mac.record(paths: [hostedRelay])
+    let replayCalled = Flag(false)
+    let outcome = Flag<Result<CompanionConnectResult, Error>?>(nil)
+    await h.client.setReconnectReplayHandler { _ in replayCalled.set(true) }
+
+    await h.client.connectInBackground(
+        record: record,
+        devicePsk: h.mac.devicePsk,
+        phoneNoisePriv: X25519KeyPair.generate().privateKey,
+        deviceRelayPriv: Curve25519.Signing.PrivateKey().rawRepresentation
+    ) { result in
+        outcome.set(result)
+    }
+
+    try await waitUntil("terminal refusal settled") { outcome.value != nil }
+    #expect(await h.client.reconnectState == .terminal(.refused(CompanionStreamZeroCode.deviceRevoked)))
+    #expect(replayCalled.value == false)
+}
+
+private final class StateLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var states: [CompanionReconnectState] = []
+    var all: [CompanionReconnectState] { lock.withLock { states } }
+    func add(_ state: CompanionReconnectState) { lock.withLock { states.append(state) } }
+}

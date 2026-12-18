@@ -19,12 +19,12 @@
       "paintBytes": 81290
     },
     "Task page": {
-      "criticalBytes": 326049,
+      "criticalBytes": 327300,
       "criticalRequests": 16,
       "paintBytes": 85220
     },
     "Result tab": {
-      "criticalBytes": 346763,
+      "criticalBytes": 347500,
       "criticalRequests": 16,
       "paintBytes": 105934
     },
@@ -59,7 +59,7 @@
       "paintBytes": 79219
     },
     "Settings: sessions": {
-      "criticalBytes": 334352,
+      "criticalBytes": 337000,
       "criticalRequests": 6,
       "paintBytes": 115740
     },

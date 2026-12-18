@@ -126,8 +126,12 @@ function crewFor(store: Store, now: Date, job: ListRead | OrderRead, page?: Work
     ? browserCrewFromIndex(page) : browserCrewOf(store, now, lens, { project, evidenceRoot });
   const live = new Map<string, RunActivity>();
   if (result.crew.length > 0) for (const run of store.liveRuns(now)) {
-    const id = store.taskFamilyOf(run.taskId, access.repos, access.includeUnplaced)?.root.id;
-    if (id !== undefined && !live.has(id)) live.set(id, runActivityOf(store, run, now));
+    const allowed = run.repo === null ? access.includeUnplaced : (access.repos === null || access.repos.includes(run.repo));
+    if (!allowed) continue;
+    const family = store.taskFamilyOf(run.taskId, access.repos, access.includeUnplaced);
+    if (family === null || !family.versions.some(v => v.refId === run.taskRef)) continue;
+    const id = family.root.id;
+    if (!live.has(id)) live.set(id, runActivityOf(store, run, now));
   }
   return { ...result, crew: result.crew.map(item => {
     const activity = live.get(item.id);

@@ -71,6 +71,8 @@ export type ChatTurnSpec = {
   tools: { turnId: string; threadId: string; person: string; repo: string } | null;
   untrusted: string[];
   databaseFile: string;
+  /** When true, an external owner (`toolroll-engine`) owns WAL checkpointing; keep Node's checkpointer off. */
+  disableCheckpointer?: boolean;
   stateRoot: string;
   owned: { temp: string; skills: string | null; tools?: string | null };
   notice: string | null;
@@ -95,6 +97,7 @@ export function chatTurnSpecFrom(raw: unknown): ChatTurnSpec | null {
   if (!(home === null || (isRecord(home) && (home["kind"] === "codex" || home["kind"] === "openrouter" || home["kind"] === "pi") && isText(home["dir"]) && isText(home["personHome"])))) return null;
   if (!(tools === null || (isRecord(tools) && isText(tools["turnId"]) && isText(tools["threadId"]) && isText(tools["person"]) && isText(tools["repo"]))) || !isTexts(s["untrusted"])) return null;
   if (!isText(s["databaseFile"]) || !isText(s["stateRoot"])) return null;
+  if (!(s["disableCheckpointer"] === undefined || typeof s["disableCheckpointer"] === "boolean")) return null;
   if (!isRecord(owned) || !isText(owned["temp"]) || !nullOr(owned["skills"], isText) || !(owned["tools"] === undefined || nullOr(owned["tools"], isText)) || !nullOr(s["notice"], isText)) return null;
   return s as unknown as ChatTurnSpec;
 }
@@ -134,10 +137,11 @@ export async function runChatTurn(specPath: string, out: (line: Line) => void = 
   const secrets: Record<string, string> = {};
   for (const name of spec.secretEnv) { const value = process.env[name]; delete process.env[name]; if (value !== undefined && value !== "") secrets[name] = value; }
   const turn = spec, name = NAMES[turn.provider];
+  const storeOpenOpts = turn.disableCheckpointer === true ? { walCheckpoint: { disabled: true } } : undefined;
   // If the host died between spawning this wrapper and saving its pid, save it ourselves before starting anything.
   // Recovery keeps a reserved turn with no process identity occupied until this handoff is resolved.
   if (turn.tools !== null) {
-    const opened = openStoreNoMigrate(turn.databaseFile);
+    const opened = openStoreNoMigrate(turn.databaseFile, storeOpenOpts);
     if (!opened.ok) { out({ kind: "failed", message: "Toolroll couldn't open this turn's process record. Nothing was started." }); return 1; }
     try {
       opened.store.transact(() => {
@@ -261,7 +265,7 @@ export async function runChatTurn(specPath: string, out: (line: Line) => void = 
       if (spawned.pid === undefined || turn.tools === null) throw new Error("the agent has no process record");
       const identity = lookupProcessSpawn(defaultCustodyIO(), spawned.pid);
       if (identity.startIdentity === null || identity.pgid !== identity.pid) throw new Error("the agent's process couldn't be identified");
-      const opened = openStoreNoMigrate(turn.databaseFile);
+      const opened = openStoreNoMigrate(turn.databaseFile, storeOpenOpts);
       if (!opened.ok) throw new Error("the agent's process record couldn't be opened");
       try {
         const wrote = opened.store.handle.prepare("UPDATE direct_chat_custody SET agent_pid = ?, agent_pgid = ?, agent_start = ? WHERE turn_id = ? AND agent_pid IS NULL AND settled_at IS NULL")

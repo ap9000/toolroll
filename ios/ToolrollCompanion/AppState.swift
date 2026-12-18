@@ -29,6 +29,8 @@ struct Loadable<Value: Equatable>: Equatable {
 struct CompanionCache {
     var lists = ListPreferences()
     var inbox: [WorkView: Loadable<InboxPage>] = [:]
+    /// Last successful refresh timestamp per inbox view (`WorkView`), never advanced by unrelated task/diff/fleet reads.
+    var inboxUpdatedAt: [WorkView: Date] = [:]
     var needsCount: Int?
     var rows: [String: WorkRow] = [:]
     var steps: [String: Loadable<StepCards>] = [:]
@@ -124,6 +126,9 @@ final class CompanionAppState {
     private(set) var workspaceLabel: String = "Your Mac"
     /// The last time live data was fetched successfully (or when the offline snapshot was saved).
     private(set) var lastUpdated: Date?
+    /// Monotonically incremented whenever the transport disconnects, drops, reconnects (quietly or visibly), adopts a
+    /// session, enters background, or switches pairing/mode. Direct Chat action authority is bound to this generation.
+    private(set) var connectionGeneration: UInt64 = 0
     /// Bumped after a quiet reconnect so visible screens reload.
     private(set) var refreshTick = 0
     /// The room stream (`workspace.events`) is open: screens read on its events and don't poll.
@@ -239,7 +244,10 @@ final class CompanionAppState {
             UserDefaults.standard.set(needsOrder.rawValue, forKey: Self.needsOrderKey)
             guard needsOrder != oldValue else { return }
             // The Mac sorts and pages it: what was loaded in the other order goes, and Needs you reads again from page 1.
-            for view in WorkView.allCases where InboxTicket.ordered(view) { cache.inbox[view] = nil }
+            for view in WorkView.allCases where InboxTicket.ordered(view) {
+                cache.inbox[view] = nil
+                cache.inboxUpdatedAt[view] = nil
+            }
             Task { await loadInbox(.needsYou) }
         }
     }
@@ -248,6 +256,7 @@ final class CompanionAppState {
         didSet {
             guard workProject != oldValue else { return }
             cache.inbox = [:]
+            cache.inboxUpdatedAt = [:]
         }
     }
     /// The projects Work can show one of (`task.projects`); the menu appears with two or more.
@@ -411,6 +420,9 @@ final class CompanionAppState {
         pathMonitor.start(queue: DispatchQueue(label: "dev.toolroll.companion.network-path"))
         leadChat.attach(self)
         CompanionPushCoordinator.shared.attach(self)
+        if !isDemoMode, !isDebugFrozen, connection == .connecting, lockState == .open {
+            startBackgroundReconnect()
+        }
     }
 
     var isDemoMode: Bool { connection == .demo }
@@ -523,6 +535,7 @@ final class CompanionAppState {
     // MARK: Reads for views
 
     func inbox(_ view: WorkView) -> Loadable<InboxPage> { cache.inbox[view] ?? Loadable() }
+    func inboxUpdatedAt(_ view: WorkView) -> Date? { cache.inboxUpdatedAt[view] }
     var needsCount: Int? {
         guard let total = cache.needsCount else { return nil }
         guard let page = cache.inbox[.needsYou]?.value ?? cache.inbox[.all]?.value else { return total }
@@ -557,6 +570,7 @@ final class CompanionAppState {
         cancelPairing()
         cancelRetry()
         epoch += 1
+        connectionGeneration &+= 1
         roadmapGuard.resetSession()
         disconnectAll()
         pairingError = nil
@@ -574,6 +588,7 @@ final class CompanionAppState {
 
     func exitDemoMode() {
         epoch += 1
+        connectionGeneration &+= 1
         roadmapGuard.resetSession()
         demoCache = CompanionCache()
         liveCache = CompanionCache()
@@ -587,7 +602,7 @@ final class CompanionAppState {
         leadChat.macChanged()
         if let record = pairedRecord {
             restoreSnapshot(for: record)
-            Task { await reconnect(quiet: false) }
+            startBackgroundReconnect()
         }
         publishSurfaces()
     }
@@ -624,6 +639,7 @@ final class CompanionAppState {
         for (raw, page) in snapshot.inbox {
             guard let view = WorkView(rawValue: raw) else { continue }
             c.inbox[view] = Loadable(value: page, phase: .loaded)
+            c.inboxUpdatedAt[view] = snapshot.inboxSavedAt?[raw] ?? snapshot.savedAt
             for row in page.rows { c.rows[row.id] = row }
         }
         c.needsCount = snapshot.needsCount
@@ -666,9 +682,16 @@ final class CompanionAppState {
             roadmapNextUp: c.roadmapNextUp, update: lastUpdateStatus, updateSeenAt: lastUpdateSeenAt
         )
         snapshot.lists = c.lists
+        var inboxSavedAt: [String: Date] = [:]
         for (view, loadable) in c.inbox {
-            if let page = loadable.value { snapshot.inbox[view.rawValue] = page }
+            if let page = loadable.value {
+                snapshot.inbox[view.rawValue] = page
+                if let updated = c.inboxUpdatedAt[view] {
+                    inboxSavedAt[view.rawValue] = updated
+                }
+            }
         }
+        snapshot.inboxSavedAt = inboxSavedAt.isEmpty ? nil : inboxSavedAt
         for (task, opened) in c.opened {
             snapshot.tasks[task] = .init(row: c.rows[task], steps: c.steps[task]?.value, diff: c.diffs[task]?.value, openedAt: opened)
         }
@@ -701,6 +724,7 @@ final class CompanionAppState {
             snapshotTask = nil
         }
         snapshots.delete(machineId: mac.record.machineId, deviceId: mac.record.deviceId)
+        CompanionThreadSnapshotStore.standard().delete(machineId: mac.record.machineId, deviceId: mac.record.deviceId)
         CompanionChatBookStore.standard().delete(machineId: mac.record.machineId, deviceId: mac.record.deviceId)
         CompanionDiffDraftStore.standard().delete(machineId: mac.record.machineId, deviceId: mac.record.deviceId)
         CanvasImageCache.standard().delete(scope: mac.scope)
@@ -875,11 +899,13 @@ final class CompanionAppState {
         guard isCurrent(ticket, session) else { return false }
         if let running = connectTask { return await running.value && isCurrent(ticket, session) }
         // Connected already (a background read's session): promote it, applying its verified hello, unless the screen
-        // already shows it connected.
+        // already shows it connected. Revalidate ticket, record, and pin immediately *after* the final suspension.
         if await session.client.isConnected {
-            guard isCurrent(ticket, session) else { return false }
+            let live = await session.client.liveSession
+            guard isCurrent(ticket, session), !isDemoMode, !isTerminal,
+                  let record = pairedRecord, pairings.mac(session.id)?.record == record else { return false }
             if connection != .connected {
-                guard let live = await session.client.liveSession, isCurrent(ticket, session), let record = pairedRecord else { return false }
+                guard let live, CompanionMacPin(record: live.record) == session.pin else { return false }
                 adopt(live, session: session, record: record)
             }
             return true
@@ -889,6 +915,145 @@ final class CompanionAppState {
         let ok = await task.value
         if connectTask == task { connectTask = nil }
         return ok && isCurrent(ticket, session)
+    }
+
+    /// Starts dialing in the background and returns immediately so cold open and foreground resume paint cached
+    /// threads without blocking while the Mac is asleep or offline. Any explicit `reconnect(quiet:)` joins this same
+    /// handshake instead of starting a second dial.
+    func startBackgroundReconnect() {
+        guard !isDebugFrozen, !isDemoMode, !isTerminal, isActive, pairing == .idle,
+              connectTask == nil,
+              let ticket = sessions.ticket(), let session = sessions.current(ticket),
+              let record = pairedRecord, let mac = pairings.mac(session.id), mac.record == record
+        else { return }
+        let started = epoch, startedConnect = connectEpoch
+        guard UIApplication.shared.isProtectedDataAvailable else {
+            connection = .unreachable(hint: .keychainUnavailable)
+            scheduleRetry()
+            return
+        }
+        let keys: [Data]
+        switch pairings.keys(for: session.id) {
+        case .present(let values):
+            keys = values
+        case .missing:
+            forgetMac(session.id, notice: "This \(CompanionDeviceName.current)'s pairing keys are missing — pair again.")
+            return
+        case .partial:
+            becomeTerminal(.damaged)
+            return
+        case .unavailable:
+            connection = .unreachable(hint: .keychainUnavailable)
+            scheduleRetry()
+            return
+        }
+        let task = Task<Bool, Never> { [weak self] in
+            guard let self else { return false }
+            if let glance = session.glance { await glance.value }
+            guard self.isCurrent(ticket, session), started == self.epoch, startedConnect == self.connectEpoch,
+                  !self.isDemoMode, !self.isTerminal, self.isActive, self.pairing == .idle else { return false }
+            if await session.client.isConnected {
+                let live = await session.client.liveSession
+                guard let live,
+                      !self.isDemoMode, !self.isTerminal, self.isActive, self.pairing == .idle,
+                      self.sessions.canPromote(
+                          ticket: ticket,
+                          session: session,
+                          live: live,
+                          expectedRecord: record,
+                          currentRecord: self.pairedRecord,
+                          storedRecord: self.pairings.mac(session.id)?.record,
+                          startedEpoch: started,
+                          currentEpoch: self.epoch,
+                          startedConnectEpoch: startedConnect,
+                          currentConnectEpoch: self.connectEpoch
+                      )
+                else { return false }
+                if self.connection != .connected {
+                    self.adopt(live, session: session, record: record)
+                    self.refreshTick += 1
+                }
+                return true
+            }
+            guard self.isCurrent(ticket, session), started == self.epoch, startedConnect == self.connectEpoch,
+                  !self.isDemoMode, !self.isTerminal, self.isActive, self.pairing == .idle,
+                  self.pairedRecord == record, self.pairings.mac(session.id)?.record == record
+            else { return false }
+            if self.connection == .connected {
+                self.connectedPath = nil
+                self.connection = .connecting
+            }
+            self.connectionGeneration &+= 1
+            return await withCheckedContinuation { continuation in
+                Task {
+                    await session.client.connectInBackground(
+                        record: record,
+                        devicePsk: keys[0],
+                        phoneNoisePriv: keys[1],
+                        deviceRelayPriv: keys[2]
+                    ) { [weak self] result in
+                        let adopted = await self?.finishBackgroundConnect(
+                            result,
+                            started: started,
+                            startedConnect: startedConnect,
+                            ticket: ticket,
+                            session: session,
+                            record: record
+                        ) ?? false
+                        continuation.resume(returning: adopted)
+                    }
+                }
+            }
+        }
+        connectTask = task
+        Task { [weak self] in
+            _ = await task.value
+            if self?.connectTask == task { self?.connectTask = nil }
+        }
+    }
+
+    private func finishBackgroundConnect(
+        _ outcome: Result<CompanionConnectResult, Error>,
+        started: Int,
+        startedConnect: Int,
+        ticket: MacSessions.Ticket,
+        session: MacSession,
+        record: PairedWorkspaceRecord
+    ) async -> Bool {
+        switch outcome {
+        case .success(let result):
+            guard started == epoch, startedConnect == connectEpoch, !isDemoMode, !isTerminal,
+                  pairedRecord == record, pairings.mac(session.id)?.record == record,
+                  CompanionMacPin(record: result.record) == session.pin,
+                  isCurrent(ticket, session) else {
+                if sessions.active !== session { await session.client.disconnect() }
+                return false
+            }
+            adopt(result, session: session, record: record)
+            refreshTick += 1
+            return true
+        case .failure(let error):
+            guard started == epoch, startedConnect == connectEpoch, !isDemoMode, pairedRecord == record, isCurrent(ticket, session) else { return false }
+            connectedPath = nil
+            switch CompanionConnectionPolicy.verdict(for: error) {
+            case .superseded:
+                return false
+            case .refused(let reason):
+                becomeTerminal(.refused(reason: reason))
+            case .damaged:
+                becomeTerminal(.damaged)
+            case .unreachable(let hint):
+                connection = .unreachable(hint: hint)
+                macReach[session.id] = .unreachable
+                if hint == .generic || hint == .noPath {
+                    let denied = await Self.localNetworkBlocked(record.paths)
+                    guard started == epoch, pairedRecord == record, isCurrent(ticket, session) else { return false }
+                    localNetworkDenied = denied
+                }
+                scheduleRetry()
+            }
+            return false
+        }
     }
 
     /// Whether `session` is still the Mac on screen in the generation `ticket` was taken in.
@@ -924,6 +1089,7 @@ final class CompanionAppState {
         if !quiet, !isConnectedState {
             connection = .connecting
         }
+        connectionGeneration &+= 1
         do {
             let result = try await session.client.connect(record: record, devicePsk: keys[0], phoneNoisePriv: keys[1], deviceRelayPriv: keys[2])
             guard started == epoch, startedConnect == connectEpoch, pairedRecord == record, !isDemoMode, isCurrent(ticket, session) else {
@@ -959,6 +1125,10 @@ final class CompanionAppState {
 
     /// The on-screen Mac's session passed its hello (just now, or for a background read being promoted): show it.
     private func adopt(_ result: CompanionConnectResult, session: MacSession, record: PairedWorkspaceRecord) {
+        guard !isDemoMode, !isTerminal, sessions.active === session, !session.retired,
+              activeMacID == session.id, pairedRecord == record,
+              pairings.mac(session.id)?.record == record,
+              CompanionMacPin(record: result.record) == session.pin else { return }
         let hello = result.hello
         // The Mac's current addresses (from a hello that passed the identity checks) are where we dial next time.
         if result.record != record {
@@ -976,8 +1146,10 @@ final class CompanionAppState {
         macReach[session.id] = .reachable
         consoleUrl = hello.consoleUrl
         macFeatures = hello.features ?? []
+        connectionGeneration &+= 1
         connection = .connected
         restartLiveEvents()
+        if lockState == .open { Task { await self.payOwedLock() } }
         Task { await self.refreshPasskeyStatus() }
         if macFeatures?.contains(PushFeature.registerFlag) == true {
             CompanionPushCoordinator.shared.requestAuthorizationAndRegister()
@@ -989,6 +1161,7 @@ final class CompanionAppState {
     /// theirs.
     private func becomeTerminal(_ state: CompanionConnectionState) {
         epoch += 1
+        connectionGeneration &+= 1
         roadmapGuard.resetSession()
         cancelRetry()
         stopLiveEvents()
@@ -1047,9 +1220,19 @@ final class CompanionAppState {
 
     /// The network changed: a live session is checked at once (A6); a Mac that couldn't be reached is tried now.
     private func networkChanged(satisfied: Bool) {
-        guard satisfied, isActive, !isDemoMode, pairedRecord != nil else { return }
-        if isConnectedState, let session = sessions.active {
-            Task { await session.client.checkAlive() }
+        guard satisfied, isActive, !isDemoMode, !isTerminal, pairedRecord != nil else { return }
+        if isConnectedState, let ticket = sessions.ticket(), let session = sessions.current(ticket) {
+            Task { [weak self] in
+                guard let self else { return }
+                if await session.client.isConnected {
+                    await session.client.checkAlive()
+                } else if self.isActive, !self.isDemoMode, !self.isTerminal, self.isCurrent(ticket, session) {
+                    self.connectedPath = nil
+                    self.connectionGeneration &+= 1
+                    if self.connection == .connected { self.connection = .connecting }
+                    self.startBackgroundReconnect()
+                }
+            }
         } else if connection.isUnreachable {
             cancelRetry()
             Task { await autoReconnect() }
@@ -1076,10 +1259,13 @@ final class CompanionAppState {
             liveTerminals.clear()
             becomeTerminal(.refused(reason: reason))
         case .rekey:
-            // The Mac's session limit: reconnect straight away, with no "Reconnecting…".
+            // The Mac's session limit: drop action authority before reconnecting quietly.
+            connectionGeneration &+= 1
             guard isActive else { return }
             if await reconnect(quiet: true) { refreshTick += 1 }
         case .lost:
+            // Drop action authority immediately even while `connection` remains `.connected` during quiet reconnect.
+            connectionGeneration &+= 1
             guard isActive else { return }
             reconnecting += 1
             let ok = await reconnect(quiet: true)
@@ -1096,17 +1282,31 @@ final class CompanionAppState {
         if !wasActive { leadChat.foreground() }
         // Back in front and covered: run the unlock now (the cover's own task may have fired while in the background).
         if !wasActive, lockState == .covered, unlocksAutomatically { Task { await unlock() } }
-        guard !wasActive, !isDemoMode, pairedRecord != nil, pairing == .idle, !isTerminal, let session = sessions.active else { return }
+        guard !wasActive, !isDemoMode, pairedRecord != nil, pairing == .idle, !isTerminal,
+              let ticket = sessions.ticket(), let session = sessions.current(ticket) else { return }
         cancelRetry()
-        if await session.client.isConnected {
+        let clientConnected = await session.client.isConnected
+        guard isActive, !isDemoMode, !isTerminal, pairing == .idle, isCurrent(ticket, session) else { return }
+        switch CompanionForegroundReconnectDecision.decide(
+            clientConnected: clientConnected,
+            appReportsConnected: connection == .connected
+        ) {
+        case .checkAlive:
             await session.client.checkAlive()
-        } else if await reconnect(quiet: true) {
-            refreshTick += 1
+            // A lock still owed from leaving. Covered: the unlock sends it first.
+            if lockState == .open { await payOwedLock() }
+            if liveEventsTask == nil { restartLiveEvents() }
+        case .promoteConnected:
+            startBackgroundReconnect()
+        case .reconnect(let resetConnectedState):
+            connectionGeneration &+= 1
+            if resetConnectedState {
+                connectedPath = nil
+                connection = .connecting
+            }
+            startBackgroundReconnect()
         }
-        // A lock still owed from leaving. Covered: the unlock sends it first.
-        if lockState == .open { await payOwedLock() }
         refreshOtherMacs()
-        if liveEventsTask == nil { restartLiveEvents() }
     }
 
     /// Keep everything on screen; end the approvals window at once and close the socket after a short grace. The next
@@ -1114,6 +1314,7 @@ final class CompanionAppState {
     func handleBackground() async {
         liveTerminals.clear()
         isActive = false
+        connectionGeneration &+= 1
         stopLiveEvents()
         lifecycle += 1
         leadChat.background()
@@ -1191,6 +1392,7 @@ final class CompanionAppState {
             guard isCurrent(ticket, session) else { throw CompanionMacRoutingError.notActive }
             return value
         } catch CompanionConnectionError.closed {
+            connectionGeneration &+= 1
             guard isActive, await reconnect(quiet: true), isCurrent(ticket, session) else { throw OfflineError() }
             let value = try await read(session.source)
             guard isCurrent(ticket, session) else { throw CompanionMacRoutingError.notActive }
@@ -1434,6 +1636,7 @@ final class CompanionAppState {
             guard asked == inboxTicket(view) else { return }
             var c = cache
             c.inbox[view] = Loadable(value: InboxMerge.refreshed(current: c.inbox[view]?.value, firstPage: page), phase: .loaded)
+            if !isDemoMode && !isDebugFrozen { c.inboxUpdatedAt[view] = Date() }
             c.needsCount = page.needsCount
             for row in page.rows { c.rows[row.id] = row }
             cache = c
@@ -1482,6 +1685,7 @@ final class CompanionAppState {
                 return
             }
             c.inbox[view] = Loadable(value: merged, phase: .loaded)
+            if !isDemoMode && !isDebugFrozen && c.inboxUpdatedAt[view] == nil { c.inboxUpdatedAt[view] = Date() }
             c.needsCount = next.needsCount
             for row in next.rows { c.rows[row.id] = row }
             cache = c
@@ -3458,6 +3662,7 @@ final class CompanionAppState {
             return
         }
         epoch += 1
+        connectionGeneration &+= 1
         roadmapGuard.resetSession()
         cancelPairing()
         cancelRetry()
@@ -3505,7 +3710,27 @@ final class CompanionAppState {
             await client.setSessionEndHandler { end in
                 Task { @MainActor in await owner.value?.sessionEnded(end, mac: id) }
             }
+            await client.setReconnectReplayHandler { result in
+                await owner.value?.replayUpdatesInBackground(mac: id, result: result)
+            }
         }
+    }
+
+    /// Replays recent thread lists and live fleet updates quietly in the background after a session connects or
+    /// reconnects, never blocking visible cached lists.
+    private func replayUpdatesInBackground(mac: String, result: CompanionConnectResult) async {
+        guard !isDemoMode, !isDebugFrozen, !isTerminal, isActive, mac == activeMacID else { return }
+        if connection != .connected {
+            await Task.yield()
+            guard !Task.isCancelled, !isDemoMode, !isDebugFrozen, !isTerminal, isActive, mac == activeMacID else { return }
+        }
+        guard connection == .connected else { return }
+        let started = epoch
+        async let inboxAll: Void = loadInbox(.all, quiet: true)
+        async let fleet: Void = loadLiveFleet(quiet: true)
+        async let direct: Void = leadChat.readDirectList()
+        _ = await (inboxAll, fleet, direct)
+        guard started == epoch, !Task.isCancelled else { return }
     }
 
     /// Mirrors the store's list for the views.
@@ -3536,6 +3761,7 @@ final class CompanionAppState {
     /// acts, comments, the Lead tab's book), and work started under it never publishes.
     private func activate(_ mac: PairedMac) {
         epoch += 1
+        connectionGeneration &+= 1
         roadmapGuard.resetSession()
         cancelRetry()
         connectTask = nil
@@ -3596,7 +3822,7 @@ final class CompanionAppState {
         guard let mac = pairings.mac(id) else { return }
         leaveActiveMac()
         activate(mac)
-        Task { if await reconnect(quiet: false) { refreshTick += 1 } }
+        startBackgroundReconnect()
         if let route { SystemRouter.shared.route(route) }
     }
 

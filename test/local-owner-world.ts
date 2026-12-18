@@ -12,6 +12,7 @@ import { join } from "node:path";
 import { initLocalMode, openStore, type Store } from "../src/store.js";
 import { createDecisionServer, type DecisionServer } from "../src/serve.js";
 import type { ServeOptions } from "../src/server/http.js";
+import { BrowserControlManager } from "../src/browser-control.js";
 import { setLimitOverride } from "../src/request-budget.js";
 
 export const LOCAL_T0 = new Date("2026-11-03T12:00:00.000Z");
@@ -46,6 +47,12 @@ export async function openLocalWorld(more: Partial<ServeOptions> | ((root: strin
   const server: DecisionServer = createDecisionServer({
     store, evidenceRoot: join(root, "evidence"), repo, admittedRepos: () => [repo], configDir, telegramTokenFile: join(configDir, "telegram-token"),
     connectionHome: root, toolHome: root, platform: "darwin",
+    // Both browser/open routes admit the owner. Keep real sessions and admission, without
+    // starting the machine's Chrome and waiting on its debugging pipe during the route walk.
+    browserManager: new BrowserControlManager({
+      home: () => root,
+      launchSession: async () => ({ transport: { send: async () => ({}), close() {} }, closeProcess() {} }),
+    }),
     connectionProbe: async () => ({ code: 1, stdout: JSON.stringify({ loggedIn: false }), stderr: "", timedOut: false, notFound: false }),
     modelCatalogFetcher: (async () => { throw new Error("offline"); }) as typeof fetch,
     modelRunner: async () => ({ code: 1, stdout: "", stderr: "" }),

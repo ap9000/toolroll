@@ -191,18 +191,25 @@ type Stream = {
 
 type Probe = { stream: Stream; controller: AbortController; silence: unknown; deadline: unknown };
 
-/** A frame's room and event (its slot), what makes a repeat of it the same (a change's `at`, else all its data), and
- * the order of the read it came from (`seq`; null from a server that gives none). */
-function frameKey(frame: SseFrame): { slot: string; same: string; seq: number | null } | null {
+const positiveInt = (value: unknown): value is number => typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
+/** A frame's room and event (its slot), what makes a repeat of it the same (a change's `at` + cursor, else all its data),
+ * the order of the read it came from (`seq`; null from a server that gives none), and whether it carries a cursor-ordered delta. */
+function frameKey(frame: SseFrame): { slot: string; same: string; seq: number | null; hasDelta: boolean } | null {
   try {
     const data: unknown = JSON.parse(frame.data);
     if (data === null || typeof data !== "object" || Array.isArray(data)) return null;
-    const { room, at, seq } = data as Record<string, unknown>;
+    const { room, at, seq, cursor, delta } = data as Record<string, unknown>;
     if (typeof room !== "string") return null;
     const rest: Record<string, unknown> = { ...(data as Record<string, unknown>) };
     delete rest["seq"];
-    return { slot: `${room}\u0000${frame.event}`, same: frame.event === "change" && at !== undefined ? JSON.stringify(at) : JSON.stringify(rest),
-      seq: typeof seq === "number" && Number.isSafeInteger(seq) && seq > 0 ? seq : null };
+    const hasCursor = positiveInt(cursor);
+    return {
+      slot: `${room}\u0000${frame.event}`,
+      same: frame.event === "change" && at !== undefined ? JSON.stringify(hasCursor ? [at, cursor] : at) : JSON.stringify(rest),
+      seq: positiveInt(seq) ? seq : null,
+      hasDelta: frame.event === "change" && hasCursor && delta !== undefined,
+    };
   } catch { return null; }
 }
 
@@ -488,7 +495,7 @@ export class LiveSupervisor {
     for (const [at, frame] of frames.entries()) {
       if (this.current !== stream) return;
       const key = keys[at] ?? null;
-      if (key !== null && last.get(key.slot) !== at) continue;
+      if (key !== null && !key.hasDelta && last.get(key.slot) !== at) continue;
       this.apply(stream, frame);
     }
   }

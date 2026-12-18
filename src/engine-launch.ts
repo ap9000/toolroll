@@ -689,6 +689,8 @@ export type OwnEngineOptions = Omit<SpawnEngineOptions, "withConsole" | "withExe
   restartBackoffMs?: readonly number[];
   /** Timeout (ms) for the executor `GET /v1/health` readiness probe after spawn. */
   healthTimeoutMs?: number;
+  /** Invoked whenever engine availability transitions (`false` once the engine exits/stays down, `true` when recovered). */
+  onAvailabilityChange?: (available: boolean) => void;
 };
 
 /** Wait briefly for an exiting engine's stderr pipe to drain so startup errors (e.g. `open db failed`) are captured. */
@@ -727,6 +729,8 @@ export class OwnEngine implements EngineChannel {
   private client: EngineRoleClient;
   private readonly handlers: ((event: RolePushEvent) => void)[] = [];
   private readonly detach = new Map<(event: RolePushEvent) => void, () => void>();
+  private readonly availabilityHandlers: ((available: boolean) => void)[] = [];
+  private available = true;
   private stopped = false;
   private failures = 0;
   private restartFailures = 0;
@@ -744,25 +748,27 @@ export class OwnEngine implements EngineChannel {
     healthTimeoutMs: number,
     engine: SpawnedEngine,
     client: EngineRoleClient,
+    onAvailabilityChange?: (available: boolean) => void,
   ) {
     this.options = options;
     this.backoffMs = backoffMs;
     this.healthTimeoutMs = healthTimeoutMs;
     this.engine = engine;
     this.client = client;
+    if (onAvailabilityChange !== undefined) this.availabilityHandlers.push(onAvailabilityChange);
     this.watch();
   }
 
   /** Start the first engine and verify it opened the database; its failure is the caller's to say. */
   static async start(options: OwnEngineOptions, startupSignal?: AbortSignal): Promise<OwnEngine> {
-    const { restartBackoffMs, healthTimeoutMs: rawHealthTimeoutMs, ...spawnBase } = options;
+    const { restartBackoffMs, healthTimeoutMs: rawHealthTimeoutMs, onAvailabilityChange, ...spawnBase } = options;
     const full: SpawnEngineOptions = { ...spawnBase, withExecutor: true, ephemeral: true };
     const backoffMs = restartBackoffMs !== undefined && restartBackoffMs.length > 0
       ? [...restartBackoffMs]
       : ENGINE_RESTART_BACKOFF_MS;
     const healthTimeoutMs = rawHealthTimeoutMs ?? HEALTH_PROBE_TIMEOUT_MS;
     const { engine, client } = await OwnEngine.launchAndVerify(full, healthTimeoutMs, undefined, startupSignal);
-    return new OwnEngine(full, backoffMs, healthTimeoutMs, engine, client);
+    return new OwnEngine(full, backoffMs, healthTimeoutMs, engine, client, onAvailabilityChange);
   }
 
   private static clientOf(engine: SpawnedEngine): EngineRoleClient {
@@ -849,6 +855,26 @@ export class OwnEngine implements EngineChannel {
     return this.client.request<T>(method, path, body, timeoutMs);
   }
 
+  isAvailable(): boolean {
+    return this.available && !this.stopped;
+  }
+
+  onAvailability(handler: (available: boolean) => void): () => void {
+    this.availabilityHandlers.push(handler);
+    return () => {
+      const at = this.availabilityHandlers.indexOf(handler);
+      if (at >= 0) this.availabilityHandlers.splice(at, 1);
+    };
+  }
+
+  private setAvailable(next: boolean): void {
+    if (this.available === next) return;
+    this.available = next;
+    for (const handler of [...this.availabilityHandlers]) {
+      try { handler(next); } catch { /* a listener's failure stays its own */ }
+    }
+  }
+
   onEvent(handler: (event: RolePushEvent) => void): () => void {
     this.handlers.push(handler);
     this.detach.set(handler, this.client.onEvent(handler));
@@ -891,7 +917,11 @@ export class OwnEngine implements EngineChannel {
         wait = this.scheduleRestart();
         client.close();
         if (engine.child.exitCode === null && engine.child.signalCode === null) {
-          void engine.stop(2_000).catch(() => {});
+          void engine.stop(2_000).catch(() => {}).finally(() => {
+            if (!this.stopped && this.engine === engine) this.setAvailable(false);
+          });
+        } else {
+          this.setAvailable(false);
         }
       } finally {
         if (!this.stopped && this.restartTimer === null && engine === this.engine) {
@@ -966,6 +996,7 @@ export class OwnEngine implements EngineChannel {
     this.detach.clear();
     for (const handler of this.handlers) this.detach.set(handler, this.client.onEvent(handler));
     this.watch();
+    this.setAvailable(true);
     safeLog(this.options.onLog, "toolroll-engine started again");
     this.emitLocal({ event: "dispatch.ready", payload: { reason: "restart" } });
   }
@@ -992,5 +1023,6 @@ export class OwnEngine implements EngineChannel {
       clearTimeout(this.restartTimer);
       this.restartTimer = null;
     }
+    this.setAvailable(false);
   }
 }

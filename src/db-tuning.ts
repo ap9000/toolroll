@@ -49,11 +49,24 @@ export function tuneConnection(db: Database): void {
   }
 }
 
+const nodeCheckpointerToggle = new WeakMap<object, (disabled: boolean) => void>();
+
+/** Register a Store's batched WAL checkpointer toggle so `disableNodeAutoCheckpoint(store.handle)` disables it too. */
+export function registerNodeWalCheckpointer(target: object, setDisabled: (disabled: boolean) => void): void {
+  nodeCheckpointerToggle.set(target, setDisabled);
+}
+
 /**
- * Disable Node's synchronous WAL autocheckpoint (`PRAGMA wal_autocheckpoint = 0`) ONLY when paired
- * with a live `toolroll-engine` checkpointer process (console, worker, housekeeper, dispatch worker).
- * One-shot CLI commands and standalone tests keep SQLite's default (1000 pages).
+ * Disable Node's WAL checkpointing (`PRAGMA wal_autocheckpoint = 0` and any attached batched `WalCheckpointer`)
+ * when paired with a live `toolroll-engine` checkpointer process (console, worker, housekeeper, dispatch worker),
+ * ensuring a single checkpoint owner on the database.
  */
 export function disableNodeAutoCheckpoint(db: Database): void {
+  nodeCheckpointerToggle.get(db)?.(true);
   try { db.exec('PRAGMA wal_autocheckpoint = 0'); } catch { /* read-only or in-memory */ }
+}
+
+/** Re-enable Node's batched WAL checkpointer after an external owner (`toolroll-engine`) has stopped. */
+export function enableNodeBatchedCheckpoint(db: Database): void {
+  nodeCheckpointerToggle.get(db)?.(false);
 }

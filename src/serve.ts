@@ -78,7 +78,8 @@ import { evaluateRoutePolicy,holdsRole,routePrincipalOf,withEdgePolicy } from ".
 import { matchRoute,ROUTES } from "./server/route-table.js";
 import { createTaskViews } from "./server/task-views.js";
 import { runActivityOf } from "./task-activity.js";
-import { createTaskRooms,taskFingerprint } from "./task-live.js";
+import { createTaskRooms, decodeTaskParts, encodeTaskParts, liveTaskNowWave, taskFingerprintParts } from "./task-live.js";
+import type { LiveDelta } from "./live-delta.js";
 import type { TeamChatProviderResolver } from './team-chat-authorization.js';
 import type { TeamResponse } from './team-contract.js';
 import { createTeamRuntime } from './team-runtime.js';
@@ -407,7 +408,12 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // (console-chrome.ts), and filled from a read worker before a page renders when one is attached.
   const chromeReads = new RevisionCache(workspaceRevision, clock);
   // One page visit's chrome and work index pages, read together on a read worker, kept by revision (work-snapshots.ts).
-  const snapshots = reads === null ? null : new WorkSnapshots(workspaceRevision, clock, job => reads.snapshot(job));
+  const snapshots = reads === null ? null : new WorkSnapshots(
+    workspaceRevision,
+    clock,
+    job => reads.snapshot(job),
+    { readBackground: (job, signal) => reads.snapshotBackground(job, signal) },
+  );
   /** The work index pages each address asked for last time, by address and reader (work-snapshots.ts reads them ahead). */
   const learnedPages = new Map<string, SnapshotPage[]>();
   const workspaceIncarnation = randomBytes(16).toString('hex');
@@ -748,7 +754,32 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const liveBus = createLiveBus();
   const liveFollower = followWorkspace(store, () => workspaceRevision.current(), liveBus, { file: store.databaseFile() });
   const flowRooms = createFlowRooms(flow => flowFingerprint(store, flow), { bus: liveBus });
-  const taskRooms = createTaskRooms(root => taskFingerprint(store, root, clock()), { bus: liveBus });
+  const taskRooms = createTaskRooms(
+    root => encodeTaskParts(taskFingerprintParts(store, root, clock())),
+    {
+      bus: liveBus,
+      prepareWave: ({ key, fingerprint, previous }) => {
+        const prev = decodeTaskParts(previous);
+        const next = decodeTaskParts(fingerprint);
+        if (prev !== null && next !== null && prev.structural === next.structural && prev.now !== next.now) {
+          try { return liveTaskNowWave(store, key, clock()); } catch { return null; }
+        }
+        return null;
+      },
+      viewerFrame: ({ viewer, fingerprint, revision, cursor, initial, wave }) => {
+        const at = decodeTaskParts(fingerprint)?.at ?? fingerprint;
+        if (!viewer.connection.frames) return { at, revision };
+        if (initial) return { at, revision, cursor };
+        if (wave != null && (viewer.admitsWave === undefined || viewer.admitsWave(wave))) {
+          try {
+            const activity = wave.activityFor(viewer.localOwner === true);
+            return { at, revision, cursor, delta: { kind: "task-now", taskId: wave.taskId, rootId: wave.rootId, runId: wave.runId, activity } satisfies LiveDelta };
+          } catch { /* fall back to resync below */ }
+        }
+        return { at, revision, cursor, delta: { kind: "resync" } satisfies LiveDelta };
+      },
+    },
+  );
   const teamChatProvider = (project: string | null = null): ReturnType<TeamChatProviderResolver> => { const enabled = chatEnablement(project); return enabled.ok ? { config: enabled.config, key: enabled.key } : null; };
   const team = createTeamRuntime({ store, repos: codingProjects, evidenceRoot, clock, workspaceRevision,
     ...(options.chatFetcher ? { fetcher: options.chatFetcher } : {}),
@@ -1237,9 +1268,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
               who.session.generation, who.session.csrf, who.session.project, who.session.projectRevision,
               admissionList(), url.pathname + url.search, localSignIn?.signedIn ?? null, facts.fastActs ?? null])).digest('hex');
             const revision = workspaceRevision.current(), now = clock();
+            facts.liveRevision = revision;
             const prior = workspaceValidators.get(key);
             if (prior && prior.revision === revision && prior.expiresAt > now.getTime() && validatorMatches(request.headers['if-none-match'], prior.etag)) {
               response.setHeader('ETag', prior.etag);
+              response.setHeader('X-Toolroll-Revision', revision);
               response.setHeader('Vary', 'Accept-Encoding');
               return respond(response, 304, 'application/json; charset=utf-8', '');
             }
@@ -1259,9 +1292,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
               admissionList(), url.pathname + url.search, localSignIn?.signedIn ?? null, facts.appearance ?? null,
               facts.updateSeen ?? null, facts.readPurpose ?? null, facts.appWork === true, facts.advanced ?? null, facts.passwordless ?? null, facts.fastActs ?? null])).digest('hex');
             const revision = workspaceRevision.current(), now = clock();
+            facts.liveRevision = revision;
             const prior = workspaceValidators.get(key);
             if (prior && prior.revision === revision && prior.expiresAt > now.getTime() && validatorMatches(request.headers['if-none-match'], prior.etag)) {
               response.setHeader('ETag', prior.etag);
+              response.setHeader('X-Toolroll-Revision', revision);
               response.setHeader('Vary', 'Accept-Encoding');
               return respond(response, 304, 'application/json; charset=utf-8', '');
             }
@@ -1269,11 +1304,16 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           }
           // Work knows its exact inputs at the handler, including the very first visit.
           const ahead = workRoute ? null : await prefetchChrome(route, url, who);
+          // The live anchor: the revision this page's data stands for, read before the page reads anything (a
+          // validator's own revision, else a snapshot's, else the cursor now). Never newer than the data; a later
+          // snapshot one behind lowers it below.
+          if (facts !== undefined && facts.liveRevision === undefined) facts.liveRevision = ahead?.snapshot?.revision ?? workspaceRevision.current();
           // A validator stands for the OLDEST revision and the earliest clock boundary of everything the page reads: a
           // snapshot one revision behind lowers its revision (it will then never match a later request at the newer
           // one), and a snapshot's own boundary (a hold or lease ending) caps its expiry, whichever revision it read.
           if (ahead?.snapshot !== undefined && facts !== undefined) {
             const taken = ahead.snapshot, older = (revision: string) => revisionOrder(taken.revision) < revisionOrder(revision) ? taken.revision : revision;
+            if (facts.liveRevision !== undefined) facts.liveRevision = older(facts.liveRevision);
             if (facts.earlyValidator !== undefined) facts.earlyValidator = { ...facts.earlyValidator,
               revision: older(facts.earlyValidator.revision), expiresAt: Math.min(facts.earlyValidator.expiresAt, taken.expiresAt) };
             const chat = facts.workspaceValidator;
@@ -1372,6 +1412,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       const run = runId === null ? null : store.getRun(runId);
       const ref = run === null ? null : store.refForId(run.taskRef);
       return { repo: ref?.repo ?? null, taskId: ref?.externalId ?? null, runId, action: `${resource[1] === "d" ? "decision" : resource[1] === "i" ? "incident" : "run"} ${resource[3] ?? "view"}` };
+    }
+    if (/^\/engine\/chat\/thread\/[A-Za-z0-9%._:-]{1,4200}\/read$/.test(url.pathname)) {
+      return { repo: null, taskId: null, runId: null, action: "chat thread read" };
     }
     const known = new Set(["/recipes/prepare", "/recipes/preview", "/recipes/import", "/recipes/save", "/recipes/launch", "/tasks/add", "/queue/move", "/queue/note", "/people/invite", "/people/invite-revoke", "/people/revoke", "/people/projects", "/projects/select", "/projects/open", "/mode/confirm", "/mode/sign", "/mode/revoke", "/settings/chat-approval/save", "/settings/chat-approval/off", "/settings/project/live-view"]);
     const placed = url.pathname === "/tasks/add" ? body?.get("repo")?.trim() : null;
@@ -2020,8 +2063,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       try {
         const now = clock(), live = new Map<string, RunActivity>();
         if (requestFacts.workCrew === undefined && crew.crew.length > 0) for (const run of store.liveRuns(now)) {
-          const root = familyOf(run.taskId)?.root.id;
-          if (root !== undefined && !live.has(root)) live.set(root, runActivityOf(store, run, now));
+          if (!visible(run.repo)) continue;
+          const family = familyOf(run.taskId);
+          if (family === null || !family.versions.some(v => v.refId === run.taskRef)) continue;
+          const root = family.root.id;
+          if (!live.has(root)) live.set(root, runActivityOf(store, run, now));
         }
         if (live.size > 0) crew = { ...crew, crew: crew.crew.map(item => { const activity = live.get(item.id); return activity === undefined ? item : { ...item, activity }; }) };
       } catch { /* the rows keep their status; the line returns on the next read */ }
@@ -2111,13 +2157,17 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         ...(extras.home == null ? {} : { home: extras.home }),
         ...(requestFacts.reconnect == null ? {} : { reconnect: requestFacts.reconnect }),
       };
+      const liveRevision = requestFacts.liveRevision;
       if (requestFacts.workspaceRead) {
         const validator = requestFacts.workspaceValidator;
         if (status === 200 && validator !== undefined) {
           workspaceValidators.set(validator.key, validator);
           response.setHeader('ETag', validator.etag);
         }
+        // Hash content WITHOUT `liveRevision` so an unrelated write still returns 304 for unchanged pages,
+        // while `X-Toolroll-Revision` and the 200 JSON payload bind the snapshot's revision for `/live` continuity.
         const body = JSON.stringify(workspace);
+        if (liveRevision !== undefined) response.setHeader('X-Toolroll-Revision', liveRevision);
         if (status === 200 && validator === undefined && path.pathname !== '/chat') {
           const etag = weakValidator('w' + createHash('sha256').update(body).digest('base64url'));
           response.setHeader('ETag', etag);
@@ -2125,7 +2175,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           if (early !== undefined) workspaceValidators.set(early.key, { etag, revision: early.revision, expiresAt: early.expiresAt });
           if (validatorMatches(requestFacts.workspaceIfNoneMatch, etag)) { response.setHeader('Vary', 'Accept-Encoding'); return respond(response, 304, 'application/json; charset=utf-8', ''); }
         }
-        return respond(response, status, 'application/json; charset=utf-8', body, compression);
+        const wireBody = liveRevision === undefined ? body : `${body.slice(0, -1)},"liveRevision":${JSON.stringify(liveRevision)}}`;
+        return respond(response, status, 'application/json; charset=utf-8', wireBody, compression);
       }
       const nonce = randomBytes(16).toString('base64');
       const fallbackBody = htmlString(bodyNow) !== '' || extras.view == null ? bodyNow
@@ -2137,7 +2188,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       // headers arrive, a round trip's worth of the document sooner than its head would have it (phone speed).
       const preloadStyles = [WORKSPACE_STYLE.path, browserAssetPath('workspace.css'), ...browserStylePaths(lazyPartsOf(workspace))];
       response.setHeader('Link', preloadStyles.map(href => `<${href}>; rel=preload; as=style`).join(', '));
-      return page(response, status, browserWorkspaceDocument(document, workspace, nonce,
+      const initialWorkspace = liveRevision === undefined ? workspace : { ...workspace, liveRevision };
+      return page(response, status, browserWorkspaceDocument(document, initialWorkspace, nonce,
         functional + MOBILE_VIEWPORT_SCRIPT + keyFill, html``, drawn), nonce, true, compression);
     }
     if (s.forceSensitive === true) {
@@ -2228,7 +2280,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       });
       const access = workAccess(), projects = sidebarProjects();
       const answer = await reads.snapshot({ now: clock().toISOString(), pages: [],
-        chrome: { actor: account, access, projects, evidenceRoot } }, signal);
+        chrome: { actor: account, access, projects, evidenceRoot } }, signal, 'background');
       if (signal.aborted || projectScopeFor(account) !== scope) return null;
       if (!snapshotStands(handlerRuntime, answer) || !answer.summary || !answer.counts
         || JSON.stringify(projects) !== JSON.stringify(sidebarProjects())) throw Error("Summary changed during read.");
@@ -2387,6 +2439,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   /** Pages that wear the chrome (the sidebar's states and the Tasks count). */
   const CHROME_PAGES = new Set(["home", "work", "board", "agents", "agents.live", "task.page", "run.page", "chat.page", "review", "tasks", "inbox",
     "next", "done", "projects.page", "flows.page", "flow.page", "settings.page", "decision.page", "menu"]);
+  /** Query parameters that route `/chat` away from the personal landing views (team chat, thread lenses, past view). */
+  const CHAT_LANDING_EXCLUDED_PARAMS = ["project", "room", "team", "conversation", "lead", "proposal", "task", "past"] as const;
   /** Before a chromed page renders: its chrome reads (and the chat landing's views) run on a read worker, so the
    * request thread finds them cached instead of computing them. The reader is the one this request admitted; the keys
    * carry its exact access (console-chrome.ts). Without a worker, or when one fails, the page computes them as before. */
@@ -2396,32 +2450,48 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // Receipt reconciliation, task and result reads read work afresh (and teach nothing).
     if (snapshots !== null && requestContext.getStore()?.freshWork !== true) {
       try {
-        const facts = requestContext.getStore();
-        const actor = facts?.actor ?? "";
-        const access = workAccess(), projects = sidebarProjects();
-        const query = new URLSearchParams(url.searchParams);
-        query.delete("format");
-        const learn = JSON.stringify([route.id, url.pathname, query.toString(), actor, accessKey(access)]);
-        const result = route.id === "task.page" && url.searchParams.get("tab") === "result";
-        // The task pane follows the session project except for a restricted reader.
-        // Ask for Crew on the very first visit, under its own exact access key.
-        const pages = learnedPages.get(learn) ?? [];
-        const task = result && restricted() ? matchTaskPath(url.pathname, "") : null;
-        const project = task ? resultReaderOf(store).lookupRef(task.taskId)?.repo ?? null : who.session.project;
-        const job: SnapshotJob = { now: clock().toISOString(), chrome: { access, actor, projects, evidenceRoot: evidenceRoot ?? null },
-          pages: result ? [{ access: { principal: "operator", repos: managedRepos(), includeUnplaced: false, viewer: actor },
-            options: { limit: BROWSER_CREW_LIMIT, project, ...(evidenceRoot === undefined ? {} : { root: evidenceRoot }) } }] : pages };
-        const snapshot = await snapshots.take(job, result);
-        if (snapshot !== null && facts !== undefined) {
-          if (result) facts.resultChrome = { revision: snapshot.revision, expiresAt: snapshot.expiresAt };
-          const held = facts.chromeReads ??= new Map();
-          if (snapshot.counts !== null) held.set(countsKey(access), structuredClone(snapshot.counts));
-          if (snapshot.summary !== null) held.set(summaryKey(actor, access, projects), structuredClone(snapshot.summary));
+        const prepared = withWorkReads(() => {
+          const facts = requestContext.getStore();
+          const actor = facts?.actor ?? "";
+          const access = workAccess(), projects = sidebarProjects();
+          const query = new URLSearchParams(url.searchParams);
+          query.delete("format");
+          const learn = JSON.stringify([route.id, url.pathname, query.toString(), actor, accessKey(access)]);
+          const result = route.id === "task.page" && url.searchParams.get("tab") === "result";
+          const chatLanding = route.id === "chat.page" && demoLeadHere() === null
+            && !CHAT_LANDING_EXCLUDED_PARAMS.some(name => url.searchParams.has(name));
+          // The task pane follows the session project except for a restricted reader.
+          // Ask for Crew (and on the chat landing, the home views, catch-up brief, and Crew) on the very first visit,
+          // each under its own exact access key so cold document loads run their work projection on the worker too.
+          const learned = learnedPages.get(learn);
+          const managed = chatLanding && learned === undefined ? managedRepos() : null;
+          const pages: SnapshotPage[] = learned ?? (chatLanding ? [
+            { access: { principal: "operator", repos: managed!, includeUnplaced: false }, options: { view: "all", limit: 19 } },
+            ...chatHomeViews().map(options => ({ access, options })),
+            { access: { principal: "operator", repos: managed!, includeUnplaced: false, viewer: facts?.actor ?? null },
+              options: { limit: BROWSER_CREW_LIMIT, project: null, ...(evidenceRoot === undefined ? {} : { root: evidenceRoot }) } },
+          ] : []);
+          const task = result && restricted() ? matchTaskPath(url.pathname, "") : null;
+          const project = task ? resultReaderOf(store).lookupRef(task.taskId)?.repo ?? null : who.session.project;
+          const job: SnapshotJob = { now: clock().toISOString(), chrome: { access, actor, projects, evidenceRoot: evidenceRoot ?? null },
+            pages: result ? [{ access: { principal: "operator", repos: managedRepos(), includeUnplaced: false, viewer: actor },
+              options: { limit: BROWSER_CREW_LIMIT, project, ...(evidenceRoot === undefined ? {} : { root: evidenceRoot }) } }] : pages };
+          // Live refresh / recovery reads (`readWorkspace`, readPurpose === "poll") must receive the current
+          // revision rather than a 1-revision-lagged speculative snapshot that omits the write they are recovering from.
+          const exact = result || (facts?.workspaceRead === true && facts.readPurpose === "poll");
+          return { facts, actor, access, projects, learn, result, exact, job };
+        });
+        const snapshot = await snapshots.take(prepared.job, prepared.exact);
+        if (snapshot !== null && prepared.facts !== undefined) {
+          if (prepared.result) prepared.facts.resultChrome = { revision: snapshot.revision, expiresAt: snapshot.expiresAt };
+          const held = prepared.facts.chromeReads ??= new Map();
+          if (snapshot.counts !== null) held.set(countsKey(prepared.access), structuredClone(snapshot.counts));
+          if (snapshot.summary !== null) held.set(summaryKey(prepared.actor, prepared.access, prepared.projects), structuredClone(snapshot.summary));
           const pages = new Map<string, unknown>();
           snapshot.keys.forEach((one, at) => { const page = snapshot.pages[at]; if (page != null) pages.set(one, page); });
-          return { pages, learn, snapshot: { revision: snapshot.revision, expiresAt: snapshot.expiresAt } };
+          return { pages, learn: prepared.learn, snapshot: { revision: snapshot.revision, expiresAt: snapshot.expiresAt } };
         }
-        return { pages: new Map(), learn };
+        return { pages: new Map(), learn: prepared.learn };
       } catch { /* the page computes what is missing */ }
     }
     await prefetchChromeEach(route, url, who);
@@ -2447,7 +2517,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         fill(summaryKey(actor, access, projects), () => reads.projectSummary(now, access, actor, projects, evidenceRoot)),
       ];
       if (route.id === "chat.page") {
-        if (!["project", "room", "team"].some(name => url.searchParams.has(name)) && requestContext.getStore()?.freshWork !== true)
+        if (!CHAT_LANDING_EXCLUDED_PARAMS.some(name => url.searchParams.has(name)) && requestContext.getStore()?.freshWork !== true)
           for (const options of chatHomeViews()) jobs.push(fill(indexKey(access, options), () => reads.workIndexPage(now, access, options)));
         // The conversation's briefing (chat.ts: the fleet snapshot's states), read as chat reads it.
         const repos = managedRepos();
@@ -2675,7 +2745,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
             // their own (learning-look.ts): a folder that doesn't answer costs its own recovery, never the console. An
             // in-memory database (a test) can't be shared, so it is read here.
             if (databaseFile !== null) {
-              await recoverLearningOffThread({ databaseFile, evidenceRoot, repos: managedRepos() }, options.learningRunner === undefined ? {} : { runner: options.learningRunner });
+              await recoverLearningOffThread({ databaseFile, evidenceRoot, repos: managedRepos(), ...(store.walCheckpointerActive() ? {} : { disableCheckpointer: true }) }, options.learningRunner === undefined ? {} : { runner: options.learningRunner });
               return;
             }
             for (const repo of managedRepos()) {

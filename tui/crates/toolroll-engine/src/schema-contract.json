@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 231,
-  "baselineShapeSha256": "d9303674d7ebc2ba218211929817b034ed98727faf27e0ad8e1a77f54e4fa256",
+  "schemaVersion": 232,
+  "baselineShapeSha256": "afc7a9b398d4207e7168981d5115754bc6ad08c2497bf8ef8f282ecb8e24e918",
   "minSqliteVersionNumber": 3054000
 }

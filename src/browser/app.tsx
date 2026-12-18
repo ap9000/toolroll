@@ -28,7 +28,7 @@ import { shortAge } from "../when.js";
 import { setLiveQuiet, useLiveRoom } from "./live.js";
 import { knownWork, usePageWork } from "./page-work.js";
 import { createChime } from "./chime.js";
-import { ActivityLine, useLiveTask, WORKSPACE_NUDGE } from "./live-task.js";
+import { ActivityLine, useWorkspaceLive } from "./live-task.js";
 import { closeAll, installKitBehavior } from "./ui/kit/behavior.js";
 import { completeKitSprite, KButton, KIcon, KLinkButton } from "./ui/kit/index.js";
 import { returnSends } from "./return-sends.js";
@@ -161,8 +161,11 @@ export function useWorkspace(initial: BrowserWorkspace) {
   const [sending, setSending] = useState(false);
   const [stale, setStale] = useState(false);
   const [offline, setOffline] = useState(() => !renderPinned() && navigator.onLine === false);
-  const state = useRef({ workspace, draft, stale, sending, notice });
-  state.current = { workspace, draft, stale, sending, notice };
+  // `state.current.workspace` is the single synchronously updated authoritative snapshot (H3);
+  // never overwrite it from render-time `workspace` state.
+  const state = useRef({ workspace: initial, draft, stale, sending, notice });
+  Object.assign(state.current, { draft, stale, sending, notice });
+  const refreshRef = useRef<(force: boolean) => void>(() => {});
   const polling = useRef(false);
   const refreshQueued = useRef(false);
   const refreshTag = useRef<string | null>(null);
@@ -189,25 +192,19 @@ export function useWorkspace(initial: BrowserWorkspace) {
     if (owner) setStorageAvailable(saveDraft(browserStorage(), owner, next));
   }, []);
 
-  // A task page follows its task's room (live-task.tsx), and so does the task a chat page is focused on while its
-  // status can still move; a conversation or a live page follows the workspace's.
-  const focusLive = page.view?.kind !== "task" && !page.sensitive ? page.focus?.live ?? null : null;
-  useLiveTask(focusLive);
-  const liveTask = (page.view?.kind === "task" && page.view.live != null || focusLive !== null) && !page.sensitive;
-  // The Agents board follows the workspace too, and its opened agent's own room nudges it (agents-view.tsx).
-  // Work follows the workspace the same way: its counts and rows move as work does, and an act given in place re-reads it.
-  const livePage = (page.view?.kind === "agents" || page.view?.kind === "work" ||
-    page.view?.kind === "library" || page.view?.kind === "library-item") && !page.sensitive;
   // On a sensitive page no room opens at all (live.ts setLiveQuiet, set by WorkspaceApp), whatever this follows.
-  const followsWorkspace = Boolean(page.conversation || page.refreshSeconds || livePage);
+  const liveDeltas = useWorkspaceLive(page, epoch, workspace.conversation, stale, state, refreshTag, setWorkspace, refreshRef);
+  const liveActive = liveDeltas.active;
   const check = useCallback(async (force = true, retry = false, manual = false): Promise<void> => {
     clearRefreshRetry();
-    if (!mounted.current || state.current.stale || provisional.current || !(followsWorkspace || liveTask) || (!manual && !canRefreshWorkspace())) return;
+    if (!mounted.current || state.current.stale || provisional.current || !liveActive || (!manual && !canRefreshWorkspace())) return;
     // A send, a nudge or an explicit refresh during a read runs immediately afterward,
     // rather than lose its receipt check or start an overlapping request.
     if (polling.current) { refreshQueued.current = true; return; }
     refreshQueued.current = false;
     polling.current = true;
+    liveDeltas.readStart();
+    let settled = false;
     const asked = state.current.draft.pending?.request ?? null;
     const gen = generation.current;
     try {
@@ -217,6 +214,8 @@ export function useWorkspace(initial: BrowserWorkspace) {
       // A receipt query is a different representation from the ordinary view.
       refreshTag.current = asked ? null : read.etag;
       if (read.kind === "unchanged") {
+        settled = true;
+        liveDeltas.readEnd(read);
         if (!state.current.draft.pending && state.current.notice) setNotice("");
         return;
       }
@@ -243,11 +242,14 @@ export function useWorkspace(initial: BrowserWorkspace) {
       const received = receiveDraft(state.current.draft, asked, next.receipt);
       const before = scopeOf(state.current.workspace);
       const moved = state.current.workspace.conversation?.sessionId !== next.conversation?.sessionId;
-      state.current.workspace = next;
+      settled = true;
+      const finalWorkspace = liveDeltas.readEnd(read) ?? next;
+      if (finalWorkspace !== next) refreshTag.current = null;
+      state.current.workspace = finalWorkspace;
       if (received !== state.current.draft || moved) updateDraft(received);
       // The draft moved with the conversation its first send started: the record kept under session 0 goes.
       if (moved && before) saveDraft(browserStorage(), before, emptyDraft(""));
-      setWorkspace(next);
+      setWorkspace(finalWorkspace);
       setNotice(received.pending ? "Delivery is not confirmed. Check again before sending another message." : "");
     } catch (error) {
       if (!mounted.current || gen !== generation.current) return;
@@ -260,20 +262,17 @@ export function useWorkspace(initial: BrowserWorkspace) {
       }
     } finally {
       // A page changed in place meanwhile owns the latch now (adopt reset it).
-      if (gen === generation.current) polling.current = false;
+      if (gen === generation.current) {
+        if (!settled) liveDeltas.readEnd(null);
+        polling.current = false;
+      }
       if (gen === generation.current && refreshQueued.current && mounted.current && !state.current.stale && canRefreshWorkspace()) {
         refreshQueued.current = false;
         void check(true);
       }
     }
-  }, [page, followsWorkspace, liveTask, updateDraft, clearRefreshRetry]);
-
-  // The workspace's room says something changed: read again (an unchanged read is a 304). A stream the browser
-  // gave up on reads once, so a lost sign-in or connection says so.
-  useLiveRoom(followsWorkspace && !stale ? "workspace" : null, event => {
-    if (event === "change" || event === "reload") void check(false);
-    else if (event === "lost") void check(true);
-  });
+  }, [page, liveActive, updateDraft, clearRefreshRetry]);
+  refreshRef.current = force => { void check(force); };
 
   // A queue edit can start in the task or the main conversation.
   useEffect(() => {
@@ -281,16 +280,10 @@ export function useWorkspace(initial: BrowserWorkspace) {
     window.addEventListener("toolroll-queue-changed", refresh);
     return () => window.removeEventListener("toolroll-queue-changed", refresh);
   }, [check]);
-  useEffect(() => {
-    if (!liveTask && !livePage) return;
-    const nudge = () => { void check(true); };
-    window.addEventListener(WORKSPACE_NUDGE, nudge);
-    return () => { window.removeEventListener(WORKSPACE_NUDGE, nudge); };
-  }, [check, liveTask, livePage]);
 
   useEffect(() => {
     mounted.current = true;
-    if (!followsWorkspace && !liveTask) return () => { mounted.current = false; };
+    if (!liveActive) return () => { mounted.current = false; };
     const visible = () => { if (!document.hidden) void check(true); else clearRefreshRetry(); };
     const online = () => { setOffline(false); void check(); };
     const offlineNow = () => { clearRefreshRetry(); setOffline(true); };
@@ -304,7 +297,7 @@ export function useWorkspace(initial: BrowserWorkspace) {
       window.removeEventListener("online", online);
       window.removeEventListener("offline", offlineNow);
     };
-  }, [check, followsWorkspace, liveTask, clearRefreshRetry]);
+  }, [check, liveActive, clearRefreshRetry]);
 
   useEffect(() => { if (stale) clearRefreshRetry(); }, [stale, clearRefreshRetry]);
 
@@ -428,6 +421,7 @@ export function useWorkspace(initial: BrowserWorkspace) {
   const adopt = useCallback((next: BrowserWorkspace, ahead = false) => {
     generation.current += 1;
     provisional.current = ahead;
+    liveDeltas.adopt(state.current.workspace, next, ahead);
     clearRefreshRetry();
     polling.current = false; refreshQueued.current = false; refreshTag.current = null;
     startedBySend.current = null; sendLatch.current = false;
@@ -440,6 +434,7 @@ export function useWorkspace(initial: BrowserWorkspace) {
   }, [clearRefreshRetry]);
 
   return { workspace, page, epoch, adopt, draft, notice, storageAvailable, sending, stale, offline, send, check, reconnect, steer,
+    replyDone: liveDeltas.replyDone,
     history: (event: import("react").KeyboardEvent<HTMLTextAreaElement>) => {
       const current = state.current.draft;
       undoKey(event, current, next => updateDraft({ ...editDraft(current, next.text), ...next }));
@@ -693,7 +688,7 @@ function useTaskThreadChat(controller: ReturnType<typeof useWorkspace>): ThreadC
       void controller.check();
     });
   });
-  const live = useLiveReply(chat, active && (busy || (draft.pending !== null && !sending)), () => { void controller.check(); });
+  const live = useLiveReply(chat, active && (busy || (draft.pending !== null && !sending)), controller.replyDone);
   useLayoutEffect(() => { const el = box.current; if (el) { const phone = matchMedia("(max-width: 760px)").matches; el.style.height = phone ? "0px" : "auto"; el.style.height = `${Math.min(180, Math.max(phone ? 44 : 48, el.scrollHeight))}px`; } }, [draft.text]);
   if (!active || chat === null) return null;
   // A reply in progress doesn't disable sending: the next message waits in the lead queue.

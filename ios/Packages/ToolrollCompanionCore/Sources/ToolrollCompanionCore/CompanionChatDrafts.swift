@@ -241,3 +241,27 @@ public struct ChatReadGate: Equatable, Sendable {
 
     public func admits(_ ticket: Int) -> Bool { ticket == generation }
 }
+
+/// Shared availability predicate for Lead Chat Send, Retry, Stop, and Card actions so displayed controls and model
+/// guards always enforce the exact same condition (preventing enabled-looking no-op buttons when stale or offline).
+public struct LeadChatAvailability: Equatable, Sendable {
+    public let canSend: Bool
+    public let canRetry: Bool
+    public let canStop: Bool
+    public let canActOnCards: Bool
+
+    public init(
+        canRunActions: Bool,
+        stale: Bool,
+        blocked: Bool,
+        chatCanSend: Bool,
+        isStreaming: Bool,
+        supportsChatCards: Bool
+    ) {
+        let liveConnected = canRunActions && !stale
+        self.canSend = liveConnected && !blocked && chatCanSend
+        self.canRetry = self.canSend
+        self.canStop = liveConnected && isStreaming
+        self.canActOnCards = liveConnected && supportsChatCards
+    }
+}

@@ -26,6 +26,7 @@
  * fetch reader can't work here, the page keeps its EventSource exactly as before.
  */
 import { useEffect, useRef, useSyncExternalStore } from "react";
+import { sequenceLiveEvent } from "./live-delta.js";
 import { browserSupervisorDeps, fetchStreamsSupported, LIVE_HIDDEN_GRACE_MS, LiveSupervisor, type LiveConnectionState, type SupervisorDeps } from "./live-supervisor.js";
 
 /** `retrying`: the line dropped and the browser is reconnecting by itself (what is shown may be stale until the next
@@ -83,6 +84,10 @@ export class LiveHub {
   /** When this tab was hidden (stream reader only), and the timer that releases its stream after the grace. */
   private hiddenSince: number | null = null;
   private graceTimer: number | null = null;
+  /** Last applied monotonic delta cursor per room; gaps or reconnects fall back to full resync. */
+  private readonly cursors = new Map<string, number>();
+  /** True after a drop, refusal, reload or bfcache suspend until the next stream opens and triggers a resync. */
+  private reconnecting = false;
 
   constructor(options: { reader?: LiveReader; deps?: Partial<SupervisorDeps> } = {}) {
     this.reader = options.reader ?? null;
@@ -106,7 +111,11 @@ export class LiveHub {
     const id = this.next++;
     this.subscriptions.set(id, { room, listener, hidden });
     this.schedule();
-    return () => { this.subscriptions.delete(id); this.schedule(); };
+    return () => {
+      this.subscriptions.delete(id);
+      if (![...this.subscriptions.values()].some(one => one.room === room)) this.cursors.delete(room);
+      this.schedule();
+    };
   }
 
   private schedule(): void {
@@ -136,6 +145,7 @@ export class LiveHub {
     let data: Record<string, unknown> = {};
     try { const parsed: unknown = JSON.parse(raw); if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) data = parsed as Record<string, unknown>; } catch { /* an empty hint */ }
     const room = typeof data["room"] === "string" ? data["room"] : null;
+    data = sequenceLiveEvent(this.cursors, event, room, data);
     for (const one of [...this.subscriptions.values()]) if (room === null || one.room === room) one.listener(event, data);
     window.dispatchEvent(new CustomEvent(LIVE_EVENT, { detail: { room, event, data } }));
   }
@@ -181,24 +191,31 @@ export class LiveHub {
     this.source = null;
     this.url = url;
     // Server-rendered regions on this page follow this stream rather than open their own.
-    if (url === "") { delete document.documentElement.dataset["live"]; return; }
+    if (url === "") { this.cursors.clear(); delete document.documentElement.dataset["live"]; return; }
     document.documentElement.dataset["live"] = "1";
     const source = new EventSource(url);
     this.source = source;
     this.held = new Set(roomsOf(url));
     this.refusedAt = 0;
+    source.addEventListener("open", () => {
+      if (this.source !== source || !this.reconnecting) return;
+      this.reconnecting = false;
+      this.deliver("reload", "{}");
+    });
     for (const name of EVENTS) source.addEventListener(name, event => {
       const raw = (event as MessageEvent<string>).data;
       if (name === "gone" && this.source === source) this.heardGone(raw);
       this.deliver(name, raw);
     });
     // The server's stream fell behind and ended: every part reads again; the browser reconnects.
-    source.addEventListener("reload", () => this.deliver("reload", "{}"));
+    source.addEventListener("reload", () => { this.reconnecting = true; this.cursors.clear(); this.deliver("reload", "{}"); });
     // Every room refused this page (it was signed out, or lost its access): stop, rather than let the browser reconnect at
     // once into a request that can't sign in; try once more in a while, as after an error answer.
     source.addEventListener("ended", () => {
       if (this.source !== source) return;
       this.unsettle();
+      this.reconnecting = true;
+      this.cursors.clear();
       source.close();
       this.source = null;
       this.url = "";
@@ -208,6 +225,8 @@ export class LiveHub {
     });
     source.addEventListener("error", () => {
       if (this.source !== source) return;
+      this.reconnecting = true;
+      this.cursors.clear();
       if (source.readyState !== EventSource.CLOSED) { this.deliver("retrying", "{}"); return; }
       this.source = null;
       this.url = "";
@@ -237,7 +256,7 @@ export class LiveHub {
       return;
     }
     this.unsettle();
-    if (url === "") delete document.documentElement.dataset["live"];
+    if (url === "") { this.cursors.clear(); delete document.documentElement.dataset["live"]; }
     else document.documentElement.dataset["live"] = "1";
     // A hidden tab lets its rooms go at once (the old stream first); a page that is shown hands over without a gap.
     supervisor.want(url, document.hidden);
@@ -245,14 +264,21 @@ export class LiveHub {
 
   private startSupervisor(): LiveSupervisor {
     const supervisor = new LiveSupervisor({ ...browserSupervisorDeps(), ...this.deps }, {
-      opened: url => { this.held = new Set(roomsOf(url)); this.refusedAt = 0; },
+      opened: url => {
+        this.held = new Set(roomsOf(url));
+        this.refusedAt = 0;
+        if (this.reconnecting) {
+          this.reconnecting = false;
+          this.deliver("reload", "{}");
+        }
+      },
       frame: (event, raw) => {
-        if (event === "reload") { this.deliver("reload", "{}"); return; }
+        if (event === "reload") { this.reconnecting = true; this.cursors.clear(); this.deliver("reload", "{}"); return; }
         if (!(EVENTS as readonly string[]).includes(event)) return;
         if (event === "gone") this.heardGone(raw);
         this.deliver(event as LiveEventName, raw);
       },
-      trouble: kind => { this.unsettle(); this.deliver(kind, "{}"); },
+      trouble: kind => { this.unsettle(); this.reconnecting = true; this.cursors.clear(); this.deliver(kind, "{}"); },
       state: state => this.setConnection(state),
       unusable: () => this.fallBack(),
     });
@@ -274,7 +300,7 @@ export class LiveHub {
     window.addEventListener("offline", () => supervisor.offline());
     window.addEventListener("focus", wake);
     window.addEventListener("pageshow", event => { if ((event as PageTransitionEvent).persisted) supervisor.resume(); else wake(); });
-    window.addEventListener("pagehide", () => supervisor.suspend());
+    window.addEventListener("pagehide", () => { this.reconnecting = true; this.cursors.clear(); supervisor.suspend(); });
     document.addEventListener("resume", wake);
     (navigator as Navigator & { connection?: EventTarget }).connection?.addEventListener?.("change", wake);
     return supervisor;

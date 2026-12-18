@@ -5,9 +5,8 @@
 import { stopLeadTurn, useTurnEscape } from "./turn-escape.js";
 import { Fragment, useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
-import { useStickToBottomContext } from "use-stick-to-bottom";
 import type { BrowserCatchUpBrief, BrowserChatControls, BrowserMessage, BrowserWorkspace } from "../browser-workspace.js";
-import { CardBody, Conversation, ConversationContent, PostForm, ReplyBlocks } from "./ui/index.js";
+import { CardBody, Conversation, PostForm, ReplyBlocks } from "./ui/index.js";
 import { ActionCards, CHAT_COMMANDS } from "./chat-cards.js";
 import { returnSends } from "./return-sends.js";
 import { FirstRequest, FirstRun, withSuggestion } from "./first-run.js";
@@ -232,13 +231,6 @@ function ChatControls({ controls }: { controls: BrowserChatControls }) {
   </div>;
 }
 
-/** ↓ "Jump to the latest message": shown while the reader is above it; at the bottom the thread follows new words. */
-function JumpToLatest() {
-  const { isAtBottom, scrollToBottom } = useStickToBottomContext();
-  return isAtBottom ? null : <KButton iconOnly="chevron" label="Jump to the latest message" className="lc-jump"
-    onClick={() => { void scrollToBottom({ animation: "instant" }); }} />;
-}
-
 function ChatEmpty({ title, text, children }: { title: string; text: ReactNode; children?: ReactNode }) {
   return <div className="lc-empty" data-chat-empty><ChatMark /><h2>{title}</h2>{text !== "" && <p>{text}</p>}{children}</div>;
 }
@@ -298,7 +290,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   const applyCommand = (one: { text: string }) => { edit(one.text); setCommandIndex(0); focusBox(); };
   // Watch once the send has returned (the server has begun the turn), or
   // while a turn is known to be running.
-  const live = useLiveReply(chat, busy || (draft.pending !== null && !sending), () => { void controller.check(); });
+  const live = useLiveReply(chat, busy || (draft.pending !== null && !sending), controller.replyDone);
   const readyAttachments = draft.attachments ?? [];
   const attachmentChips: KComposerAttachment[] = [
     ...readyAttachments.map(one => {
@@ -394,6 +386,10 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   const [earlier, setEarlier] = useState<{ cursor: string | null; items: ThreadItem[]; loading: boolean }>({ cursor: null, items: [], loading: false });
   const [readMark, setReadMark] = useState<ReadMark>(chat.readMark ?? null);
   useEffect(() => {
+    const incoming = chat.readMark ?? null;
+    if (incoming !== null) setReadMark(prev => prev === null || incoming.at >= prev.at ? incoming : prev);
+  }, [chat.readMark?.key, chat.readMark?.at]);
+  useEffect(() => {
     if (threadKey === null || dock) return;
     let gone = false;
     void fetch(`/engine/chat/thread/${encodeURIComponent(threadKey)}?limit=20`, { credentials: "same-origin", headers: { accept: "application/json" } })
@@ -459,7 +455,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
           <KButton type="submit" variant="ghost" sm lead="plus" label="New conversation" disabled={busy} title={busy ? "Wait for the reply to finish, or stop it, first" : undefined} /></PostForm>)}
       {workspace.canConfigureLead && !chat.blocked && <KLinkButton variant="ghost" sm href="/settings/lead" label="Chat settings" />}
     </>} />}
-    <Conversation className="so-conversation lc-scroll"><ConversationContent className="lc-thread">
+    <Conversation className="so-conversation lc-scroll" contentClassName="lc-thread">
       {!dock && workspace.firstRun && <FirstRun firstRun={workspace.firstRun} />}
       {/* The landing's Home lives in the Work panel; other conversations keep their brief here. */}
       {!dock && !workspace.home && workspace.catchUp != null && <CatchUpBrief catchUp={workspace.catchUp} />}
@@ -503,7 +499,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
         {(busy || live !== null) && <LiveReplyBubble look="lead" live={live} leadName={leadName} />}
         {!busy && live === null && chat.failure && <p className="so-live-failed" role="alert" data-lead-failed>{chat.failure}</p>}
       </ThreadView>
-    </ConversationContent><JumpToLatest /></Conversation>
+    </Conversation>
     {past !== null ? <div className="so-composer-area lc-dock lc-past" data-past-conversation>
       <p className="meta">Ended {shortWhen(past.endedAt, renderNow(), renderZone())}</p>
       <KLinkButton sm href={past.current} label="Back to current conversation" />

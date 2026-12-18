@@ -42,7 +42,6 @@ import { completionReceiptData, type CompletionReceiptView } from "../result-pro
 import type { Scope } from "../scope.js";
 import type {
   ChatConfig,
-  ChatSnapshot,
   CheckProgress,
   CoordinatorProposal,
   Decision,
@@ -92,11 +91,6 @@ export const TASK_COMPOSER_MODES: Record<TaskComposerMode, string> = {
   plan: "The operator chose Plan only: answer with a short plan for what they ask. Do not propose a revision, a new task or any other action this turn.",
   answer: "The operator chose Just answer: answer from what you can read. Do not propose any action this turn.",
 };
-
-/** A live, server-derived portfolio card. It is deliberately independent
- * of the model's prose: the numbers and links always reflect the current
- * control plane, while chat remains the place to ask what they mean. */
-export type AssignmentChatSnapshot = ChatSnapshot & { assignmentStates?: Record<string, { state: AssignmentSnapshot["state"]; label: string; detail: string }>; attentionCount?: { count: number; saturated: boolean } };
 
 /** The decisions the cards on a page name, for the answer card's consequences and the builder's recommendation. */
 export function decisionsFor(store: Store, proposals: readonly { kind: string; payload: Record<string, unknown> }[]): Map<number, Decision> {

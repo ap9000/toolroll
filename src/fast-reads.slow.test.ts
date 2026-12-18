@@ -176,7 +176,15 @@ async function differing(): Promise<string[]> {
       const path = typeof at === "string" ? at : await at(who);
       for (const [kind, url, headers] of [["document", path, { cookie: cookies[who]!, accept: "text/html" }], ["in-place read", withFormat(path), { cookie: cookies[who]!, ...IN_PLACE }]] as const) {
         const fast = received(await served(url, headers, false)), plain = received(await served(url, headers, true));
-        if (fast === plain) continue;
+        // The live anchor (`liveRevision`) names the revision the page's data stands for. Each read here follows a bump,
+        // so the fast side may serve the snapshot one revision behind and must then say so: its anchor is the plain
+        // side's or exactly one older, never newer (a newer anchor over older data would swallow a live update).
+        // Every other byte is compared as before.
+        const anchors = [fast, plain].map(text => [...text.matchAll(/"liveRevision":"v1:(\d+)"/g)].map(m => Number(m[1])));
+        const anchored = anchors[0]!.length === anchors[1]!.length
+          && anchors[0]!.every((at, i) => at <= anchors[1]![i]! && at >= anchors[1]![i]! - 1);
+        const bare = (text: string) => text.replace(/"liveRevision":"v1:\d+"/g, '"liveRevision":"v1:<n>"');
+        if (anchored && bare(fast) === bare(plain)) continue;
         const key = `${who} · ${name} · ${kind}`;
         out.push(key);
         for (const [side, text] of [["fast", fast], ["plain", plain]] as const) writeFileSync(join(OUT, `fast-reads-${key.replace(/[^a-z0-9]+/gi, "-")}.${side}.txt`), text);

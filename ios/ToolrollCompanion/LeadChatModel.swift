@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import os
 import SwiftUI
 import UIKit
 import ToolrollCompanionCore
@@ -43,8 +44,15 @@ final class LeadChatModel {
         case unsupported
     }
 
+    private static let signposter = OSSignposter(subsystem: "dev.toolroll.ios", category: "Snapshot")
+
     @ObservationIgnored private weak var app: CompanionAppState?
     @ObservationIgnored private let store = CompanionChatBookStore.standard()
+    @ObservationIgnored private let threadSnapshotStore = CompanionThreadSnapshotStore.standard()
+    @ObservationIgnored private var threadSnapshot: CompanionThreadSnapshot?
+    @ObservationIgnored private var threadSnapshotRevision: UInt64 = 0
+    @ObservationIgnored private var threadSnapshotSaveTask: Task<Void, Never>?
+    @ObservationIgnored private var directAccess = DirectChatAccessCoordinator()
 
     var tab: RootTab = .work
     var direct = DirectChat.Selection()
@@ -53,6 +61,15 @@ final class LeadChatModel {
     var returnTab: RootTab = .threads
     var lastThread: ThreadPage?
     var directList: [DirectChatSummary]?
+    private(set) var directListStale = false
+    private(set) var directListSavedAt: Date?
+    /// Incremented ONLY when an authoritative `chat.direct.list` succeeds so refused screens can detect genuine
+    /// access restoration.
+    private(set) var directListRevision: UInt64 = 0
+    /// Bumped whenever Direct Chat access is revoked, a thread is refused, or a cached Direct Chat disappears from the
+    /// Mac's list, prompting open screens to clear invalidated data immediately (never used as a retry trigger).
+    private(set) var directAccessGeneration: UInt64 = 0
+    private(set) var lastDirectAccessEvent: DirectAccessEvent?
     var directFailure: String?
     var reloadThreads = 0
 
@@ -94,45 +111,202 @@ final class LeadChatModel {
         returnTab = .threads
     }
 
+    private func syncDirectAccessState() {
+        directList = directAccess.directList
+        directListStale = directAccess.directListStale
+        directListSavedAt = directAccess.directListSavedAt
+        if directListRevision != directAccess.directListRevision {
+            directListRevision = directAccess.directListRevision
+        }
+        if directAccessGeneration != directAccess.accessGeneration {
+            directAccessGeneration = directAccess.accessGeneration
+        }
+        lastDirectAccessEvent = directAccess.lastEvent
+    }
+
+    private func claimThreadSnapshotRevision() {
+        guard let snapshot = threadSnapshot, !snapshot.machineId.isEmpty, !snapshot.deviceId.isEmpty else { return }
+        threadSnapshotRevision = threadSnapshotStore.nextRevision(machineId: snapshot.machineId, deviceId: snapshot.deviceId)
+    }
+
     private func resetThreads() {
         direct.openLead()
-        directList = nil
+        directAccess.reset()
+        syncDirectAccessState()
         directFailure = nil
         threadPath = []
         lastThread = nil
         returnTab = .threads
     }
 
+    func beginDirectRead() -> Int {
+        directAccess.beginThreadRead()
+    }
+
+    func admitsDirectRead(_ ticket: Int) -> Bool {
+        directAccess.admitsThreadRead(ticket)
+    }
+
     func readDirectList() async {
         guard let app, !app.isTerminal, let scope = app.chatScope else { return }
         ensureBook()
         let ticket = fence.ticket()
-        guard !app.isDemoMode, app.macFeatures?.contains(DirectChat.feature) == true else {
-            directList = []
+        if app.isDemoMode {
+            directAccess.setDemoEmpty()
+            syncDirectAccessState()
             directFailure = nil
             return
         }
+        guard app.connection == .connected else {
+            if directAccess.directList != nil {
+                directAccess.directListStale = true
+                directListStale = true
+            }
+            if !app.isOffline { app.startBackgroundReconnect() }
+            return
+        }
+        guard app.macFeatures?.contains(DirectChat.feature) == true else {
+            _ = purgeDirectAccess(.allDirect, ticket: ticket, scope: scope)
+            return
+        }
+        let readTicket = directAccess.beginListRead()
         do {
             let list = try await app.chatFetch(scope: scope) { try await $0.directList() }
             guard !Task.isCancelled, scope == app.chatScope, fence.admits(ticket) else { return }
-            directList = list
+            let now = Date()
+            let applied = directAccess.applyList(
+                list,
+                ticket: readTicket,
+                pairingTicket: ticket,
+                fence: fence,
+                at: now,
+                persisted: &threadSnapshot
+            )
+            guard applied.applied else { return }
+            if threadSnapshot != nil { claimThreadSnapshotRevision() }
+            for id in applied.vanishedIDs {
+                ChatMarkdownCache.shared.removeAll(messageIdPrefix: "direct:\(id):")
+            }
+            syncDirectAccessState()
             directFailure = nil
+            if !applied.vanishedIDs.isEmpty {
+                flushThreadSnapshotSave()
+            } else if threadSnapshot != nil {
+                scheduleThreadSnapshotSave()
+            }
         } catch {
             guard !Task.isCancelled, scope == app.chatScope, fence.admits(ticket) else { return }
-            directList = []
-            directFailure = ["not_allowed", "not_approver"].contains((error as? CompanionRPCError)?.code ?? "") ? nil : loadFailureMessage(error)
+            let refusal = DirectAccessRefusal.of(error)
+            guard directAccess.acceptsListFailure(readTicket, isRefusal: refusal != nil) else { return }
+            if let refusal {
+                _ = purgeDirectAccess(refusal, ticket: ticket, scope: scope)
+            } else if directAccess.directList != nil {
+                directAccess.directListStale = true
+                directListStale = true
+                directFailure = nil
+            } else {
+                directFailure = loadFailureMessage(error)
+            }
         }
     }
-    private(set) var thread: ChatThread = .lead
+
+    /// Returns the cached message tail for a Direct Chat thread so cold open paints immediately before the relay connects.
+    func cachedDirectSnapshot(for id: String) -> (snapshot: DirectSnapshot, savedAt: Date)? {
+        ensureBook()
+        return directAccess.cachedSnapshot(for: id, persisted: threadSnapshot)
+    }
+
+    /// Updates the bounded in-memory and on-disk message tail cache for a Direct Chat thread after an authoritative read.
+    func recordDirectSnapshot(
+        _ snapshot: DirectSnapshot,
+        readTicket: Int,
+        pairingTicket: CompanionSessionFence.Ticket?,
+        scope: String?
+    ) {
+        guard let app, !app.isDemoMode, bookIdentity != nil, bookIdentity != "demo",
+              scope == app.chatScope, scope == bookIdentity else { return }
+        let now = Date()
+        guard directAccess.recordSnapshot(
+            snapshot,
+            readTicket: readTicket,
+            pairingTicket: pairingTicket,
+            fence: fence,
+            at: now,
+            persisted: &threadSnapshot
+        ) else { return }
+        if threadSnapshot != nil {
+            claimThreadSnapshotRevision()
+            scheduleThreadSnapshotSave()
+        }
+    }
+
+    /// The ONE refusal purge entry point for every Direct Chat RPC (`list`, `read`, `diff`, `send`, `stop`, `start`).
+    /// Revalidates `ticket` and `scope` before touching state so a late error from another Mac can never purge the
+    /// active Mac, and invalidates every outstanding list and read ticket even on an individual refusal.
+    @discardableResult
+    func purgeDirectAccess(
+        _ refusal: DirectAccessRefusal,
+        ticket: CompanionSessionFence.Ticket?,
+        scope: String?
+    ) -> Bool {
+        guard let app, scope != nil, scope == app.chatScope, scope == bookIdentity,
+              let result = directAccess.purge(
+                  refusal,
+                  pairingTicket: ticket,
+                  fence: fence,
+                  persisted: &threadSnapshot
+              )
+        else { return false }
+
+        if threadSnapshot != nil { claimThreadSnapshotRevision() }
+        syncDirectAccessState()
+        directFailure = nil
+
+        switch result.markdownClear {
+        case .all:
+            ChatMarkdownCache.shared.clear()
+        case .allDirect:
+            ChatMarkdownCache.shared.removeAll(messageIdPrefix: "direct:")
+        case .thread(let id):
+            ChatMarkdownCache.shared.removeAll(messageIdPrefix: "direct:\(id):")
+        }
+
+        if result.shouldPurgeLeadNotApprover {
+            refuse(.notApprover, purgeDirect: false)
+        } else if result.shouldFlushSnapshot || threadSnapshotSaveTask != nil {
+            flushThreadSnapshotSave()
+        }
+        return true
+    }
+    private(set) var thread: ChatThread = .lead { didSet { if thread != oldValue { rebuildTimeline() } } }
     private(set) var threadTitle = "Lead"
-    private(set) var chat: PhoneChat?
+    private(set) var chat: PhoneChat? {
+        didSet {
+            rebuildTimeline()
+            prewarmMarkdown()
+        }
+    }
     private(set) var phase: Phase = .idle
     /// What's shown is the last conversation read (the Mac can't be reached right now).
     private(set) var stale = false
     private(set) var savedAt: Date?
     /// The reply being written now, as the Mac last showed it.
-    private(set) var live: ChatTurnSnapshot?
-    private(set) var book = CompanionChatBook(machineId: "", deviceId: "")
+    private(set) var live: ChatTurnSnapshot? {
+        didSet {
+            let active = live != nil && live?.done != true
+            if isStreaming != active { isStreaming = active }
+        }
+    }
+    /// True while a reply is actively streaming (`live != nil && live?.done != true`). Observed by chrome/tabs so
+    /// per-token `live` updates don't invalidate views that only care whether streaming is active.
+    private(set) var isStreaming = false
+    private(set) var book = CompanionChatBook(machineId: "", deviceId: "") {
+        didSet { if book.outbox != oldValue.outbox { rebuildTimeline() } }
+    }
+    /// Cached timeline and nearest prior prompt timestamps; rebuilt only when `chat`, `thread`, or `book.outbox` changes
+    /// so composer keystrokes and streaming tokens never re-merge the full message list.
+    private(set) var timeline: [ChatTimelineItem] = []
+    private(set) var askedAtByMessageId: [Int: String] = [:]
     /// A refusal to show above the composer (cleared on the next edit or send).
     var notice: String?
     /// Cards currently being confirmed or dismissed on the Mac.
@@ -165,6 +339,7 @@ final class LeadChatModel {
     @ObservationIgnored private var watchTask: Task<Void, Never>?
     @ObservationIgnored private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var prewarmTask: Task<Void, Never>?
     @ObservationIgnored private var inFlight: Set<String> = []
     @ObservationIgnored private var lifetime = ChatWatchLifetime()
     @ObservationIgnored private var freshness = ChatWatchFreshness()
@@ -219,6 +394,7 @@ final class LeadChatModel {
     func attach(_ app: CompanionAppState) {
         self.app = app
         attachmentLoader.attach(app)
+        ensureBook()
         #if DEBUG
         // DEBUG only, for screenshots: `--lead-tab` opens the Lead tab; `--lead-task <id>` a task's thread;
         // `--lead-draft <text>` fills the composer; `--lead-send <text>` sends it once the conversation has loaded.
@@ -337,8 +513,32 @@ final class LeadChatModel {
     /// The keys this thread answers to (the one asked and, for a task, the Mac's root key).
     private var threadKeys: Set<String> { Set([thread.key, chat?.key].compactMap { $0 }) }
 
-    var timeline: [ChatTimelineItem] {
-        ChatTimeline.merge(chat: chat, outbox: book.outbox, threadKeys: threadKeys)
+    private func rebuildTimeline() {
+        let next = ChatTimeline.merge(chat: chat, outbox: book.outbox, threadKeys: threadKeys)
+        if next != timeline { timeline = next }
+        var asked: [Int: String] = [:]
+        var lastAsked: String?
+        for item in next {
+            if case .message(let message) = item {
+                if message.role == .operatorRole { lastAsked = message.createdAt }
+                else if let lastAsked { asked[message.id] = lastAsked }
+            }
+        }
+        if asked != askedAtByMessageId { askedAtByMessageId = asked }
+    }
+
+    /// Pre-parses assistant Markdown blocks off the main thread, newest-first so visible rows hit cache on first render.
+    private func prewarmMarkdown() {
+        prewarmTask?.cancel()
+        prewarmTask = nil
+        guard let messages = chat?.messages, !messages.isEmpty else { return }
+        let scope = thread.key
+        let entries: [(messageId: String, text: String)] = messages.reversed().compactMap { message in
+            guard message.role != .operatorRole, !message.text.isEmpty else { return nil }
+            return (messageId: "\(scope):m\(message.id)", text: message.text)
+        }
+        guard !entries.isEmpty else { return }
+        prewarmTask = ChatMarkdownCache.shared.prewarm(entries)
     }
 
     var recents: [ChatRecentThread] { book.recents.filter { $0.thread.taskId != nil } }
@@ -426,10 +626,26 @@ final class LeadChatModel {
         return app.macFeatures?.contains(ChatLimits.attachFeature) == true
     }
 
-    /// Whether the Mac supports inline card confirm & dismiss (`chat.cards.v1`) and is currently reachable.
-    var canActOnCards: Bool {
-        app?.supportsChatCards == true && app?.canRunActions == true
+    /// Single availability snapshot shared by Lead Chat controls (Send, Retry, Stop, Cards) and model guards.
+    var actionAvailability: LeadChatAvailability {
+        LeadChatAvailability(
+            canRunActions: app?.canRunActions == true,
+            stale: stale,
+            blocked: phase == .notApprover || phase == .unsupported,
+            chatCanSend: chat?.canSend ?? false,
+            isStreaming: live != nil && live?.done != true,
+            supportsChatCards: app?.supportsChatCards == true
+        )
     }
+
+    /// Whether the Mac supports inline card confirm & dismiss (`chat.cards.v1`) and the shown conversation is live.
+    var canActOnCards: Bool { actionAvailability.canActOnCards }
+
+    /// Whether Stop can cancel the currently streaming reply (controls and `stopTurn()` share this exact rule).
+    var canStopTurn: Bool { actionAvailability.canStop }
+
+    /// Whether Retry can resend a refused outbox message (controls and `retry(_:)` share this exact rule).
+    var canRetry: Bool { actionAvailability.canRetry }
 
     func setDirectDraft(_ text: String, thread: String) {
         ensureBook()
@@ -437,13 +653,37 @@ final class LeadChatModel {
         scheduleSave()
     }
 
-    func sendDirect(_ message: String, thread: String, scope: String?) async throws {
+    func sendDirect(
+        _ message: String,
+        thread: String,
+        scope: String?,
+        pairingTicket: CompanionSessionFence.Ticket? = nil,
+        validateBeforeDispatch: @escaping @MainActor @Sendable () throws -> Void = {}
+    ) async throws {
         guard let app, app.chatScope == scope, scope == bookIdentity else { throw CompanionMacRoutingError.notActive }
         let owner = cardOwner(app)
-        let _: String = try await unlockedWrite(.directSend(thread: thread, message: message), app: app, owner: owner, ridesWindow: true) { key in
-            try await app.chatFetch(scope: scope) { try await $0.directSend(thread, message: message, key: key) }
+        if let pairingTicket, !fence.admits(pairingTicket) { throw CompanionMacRoutingError.notActive }
+        let checkTicket = pairingTicket ?? owner.book
+        try validateBeforeDispatch()
+        do {
+            let _: String = try await unlockedWrite(.directSend(thread: thread, message: message), app: app, owner: owner, ridesWindow: true) { key in
+                // Revalidate right after any asynchronous passkey unlock or lock settlement, and again right before wire dispatch.
+                try validateBeforeDispatch()
+                return try await app.chatFetch(scope: scope) { source in
+                    try await MainActor.run { try validateBeforeDispatch() }
+                    return try await source.directSend(thread, message: message, key: key)
+                }
+            }
+        } catch {
+            // Revalidate pairing ownership before propagating any RPC error so a switched Mac cannot be purged.
+            guard fence.admits(checkTicket), app.isCurrent(owner.session), app.chatScope == scope else {
+                throw CompanionMacRoutingError.notActive
+            }
+            throw error
         }
-        guard fence.admits(owner.book), app.isCurrent(owner.session) else { throw CompanionMacRoutingError.notActive }
+        guard fence.admits(checkTicket), app.isCurrent(owner.session), app.chatScope == scope else {
+            throw CompanionMacRoutingError.notActive
+        }
     }
 
     func confirmCard(_ cardId: Int) {
@@ -491,6 +731,9 @@ final class LeadChatModel {
                 await self.refresh()
             } catch {
                 guard let self, self.fence.admits(owner.book) else { return }
+                if card?.direct?.stamp != nil, let refusal = DirectAccessRefusal.of(error) {
+                    _ = self.purgeDirectAccess(refusal, ticket: owner.book, scope: owner.scope)
+                }
                 self.finish(cardId, label: card?.label, outcome: .refused(Self.cardWords(error)))
                 await self.refresh()
             }
@@ -571,6 +814,9 @@ final class LeadChatModel {
                 await self.refresh()
             } catch {
                 guard let self, self.fence.admits(owner.book) else { return }
+                if card?.direct?.stamp != nil, let refusal = DirectAccessRefusal.of(error) {
+                    _ = self.purgeDirectAccess(refusal, ticket: owner.book, scope: owner.scope)
+                }
                 self.finish(cardId, label: card?.label, outcome: .refused(Self.cardWords(error)))
                 await self.refresh()
             }
@@ -925,11 +1171,8 @@ final class LeadChatModel {
         update(id) { $0.state = .uploading(min(1, fraction)) }
     }
 
-    /// Whether a tap on Send goes out now (the Mac is connected and takes messages in this thread).
-    var canSendNow: Bool {
-        guard let app, app.canRunActions, phase != .notApprover, phase != .unsupported else { return false }
-        return chat?.canSend ?? false
-    }
+    /// Whether a tap on Send goes out now (the Mac is connected, the thread has an authoritative read, and it accepts messages).
+    var canSendNow: Bool { actionAvailability.canSend }
 
     /// The line under the composer when Send is off, or nil.
     var composerCaption: String? {
@@ -937,6 +1180,7 @@ final class LeadChatModel {
         if !app.canRunActions {
             return draft.isEmpty ? "Offline" : "Offline. Draft not sent."
         }
+        if stale { return nil }
         if let chat, !chat.canSend { return chat.problem ?? "Chat is unavailable." }
         return nil
     }
@@ -995,6 +1239,7 @@ final class LeadChatModel {
         retryTask?.cancel()
         retryTask = nil
         flushSave()
+        flushThreadSnapshotSave()
     }
 
     /// The connection changed (reconnected, went offline).
@@ -1005,8 +1250,12 @@ final class LeadChatModel {
             scheduleRetries()
             resumeUploads()
             attachmentLoader.macReachable()
-        } else if chat != nil {
-            stale = true
+        } else {
+            if chat != nil { stale = true }
+            if directAccess.directList != nil {
+                directAccess.directListStale = true
+                directListStale = true
+            }
         }
     }
 
@@ -1014,6 +1263,7 @@ final class LeadChatModel {
     /// uploads and sends stop: each was addressed to its own Mac).
     func macChanged() {
         flushSave()
+        flushThreadSnapshotSave()
         if bookIdentity == nil { resetThreads() }
         earlierConversations = []
         justMoved = nil
@@ -1045,6 +1295,13 @@ final class LeadChatModel {
         retryTask = nil
         saveTask?.cancel()
         saveTask = nil
+        threadSnapshotSaveTask?.cancel()
+        threadSnapshotSaveTask = nil
+        threadSnapshot = nil
+        threadSnapshotRevision = 0
+        prewarmTask?.cancel()
+        prewarmTask = nil
+        ChatMarkdownCache.shared.clear()
         // The forgotten Mac's own book file is deleted by AppState (dropData); other Macs' books stay.
         readGate.invalidate()
         bookIdentity = nil
@@ -1105,9 +1362,28 @@ final class LeadChatModel {
         await refresh(gen: readGate.ticket())
     }
 
+    /// Pull-to-refresh or explicit retry: connects first when offline, then refreshes the conversation.
+    func manualRefresh() async {
+        guard let app else { return }
+        if !app.isDemoMode && app.connection != .connected {
+            _ = await app.reconnect(quiet: false)
+        }
+        await refresh()
+    }
+
     private func refresh(gen: Int) async {
         guard let app else { return }
         ensureBook()
+        if !app.isDemoMode, app.connection != .connected {
+            if chat != nil {
+                stale = true
+                phase = .loaded
+            } else if app.connection == .connecting {
+                phase = .loading
+            }
+            if !app.isOffline { app.startBackgroundReconnect() }
+            return
+        }
         if !app.isDemoMode, let features = app.macFeatures, !features.contains(ChatLimits.feature) {
             phase = .unsupported
             return
@@ -1151,8 +1427,13 @@ final class LeadChatModel {
             stream.clearLive()
             live = nil
         }
-        book.cache(read, for: thread.key, at: Date())
+        let now = Date()
+        book.cache(read, for: thread.key, at: now)
         scheduleSave()
+        if threadSnapshot != nil {
+            mutateThreadSnapshot { $0.updateLeadTail(from: read, for: thread.key, title: threadTitle, at: now) }
+            scheduleThreadSnapshotSave()
+        }
         // The Mac answered: sends whose outcome was unclear try again now (same keys), not only on the next foreground.
         scheduleRetries()
         #if DEBUG
@@ -1183,8 +1464,20 @@ final class LeadChatModel {
     /// known by (`threadKeys`: the shown thread's by default, or a send's own thread captured when it was sent). When the
     /// refusal reaches the screen, every read and watch started before it is void and watching stops — a delayed read
     /// can't put it back, and an offline launch won't show it. A late send refusal for another thread leaves the screen be.
-    private func refuse(_ refusal: ChatAccessRefusal, threadKeys submitted: Set<String>? = nil) {
+    private func refuse(_ refusal: ChatAccessRefusal, threadKeys submitted: Set<String>? = nil, purgeDirect: Bool = true) {
         let refused = book.forget(refusal, threadKeys: submitted ?? threadKeys)
+        if refusal == .notApprover {
+            if purgeDirect {
+                _ = directAccess.purge(.notApprover, pairingTicket: fence.ticket(), fence: fence, persisted: &threadSnapshot)
+                if threadSnapshot != nil { claimThreadSnapshotRevision() }
+                syncDirectAccessState()
+                directFailure = nil
+                ChatMarkdownCache.shared.clear()
+            }
+        } else {
+            mutateThreadSnapshot { $0.forget(refusal, threadKeys: refused) }
+            for key in refused { ChatMarkdownCache.shared.removeAll(messageIdPrefix: "\(key):") }
+        }
         errorCount += 1
         if refusal.affects(screenKeys: threadKeys, refused: refused) {
             readGate.invalidate()
@@ -1198,6 +1491,7 @@ final class LeadChatModel {
             phase = refusal == .notApprover ? .notApprover : .failed("This conversation isn't available to you any more.")
         }
         flushSave()
+        flushThreadSnapshotSave()
         // Retries carry on for other threads' sends; the refused thread's are Not sent now, so nothing retries there.
         scheduleRetries()
     }
@@ -1206,6 +1500,11 @@ final class LeadChatModel {
         if let cached = book.chats[thread.key] {
             chat = cached.chat
             savedAt = cached.savedAt
+            stale = true
+            phase = .loaded
+        } else if let hydrated = threadSnapshot?.hydratedLeadChat(for: thread.key) {
+            chat = hydrated.chat
+            savedAt = hydrated.savedAt
             stale = true
             phase = .loaded
         } else {
@@ -1307,7 +1606,7 @@ final class LeadChatModel {
     }
 
     func stopTurn() async {
-        guard let app, let live, !live.done else { return }
+        guard canStopTurn, let app, let live else { return }
         let scope = bookIdentity, target = thread, turn = live.turn
         do {
             let stopped = try await app.chatFetch(scope: scope) { try await $0.chatStop(thread: target, turn: turn) }
@@ -1357,7 +1656,7 @@ final class LeadChatModel {
 
     /// Retry after a refusal: a new tap, so a new key (the refused one is never reused).
     func retry(_ key: String) {
-        guard let index = book.outbox.firstIndex(where: { $0.key == key }), canSendNow else { return }
+        guard canRetry, let index = book.outbox.firstIndex(where: { $0.key == key }) else { return }
         let old = book.outbox.remove(at: index)
         let entry = ChatOutboxEntry(key: UUID().uuidString.lowercased(), threadKey: old.threadKey, text: old.text, createdAt: Date(), attachments: old.attachments)
         answeredAsks[entry.key] = answeredAsks.removeValue(forKey: key)
@@ -1504,6 +1803,13 @@ final class LeadChatModel {
             if let owner = canceller(left) { Task { for item in dropped { await owner.remove(item) } } }
             composerFiles = [:]
             attachmentLoader.forget()
+            threadSnapshotSaveTask?.cancel()
+            threadSnapshotSaveTask = nil
+            threadSnapshot = nil
+            threadSnapshotRevision = 0
+            prewarmTask?.cancel()
+            prewarmTask = nil
+            ChatMarkdownCache.shared.clear()
             chat = nil
             live = nil
             phase = .idle
@@ -1514,11 +1820,34 @@ final class LeadChatModel {
         }
         if app.isDemoMode {
             book = CompanionChatBook(machineId: "demo", deviceId: "demo")
+            threadSnapshot = nil
+            threadSnapshotRevision = 0
+            directAccess.reset()
+            directAccess.setDemoEmpty()
+            syncDirectAccessState()
         } else if let record = app.pairedRecord {
+            let interval = Self.signposter.beginInterval("SnapshotRestore")
             book = store.load(machineId: record.machineId, deviceId: record.deviceId)
             book.expireRetries(now: Date())
+            if let loaded = threadSnapshotStore.load(machineId: record.machineId, deviceId: record.deviceId) {
+                threadSnapshot = loaded
+                threadSnapshotRevision = 0
+                directAccess.hydrate(from: loaded)
+                syncDirectAccessState()
+            } else {
+                threadSnapshot = CompanionThreadSnapshot(machineId: record.machineId, deviceId: record.deviceId)
+                threadSnapshotRevision = 0
+                directAccess.reset()
+                syncDirectAccessState()
+            }
+            showCached()
+            Self.signposter.endInterval("SnapshotRestore", interval)
         } else {
             book = CompanionChatBook(machineId: "", deviceId: "")
+            threadSnapshot = nil
+            threadSnapshotRevision = 0
+            directAccess.reset()
+            syncDirectAccessState()
         }
     }
 
@@ -1536,6 +1865,41 @@ final class LeadChatModel {
         saveTask = nil
         guard bookIdentity != nil, bookIdentity != "demo", !book.machineId.isEmpty else { return }
         try? store.save(book)
+    }
+
+    @discardableResult
+    private func mutateThreadSnapshot<T>(_ body: (inout CompanionThreadSnapshot) -> T) -> T? {
+        guard var snapshot = threadSnapshot, !snapshot.machineId.isEmpty, !snapshot.deviceId.isEmpty else { return nil }
+        let result = body(&snapshot)
+        threadSnapshot = snapshot
+        threadSnapshotRevision = threadSnapshotStore.nextRevision(machineId: snapshot.machineId, deviceId: snapshot.deviceId)
+        return result
+    }
+
+    private func scheduleThreadSnapshotSave() {
+        threadSnapshotSaveTask?.cancel()
+        let revision = threadSnapshotRevision
+        guard revision > 0 else { return }
+        threadSnapshotSaveTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(600))
+            guard !Task.isCancelled, let self,
+                  self.bookIdentity != nil, self.bookIdentity != "demo",
+                  self.threadSnapshotRevision == revision,
+                  let snapshot = self.threadSnapshot, !snapshot.machineId.isEmpty else { return }
+            let store = self.threadSnapshotStore
+            await Task.detached(priority: .utility) {
+                _ = try? store.save(snapshot, revision: revision)
+            }.value
+        }
+    }
+
+    private func flushThreadSnapshotSave() {
+        threadSnapshotSaveTask?.cancel()
+        threadSnapshotSaveTask = nil
+        let revision = threadSnapshotRevision
+        guard revision > 0, bookIdentity != nil, bookIdentity != "demo",
+              let snapshot = threadSnapshot, !snapshot.machineId.isEmpty else { return }
+        _ = try? threadSnapshotStore.save(snapshot, revision: revision)
     }
 }
 

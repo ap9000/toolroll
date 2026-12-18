@@ -1,3 +1,4 @@
+import os
 import PhotosUI
 import QuickLook
 import SwiftUI
@@ -33,7 +34,7 @@ struct RootTabs: View {
                 .badge(appState.isOffline ? 0 : appState.needsCount ?? 0)
                 .tag(RootTab.work)
             LeadChatView(appState: appState, chat: chat)
-                .tabItem { Label(Vocabulary.Phone.lead, systemImage: chat.live != nil || chat.chat?.busy == true
+                .tabItem { Label(Vocabulary.Phone.lead, systemImage: chat.isStreaming || chat.chat?.busy == true
                                   ? "ellipsis.bubble.fill" : "person.bust") }
                 .tag(RootTab.lead)
             ThreadsView(app: appState, chat: chat)
@@ -96,7 +97,7 @@ struct ThreadUpdates: ViewModifier {
     }
 
     private var available: Bool {
-        phase == .active && !appState.isOffline && !appState.isTerminal
+        phase == .active && (appState.isDemoMode || appState.connection == .connected) && !appState.isTerminal
     }
 
     private var leadTaskTicket: String? {
@@ -245,7 +246,9 @@ struct LeadChatView: View {
     @State private var queueOrder: [Int] = []
     @State private var queueText: [Int: String] = [:]
     @State private var path: [Route] = []
-    private var supportsDirect: Bool { appState.macFeatures?.contains(DirectChat.feature) == true }
+    private var supportsDirect: Bool {
+        appState.macFeatures?.contains(DirectChat.feature) == true || !(chat.directList?.isEmpty ?? true)
+    }
     @State private var diffOptions: [DiffRoute] = []
     @State private var showingFiles = false
     @State private var missingDiff = false
@@ -275,8 +278,9 @@ struct LeadChatView: View {
     @State private var screenID = UUID()
     @State private var toolbarHandoff = false
     @State private var handoffTask: String?
-    @State private var atBottom = true
-    @State private var newReply = false
+    @State private var scrollFollow = ChatScrollFollowState()
+    @State private var scrollThrottler = ChatScrollThrottler()
+    @State private var userScrolling = false
     @State private var showPhotos = false
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var showCamera = false
@@ -288,7 +292,8 @@ struct LeadChatView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let handoffActivity = "dev.toolroll.ios.chat"
-    private static let bottomID = "bottom"
+    fileprivate static let bottomID = "bottom"
+    private static let signposter = OSSignposter(subsystem: "dev.toolroll.ios", category: "LeadChat")
 
     struct ViewerTarget: Identifiable {
         let id: String
@@ -356,7 +361,7 @@ struct LeadChatView: View {
                 }
             }
             .navigationDestination(item: $chat.direct.id) { id in
-                DirectChatView(app: appState, chat: chat, id: id, scope: appState.chatScope).id(id)
+                DirectChatView(app: appState, chat: chat, id: id, scope: appState.chatScope).id("\(appState.chatScope ?? ""):\(id)")
             }
             .navigationDestination(isPresented: $configureLead) {
                 AgentsModelsView(appState: appState, project: modelProject, leadOnly: true, focus: "lead")
@@ -810,7 +815,9 @@ struct LeadChatView: View {
         // With several Macs, the title names the one this conversation (and anything typed or sent here) belongs to.
         let mac = appState.hasSeveralMacs ? appState.workspaceLabel : nil
         // The banner under the title says how old the saved copy is; the title says why once.
-        if chat.stale || appState.isOffline { return "Can't reach \(mac ?? "your Mac")" }
+        if appState.isOffline { return "Can't reach \(mac ?? "your Mac")" }
+        if appState.connection == .connecting && chat.stale { return mac.map { "\($0) · Updating…" } ?? "Updating…" }
+        if chat.stale { return "Can't reach \(mac ?? "your Mac")" }
         if case .project = chat.thread { return mac.map { "\($0) · Project conversation" } ?? "Project conversation" }
         if case .task = chat.thread { return mac.map { "\($0) · This task's conversation" } ?? "This task's conversation" }
         if case .past = chat.thread, chat.threadTitle != "Earlier conversation" { return mac.map { "\($0) · Earlier conversation" } ?? "Earlier conversation" }
@@ -838,10 +845,7 @@ struct LeadChatView: View {
     }
 
     private var endedText: String? {
-        guard let raw = chat.chat?.thread.endedAt else { return nil }
-        let parser = ISO8601DateFormatter()
-        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard let date = parser.date(from: raw) ?? ISO8601DateFormatter().date(from: raw) else { return nil }
+        guard let raw = chat.chat?.thread.endedAt, let date = RelativeTime.date(raw) else { return nil }
         return "Ended \(date.formatted(date: .abbreviated, time: .shortened))"
     }
 
@@ -865,12 +869,12 @@ struct LeadChatView: View {
             }
         case .failed(let message) where chat.chat == nil:
             EmptyChatState(symbol: "exclamationmark.bubble", title: "Couldn't open this conversation", message: message) {
-                Button("Try again") { Task { await chat.refresh() } }
+                Button("Try again") { Task { await chat.manualRefresh() } }
                     .buttonStyle(OutlineButtonStyle(compact: true))
                     .frame(maxWidth: 200)
             }
         case .idle where chat.chat == nil, .loading where chat.chat == nil:
-            if appState.isOffline || (!appState.isDemoMode && appState.connection != .connected && chat.phase == .idle) {
+            if appState.isOffline {
                 EmptyChatState(symbol: "wifi.slash", title: "Can't reach your Mac",
                                message: "The conversation shows here once your Mac is back. You can write a draft now.")
             } else {
@@ -883,21 +887,12 @@ struct LeadChatView: View {
 
     private var conversation: some View {
         let items = chat.timeline
-        // Each reply's question: the person's nearest message before it, so the row can say how long the lead worked.
-        var askedAt: [Int: String] = [:]
-        var lastAsked: String? = nil
-        for item in items {
-            if case .message(let message) = item {
-                if message.role == .operatorRole { lastAsked = message.createdAt } else if let lastAsked { askedAt[message.id] = lastAsked }
-            }
-        }
+        let askedAt = chat.askedAtByMessageId
+        let scope = chat.thread.key
         return ScrollViewReader { proxy in
             ScrollView {
-                // Not lazy: a lazy stack places a bottom-anchored conversation from estimated row heights, and when the
-                // real rows (cards, Markdown, larger text) come out shorter, it showed a blank pane above the composer
-                // until scrolled. The Mac sends a size-bounded window of the thread, so laying it all out is cheap.
-                VStack(alignment: .leading, spacing: 18) {
-                    if chat.stale {
+                LazyVStack(alignment: .leading, spacing: 18) {
+                    if chat.stale && appState.connection != .connecting {
                         StaleDataBanner(lastUpdated: chat.savedAt)
                     }
                     if chat.chat?.earlier == true {
@@ -906,7 +901,7 @@ struct LeadChatView: View {
                             .foregroundStyle(ToolrollTheme.muted)
                             .frame(maxWidth: .infinity)
                     }
-                    if items.isEmpty && chat.live == nil && chat.chat?.busy != true {
+                    if items.isEmpty && !chat.isStreaming && chat.chat?.busy != true {
                         startHint
                     }
                     ForEach(items) { item in
@@ -920,6 +915,7 @@ struct LeadChatView: View {
                             onOpenOnMac: { task in handoffTask = task; showOpenOnMac = true },
                             taskLink: { appState.handoffURL(task: $0) },
                             onRetry: { chat.retry($0) },
+                            canRetry: chat.canRetry,
                             onEdit: { chat.edit($0) },
                             onRemove: { chat.remove($0) },
                             loader: chat.attachmentLoader,
@@ -946,35 +942,47 @@ struct LeadChatView: View {
                                 if case .message(let message) = item, let ask = message.ask { return !chat.answered(ask) }
                                 return false
                             }(),
-                            onAnswer: { dismissKeyboard(); chat.answer($0, with: $1) }
+                            onAnswer: { dismissKeyboard(); chat.answer($0, with: $1) },
+                            cacheScope: scope
                         )
                         .id(item.id)
                     }
                     if let task = chat.thread.taskId, let messages = appState.steps(task).value?.messages {
                         TaskMessages(messages: messages)
                     }
-                    if !chat.stale && (chat.live != nil || chat.chat?.busy == true) && chat.live?.done != true {
-                        StreamingReply(snapshot: chat.live, leadName: chat.chat?.leadName ?? "Lead")
-                            .id("live")
-                    }
+                    LeadStreamingFooter(chat: chat)
                     Color.clear
                         .frame(height: 1)
                         .id(Self.bottomID)
-                        .onAppear { if !tracksScrollGeometry { atBottom = true; newReply = false } }
-                        .onDisappear { if !tracksScrollGeometry { atBottom = false } }
                 }
                 .padding(.horizontal, 20)
                 .padding(.top, 4)
                 .padding(.bottom, 12)
-                .fitsScrollWidth()
+                .containerRelativeFrame(.horizontal, alignment: .leading)
+                .modifier(ChatScrollContentProbe(coordinateSpaceName: "leadChatScroll"))
             }
             .defaultScrollAnchor(.bottom)
-            .modifier(BottomTracker(atBottom: $atBottom, newReply: $newReply))
+            .modifier(BottomTracker(
+                follow: $scrollFollow,
+                userScrolling: userScrolling,
+                coordinateSpaceName: "leadChatScroll",
+                onCatchUp: {
+                    scrollThrottler.request(throttled: chat.isStreaming) {
+                        guard scrollFollow.followingBottom, !userScrolling else { return }
+                        proxy.scrollTo(Self.bottomID, anchor: .bottom)
+                    }
+                }
+            ))
+            .modifier(UserScrollTracker(isScrolling: $userScrolling))
             .modifier(EndOvershootFix { proxy.scrollTo(Self.bottomID, anchor: .bottom) })
             // The keyboard (or a taller composer) covers more of the conversation: if the newest message was in view, it
             // stays in view above the composer.
             .modifier(KeepsEndInView { proxy.scrollTo(Self.bottomID, anchor: .bottom) })
-            .onAppear { if atBottom { DispatchQueue.main.async { proxy.scrollTo(Self.bottomID, anchor: .bottom) } } }
+            .onAppear {
+                Self.signposter.emitEvent("LeadThreadOpen")
+                if scrollFollow.followingBottom { DispatchQueue.main.async { proxy.scrollTo(Self.bottomID, anchor: .bottom) } }
+            }
+            .onDisappear { scrollThrottler.cancel() }
             #if DEBUG
             .onChange(of: chat.debugScrollTarget) { _, target in
                 if let target { proxy.scrollTo(target, anchor: .top) }
@@ -986,23 +994,22 @@ struct LeadChatView: View {
                 CardApprovalSheet(pending: pending, onConfirm: { chat.confirmPendingApproval() }, onCancel: { chat.cancelPendingApproval() })
             }
             .scrollDismissesKeyboard(.interactively)
-            .refreshable { await chat.refresh() }
+            .refreshable { await chat.manualRefresh() }
             .overlay(alignment: .bottom) {
-                if !atBottom && !items.isEmpty {
-                    JumpToLatestButton(newReply: newReply) { scroll(proxy) }
+                if !scrollFollow.followingBottom && !items.isEmpty {
+                    JumpToLatestButton(newReply: scrollFollow.newReply) { scroll(proxy) }
                 }
             }
-            .onChange(of: chat.replyTick) { _, _ in
-                if atBottom { scroll(proxy) } else { newReply = true }
-            }
-            // Your own message always comes into view, wherever you had scrolled to, and the reply follows it.
-            .onChange(of: chat.messageTick) { _, _ in
-                atBottom = true
-                scroll(proxy)
-            }
-            .onChange(of: chat.thread) { _, _ in
-                newReply = false
-                scroll(proxy, animated: false)
+            .background {
+                LeadScrollObserver(
+                    chat: chat,
+                    lastItemID: items.last?.id,
+                    follow: $scrollFollow,
+                    throttler: scrollThrottler,
+                    userScrolling: userScrolling,
+                    reduceMotion: reduceMotion,
+                    proxy: proxy
+                )
             }
         }
     }
@@ -1058,7 +1065,8 @@ struct LeadChatView: View {
     }
 
     private func scroll(_ proxy: ScrollViewProxy, animated: Bool = true) {
-        newReply = false
+        scrollFollow.jumpToBottom()
+        scrollThrottler.reset()
         if animated && !reduceMotion {
             withAnimation(interactionSpring) { proxy.scrollTo(Self.bottomID, anchor: .bottom) }
         } else {
@@ -1119,6 +1127,7 @@ struct LeadChatView: View {
     @State private var stoppingReply = false
 
     private func stopReply() {
+        guard chat.canStopTurn else { return }
         let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
         guard !scenes.contains(where: { $0.keyWindow?.composingText == true }) else { return }
         stoppingReply = true
@@ -1130,6 +1139,27 @@ struct LeadChatView: View {
 
     @ViewBuilder
     private var composerArea: some View {
+        LeadComposerDock(
+            appState: appState,
+            chat: chat,
+            stoppingReply: stoppingReply,
+            onAttach: { attach($0) },
+            onStop: { stopReply() },
+            recoveryButton: { AnyView(recoveryButton) }
+        )
+    }
+}
+
+/// Isolated composer subview so typing in `$chat.draft` doesn't invalidate the virtualized conversation list.
+private struct LeadComposerDock: View {
+    let appState: CompanionAppState
+    @Bindable var chat: LeadChatModel
+    let stoppingReply: Bool
+    let onAttach: (ChatAttachSource) -> Void
+    let onStop: () -> Void
+    let recoveryButton: () -> AnyView
+
+    var body: some View {
         if chat.phase != .notApprover && chat.phase != .unsupported {
             VStack(alignment: .leading, spacing: 6) {
                 if let notice = chat.notice {
@@ -1146,11 +1176,12 @@ struct LeadChatView: View {
                     canAttach: chat.canAttach,
                     photosLeft: chat.photosLeft,
                     filesLeft: chat.filesLeft,
-                    onAttach: { attach($0) },
+                    onAttach: onAttach,
                     onRemoveAttachment: { chat.removeAttachment($0) },
                     onRetryAttachment: { chat.retryAttachment($0) },
-                    onStop: chat.live?.done == false ? { stopReply() } : nil,
+                    onStop: chat.isStreaming ? onStop : nil,
                     stopping: stoppingReply,
+                    canStop: chat.canStopTurn,
                     onSend: { chat.send() }
                 )
                 if let caption = chat.composerCaption {
@@ -1158,17 +1189,147 @@ struct LeadChatView: View {
                         HStack {
                             Text(caption).foregroundStyle(ToolrollTheme.muted).fixedSize()
                             Spacer(minLength: 8)
-                            recoveryButton
+                            recoveryButton()
                         }
                         VStack(alignment: .leading, spacing: 0) {
                             Text(caption).foregroundStyle(ToolrollTheme.muted).fixedSize(horizontal: false, vertical: true)
-                            recoveryButton
+                            recoveryButton()
                         }
                     }
                     .font(.footnote)
                 }
             }
             .composerDock()
+        }
+    }
+}
+
+/// Isolated streaming footer so per-token `chat.live` updates only re-evaluate the streaming tail, never prior rows.
+private struct LeadStreamingFooter: View {
+    let chat: LeadChatModel
+
+    var body: some View {
+        if !chat.stale && (chat.live != nil || chat.chat?.busy == true) && chat.live?.done != true {
+            StreamingReply(snapshot: chat.live, leadName: chat.chat?.leadName ?? "Lead")
+                .id("live")
+        }
+    }
+}
+
+/// Leading + trailing throttle for streaming and content-growth auto-scrolls so high-frequency updates never stack
+/// overlapping animations and no trailing update is dropped.
+@MainActor
+final class ChatScrollThrottler {
+    private let interval: Duration
+    private var lastScrollAt: ContinuousClock.Instant?
+    private var trailingTask: Task<Void, Never>?
+
+    init(interval: Duration = .milliseconds(80)) {
+        self.interval = interval
+    }
+
+    func cancel() {
+        trailingTask?.cancel()
+        trailingTask = nil
+    }
+
+    func reset() {
+        cancel()
+        lastScrollAt = nil
+    }
+
+    func request(throttled: Bool, perform: @escaping @MainActor () -> Void) {
+        if !throttled {
+            reset()
+            perform()
+            return
+        }
+        let now = ContinuousClock.now
+        if let last = lastScrollAt {
+            let elapsed = now - last
+            if elapsed < interval {
+                guard trailingTask == nil else { return }
+                let remaining = interval - elapsed
+                trailingTask = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(for: remaining) } catch { return }
+                    guard let self, !Task.isCancelled else { return }
+                    self.trailingTask = nil
+                    self.lastScrollAt = ContinuousClock.now
+                    perform()
+                }
+                return
+            }
+        }
+        cancel()
+        lastScrollAt = now
+        perform()
+    }
+}
+
+/// Isolated scroll observer so `chat.replyTick` token updates keep the viewport anchored smoothly without invalidating rows
+/// or dropping throttled updates.
+private struct LeadScrollObserver: View {
+    let chat: LeadChatModel
+    let lastItemID: String?
+    @Binding var follow: ChatScrollFollowState
+    let throttler: ChatScrollThrottler
+    let userScrolling: Bool
+    let reduceMotion: Bool
+    let proxy: ScrollViewProxy
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .onChange(of: userScrolling) { _, scrolling in
+                if scrolling { throttler.cancel() }
+            }
+            .onChange(of: chat.replyTick) { _, _ in
+                guard follow.noteReplyUpdate(userScrolling: userScrolling) else {
+                    throttler.cancel()
+                    return
+                }
+                throttler.request(throttled: chat.isStreaming) {
+                    guard follow.followingBottom, !userScrolling else { return }
+                    proxy.scrollTo(LeadChatView.bottomID, anchor: .bottom)
+                }
+            }
+            .onChange(of: lastItemID) { _, newID in
+                guard newID != nil, follow.followingBottom, !userScrolling else { return }
+                throttler.request(throttled: chat.isStreaming) {
+                    guard follow.followingBottom, !userScrolling else { return }
+                    proxy.scrollTo(LeadChatView.bottomID, anchor: .bottom)
+                }
+            }
+            // Your own message always comes into view, wherever you had scrolled to, and the reply follows it.
+            .onChange(of: chat.messageTick) { _, _ in
+                follow.jumpToBottom()
+                throttler.reset()
+                if !reduceMotion {
+                    withAnimation(interactionSpring) { proxy.scrollTo(LeadChatView.bottomID, anchor: .bottom) }
+                } else {
+                    proxy.scrollTo(LeadChatView.bottomID, anchor: .bottom)
+                }
+            }
+            .onChange(of: chat.thread) { _, _ in
+                follow.reset()
+                throttler.reset()
+                proxy.scrollTo(LeadChatView.bottomID, anchor: .bottom)
+            }
+    }
+}
+
+/// Tracks active user scroll gestures on iOS 18+ so streaming auto-scroll never fights the user's finger.
+struct UserScrollTracker: ViewModifier {
+    @Binding var isScrolling: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollPhaseChange { _, phase in
+                let active = phase == .interacting || phase == .decelerating
+                if active != isScrolling { isScrolling = active }
+            }
+        } else {
+            content
         }
     }
 }
@@ -1275,30 +1436,95 @@ private struct FloatingGlass: ViewModifier {
     }
 }
 
-/// iOS 18 reads "at the bottom" from the scroll geometry itself. Older systems use the end marker.
-private var tracksScrollGeometry: Bool {
-    if #available(iOS 18.0, *) { return true }
-    return false
+private struct ChatScrollContentFrameKey: PreferenceKey {
+    static let defaultValue: CGRect = .zero
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) {
+        let next = nextValue()
+        if next != .zero { value = next }
+    }
 }
 
-struct BottomTracker: ViewModifier {
-    @Binding var atBottom: Bool
-    @Binding var newReply: Bool
+/// Reports the scrollable stack's frame in the scroll view's coordinate space on iOS 17 so `BottomTracker` preserves
+/// bottom-following intent across content growth and upward scrolling. No-op on iOS 18+.
+struct ChatScrollContentProbe: ViewModifier {
+    let coordinateSpaceName: String
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
-            content.onScrollGeometryChange(for: Bool.self) { geometry in
-                // Near the end, with room for a few points of rubber-banding so it does not flicker at the edge. The
-                // container excludes the insets (the title bar above, the composer and tab bar below), so the top inset
-                // is added back: without it a conversation under a title bar never counted as at its end.
-                geometry.contentOffset.y + geometry.contentInsets.top + geometry.containerSize.height >= geometry.contentSize.height - 80
-            } action: { _, near in
-                guard near != atBottom else { return }
-                atBottom = near
-                if near { newReply = false }
+            content
+        } else {
+            content.background(
+                GeometryReader { proxy in
+                    Color.clear.preference(
+                        key: ChatScrollContentFrameKey.self,
+                        value: proxy.frame(in: .named(coordinateSpaceName))
+                    )
+                }
+            )
+        }
+    }
+}
+
+/// Tracks bottom-following intent on both iOS 18+ (via `onScrollGeometryChange`) and iOS 17 (via coordinate-space
+/// geometry fallback), preserving intent across large streaming updates and asynchronous Markdown layout expansions.
+struct BottomTracker: ViewModifier {
+    @Binding var follow: ChatScrollFollowState
+    let userScrolling: Bool
+    let coordinateSpaceName: String
+    let onCatchUp: () -> Void
+    @State private var viewport17 = Viewport17()
+
+    private struct Viewport17: Equatable {
+        var height: CGFloat = 0
+        var topInset: CGFloat = 0
+        var bottomInset: CGFloat = 0
+    }
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollGeometryChange(for: ChatScrollMetrics.self) { geometry in
+                // The container excludes the insets (title bar above, composer and tab bar below), so the top inset
+                // is added back to produce a 0-based scroll offset matching the iOS 17 coordinate-space fallback.
+                ChatScrollMetrics(
+                    contentOffsetY: Double(geometry.contentOffset.y + geometry.contentInsets.top),
+                    contentHeight: Double(geometry.contentSize.height),
+                    viewportHeight: Double(geometry.containerSize.height)
+                ).quantized
+            } action: { _, metrics in
+                apply(metrics)
             }
         } else {
             content
+                .coordinateSpace(name: coordinateSpaceName)
+                .background(
+                    GeometryReader { proxy in
+                        let next = Viewport17(
+                            height: proxy.size.height,
+                            topInset: proxy.safeAreaInsets.top,
+                            bottomInset: proxy.safeAreaInsets.bottom
+                        )
+                        Color.clear
+                            .onAppear { viewport17 = next }
+                            .onChange(of: next) { _, updated in viewport17 = updated }
+                    }
+                )
+                .onPreferenceChange(ChatScrollContentFrameKey.self) { frame in
+                    guard frame != .zero, viewport17.height > 0 else { return }
+                    let visibleHeight = max(0, viewport17.height - viewport17.topInset - viewport17.bottomInset)
+                    let metrics = ChatScrollMetrics(
+                        contentOffsetY: Double(viewport17.topInset - frame.minY),
+                        contentHeight: Double(frame.height),
+                        viewportHeight: Double(visibleHeight)
+                    ).quantized
+                    apply(metrics)
+                }
+        }
+    }
+
+    private func apply(_ metrics: ChatScrollMetrics) {
+        let action = follow.observe(metrics, userScrolling: userScrolling)
+        if action == .catchUp {
+            onCatchUp()
         }
     }
 }

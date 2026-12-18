@@ -5,6 +5,7 @@ import { EngineError } from "../engine-service.js";
 import { ReadExecutorError, ReadQueueFull } from "../read-executor.js";
 import { WorkIndexCursorError } from "../work-index.js";
 import { SNAPSHOT_MAX_AGE_MS, type SnapshotJob, type WorkSnapshot } from "../work-snapshots.js";
+import { parseWorkspaceRevision } from "../workspace-revision.js";
 import type { HandlerContext } from "./handler-context.js";
 import { blockedProjectAsks } from "./home-asks.js";
 import { html } from "../html.js";
@@ -137,6 +138,9 @@ export async function workVisit<T>(runtime: Pick<ServerRuntime, "store" | "clock
           facts.workCounts = counts;
           if (result.crew) facts.workCrew = result.crew;
           if (answer.summary) facts.workSummary = answer.summary;
+          const priorRev = parseWorkspaceRevision(facts.liveRevision);
+          const answerRev = parseWorkspaceRevision(answer.revision);
+          if (priorRev === null || (answerRev !== null && answerRev < priorRev)) facts.liveRevision = answer.revision;
         }
         list?.keep?.(answer);
         if (answer.firstBuiltAt !== undefined) store.recordInstallationFact("first-success-at", answer.firstBuiltAt, now);

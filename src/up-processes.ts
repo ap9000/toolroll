@@ -73,6 +73,7 @@ export type UpRoleStart =
 export type ParentToRole =
   | { type: "repos"; repos: string[] }
   | { type: "deferred"; repos: string[]; unavailable?: string[] }
+  | { type: "engine-checkpoint"; active: boolean }
   | { type: "stopping" }
   | { type: "hard-stop" }
   /** A full link names its account; a local one names none (the console reads local mode's owner itself). */
@@ -85,6 +86,8 @@ export type RoleToParent =
   | { type: "repos"; repos: string[] }
   /** The saved projects the worker still holds start authority for (it only ever shrinks: connected or removed). */
   | { type: "deferred"; repos: string[]; unavailable?: string[] }
+  /** Worker reports live Rust engine WAL checkpoint ownership (`true` when engine is up, `false` during outage). */
+  | { type: "engine-checkpoint"; active: boolean }
   | { type: "failed"; reason: "port-busy" | "start"; detail: string }
   | { type: "fatal"; detail: string }
   | { type: "sign-in-link"; id: number; link: string | null }
@@ -129,6 +132,7 @@ export function parentMessage(value: unknown): ParentToRole | null {
         repos: [...value["repos"]],
         ...(value["unavailable"] === undefined ? {} : { unavailable: [...value["unavailable"]] }),
       };
+    case "engine-checkpoint": return typeof value["active"] === "boolean" ? { type: "engine-checkpoint", active: value["active"] } : null;
     case "stopping": return { type: "stopping" };
     case "hard-stop": return { type: "hard-stop" };
     case "sign-in-link": {
@@ -163,6 +167,7 @@ export function roleMessage(value: unknown, role: UpRoleName): RoleToParent | nu
         repos: [...value["repos"]],
         ...(value["unavailable"] === undefined ? {} : { unavailable: [...value["unavailable"]] }),
       };
+    case "engine-checkpoint": return role === "worker" && typeof value["active"] === "boolean" ? { type: "engine-checkpoint", active: value["active"] } : null;
     case "failed": return (value["reason"] === "port-busy" || value["reason"] === "start") && text(value["detail"]) ? { type: "failed", reason: value["reason"], detail: value["detail"] } : null;
     case "fatal": return text(value["detail"]) ? { type: "fatal", detail: value["detail"] } : null;
     case "sign-in-link": return role === "console" && whole(value["id"]) && orNull(value["link"], (one): one is string => nonEmpty(one, 2_048)) ? { type: "sign-in-link", id: value["id"], link: value["link"] as string | null } : null;

@@ -7,10 +7,10 @@
 import { acceptedIdentities, recoverLearning } from "./project-learning.js";
 import { openStoreNoMigrate } from "./store.js";
 
-const input = JSON.parse(process.argv[2] ?? "null") as { databaseFile?: unknown; evidenceRoot?: unknown; repo?: unknown } | null;
+const input = JSON.parse(process.argv[2] ?? "null") as { databaseFile?: unknown; evidenceRoot?: unknown; repo?: unknown; disableCheckpointer?: unknown } | null;
 const text = (value: unknown): value is string => typeof value === "string" && value !== "" && !value.includes("\0");
 if (input === null || !text(input.databaseFile) || !text(input.evidenceRoot) || !text(input.repo)) process.exit(2);
-const opened = openStoreNoMigrate(input.databaseFile);
+const opened = openStoreNoMigrate(input.databaseFile, input.disableCheckpointer === true ? { walCheckpoint: { disabled: true } } : undefined);
 if (!opened.ok) process.exit(3);
 let code = 0;
 try {

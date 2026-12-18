@@ -185,9 +185,18 @@ const failure = (error: unknown) => error instanceof Error ? error.message : Str
 export async function sweepStorage(store: Store, deps: SweepDeps, now: () => Date, execute: SweepExecutor = runSweepChild): Promise<SweepRecord> {
   const at = now().toISOString();
   const actor = deps.actor ?? "worker";
+  const externalCheckpointer = deps.databaseFile !== ":memory:" && store.databaseFile() !== null && store.databaseFile() !== ":memory:" && !store.walCheckpointerActive();
   let record: SweepRecord;
   try {
-    record = await execute({ version: 1, databaseFile: deps.databaseFile, poolRoot: deps.pool?.root ?? null, tempRoots: [...deps.tempRoots], actor, at });
+    record = await execute({
+      version: 1,
+      databaseFile: deps.databaseFile,
+      poolRoot: deps.pool?.root ?? null,
+      tempRoots: [...deps.tempRoots],
+      actor,
+      at,
+      ...(externalCheckpointer ? { disableCheckpointer: true } : {}),
+    });
   } catch {
     // Never save child stdout, argv or exception text: those may contain private process inputs.
     record = sweepFailure(at, actor, deps.pool !== null, "failed");

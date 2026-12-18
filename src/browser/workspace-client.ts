@@ -196,6 +196,7 @@ export function isWorkspace(value: unknown): value is BrowserWorkspace {
   // The page's work, as data: its kinds are checked at the door (page-work.ts knownWork), where an unknown one loads a document.
   if (value.work !== undefined && !(Array.isArray(value.work) && value.work.every(item => record(item) && typeof item.kind === "string"))) return false;
   if (value.scripted !== undefined && typeof value.scripted !== "boolean") return false;
+  if (value.liveRevision !== undefined && typeof value.liveRevision !== "string") return false;
   if (value.stepUp !== undefined && !(record(value.stepUp) && typeof value.stepUp.label === "string" && typeof value.stepUp.fresh === "boolean" && typeof value.stepUp.confirmHref === "string" && value.stepUp.confirmHref.startsWith("/"))) return false;
   if (value.localStepUp !== undefined && typeof value.localStepUp !== "string") return false;
   if (value.signIn !== undefined && !(Array.isArray(value.signIn) && value.signIn.every(item => record(item)
@@ -239,7 +240,7 @@ export class WorkspaceAuthError extends Error {}
 const APP_WORK = { [PAGE_WORK_HEADER]: String(PAGE_WORK_VERSION) };
 
 export type WorkspaceRead = { kind: "changed"; workspace: BrowserWorkspace; etag: string | null }
-  | { kind: "unchanged"; etag: string };
+  | { kind: "unchanged"; etag: string; revision?: string | null };
 
 /** The page's own form token where an answer came compressed (server/csrf-mask.ts): `m`, a mask and the masked token. */
 const OWN_TOKEN = /"csrf":"(m[0-9a-f]{128})"/;
@@ -274,14 +275,15 @@ export async function readWorkspace(workspace: BrowserWorkspace, request: string
   const etag = request || options.force ? null : options.etag;
   const response = await fetcher(url.pathname + url.search, { credentials: "same-origin", cache: "no-store", headers: { accept: "application/json", ...APP_WORK, ...(etag ? { "if-none-match": etag } : {}) }, signal: AbortSignal.timeout(12_000) });
   if (response.status === 401 || response.status === 403 || response.redirected) throw new WorkspaceAuthError("Sign in again to reconnect. Your draft stays in this tab.");
+  const rev = response.headers.get("x-toolroll-revision");
   if (response.status === 304) {
     if (!etag) throw new Error("The update was incomplete. Your current view is preserved.");
-    return { kind: "unchanged", etag: response.headers.get("etag") ?? etag };
+    return { kind: "unchanged", etag: response.headers.get("etag") ?? etag, ...(rev === null ? {} : { revision: rev }) };
   }
   if (!response.ok) throw new Error("Updates are unavailable. Your work is still saved.");
   const data: unknown = parseWorkspaceText(await response.text());
   if (!isWorkspace(data)) throw new Error("The update was incomplete. Your current view is preserved.");
-  return { kind: "changed", workspace: data, etag: response.headers.get("etag") };
+  return { kind: "changed", workspace: data.liveRevision === undefined && rev !== null ? { ...data, liveRevision: rev } : data, etag: response.headers.get("etag") };
 }
 
 /** Exactly one POST. A lost response is resolved only through readWorkspace. */
@@ -406,8 +408,10 @@ export async function readPage(href: string, purpose: "navigate" | "prefetch", f
       headers: { accept: "application/json", "x-toolroll-read": purpose, ...APP_WORK } });
     if (response.status !== 200 || response.redirected || response.type === "opaqueredirect") return null;
     if (!(response.headers.get("content-type") ?? "").includes("application/json")) return null;
+    const rev = response.headers.get("x-toolroll-revision");
     const data: unknown = parseWorkspaceText(await response.text());
-    return isWorkspace(data) ? data : null;
+    if (!isWorkspace(data)) return null;
+    return data.liveRevision === undefined && rev !== null ? { ...data, liveRevision: rev } : data;
   } catch { return null; }
   finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); }
 }

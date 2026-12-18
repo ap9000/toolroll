@@ -42,6 +42,7 @@ export type ToHousekeeper =
   | { type: "tick"; id: string; flags: [string, string | true][] }
   | { type: "stopping"; id: string }
   | { type: "stop-sweep"; loop: string }
+  | { type: "engine-active"; active: boolean }
   | { type: "ping"; id: string }
   | { type: "branch-deleted"; id: string; result: BranchDeletionResult };
 /** Housekeeping thread → main thread. */
@@ -68,6 +69,18 @@ export type Housekeeper = {
 type Pending = { gate: (answer: HousekeepingGate) => void; after: (answer: HousekeepingAfter) => void; gated: boolean };
 type Shared = { deleteBranch: ((item: LandedBranchDeletion) => Promise<BranchDeletionResult>) | null; worker: Worker | null; pending: Map<string, Pending>; ticks: Map<string, (answer: HousekeepingTick) => void>; pongs: Map<string, () => void>; members: number; setup: HousekeeperSetup; entry: URL | string | undefined };
 const shared = new Map<string, Shared>();
+const engineActiveByDb = new Map<string, boolean>();
+
+/** Update live Rust engine checkpoint ownership for this database's housekeeping thread (live and future spawns). */
+export function setHousekeeperEngineActive(databaseFile: string, active: boolean): void {
+  engineActiveByDb.set(databaseFile, active);
+  const state = shared.get(databaseFile);
+  if (state === undefined) return;
+  state.setup = { ...state.setup, engineActive: active };
+  if (state.worker !== null) {
+    try { state.worker.postMessage({ type: "engine-active", active } satisfies ToHousekeeper); } catch { /* ended */ }
+  }
+}
 
 /** The thread's entry: the built sibling, or the TypeScript source through tsx (tests and source checkouts). */
 function spawn(setup: HousekeeperSetup, entry: URL | string | undefined): Worker {
@@ -129,8 +142,17 @@ export function joinHousekeeper(setup: HousekeeperSetup, entry?: URL | string,
   /** The control loop's own branch deletion (landed-cleanup.ts deleteBranchHere on its store), run for the thread. */
   deleteBranch?: (item: LandedBranchDeletion) => Promise<BranchDeletionResult>): Housekeeper {
   const key = setup.databaseFile;
+  const effectiveSetup: HousekeeperSetup = engineActiveByDb.has(key)
+    ? { ...setup, engineActive: engineActiveByDb.get(key)! }
+    : setup;
   let state = shared.get(key);
-  if (state === undefined) { state = { deleteBranch: deleteBranch ?? null, worker: null, pending: new Map(), ticks: new Map(), pongs: new Map(), members: 0, setup, entry }; shared.set(key, state); }
+  if (state === undefined) { state = { deleteBranch: deleteBranch ?? null, worker: null, pending: new Map(), ticks: new Map(), pongs: new Map(), members: 0, setup: effectiveSetup, entry }; shared.set(key, state); }
+  else if (effectiveSetup.engineActive !== undefined && state.setup.engineActive !== effectiveSetup.engineActive) {
+    state.setup = { ...state.setup, engineActive: effectiveSetup.engineActive };
+    if (state.worker !== null) {
+      try { state.worker.postMessage({ type: "engine-active", active: effectiveSetup.engineActive } satisfies ToHousekeeper); } catch { /* ended */ }
+    }
+  }
   const joined = state;
   if (joined.deleteBranch === null && deleteBranch !== undefined) joined.deleteBranch = deleteBranch;
   joined.members++;

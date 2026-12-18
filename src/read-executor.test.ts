@@ -335,23 +335,29 @@ test("Audit rechecks the session after the ledger walk", async () => {
 });
 
 test("a chat validator issued over a snapshot one revision behind is never a 304 at the newer revision", async () => {
-  const { server, cookie } = snapshotServer(() => new Date());
+  // The server's clock stands still: the kept snapshot is as fresh as the test says, however long a cold worker takes to
+  // read it (the first /chat visit reads its landing pages on the worker). LAGGED_MS itself: work-snapshots.test.ts.
+  const at = Date.now();
+  const { server, cookie } = snapshotServer(() => new Date(at));
   let release!: () => void;
   try {
     const reads = readExecutorOf(store)!, read = reads.snapshot.bind(reads);
     let hold = false;
     const held = new Promise<void>(resolve => { release = resolve; });
     reads.snapshot = async job => { if (hold) await held; return await read(job); };
+    // A page move (`x-toolroll-read: navigate`) may be served one revision behind; a recovery read after a live change
+    // (no header: "poll") never is (it must hold the write it recovers from), so this test moves between pages.
+    const visit = (more: Record<string, string> = {}) => serverRequest(server, "/chat?format=workspace", { cookie, "x-toolroll-read": "navigate", ...more });
     // Teach /chat its pages and keep a snapshot at this revision; every later worker read then waits.
     // (Its pages settle over the first visits: what one visit reads through the chrome cache, the next learns.)
-    for (let i = 0; i < 4; i++) expect((await serverRequest(server, "/chat?format=workspace", { cookie })).status).toBe(200);
+    for (let i = 0; i < 4; i++) expect((await visit()).status).toBe(200);
     hold = true;
     // An ordinary write (no task moved between projects): the kept snapshot is one revision behind and may serve.
     store.recordAction({ at: new Date().toISOString(), actor: "alex", repo: project, taskId: null, runId: null, action: "test note", outcome: "ok", source: "work" });
-    const lagged = await Promise.race([serverRequest(server, "/chat?format=workspace", { cookie }),
+    const lagged = await Promise.race([visit(),
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error("the visit waited for a held worker read instead of the kept snapshot")), 5_000))]); // guard: bound fails fast instead of hanging on the held read; the answer is the fact
     expect(lagged.status).toBe(200);
-    const again = await serverRequest(server, "/chat?format=workspace", { cookie, "if-none-match": lagged.headers.get("etag")! });
+    const again = await visit({ "if-none-match": lagged.headers.get("etag")! });
     expect(again.status).toBe(200);
   } finally { release?.(); await new Promise<void>(resolve => server.close(() => resolve())); }
 });
@@ -378,5 +384,30 @@ test("Home's early validator never outlives a hold that began while its snapshot
     at = until + 1;
     const after = await serverRequest(server, HOME, { cookie, "if-none-match": during.headers.get("etag")! });
     expect(after.status).toBe(200);
+  } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
+});
+
+test("L1: /chat?lead and /chat?proposal skip personal Chat landing prefetch while cold /chat prefetches landing views", async () => {
+  let at = Date.now();
+  const { server, cookie } = snapshotServer(() => new Date(at));
+  try {
+    const reads = readExecutorOf(store)!, read = reads.snapshot.bind(reads);
+    const pageCounts: number[] = [];
+    reads.snapshot = async (job, ...rest) => {
+      pageCounts.push(job.pages.length);
+      return await read(job, ...rest);
+    };
+
+    // Cold /chat?lead=... and /chat?proposal=... enter the team handler without consuming personal landing views,
+    // so they must not enqueue personal landing pages on the read worker.
+    await serverRequest(server, "/chat?lead=lead-1&format=workspace", { cookie });
+    at += 10_000; // expire cached chrome snapshot so the next request is also a cold worker read
+    await serverRequest(server, "/chat?proposal=1&format=workspace", { cookie });
+    expect(pageCounts).toEqual([0, 0]);
+
+    // Plain cold /chat still prefetches its personal landing views (catch-up, home views, crew).
+    at += 10_000;
+    await serverRequest(server, "/chat?format=workspace", { cookie });
+    expect(pageCounts[2]).toBeGreaterThan(0);
   } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
 });

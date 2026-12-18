@@ -13,7 +13,13 @@ import { performance } from "node:perf_hooks";
 import { Window } from "happy-dom";
 import { background, installSqlCounter, newTally, projectionTotal, tallyRequests, withTally, type Tally } from "./wire-probe.js";
 import { seeded, seedWireWorld, WIRE_NOW, type WireWorld } from "../wire-world.js";
-import type { BrowserWorkspace } from "../../src/browser-workspace.js";
+import type { BrowserProjectState, BrowserWorkspace } from "../../src/browser-workspace.js";
+import { applyLiveDelta, chatRoomFor, parseLiveRevision, sequenceLiveEvent } from "../../src/browser/live-delta.js";
+import { parseWorkspaceText } from "../../src/browser/workspace-client.js";
+import { acquire } from "../../src/claim.js";
+import { isLiveDelta, type LiveDelta } from "../../src/live-delta.js";
+import { approve, propose } from "../../src/scope.js";
+import { LIVE_FRAMES_HEADER } from "../../src/server/live.js";
 import type { DecisionServer } from "../../src/serve.js";
 import { writesSoFar } from "../../src/sqlite-telemetry.js";
 import type { Store } from "../../src/store.js";
@@ -410,7 +416,7 @@ function ceilingFor(row: Row): number {
   return row.observed + Math.max(2, Math.ceil(row.observed * 0.1));
 }
 
-type Frame = { event: string; room: string | null; bytes: number };
+type Frame = { event: string; room: string | null; bytes: number; data: Record<string, unknown> };
 type Stream = { frames: Frame[]; close: () => void; status: number };
 function openStream(rooms: string[], who: string): Promise<Stream> {
   const query = new URLSearchParams(rooms.map(room => ["room", room]));
@@ -418,7 +424,12 @@ function openStream(rooms: string[], who: string): Promise<Stream> {
   return new Promise((resolve, reject) => {
     const frames: Frame[] = [];
     let buffer = "";
-    const request = httpRequest({ host: "127.0.0.1", port, path: `/live?${query}`, headers: { host: `127.0.0.1:${port}`, cookie: cookies[who]!, accept: "text/event-stream" } }, response => {
+    const request = httpRequest({
+      host: "127.0.0.1",
+      port,
+      path: `/live?${query}`,
+      headers: { host: `127.0.0.1:${port}`, cookie: cookies[who]!, accept: "text/event-stream", [LIVE_FRAMES_HEADER]: "1" },
+    }, response => {
       response.setEncoding("utf8");
       response.on("data", (chunk: string) => {
         buffer += chunk;
@@ -426,9 +437,13 @@ function openStream(rooms: string[], who: string): Promise<Stream> {
           const frame = buffer.slice(0, end + 2);
           buffer = buffer.slice(end + 2);
           const event = /^event: (.*)$/m.exec(frame)?.[1] ?? "comment";
-          let room: string | null = null;
-          try { room = (JSON.parse(/^data: (.*)$/m.exec(frame)?.[1] ?? "{}") as { room?: string }).room ?? null; } catch { /* a comment */ }
-          frames.push({ event, room, bytes: wireBytes(frame) });
+          let data: Record<string, unknown> = {};
+          try {
+            const parsed: unknown = JSON.parse(/^data: (.*)$/m.exec(frame)?.[1] ?? "{}");
+            if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) data = parsed as Record<string, unknown>;
+          } catch { /* a comment */ }
+          const room = typeof data["room"] === "string" ? data["room"] : null;
+          frames.push({ event, room, bytes: wireBytes(frame), data });
         }
       });
       resolve({ frames, status: response.statusCode!, close: () => { request.destroy(); } });
@@ -447,8 +462,8 @@ function refreshOf(ws: BrowserWorkspace): string {
   return url.pathname + url.search;
 }
 const settle = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-/** What a page is told: every event but the stream's keep-alive comments (transport, every 15 s, never content). */
-const told = (frames: readonly Frame[]) => frames.filter(one => one.event !== "comment");
+/** What a page is told: every event except transport keep-alives (`comment` / framed `tick`). */
+const told = (frames: readonly Frame[]) => frames.filter(one => one.event !== "comment" && one.event !== "tick");
 /** Listen until the streams and the work being watched are quiet: at least LIVE_LISTEN_MS, then until 1.5 s pass with no
  * new event and no statement run in `work` (a busy world's summary read takes longer than the listen), at most a minute. */
 async function quiet(streams: Stream[], work: Tally): Promise<void> {
@@ -461,77 +476,396 @@ async function quiet(streams: Stream[], work: Tally): Promise<void> {
   }
 }
 
+/** Normalize only the per-request random CSRF-independent `conversation.requestId` before comparing patched state with a fresh read. */
+function normalizeWorkspace(ws: BrowserWorkspace): BrowserWorkspace {
+  if (ws.conversation === null) return ws;
+  return { ...ws, conversation: { ...ws.conversation, requestId: "<req>" } };
+}
+
+type LivePage = {
+  name: string;
+  path: string;
+  ws: BrowserWorkspace;
+  tag: string | null;
+  stream: Stream;
+  cursors: Map<string, number>;
+};
+
+async function openLivePages(specs: readonly { name: string; path: string; ws?: BrowserWorkspace }[], recordOpened: boolean): Promise<LivePage[]> {
+  bump();
+  const primed: { name: string; path: string; ws: BrowserWorkspace; tag: string | null }[] = [];
+  for (const spec of specs) {
+    const baseUrl = spec.ws ? refreshOf(spec.ws) : `${spec.path}${spec.path.includes("?") ? "&" : "?"}format=workspace`;
+    const read = await send(baseUrl, { cookie: cookies["alex"]!, accept: "application/json", ...APP_WORK });
+    expect(read.status, `${spec.name} baseline read`).toBe(200);
+    const ws = parseWorkspaceText(read.body) as BrowserWorkspace;
+    const tag = typeof read.headers.etag === "string" ? read.headers.etag : null;
+    primed.push({ name: spec.name, path: spec.path, ws, tag });
+  }
+  const pages: LivePage[] = [];
+  for (const one of primed) {
+    const rooms = roomsOf(one.ws);
+    if (recordOpened) info(`Live change · ${one.name}`, "rooms joined", "count", rooms.length);
+    const stream = await openStream(rooms, "alex");
+    expect(stream.status, `${one.name} live stream`).toBe(200);
+    pages.push({ ...one, stream, cursors: new Map() });
+  }
+  await quiet(pages.map(p => p.stream), newTally());
+  for (const page of pages) {
+    const frames = told(page.stream.frames);
+    debug(`live opened ${page.name}: ${frames.map(one => `${one.event}@${one.room} ${one.bytes}`).join(", ")}`);
+    if (recordOpened) {
+      gate(`Live change · ${page.name} · stream opened`, "events", "count", frames.length);
+      gate(`Live change · ${page.name} · stream opened`, "bytes", "bytes", frames.reduce((sum, one) => sum + one.bytes, 0));
+    }
+    let openingMismatch = false;
+    for (const frame of frames) {
+      const sequenced = sequenceLiveEvent(page.cursors, frame.event, frame.room, frame.data);
+      if (frame.event === "change" && frame.room === "workspace" && sequenced["anchor"] === true) {
+        const rev = typeof sequenced["revision"] === "string"
+          ? sequenced["revision"]
+          : (typeof sequenced["at"] === "string" && parseLiveRevision(sequenced["at"]) !== null ? sequenced["at"] : undefined);
+        if (rev === undefined || rev !== page.ws.liveRevision) openingMismatch = true;
+      } else if (frame.event === "turn" && frame.room !== null && frame.room.startsWith("chat") && sequenced["anchor"] === true) {
+        const chat = page.ws.conversation;
+        if (chat !== null && chat.past == null && chat.sessionId > 0) {
+          if (sequenced["version"] !== chat.version || sequenced["sessionId"] !== chat.sessionId || sequenced["cursorGap"] === true) {
+            openingMismatch = true;
+          }
+        }
+      }
+    }
+    expect(openingMismatch, `${page.name} opening anchor matches baseline snapshot (H2)`).toBe(false);
+    page.stream.frames.length = 0;
+  }
+  return pages;
+}
+
+type StepPageResult = {
+  frames: Frame[];
+  seenDeltas: { room: string; delta: LiveDelta }[];
+  reread: boolean;
+  rereadBytes: number;
+  rereadStatements: number;
+  rereadProjections: number;
+  rereadStatus: number | null;
+  rereadMs: number;
+  threadWindowBytes: number;
+  threadWindowStatements: number;
+  threadWindowProjections: number;
+};
+
+async function deliverAndVerifyStep(
+  pages: LivePage[],
+  label: string,
+  write: () => void | Promise<void>,
+): Promise<{ serverStatements: number; serverProjections: number; byPage: Record<string, StepPageResult> }> {
+  const change = newTally();
+  const maybe = withTally(change, write);
+  if (maybe instanceof Promise) await maybe;
+  const own = { statements: change.statements, projections: projectionTotal(change) };
+  await quiet(pages.map(p => p.stream), change);
+  const heard = Object.fromEntries(pages.map(page => [page.name, [...page.stream.frames]]));
+  for (const page of pages) page.stream.frames.length = 0;
+  const serverStatements = change.statements - own.statements;
+  const serverProjections = projectionTotal(change) - own.projections;
+  const byPage: Record<string, StepPageResult> = {};
+
+  for (const page of pages) {
+    const frames = told(heard[page.name]!);
+    debug(`live ${label} ${page.name}: ${frames.map(one => `${one.event}@${one.room} ${one.bytes}`).join(", ")}`);
+    const live = page.ws.view?.kind === "task" ? page.ws.view.live ?? null : null;
+    const chatRoom = chatRoomFor(page.ws.conversation);
+    const chatVersionBefore = page.ws.conversation?.version ?? null;
+    let needFullReread = false;
+    let forceReread = false;
+    const seenDeltas: { room: string; delta: LiveDelta }[] = [];
+
+    for (const frame of frames) {
+      const sequenced = sequenceLiveEvent(page.cursors, frame.event, frame.room, frame.data);
+      if (frame.event === "change" && frame.room === "summary" && Array.isArray(frame.data["at"])) {
+        // Mirror `useProjectStates` in `src/browser/app.tsx`: summary room owns live sidebar `projectStates`.
+        page.ws = { ...page.ws, projectStates: frame.data["at"] as BrowserProjectState[] };
+        continue;
+      }
+      if (frame.event !== "change" || frame.room === null) continue;
+      const watched = frame.room === "workspace"
+        || (live !== null && frame.room === live.room)
+        || (chatRoom !== null && frame.room === chatRoom);
+      if (!watched) continue;
+      if (sequenced["anchor"] === true) continue;
+      const rawDelta = sequenced["delta"];
+      if (!isLiveDelta(rawDelta)) {
+        needFullReread = true;
+        if (live !== null && frame.room === live.room) forceReread = true;
+        continue;
+      }
+      seenDeltas.push({ room: frame.room, delta: rawDelta });
+      const patched = applyLiveDelta(page.ws, rawDelta, {
+        room: frame.room,
+        ...(typeof sequenced["at"] === "string" ? { at: sequenced["at"] } : {}),
+        ...(typeof sequenced["revision"] === "string" ? { revision: sequenced["revision"] } : {}),
+      });
+      if (!patched.patched) {
+        needFullReread = true;
+        if (live !== null && frame.room === live.room) forceReread = true;
+      } else {
+        page.ws = patched.workspace;
+      }
+    }
+
+    let reread = false, rereadBytes = 0, rereadStatements = 0, rereadProjections = 0, rereadMs = 0;
+    let rereadStatus: number | null = null;
+    if (needFullReread) {
+      const read = await send(refreshOf(page.ws), {
+        cookie: cookies["alex"]!,
+        accept: "application/json",
+        ...APP_WORK,
+        ...(!forceReread && page.tag ? { "if-none-match": page.tag } : {}),
+      });
+      expect(read.status === 200 || read.status === 304, `${label} ${page.name} re-read status`).toBe(true);
+      reread = true;
+      rereadStatus = read.status;
+      rereadBytes = wireBytes(read.body);
+      rereadStatements = read.tally.statements;
+      rereadProjections = projectionTotal(read.tally);
+      rereadMs = read.ms;
+      page.tag = typeof read.headers.etag === "string" ? read.headers.etag : page.tag;
+      if (read.status === 200) {
+        page.ws = parseWorkspaceText(read.body) as BrowserWorkspace;
+      } else {
+        const rev = read.headers["x-toolroll-revision"];
+        if (typeof rev === "string" && parseLiveRevision(rev) !== null) {
+          page.ws = { ...page.ws, liveRevision: rev };
+        }
+      }
+    }
+
+    // Honest browser effect (M4): `lead-chat.tsx:396-407` fetches the thread window whenever `chat.version` changes on a non-docked chat page.
+    let threadWindowBytes = 0, threadWindowStatements = 0, threadWindowProjections = 0;
+    const chatAfter = page.ws.conversation;
+    const isFullChat = page.ws.view == null && chatAfter !== null && chatAfter.past == null;
+    if (isFullChat && chatAfter.threadKey && chatAfter.version !== chatVersionBefore) {
+      const tw = await send(`/engine/chat/thread/${encodeURIComponent(chatAfter.threadKey)}?limit=20`, {
+        cookie: cookies["alex"]!,
+        accept: "application/json",
+      });
+      expect(tw.status, `${label} ${page.name} thread window fetch`).toBe(200);
+      threadWindowBytes = wireBytes(tw.body);
+      threadWindowStatements = tw.tally.statements;
+      threadWindowProjections = projectionTotal(tw.tally);
+    }
+
+    // State-equivalence verification (M4): compare patched/synced page state against a fresh authorized read (out of band).
+    const freshRead = await send(refreshOf(page.ws), { cookie: cookies["alex"]!, accept: "application/json", ...APP_WORK });
+    expect(freshRead.status, `${label} ${page.name} fresh authorized verification read`).toBe(200);
+    const fresh = parseWorkspaceText(freshRead.body) as BrowserWorkspace;
+    expect(normalizeWorkspace(page.ws), `${label} · ${page.name} patched state matches fresh authorized read`).toEqual(normalizeWorkspace(fresh));
+
+    byPage[page.name] = {
+      frames,
+      seenDeltas,
+      reread,
+      rereadBytes,
+      rereadStatements,
+      rereadProjections,
+      rereadStatus,
+      rereadMs,
+      threadWindowBytes,
+      threadWindowStatements,
+      threadWindowProjections,
+    };
+  }
+  return { serverStatements, serverProjections, byPage };
+}
+
 /**
- * What one live-room change costs today. Work, the result page and Chat are open (the operator's), each with its
- * one stream; one task in a project every page shows moves state. Counted: the frames each stream receives, the room
- * reads the write sets off on the server, and the whole-workspace re-read each page makes after its hint, as the app
- * makes it (browser/app.tsx check: a workspace `change` re-reads with the page's ETag; a task room `change` re-reads
- * without one).
+ * What live-room changes cost across representative workloads (M4):
+ * 1. Task cancellation (`world.probeTask`) — Work & Chat honestly re-read (H6), Result stays at 0 re-reads.
+ * 2. Chat write (`alex`'s main lead thread) + follow-up read receipt (`POST /engine/chat/thread/<key>/read`, N7) —
+ *    0 full workspace re-reads across all 3 pages, plus the real `GET /engine/chat/thread/<key>?limit=20` and read
+ *    receipt browser effects measured honestly.
+ * 3. Active Result live build update (`task-now`) — 0 full workspace re-reads across Work, Active Result & Chat.
+ * 4. Mixed burst (task cancellation + live build activity + chat message) — server detects mixed categories (H5)
+ *    and fails closed cleanly to resync; every page converges to exact equality with a fresh authorized read.
  */
 async function liveChange(opened: Record<string, BrowserWorkspace>): Promise<void> {
-  const pages = ["Work", "Result", "Chat"].map(name => {
+  const initialSpecs = ["Work", "Result", "Chat"].map(name => {
     const page = PAGES.find(one => one.name === name)!;
     return { name, path: pathOf(page), ws: opened[`alex ${name}`]! };
   });
-  // Each page's own ETag, from a re-read of it as it stands now (the app keeps the last one it saw).
-  bump();
-  const tags: Record<string, string | null> = {};
-  for (const page of pages) {
-    const read = await send(refreshOf(page.ws), { cookie: cookies["alex"]!, accept: "application/json", ...APP_WORK });
-    tags[page.name] = typeof read.headers.etag === "string" ? read.headers.etag : null;
-    page.ws = JSON.parse(read.body) as BrowserWorkspace;
-  }
-  const streams: Record<string, Stream> = {};
+  const pages = await openLivePages(initialSpecs, true);
   try {
-    for (const page of pages) {
-      const rooms = roomsOf(page.ws);
-      info(`Live change · ${page.name}`, "rooms joined", "count", rooms.length);
-      streams[page.name] = await openStream(rooms, "alex");
-      expect(streams[page.name]!.status, `${page.name} live stream`).toBe(200);
-    }
-    await quiet(Object.values(streams), newTally());
-    for (const page of pages) {
-      const frames = told(streams[page.name]!.frames);
-      gate(`Live change · ${page.name} · stream opened`, "events", "count", frames.length);
-      gate(`Live change · ${page.name} · stream opened`, "bytes", "bytes", frames.reduce((sum, one) => sum + one.bytes, 0));
-      streams[page.name]!.frames.length = 0;
-    }
-    // The one write: the task moves. What it sets off on the server (the bus's read, each room's fingerprint, the summary
-    // snapshot) runs in timers its commit schedules, so in the write's own context: counted there, past the write itself.
-    // Keep-alives and each room's 30-second safety net run in the streams' contexts, never counted here.
-    const change = newTally();
-    withTally(change, () => store.setTaskState(world.probeTask, "cancelled", WIRE_NOW));
-    const own = { statements: change.statements, projections: projectionTotal(change) };
-    await quiet(Object.values(streams), change);
-    // What each page heard by then; the re-reads below may write (a session's bookkeeping) and say more, never counted.
-    const heard = Object.fromEntries(pages.map(page => [page.name, [...streams[page.name]!.frames]]));
-    gate("Live change · server", "SQL statements after the write (bus and room reads)", "count", change.statements - own.statements);
-    gate("Live change · server", "projection calls after the write (bus and room reads)", "count", projectionTotal(change) - own.projections);
+    // ---- Scenario 1: one task cancellation (direct comparison with main's `Live change` ceilings) ----
+    const s1 = await deliverAndVerifyStep(pages, "task-cancel", () => {
+      store.setTaskState(world.probeTask, "cancelled", WIRE_NOW);
+    });
+    gate("Live change · server", "SQL statements after the write (bus and room reads)", "count", s1.serverStatements);
+    gate("Live change · server", "projection calls after the write (bus and room reads)", "count", s1.serverProjections);
     let rereads = 0, rereadBytes = 0, rereadStatements = 0;
     for (const page of pages) {
-      debug(`live ${page.name}: ${heard[page.name]!.map(one => `${one.event}@${one.room} ${one.bytes}`).join(", ")}`);
-      const frames = told(heard[page.name]!);
-      gate(`Live change · ${page.name} · after one write`, "events", "count", frames.length);
-      gate(`Live change · ${page.name} · after one write`, "bytes", "bytes", frames.reduce((sum, one) => sum + one.bytes, 0));
-      const live = page.ws.view?.kind === "task" ? page.ws.view.live ?? null : null;
-      const workspaceHint = frames.some(one => one.event === "change" && one.room === "workspace");
-      const taskHint = live !== null && frames.some(one => one.event === "change" && one.room === live.room);
-      if (!workspaceHint && !taskHint) { gate(`Live change · ${page.name} · re-read`, "re-reads", "count", 0); continue; }
-      // The page reads itself again: the whole workspace, with its ETag unless a task room nudged it (a forced read).
-      const read = await send(refreshOf(page.ws),
-        { cookie: cookies["alex"]!, accept: "application/json", ...APP_WORK, ...(!taskHint && tags[page.name] ? { "if-none-match": tags[page.name]! } : {}) });
-      rereads++; rereadBytes += wireBytes(read.body); rereadStatements += read.tally.statements;
-      gate(`Live change · ${page.name} · re-read`, "re-reads", "count", 1);
-      gate(`Live change · ${page.name} · re-read`, "bytes", "bytes", wireBytes(read.body));
-      info(`Live change · ${page.name} · re-read`, "HTTP status", "count", read.status);
-      gate(`Live change · ${page.name} · re-read`, "SQL statements", "count", read.tally.statements);
-      gate(`Live change · ${page.name} · re-read`, "projection calls", "count", projectionTotal(read.tally));
-      info(`Live change · ${page.name} · re-read`, "server time", "ms", read.ms);
+      const r = s1.byPage[page.name]!;
+      gate(`Live change · ${page.name} · after one write`, "events", "count", r.frames.length);
+      gate(`Live change · ${page.name} · after one write`, "bytes", "bytes", r.frames.reduce((sum, one) => sum + one.bytes, 0));
+      const taskStateDelta = r.seenDeltas.find(d => d.room === "workspace" && d.delta.kind === "task-state")?.delta;
+      expect(taskStateDelta?.kind, `${page.name} received task-state delta`).toBe("task-state");
+      if (taskStateDelta?.kind === "task-state") {
+        expect(taskStateDelta.tasks.some(item => item.rootId === world.probeTask && item.state === "cancelled"),
+          `${page.name} task-state delta names cancelled ${world.probeTask}`).toBe(true);
+      }
+      // `world.probeTask` is a `needs-decision` task inside `crew` on Work, Result and Chat, so all three
+      // pages honestly fall back to an authorized re-read (H6) rather than showing a stale crew/Work/home view.
+      expect(r.reread, `${page.name} honestly re-reads when crew task ${world.probeTask} is cancelled`).toBe(true);
+      rereads += r.reread ? 1 : 0;
+      rereadBytes += r.rereadBytes;
+      rereadStatements += r.rereadStatements;
+      gate(`Live change · ${page.name} · re-read`, "re-reads", "count", r.reread ? 1 : 0);
+      gate(`Live change · ${page.name} · re-read`, "bytes", "bytes", r.rereadBytes);
+      if (r.rereadStatus !== null) info(`Live change · ${page.name} · re-read`, "HTTP status", "count", r.rereadStatus);
+      gate(`Live change · ${page.name} · re-read`, "SQL statements", "count", r.rereadStatements);
+      gate(`Live change · ${page.name} · re-read`, "projection calls", "count", r.rereadProjections);
+      if (r.reread) info(`Live change · ${page.name} · re-read`, "server time", "ms", r.rereadMs);
     }
     gate("Live change · all four pages", "full re-reads", "count", rereads);
     gate("Live change · all four pages", "re-read bytes", "bytes", rereadBytes);
     gate("Live change · all four pages", "re-read SQL statements", "count", rereadStatements);
+
+    // ---- Scenario 2: chat write on alex's main lead thread (0 full workspace re-reads + honest thread-window fetch) ----
+    const leadThreadRow = store.handle.prepare(
+      "SELECT id FROM lead_thread WHERE approver = 'alex' AND scope_kind = 'lead' ORDER BY id DESC LIMIT 1",
+    ).get() as { id: number } | undefined;
+    expect(leadThreadRow, "alex main lead thread").toBeDefined();
+    const s2 = await deliverAndVerifyStep(pages, "chat-write", () => {
+      store.appendLeadMessage({ thread: leadThreadRow!.id, turn: null, role: "assistant", text: "Checked the latest checks — everything is green." }, WIRE_NOW);
+    });
+    gate("Live change · chat write · server", "SQL statements after the write", "count", s2.serverStatements);
+    gate("Live change · chat write · server", "projection calls after the write", "count", s2.serverProjections);
+    const s2Rereads = pages.reduce((n, p) => n + (s2.byPage[p.name]!.reread ? 1 : 0), 0);
+    expect(s2Rereads, "chat write needs 0 full workspace re-reads across Work, Result and Chat").toBe(0);
+    gate("Live change · chat write · all pages", "full re-reads", "count", s2Rereads);
+    const chatWin = s2.byPage["Chat"]!;
+    expect(chatWin.threadWindowBytes, "Chat fetches thread window when chat.version changes").toBeGreaterThan(0);
+    gate("Live change · chat write · Chat · thread window", "bytes", "bytes", chatWin.threadWindowBytes);
+    gate("Live change · chat write · Chat · thread window", "SQL statements", "count", chatWin.threadWindowStatements);
+    gate("Live change · chat write · Chat · thread window", "projection calls", "count", chatWin.threadWindowProjections);
+
+    // ---- Scenario 2b (N7): visible full-page Chat's follow-up read receipt (`lead-chat.tsx:418-426`, 1.5 s after message) ----
+    const chatAfterMsg = pages.find(p => p.name === "Chat")!.ws;
+    const newestChatMsg = chatAfterMsg.conversation!.messages.at(-1)!;
+    const readThreadKey = chatAfterMsg.conversation!.threadKey!;
+    let readPost!: Answer;
+    const s2Read = await deliverAndVerifyStep(pages, "chat-read", async () => {
+      readPost = await send(`/engine/chat/thread/${encodeURIComponent(readThreadKey)}/read`, {
+        cookie: cookies["alex"]!,
+        accept: "application/json",
+        "content-type": "application/json",
+        "x-csrf-token": chatAfterMsg.csrf,
+        origin: `http://127.0.0.1:${port}`,
+      }, "POST", JSON.stringify({ key: `lm:${newestChatMsg.id}`, at: newestChatMsg.createdAt }));
+      expect(readPost.status, "Chat read receipt POST").toBe(200);
+    });
+    const s2ReadRereads = pages.reduce((n, p) => n + (s2Read.byPage[p.name]!.reread ? 1 : 0), 0);
+    expect(s2ReadRereads, "Chat read receipt needs 0 full workspace re-reads across Work, Result and Chat (N7)").toBe(0);
+    expect(s2Read.byPage["Chat"]!.threadWindowBytes, "Chat read receipt does not re-fetch thread window").toBe(0);
+    expect(s2Read.byPage["Chat"]!.seenDeltas.some(d => d.room === "chat" && d.delta.kind === "chat-read"),
+      "Chat receives narrow chat-read delta (N7)").toBe(true);
+    for (const page of pages) {
+      expect(s2Read.byPage[page.name]!.seenDeltas.some(d => d.delta.kind === "resync"),
+        `${page.name} never resyncs on Chat read receipt (N7)`).toBe(false);
+    }
+    const s2ReadSseBytes = pages.reduce((sum, p) => sum + s2Read.byPage[p.name]!.frames.reduce((s, f) => s + f.bytes, 0), 0);
+    gate("Live change · chat write · Chat · read receipt", "bytes", "bytes", wireBytes(readPost.body) + s2ReadSseBytes);
+    gate("Live change · chat write · Chat · read receipt", "SQL statements", "count", readPost.tally.statements + s2Read.serverStatements);
+    gate("Live change · chat write · Chat · read receipt", "projection calls", "count", projectionTotal(readPost.tally) + s2Read.serverProjections);
+    gate("Live change · chat write · Chat · read receipt", "full re-reads", "count", s2ReadRereads);
   } finally {
-    for (const stream of Object.values(streams)) stream.close();
+    for (const page of pages) page.stream.close();
+  }
+
+  // ---- Scenario 3 & 4: active live Result (`task-now`) + mixed burst (`resync`) ----
+  const activeId = "wt-active-live";
+  store.createTask({ id: activeId, title: "Stream live build updates" }, WIRE_NOW);
+  const activeRef = store.refFor("built-in", activeId).id;
+  store.placeTask(activeRef, world.repos[0]!, {}, WIRE_NOW);
+  const activeScope = propose(store, { taskId: activeId, goal: "Verify active build streaming.", touches: ["src/"], now: WIRE_NOW });
+  const activeApproved = approve(store, activeId, "alex", WIRE_NOW, activeScope.digest, world.people.alex);
+  expect(activeApproved.ok, "approve active wire task").toBe(true);
+  const activeRoute = store.routeAuthorityFor(activeRef, "builder");
+  if (activeRoute === null || !activeRoute.ok) throw new Error("route authority for active wire task failed");
+  const activeClaim = acquire(store, activeRef, "worker-1", { token: "wire-worker-token", now: WIRE_NOW, ttlMs: 3_600_000 });
+  if (!activeClaim.ok) throw new Error(`active wire claim failed: ${activeClaim.reason}`);
+  const activeRun = store.startRun({
+    taskRef: activeRef,
+    leaseId: activeClaim.claim.leaseId,
+    runner: "worker-1",
+    branch: `toolroll/${activeId}`,
+    worktree: `/build-box/checkouts/${activeId}`,
+    route: activeRoute.stamp,
+    now: WIRE_NOW,
+  });
+  store.recordRunActivity(activeRun, "edit", WIRE_NOW);
+  const attemptKey = String((store.handle.prepare("SELECT attempt_key FROM run WHERE id = ?").get(activeRun) as { attempt_key: string }).attempt_key);
+  const nowIso = WIRE_NOW.toISOString();
+  store.handle.prepare(
+    `INSERT INTO agent_now (task_ref, run, attempt_key, state, state_at, transcript_at, plan_json, plan_at, step_text, step_at)
+     VALUES (?, ?, ?, 'busy', ?, ?, ?, ?, ?, ?)`,
+  ).run(activeRef, activeRun, attemptKey, nowIso, nowIso, JSON.stringify([{ text: "Edit code", status: "active" }, { text: "Run checks", status: "pending" }]), nowIso, "Editing live delta handler", nowIso);
+
+  const mixedCancelId = "wt-mixed-cancel";
+  store.createTask({ id: mixedCancelId, title: "Mixed burst cancellation probe" }, WIRE_NOW);
+  store.placeTask(store.refFor("built-in", mixedCancelId).id, world.samProject, {}, WIRE_NOW);
+
+  const activePages = await openLivePages([
+    { name: "Work", path: "/" },
+    { name: "Active Result", path: `/t/${encodeURIComponent(activeId)}` },
+    { name: "Chat", path: "/chat" },
+  ], false);
+  try {
+    // Scenario 3: active Result live build activity + agent_now update -> 0 full workspace re-reads!
+    const s3 = await deliverAndVerifyStep(activePages, "active-result", () => {
+      store.transact(() => {
+        store.recordRunActivity(activeRun, "command", WIRE_NOW);
+        store.handle.prepare(
+          "UPDATE agent_now SET plan_json = ?, step_text = ?, state_at = ?, transcript_at = ?, plan_at = ?, step_at = ? WHERE run = ?",
+        ).run(
+          JSON.stringify([{ text: "Edit code", status: "done" }, { text: "Run checks", status: "active" }]),
+          "Running focused unit tests",
+          nowIso,
+          nowIso,
+          nowIso,
+          nowIso,
+          activeRun,
+        );
+      });
+    });
+    gate("Live change · active Result · server", "SQL statements after the write", "count", s3.serverStatements);
+    gate("Live change · active Result · server", "projection calls after the write", "count", s3.serverProjections);
+    const s3Rereads = activePages.reduce((n, p) => n + (s3.byPage[p.name]!.reread ? 1 : 0), 0);
+    expect(s3Rereads, "active Result task-now needs 0 full workspace re-reads across Work, Active Result and Chat").toBe(0);
+    expect(s3.byPage["Active Result"]!.seenDeltas.some(d => d.room === `task:${activeId}` && d.delta.kind === "task-now"),
+      "Active Result receives task-now delta from its task room").toBe(true);
+    gate("Live change · active Result · all pages", "full re-reads", "count", s3Rereads);
+    gate("Live change · active Result · Active Result · after one write", "bytes", "bytes",
+      s3.byPage["Active Result"]!.frames.reduce((sum, one) => sum + one.bytes, 0));
+
+    // Scenario 4: mixed workload (task cancellation + active live-now + chat message in one burst) -> resync & exact convergence!
+    const leadThreadId = (store.handle.prepare(
+      "SELECT id FROM lead_thread WHERE approver = 'alex' AND scope_kind = 'lead' ORDER BY id DESC LIMIT 1",
+    ).get() as { id: number }).id;
+    const s4 = await deliverAndVerifyStep(activePages, "mixed-workload", () => {
+      store.setTaskState(mixedCancelId, "cancelled", WIRE_NOW);
+      store.recordRunActivity(activeRun, "edit", WIRE_NOW);
+      store.appendLeadMessage({ thread: leadThreadId, turn: null, role: "assistant", text: "Mixed burst update landed." }, WIRE_NOW);
+    });
+    const s4Rereads = activePages.reduce((n, p) => n + (s4.byPage[p.name]!.reread ? 1 : 0), 0);
+    const s4RereadBytes = activePages.reduce((n, p) => n + s4.byPage[p.name]!.rereadBytes, 0);
+    const s4RereadSql = activePages.reduce((n, p) => n + s4.byPage[p.name]!.rereadStatements, 0);
+    expect(s4.byPage["Work"]!.seenDeltas.some(d => d.room === "workspace" && d.delta.kind === "resync"),
+      "Mixed burst fails closed to workspace resync (H5)").toBe(true);
+    gate("Live change · mixed workload · all pages", "full re-reads", "count", s4Rereads);
+    gate("Live change · mixed workload · all pages", "re-read bytes", "bytes", s4RereadBytes);
+    gate("Live change · mixed workload · all pages", "re-read SQL statements", "count", s4RereadSql);
+  } finally {
+    for (const page of activePages) page.stream.close();
   }
 }

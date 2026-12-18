@@ -14,7 +14,7 @@ const LEARNING_LOOK_MS = 60_000;
 const FIRST_TASKS_LOOK_MS = 20_000;
 
 export type LearningOutcome = "done" | "failed" | "no-answer";
-export type LearningRunner = (input: { databaseFile: string; evidenceRoot: string; repo: string }, deadlineMs: number) => Promise<LearningOutcome>;
+export type LearningRunner = (input: { databaseFile: string; evidenceRoot: string; repo: string; disableCheckpointer?: boolean }, deadlineMs: number) => Promise<LearningOutcome>;
 
 /** Only what git and gh need from the environment (no NODE_OPTIONS, no other secrets). */
 const CHILD_ENV = ["PATH", "HOME", "TMPDIR", "LANG", "USER", "XDG_CONFIG_HOME", "GH_TOKEN", "GITHUB_TOKEN", "GH_HOST", "GH_CONFIG_DIR"];
@@ -52,11 +52,11 @@ function ownChild(name: string, input: unknown, deadlineMs: number): Promise<{ o
 export const learningChild: LearningRunner = async (input, deadlineMs) => (await ownChild("learning-child", input, deadlineMs)).outcome;
 
 /** Recover learning for each project in turn, each in its own bounded process. */
-export async function recoverLearningOffThread(input: { databaseFile: string; evidenceRoot: string; repos: readonly string[] },
+export async function recoverLearningOffThread(input: { databaseFile: string; evidenceRoot: string; repos: readonly string[]; disableCheckpointer?: boolean },
   options: { runner?: LearningRunner; deadlineMs?: number } = {}): Promise<Map<string, LearningOutcome>> {
   const outcomes = new Map<string, LearningOutcome>();
   for (const repo of input.repos) {
-    outcomes.set(repo, await (options.runner ?? learningChild)({ databaseFile: input.databaseFile, evidenceRoot: input.evidenceRoot, repo }, options.deadlineMs ?? LEARNING_LOOK_MS));
+    outcomes.set(repo, await (options.runner ?? learningChild)({ databaseFile: input.databaseFile, evidenceRoot: input.evidenceRoot, repo, ...(input.disableCheckpointer === true ? { disableCheckpointer: true } : {}) }, options.deadlineMs ?? LEARNING_LOOK_MS));
   }
   return outcomes;
 }
