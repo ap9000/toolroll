@@ -259,3 +259,91 @@ test("Result waits for the exact revision even when the sidebar could take one b
   expect(tag(await snapshots.take(job(), true))).toBe("alex:2");
   expect(pending).toHaveLength(2);
 });
+
+test("interactive take() promotes a queued background refresh instead of waiting on a background lane", async () => {
+  const fgPending: Pending[] = [];
+  const bgPending: (Pending & { promoted: boolean; signal: AbortSignal })[] = [];
+  const snapshots = new WorkSnapshots(
+    { current: () => `v1:${revision}`, expiresAt: () => boundary, placement: () => `p${placement}` },
+    () => new Date(clock),
+    one => new Promise((resolve, reject) => fgPending.push({ job: one, resolve, reject, revision, placement })),
+    {
+      watchMs: 0,
+      readBackground: (one, signal) => {
+        let entry!: Pending & { promoted: boolean; signal: AbortSignal };
+        const promise = new Promise<WorkSnapshot>((resolve, reject) => {
+          entry = { job: one, resolve, reject, revision, placement, promoted: false, signal };
+          bgPending.push(entry);
+        });
+        return { promise, promote: () => { entry.promoted = true; return true; } };
+      },
+    },
+  );
+  opened.push(snapshots);
+  const answer = (one: Pending, tagValue = "") => one.resolve({
+    revision: `v1:${one.revision}`, expiresAt: boundary, now: one.job.now, placement: `p${one.placement}`,
+    keys: [], counts: [], summary: [], pages: [{ tag: `${one.job.chrome?.actor}:${one.revision}${tagValue}` } as never],
+  });
+
+  const first = snapshots.take(job());
+  answer(fgPending[0]!);
+  expect(tag(await first)).toBe("alex:1");
+
+  // One revision behind returns lagged rev 1 and triggers a proactive background refresh at rev 2.
+  revision = 2;
+  expect(tag(await snapshots.take(job()))).toBe("alex:1");
+  expect(bgPending).toHaveLength(1);
+  expect(bgPending[0]!.promoted).toBe(false);
+
+  // Foreground take() at rev 3 promotes the background flight in-place instead of starting a duplicate job.
+  revision = 3;
+  const foreground = snapshots.take(job());
+  await settle();
+  expect(bgPending[0]!.promoted).toBe(true);
+  expect(fgPending).toHaveLength(1);
+  answer(bgPending[0]!);
+  expect(tag(await foreground)).toBe("alex:2");
+});
+
+test("when a background refresh cannot be promoted, interactive take() cancels it and starts a bounded interactive flight", async () => {
+  const fgPending: Pending[] = [];
+  const bgPending: (Pending & { signal: AbortSignal })[] = [];
+  const snapshots = new WorkSnapshots(
+    { current: () => `v1:${revision}`, expiresAt: () => boundary, placement: () => `p${placement}` },
+    () => new Date(clock),
+    one => new Promise((resolve, reject) => fgPending.push({ job: one, resolve, reject, revision, placement })),
+    {
+      watchMs: 0,
+      readBackground: (one, signal) => ({
+        promise: new Promise<WorkSnapshot>((resolve, reject) => {
+          bgPending.push({ job: one, resolve, reject, revision, placement, signal });
+        }),
+        promote: () => false,
+      }),
+    },
+  );
+  opened.push(snapshots);
+  const answer = (one: Pending) => one.resolve({
+    revision: `v1:${one.revision}`, expiresAt: boundary, now: one.job.now, placement: `p${one.placement}`,
+    keys: [], counts: [], summary: [], pages: [{ tag: `${one.job.chrome?.actor}:${one.revision}` } as never],
+  });
+
+  const first = snapshots.take(job());
+  answer(fgPending[0]!);
+  await first;
+
+  revision = 2;
+  expect(tag(await snapshots.take(job()))).toBe("alex:1");
+  expect(bgPending).toHaveLength(1);
+  expect(bgPending[0]!.signal.aborted).toBe(false);
+
+  // Foreground take() at rev 3 sees promote() === false: aborts the stuck background flight and starts an interactive one.
+  revision = 3;
+  const foreground = snapshots.take(job());
+  await settle();
+  expect(bgPending[0]!.signal.aborted).toBe(true);
+  expect(fgPending).toHaveLength(2);
+  // Resolving only the interactive flight (background stays unsettled) completes the foreground request immediately.
+  answer(fgPending[1]!);
+  expect(tag(await foreground)).toBe("alex:3");
+});

@@ -407,7 +407,12 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // (console-chrome.ts), and filled from a read worker before a page renders when one is attached.
   const chromeReads = new RevisionCache(workspaceRevision, clock);
   // One page visit's chrome and work index pages, read together on a read worker, kept by revision (work-snapshots.ts).
-  const snapshots = reads === null ? null : new WorkSnapshots(workspaceRevision, clock, (job, opts) => reads.snapshot(job, undefined, opts?.background ? 'background' : 'interactive'));
+  const snapshots = reads === null ? null : new WorkSnapshots(
+    workspaceRevision,
+    clock,
+    job => reads.snapshot(job),
+    { readBackground: (job, signal) => reads.snapshotBackground(job, signal) },
+  );
   /** The work index pages each address asked for last time, by address and reader (work-snapshots.ts reads them ahead). */
   const learnedPages = new Map<string, SnapshotPage[]>();
   const workspaceIncarnation = randomBytes(16).toString('hex');

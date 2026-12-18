@@ -11,6 +11,8 @@ import { performance } from "node:perf_hooks";
 import type { StatementSync } from "node:sqlite";
 import { openStore, type Store } from "./store.js";
 import { defaultReadWorkers, ReadExecutor, ReadQueueFull } from "./read-executor.js";
+import { WorkSnapshots, type SnapshotJob } from "./work-snapshots.js";
+import { prepareWorkspaceRevision } from "./workspace-revision.js";
 import { workCountsByProject, workIndexPage } from "./work-index.js";
 import { projectSummaryOf } from "./console-chrome.js";
 
@@ -231,6 +233,134 @@ test("on a single-worker pool, queued interactive reads jump ahead of queued bac
     await Promise.all([firstBg, secondBg, interactive]);
     expect(order).toEqual(["interactive", "background"]);
   } finally {
+    releaseBarrier();
+    await reads.close();
+  }
+});
+
+test("background reads complete promptly under sustained interactive load on a two-worker pool", async () => {
+  const reads = new ReadExecutor(file, 2);
+  const identity = store.openedFileIdentity!;
+  const snapJob: SnapshotJob = { now: now.toISOString(), chrome: null, pages: [{ access, options: { limit: 5 } }] };
+  try {
+    // Saturate both workers (dedicated + shared) with uncached interactive snapshots and keep refilling so
+    // #interactiveQueue stays non-empty continuously while background verifyLedger jobs are queued.
+    let interactiveCompleted = 0;
+    let backgroundCompleted = 0;
+    let stopRefill = false;
+    const inflightInteractive = new Set<Promise<void>>();
+    const enqueueInteractive = () => {
+      if (stopRefill || interactiveCompleted + inflightInteractive.size >= 60) return;
+      const p = reads.snapshot(snapJob).then(() => {
+        interactiveCompleted++;
+        inflightInteractive.delete(p);
+        if (!stopRefill && backgroundCompleted < 3) enqueueInteractive();
+      });
+      inflightInteractive.add(p);
+    };
+    // Queue 8 interactive jobs immediately so both dedicated and shared slots stay continuously loaded.
+    for (let i = 0; i < 8; i++) enqueueInteractive();
+
+    const bgJobs = [
+      reads.verifyLedger(identity, now.toISOString()).then(r => { backgroundCompleted++; return r; }),
+      reads.verifyLedger(identity, now.toISOString()).then(r => { backgroundCompleted++; return r; }),
+      reads.verifyLedger(identity, now.toISOString()).then(r => { backgroundCompleted++; return r; }),
+    ];
+
+    const bgResults = await Promise.all(bgJobs);
+    stopRefill = true;
+    await Promise.all([...inflightInteractive]);
+
+    expect(backgroundCompleted).toBe(3);
+    for (const res of bgResults) expect(res).toMatchObject({ ok: true });
+    // Causal proof: background completed promptly (not starved across 60 interactive completions).
+    expect(interactiveCompleted).toBeLessThan(60);
+  } finally {
+    await reads.close();
+  }
+});
+
+test("on a single-worker pool, bounded fairness ensures queued background work completes under sustained interactive load", async () => {
+  const reads = new ReadExecutor(file, 1);
+  const identity = store.openedFileIdentity!;
+  const snapJob: SnapshotJob = { now: now.toISOString(), chrome: null, pages: [{ access, options: { limit: 5 } }] };
+  try {
+    armBarrier();
+    const blocker = reads.verifyLedger(identity, now.toISOString());
+    await waitForBlockedBackground(1);
+
+    const order: string[] = [];
+    // Queue 2 background jobs and 10 interactive jobs while the sole worker is blocked.
+    const bg1 = reads.verifyLedger(identity, now.toISOString()).then(r => { order.push("bg1"); return r; });
+    const bg2 = reads.verifyLedger(identity, now.toISOString()).then(r => { order.push("bg2"); return r; });
+    const interactives = Array.from({ length: 10 }, (_, i) =>
+      reads.snapshot(snapJob).then(r => { order.push(`int${i}`); return r; }),
+    );
+
+    releaseBarrier();
+    await Promise.all([blocker, bg1, bg2, ...interactives]);
+
+    const bg1At = order.indexOf("bg1");
+    const bg2At = order.indexOf("bg2");
+    // Interactive still jumps ahead initially, but background runs within the bounded burst (<= 4 interactive jobs per turn).
+    expect(bg1At).toBeGreaterThan(0);
+    expect(bg1At).toBeLessThanOrEqual(4);
+    expect(bg2At - bg1At - 1).toBeLessThanOrEqual(4);
+  } finally {
+    releaseBarrier();
+    await reads.close();
+  }
+});
+
+test("real WorkSnapshots promotes a queued background refresh so interactive page opens never stall behind blocked scans", async () => {
+  const reads = new ReadExecutor(file, 2);
+  const identity = store.openedFileIdentity!;
+  const revision = prepareWorkspaceRevision(store);
+  const snapshots = new WorkSnapshots(
+    revision,
+    () => now,
+    job => reads.snapshot(job),
+    { readBackground: (job, signal) => reads.snapshotBackground(job, signal), watchMs: 0 },
+  );
+  const snapJob: SnapshotJob = { now: now.toISOString(), chrome: null, pages: [{ access, options: { limit: 10 } }] };
+  try {
+    // 1. Warm the initial snapshot on the interactive lane.
+    const first = await snapshots.take(snapJob);
+    expect(first).not.toBeNull();
+    const rev1 = first!.revision;
+
+    // 2. Block the sole shared/background worker inside SQLite on a ledger scan.
+    armBarrier();
+    let ledgerDone = 0;
+    const ledger = reads.verifyLedger(identity, now.toISOString()).then(r => { ledgerDone++; return r; });
+    await waitForBlockedBackground(1);
+
+    // 3. One committed write moves workspace revision by 1: take() returns the lagged rev-1 snapshot and queues a
+    // proactive background refresh behind the blocked ledger scan.
+    store.handle.prepare("UPDATE task SET title = 'Updated 1' WHERE id = 'lane-task-0'").run();
+    const rev2 = revision.current();
+    expect(rev2).not.toBe(rev1);
+    const lagged = await snapshots.take(snapJob);
+    expect(lagged?.revision).toBe(rev1);
+    expect(ledgerDone).toBe(0);
+
+    // 4. Another committed write moves revision 2 ahead of rev1: an interactive take() can no longer accept rev1
+    // and must promote the queued background refresh onto the idle dedicated interactive worker.
+    store.handle.prepare("UPDATE task SET title = 'Updated 2' WHERE id = 'lane-task-0'").run();
+    const rev3 = revision.current();
+    expect(rev3).not.toBe(rev2);
+    const foreground = await snapshots.take(snapJob);
+    expect(foreground).not.toBeNull();
+    expect(foreground!.revision).toBe(rev3);
+    // Causal proof: foreground completed with the current revision while the background ledger scan stayed blocked.
+    expect(ledgerDone).toBe(0);
+    expect(Atomics.load(probe.ctrl, 1)).toBe(1);
+
+    releaseBarrier();
+    expect(await ledger).toMatchObject({ ok: true });
+    expect(ledgerDone).toBe(1);
+  } finally {
+    snapshots.close();
     releaseBarrier();
     await reads.close();
   }

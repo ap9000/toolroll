@@ -147,7 +147,28 @@ export function snapshotKey(job: SnapshotJob): string {
 
 const revisionNumber = (revision: string): number => Number(/^v1:(\d+)$/.exec(revision)?.[1] ?? NaN);
 
-type Flight = { started: number; promise: Promise<WorkSnapshot | null> };
+export type BackgroundSnapshotFlight = {
+  promise: Promise<WorkSnapshot>;
+  /** Promote a queued background read into the interactive lane when a foreground request needs it. Return true if
+   * promoted or already executing on a worker; return false if promotion could not happen so WorkSnapshots starts a
+   * bounded interactive flight instead. */
+  promote?: () => boolean;
+};
+
+export type WorkSnapshotsOptions = {
+  watchMs?: number;
+  /** Optional background-lane reader for proactive refreshes. Foreground take() never waits behind a background
+   * flight: it promotes a queued refresh or cancels it and starts a bounded interactive flight. */
+  readBackground?: (job: SnapshotJob, signal: AbortSignal) => BackgroundSnapshotFlight;
+};
+
+type Flight = {
+  started: number;
+  background: boolean;
+  promote: (() => boolean) | null;
+  abort: (() => void) | null;
+  promise: Promise<WorkSnapshot | null>;
+};
 type Kept = { job: SnapshotJob; latest: WorkSnapshot | null; flights: Flight[]; askedAt: number; version?: number };
 
 /**
@@ -158,7 +179,8 @@ export class WorkSnapshots {
   readonly #kept = new Map<string, Kept>();
   readonly #revision: WorkspaceRevision;
   readonly #clock: () => Date;
-  readonly #read: (job: SnapshotJob, options?: { background?: boolean }) => Promise<WorkSnapshot>;
+  readonly #read: (job: SnapshotJob) => Promise<WorkSnapshot>;
+  readonly #readBackground: ((job: SnapshotJob, signal: AbortSignal) => BackgroundSnapshotFlight) | undefined;
   readonly #watchMs: number;
   /** The watch outlives the request that armed it, so its own check runs as the server's work, never as that request's. */
   readonly #outside = new AsyncResource("work-snapshots");
@@ -167,10 +189,11 @@ export class WorkSnapshots {
   #closed = false;
 
   /** `watchMs`: how often an active reader's revision is looked at (0: never read ahead; tests). */
-  constructor(revision: WorkspaceRevision, clock: () => Date, read: (job: SnapshotJob, options?: { background?: boolean }) => Promise<WorkSnapshot>, options: { watchMs?: number } = {}) {
+  constructor(revision: WorkspaceRevision, clock: () => Date, read: (job: SnapshotJob) => Promise<WorkSnapshot>, options: WorkSnapshotsOptions = {}) {
     this.#revision = revision;
     this.#clock = clock;
     this.#read = read;
+    this.#readBackground = options.readBackground;
     this.#watchMs = options.watchMs ?? WATCH_MS;
   }
 
@@ -244,8 +267,23 @@ export class WorkSnapshots {
     for (let wait = 0; wait < 2; wait++) {
       const at = wait === 0 ? wanted : this.#current();
       if (at === null) return null;
-      const running = [...kept.flights].reverse().find(flight => flight.started >= at - (exact ? 0 : 1));
-      const flight = running ?? this.#start(kept, at);
+      const minStarted = at - (exact ? 0 : 1);
+      // Prefer a matching interactive flight; never wait on a background flight as-is.
+      let flight: Flight | null = [...kept.flights].reverse().find(one => !one.background && one.started >= minStarted) ?? null;
+      if (flight === null) {
+        const bg = [...kept.flights].reverse().find(one => one.background && one.started >= minStarted);
+        if (bg !== undefined) {
+          if (bg.promote !== null && bg.promote()) {
+            bg.background = false;
+            flight = bg;
+          } else {
+            bg.abort?.();
+            flight = this.#start(kept, at, false);
+          }
+        } else {
+          flight = this.#start(kept, at, false);
+        }
+      }
       if (flight === null) return null;
       const snapshot = await flight.promise;
       if (snapshot === null) return null; // the worker could not read it: the page reads for itself
@@ -277,8 +315,21 @@ export class WorkSnapshots {
     if (kept.flights.length >= 2 || this.#closed) return null;
     const job: SnapshotJob = { ...kept.job, now: this.#clock().toISOString() };
     const keys = job.pages.map(one => pageKey(one.access, one.options, one.kind));
-    const flight: Flight = { started, promise: Promise.resolve(null) };
-    flight.promise = this.#read(job, background ? { background: true } : undefined).then(read => {
+    const useBackground = background && this.#readBackground !== undefined;
+    let rawPromise: Promise<WorkSnapshot>;
+    let promote: (() => boolean) | null = null;
+    let abort: (() => void) | null = null;
+    if (useBackground) {
+      const controller = new AbortController();
+      const handle = this.#readBackground!(job, controller.signal);
+      rawPromise = handle.promise;
+      promote = handle.promote ?? null;
+      abort = () => controller.abort();
+    } else {
+      rawPromise = this.#read(job);
+    }
+    const flight: Flight = { started, background: useBackground, promote, abort, promise: Promise.resolve(null) };
+    flight.promise = rawPromise.then(read => {
       const snapshot: WorkSnapshot = { ...read, keys };
       const latest = kept.latest;
       if (latest === null || revisionNumber(snapshot.revision) >= revisionNumber(latest.revision)) kept.latest = snapshot;
@@ -288,9 +339,12 @@ export class WorkSnapshots {
     return flight;
   }
 
-  /** Read this key again at `wanted`, unless a job started there already runs. */
+  /** Read this key again at `wanted`, unless a job started there already runs (or a background-lane key already has a flight). */
   #refresh(kept: Kept, wanted: number): void {
     if (kept.flights.some(flight => flight.started >= wanted)) return;
+    // Keep at most one proactive background flight in-flight so interactive take() always has a free flight slot
+    // (within the 2-flight bound) if a background flight cannot be promoted.
+    if (this.#readBackground !== undefined && kept.flights.length > 0) return;
     this.#start(kept, wanted, true);
   }
 
@@ -316,6 +370,9 @@ export class WorkSnapshots {
     this.#closed = true;
     if (this.#watch !== null) clearInterval(this.#watch);
     this.#watch = null;
+    for (const kept of this.#kept.values()) {
+      for (const flight of kept.flights) if (flight.background) flight.abort?.();
+    }
     this.#kept.clear();
   }
 }
