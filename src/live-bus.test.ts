@@ -85,8 +85,7 @@ describe("the bus", () => {
       requestContext.run({ actor: "operator:sam" } as unknown as Parameters<typeof requestContext.run>[0], () => {
         store.handle.prepare("UPDATE flow_card SET waiting = 'Moved by a login' WHERE id = ?").run(fixture.card);
       });
-      await new Promise(resolve => setTimeout(resolve, 30));
-      expect(contexts).toHaveLength(1);
+      await vi.waitFor(() => expect(contexts).toHaveLength(1));
       expect(contexts[0]).toBeUndefined();
     } finally { unhear(); }
   });

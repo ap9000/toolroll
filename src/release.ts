@@ -86,6 +86,8 @@ export const REQUIRED_PR_CHECKS_WORKFLOW: Readonly<Record<typeof REQUIRED_PR_CHE
  * engines floor), which runs nightly only (release-candidate.yml called by nightly.yml, Alex 2026-12-07) and so is no
  * pull-request requirement, but whose nightly failure still holds the next release like any lane's.
  */
+/** The workflow whose jobs run nightly only and skip on every pull request (Node 22, the engines floor). */
+export const NIGHTLY_ONLY_WORKFLOW = ".github/workflows/release-candidate.yml";
 export const NIGHTLY_LANE_CHECKS: Readonly<Record<string, string>> = {
   // The nightly runs ci.yml whole, not the journeys (the release check runs those on a Mac).
   ...Object.fromEntries(Object.entries(REQUIRED_PR_CHECKS_WORKFLOW).filter(([, file]) => file === ".github/workflows/ci.yml")),
@@ -2200,12 +2202,13 @@ export function prChecksVerdict(runs: readonly CheckRun[], head: string, require
     judged.add(name);
     standing.add(latest);
     if (latest.status !== "completed") { waiting.push(`${name} (${latest.status})`); continue; }
-    // A skipped required check is never success (test-matrix.md): GitHub's protection reads a skipped job as passing a
-    // merge, a release never does, so a release needs every required lane executed on its exact head. A skipped job that
-    // isn't required (Node 22, which release-candidate.yml runs nightly only and skips on every pull request) is neither
-    // a pass nor a failure: it says nothing about this commit.
+    // A skipped check is never success (test-matrix.md): GitHub's protection reads a skipped job as passing a merge, a
+    // release never does, so a release needs every lane it was shown executed on its exact head. The one exception is
+    // the nightly-only Node 22 workflow (release-candidate.yml), which skips every job on every pull request by design
+    // (#657): a skip from it, for a job no release requires, says nothing about this commit.
     if (latest.conclusion === "skipped") {
-      if (required.includes(name)) failed.push(`${name} (skipped: a release needs it run on this exact commit)`);
+      if (!required.includes(name) && latest.app === "github-actions" && workflowIs(latest.workflowPath, NIGHTLY_ONLY_WORKFLOW)) continue;
+      failed.push(`${name} (skipped: a release needs it run on this exact commit)`);
       continue;
     }
     if (latest.conclusion !== "success") { failed.push(`${name} (${latest.conclusion ?? "no conclusion"})`); failedAttempts.push(latest); continue; }

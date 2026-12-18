@@ -1604,6 +1604,12 @@ describe("toolroll release: approve automatically when checks pass", () => {
       expect(prChecksVerdict([...all(), ...node22], SHA, REQUIRED_PR_CHECKS, { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW })).toMatchObject({ state: "passed", failures: [] });
       const first = REQUIRED_PR_CHECKS[0]!, earlier: CheckRun = { ...all().find(one => one.name === first)!, id: 50, conclusion: "skipped" };
       expect(prChecksVerdict([earlier, ...all(), ...node22], SHA, REQUIRED_PR_CHECKS, { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW })).toMatchObject({ state: "passed" });
+      // Only that nightly-only workflow's skips are let through: an extra job skipped in any other workflow (or a Node 22
+      // name reported by one) still refuses the release.
+      expect(prChecksVerdict([...all(), { ...node22[0]!, workflowPath: CI_YML, workflow: 1, suite: 5 }], SHA, REQUIRED_PR_CHECKS, { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW }))
+        .toMatchObject({ state: "failed", failed: [expect.stringContaining("(skipped: a release needs it run on this exact commit)")] });
+      expect(prChecksVerdict([...all(), { ...node22[0]!, name: "Windows Job Object containment · c2 × 20", workflowPath: ".github/workflows/windows.yml", workflow: 9, suite: 9 }], SHA, REQUIRED_PR_CHECKS, { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW }))
+        .toMatchObject({ state: "failed" });
       // A non-required job that ran and failed still fails the verdict.
       expect(prChecksVerdict([...all(), { ...node22[0]!, conclusion: "failure" }], SHA, REQUIRED_PR_CHECKS, { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW })).toMatchObject({ state: "failed" });
       // A required name from another workflow (Node 24 reported by the release candidate workflow) never stands for it.
