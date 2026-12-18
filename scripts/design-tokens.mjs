@@ -95,7 +95,6 @@ const webChrome = {
   "text.primary": ["--tr-text-primary", "--so-ink", "--so-nav-current-ink"],
   "text.muted": ["--so-muted"],
   "text.placeholder": ["--so-placeholder"],
-  "separator": ["--tr-separator", "--so-line"],
 };
 
 export function checkContrast(source) {
