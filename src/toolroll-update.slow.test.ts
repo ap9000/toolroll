@@ -274,20 +274,27 @@ test("toolroll update: npx is current, previews change nothing, --now and --when
   } finally { f.close(); }
 });
 
-test("Settings → Updates: three buttons behind the password, --now refused while work runs, live steps, then What's new once", async () => {
+test("Settings → Updates: three buttons behind the password, --now carries work over, live steps, then What's new once", async () => {
   const f = fixture();
-  const store = openStore(f.databaseFile);
+  let store = openStore(f.databaseFile);
   const alex = addApprover(store, "alex", new Date());
   if (!alex.ok) throw new Error("alex");
   const launched: { databaseFile: string; id: string }[] = [];
   const configDir = join(f.root, "config"); mkdirSync(configDir); setUpdateChecks(configDir, true);
   const checksEnv = process.env["TOOLROLL_NO_UPDATE_CHECK"]; delete process.env["TOOLROLL_NO_UPDATE_CHECK"];
-  const server = createDecisionServer({ store, evidenceRoot: join(f.root, "evidence"), configDir, updates: {
-    latest: async () => ({ version: "0.7.0" }), method: { kind: "npm", updateCommand: "npm install -g toolroll@latest" }, current: "0.6.0", dist: f.oldDist,
-    // The job resumes the journal the console prepared, by id.
-    launch: async args => { launched.push(args); await resumeRuntimeUpdate(f.stateDir, f.system, args.id); },
-  } });
-  const base = await listenLocal(server);
+  const consoleFor = (runtime: typeof f.current) => createDecisionServer({
+    store, evidenceRoot: join(f.root, "evidence"), configDir, readWorkers: 0,
+    updates: {
+      latest: async () => ({ version: "0.7.0" }), method: { kind: "npm", updateCommand: "npm install -g toolroll@latest" },
+      current: runtime.version, dist: runtime.dist, launch: async args => { launched.push(args); },
+    },
+  });
+  let server = consoleFor(f.current);
+  const stopConsole = async () => {
+    await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    store.close();
+  };
+  let base = await listenLocal(server);
   try {
     const cookie = (await fetch(`${base}/login`, { method: "POST", body: new URLSearchParams({ name: "alex", token: alex.token }), redirect: "manual" }))
       .headers.getSetCookie().map(one => one.split(";")[0]!).find(one => one.startsWith("standing-orders_session="))!;
@@ -308,8 +315,17 @@ test("Settings → Updates: three buttons behind the password, --now refused whi
     // Updating while a run is active succeeds immediately (running agents carry over).
     f.startRun();
     expect(await post({ when: "now", password: alex.token })).toContain("said=Updating to 0.7.0.");
+    expect(launched).toHaveLength(1);
     expect(launched[0]).toMatchObject({ databaseFile: f.databaseFile, id: readRuntimeUpdate(f.stateDir)!.id });
     expect(readRuntimeUpdate(f.stateDir)).toMatchObject({ when: "now", actor: "alex", to: { version: "0.7.0" } });
+    // The real job stops the console before taking the write reservation. Running it
+    // inside the POST lets synchronous upkeep wait on the backup it prevents finishing.
+    await stopConsole();
+    const update = await resumeRuntimeUpdate(f.stateDir, f.system, launched[0]!.id);
+    expect(update.phase, update.message).toBe("complete");
+    store = openStore(f.databaseFile);
+    server = consoleFor(update.journal!.to);
+    base = await listenLocal(server);
     page = await get();
     expect(page).toContain("What’s new in 0.7.0");
     expect(await get("/settings/updates?fragment=steps")).toMatch(/data-done="1".*data-step="health" data-state="done"/s);
@@ -318,9 +334,8 @@ test("Settings → Updates: three buttons behind the password, --now refused whi
     expect(f.ledger().map(e => [e.action, e.actor])).toEqual([["toolroll updated", "alex"]]);
   } finally {
     if (checksEnv !== undefined) process.env["TOOLROLL_NO_UPDATE_CHECK"] = checksEnv;
-    server.closeAllConnections?.();
-    await new Promise<void>(done => server.close(() => done()));
-    store.close(); f.close();
+    if (server.listening) await stopConsole();
+    f.close();
   }
 }, 30_000);
 
