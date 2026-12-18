@@ -298,7 +298,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   const applyCommand = (one: { text: string }) => { edit(one.text); setCommandIndex(0); focusBox(); };
   // Watch once the send has returned (the server has begun the turn), or
   // while a turn is known to be running.
-  const live = useLiveReply(chat, busy || (draft.pending !== null && !sending), () => { void controller.check(); });
+  const live = useLiveReply(chat, busy || (draft.pending !== null && !sending), controller.replyDone);
   const readyAttachments = draft.attachments ?? [];
   const attachmentChips: KComposerAttachment[] = [
     ...readyAttachments.map(one => {

@@ -28,7 +28,7 @@ import { shortAge } from "../when.js";
 import { setLiveQuiet, useLiveRoom } from "./live.js";
 import { knownWork, usePageWork } from "./page-work.js";
 import { createChime } from "./chime.js";
-import { ActivityLine, useLiveTask, WORKSPACE_NUDGE } from "./live-task.js";
+import { ActivityLine, useLiveTask, useWorkspaceLive } from "./live-task.js";
 import { closeAll, installKitBehavior } from "./ui/kit/behavior.js";
 import { completeKitSprite, KButton, KIcon, KLinkButton } from "./ui/kit/index.js";
 import { returnSends } from "./return-sends.js";
@@ -268,12 +268,12 @@ export function useWorkspace(initial: BrowserWorkspace) {
     }
   }, [page, followsWorkspace, liveTask, updateDraft, clearRefreshRetry]);
 
-  // The workspace's room says something changed: read again (an unchanged read is a 304). A stream the browser
-  // gave up on reads once, so a lost sign-in or connection says so.
-  useLiveRoom(followsWorkspace && !stale ? "workspace" : null, event => {
-    if (event === "change" || event === "reload") void check(false);
-    else if (event === "lost") void check(true);
-  });
+  const liveDeltas = useWorkspaceLive(
+    workspace, followsWorkspace, liveTask, livePage, stale, page.sensitive,
+    () => state.current.draft.pending !== null,
+    next => { refreshTag.current = null; state.current.workspace = next; setWorkspace(next); },
+    force => { void check(force); },
+  );
 
   // A queue edit can start in the task or the main conversation.
   useEffect(() => {
@@ -281,12 +281,6 @@ export function useWorkspace(initial: BrowserWorkspace) {
     window.addEventListener("toolroll-queue-changed", refresh);
     return () => window.removeEventListener("toolroll-queue-changed", refresh);
   }, [check]);
-  useEffect(() => {
-    if (!liveTask && !livePage) return;
-    const nudge = () => { void check(true); };
-    window.addEventListener(WORKSPACE_NUDGE, nudge);
-    return () => { window.removeEventListener(WORKSPACE_NUDGE, nudge); };
-  }, [check, liveTask, livePage]);
 
   useEffect(() => {
     mounted.current = true;
@@ -428,6 +422,7 @@ export function useWorkspace(initial: BrowserWorkspace) {
   const adopt = useCallback((next: BrowserWorkspace, ahead = false) => {
     generation.current += 1;
     provisional.current = ahead;
+    liveDeltas.reset();
     clearRefreshRetry();
     polling.current = false; refreshQueued.current = false; refreshTag.current = null;
     startedBySend.current = null; sendLatch.current = false;
@@ -440,6 +435,7 @@ export function useWorkspace(initial: BrowserWorkspace) {
   }, [clearRefreshRetry]);
 
   return { workspace, page, epoch, adopt, draft, notice, storageAvailable, sending, stale, offline, send, check, reconnect, steer,
+    replyDone: liveDeltas.replyDone,
     history: (event: import("react").KeyboardEvent<HTMLTextAreaElement>) => {
       const current = state.current.draft;
       undoKey(event, current, next => updateDraft({ ...editDraft(current, next.text), ...next }));
@@ -693,7 +689,7 @@ function useTaskThreadChat(controller: ReturnType<typeof useWorkspace>): ThreadC
       void controller.check();
     });
   });
-  const live = useLiveReply(chat, active && (busy || (draft.pending !== null && !sending)), () => { void controller.check(); });
+  const live = useLiveReply(chat, active && (busy || (draft.pending !== null && !sending)), controller.replyDone);
   useLayoutEffect(() => { const el = box.current; if (el) { const phone = matchMedia("(max-width: 760px)").matches; el.style.height = phone ? "0px" : "auto"; el.style.height = `${Math.min(180, Math.max(phone ? 44 : 48, el.scrollHeight))}px`; } }, [draft.text]);
   if (!active || chat === null) return null;
   // A reply in progress doesn't disable sending: the next message waits in the lead queue.
