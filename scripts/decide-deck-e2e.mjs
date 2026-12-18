@@ -125,7 +125,11 @@ await w.check("Opting in via Settings -> Appearance enables Deck on this device 
     // The save itself, not the page that was already loaded: a page opened before it lands still sees the deck off.
     page.waitForResponse(r => new URL(r.url()).pathname === "/settings/appearance" && r.request().method() === "POST"),
     swipeRow.getByRole("button", { name: "On", exact: true }).click(),
-  ]).then(([saved]) => { if (saved.status() >= 400) throw new Error(`Swipe to decide didn't save (${saved.status()})`); });
+  ]).then(async ([saved]) => {
+    if (saved.status() < 400) return;
+    const headers = saved.headers();
+    throw new Error(`Swipe to decide didn't save (${saved.status()}${headers["x-toolroll-refused"] ? `, refused: ${headers["x-toolroll-refused"]}` : ""}): ${(await saved.text().catch(() => "")).slice(0, 200)}`);
+  });
   await page.locator("form", { hasText: "Swipe to decide" }).first().getByRole("button", { name: "On", exact: true }).waitFor({ state: "visible", timeout: 10_000 });
   await saveShot(page, "01-web-desktop-appearance-opt-in");
 
@@ -262,7 +266,11 @@ await w.check("Phone viewport (390x844) and prefers-reduced-motion fallback work
     // The save itself, not the page that was already loaded: a page opened before it lands still sees the deck off.
     phone.waitForResponse(r => new URL(r.url()).pathname === "/settings/appearance" && r.request().method() === "POST"),
     form.getByRole("button", { name: "On", exact: true }).click(),
-  ]).then(([saved]) => { if (saved.status() >= 400) throw new Error(`Swipe to decide didn't save (${saved.status()})`); });
+  ]).then(async ([saved]) => {
+    if (saved.status() < 400) return;
+    const headers = saved.headers();
+    throw new Error(`Swipe to decide didn't save (${saved.status()}${headers["x-toolroll-refused"] ? `, refused: ${headers["x-toolroll-refused"]}` : ""}): ${(await saved.text().catch(() => "")).slice(0, 200)}`);
+  });
 
   await phone.goto(`${base}/?view=deck`, { waitUntil: "domcontentloaded" });
   await phone.waitForSelector("[data-decide-deck='ready']", { timeout: 15_000 });
@@ -284,7 +292,7 @@ await w.check("Phone viewport (390x844) and prefers-reduced-motion fallback work
   await page.emulateMedia({ reducedMotion: "reduce" });
   // When the deck can't load, say what the server answered (seen once on CI as "Couldn't load the decision deck").
   const deckReads = [];
-  const onDeck = async r => { if (new URL(r.url()).pathname === "/engine/decide/deck") deckReads.push(`${r.status()} ${(await r.text().catch(() => "")).slice(0, 200)}`); };
+  const onDeck = async r => { if (new URL(r.url()).pathname === "/engine/decide/deck") deckReads.push(`${r.status()}${r.headers()["x-toolroll-refused"] ? ` refused: ${r.headers()["x-toolroll-refused"]}` : ""} ${(await r.text().catch(() => "")).slice(0, 200)}`); };
   page.on("response", onDeck);
   await page.goto(`${base}/?view=deck`, { waitUntil: "domcontentloaded" });
   const shown = await page.waitForSelector("[data-decide-deck='reduced'], [data-decide-deck='error']", { timeout: 15_000 });
