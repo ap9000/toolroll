@@ -37,6 +37,22 @@ public struct ThreadLive: Decodable, Sendable {
     public let problem: String?
     public let steps: [ThreadStep]?
 
+    public init(
+        state: String,
+        activity: String? = nil,
+        startedAt: String? = nil,
+        signalAt: String? = nil,
+        problem: String? = nil,
+        steps: [ThreadStep]? = nil
+    ) {
+        self.state = state
+        self.activity = activity
+        self.startedAt = startedAt
+        self.signalAt = signalAt
+        self.problem = problem
+        self.steps = steps
+    }
+
     public var status: ThreadStatus {
         switch state {
         case "running", "stopping": .working

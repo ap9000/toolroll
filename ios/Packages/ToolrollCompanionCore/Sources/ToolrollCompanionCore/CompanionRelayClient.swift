@@ -129,6 +129,15 @@ public enum CompanionPairingCompletion: Equatable, Sendable {
     case pendingActivation
 }
 
+/// Non-blocking connection status reported by `CompanionRelayClient` during background reconnects.
+public enum CompanionReconnectState: Equatable, Sendable {
+    case idle
+    case connecting
+    case connected
+    case offline(CompanionUnreachableHint)
+    case terminal(CompanionConnectionError)
+}
+
 // MARK: - Client
 
 /// The Noise IKpsk2 relay client.
@@ -258,6 +267,13 @@ public actor CompanionRelayClient {
     private var slotWaiters: [(id: UInt64, continuation: CheckedContinuation<Void, Error>)] = []
     private var nextWaiterId: UInt64 = 0
     private var onSessionEnd: (@Sendable (CompanionSessionEnd) -> Void)?
+    private var onReconnectReplay: (@Sendable (CompanionConnectResult) async -> Void)?
+    private var onReconnectStateChange: (@Sendable (CompanionReconnectState) -> Void)?
+    private var backgroundDialTask: Task<Void, Never>?
+    private var backgroundDialId: UInt64 = 0
+    private var backgroundWaiters: [@Sendable (Result<CompanionConnectResult, Error>) async -> Void] = []
+    private var replayTask: Task<Void, Never>?
+    public private(set) var reconnectState: CompanionReconnectState = .idle
     private var pairingSocket: (any CompanionSocket)?
     /// The socket of a session attempt still dialing, so `disconnect()` can close it (A9).
     private var dialSocket: (any CompanionSocket)?
@@ -322,6 +338,17 @@ public actor CompanionRelayClient {
     /// Called once per confirmed session when it ends on its own (not for `disconnect()`): lost, rekey or refused.
     public func setSessionEndHandler(_ handler: (@Sendable (CompanionSessionEnd) -> Void)?) {
         onSessionEnd = handler
+    }
+
+    /// Registers a background replay handler invoked off the critical path whenever a session connects or reconnects.
+    /// Fenced to the confirmed generation so a superseded session never replays stale updates.
+    public func setReconnectReplayHandler(_ handler: (@Sendable (CompanionConnectResult) async -> Void)?) {
+        onReconnectReplay = handler
+    }
+
+    /// Observes non-blocking reconnect state changes (`connecting`, `connected`, `offline`, `terminal`, `idle`).
+    public func setReconnectStateHandler(_ handler: (@Sendable (CompanionReconnectState) -> Void)?) {
+        onReconnectStateChange = handler
     }
 
     /// A live session that passed `device.hello` and whose Noise keys are still usable.
@@ -580,10 +607,152 @@ public actor CompanionRelayClient {
     ) async throws -> CompanionConnectResult {
         // Checked before anything else: another Mac's record never disturbs this client's session or opens a socket.
         if let pin, pin != CompanionMacPin(record: record) { throw CompanionMacRoutingError.otherMac }
-        let result = try await dial(record: record, devicePsk: devicePsk, phoneNoisePriv: phoneNoisePriv, deviceRelayPriv: deviceRelayPriv)
-        lastConnect = result
-        lastConnectGeneration = generation
-        return result
+        cancelBackgroundDial(with: CompanionConnectionError.closed)
+        setReconnectState(.connecting)
+        do {
+            let result = try await dial(record: record, devicePsk: devicePsk, phoneNoisePriv: phoneNoisePriv, deviceRelayPriv: deviceRelayPriv)
+            lastConnect = result
+            lastConnectGeneration = generation
+            setReconnectState(.connected)
+            scheduleBackgroundReplay(result, generation: generation)
+            return result
+        } catch {
+            applyConnectFailure(error)
+            throw error
+        }
+    }
+
+    /// Starts dialing in the background and returns immediately without blocking the caller or holding UI lists in a
+    /// syncing state when the Mac host is asleep or offline. Concurrent calls coalesce onto the single in-flight
+    /// handshake; once `device.hello` succeeds, updates replay in the background via `onReconnectReplay`.
+    public func connectInBackground(
+        record: PairedWorkspaceRecord,
+        devicePsk: Data,
+        phoneNoisePriv: Data,
+        deviceRelayPriv: Data,
+        onOutcome: (@Sendable (Result<CompanionConnectResult, Error>) async -> Void)? = nil
+    ) {
+        if let pin, pin != CompanionMacPin(record: record) {
+            if let onOutcome { Task { await onOutcome(.failure(CompanionMacRoutingError.otherMac)) } }
+            return
+        }
+        if let live = liveSession {
+            let gen = generation
+            setReconnectState(.connected)
+            if let onOutcome {
+                Task {
+                    await onOutcome(.success(live))
+                    self.scheduleBackgroundReplayIfCurrent(live, generation: gen)
+                }
+            } else {
+                scheduleBackgroundReplay(live, generation: gen)
+            }
+            return
+        }
+        if let onOutcome { backgroundWaiters.append(onOutcome) }
+        guard backgroundDialTask == nil else { return }
+
+        setReconnectState(.connecting)
+        backgroundDialId &+= 1
+        let attemptId = backgroundDialId
+        backgroundDialTask = Task { [weak self] in
+            await self?.runBackgroundDial(
+                attemptId: attemptId,
+                record: record,
+                devicePsk: devicePsk,
+                phoneNoisePriv: phoneNoisePriv,
+                deviceRelayPriv: deviceRelayPriv
+            )
+        }
+    }
+
+    private func runBackgroundDial(
+        attemptId: UInt64,
+        record: PairedWorkspaceRecord,
+        devicePsk: Data,
+        phoneNoisePriv: Data,
+        deviceRelayPriv: Data
+    ) async {
+        do {
+            let result = try await dial(record: record, devicePsk: devicePsk, phoneNoisePriv: phoneNoisePriv, deviceRelayPriv: deviceRelayPriv)
+            guard attemptId == backgroundDialId else { return }
+            let connectedGen = generation
+            lastConnect = result
+            lastConnectGeneration = connectedGen
+            backgroundDialTask = nil
+            let waiters = backgroundWaiters
+            backgroundWaiters = []
+            setReconnectState(.connected)
+            for waiter in waiters {
+                await waiter(.success(result))
+            }
+            scheduleBackgroundReplayIfCurrent(result, generation: connectedGen)
+        } catch {
+            guard attemptId == backgroundDialId else { return }
+            backgroundDialTask = nil
+            let waiters = backgroundWaiters
+            backgroundWaiters = []
+            applyConnectFailure(error)
+            for waiter in waiters {
+                await waiter(.failure(error))
+            }
+        }
+    }
+
+    private func cancelBackgroundDial(with error: Error) {
+        backgroundDialId &+= 1
+        backgroundDialTask?.cancel()
+        backgroundDialTask = nil
+        let waiters = backgroundWaiters
+        backgroundWaiters = []
+        guard !waiters.isEmpty else { return }
+        Task {
+            for waiter in waiters { await waiter(.failure(error)) }
+        }
+    }
+
+    private func setReconnectState(_ next: CompanionReconnectState) {
+        guard next != reconnectState else { return }
+        reconnectState = next
+        onReconnectStateChange?(next)
+    }
+
+    private func applyConnectFailure(_ error: Error) {
+        switch CompanionConnectionPolicy.verdict(for: error) {
+        case .unreachable(let hint):
+            setReconnectState(.offline(hint))
+        case .refused(let reason):
+            setReconnectState(.terminal(.refused(reason)))
+        case .damaged:
+            let detail = (error as? CompanionConnectionError).flatMap {
+                if case .damaged(let msg) = $0 { return msg }
+                return nil
+            } ?? "invalid stored data"
+            setReconnectState(.terminal(.damaged(detail)))
+        case .superseded:
+            if backgroundDialTask == nil && !isConnected {
+                setReconnectState(.idle)
+            }
+        }
+    }
+
+    private func scheduleBackgroundReplayIfCurrent(_ result: CompanionConnectResult, generation gen: UInt64) {
+        guard gen == generation, isConnected else { return }
+        scheduleBackgroundReplay(result, generation: gen)
+    }
+
+    private func scheduleBackgroundReplay(_ result: CompanionConnectResult, generation gen: UInt64) {
+        replayTask?.cancel()
+        replayTask = nil
+        guard let handler = onReconnectReplay else { return }
+        replayTask = Task { [weak self] in
+            guard !Task.isCancelled, await self?.isGenerationConfirmed(gen) == true else { return }
+            await handler(result)
+        }
+    }
+
+    private func isGenerationConfirmed(_ gen: UInt64) -> Bool {
+        gen == generation && isConnected
     }
 
     private func dial(
@@ -908,10 +1077,12 @@ public actor CompanionRelayClient {
 
     /// Ends the session, closes any dial in flight, and fails every pending call with `.closed`.
     public func disconnect() {
+        cancelBackgroundDial(with: CompanionConnectionError.closed)
         dialEpoch &+= 1
         dialSocket?.close()
         dialSocket = nil
         teardown(CompanionConnectionError.closed)
+        setReconnectState(.idle)
     }
 
     /// Sends a PING now (the app came to the foreground, the network changed): a dead socket is found within the PONG
@@ -1397,6 +1568,11 @@ public actor CompanionRelayClient {
             error = CompanionConnectionError.closed
         }
         teardown(error)
+        if case .refused(let reason) = end {
+            setReconnectState(.terminal(.refused(reason)))
+        } else if confirmed {
+            setReconnectState(.offline(.generic))
+        }
         if confirmed { onSessionEnd?(end) }
     }
 
@@ -1416,6 +1592,8 @@ public actor CompanionRelayClient {
         lastConnect = nil
         lastConnectGeneration = nil
         confirmedGeneration = nil
+        replayTask?.cancel()
+        replayTask = nil
         readerTask?.cancel()
         writerTask?.cancel()
         pingTask?.cancel()

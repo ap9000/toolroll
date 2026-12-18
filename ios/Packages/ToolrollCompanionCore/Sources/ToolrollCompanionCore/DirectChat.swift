@@ -30,6 +30,16 @@ public struct DirectChatSummary: Decodable, Identifiable, Sendable {
     public let changed: Int
     public let readOnly: Bool
     public let live: ThreadLive?
+
+    public init(id: String, agent: String, title: String, project: String, changed: Int = 0, readOnly: Bool = false, live: ThreadLive? = nil) {
+        self.id = id
+        self.agent = agent
+        self.title = title
+        self.project = project
+        self.changed = changed
+        self.readOnly = readOnly
+        self.live = live
+    }
 }
 
 public struct DirectTurn: Decodable, Sendable, Identifiable {
@@ -43,6 +53,30 @@ public struct DirectTurn: Decodable, Sendable, Identifiable {
     public let retryable: Bool?
     public let status: String
     public let truncated: Bool
+
+    public init(
+        id: Int,
+        agent: String? = nil,
+        origin: String? = nil,
+        receipt: String? = nil,
+        prompt: String,
+        reply: String,
+        problem: String? = nil,
+        retryable: Bool? = nil,
+        status: String = "completed",
+        truncated: Bool = false
+    ) {
+        self.id = id
+        self.agent = agent
+        self.origin = origin
+        self.receipt = receipt
+        self.prompt = prompt
+        self.reply = reply
+        self.problem = problem
+        self.retryable = retryable
+        self.status = status
+        self.truncated = truncated
+    }
 
     // Older Macs used the problem field for a normal stop. A spending limit is still a problem.
     public var stoppedByUser: Bool {
@@ -62,6 +96,32 @@ public struct DirectSnapshot: Decodable, Sendable {
     public let holdReason: String?
     public let earlier: Bool
     public let turns: [DirectTurn]
+
+    public init(
+        chat: DirectChatSummary,
+        version: String,
+        running: Bool = false,
+        stopping: Bool = false,
+        activity: String? = nil,
+        waitingOrigin: String? = nil,
+        waiting: String? = nil,
+        held: Bool = false,
+        holdReason: String? = nil,
+        earlier: Bool = false,
+        turns: [DirectTurn]
+    ) {
+        self.chat = chat
+        self.version = version
+        self.running = running
+        self.stopping = stopping
+        self.activity = activity
+        self.waitingOrigin = waitingOrigin
+        self.waiting = waiting
+        self.held = held
+        self.holdReason = holdReason
+        self.earlier = earlier
+        self.turns = turns
+    }
 }
 
 public enum DirectRead: Decodable, Sendable {
