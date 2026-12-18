@@ -123,16 +123,35 @@ final class LeadChatModel {
             directFailure = ["not_allowed", "not_approver"].contains((error as? CompanionRPCError)?.code ?? "") ? nil : loadFailureMessage(error)
         }
     }
-    private(set) var thread: ChatThread = .lead
+    private(set) var thread: ChatThread = .lead { didSet { if thread != oldValue { rebuildTimeline() } } }
     private(set) var threadTitle = "Lead"
-    private(set) var chat: PhoneChat?
+    private(set) var chat: PhoneChat? {
+        didSet {
+            rebuildTimeline()
+            prewarmMarkdown()
+        }
+    }
     private(set) var phase: Phase = .idle
     /// What's shown is the last conversation read (the Mac can't be reached right now).
     private(set) var stale = false
     private(set) var savedAt: Date?
     /// The reply being written now, as the Mac last showed it.
-    private(set) var live: ChatTurnSnapshot?
-    private(set) var book = CompanionChatBook(machineId: "", deviceId: "")
+    private(set) var live: ChatTurnSnapshot? {
+        didSet {
+            let active = live != nil && live?.done != true
+            if isStreaming != active { isStreaming = active }
+        }
+    }
+    /// True while a reply is actively streaming (`live != nil && live?.done != true`). Observed by chrome/tabs so
+    /// per-token `live` updates don't invalidate views that only care whether streaming is active.
+    private(set) var isStreaming = false
+    private(set) var book = CompanionChatBook(machineId: "", deviceId: "") {
+        didSet { if book.outbox != oldValue.outbox { rebuildTimeline() } }
+    }
+    /// Cached timeline and nearest prior prompt timestamps; rebuilt only when `chat`, `thread`, or `book.outbox` changes
+    /// so composer keystrokes and streaming tokens never re-merge the full message list.
+    private(set) var timeline: [ChatTimelineItem] = []
+    private(set) var askedAtByMessageId: [Int: String] = [:]
     /// A refusal to show above the composer (cleared on the next edit or send).
     var notice: String?
     /// Cards currently being confirmed or dismissed on the Mac.
@@ -165,6 +184,7 @@ final class LeadChatModel {
     @ObservationIgnored private var watchTask: Task<Void, Never>?
     @ObservationIgnored private var retryTask: Task<Void, Never>?
     @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var prewarmTask: Task<Void, Never>?
     @ObservationIgnored private var inFlight: Set<String> = []
     @ObservationIgnored private var lifetime = ChatWatchLifetime()
     @ObservationIgnored private var freshness = ChatWatchFreshness()
@@ -337,8 +357,32 @@ final class LeadChatModel {
     /// The keys this thread answers to (the one asked and, for a task, the Mac's root key).
     private var threadKeys: Set<String> { Set([thread.key, chat?.key].compactMap { $0 }) }
 
-    var timeline: [ChatTimelineItem] {
-        ChatTimeline.merge(chat: chat, outbox: book.outbox, threadKeys: threadKeys)
+    private func rebuildTimeline() {
+        let next = ChatTimeline.merge(chat: chat, outbox: book.outbox, threadKeys: threadKeys)
+        if next != timeline { timeline = next }
+        var asked: [Int: String] = [:]
+        var lastAsked: String?
+        for item in next {
+            if case .message(let message) = item {
+                if message.role == .operatorRole { lastAsked = message.createdAt }
+                else if let lastAsked { asked[message.id] = lastAsked }
+            }
+        }
+        if asked != askedAtByMessageId { askedAtByMessageId = asked }
+    }
+
+    /// Pre-parses assistant Markdown blocks off the main thread, newest-first so visible rows hit cache on first render.
+    private func prewarmMarkdown() {
+        prewarmTask?.cancel()
+        prewarmTask = nil
+        guard let messages = chat?.messages, !messages.isEmpty else { return }
+        let scope = thread.key
+        let entries: [(messageId: String, text: String)] = messages.reversed().compactMap { message in
+            guard message.role != .operatorRole, !message.text.isEmpty else { return nil }
+            return (messageId: "\(scope):m\(message.id)", text: message.text)
+        }
+        guard !entries.isEmpty else { return }
+        prewarmTask = ChatMarkdownCache.shared.prewarm(entries)
     }
 
     var recents: [ChatRecentThread] { book.recents.filter { $0.thread.taskId != nil } }
@@ -1045,6 +1089,9 @@ final class LeadChatModel {
         retryTask = nil
         saveTask?.cancel()
         saveTask = nil
+        prewarmTask?.cancel()
+        prewarmTask = nil
+        ChatMarkdownCache.shared.clear()
         // The forgotten Mac's own book file is deleted by AppState (dropData); other Macs' books stay.
         readGate.invalidate()
         bookIdentity = nil
@@ -1185,6 +1232,11 @@ final class LeadChatModel {
     /// can't put it back, and an offline launch won't show it. A late send refusal for another thread leaves the screen be.
     private func refuse(_ refusal: ChatAccessRefusal, threadKeys submitted: Set<String>? = nil) {
         let refused = book.forget(refusal, threadKeys: submitted ?? threadKeys)
+        if refusal == .notApprover {
+            ChatMarkdownCache.shared.clear()
+        } else {
+            for key in refused { ChatMarkdownCache.shared.removeAll(messageIdPrefix: "\(key):") }
+        }
         errorCount += 1
         if refusal.affects(screenKeys: threadKeys, refused: refused) {
             readGate.invalidate()
@@ -1504,6 +1556,9 @@ final class LeadChatModel {
             if let owner = canceller(left) { Task { for item in dropped { await owner.remove(item) } } }
             composerFiles = [:]
             attachmentLoader.forget()
+            prewarmTask?.cancel()
+            prewarmTask = nil
+            ChatMarkdownCache.shared.clear()
             chat = nil
             live = nil
             phase = .idle

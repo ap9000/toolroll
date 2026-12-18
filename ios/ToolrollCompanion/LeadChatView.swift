@@ -1,3 +1,4 @@
+import os
 import PhotosUI
 import QuickLook
 import SwiftUI
@@ -33,7 +34,7 @@ struct RootTabs: View {
                 .badge(appState.isOffline ? 0 : appState.needsCount ?? 0)
                 .tag(RootTab.work)
             LeadChatView(appState: appState, chat: chat)
-                .tabItem { Label(Vocabulary.Phone.lead, systemImage: chat.live != nil || chat.chat?.busy == true
+                .tabItem { Label(Vocabulary.Phone.lead, systemImage: chat.isStreaming || chat.chat?.busy == true
                                   ? "ellipsis.bubble.fill" : "person.bust") }
                 .tag(RootTab.lead)
             ThreadsView(app: appState, chat: chat)
@@ -277,6 +278,7 @@ struct LeadChatView: View {
     @State private var handoffTask: String?
     @State private var atBottom = true
     @State private var newReply = false
+    @State private var userScrolling = false
     @State private var showPhotos = false
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var showCamera = false
@@ -288,7 +290,8 @@ struct LeadChatView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let handoffActivity = "dev.toolroll.ios.chat"
-    private static let bottomID = "bottom"
+    fileprivate static let bottomID = "bottom"
+    private static let signposter = OSSignposter(subsystem: "dev.toolroll.ios", category: "LeadChat")
 
     struct ViewerTarget: Identifiable {
         let id: String
@@ -838,10 +841,7 @@ struct LeadChatView: View {
     }
 
     private var endedText: String? {
-        guard let raw = chat.chat?.thread.endedAt else { return nil }
-        let parser = ISO8601DateFormatter()
-        parser.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        guard let date = parser.date(from: raw) ?? ISO8601DateFormatter().date(from: raw) else { return nil }
+        guard let raw = chat.chat?.thread.endedAt, let date = RelativeTime.date(raw) else { return nil }
         return "Ended \(date.formatted(date: .abbreviated, time: .shortened))"
     }
 
@@ -883,20 +883,11 @@ struct LeadChatView: View {
 
     private var conversation: some View {
         let items = chat.timeline
-        // Each reply's question: the person's nearest message before it, so the row can say how long the lead worked.
-        var askedAt: [Int: String] = [:]
-        var lastAsked: String? = nil
-        for item in items {
-            if case .message(let message) = item {
-                if message.role == .operatorRole { lastAsked = message.createdAt } else if let lastAsked { askedAt[message.id] = lastAsked }
-            }
-        }
+        let askedAt = chat.askedAtByMessageId
+        let scope = chat.thread.key
         return ScrollViewReader { proxy in
             ScrollView {
-                // Not lazy: a lazy stack places a bottom-anchored conversation from estimated row heights, and when the
-                // real rows (cards, Markdown, larger text) come out shorter, it showed a blank pane above the composer
-                // until scrolled. The Mac sends a size-bounded window of the thread, so laying it all out is cheap.
-                VStack(alignment: .leading, spacing: 18) {
+                LazyVStack(alignment: .leading, spacing: 18) {
                     if chat.stale {
                         StaleDataBanner(lastUpdated: chat.savedAt)
                     }
@@ -906,7 +897,7 @@ struct LeadChatView: View {
                             .foregroundStyle(ToolrollTheme.muted)
                             .frame(maxWidth: .infinity)
                     }
-                    if items.isEmpty && chat.live == nil && chat.chat?.busy != true {
+                    if items.isEmpty && !chat.isStreaming && chat.chat?.busy != true {
                         startHint
                     }
                     ForEach(items) { item in
@@ -946,17 +937,15 @@ struct LeadChatView: View {
                                 if case .message(let message) = item, let ask = message.ask { return !chat.answered(ask) }
                                 return false
                             }(),
-                            onAnswer: { dismissKeyboard(); chat.answer($0, with: $1) }
+                            onAnswer: { dismissKeyboard(); chat.answer($0, with: $1) },
+                            cacheScope: scope
                         )
                         .id(item.id)
                     }
                     if let task = chat.thread.taskId, let messages = appState.steps(task).value?.messages {
                         TaskMessages(messages: messages)
                     }
-                    if !chat.stale && (chat.live != nil || chat.chat?.busy == true) && chat.live?.done != true {
-                        StreamingReply(snapshot: chat.live, leadName: chat.chat?.leadName ?? "Lead")
-                            .id("live")
-                    }
+                    LeadStreamingFooter(chat: chat)
                     Color.clear
                         .frame(height: 1)
                         .id(Self.bottomID)
@@ -966,15 +955,19 @@ struct LeadChatView: View {
                 .padding(.horizontal, 20)
                 .padding(.top, 4)
                 .padding(.bottom, 12)
-                .fitsScrollWidth()
+                .containerRelativeFrame(.horizontal, alignment: .leading)
             }
             .defaultScrollAnchor(.bottom)
             .modifier(BottomTracker(atBottom: $atBottom, newReply: $newReply))
+            .modifier(UserScrollTracker(isScrolling: $userScrolling))
             .modifier(EndOvershootFix { proxy.scrollTo(Self.bottomID, anchor: .bottom) })
             // The keyboard (or a taller composer) covers more of the conversation: if the newest message was in view, it
             // stays in view above the composer.
             .modifier(KeepsEndInView { proxy.scrollTo(Self.bottomID, anchor: .bottom) })
-            .onAppear { if atBottom { DispatchQueue.main.async { proxy.scrollTo(Self.bottomID, anchor: .bottom) } } }
+            .onAppear {
+                Self.signposter.emitEvent("LeadThreadOpen")
+                if atBottom { DispatchQueue.main.async { proxy.scrollTo(Self.bottomID, anchor: .bottom) } }
+            }
             #if DEBUG
             .onChange(of: chat.debugScrollTarget) { _, target in
                 if let target { proxy.scrollTo(target, anchor: .top) }
@@ -992,17 +985,16 @@ struct LeadChatView: View {
                     JumpToLatestButton(newReply: newReply) { scroll(proxy) }
                 }
             }
-            .onChange(of: chat.replyTick) { _, _ in
-                if atBottom { scroll(proxy) } else { newReply = true }
-            }
-            // Your own message always comes into view, wherever you had scrolled to, and the reply follows it.
-            .onChange(of: chat.messageTick) { _, _ in
-                atBottom = true
-                scroll(proxy)
-            }
-            .onChange(of: chat.thread) { _, _ in
-                newReply = false
-                scroll(proxy, animated: false)
+            .background {
+                LeadScrollObserver(
+                    chat: chat,
+                    lastItemID: items.last?.id,
+                    atBottom: $atBottom,
+                    newReply: $newReply,
+                    userScrolling: userScrolling,
+                    reduceMotion: reduceMotion,
+                    proxy: proxy
+                )
             }
         }
     }
@@ -1130,6 +1122,27 @@ struct LeadChatView: View {
 
     @ViewBuilder
     private var composerArea: some View {
+        LeadComposerDock(
+            appState: appState,
+            chat: chat,
+            stoppingReply: stoppingReply,
+            onAttach: { attach($0) },
+            onStop: { stopReply() },
+            recoveryButton: { AnyView(recoveryButton) }
+        )
+    }
+}
+
+/// Isolated composer subview so typing in `$chat.draft` doesn't invalidate the virtualized conversation list.
+private struct LeadComposerDock: View {
+    let appState: CompanionAppState
+    @Bindable var chat: LeadChatModel
+    let stoppingReply: Bool
+    let onAttach: (ChatAttachSource) -> Void
+    let onStop: () -> Void
+    let recoveryButton: () -> AnyView
+
+    var body: some View {
         if chat.phase != .notApprover && chat.phase != .unsupported {
             VStack(alignment: .leading, spacing: 6) {
                 if let notice = chat.notice {
@@ -1146,10 +1159,10 @@ struct LeadChatView: View {
                     canAttach: chat.canAttach,
                     photosLeft: chat.photosLeft,
                     filesLeft: chat.filesLeft,
-                    onAttach: { attach($0) },
+                    onAttach: onAttach,
                     onRemoveAttachment: { chat.removeAttachment($0) },
                     onRetryAttachment: { chat.retryAttachment($0) },
-                    onStop: chat.live?.done == false ? { stopReply() } : nil,
+                    onStop: chat.isStreaming ? onStop : nil,
                     stopping: stoppingReply,
                     onSend: { chat.send() }
                 )
@@ -1158,17 +1171,101 @@ struct LeadChatView: View {
                         HStack {
                             Text(caption).foregroundStyle(ToolrollTheme.muted).fixedSize()
                             Spacer(minLength: 8)
-                            recoveryButton
+                            recoveryButton()
                         }
                         VStack(alignment: .leading, spacing: 0) {
                             Text(caption).foregroundStyle(ToolrollTheme.muted).fixedSize(horizontal: false, vertical: true)
-                            recoveryButton
+                            recoveryButton()
                         }
                     }
                     .font(.footnote)
                 }
             }
             .composerDock()
+        }
+    }
+}
+
+/// Isolated streaming footer so per-token `chat.live` updates only re-evaluate the streaming tail, never prior rows.
+private struct LeadStreamingFooter: View {
+    let chat: LeadChatModel
+
+    var body: some View {
+        if !chat.stale && (chat.live != nil || chat.chat?.busy == true) && chat.live?.done != true {
+            StreamingReply(snapshot: chat.live, leadName: chat.chat?.leadName ?? "Lead")
+                .id("live")
+        }
+    }
+}
+
+/// Isolated scroll observer so `chat.replyTick` token updates keep the viewport anchored smoothly without invalidating rows
+/// or stacking overlapping spring animations.
+private struct LeadScrollObserver: View {
+    let chat: LeadChatModel
+    let lastItemID: String?
+    @Binding var atBottom: Bool
+    @Binding var newReply: Bool
+    let userScrolling: Bool
+    let reduceMotion: Bool
+    let proxy: ScrollViewProxy
+    @State private var lastStreamScrollAt: ContinuousClock.Instant?
+
+    var body: some View {
+        Color.clear
+            .allowsHitTesting(false)
+            .onChange(of: chat.replyTick) { _, _ in
+                if !atBottom {
+                    newReply = true
+                    return
+                }
+                guard !userScrolling else { return }
+                newReply = false
+                if chat.isStreaming {
+                    let now = ContinuousClock.now
+                    if let last = lastStreamScrollAt, now - last < .milliseconds(80) { return }
+                    lastStreamScrollAt = now
+                    proxy.scrollTo(LeadChatView.bottomID, anchor: .bottom)
+                } else {
+                    lastStreamScrollAt = nil
+                    proxy.scrollTo(LeadChatView.bottomID, anchor: .bottom)
+                }
+            }
+            .onChange(of: lastItemID) { _, newID in
+                guard newID != nil, atBottom, !userScrolling else { return }
+                proxy.scrollTo(LeadChatView.bottomID, anchor: .bottom)
+            }
+            // Your own message always comes into view, wherever you had scrolled to, and the reply follows it.
+            .onChange(of: chat.messageTick) { _, _ in
+                atBottom = true
+                newReply = false
+                lastStreamScrollAt = nil
+                if !reduceMotion {
+                    withAnimation(interactionSpring) { proxy.scrollTo(LeadChatView.bottomID, anchor: .bottom) }
+                } else {
+                    proxy.scrollTo(LeadChatView.bottomID, anchor: .bottom)
+                }
+            }
+            .onChange(of: chat.thread) { _, _ in
+                atBottom = true
+                newReply = false
+                lastStreamScrollAt = nil
+                proxy.scrollTo(LeadChatView.bottomID, anchor: .bottom)
+            }
+    }
+}
+
+/// Tracks active user scroll gestures on iOS 18+ so streaming auto-scroll never fights the user's finger.
+struct UserScrollTracker: ViewModifier {
+    @Binding var isScrolling: Bool
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollPhaseChange { _, phase in
+                let active = phase == .interacting || phase == .decelerating
+                if active != isScrolling { isScrolling = active }
+            }
+        } else {
+            content
         }
     }
 }

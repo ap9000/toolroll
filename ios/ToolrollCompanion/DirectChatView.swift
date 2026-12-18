@@ -1,8 +1,11 @@
+import os
 import SwiftUI
 import ToolrollCompanionCore
 import ToolrollSharedUI
 
 struct DirectChatView: View {
+    private static let signposter = OSSignposter(subsystem: "dev.toolroll.ios", category: "DirectChat")
+
     let app: CompanionAppState
     let chat: LeadChatModel
     let id: String
@@ -16,13 +19,27 @@ struct DirectChatView: View {
     @State private var focusRequest = 0
     @State private var atBottom = true
     @State private var newReply = false
+    @State private var userScrolling = false
+    @State private var lastStreamScrollAt: ContinuousClock.Instant?
+    @State private var prewarmTask: Task<Void, Never>?
     /// Bumped when your message has gone: the chat scrolls to it, whatever was read meanwhile.
     @State private var sentTick = 0
     @State private var changes = false
     @State private var visible = false
 
     private var active: Bool { visible && !changes && phase == .active && app.chatScope == scope && (chat.tab == .threads || (!chat.usesTabs && chat.tab == .lead)) }
-    private var draft: String { chat.book.drafts["direct:" + id] ?? "" }
+
+    private enum DirectRowItem: Identifiable {
+        case prompt(DirectTurn)
+        case reply(DirectTurn, streaming: Bool)
+
+        var id: String {
+            switch self {
+            case .prompt(let turn): return "p-\(turn.id)"
+            case .reply(let turn, _): return "r-\(turn.id)"
+            }
+        }
+    }
 
     var body: some View {
         Group {
@@ -72,32 +89,31 @@ struct DirectChatView: View {
         }
         .composerBar {
             if let snapshot {
-                VStack(alignment: .leading, spacing: 4) {
-                    if app.isOffline {
-                        Text("Mac unreachable. Your draft is saved.")
-                        Button("Try again") { Task { _ = await app.reconnect(quiet: false) } }.buttonStyle(ThemeButtonStyle(.secondary))
-                    } else if let readError {
-                        HStack {
-                            Text(readError)
-                            Button("Retry") { revision += 1 }.buttonStyle(ThemeButtonStyle(.secondary))
-                        }
-                    }
-                    if let writeError { Text(writeError).foregroundStyle(ToolrollTheme.danger) }
-                    if !snapshot.chat.readOnly {
-                        ChatComposer(text: Binding(get: { draft }, set: { chat.setDirectDraft($0, thread: id) }),
-                                     canSend: !busy && app.canRunActions, placeholder: snapshot.running ? "Queue a message" : "Message \(snapshot.chat.agent)",
-                                     onStop: snapshot.running ? { write(nil) } : nil, stopping: snapshot.stopping,
-                                     canStop: !busy && app.canRunActions, focusRequest: focusRequest,
-                                     onSend: { write(draft) })
-                    }
-                }
-                .font(.footnote)
-                .composerDock()
+                DirectComposerDock(
+                    app: app,
+                    chat: chat,
+                    id: id,
+                    snapshot: snapshot,
+                    readError: readError,
+                    writeError: writeError,
+                    busy: busy,
+                    focusRequest: focusRequest,
+                    onRetryRead: { revision += 1 },
+                    onSend: { write($0) },
+                    onStop: { write(nil) }
+                )
             }
         }
         .navigationDestination(isPresented: $changes) { DirectChanges(app: app, id: id, scope: scope) }
-        .onAppear { visible = true }
-        .onDisappear { visible = false }
+        .onAppear {
+            visible = true
+            Self.signposter.emitEvent("DirectThreadOpen")
+        }
+        .onDisappear {
+            visible = false
+            prewarmTask?.cancel()
+            prewarmTask = nil
+        }
         .task(id: active && !app.isOffline ? "\(revision)-\(app.liveThreadsTick)-\(app.refreshTick)-\(app.pushesThreads)" : nil) {
             guard active && !app.isOffline else { return }
             do {
@@ -106,7 +122,11 @@ struct DirectChatView: View {
                     let read = try await app.chatFetch(scope: scope) { [id] in try await $0.directRead(id, version: tag) }
                     if active && !Task.isCancelled { readError = nil }
                     return read
-                }, update: { snapshot = $0; readError = nil })
+                }, update: { next in
+                    snapshot = next
+                    readError = nil
+                    prewarmMarkdown(for: next)
+                })
             } catch {
                 guard active, !Task.isCancelled else { return }
                 if let rpc = error as? CompanionRPCError, ["not_found", "not_allowed", "not_approver", "standing_revoked"].contains(rpc.code) {
@@ -117,32 +137,70 @@ struct DirectChatView: View {
         }
     }
 
+    private func rowItems(for value: DirectSnapshot) -> [DirectRowItem] {
+        let lastTurnID = value.turns.last?.id
+        var items: [DirectRowItem] = []
+        items.reserveCapacity(value.turns.count * 2)
+        for turn in value.turns {
+            items.append(.prompt(turn))
+            if !turn.reply.isEmpty {
+                let isStreamingTail = value.running && turn.id == lastTurnID
+                items.append(.reply(turn, streaming: isStreamingTail))
+            }
+        }
+        return items
+    }
+
+    private func prewarmMarkdown(for value: DirectSnapshot) {
+        prewarmTask?.cancel()
+        let lastTurnID = value.turns.last?.id
+        let cacheScope = "direct:\(id)"
+        let entries: [(messageId: String, text: String)] = value.turns.reversed().compactMap { turn in
+            guard !turn.reply.isEmpty else { return nil }
+            if value.running && turn.id == lastTurnID { return nil }
+            return (messageId: "\(cacheScope):m\(turn.id)", text: turn.reply)
+        }
+        guard !entries.isEmpty else { prewarmTask = nil; return }
+        prewarmTask = ChatMarkdownCache.shared.prewarm(entries)
+    }
+
     private func conversation(_ value: DirectSnapshot) -> some View {
-        ScrollViewReader { proxy in
+        let rows = rowItems(for: value)
+        return ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
+                LazyVStack(alignment: .leading, spacing: 18) {
                     if value.earlier { Text("Earlier messages are on your Mac.").font(.footnote) }
                     if value.turns.isEmpty { Text("No messages yet.").foregroundStyle(ToolrollTheme.muted) }
-                    ForEach(value.turns) { turn in
-                        VStack(alignment: .trailing, spacing: 6) {
-                            if let origin = turn.origin {
-                                Text(origin).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
-                            }
-                            row(turn.prompt, role: .operatorRole, number: turn.id)
-                            if turn.stoppedByUser {
-                                Text("Stopped").font(.footnote).foregroundStyle(ToolrollTheme.muted)
-                            } else if let problem = turn.problem {
-                                Text(problem).font(.footnote).foregroundStyle(ToolrollTheme.danger)
-                                if turn.retryable == true && !value.chat.readOnly && turn.id == value.turns.last?.id && !value.held {
-                                    Button("Try again") { write(turn.prompt, retry: true) }
-                                        .buttonStyle(ThemeButtonStyle(busy: busy)).disabled(busy || !app.canRunActions || value.running || value.held)
+                    ForEach(rows) { entry in
+                        switch entry {
+                        case .prompt(let turn):
+                            VStack(alignment: .trailing, spacing: 6) {
+                                if let origin = turn.origin {
+                                    Text(origin).font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
                                 }
-                            } else {
-                                MessageReceipt(state: turn.receipt, agent: turn.agent ?? value.chat.agent)
+                                row(turn.prompt, role: .operatorRole, number: turn.id)
+                                if turn.stoppedByUser {
+                                    Text("Stopped").font(.footnote).foregroundStyle(ToolrollTheme.muted)
+                                } else if let problem = turn.problem {
+                                    Text(problem).font(.footnote).foregroundStyle(ToolrollTheme.danger)
+                                    if turn.retryable == true && !value.chat.readOnly && turn.id == value.turns.last?.id && !value.held {
+                                        Button("Try again") { write(turn.prompt, retry: true) }
+                                            .buttonStyle(ThemeButtonStyle(busy: busy)).disabled(busy || !app.canRunActions || value.running || value.held)
+                                    }
+                                } else {
+                                    MessageReceipt(state: turn.receipt, agent: turn.agent ?? value.chat.agent)
+                                }
                             }
-                        }.frame(maxWidth: .infinity, alignment: .trailing)
-                        if !turn.reply.isEmpty { row(turn.reply, role: .assistant, number: turn.id, agent: turn.agent) }
-                        if turn.truncated { Text("Part of this message is too long to show.").font(.footnote) }
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                            .id(entry.id)
+                        case .reply(let turn, let streaming):
+                            VStack(alignment: .leading, spacing: 8) {
+                                row(turn.reply, role: .assistant, number: turn.id, agent: turn.agent, streaming: streaming)
+                                if turn.truncated { Text("Part of this message is too long to show.").font(.footnote) }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .id(entry.id)
+                        }
                     }
                     if let waiting = value.waiting {
                         VStack(alignment: .trailing, spacing: 6) {
@@ -181,20 +239,35 @@ struct DirectChatView: View {
                     Color.clear.frame(height: 1).id("end")
                 }
                 .padding(.horizontal, 16).padding(.vertical, 8)
-                .fitsScrollWidth()
+                .containerRelativeFrame(.horizontal, alignment: .leading)
             }
             .defaultScrollAnchor(.bottom)
             .modifier(BottomTracker(atBottom: $atBottom, newReply: $newReply))
+            .modifier(UserScrollTracker(isScrolling: $userScrolling))
             .modifier(EndOvershootFix { proxy.scrollTo("end", anchor: .bottom) })
             .modifier(KeepsEndInView { proxy.scrollTo("end", anchor: .bottom) })
             .scrollDismissesKeyboard(.interactively)
             .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
             .onChange(of: value.version) { _, _ in
-                if atBottom { proxy.scrollTo("end", anchor: .bottom) } else { newReply = true }
+                if !atBottom {
+                    newReply = true
+                    return
+                }
+                guard !userScrolling else { return }
+                newReply = false
+                if value.running {
+                    let now = ContinuousClock.now
+                    if let last = lastStreamScrollAt, now - last < .milliseconds(80) { return }
+                    lastStreamScrollAt = now
+                } else {
+                    lastStreamScrollAt = nil
+                }
+                proxy.scrollTo("end", anchor: .bottom)
             }
             .onChange(of: sentTick) { _, _ in
                 atBottom = true
                 newReply = false
+                lastStreamScrollAt = nil
                 proxy.scrollTo("end", anchor: .bottom)
             }
             .overlay(alignment: .bottom) {
@@ -204,10 +277,11 @@ struct DirectChatView: View {
         }
     }
 
-    private func row(_ text: String, role: ChatRole, number: Int, agent: String? = nil) -> some View {
+    private func row(_ text: String, role: ChatRole, number: Int, agent: String? = nil, streaming: Bool = false) -> some View {
         ChatMessageRow(item: .message(PhoneChatMessage(id: number, role: role, text: text, createdAt: "")),
                        leadName: agent ?? snapshot?.chat.agent ?? "", onOpenTask: { _ in }, onOpenOnMac: { _ in },
-                       onRetry: { _ in }, onEdit: { _ in }, onRemove: { _ in }, loader: chat.attachmentLoader)
+                       onRetry: { _ in }, onEdit: { _ in }, onRemove: { _ in }, loader: chat.attachmentLoader,
+                       cacheScope: "direct:\(id)", streaming: streaming)
     }
 
     private func write(_ message: String?, retry: Bool = false) {
@@ -219,7 +293,8 @@ struct DirectChatView: View {
             do {
                 if let message {
                     try await chat.sendDirect(message, thread: id, scope: scope)
-                    if !retry, draft == message { chat.setDirectDraft("", thread: id) }
+                    let currentDraft = chat.book.drafts["direct:" + id] ?? ""
+                    if !retry, currentDraft == message { chat.setDirectDraft("", thread: id) }
                     sentTick += 1
                 } else {
                     try await app.chatFetch(scope: scope) { [id] in try await $0.directStop(id) }
@@ -230,6 +305,47 @@ struct DirectChatView: View {
                 writeError = (error as? CompanionRPCError)?.message ?? loadFailureMessage(error)
             }
         }
+    }
+}
+
+/// Isolated composer dock so typing in a direct chat's draft never invalidates the virtualized message list.
+private struct DirectComposerDock: View {
+    let app: CompanionAppState
+    let chat: LeadChatModel
+    let id: String
+    let snapshot: DirectSnapshot
+    let readError: String?
+    let writeError: String?
+    let busy: Bool
+    let focusRequest: Int
+    let onRetryRead: () -> Void
+    let onSend: (String) -> Void
+    let onStop: () -> Void
+
+    private var draft: String { chat.book.drafts["direct:" + id] ?? "" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if app.isOffline {
+                Text("Mac unreachable. Your draft is saved.")
+                Button("Try again") { Task { _ = await app.reconnect(quiet: false) } }.buttonStyle(ThemeButtonStyle(.secondary))
+            } else if let readError {
+                HStack {
+                    Text(readError)
+                    Button("Retry", action: onRetryRead).buttonStyle(ThemeButtonStyle(.secondary))
+                }
+            }
+            if let writeError { Text(writeError).foregroundStyle(ToolrollTheme.danger) }
+            if !snapshot.chat.readOnly {
+                ChatComposer(text: Binding(get: { draft }, set: { chat.setDirectDraft($0, thread: id) }),
+                             canSend: !busy && app.canRunActions, placeholder: snapshot.running ? "Queue a message" : "Message \(snapshot.chat.agent)",
+                             onStop: snapshot.running ? onStop : nil, stopping: snapshot.stopping,
+                             canStop: !busy && app.canRunActions, focusRequest: focusRequest,
+                             onSend: { onSend(draft) })
+            }
+        }
+        .font(.footnote)
+        .composerDock()
     }
 }
 
