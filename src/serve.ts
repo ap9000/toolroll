@@ -770,7 +770,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         const at = decodeTaskParts(fingerprint)?.at ?? fingerprint;
         if (!viewer.connection.frames) return { at, revision };
         if (initial) return { at, revision, cursor };
-        if (wave != null) {
+        if (wave != null && (viewer.admitsWave === undefined || viewer.admitsWave(wave))) {
           try {
             const activity = wave.activityFor(viewer.localOwner === true);
             return { at, revision, cursor, delta: { kind: "task-now", taskId: wave.taskId, rootId: wave.rootId, runId: wave.runId, activity } satisfies LiveDelta };
@@ -1262,15 +1262,17 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           // Authorize every read before considering a conditional response.
           // Task/result opening and receipt reconciliation always re-read work.
           const facts = requestContext.getStore();
+          if (facts !== undefined) facts.liveRevision = workspaceRevision.current();
           if (facts?.workspaceRead && who.via === 'cookie' && route.id === 'chat.page' &&
               !url.searchParams.has('task') && !url.searchParams.has('result') && !url.searchParams.has('request')) {
             const key = createHash('sha256').update(JSON.stringify([workspaceIncarnation, who.name,
               who.session.generation, who.session.csrf, who.session.project, who.session.projectRevision,
               admissionList(), url.pathname + url.search, localSignIn?.signedIn ?? null, facts.fastActs ?? null])).digest('hex');
-            const revision = workspaceRevision.current(), now = clock();
+            const revision = facts.liveRevision ?? workspaceRevision.current(), now = clock();
             const prior = workspaceValidators.get(key);
             if (prior && prior.revision === revision && prior.expiresAt > now.getTime() && validatorMatches(request.headers['if-none-match'], prior.etag)) {
               response.setHeader('ETag', prior.etag);
+              response.setHeader('X-Toolroll-Revision', revision);
               response.setHeader('Vary', 'Accept-Encoding');
               return respond(response, 304, 'application/json; charset=utf-8', '');
             }
@@ -1289,10 +1291,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
               who.session.generation, who.session.csrf, who.session.project, who.session.projectRevision,
               admissionList(), url.pathname + url.search, localSignIn?.signedIn ?? null, facts.appearance ?? null,
               facts.updateSeen ?? null, facts.readPurpose ?? null, facts.appWork === true, facts.advanced ?? null, facts.passwordless ?? null, facts.fastActs ?? null])).digest('hex');
-            const revision = workspaceRevision.current(), now = clock();
+            const revision = facts.liveRevision ?? workspaceRevision.current(), now = clock();
             const prior = workspaceValidators.get(key);
             if (prior && prior.revision === revision && prior.expiresAt > now.getTime() && validatorMatches(request.headers['if-none-match'], prior.etag)) {
               response.setHeader('ETag', prior.etag);
+              response.setHeader('X-Toolroll-Revision', revision);
               response.setHeader('Vary', 'Accept-Encoding');
               return respond(response, 304, 'application/json; charset=utf-8', '');
             }
@@ -1305,6 +1308,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           // one), and a snapshot's own boundary (a hold or lease ending) caps its expiry, whichever revision it read.
           if (ahead?.snapshot !== undefined && facts !== undefined) {
             const taken = ahead.snapshot, older = (revision: string) => revisionOrder(taken.revision) < revisionOrder(revision) ? taken.revision : revision;
+            if (facts.liveRevision !== undefined) facts.liveRevision = older(facts.liveRevision);
             if (facts.earlyValidator !== undefined) facts.earlyValidator = { ...facts.earlyValidator,
               revision: older(facts.earlyValidator.revision), expiresAt: Math.min(facts.earlyValidator.expiresAt, taken.expiresAt) };
             const chat = facts.workspaceValidator;
@@ -2142,13 +2146,17 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         ...(extras.home == null ? {} : { home: extras.home }),
         ...(requestFacts.reconnect == null ? {} : { reconnect: requestFacts.reconnect }),
       };
+      const liveRevision = requestFacts.liveRevision;
       if (requestFacts.workspaceRead) {
         const validator = requestFacts.workspaceValidator;
         if (status === 200 && validator !== undefined) {
           workspaceValidators.set(validator.key, validator);
           response.setHeader('ETag', validator.etag);
         }
+        // Hash content WITHOUT `liveRevision` so an unrelated write still returns 304 for unchanged pages,
+        // while `X-Toolroll-Revision` and the 200 JSON payload bind the snapshot's revision for `/live` continuity.
         const body = JSON.stringify(workspace);
+        if (liveRevision !== undefined) response.setHeader('X-Toolroll-Revision', liveRevision);
         if (status === 200 && validator === undefined && path.pathname !== '/chat') {
           const etag = weakValidator('w' + createHash('sha256').update(body).digest('base64url'));
           response.setHeader('ETag', etag);
@@ -2156,7 +2164,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           if (early !== undefined) workspaceValidators.set(early.key, { etag, revision: early.revision, expiresAt: early.expiresAt });
           if (validatorMatches(requestFacts.workspaceIfNoneMatch, etag)) { response.setHeader('Vary', 'Accept-Encoding'); return respond(response, 304, 'application/json; charset=utf-8', ''); }
         }
-        return respond(response, status, 'application/json; charset=utf-8', body, compression);
+        const wireBody = liveRevision === undefined ? body : `${body.slice(0, -1)},"liveRevision":${JSON.stringify(liveRevision)}}`;
+        return respond(response, status, 'application/json; charset=utf-8', wireBody, compression);
       }
       const nonce = randomBytes(16).toString('base64');
       const fallbackBody = htmlString(bodyNow) !== '' || extras.view == null ? bodyNow
@@ -2168,7 +2177,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       // headers arrive, a round trip's worth of the document sooner than its head would have it (phone speed).
       const preloadStyles = [WORKSPACE_STYLE.path, browserAssetPath('workspace.css'), ...browserStylePaths(lazyPartsOf(workspace))];
       response.setHeader('Link', preloadStyles.map(href => `<${href}>; rel=preload; as=style`).join(', '));
-      return page(response, status, browserWorkspaceDocument(document, workspace, nonce,
+      const initialWorkspace = liveRevision === undefined ? workspace : { ...workspace, liveRevision };
+      return page(response, status, browserWorkspaceDocument(document, initialWorkspace, nonce,
         functional + MOBILE_VIEWPORT_SCRIPT + keyFill, html``, drawn), nonce, true, compression);
     }
     if (s.forceSensitive === true) {

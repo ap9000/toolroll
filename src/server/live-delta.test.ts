@@ -7,8 +7,10 @@
  * - `chat`: typed `chat-message` deltas projected through the full-read pipeline,
  *   isolated per viewer and dropped on session revocation or scope narrowing.
  */
+import { request as httpRequest } from "node:http";
 import { createTestWorld } from "../../test/test-world.js";
 import { beforeEach, describe, expect, test } from "vitest";
+import { mintApiToken } from "../api-tokens.js";
 import { acquire } from "../claim.js";
 import { register } from "../runner.js";
 import { addApprover } from "../scope.js";
@@ -18,6 +20,14 @@ import { LIVE_FRAMES_HEADER } from "../browser/live-supervisor.js";
 import { isLiveDelta, readLiveCursor, type LiveDelta } from "../live-delta.js";
 import { subscriptionCredentialKey } from "../converse.js";
 import { verifyApproverStanding } from "../principal.js";
+import { liveTaskNowWave, taskFingerprintParts } from "../task-live.js";
+import { prepareWorkspaceRevision } from "../workspace-revision.js";
+import {
+  THREAD_CHAT_FINGERPRINT_SQL,
+  threadChatFingerprint,
+  WATERMARK_SQL,
+  WorkspaceDeltaTracker,
+} from "./live-deltas.js";
 import { PersistentSessions } from "./session.js";
 
 const w = createTestWorld({ phases: false, approver: false, closeAll: true, serve: false });
@@ -51,9 +61,13 @@ function running(id: string, repo: string): { ref: number; run: number } {
   return { ref, run };
 }
 
-async function openStream(path: string, cookie: string, headers: Record<string, string> = {}) {
+async function openStream(path: string, cookie: string | null, headers: Record<string, string> = {}) {
   const controller = new AbortController();
-  const response = await fetch(url(path), { headers: { cookie, accept: "text/event-stream", ...headers }, signal: controller.signal, redirect: "manual" });
+  const response = await fetch(url(path), {
+    headers: { ...(cookie === null ? {} : { cookie }), accept: "text/event-stream", ...headers },
+    signal: controller.signal,
+    redirect: "manual",
+  });
   const events: { event: string; data: Record<string, unknown> }[] = [];
   const reader = response.status === 200 ? response.body!.getReader() : null;
   let buffer = "";
@@ -73,6 +87,53 @@ async function openStream(path: string, cookie: string, headers: Record<string, 
     return events;
   };
   return { response, events, until, close: () => controller.abort() };
+}
+
+/** Open an SSE stream over `node:http` (without Node fetch's browser `sec-fetch-mode` header, for `terminal-remote` requests). */
+async function openRawStream(path: string, headers: Record<string, string>) {
+  const parsed = new URL(url(path));
+  const events: { event: string; data: Record<string, unknown> }[] = [];
+  let buffer = "";
+  let ended = false;
+  const waiters: (() => void)[] = [];
+  const wake = () => { while (waiters.length > 0) waiters.shift()!(); };
+  let req!: ReturnType<typeof httpRequest>;
+  const status = await new Promise<number>((resolve, reject) => {
+    req = httpRequest({
+      host: parsed.hostname,
+      port: Number(parsed.port),
+      path: parsed.pathname + parsed.search,
+      method: "GET",
+      headers: { host: parsed.host, accept: "text/event-stream", ...headers },
+    }, res => {
+      res.setEncoding("utf8");
+      res.on("data", chunk => {
+        buffer += String(chunk);
+        for (let cut = buffer.indexOf("\n\n"); cut >= 0; cut = buffer.indexOf("\n\n")) {
+          const block = buffer.slice(0, cut); buffer = buffer.slice(cut + 2);
+          const name = /^event: (.+)$/m.exec(block)?.[1], raw = /^data: (.+)$/m.exec(block)?.[1];
+          if (name !== undefined && raw !== undefined) events.push({ event: name, data: JSON.parse(raw) as Record<string, unknown> });
+        }
+        wake();
+      });
+      res.on("end", () => { ended = true; wake(); });
+      res.on("close", () => { ended = true; wake(); });
+      resolve(res.statusCode ?? 0);
+    });
+    req.on("error", err => { ended = true; wake(); reject(err); });
+    req.end();
+  });
+  const until = async (done: (all: typeof events) => boolean, ms = 5_000): Promise<typeof events> => {
+    const deadline = Date.now() + ms;
+    while (!done(events) && !ended && Date.now() < deadline) {
+      await new Promise<void>(resolve => {
+        const timer = setTimeout(() => { resolve(); }, Math.max(1, deadline - Date.now())); // guard: bound SSE read ceiling
+        waiters.push(() => { clearTimeout(timer); resolve(); });
+      });
+    }
+    return events;
+  };
+  return { status, events, until, close: () => req.destroy() };
 }
 
 beforeEach(async () => {
@@ -131,8 +192,7 @@ describe("workspace deltas and per-viewer access", () => {
       expect(JSON.stringify(robinStream.events)).not.toContain("t-a");
       expect(JSON.stringify(robinStream.events)).not.toContain(repoA);
 
-      // Wait past workspace minIntervalMs (1 s) and move task in project B -> Robin receives project B delta with cursor 3.
-      await new Promise(resolve => setTimeout(resolve, 1_050)); // guard: bound workspace 1s settle window
+      // Move task in project B -> Robin receives project B delta with cursor 3 once workspace settle fires (fact-based wait, no sleep).
       expect(store.setTaskState("t-b", "cancelled", new Date())).toEqual({ ok: true });
       await robinStream.until(all => wsEvents(all).length >= 3);
       const robinThird = wsEvents(robinStream.events)[2]!.data;
@@ -143,7 +203,6 @@ describe("workspace deltas and per-viewer access", () => {
       });
 
       // Narrow Robin's projects_json directly (without rotating session) and mutate project B -> Robin gets resync, zero task data.
-      await new Promise(resolve => setTimeout(resolve, 1_050)); // guard: bound workspace 1s settle window
       store.handle.prepare("UPDATE approver SET projects_json = '[]' WHERE name = 'robin'").run();
       placed("t-b2", repoB);
       await robinStream.until(all => wsEvents(all).length >= 4);
@@ -155,6 +214,176 @@ describe("workspace deltas and per-viewer access", () => {
       alexStream.close();
       robinStream.close();
     }
+  });
+
+  test("H1: task room re-proves placement on every delivery and sends gone when moved out of cookie or restricted remote token access", async () => {
+    const movedCookie = running("t-move-cookie", repoB);
+    const movedRemote = running("t-move-remote", repoB);
+
+    // 1. Cookie viewer (Robin, restricted to repoB) subscribes to task in repoB.
+    const robinCookie = await login("robin", robinToken);
+    const robinTask = await openStream(live("task:t-move-cookie"), robinCookie, { [LIVE_FRAMES_HEADER]: "1" });
+
+    // 2. Restricted remote token (Alex's account has ALL projects, but token is scoped to [repoB] only).
+    const minted = mintApiToken();
+    store.createApiToken({
+      id: minted.id,
+      account: "alex",
+      name: "remote-repo-b",
+      secretHash: minted.hash,
+      access: "read",
+      projects: [repoB],
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      by: "alex",
+    }, T0);
+    const identity = store.workspaceIdentity();
+    const remoteHeaders = {
+      authorization: `Bearer ${minted.token}`,
+      "x-toolroll-client": "terminal-remote",
+      "x-toolroll-workspace": identity.id,
+      "x-toolroll-recovery": identity.recoveryGeneration,
+      [LIVE_FRAMES_HEADER]: "1",
+    };
+    const remoteTask = await openRawStream(live("task:t-move-remote"), remoteHeaders);
+    expect(remoteTask.status).toBe(200);
+
+    try {
+      await robinTask.until(all => all.some(one => one.event === "synced"));
+      await remoteTask.until(all => all.some(one => one.event === "synced"));
+
+      // Move both tasks to repoA (excluded from Robin AND from Alex's repoB-scoped remote token), then write new activity.
+      store.placeTask(movedCookie.ref, repoA);
+      store.recordRunActivity(movedCookie.run, "command", new Date());
+      await robinTask.until(all => all.some(one => one.event === "ended"));
+      expect(robinTask.events.some(one => one.event === "gone" && one.data["room"] === "task:t-move-cookie")).toBe(true);
+      expect(robinTask.events.some(one => one.event === "change" && one.data["delta"] !== undefined)).toBe(false);
+
+      store.placeTask(movedRemote.ref, repoA);
+      store.recordRunActivity(movedRemote.run, "command", new Date());
+      await remoteTask.until(all => all.some(one => one.event === "ended"));
+      expect(remoteTask.events.some(one => one.event === "gone" && one.data["room"] === "task:t-move-remote")).toBe(true);
+      expect(remoteTask.events.some(one => one.event === "change" && one.data["delta"] !== undefined)).toBe(false);
+    } finally {
+      robinTask.close();
+      remoteTask.close();
+    }
+  });
+
+  test("H1: cross-repo and broken revision_of descendants are excluded from task fingerprints and fail closed to resync in workspace deltas", () => {
+    const wr = prepareWorkspaceRevision(store);
+    const parent = running("t-root-a", repoA);
+    const child = running("t-child-b", repoB);
+    // Forge a cross-repo revision_of link with no valid revision-brief artifact.
+    store.handle.prepare("UPDATE task_ref SET revision_of = ? WHERE id = ?").run("t-root-a", child.ref);
+
+    const fpBefore = taskFingerprintParts(store, "t-root-a", new Date());
+    expect(fpBefore).not.toBeNull();
+    // Mutating the cross-repo child must NOT perturb the root family's fingerprint.
+    store.recordRunActivity(child.run, "command", new Date());
+    const fpAfter = taskFingerprintParts(store, "t-root-a", new Date());
+    expect(fpAfter).toEqual(fpBefore);
+
+    // WorkspaceDeltaTracker must fail closed to resync on broken/cross-repo ancestry (never leaking parent root id).
+    const tracker = new WorkspaceDeltaTracker(store);
+    tracker.ensureBaseline(wr.current());
+    expect(store.setTaskState("t-child-b", "cancelled", new Date())).toEqual({ ok: true });
+    expect(tracker.advance(wr.current(), false, new Date())).toEqual({ kind: "resync" });
+    expect(parent.run).toBeGreaterThan(0);
+  });
+
+  test("H5: WorkspaceDeltaTracker fails closed to resync on drained engine_dirty, raw deleted gaps, mixed writes, and untracked writes", () => {
+    const wr = prepareWorkspaceRevision(store);
+    placed("t-h5-a", repoA);
+    placed("t-h5-b", repoA);
+    placed("t-h5-c", repoA);
+    placed("t-h5-d", repoA);
+    const active = running("t-h5-live", repoA);
+
+    // 1. Exact Codex repro: cancel A -> engine drains dirty queue (with housekeeping_cursor) -> cancel B -> resync.
+    const tracker1 = new WorkspaceDeltaTracker(store);
+    tracker1.ensureBaseline(wr.current());
+    expect(store.setTaskState("t-h5-a", "cancelled", new Date())).toEqual({ ok: true });
+    const maxSeq = Number((store.handle.prepare("SELECT COALESCE(MAX(seq), 0) AS n FROM engine_dirty").get() as { n: number }).n);
+    store.handle.prepare("INSERT OR REPLACE INTO housekeeping_cursor (key, value, updated_at) VALUES ('engine-dirty:v1', ?, ?)").run(String(maxSeq), new Date().toISOString());
+    store.handle.prepare("DELETE FROM engine_dirty WHERE seq <= ?").run(maxSeq);
+    expect(store.setTaskState("t-h5-b", "cancelled", new Date())).toEqual({ ok: true });
+    expect(tracker1.advance(wr.current(), false, new Date())).toEqual({ kind: "resync" });
+
+    // 2. Raw delete from engine_dirty without updating housekeeping_cursor -> contiguous seq check fails -> resync.
+    const tracker2 = new WorkspaceDeltaTracker(store);
+    tracker2.ensureBaseline(wr.current());
+    expect(store.setTaskState("t-h5-c", "cancelled", new Date())).toEqual({ ok: true });
+    store.handle.prepare("DELETE FROM engine_dirty").run();
+    expect(store.setTaskState("t-h5-d", "cancelled", new Date())).toEqual({ ok: true });
+    expect(tracker2.advance(wr.current(), false, new Date())).toEqual({ kind: "resync" });
+
+    // 3. Mixed write in one interval (task state + unrelated live activity) -> resync (never drops activity).
+    placed("t-h5-mix", repoA);
+    const tracker3 = new WorkspaceDeltaTracker(store);
+    tracker3.ensureBaseline(wr.current());
+    expect(store.setTaskState("t-h5-mix", "cancelled", new Date())).toEqual({ ok: true });
+    store.recordRunActivity(active.run, "command", new Date());
+    expect(tracker3.advance(wr.current(), false, new Date())).toEqual({ kind: "resync" });
+
+    // 4. Untracked write (action_ledger) -> resync.
+    const tracker4 = new WorkspaceDeltaTracker(store);
+    tracker4.ensureBaseline(wr.current());
+    store.recordAction({ at: new Date().toISOString(), actor: "alex", repo: repoA, taskId: null, runId: null, action: "settings updated", outcome: "accepted", source: "request" });
+    expect(tracker4.advance(wr.current(), false, new Date())).toEqual({ kind: "resync" });
+
+    // 5. Non-state task update (title or priority) alone or batched with a state write -> resync.
+    placed("t-h5-meta", repoA);
+    placed("t-h5-prio", repoA);
+    const tracker5 = new WorkspaceDeltaTracker(store);
+    tracker5.ensureBaseline(wr.current());
+    store.handle.prepare("UPDATE task SET title = ? WHERE id = ?").run("Renamed title", "t-h5-meta");
+    expect(store.setTaskState("t-h5-prio", "cancelled", new Date())).toEqual({ ok: true });
+    expect(tracker5.advance(wr.current(), false, new Date())).toEqual({ kind: "resync" });
+
+    const tracker6 = new WorkspaceDeltaTracker(store);
+    tracker6.ensureBaseline(wr.current());
+    store.handle.prepare("UPDATE task SET priority = 9 WHERE id = ?").run("t-h5-meta");
+    expect(tracker6.advance(wr.current(), false, new Date())).toEqual({ kind: "resync" });
+  });
+
+  test("H2: SSR HTML, workspace JSON, and 304 responses bind liveRevision matching the /live workspace anchor", async () => {
+    placed("t-rev-a", repoA);
+    placed("t-rev-b", repoB);
+    const alexCookie = await login("alex", alexToken);
+    const robinCookie = await login("robin", robinToken);
+
+    const workRes = await fetch(url("/?format=workspace"), { headers: { cookie: alexCookie, accept: "application/json" } });
+    expect(workRes.status).toBe(200);
+    const workHeaderRev = workRes.headers.get("x-toolroll-revision");
+    const workBody = await workRes.json() as { liveRevision?: string };
+    expect(workBody.liveRevision).toMatch(/^v1:\d+$/);
+    expect(workBody.liveRevision).toBe(workHeaderRev);
+
+    // Robin views a repoB task; cancelling a repoA task bumps liveRevision without changing anything Robin sees.
+    const taskRes = await fetch(url("/t/t-rev-b?format=workspace"), { headers: { cookie: robinCookie, accept: "application/json" } });
+    expect(taskRes.status).toBe(200);
+    const taskEtag = taskRes.headers.get("etag")!;
+    const taskBody = await taskRes.json() as { liveRevision?: string };
+    expect(taskBody.liveRevision).toBe(workBody.liveRevision);
+
+    const ws = await openStream(live("workspace"), alexCookie, { [LIVE_FRAMES_HEADER]: "1" });
+    try {
+      await ws.until(all => all.some(one => one.event === "synced"));
+      const anchor = ws.events.find(one => one.event === "change" && one.data["room"] === "workspace")!;
+      expect(anchor.data["at"]).toBe(workBody.liveRevision);
+    } finally {
+      ws.close();
+    }
+
+    // Mutate a task outside Robin's projects -> conditional re-read of /t/t-rev-b still returns 304 with the NEW X-Toolroll-Revision!
+    expect(store.setTaskState("t-rev-a", "cancelled", new Date())).toEqual({ ok: true });
+    const recheck = await fetch(url("/t/t-rev-b?format=workspace"), {
+      headers: { cookie: robinCookie, accept: "application/json", "if-none-match": taskEtag },
+    });
+    expect(recheck.status).toBe(304);
+    const newRev = recheck.headers.get("x-toolroll-revision");
+    expect(newRev).toMatch(/^v1:\d+$/);
+    expect(newRev).not.toBe(workBody.liveRevision);
   });
 });
 
@@ -226,12 +455,33 @@ describe("task room live-now deltas, localLive separation, and redaction", () =>
       page.close();
     }
   });
+
+  test("M2: task room refuses task-now and emits resync once the open run's live lease is released", async () => {
+    const { ref, run } = running("t-lease", repoA);
+    const cookie = await login("alex", alexToken);
+    const page = await openStream(live("task:t-lease"), cookie, { [LIVE_FRAMES_HEADER]: "1" });
+    try {
+      const taskChanges = (all: { event: string; data: Record<string, unknown> }[]) =>
+        all.filter(one => one.event === "change" && one.data["room"] === "task:t-lease");
+      await page.until(all => all.some(one => one.event === "synced"));
+
+      // Release the claim while leaving the run open -> structural lease digest moves AND liveTaskNowWave returns null.
+      store.handle.prepare("UPDATE claim SET released_at = ? WHERE task_ref = ? AND released_at IS NULL").run(new Date().toISOString(), ref);
+      expect(liveTaskNowWave(store, "t-lease", new Date())).toBeNull();
+      store.recordRunActivity(run, "command", new Date());
+      await page.until(all => taskChanges(all).length >= 2);
+      const changed = taskChanges(page.events)[1]!.data;
+      expect(changed["delta"]).toEqual({ kind: "resync" });
+    } finally {
+      page.close();
+    }
+  });
 });
 
 describe("chat room chat-message deltas and revocation", () => {
   test("new messages on an admitted thread emit typed chat-message deltas and workspace emits noop; revoked session gets gone", async () => {
     store.setChatConfig({ provider: "claude-subscription", model: "default", dailyTurns: 200, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
-    const standing = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [repoA, repoB]);
+    const standing = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [repoA, repoB], "personal");
     if (!standing.ok) throw new Error("standing failed");
     const sessionId = store.mintLeadSession({
       approver: "alex",
@@ -242,6 +492,17 @@ describe("chat room chat-message deltas and revocation", () => {
       termsDigest: "terms-test",
     }, T0);
     const thread = store.openLeadThread("alex", standing.who, T0, { kind: "lead" }).thread;
+    const robinStanding = verifyApproverStanding(store, "robin", store.accountOf("robin")!.generation, [repoB], "personal");
+    if (!robinStanding.ok) throw new Error("robin standing failed");
+    store.mintLeadSession({
+      approver: "robin",
+      approverGeneration: robinStanding.who.generation,
+      credentialKey: subscriptionCredentialKey("claude-subscription"),
+      ceilingMicrousd: 0,
+      ceilingDigest: robinStanding.who.ceilingDigest,
+      termsDigest: "terms-test",
+    }, T0);
+    const robinThread = store.openLeadThread("robin", robinStanding.who, T0, { kind: "lead" }).thread;
 
     const alexCookie = await login("alex", alexToken);
     const robinCookie = await login("robin", robinToken);
@@ -252,13 +513,14 @@ describe("chat room chat-message deltas and revocation", () => {
       await robinPage.until(all => all.some(one => one.event === "synced"));
       const initTurn = alexPage.events.find(one => one.event === "turn" && one.data["room"] === "chat")!;
       expect(readLiveCursor(initTurn.data)).toBe(1);
+      expect(initTurn.data).toMatchObject({ sessionId, threadId: thread.id, version: expect.any(String) });
 
       const chatChanges = (all: { event: string; data: Record<string, unknown> }[]) =>
         all.filter(one => one.event === "change" && one.data["room"] === "chat");
       const wsChanges = (all: { event: string; data: Record<string, unknown> }[]) =>
         all.filter(one => one.event === "change" && one.data["room"] === "workspace");
 
-      // Insert a persisted message in Alex's thread -> Alex receives chat-message delta (cursor 2) and workspace noop; Robin sees nothing.
+      // Insert a persisted message in Alex's thread -> Alex receives chat-message delta (cursor 2) and workspace noop.
       store.handle.prepare("INSERT INTO lead_message (thread, turn, role, text, activity, created_at, pending) VALUES (?, NULL, 'assistant', ?, NULL, ?, 0)")
         .run(thread.id, "All checks passed on the build.", new Date().toISOString());
       await alexPage.until(all => chatChanges(all).length >= 1 && wsChanges(all).length >= 2);
@@ -276,7 +538,14 @@ describe("chat room chat-message deltas and revocation", () => {
       expect(delta.messages).toHaveLength(1);
       expect(delta.messages[0]!.text).toBe("All checks passed on the build.");
       expect(wsChanges(alexPage.events)[1]!.data["delta"]).toEqual({ kind: "noop" });
-      expect(chatChanges(robinPage.events)).toHaveLength(0);
+
+      // L1: actively consume Robin's stream AFTER Alex's private write by delivering a message to Robin's own thread,
+      // proving Robin's stream kept reading and never received Alex's private message.
+      store.handle.prepare("INSERT INTO lead_message (thread, turn, role, text, activity, created_at, pending) VALUES (?, NULL, 'assistant', ?, NULL, ?, 0)")
+        .run(robinThread.id, "Robin private update.", new Date().toISOString());
+      await robinPage.until(all => chatChanges(all).length >= 1);
+      expect(chatChanges(robinPage.events)).toHaveLength(1);
+      expect(JSON.stringify(robinPage.events)).toContain("Robin private update.");
       expect(JSON.stringify(robinPage.events)).not.toContain("All checks passed");
 
       // Revoke Alex's web session, then write a private message -> Alex hears gone + ended, NEVER the message.
@@ -289,6 +558,174 @@ describe("chat room chat-message deltas and revocation", () => {
     } finally {
       alexPage.close();
       robinPage.close();
+    }
+  });
+
+  test("M1 & M3: first chat delta includes updated existing proposal cards, queue reorders move fingerprint, and cursors stay monotonic across reconnects", async () => {
+    store.setChatConfig({ provider: "claude-subscription", model: "default", dailyTurns: 200, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
+    const standing = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [repoA, repoB], "personal");
+    if (!standing.ok) throw new Error("standing failed");
+    const sessionId = store.mintLeadSession({
+      approver: "alex",
+      approverGeneration: standing.who.generation,
+      credentialKey: subscriptionCredentialKey("claude-subscription"),
+      ceilingMicrousd: 0,
+      ceilingDigest: standing.who.ceilingDigest,
+      termsDigest: "terms-test",
+    }, T0);
+    const thread = store.openLeadThread("alex", standing.who, T0, { kind: "lead" }).thread;
+    const nowIso = new Date().toISOString();
+    const turnId = Number(store.handle.prepare(
+      "INSERT INTO mate_turn (approver, session, thread, credential_key, state, created_at, deadline_at, reserved_microusd, finished_at) VALUES (?, ?, ?, ?, 'answered', ?, ?, 0, ?)",
+    ).run("alex", sessionId, thread.id, subscriptionCredentialKey("claude-subscription"), nowIso, nowIso, nowIso).lastInsertRowid);
+    const existingMsgId = Number(store.handle.prepare(
+      "INSERT INTO lead_message (thread, turn, role, text, activity, created_at, pending) VALUES (?, ?, 'assistant', ?, NULL, ?, 0)",
+    ).run(thread.id, turnId, "Ready to file the task.", nowIso).lastInsertRowid);
+    const propId = Number(store.handle.prepare(
+      "INSERT INTO lead_proposal (thread, turn, kind, payload_json, ceiling_digest, state, created_at) VALUES (?, ?, 'task', ?, ?, 'pending', ?)",
+    ).run(thread.id, turnId, JSON.stringify({ title: "Fix login", repo: repoA, body: "Fix it" }), standing.who.ceilingDigest, nowIso).lastInsertRowid);
+
+    const alexCookie = await login("alex", alexToken);
+    const page1 = await openStream(live("chat"), alexCookie, { [LIVE_FRAMES_HEADER]: "1" });
+    let page2: Awaited<ReturnType<typeof openStream>> | null = null;
+    try {
+      await page1.until(all => all.some(one => one.event === "synced"));
+      const chatChanges = (all: { event: string; data: Record<string, unknown> }[]) =>
+        all.filter(one => one.event === "change" && one.data["room"] === "chat");
+
+      // M1 part 1: on the VERY FIRST delta after join, confirm an existing proposal AND add a new message in one tx.
+      // Both the updated existing message (whose card changed) and the new message MUST be delivered.
+      let secondMsgId = 0;
+      store.transact(() => {
+        store.handle.prepare("UPDATE lead_proposal SET state = 'confirmed', resolved_at = ?, outcome_json = ? WHERE id = ?")
+          .run(new Date().toISOString(), JSON.stringify({ ok: true, id: "t-created" }), propId);
+        secondMsgId = Number(store.handle.prepare(
+          "INSERT INTO lead_message (thread, turn, role, text, activity, created_at, pending) VALUES (?, NULL, 'assistant', ?, NULL, ?, 0)",
+        ).run(thread.id, "Created the task.", new Date().toISOString()).lastInsertRowid);
+      });
+      await page1.until(all => chatChanges(all).length >= 1);
+      const firstFrame = chatChanges(page1.events)[0]!.data;
+      const firstCursor = readLiveCursor(firstFrame)!;
+      expect(firstCursor).toBeGreaterThan(1);
+      const firstDelta = firstFrame["delta"] as Extract<LiveDelta, { kind: "chat-message" }>;
+      expect(firstDelta.messages.map(m => m.id).sort((a, b) => a - b)).toEqual([existingMsgId, secondMsgId].sort((a, b) => a - b));
+      const updatedExisting = firstDelta.messages.find(m => m.id === existingMsgId)!;
+      expect(updatedExisting.cards.some(c => c.id === propId && c.state === "confirmed")).toBe(true);
+
+      // M1 part 2: queue reorder where MAX(revision) stays 2 still changes threadChatFingerprint and emits a delta.
+      const qIds: number[] = [];
+      store.transact(() => {
+        for (const [i, rev] of [[1, 1], [2, 2], [3, 1]] as const) {
+          const mid = Number(store.handle.prepare(
+            "INSERT INTO lead_message (thread, turn, role, text, activity, created_at, pending) VALUES (?, NULL, 'operator', ?, NULL, ?, 0)",
+          ).run(thread.id, `Queued item ${i}`, nowIso).lastInsertRowid);
+          qIds.push(mid);
+          store.handle.prepare(
+            `INSERT INTO lead_queue (message, thread, approver, approver_generation, session, ceiling_digest, request_id, payload_hash, context_json, status, revision, created_at)
+             VALUES (?, ?, 'alex', ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`,
+          ).run(mid, thread.id, standing.who.generation, sessionId, standing.who.ceilingDigest, `req-${i}`, `hash-${i}`, JSON.stringify({ queueSlot: mid }), rev, nowIso);
+        }
+      });
+      await page1.until(all => chatChanges(all).length >= 2);
+      const fpBeforeReorder = threadChatFingerprint(store, thread.id, "alex");
+      // Swap qIds[0] and qIds[2] queueSlots while keeping MAX(revision) = 2 unchanged!
+      store.transact(() => {
+        store.handle.prepare("UPDATE lead_queue SET context_json = ?, revision = 2 WHERE message = ?").run(JSON.stringify({ queueSlot: qIds[2]! }), qIds[0]!);
+        store.handle.prepare("UPDATE lead_queue SET context_json = ?, revision = 2 WHERE message = ?").run(JSON.stringify({ queueSlot: qIds[0]! }), qIds[2]!);
+      });
+      const fpAfterReorder = threadChatFingerprint(store, thread.id, "alex");
+      expect(fpAfterReorder).not.toBe(fpBeforeReorder);
+      await page1.until(all => chatChanges(all).length >= 3);
+      const reorderDelta = chatChanges(page1.events)[2]!.data["delta"] as Extract<LiveDelta, { kind: "chat-message" }>;
+      expect(reorderDelta.messageIds).toBeDefined();
+      const idx0 = reorderDelta.messageIds!.indexOf(qIds[0]!);
+      const idx2 = reorderDelta.messageIds!.indexOf(qIds[2]!);
+      expect(idx2).toBeLessThan(idx0);
+
+      // M3: opening a second chat stream (handover/reconnect) continues at the current monotonic cursor (never restarts at 1)
+      // and both streams advance to the exact same next cursor on the next write.
+      const cursorBeforeSecond = readLiveCursor(chatChanges(page1.events)[2]!.data)!;
+      page2 = await openStream(live("chat"), alexCookie, { [LIVE_FRAMES_HEADER]: "1" });
+      await page2.until(all => all.some(one => one.event === "synced"));
+      const page2Init = page2.events.find(one => one.event === "turn" && one.data["room"] === "chat")!;
+      expect(readLiveCursor(page2Init.data)).toBe(cursorBeforeSecond);
+      expect(page2Init.data["version"]).toBe(reorderDelta.version);
+
+      store.handle.prepare("INSERT INTO lead_message (thread, turn, role, text, activity, created_at, pending) VALUES (?, NULL, 'assistant', ?, NULL, ?, 0)")
+        .run(thread.id, "After handover.", new Date().toISOString());
+      await page1.until(all => chatChanges(all).length >= 4);
+      await page2.until(all => chatChanges(all).length >= 1);
+      expect(readLiveCursor(chatChanges(page1.events)[3]!.data)).toBe(cursorBeforeSecond + 1);
+      expect(readLiveCursor(chatChanges(page2.events)[0]!.data)).toBe(cursorBeforeSecond + 1);
+    } finally {
+      page1.close();
+      page2?.close();
+    }
+  });
+
+  test("M3: joining a chat stream while a reply turn is running delivers cursor and version anchor on the first turn frame", async () => {
+    let signalRunning!: () => void;
+    let releaseTurn!: () => void;
+    const turnStarted = new Promise<void>(resolve => { signalRunning = resolve; });
+    const turnGate = new Promise<void>(resolve => { releaseTurn = resolve; });
+    await w.boot({
+      repos: [repoA, repoB],
+      clock: () => new Date(),
+      subscriptionChatRunner: async () => {
+        signalRunning();
+        await turnGate;
+        return { ok: true, answer: { text: "Done answering.", calls: [], tokensIn: 10, tokensOut: 10, reportedCostMicrousd: 0 } };
+      },
+    });
+    store.setChatConfig({ provider: "claude-subscription", model: "default", dailyTurns: 200, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
+    const alexCookie = await login("alex", alexToken);
+    const chatPage = await fetch(url("/chat?format=workspace"), { headers: { cookie: alexCookie, accept: "application/json" } });
+    expect(chatPage.status).toBe(200);
+    const wsJson = await chatPage.json() as { csrf: string };
+
+    // Start a live turn in the background.
+    const postPromise = fetch(url("/chat"), {
+      method: "POST",
+      headers: { cookie: alexCookie, "content-type": "application/x-www-form-urlencoded", origin: url("") },
+      body: new URLSearchParams({ csrf: wsJson.csrf, message: "Status check please" }),
+      redirect: "manual",
+    });
+    await turnStarted;
+
+    // Join `/live?room=chat` WHILE the turn is running -> opening `turn` frame must carry cursor + version anchor before `synced`.
+    const stream = await openStream(live("chat"), alexCookie, { [LIVE_FRAMES_HEADER]: "1" });
+    try {
+      await stream.until(all => all.some(one => one.event === "synced"));
+      const firstTurn = stream.events.find(one => one.event === "turn" && one.data["room"] === "chat");
+      expect(firstTurn).toBeDefined();
+      expect(readLiveCursor(firstTurn!.data)).toBeGreaterThanOrEqual(1);
+      expect(typeof firstTurn!.data["version"]).toBe("string");
+      expect(typeof firstTurn!.data["threadId"]).toBe("number");
+      expect(firstTurn!.data["state"]).not.toBe("idle");
+    } finally {
+      releaseTurn();
+      await postPromise;
+      stream.close();
+    }
+  });
+});
+
+describe("M4: indexed delta query plans", () => {
+  test("WATERMARK_SQL and THREAD_CHAT_FINGERPRINT_SQL never scan agent_now, mate_turn, lead_proposal, lead_queue, or lead_thread", () => {
+    const forbidden = [
+      /\bSCAN\s+agent_now\b/i,
+      /\bSCAN\s+mate_turn\b/i,
+      /\bSCAN\s+lead_proposal\b/i,
+      /\bSCAN\s+lead_queue\b/i,
+      /\bSCAN\s+lead_thread\b/i,
+    ];
+    const wmPlan = (store.handle.prepare(`EXPLAIN QUERY PLAN ${WATERMARK_SQL}`).all() as { detail?: string }[])
+      .map(row => String(row.detail ?? "")).join("\n");
+    const chatPlan = (store.handle.prepare(`EXPLAIN QUERY PLAN ${THREAD_CHAT_FINGERPRINT_SQL}`).all(1, "alex") as { detail?: string }[])
+      .map(row => String(row.detail ?? "")).join("\n");
+    for (const pattern of forbidden) {
+      expect(wmPlan).not.toMatch(pattern);
+      expect(chatPlan).not.toMatch(pattern);
     }
   });
 });

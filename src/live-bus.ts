@@ -532,9 +532,10 @@ export function createLiveRooms<K, V extends LiveViewer, W = undefined>(fingerpr
         return;
       }
       const revision = bus?.revision() ?? null;
+      const initialFingerprint = room.holding !== null && room.sentLast !== null ? room.sentLast : room.last;
       if (!deliver(key, room, viewer, "change", viewerFrame === undefined
         ? { ...frameOf(room.last), revision }
-        : () => viewerFrame({ key, viewer, fingerprint: room.last, previous: null, revision, cursor: room.cursor, initial: true, wave: undefined }),
+        : () => viewerFrame({ key, viewer, fingerprint: initialFingerprint, previous: null, revision, cursor: room.cursor, initial: true, wave: undefined }),
         room.lastOrder || undefined) || presence === null) return;
       if (deliver(key, room, viewer, "here", { people: presence([...room.viewers.keys()], viewer.name) }, room.order = liveOrderAfter(room.order))) announce(key, room);
     },

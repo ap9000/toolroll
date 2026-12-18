@@ -24,6 +24,7 @@ import { agentRunFingerprint } from "../agents-board.js";
 import { hasForbiddenControls } from "../decision.js";
 import { createLiveRooms, KEEP_ALIVE_MS, LiveConnection, liveOrderAfter, type LiveBus, type LiveViewer } from "../live-bus.js";
 import type { LiveDelta } from "../live-delta.js";
+import type { LiveTaskNowWave } from "../task-live.js";
 import { messageDigest, projectChatDelta, threadChatFingerprint, WorkspaceDeltaTracker, type ChatDeltaProjection, type WorkspaceWave } from "./live-deltas.js";
 import { remoteAllows, reproveRemote } from "../operate-remote.js";
 import { admitRemoteTerminalRequest, isRemoteTerminalRequest } from "../terminal-connection.js";
@@ -196,14 +197,15 @@ type WorkspaceViewer = LiveViewer & {
   lastScope: string | null;
 };
 type FlowRoomViewer = LiveViewer & { card: number | null; editing: boolean };
+type ChatTurnAnchor = { cursor: number; version: string | null; sessionId: number; threadId: number | null };
 type ChatViewer = LiveViewer & { scope: LeadThreadScope; valid: (thread?: number) => boolean; detach: (() => void) | null; leave: () => void;
   /** The last order this viewer's snapshots were stamped with (live-bus.ts liveOrderAfter): its own, never shared. */
   order: number;
-  /** Strictly monotonic per-viewer sequence cursor for chat delta frames. */
+  /** Monotonic sequence cursor shared per (approver, ceilingDigest, scope) so reconnect/handover never restarts at 1. */
   cursor: number;
+  cursorKey: string;
   threadId: number | null;
   lastThreadFp: string | null;
-  seenMaxMsgId: number;
   messageDigests: Map<number, string> | null;
   readDelta: (threadId: number) => ChatDeltaProjection | null };
 
@@ -232,8 +234,11 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
   projectScopeFor: (account: string) => string | null }) {
   const { store, identify, liveCeiling, familyOf, taskRooms, flowRooms, clock, leadPrincipal, chatScopeOf, liveTurns, team, visible } = runtime;
   /** Resolve an admitted task-chat room's family root without rebuilding the full task page projection. */
-  const taskScopeRoot = (taskId: string | null): string | null =>
-    taskId === null || taskId.length === 0 || taskId.length > 64 || hasForbiddenControls(taskId) ? null : familyOf(taskId)?.root.id ?? null;
+  const taskScopeRoot = (taskId: string | null): string | null => {
+    if (taskId === null || taskId.length === 0 || taskId.length > 64 || hasForbiddenControls(taskId)) return null;
+    const family = familyOf(taskId);
+    return family === null || family.problem !== null ? null : family.root.id;
+  };
 
   // The reader's workspace: one shared room whose delta wave is computed ONCE per tick and filtered per viewer right
   // before delivery (after `viewer.valid()` succeeds), so no viewer ever receives a delta outside their live access.
@@ -262,9 +267,9 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
         const at = !initial && prev.rev !== null && prev.rev === next.rev && prev.exp !== next.exp
           ? `${next.rev}:e${cursor}` : next.rev;
         if (initial) {
-          deltaTracker.ensureBaseline(revision ?? next.rev);
+          deltaTracker.ensureBaseline(next.rev ?? revision);
           viewer.lastScope = viewer.scopeTag();
-          return { at, cursor, revision };
+          return { at, cursor, revision: next.rev ?? revision };
         }
         // Re-check whether this viewer's project grants or console ceiling moved since the last delivery (even if
         // `projects_json` changed without rotating the session): if so, emit `resync` with zero delta data.
@@ -297,12 +302,12 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
           const delta: LiveDelta = allowed.length === 0 ? { kind: "noop" } : { kind: "task-state", tasks: allowed };
           return { at, cursor, revision, delta };
         }
-        // shared.kind === "task-now"
+        // shared.kind === "task-now" (crew/home.agents use non-local runActivityOf; TaskView gets localOwner from task:<root>).
         if (!canSee(shared.repo)) {
           return { at, cursor, revision, delta: { kind: "noop" } satisfies LiveDelta };
         }
         try {
-          const activity = shared.activityFor(viewer.localOwner);
+          const activity = shared.activityFor(false);
           return { at, cursor, revision, delta: { kind: "task-now", taskId: shared.taskId, rootId: shared.rootId, runId: shared.runId, activity } satisfies LiveDelta };
         } catch {
           return { at, cursor, revision, delta: { kind: "resync" } satisfies LiveDelta };
@@ -329,6 +334,10 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
     return cursor === null ? null : String(cursor);
   }, null, { bus: live.bus });
   const chatViewers = new Set<ChatViewer>();
+  /** Monotonic chat delta cursor per (account, ceilingDigest, scope) so handover/reconnect never restarts at 1. */
+  const chatCursors = new Map<string, number>();
+  const chatCursorKey = (account: string, ceilingDigest: string, scope: LeadThreadScope): string =>
+    JSON.stringify([account, ceilingDigest, scope.kind, scope.kind === "lead" ? "" : scope.key]);
   // One agent's open view (Agents board): what it shows, keyed by the exact run. A run's log is a file the worker
   // appends to without a database write, so the room also looks at its main and helper logs (identity and size, through
   // the checked opener; a missing file is just that) every AGENT_LOOK_MS while someone watches. The marks go into the
@@ -460,16 +469,22 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
   /** A running reply for one viewer's thread: snapshots while it runs, then the last one. Every snapshot goes through
    * one serialized sender (live-reply.ts): one in flight, the newest waiting, standing re-proved before each, and the
    * last one only after the sender has closed, so no preview lands after it. */
-  function follow(viewer: ChatViewer, thread: number): void {
+  function follow(viewer: ChatViewer, thread: number, initialAnchor?: ChatTurnAnchor): void {
     if (!admitted(viewer, thread)) return;
     const turn = liveTurns.get(thread);
     if (turn === undefined || turn.done || viewer.detach !== null) return;
     // The running reply's first snapshot is this room's first word: a new stream's `synced` waits for it.
     const firstWritten = viewer.connection.holdSynced();
+    let pendingAnchor = initialAnchor;
     // Each snapshot carries the order of the moment it was taken (live-bus.ts liveOrderAfter), not of its sending.
     type Taken = { snapshot: ChatSnapshot; order: number };
     const take = (): Taken => ({ snapshot: chatSnapshot(turn), order: viewer.order = liveOrderAfter(viewer.order) });
-    const send = (taken: Taken): void => { viewer.connection.send(viewer.room, "turn", taken.snapshot, taken.order); firstWritten(); };
+    const send = (taken: Taken): void => {
+      const payload = pendingAnchor === undefined ? taken.snapshot : { ...taken.snapshot, ...pendingAnchor };
+      pendingAnchor = undefined;
+      viewer.connection.send(viewer.room, "turn", payload, taken.order);
+      firstWritten();
+    };
     const sender = createLiveSender<Taken>({ send, standing: () => admitted(viewer, thread), spacingMs: TURN_SETTLE_MS });
     const listener = (): void => {
       if (!turn.done) { sender.offer(take()); return; }
@@ -538,6 +553,9 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
     const remotePrincipal = remoteTerminal ? who.principal! : null;
     const remoteValid = (): boolean => remotePrincipal !== null && admitRemoteTerminalRequest(request, store, remotePrincipal, clock).ok;
     const remoteAllowsRepo = (repo: string | null): boolean => remotePrincipal !== null && remoteAllows(store, remotePrincipal, repo);
+    const seesRepo = (repo: string | null): boolean => who.via === "cookie"
+      ? rowVisible(liveCeiling(), repo) && store.accountCanAccess(who.name, repo)
+      : rowVisible(liveCeiling(), repo) && remoteAllowsRepo(repo);
     const joins: Array<(connection: LiveConnection) => void> = [];
     let refusedJoin = false;
     for (const { name, room } of rooms as Array<{ name: string; room: LiveRoom }>) {
@@ -547,9 +565,6 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
         const valid = who.via === "cookie" ? sameBrowser(request, who) : remoteValid;
         const localOwner = who.via === "cookie" && who.authority === "local-owner";
         const scopeId = remotePrincipal === null ? "cookie" : `token:${remotePrincipal.tokenId}`;
-        const seesRepo = (repo: string | null): boolean => who.via === "cookie"
-          ? rowVisible(liveCeiling(), repo) && store.accountCanAccess(who.name, repo)
-          : rowVisible(liveCeiling(), repo) && remoteAllowsRepo(repo);
         const scopeTag = (): string | null => {
           const account = store.accountOf(who.name);
           if (account === null || account.revokedAt !== null) return null;
@@ -591,22 +606,51 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
         });
       } else if (room.kind === "task") {
         const family = familyOf(room.task);
-        if (family === null || family.problem !== null) return json(response, 404, { error: "task" });
-        const repo = family.root.repo, root = family.root.id;
+        if (family === null || family.problem !== null || !seesRepo(family.root.repo)
+          || !family.versions.every(v => v.repo === family.root.repo && seesRepo(v.repo))) {
+          return json(response, 404, { error: "task" });
+        }
+        const root = family.root.id;
         const localOwner = who.via === "cookie" && who.authority === "local-owner";
-        const valid = who.via === "cookie"
-          ? (() => { const signedIn = sameBrowser(request, who); return () => signedIn() && rowVisible(liveCeiling(), repo) && store.accountCanAccess(who.name, repo); })()
-          : () => remoteValid() && rowVisible(liveCeiling(), repo) && remoteAllowsRepo(repo);
-        joins.push(connection => taskRooms.join(root, { name: who.name, room: name, connection, valid, localOwner }));
+        const credentialValid = who.via === "cookie" ? sameBrowser(request, who) : remoteValid;
+        // Re-prove family membership, current repo placement, and credential on every delivery (never capture repo at subscribe).
+        const proveFamily = () => {
+          if (!credentialValid()) return null;
+          return requestContext.run(
+            { actor: who.name, csrf: "", returnTo: "/", ...(remotePrincipal === null ? {} : { tokenProjects: remotePrincipal.projects }) },
+            () => {
+              const current = familyOf(room.task);
+              if (current === null || current.problem !== null || current.root.id !== root) return null;
+              if (!seesRepo(current.root.repo)) return null;
+              if (!current.versions.every(v => v.repo === current.root.repo && seesRepo(v.repo))) return null;
+              return current;
+            },
+          );
+        };
+        const valid = () => proveFamily() !== null;
+        const admitsWave = (wave: LiveTaskNowWave): boolean => {
+          const current = proveFamily();
+          if (current === null || current.root.id !== wave.rootId || current.root.repo !== wave.repo || !seesRepo(wave.repo)) return false;
+          const active = current.current;
+          if (active.id !== wave.taskId || active.repo !== wave.repo) return false;
+          const run = store.getRun(wave.runId);
+          return run !== null && run.outcome === null && run.taskRef === active.refId
+            && store.currentLiveLease(run.taskRef, clock()) === run.leaseId;
+        };
+        joins.push(connection => taskRooms.join(root, { name: who.name, room: name, connection, valid, localOwner, admitsWave }));
       } else if (room.kind === "agent") {
         const run = store.getRun(room.run);
         const repo = run === null ? null : store.refForId(run.taskRef)?.repo ?? null;
-        if (run === null || repo === null || !visible(repo) || !store.accountCanAccess(who.name, repo)) return json(response, 404, { error: "run" });
+        if (run === null || repo === null || !visible(repo) || !seesRepo(repo)) return json(response, 404, { error: "run" });
         // A repair is its build's own activity: its room is the build's.
         const runId = boardRunOf(store, run.id);
-        const valid = who.via === "cookie"
-          ? (() => { const signedIn = sameBrowser(request, who); return () => signedIn() && rowVisible(liveCeiling(), repo) && store.accountCanAccess(who.name, repo); })()
-          : () => remoteValid() && rowVisible(liveCeiling(), repo) && remoteAllowsRepo(repo);
+        const taskRef = run.taskRef;
+        const credentialValid = who.via === "cookie" ? sameBrowser(request, who) : remoteValid;
+        const valid = () => {
+          if (!credentialValid()) return false;
+          const currentRepo = store.refForId(taskRef)?.repo ?? null;
+          return currentRepo !== null && seesRepo(currentRepo);
+        };
         joins.push(connection => {
           agentRooms.join(runId, { name: who.name, room: name, connection, valid });
         });
@@ -701,15 +745,28 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
           },
         );
         joins.push(connection => {
-          deltaTracker.ensureChatBaseline(live.bus.revision());
+          deltaTracker.ensureChatBaseline(live.workspaceRevision.current());
           const thread = store.liveLeadThreadFor(who.name, scope);
-          const seenMaxMsgId = thread === null ? 0 : Number((store.handle.prepare("SELECT COALESCE(MAX(id), 0) AS n FROM lead_message WHERE thread = ?").get(thread.id) as { n?: number } | undefined)?.n ?? 0);
+          const cursorKey = chatCursorKey(who.name, initial.ceilingDigest, scope);
+          const cursor = chatCursors.get(cursorKey) ?? 1;
+          chatCursors.set(cursorKey, cursor);
+          if (chatCursors.size > 4096) {
+            const activeKeys = new Set([...chatViewers].map(one => one.cursorKey));
+            for (const candidate of chatCursors.keys()) {
+              if (!activeKeys.has(candidate) && candidate !== cursorKey) {
+                chatCursors.delete(candidate);
+                if (chatCursors.size <= 4096) break;
+              }
+            }
+          }
+          // Project baseline at join so opening `turn` carries `{ cursor, version, sessionId, threadId }` (H2/M3)
+          // and `messageDigests` tracks every visible message from the start (M1: first delta never drops edited cards).
+          const initialProj = thread === null ? null : readDelta(thread.id);
           const viewer: ChatViewer = {
-            name: who.name, room: name, connection, scope, valid, detach: null, order: 0, cursor: 1,
+            name: who.name, room: name, connection, scope, valid, detach: null, order: 0, cursor, cursorKey,
             threadId: thread?.id ?? null,
-            lastThreadFp: thread === null ? null : threadChatFingerprint(store, thread.id),
-            seenMaxMsgId,
-            messageDigests: null,
+            lastThreadFp: thread === null ? null : threadChatFingerprint(store, thread.id, who.name),
+            messageDigests: initialProj === null ? null : new Map(initialProj.messages.map(one => [one.id, messageDigest(one)])),
             readDelta,
             leave: () => {
               viewer.detach?.(); chatViewers.delete(viewer); unregister(); unprove();
@@ -719,15 +776,24 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
           chatViewers.add(viewer);
           const unregister = connection.onClose(() => { viewer.detach?.(); chatViewers.delete(viewer); });
           const unprove = connection.onKeepAlive(() => { admitted(viewer); });
+          const anchor: ChatTurnAnchor = {
+            cursor: viewer.cursor,
+            version: initialProj?.version ?? null,
+            sessionId: initialProj?.sessionId ?? 0,
+            threadId: thread?.id ?? null,
+          };
           const turn = thread === null ? undefined : liveTurns.get(thread.id);
-          if (thread !== null && turn !== undefined && !turn.done) { follow(viewer, thread.id); return; }
+          if (thread !== null && turn !== undefined && !turn.done) {
+            follow(viewer, thread.id, connection.frames ? anchor : undefined);
+            return;
+          }
           // A frames reader (one that may hand over) always hears where the conversation stands before `synced`: the
           // reply that just finished (its last snapshot), or that none is running. A page replacing its stream then
           // never keeps a partial reply the old stream would have finished.
           if (!connection.frames || !admitted(viewer, thread?.id)) return;
           const order = viewer.order = liveOrderAfter(viewer.order);
-          if (turn !== undefined) connection.send(name, "turn", { ...chatSnapshot(turn), cursor: viewer.cursor }, order);
-          else connection.send(name, "turn", { state: "idle", cursor: viewer.cursor }, order);
+          if (turn !== undefined) connection.send(name, "turn", { ...chatSnapshot(turn), ...anchor }, order);
+          else connection.send(name, "turn", { state: "idle", ...anchor }, order);
         });
       } else if (room.kind === "team") {
         const proved = teamActorOf(request, who);
@@ -856,16 +922,38 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
         joins.push(connection => summaryRooms.join(summaryKey(device.name, scope), { name: device.name, room: name, connection,
           valid: () => device.stands() && live.projectScopeFor(device.name) === scope }));
       } else if (room.kind === "task") {
-        const family = device.as(() => familyOf(room.task));
-        if (family === null || family.problem !== null || !seesRepo(family.root.repo)) { gone.push(name); continue; }
-        const repo = family.root.repo, root = family.root.id;
-        joins.push(connection => taskRooms.join(root, { name: device.name, room: name, connection, valid: () => device.stands() && seesRepo(repo) }));
+        const proveDeviceFamily = () => {
+          if (!device.stands()) return null;
+          const current = device.as(() => familyOf(room.task));
+          if (current === null || current.problem !== null || !seesRepo(current.root.repo)) return null;
+          if (!current.versions.every(v => v.repo === current.root.repo && seesRepo(v.repo))) return null;
+          return current;
+        };
+        const family = proveDeviceFamily();
+        if (family === null) { gone.push(name); continue; }
+        const root = family.root.id;
+        joins.push(connection => taskRooms.join(root, {
+          name: device.name,
+          room: name,
+          connection,
+          valid: () => { const current = proveDeviceFamily(); return current !== null && current.root.id === root; },
+        }));
       } else if (room.kind === "agent") {
         const run = store.getRun(room.run);
         const repo = run === null ? null : store.refForId(run.taskRef)?.repo ?? null;
         if (run === null || repo === null || !seesRepo(repo)) { gone.push(name); continue; }
         const runId = boardRunOf(store, run.id);
-        joins.push(connection => agentRooms.join(runId, { name: device.name, room: name, connection, valid: () => device.stands() && seesRepo(repo) }));
+        const taskRef = run.taskRef;
+        joins.push(connection => agentRooms.join(runId, {
+          name: device.name,
+          room: name,
+          connection,
+          valid: () => {
+            if (!device.stands()) return false;
+            const currentRepo = store.refForId(taskRef)?.repo ?? null;
+            return currentRepo !== null && seesRepo(currentRepo);
+          },
+        }));
       } else if (room.kind === "roadmap") {
         const readRoadmapScope = (): { repos: string[] | null; includeUnscoped: boolean; key: string } | null => {
           const account = store.accountOf(device.name);
@@ -925,16 +1013,24 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
     return { ok: true, close: () => sink.close() };
   }
 
-  const deliverChatDelta = (viewer: ChatViewer, revision: string | null): void => {
+  const deliverChatDelta = (viewer: ChatViewer, revision: string | null, bumpedKeys: Map<string, number>): void => {
+    const nextCursor = (): number => {
+      const existing = bumpedKeys.get(viewer.cursorKey);
+      if (existing !== undefined) { viewer.cursor = existing; return existing; }
+      const next = (chatCursors.get(viewer.cursorKey) ?? viewer.cursor) + 1;
+      chatCursors.set(viewer.cursorKey, next);
+      bumpedKeys.set(viewer.cursorKey, next);
+      viewer.cursor = next;
+      return next;
+    };
     const thread = store.liveLeadThreadFor(viewer.name, viewer.scope);
     if (thread === null) {
       if (viewer.threadId !== null) {
         viewer.threadId = null;
         viewer.lastThreadFp = null;
         viewer.messageDigests = null;
-        viewer.cursor += 1;
         if (admitted(viewer)) {
-          viewer.connection.send(viewer.room, "change", { at: "ended", revision, cursor: viewer.cursor, delta: { kind: "resync" } satisfies LiveDelta },
+          viewer.connection.send(viewer.room, "change", { at: "ended", revision, cursor: nextCursor(), delta: { kind: "resync" } satisfies LiveDelta },
             viewer.order = liveOrderAfter(viewer.order));
         }
       }
@@ -942,39 +1038,41 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
     }
     if (viewer.threadId !== null && viewer.threadId !== thread.id) {
       viewer.threadId = thread.id;
-      viewer.lastThreadFp = threadChatFingerprint(store, thread.id);
+      viewer.lastThreadFp = threadChatFingerprint(store, thread.id, viewer.name);
       viewer.messageDigests = null;
-      viewer.seenMaxMsgId = Number((store.handle.prepare("SELECT COALESCE(MAX(id), 0) AS n FROM lead_message WHERE thread = ?").get(thread.id) as { n?: number } | undefined)?.n ?? 0);
-      viewer.cursor += 1;
       if (admitted(viewer, thread.id)) {
-        viewer.connection.send(viewer.room, "change", { at: `thread:${thread.id}`, revision, cursor: viewer.cursor, delta: { kind: "resync" } satisfies LiveDelta },
+        viewer.connection.send(viewer.room, "change", { at: `thread:${thread.id}`, revision, cursor: nextCursor(), delta: { kind: "resync" } satisfies LiveDelta },
           viewer.order = liveOrderAfter(viewer.order));
       }
       return;
     }
-    const fp = threadChatFingerprint(store, thread.id);
+    const fp = threadChatFingerprint(store, thread.id, viewer.name);
     if (fp === viewer.lastThreadFp && viewer.threadId === thread.id) return;
     if (!admitted(viewer, thread.id)) return;
     const projected = viewer.readDelta(thread.id);
-    if (projected === null) return;
+    if (projected === null) {
+      if (!admitted(viewer, thread.id)) return;
+      viewer.threadId = thread.id;
+      viewer.lastThreadFp = fp;
+      viewer.messageDigests = null;
+      viewer.connection.send(viewer.room, "change", { at: `thread:${thread.id}`, revision, cursor: nextCursor(), delta: { kind: "resync" } satisfies LiveDelta },
+        viewer.order = liveOrderAfter(viewer.order));
+      return;
+    }
     const nextDigests = new Map(projected.messages.map(one => [one.id, messageDigest(one)]));
+    // When `messageDigests` is absent (e.g. thread started after join), emit every visible message so no changed card is skipped.
     const changedMessages = viewer.messageDigests === null
-      ? (() => {
-          const newer = projected.messages.filter(one => one.id > viewer.seenMaxMsgId);
-          return newer.length > 0 ? newer : projected.messages;
-        })()
+      ? projected.messages
       : projected.messages.filter(one => viewer.messageDigests!.get(one.id) !== nextDigests.get(one.id));
     viewer.threadId = thread.id;
     viewer.lastThreadFp = fp;
     viewer.messageDigests = nextDigests;
-    for (const one of projected.messages) if (one.id > viewer.seenMaxMsgId) viewer.seenMaxMsgId = one.id;
-    viewer.cursor += 1;
     // Re-prove right before sending so no message delta crosses a revoked or narrowed boundary.
     if (!admitted(viewer, thread.id)) return;
     viewer.connection.send(viewer.room, "change", {
       at: projected.version,
       revision,
-      cursor: viewer.cursor,
+      cursor: nextCursor(),
       delta: {
         kind: "chat-message",
         sessionId: projected.sessionId,
@@ -990,10 +1088,11 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
 
   const detachChat = live.bus.subscribe(change => {
     const chatMoved = chatViewers.size > 0 && deltaTracker.chatChanged(change.revision);
+    const bumpedKeys = new Map<string, number>();
     for (const viewer of [...chatViewers]) {
       if (!admitted(viewer)) continue;
       if (chatMoved) {
-        try { deliverChatDelta(viewer, change.revision); } catch { /* next signal or full read heals */ }
+        try { deliverChatDelta(viewer, change.revision, bumpedKeys); } catch { /* next signal or full read heals */ }
       }
     }
     if (updateWatchers.size > 0) pollUpdate();

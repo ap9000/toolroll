@@ -21,6 +21,7 @@
 import { createHash } from "node:crypto";
 import type { RunActivity } from "./activity-line.js";
 import { createLiveRooms, type LiveRoomOptions, type LiveRooms, type LiveViewer } from "./live-bus.js";
+import { machineChecked } from "./machine-check.js";
 import { DEFAULT_LIVENESS_MS } from "./runner.js";
 import { BUILT_IN, type Run, type Store } from "./store.js";
 import { runActivityOf } from "./task-activity.js";
@@ -28,12 +29,14 @@ import { runActivityOf } from "./task-activity.js";
 export type TaskViewer = LiveViewer & {
   /** Local owner on this computer: matches task-views.ts `localLive` gate for live command text. */
   localOwner?: boolean;
+  /** Re-prove right before delivering a `task-now` wave that this viewer currently admits the wave's family, repo and run. */
+  admitsWave?: (wave: LiveTaskNowWave) => boolean;
 };
 
 export type TaskFingerprintParts = {
   /** Combined 16-hex digest over the whole family (identical to taskFingerprint). */
   at: string;
-  /** Digest of structural columns (tasks, runs, decisions, progress checkpoints, ledger). */
+  /** Digest of structural columns (tasks, repo, leases, runs, decisions, progress checkpoints, ledger). */
   structural: string;
   /** Digest of live-now columns (run_activity, agent_now, worker liveness). */
   now: string;
@@ -42,17 +45,23 @@ export type TaskFingerprintParts = {
 const shortHash = (values: readonly unknown[]): string =>
   createHash("sha256").update(values.map(String).join("|")).digest("hex").slice(0, 16);
 
-/** What changes when anything on the task page changes: one read over the family, split into structural vs live-now digests. */
+/** What changes when anything on the task page changes: one read over the provenance-checked same-project family, split into structural vs live-now digests. */
 export function taskFingerprintParts(store: Store, root: string, now: Date, livenessMs = DEFAULT_LIVENESS_MS): TaskFingerprintParts | null {
-  const row = store.handle.prepare(`WITH RECURSIVE family(ref, ext, depth) AS (
-      SELECT id, external_id, 0 FROM task_ref WHERE backend = ?3 AND external_id = ?1
+  const row = store.handle.prepare(`WITH RECURSIVE family(ref, ext, repo, depth) AS (
+      SELECT id, external_id, repo, 0 FROM task_ref WHERE backend = ?3 AND external_id = ?1
       UNION
-      SELECT child.id, child.external_id, family.depth + 1 FROM family
-        JOIN task_ref child ON child.backend = ?3 AND child.revision_of = family.ext WHERE family.depth < 63
+      SELECT child.id, child.external_id, child.repo, family.depth + 1 FROM family
+        JOIN task_ref child ON child.backend = ?3 AND child.revision_of = family.ext AND child.repo IS family.repo
+        JOIN task ct ON ct.id = child.external_id
+        JOIN artifact brief ON brief.id = child.revision_brief_artifact AND brief.kind = 'revision-brief'
+        JOIN run source_run ON source_run.id = brief.run AND source_run.task_ref = family.ref
+        WHERE family.depth < 63
     )
-    SELECT (SELECT count(*) || ':' || group_concat(t.state || '@' || t.updated_at, ',') FROM family JOIN task t ON t.id = family.ext) AS tasks,
+    SELECT (SELECT count(*) || ':' || group_concat(t.state || '@' || t.updated_at || '@' || COALESCE(family.repo, ''), ',') FROM family JOIN task t ON t.id = family.ext) AS tasks,
       (SELECT count(*) || ':' || coalesce(max(r.id), 0) || ':' || coalesce(sum(r.outcome IS NULL), 0) || ':' || coalesce(max(coalesce(r.finished_at, r.started_at)), '') || ':' || coalesce(group_concat(r.phase), '')
          FROM run r WHERE r.task_ref IN (SELECT ref FROM family)) AS runs,
+      (SELECT coalesce(group_concat(c.task_ref || ':' || c.lease_id || ':' || c.lease_generation), '')
+         FROM claim c WHERE c.task_ref IN (SELECT ref FROM family) AND c.released_at IS NULL AND c.expires_at > ?4) AS leases,
       (SELECT count(*) || ':' || coalesce(max(d.id), 0) || ':' || coalesce(sum(d.state = 'answered'), 0) FROM decision d JOIN run r ON r.id = d.run WHERE r.task_ref IN (SELECT ref FROM family)) AS decisions,
       (SELECT coalesce(max(c.id), 0) FROM run_checkpoint c WHERE c.task_ref IN (SELECT ref FROM family)) AS progress,
       (SELECT coalesce(max(a.at), '') FROM run_activity a JOIN run r ON r.id = a.run WHERE r.task_ref IN (SELECT ref FROM family) AND r.outcome IS NULL) AS activity,
@@ -61,11 +70,11 @@ export function taskFingerprintParts(store: Store, root: string, now: Date, live
         FROM agent_now n WHERE n.task_ref IN (SELECT ref FROM family)) AS board,
       (SELECT coalesce(group_concat(w.heartbeat_at > ?2), '') FROM run r JOIN runner w ON w.name = r.runner WHERE r.task_ref IN (SELECT ref FROM family) AND r.outcome IS NULL) AS workers,
       (SELECT coalesce(max(l.id), 0) FROM action_ledger l WHERE l.task_id IN (SELECT ext FROM family)) AS ledger
-    WHERE EXISTS (SELECT 1 FROM family)`).get(root, new Date(now.getTime() - livenessMs).toISOString(), BUILT_IN) as Record<string, unknown> | undefined;
+    WHERE EXISTS (SELECT 1 FROM family)`).get(root, new Date(now.getTime() - livenessMs).toISOString(), BUILT_IN, now.toISOString()) as Record<string, unknown> | undefined;
   if (row === undefined) return null;
   return {
     at: shortHash(Object.values(row)),
-    structural: shortHash([row["tasks"], row["runs"], row["decisions"], row["progress"], row["ledger"]]),
+    structural: shortHash([row["tasks"], row["runs"], row["leases"], row["decisions"], row["progress"], row["ledger"]]),
     now: shortHash([row["activity"], row["board"], row["workers"]]),
   };
 }
@@ -90,42 +99,39 @@ export function decodeTaskParts(raw: string | null): TaskFingerprintParts | null
 export type LiveTaskNowWave = {
   taskId: string;
   rootId: string;
+  repo: string | null;
   runId: number;
   activityFor: (localLive: boolean) => RunActivity;
 };
 
 /** Build a memoized `task-now` delta wave for a task family's currently running build, if any.
- * Uses the exact `runActivityOf` projection and `localLive` separation as `server/task-views.ts`. */
+ * Uses the exact `taskFamilyOf` provenance, `currentLiveLease` liveness (`task-views.ts:370`),
+ * `runActivityOf` projection, and `localLive` separation as full task page reads. */
 export function liveTaskNowWave(store: Store, root: string, now: Date): LiveTaskNowWave | null {
-  const row = store.handle.prepare(`WITH RECURSIVE family(ref, ext, depth) AS (
-      SELECT id, external_id, 0 FROM task_ref WHERE backend = ?2 AND external_id = ?1
-      UNION
-      SELECT child.id, child.external_id, family.depth + 1 FROM family
-        JOIN task_ref child ON child.backend = ?2 AND child.revision_of = family.ext WHERE family.depth < 63
-    )
-    SELECT r.id, r.runner, r.role, r.started_at, r.finished_at, r.outcome, r.reason, r.handoff, f.ext AS task_id
-      FROM run r JOIN family f ON f.ref = r.task_ref
-      WHERE r.outcome IS NULL
-      ORDER BY r.id DESC LIMIT 1`).get(root, BUILT_IN) as Record<string, unknown> | undefined;
-  if (row === undefined) return null;
-  const runId = Number(row["id"]);
-  const taskId = String(row["task_id"]);
-  const run: Pick<Run, "id" | "runner" | "startedAt"> & Partial<Run> = {
-    id: runId,
-    runner: String(row["runner"]),
-    role: row["role"] as Run["role"],
-    startedAt: String(row["started_at"]),
-    finishedAt: row["finished_at"] == null ? null : String(row["finished_at"]),
-    outcome: (row["outcome"] ?? null) as Run["outcome"],
-    reason: row["reason"] == null ? null : String(row["reason"]),
-    handoff: row["handoff"] == null ? null : String(row["handoff"]),
-  };
+  const family = store.taskFamilyOf(root, null, true);
+  if (family === null || family.problem !== null || family.root.id !== root) return null;
+  const repo = family.root.repo;
+  if (family.versions.some(one => one.repo !== repo)) return null;
+  let picked: { taskId: string; run: Run } | null = null;
+  for (const version of family.versions) {
+    const liveLease = store.currentLiveLease(version.refId, now);
+    if (liveLease === null) continue;
+    for (const run of store.runsFor(version.refId)) {
+      if (run.outcome !== null || run.leaseId !== liveLease) continue;
+      if (picked !== null) return null;
+      picked = { taskId: version.id, run };
+    }
+  }
+  if (picked === null || picked.taskId !== family.current.id) return null;
+  if (machineChecked(store, picked.taskId)) return null;
+  const { taskId, run } = picked;
   let plain: RunActivity | null = null;
   let local: RunActivity | null = null;
   return {
     taskId,
     rootId: root,
-    runId,
+    repo,
+    runId: run.id,
     activityFor: (localLive: boolean) => {
       if (localLive) return local ??= runActivityOf(store, run, now, true);
       return plain ??= runActivityOf(store, run, now, false);

@@ -1847,6 +1847,8 @@ export type BrowserWorkspace = {
   /** What this person named their lead (Settings → Lead): the chat header and every lead message say it. */
   leadName?: string;
   refreshUrl: string; receipt: { request: string; received: boolean } | null;
+  /** Server workspace revision (`v1:<n>`) at or before every fact in this snapshot; compared against `/live` anchors. */
+  liveRevision?: string;
   projects: BrowserProject[]; crew: BrowserCrewItem[]; crewTruncated: boolean;
   /** The sidebar's project states; absent on a sensitive page. The summary room keeps them current. */
   projectStates?: BrowserProjectState[];
