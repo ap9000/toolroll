@@ -2995,8 +2995,12 @@ export class Store {
         if (mode === "wal") {
           if (options.walCheckpoint?.disabled === true) {
             // An external owner (`toolroll-engine`) owns checkpointing: turn off SQLite autocheckpoint and leave
-            // Node's batched checkpointer completely off.
+            // Node's batched checkpointer dormant (it never checkpoints while disabled), so a thread whose engine goes
+            // away can take checkpointing back (db-tuning.ts enableNodeBatchedCheckpoint; #649 item 2). Without one,
+            // re-enabling was a no-op and that thread's writes went unchecked.
             db.exec("PRAGMA wal_autocheckpoint = 0");
+            const pageSize = Number((db.prepare("PRAGMA page_size").get() as Record<string, unknown> | undefined)?.["page_size"] ?? 4096) || 4096;
+            checkpointer = new WalCheckpointer(db, this.cachedDatabaseFile, pageSize, options.walCheckpoint);
           } else {
             // Initialize the checkpointer BEFORE disabling SQLite autocheckpoint so an init failure can never leave
             // a standalone writer without either checkpoint mechanism.

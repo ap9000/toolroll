@@ -920,6 +920,32 @@ describe("batched WAL checkpointing", () => {
     }
   });
 
+  test("#649: a thread opened while the engine owned checkpointing takes it back when the engine goes", () => {
+    vi.useFakeTimers();
+    let nowMs = 0;
+    const file = tempDb();
+    openStore(file).close();
+    const events: WalCheckpointInfo[] = [];
+    const opened = openStoreNoMigrate(file, { walCheckpoint: { disabled: true, quietMs: 500, maxFrames: 25, maxAgeMs: 1_000, clock: () => nowMs, onCheckpoint: info => events.push(info) } });
+    if (!opened.ok) throw new Error(opened.message);
+    try {
+      const insert = opened.store.handle.prepare("INSERT INTO task (id, title, state, created_at, updated_at) VALUES (?, ?, 'queued', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')");
+      const payload = "g".repeat(4_000);
+      for (let i = 0; i < 20; i++) insert.run(`own-${i}`, `${i}:${payload}`);
+      nowMs += 10_000; vi.advanceTimersByTime(10_000);
+      expect(opened.store.walCheckpointerActive()).toBe(false);
+      expect(events).toEqual([]);
+      // The engine stopped: the thread re-enables Node's checkpointer (operate.ts) and its writes are checkpointed again.
+      enableNodeBatchedCheckpoint(opened.store.handle);
+      expect(opened.store.walCheckpointerActive()).toBe(true);
+      for (let i = 20; i < 60; i++) { insert.run(`own-${i}`, `${i}:${payload}`); nowMs += 10; vi.advanceTimersByTime(0); }
+      nowMs += 10_000; vi.advanceTimersByTime(10_000);
+      expect(events.length).toBeGreaterThan(0);
+    } finally {
+      opened.store.close();
+    }
+  });
+
   test("keeps the Node checkpointer completely off when an external owner (Rust engine) owns checkpointing", () => {
     vi.useFakeTimers();
     let nowMs = 0;
