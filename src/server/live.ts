@@ -723,7 +723,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
           }
           return scope.kind !== "project" || live.chatProjectOf([scope.key]) === scope.key;
         });
-        const readDelta = (expectedThread: number): ChatDeltaProjection | null => requestContext.run(
+        const readDelta = (expectedThread: number | null): ChatDeltaProjection | null => requestContext.run(
           { actor: who.name, csrf: "", returnTo: "/chat", ...(remotePrincipal === null ? {} : { tokenProjects: remotePrincipal.projects }) },
           () => {
             let currentWho: Who = who;
@@ -738,7 +738,11 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
             }
             if (principal === null || principal.ceilingDigest !== initial.ceilingDigest) return null;
             const thread = store.liveLeadThreadFor(who.name, scope);
-            if (thread === null || thread.id !== expectedThread || !principal.acceptsHistory(thread.ceilingDigest)) return null;
+            if (expectedThread === null) {
+              if (thread !== null) return null;
+            } else if (thread === null || thread.id !== expectedThread || !principal.acceptsHistory(thread.ceilingDigest)) {
+              return null;
+            }
             if (scope.kind === "task" && taskScopeRoot(room.task) !== scope.key) return null;
             if (scope.kind === "project" && live.chatProjectOf([scope.key]) !== scope.key) return null;
             return projectChatDelta(runtime, currentWho, principal, scope, expectedThread, clock());
@@ -760,13 +764,13 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
             }
           }
           // Project baseline at join so opening `turn` carries `{ cursor, version, sessionId, threadId }` (H2/M3)
-          // and `messageDigests` tracks every visible message from the start (M1: first delta never drops edited cards).
-          const initialProj = thread === null ? null : readDelta(thread.id);
+          // even before a task/project thread has its first message, and `messageDigests` tracks every visible message (M1).
+          const initialProj = readDelta(thread?.id ?? null);
           const viewer: ChatViewer = {
             name: who.name, room: name, connection, scope, valid, detach: null, order: 0, cursor, cursorKey,
             threadId: thread?.id ?? null,
             lastThreadFp: thread === null ? null : threadChatFingerprint(store, thread.id, who.name),
-            messageDigests: initialProj === null ? null : new Map(initialProj.messages.map(one => [one.id, messageDigest(one)])),
+            messageDigests: thread === null || initialProj === null ? null : new Map(initialProj.messages.map(one => [one.id, messageDigest(one)])),
             readDelta,
             leave: () => {
               viewer.detach?.(); chatViewers.delete(viewer); unregister(); unprove();
@@ -1076,7 +1080,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
       delta: {
         kind: "chat-message",
         sessionId: projected.sessionId,
-        threadId: projected.threadId,
+        threadId: thread.id,
         messages: changedMessages,
         messageIds: projected.messages.map(one => one.id),
         pendingTurnId: projected.pendingTurnId,

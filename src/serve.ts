@@ -2465,9 +2465,12 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           const job: SnapshotJob = { now: clock().toISOString(), chrome: { access, actor, projects, evidenceRoot: evidenceRoot ?? null },
             pages: result ? [{ access: { principal: "operator", repos: managedRepos(), includeUnplaced: false, viewer: actor },
               options: { limit: BROWSER_CREW_LIMIT, project, ...(evidenceRoot === undefined ? {} : { root: evidenceRoot }) } }] : pages };
-          return { facts, actor, access, projects, learn, result, job };
+          // Live refresh / recovery reads (`readWorkspace`, readPurpose === "poll") must receive the current
+          // revision rather than a 1-revision-lagged speculative snapshot that omits the write they are recovering from.
+          const exact = result || (facts?.workspaceRead === true && facts.readPurpose === "poll");
+          return { facts, actor, access, projects, learn, result, exact, job };
         });
-        const snapshot = await snapshots.take(prepared.job, prepared.result);
+        const snapshot = await snapshots.take(prepared.job, prepared.exact);
         if (snapshot !== null && prepared.facts !== undefined) {
           if (prepared.result) prepared.facts.resultChrome = { revision: snapshot.revision, expiresAt: snapshot.expiresAt };
           const held = prepared.facts.chromeReads ??= new Map();

@@ -592,7 +592,7 @@ export function threadChatFingerprint(store: Store, threadId: number, approver: 
 
 export type ChatDeltaProjection = {
   sessionId: number;
-  threadId: number;
+  threadId: number | null;
   messages: BrowserMessage[];
   pendingTurnId: number | null;
   version: string;
@@ -609,7 +609,7 @@ export function projectChatDelta(
   who: Who,
   principal: NonNullable<ReturnType<ServerRuntime["leadPrincipal"]>>,
   scope: LeadThreadScope,
-  threadId: number,
+  threadId: number | null,
   now: Date,
 ): ChatDeltaProjection | null {
   const chatProject = scope.kind === "project" ? scope.key : null;

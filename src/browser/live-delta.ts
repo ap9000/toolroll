@@ -504,7 +504,7 @@ export function createLiveDeltaController(host: LiveDeltaApplyHost) {
           const anchorVersion = data["version"];
           const anchorSession = data["sessionId"];
           if (chat.sessionId === 0) {
-            if (anchorSession !== 0 || anchorVersion !== null) triggerRefresh(true);
+            if (anchorSession !== 0 || (anchorVersion !== null && anchorVersion !== chat.version)) triggerRefresh(true);
             return;
           }
           if (typeof anchorVersion !== "string" || anchorVersion !== chat.version || anchorSession !== chat.sessionId) {
