@@ -5,11 +5,12 @@ import ToolrollSharedUI
 struct LiveThreadCard: View {
     let card: ThreadCard
     var offline = false
+    var stale = false
     let open: () -> Void
 
     var body: some View {
         Button(action: open) {
-            ThreadCardLabel(card: card, offline: offline).equatable()
+            ThreadCardLabel(card: card, offline: offline, stale: stale).equatable()
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
@@ -20,19 +21,22 @@ struct LiveThreadCard: View {
 private struct ThreadCardLabel: View, Equatable {
     let card: ThreadCard
     let offline: Bool
+    var stale = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 13) {
-                AgentFace(agent: card.face, status: offline ? .unknown : card.status)
+                AgentFace(agent: card.face, status: (offline || stale) ? .unknown : card.status)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(card.title).font(.headline).fixedSize(horizontal: false, vertical: true)
-                    Text(offline ? "\(card.agent) · Mac unreachable" : card.summary).font(.subheadline).foregroundStyle(.secondary)
+                    Text(offline ? "\(card.agent) · Mac unreachable" : (stale ? card.agent : card.summary))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right").font(.footnote.bold()).foregroundStyle(.tertiary).accessibilityHidden(true)
             }
-            if !offline {
+            if !offline && !stale {
                 ThreadActivity(card: card)
                 if !card.steps.isEmpty {
                     HStack(spacing: 4) {
@@ -138,8 +142,17 @@ struct ThreadsView: View {
         return groups
     }
 
+    private var isStale: Bool {
+        !app.isDemoMode && (app.isOffline || app.connection == .connecting || chat.directListStale)
+    }
+
+    private var snapshotUpdatedAt: Date? {
+        chat.threadSnapshotSavedAt ?? app.lastUpdated
+    }
+
     var body: some View {
         NavigationStack(path: Binding(get: { chat.threadPath }, set: { chat.setThreadPath($0) })) {
+            let items = groupedCards
             List {
                 Group {
                     if app.isTerminal {
@@ -150,14 +163,22 @@ struct ThreadsView: View {
                         } actions: {
                             Button("For you") { chat.selectTab(.work) }
                         }
-                    } else if app.isOffline {
+                    } else if app.isOffline && items.isEmpty {
                         ContentUnavailableView {
                             Label("Mac unreachable", systemImage: "wifi.slash")
                         } actions: {
                             Button("Try again") { Task { _ = await app.reconnect(quiet: false) } }
                         }
                     } else {
-                        if let problem = chat.directFailure ?? page.failure ?? page.value?.moreFailure {
+                        if isStale && !items.isEmpty {
+                            ThreadsStatusRow(
+                                offline: app.isOffline,
+                                connecting: app.connection == .connecting,
+                                updatedAt: snapshotUpdatedAt,
+                                onRetry: { Task { await reload() } }
+                            )
+                        }
+                        if !app.isOffline, let problem = chat.directFailure ?? page.failure ?? page.value?.moreFailure {
                             VStack(alignment: .leading) {
                                 Text(problem)
                                 Button("Try again") { Task { await reload() } }.frame(minHeight: 44)
@@ -166,20 +187,19 @@ struct ThreadsView: View {
                         if let project = app.workProject {
                             Button("Show tasks outside \(project.name)") { app.workProject = nil }.frame(minHeight: 44)
                         }
-                        let items = groupedCards
                         if items.isEmpty && page.value?.next == nil && page.failure == nil && chat.directFailure == nil {
                             if page.phase == .loaded && chat.directList != nil {
                                 ContentUnavailableView("No threads yet", systemImage: "bubble.left.and.bubble.right")
                             } else { ProgressView().frame(maxWidth: .infinity) }
                         }
                         ForEach(items[nil] ?? []) { card in
-                            LiveThreadCard(card: card) { open(card) }
+                            LiveThreadCard(card: card, stale: isStale) { open(card) }
                         }
                         ForEach(ThreadGroup.allCases, id: \.self) { group in
                             if let rows = items[group] {
                                 Section {
                                     ForEach(rows) { card in
-                                        LiveThreadCard(card: card) { open(card) }
+                                        LiveThreadCard(card: card, stale: isStale) { open(card) }
                                         .listRowInsets(EdgeInsets(top: 13, leading: 14, bottom: 13, trailing: 14))
                                     }
                                 } header: {
@@ -187,7 +207,7 @@ struct ThreadsView: View {
                                 }
                             }
                         }
-                        if page.value?.next != nil {
+                        if !app.isOffline, page.value?.next != nil {
                             Button("Load more") { Task { await app.loadMore(.all) } }.frame(minHeight: 44)
                         }
                     }
@@ -204,8 +224,12 @@ struct ThreadsView: View {
                 }
             }
             .refreshable { await reload() }
-            .task(id: "\(app.liveWorkTick)-\(chat.tab.rawValue)-\(app.refreshTick)-\(phase)-\(app.workProject?.id ?? "")") {
-                guard phase == .active, chat.tab == .threads, !app.isTerminal, !app.isOffline else { return }
+            .task(id: "\(app.liveWorkTick)-\(chat.tab.rawValue)-\(app.refreshTick)-\(phase)-\(app.workProject?.id ?? "")-\(app.connection == .connected)") {
+                guard phase == .active, chat.tab == .threads, !app.isTerminal else { return }
+                guard app.isDemoMode || app.connection == .connected else {
+                    if !app.isOffline { app.startBackgroundReconnect() }
+                    return
+                }
                 await app.loadInbox(.all, quiet: page.value != nil)
                 if !sidebar && !Task.isCancelled { await app.loadLiveFleet() }
             }
@@ -235,9 +259,58 @@ struct ThreadsView: View {
 
     private func reload() async {
         guard !app.isTerminal else { return }
+        if !app.isDemoMode && app.connection != .connected {
+            guard await app.reconnect(quiet: false) else { return }
+        }
         chat.reloadThreads += 1
-        await app.loadInbox(.all)
+        await app.loadInbox(.all, quiet: page.value != nil)
         await app.loadLiveFleet()
+        await chat.readDirectList()
+    }
+}
+
+/// Subtle, non-blocking indicator above cached threads while the relay reconnects or the Mac is asleep.
+private struct ThreadsStatusRow: View {
+    let offline: Bool
+    let connecting: Bool
+    let updatedAt: Date?
+    let onRetry: () -> Void
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 30)) { context in
+            HStack(spacing: 10) {
+                if connecting && !offline {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text("Updating…")
+                        .font(.footnote)
+                        .foregroundStyle(ToolrollTheme.muted)
+                } else {
+                    Image(systemName: offline ? "wifi.slash" : "clock")
+                        .font(.footnote)
+                        .foregroundStyle(ToolrollTheme.muted)
+                        .accessibilityHidden(true)
+                    Text(statusText(now: context.date))
+                        .font(.footnote)
+                        .foregroundStyle(ToolrollTheme.muted)
+                }
+                Spacer(minLength: 8)
+                if offline {
+                    Button("Retry", action: onRetry)
+                        .font(.footnote.weight(.medium))
+                        .buttonStyle(.borderless)
+                        .frame(minHeight: 44)
+                }
+            }
+            .frame(minHeight: 36)
+            .accessibilityElement(children: offline ? .contain : .combine)
+        }
+    }
+
+    private func statusText(now: Date) -> String {
+        let prefix = offline ? "Offline" : "Cached"
+        guard let updatedAt else { return prefix }
+        return "\(prefix) · Updated \(RelativeTime.ago(updatedAt, now: now))"
     }
 }
 

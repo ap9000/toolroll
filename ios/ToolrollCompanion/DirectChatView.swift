@@ -12,6 +12,8 @@ struct DirectChatView: View {
     let scope: String?
     @Environment(\.scenePhase) private var phase
     @State private var snapshot: DirectSnapshot?
+    @State private var isCachedSnapshot = false
+    @State private var cachedSavedAt: Date?
     @State private var readError: String?
     @State private var writeError: String?
     @State private var busy = false
@@ -25,6 +27,18 @@ struct DirectChatView: View {
     @State private var sentTick = 0
     @State private var changes = false
     @State private var visible = false
+
+    init(app: CompanionAppState, chat: LeadChatModel, id: String, scope: String?) {
+        self.app = app
+        self.chat = chat
+        self.id = id
+        self.scope = scope
+        if !app.isDemoMode, app.chatScope == scope, let cached = chat.cachedDirectSnapshot(for: id) {
+            _snapshot = State(initialValue: cached.snapshot)
+            _cachedSavedAt = State(initialValue: cached.savedAt)
+            _isCachedSnapshot = State(initialValue: true)
+        }
+    }
 
     private var active: Bool { visible && !changes && phase == .active && app.chatScope == scope && (chat.tab == .threads || (!chat.usesTabs && chat.tab == .lead)) }
 
@@ -69,7 +83,7 @@ struct DirectChatView: View {
                 ToolbarItem(placement: .principal) {
                     VStack(spacing: 0) {
                         Text(info.title).font(.headline)
-                        Text("\(info.agent) · \(info.project)").font(.caption).foregroundStyle(ToolrollTheme.muted)
+                        Text(subtitle(for: info)).font(.caption).foregroundStyle(ToolrollTheme.muted)
                     }.lineLimit(1)
                 }
             }
@@ -93,6 +107,7 @@ struct DirectChatView: View {
                     chat: chat,
                     id: id,
                     snapshot: snapshot,
+                    cachedSavedAt: cachedSavedAt,
                     readError: readError,
                     writeError: writeError,
                     busy: busy,
@@ -106,6 +121,11 @@ struct DirectChatView: View {
         .navigationDestination(isPresented: $changes) { DirectChanges(app: app, id: id, scope: scope) }
         .onAppear {
             visible = true
+            hydrateCachedIfNeeded()
+            if let snapshot { prewarmMarkdown(for: snapshot) }
+            if !app.isDemoMode, app.connection != .connected, !app.isOffline {
+                app.startBackgroundReconnect()
+            }
             Self.signposter.emitEvent("DirectThreadOpen")
         }
         .onDisappear {
@@ -114,27 +134,48 @@ struct DirectChatView: View {
             prewarmTask?.cancel()
             prewarmTask = nil
         }
-        .task(id: active && !app.isOffline ? "\(revision)-\(app.liveThreadsTick)-\(app.refreshTick)-\(app.pushesThreads)" : nil) {
-            guard active && !app.isOffline else { return }
+        .task(id: active && (app.isDemoMode || app.connection == .connected) ? "\(revision)-\(app.liveThreadsTick)-\(app.refreshTick)-\(app.pushesThreads)" : nil) {
+            guard active, app.isDemoMode || app.connection == .connected else { return }
             do {
                 try await DirectChat.follow(pushed: app.pushesThreads, visible: { active }, read: { version in
-                    let tag = version ?? (app.pushesThreads ? snapshot?.version : nil)
+                    let liveVersion = isCachedSnapshot ? nil : snapshot?.version
+                    let tag = version ?? (app.pushesThreads ? liveVersion : nil)
                     let read = try await app.chatFetch(scope: scope) { [id] in try await $0.directRead(id, version: tag) }
                     if active && !Task.isCancelled { readError = nil }
                     return read
                 }, update: { next in
                     snapshot = next
+                    isCachedSnapshot = false
+                    cachedSavedAt = Date()
                     readError = nil
+                    chat.recordDirectSnapshot(next)
                     prewarmMarkdown(for: next)
                 })
             } catch {
                 guard active, !Task.isCancelled else { return }
                 if let rpc = error as? CompanionRPCError, ["not_found", "not_allowed", "not_approver", "standing_revoked"].contains(rpc.code) {
                     snapshot = nil
+                    isCachedSnapshot = false
+                    chat.forgetDirectThread(id)
                 }
-                readError = loadFailureMessage(error)
+                if snapshot == nil || !app.isOffline {
+                    readError = loadFailureMessage(error)
+                }
             }
         }
+    }
+
+    private func subtitle(for info: DirectChatSummary) -> String {
+        if isCachedSnapshot && !app.isOffline { return "\(info.agent) · Updating…" }
+        return info.project.isEmpty ? info.agent : "\(info.agent) · \(info.project)"
+    }
+
+    private func hydrateCachedIfNeeded() {
+        guard snapshot == nil, !app.isDemoMode, app.chatScope == scope,
+              let cached = chat.cachedDirectSnapshot(for: id) else { return }
+        snapshot = cached.snapshot
+        cachedSavedAt = cached.savedAt
+        isCachedSnapshot = true
     }
 
     private func rowItems(for value: DirectSnapshot) -> [DirectRowItem] {
@@ -286,7 +327,12 @@ struct DirectChatView: View {
                     }
                 }
             }
-            .refreshable { revision += 1 }
+            .refreshable {
+                if !app.isDemoMode && app.connection != .connected {
+                    _ = await app.reconnect(quiet: false)
+                }
+                revision += 1
+            }
         }
     }
 
@@ -327,6 +373,7 @@ private struct DirectComposerDock: View {
     let chat: LeadChatModel
     let id: String
     let snapshot: DirectSnapshot
+    let cachedSavedAt: Date?
     let readError: String?
     let writeError: String?
     let busy: Bool
@@ -340,8 +387,18 @@ private struct DirectComposerDock: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             if app.isOffline {
-                Text("Mac unreachable. Your draft is saved.")
-                Button("Try again") { Task { _ = await app.reconnect(quiet: false) } }.buttonStyle(ThemeButtonStyle(.secondary))
+                TimelineView(.periodic(from: .now, by: 30)) { context in
+                    HStack(spacing: 8) {
+                        Image(systemName: "wifi.slash")
+                            .foregroundStyle(ToolrollTheme.muted)
+                            .accessibilityHidden(true)
+                        Text(offlineText(now: context.date))
+                            .foregroundStyle(ToolrollTheme.muted)
+                        Spacer(minLength: 0)
+                        Button("Retry") { Task { _ = await app.reconnect(quiet: false) } }
+                            .buttonStyle(ThemeButtonStyle(.secondary))
+                    }
+                }
             } else if let readError {
                 HStack {
                     Text(readError)
@@ -359,6 +416,12 @@ private struct DirectComposerDock: View {
         }
         .font(.footnote)
         .composerDock()
+    }
+
+    private func offlineText(now: Date) -> String {
+        if !draft.isEmpty { return "Offline · Draft not sent" }
+        guard let cachedSavedAt else { return "Offline" }
+        return "Offline · Updated \(RelativeTime.ago(cachedSavedAt, now: now))"
     }
 }
 

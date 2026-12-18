@@ -97,7 +97,7 @@ struct ThreadUpdates: ViewModifier {
     }
 
     private var available: Bool {
-        phase == .active && !appState.isOffline && !appState.isTerminal
+        phase == .active && (appState.isDemoMode || appState.connection == .connected) && !appState.isTerminal
     }
 
     private var leadTaskTicket: String? {
@@ -246,7 +246,9 @@ struct LeadChatView: View {
     @State private var queueOrder: [Int] = []
     @State private var queueText: [Int: String] = [:]
     @State private var path: [Route] = []
-    private var supportsDirect: Bool { appState.macFeatures?.contains(DirectChat.feature) == true }
+    private var supportsDirect: Bool {
+        appState.macFeatures?.contains(DirectChat.feature) == true || !(chat.directList?.isEmpty ?? true)
+    }
     @State private var diffOptions: [DiffRoute] = []
     @State private var showingFiles = false
     @State private var missingDiff = false
@@ -813,7 +815,9 @@ struct LeadChatView: View {
         // With several Macs, the title names the one this conversation (and anything typed or sent here) belongs to.
         let mac = appState.hasSeveralMacs ? appState.workspaceLabel : nil
         // The banner under the title says how old the saved copy is; the title says why once.
-        if chat.stale || appState.isOffline { return "Can't reach \(mac ?? "your Mac")" }
+        if appState.isOffline { return "Can't reach \(mac ?? "your Mac")" }
+        if appState.connection == .connecting && chat.stale { return mac.map { "\($0) · Updating…" } ?? "Updating…" }
+        if chat.stale { return "Can't reach \(mac ?? "your Mac")" }
         if case .project = chat.thread { return mac.map { "\($0) · Project conversation" } ?? "Project conversation" }
         if case .task = chat.thread { return mac.map { "\($0) · This task's conversation" } ?? "This task's conversation" }
         if case .past = chat.thread, chat.threadTitle != "Earlier conversation" { return mac.map { "\($0) · Earlier conversation" } ?? "Earlier conversation" }
@@ -865,12 +869,12 @@ struct LeadChatView: View {
             }
         case .failed(let message) where chat.chat == nil:
             EmptyChatState(symbol: "exclamationmark.bubble", title: "Couldn't open this conversation", message: message) {
-                Button("Try again") { Task { await chat.refresh() } }
+                Button("Try again") { Task { await chat.manualRefresh() } }
                     .buttonStyle(OutlineButtonStyle(compact: true))
                     .frame(maxWidth: 200)
             }
         case .idle where chat.chat == nil, .loading where chat.chat == nil:
-            if appState.isOffline || (!appState.isDemoMode && appState.connection != .connected && chat.phase == .idle) {
+            if appState.isOffline {
                 EmptyChatState(symbol: "wifi.slash", title: "Can't reach your Mac",
                                message: "The conversation shows here once your Mac is back. You can write a draft now.")
             } else {
@@ -888,7 +892,7 @@ struct LeadChatView: View {
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 18) {
-                    if chat.stale {
+                    if chat.stale && appState.connection != .connecting {
                         StaleDataBanner(lastUpdated: chat.savedAt)
                     }
                     if chat.chat?.earlier == true {
@@ -989,7 +993,7 @@ struct LeadChatView: View {
                 CardApprovalSheet(pending: pending, onConfirm: { chat.confirmPendingApproval() }, onCancel: { chat.cancelPendingApproval() })
             }
             .scrollDismissesKeyboard(.interactively)
-            .refreshable { await chat.refresh() }
+            .refreshable { await chat.manualRefresh() }
             .overlay(alignment: .bottom) {
                 if !scrollFollow.followingBottom && !items.isEmpty {
                     JumpToLatestButton(newReply: scrollFollow.newReply) { scroll(proxy) }
