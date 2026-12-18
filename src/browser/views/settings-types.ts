@@ -35,7 +35,6 @@ export type SettingsFieldSpec =
       type?: "text" | "number" | "email" | "url";
       value?: string;
       placeholder?: string;
-      maxLength?: number;
       required?: boolean;
       pattern?: string;
       spellCheck?: boolean;

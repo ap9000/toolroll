@@ -19,6 +19,7 @@ Sign in to the web console with a passkey.
 
 ### Fixed
 - The sign-in page's footer is in the app's font.
+- Settings pages: opened panels and save rows no longer sit on white strips with text touching the edges.
 
 ## 0.9.203 — 2026-12-18
 

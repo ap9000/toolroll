@@ -3,7 +3,7 @@
 import React, { useContext, useState } from "react";
 import { KButton, KDisclose, KFormRow, KInput, KNote, KSettingsShell } from "../ui/kit/index.js";
 import { keyed } from "../mutation-key.js";
-import { KSettingsRecord, KSettingsSection, SettingsAnswer, SettingsSectionForm } from "./settings-form.js";
+import { HiddenPostForm, KSettingsRecord, KSettingsSection, SettingsAnswer, SettingsSectionForm } from "./settings-form.js";
 import { FormToken } from "../ui/index.js";
 import type { PasskeysViewData } from "./settings-types.js";
 
@@ -77,10 +77,13 @@ export function PasskeysView({ data, said, problem }: { data: PasskeysViewData; 
           return (
             <KSettingsRecord key={one.id} data-passkey={slug} title={one.label} sub={`Works at ${one.host} · added ${one.added}`} when={one.used === null ? "Never used" : `Last used ${one.used}`}>
               <KDisclose summary="Rename or remove">
-                <SettingsSectionForm form={{ id: `rename-${slug}`, action: "/settings/passkeys/rename", hidden: { credential: one.id }, save: { label: "Rename", variant: "tinted" },
-                  fields: [{ kind: "input", name: "label", label: "Name", value: one.label, maxLength: NAME_MAX, required: true, autoComplete: "off" }] }} />
-                <SettingsSectionForm form={{ id: `remove-${slug}`, proof: "passkey-remove", action: "/settings/passkeys/remove", native: true, hidden: { credential: one.id },
-                  save: { label: "Remove", variant: "danger" }, confirm: `Remove ${one.label}`, note: "Removing it signs out every browser that signed in with it.", fields: [] }} />
+                <HiddenPostForm className="k-sform" id={`rename-${slug}`} action="/settings/passkeys/rename" hiddenFields={{ credential: one.id }}>
+                  <KFormRow label="Name"><KInput name="label" aria-label="Name" maxLength={NAME_MAX} required defaultValue={one.label} autoComplete="off" /></KFormRow>
+                  <div className="k-ssave"><span className="k-ssave-said" /><KButton type="submit" variant="tinted" label="Rename" /></div>
+                </HiddenPostForm>
+                <KSettingsRecord title="Remove this passkey" sub="Signs out every browser that signed in with it." action={
+                  <SettingsSectionForm form={{ id: `remove-${slug}`, proof: "passkey-remove", action: "/settings/passkeys/remove", native: true, hidden: { credential: one.id },
+                    save: { label: "Remove", variant: "danger" }, confirm: `Remove ${one.label}`, fields: [] }} />} />
               </KDisclose>
             </KSettingsRecord>
           );
