@@ -213,7 +213,7 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .card { background: var(--so-paper); color: var(--so-ink); }
 .so-workspace :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .button-link { color: var(--so-on-accent); }
 :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"], [type="submit"], [type="button"], [type="hidden"]), textarea, select) { color: var(--so-ink); background-color: var(--so-field); border-color: var(--so-field-line); }
-:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(input, textarea)::placeholder { color: var(--so-muted); }
+:is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) :where(input, textarea)::placeholder { color: var(--so-placeholder); }
 :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .result-you-check { display: flex; flex-wrap: wrap; align-items: center; gap: 10px var(--so-space-md); margin: var(--so-space-md) 0; padding: 10px var(--so-space-md); border-radius: var(--so-radius-md); background: var(--so-raised); color: var(--so-ink); font-size: 13px; }
 :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .result-you-check ul { flex: 1 1 14rem; min-width: 0; margin: 0; padding: 0; list-style: none; }
 :is(.so-native-region, .so-task-fold, .so-task-plan, .so-task-approval, .so-task-cancel, .so-result-view, .so-result-request, .so-result-intent, .so-thread-card, .so-thread-mine, .so-thread-theirs, .lc-body, .lc-bubble) .result-you-check li + li { margin-top: var(--so-space-xs); }
@@ -758,7 +758,7 @@ html[data-mobile-keyboard] { --safe-bottom: 0px; }
 .diff-steer-row:focus-within { outline: 2px solid var(--so-ring); outline-offset: 2px; box-shadow: 0 0 0 3px var(--so-signal-soft); }
 .diff-steer textarea { flex: 1; min-width: 0; height: 22px; max-height: 88px; resize: none; overflow-y: auto; border: 0; outline: 0; padding: 1px 0; background: transparent; font: 400 13px/20px var(--so-font-sans); color: var(--so-ink); box-shadow: none; }
 .diff-steer textarea:focus-visible { outline: 0; box-shadow: none; }
-.diff-steer textarea::placeholder { color: var(--so-muted); }
+.diff-steer textarea::placeholder { color: var(--so-placeholder); }
 .diff-steer-send { flex: none; width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; padding: 0; border: 0; border-radius: 50%; background: var(--so-signal); color: var(--so-on-signal); cursor: pointer; }
 .diff-steer-send:disabled { background-color: var(--so-soft); color: var(--so-muted); cursor: default; }
 .diff-steer-send:focus-visible { outline: 2px solid var(--so-ring); outline-offset: 2px; }
@@ -1042,7 +1042,8 @@ details.result-request-open > summary::marker { content: ""; }
 .kbd-help kbd { font-family: var(--so-font-mono); font-size: .75rem; background: var(--tr-surface-raised); border-radius: .3rem; padding: .05rem .35rem; }
 @media (max-width: 760px) { .kbd-help { top: auto; bottom: 0; left: 0; right: 0; transform: none; width: auto; border-radius: 10px 10px 0 0; padding-bottom: calc(1rem + env(safe-area-inset-bottom, 0rem)); } }
 
-/* Opaque work surfaces only. The window and its controls keep their system colors. */
+/* Opaque work surfaces take the theme's content color. The window, cards, text and borders take its derived colors
+   through the --tr and --so tokens (themes.css); controls keep their system tint rules. */
 :root:not([data-theme="system"])[data-theme] :is(.so-conversation,.so-thread,.approval-editor textarea,textarea[name="plan-document"],.recipe-editor textarea,.fl-canvas .fl-vp,.so-ba-lightbox-canvas,.so-workspace pre) {
   background-color: var(--tr-surface-content);
 }
