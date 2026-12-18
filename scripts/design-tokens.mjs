@@ -31,9 +31,12 @@ function luminance(color) {
   const [r,g,b] = rgb(color).map(v => v / 255).map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
   return 0.2126*r + 0.7152*g + 0.0722*b;
 }
-function requireAA(label, text, background) {
+function contrast(text, background) {
   const a = luminance(text), b = luminance(background);
-  const ratio = (Math.max(a,b) + 0.05) / (Math.min(a,b) + 0.05);
+  return (Math.max(a,b) + 0.05) / (Math.min(a,b) + 0.05);
+}
+function requireAA(label, text, background) {
+  const ratio = contrast(text, background);
   if (ratio < 4.5) throw new Error(`${label} contrast ${ratio.toFixed(2)}:1 on ${background} is below 4.5:1`);
 }
 function composite(color, background) {
@@ -67,6 +70,33 @@ export function derivedSurfaces(colors, mode) {
   };
 }
 const derivedSurfaceKeys = ["surface.window", "surface.cell", "surface.raised", "surface.field"];
+// The rest of a named palette's chrome on the web: its own foreground for text (each theme's terminal.foreground, a tinted
+// near-black or near-white) and a separator drawn from that text over the card, so a theme repaints the window, the
+// cards, the text and the borders, not just the accent (the theme journey in scripts/app-e2e.mjs holds it to that).
+export function derivedChrome(colors, mode) {
+  const surfaces = derivedSurfaces(colors, mode);
+  const text = colors["terminal.foreground"];
+  return {
+    ...surfaces, "text.primary": text,
+    // Secondary text: the theme's text eased toward its raised fill, readable (AA) on every surface it sits on, and a
+    // clear step below the text.
+    "text.muted": mixHex(text, surfaces["surface.raised"], mode === "dark" ? 0.34 : 0.26),
+    // Placeholders sit on the translucent field and composer fills, so they ease less: AA there too.
+    "text.placeholder": mixHex(text, surfaces["surface.raised"], mode === "dark" ? 0.14 : 0.18),
+    "separator": mixHex(surfaces["surface.cell"], text, mode === "dark" ? 0.2 : 0.24),
+  };
+}
+// Where each derived role lands in the web's two layers (--tr, and the older --so names most pages still read).
+const webChrome = {
+  "surface.window": ["--tr-surface-window", "--so-ground"],
+  "surface.cell": ["--tr-surface-cell", "--so-paper", "--so-nav-current"],
+  "surface.raised": ["--tr-surface-raised", "--so-raised"],
+  "surface.field": ["--tr-surface-field", "--so-soft"],
+  "text.primary": ["--tr-text-primary", "--so-ink", "--so-nav-current-ink"],
+  "text.muted": ["--so-muted"],
+  "text.placeholder": ["--so-placeholder"],
+  "separator": ["--tr-separator", "--so-line"],
+};
 
 export function checkContrast(source) {
   for (const mode of variants) {
@@ -95,6 +125,26 @@ function checkTheme(name, mode, colors) {
   requireAA(name + " button", tokens.colors["tint.onAction"].web[mode], action);
   if (name !== "System") {
     const surfaces = derivedSurfaces(colors, mode);
+    const chrome = derivedChrome(colors, mode);
+    for (const key of [...derivedSurfaceKeys, "surface.content"]) {
+      const bg = key === "surface.content" ? colors[key] : surfaces[key];
+      requireAA(`${name} ${mode} themed text on ${key}`, chrome["text.primary"], bg);
+      requireAA(`${name} ${mode} muted text on ${key}`, chrome["text.muted"], bg);
+    }
+    // Placeholders sit in fields and the composer, whose fill is translucent (webCompatibility.composer, the same as
+    // field) and is stacked twice in Lead chat; focus lifts it a further 3% toward the text (kit.css
+    // .k-composer:focus-within). AA on every one of those.
+    const fill = tokens.webCompatibility.composer[mode === "dark" ? 1 : 0];
+    for (const key of [...derivedSurfaceKeys, "surface.content"]) {
+      const once = composite(fill, key === "surface.content" ? colors[key] : surfaces[key]), twice = composite(fill, once);
+      for (const [where, bg] of [["composer", once], ["stacked composer", twice], ["focused composer", mixHex(twice, chrome["text.primary"], 0.03)]]) {
+        requireAA(`${name} ${mode} placeholder on a ${where} over ${key}`, chrome["text.placeholder"], bg);
+      }
+    }
+    // A border you can see: the separator stands apart from every surface it can be drawn on (1.3:1 or more).
+    for (const key of derivedSurfaceKeys) {
+      if (contrast(chrome.separator, surfaces[key]) < 1.3) throw new Error(`${name} ${mode} separator vanishes on ${key}`);
+    }
     for (const key of derivedSurfaceKeys) {
       const bg = surfaces[key];
       for (const fg of ["text.primary", "text.secondary"]) requireAA(`${name} ${mode} ${fg} on ${key}`, tokens.colors[fg].web[mode], bg);
@@ -223,6 +273,8 @@ function web(themes) {
       if (Array.isArray(day[key])) day[key].forEach((v,i) => put(kebab(key)+"-"+i,v,night[key][i]));
       else if (key !== "tint") put(kebab(key),day[key],night[key]);
     }
+    const lightChrome = derivedChrome(day, "light"), darkChrome = derivedChrome(night, "dark");
+    for (const [role, names] of Object.entries(webChrome)) for (const name of names) vars[name] = `light-dark(${lightChrome[role]}, ${darkChrome[role]})`;
     const selector = `[data-theme="${id}"]`;
     palettes.push(block(selector, vars), block(selector+':not([data-accent="system"])', {
       "--tr-tint": `light-dark(${day.tint}, ${night.tint})`, "--tr-tint-action":"var(--tr-tint)",

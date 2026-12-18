@@ -9,7 +9,7 @@ html { -webkit-tap-highlight-color: transparent; }
 a, button, summary, [role=button], [role=tab] { touch-action: manipulation; }
 button, [role=button], [role=tab] { -webkit-user-select: none; user-select: none; }
 ::selection { background: var(--so-selection); color: var(--so-ink); }
-::placeholder { color: var(--so-muted); }
+::placeholder { color: var(--so-placeholder); }
 body { margin: 0; color: var(--so-ink); background: var(--so-ground); caret-color: var(--so-signal); font: 400 0.875rem/1.5 var(--font-sans); font-feature-settings: "ss01" 0; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
 :focus-visible { outline: 2px solid var(--so-ring); outline-offset: 2px; }
 * { scrollbar-width: thin; scrollbar-color: var(--so-line) transparent; }
@@ -37,7 +37,7 @@ label { display: block; font-size: 0.8125rem; font-weight: 500; margin: .75rem 0
 :where(input[type=text], input[type=password], input[type=number], input[type=url], input[type=email], input[type=search], input[type=time], input:not([type]), textarea, select) { width: 100%; margin: .35rem 0 0; padding: .5rem .75rem; color: var(--so-ink); background-color: var(--so-field); min-height: 2.25rem; border: 1px solid transparent; border-radius: var(--so-radius-sheet); box-shadow: none; transition: background-color .12s; }
 :where(textarea) { resize: none; field-sizing: content; min-height: 4.75rem; max-height: 22rem; overflow-y: auto; line-height: 1.5; }
 :where(select:not([multiple])) { appearance: none; -webkit-appearance: none; padding-right: 2.1rem; cursor: pointer; background-image: linear-gradient(45deg, transparent 50%, var(--so-muted) 50%), linear-gradient(135deg, var(--so-muted) 50%, transparent 50%); background-position: calc(100% - 17px) 52%, calc(100% - 12px) 52%; background-size: 5px 5px, 5px 5px; background-repeat: no-repeat; }
-:where(input, textarea, select)::placeholder { color: var(--so-muted); opacity: 1; }
+:where(input, textarea, select)::placeholder { color: var(--so-placeholder); opacity: 1; }
 input[type=text], input[type=password], input[type=number], input[type=url], input[type=email], input[type=search], input[type=time], textarea, select { font: 400 0.875rem/1.4 var(--font-sans); }
 @media (hover: hover) and (pointer: fine) {
   :where(input[type=text], input[type=password], input[type=number], input[type=url], input[type=email], input[type=search], input[type=time], input:not([type]), textarea, select):hover { background-color: color-mix(in srgb, var(--so-field) 94%, var(--so-ink)); }

@@ -68,6 +68,27 @@ test("built-ins resolve both schemes, including a paired variant, and keep chrom
   }
 });
 
+test("on the web every named theme repaints the window, cards, text, muted text and borders in both layers; System leaves them be", async () => {
+  const { loadThemes, derivedChrome } = await import("../scripts/design-tokens.mjs");
+  const { paletteCSS } = await import("./design/palettes.js");
+  expect(paletteCSS["system"]).toBe("");
+  const roles: Record<string, string[]> = {
+    "surface.window": ["--tr-surface-window", "--so-ground"], "surface.cell": ["--tr-surface-cell", "--so-paper", "--so-nav-current"],
+    "surface.raised": ["--tr-surface-raised", "--so-raised"], "surface.field": ["--tr-surface-field", "--so-soft"],
+    "text.primary": ["--tr-text-primary", "--so-ink", "--so-nav-current-ink"], "text.muted": ["--so-muted"], "text.placeholder": ["--so-placeholder"], "separator": ["--tr-separator", "--so-line"],
+  };
+  for (const theme of loadThemes().slice(1)) {
+    const css = paletteCSS[theme.id]!;
+    const day: Record<string, string> = derivedChrome(theme.light, "light"), night: Record<string, string> = derivedChrome(theme.dark, "dark");
+    for (const [role, names] of Object.entries(roles)) {
+      for (const name of names) expect(css, `${theme.id} ${name}`).toContain(`${name}: light-dark(${day[role]}, ${night[role]});`);
+    }
+    // The text is the theme's own foreground, never the shared one.
+    expect(day["text.primary"]).toBe(theme.light["terminal.foreground"]);
+    expect(night["text.primary"]).toBe(theme.dark["terminal.foreground"]);
+  }
+});
+
 test("theme validation rejects chrome, incomplete palettes, broken pairs and low contrast", async () => {
   const { loadThemes } = await import("../scripts/design-tokens.mjs");
   const sample = JSON.parse(readFileSync(new URL("design/themes/salt-air.json", root), "utf8"));

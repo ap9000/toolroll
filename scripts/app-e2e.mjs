@@ -39,7 +39,7 @@ const savedLoginOf = state => existsSync(join(state, ".toolroll-secrets", "up-lo
  * real-model is scripted: it tests Toolroll's own behaviour with the model scripted. */
 const GROUPS = {
   watch: { journeys: 6, about: "Follow the current step and plan on a running build" },
-  console: { journeys: 16, about: "Sign-in and its hardening, sessions and tokens, approval rules and audit, monitoring, spend, the command line, putting old tasks away, projects and their network, knowledge, skills, tools, models, old routine links" },
+  console: { journeys: 17, about: "Sign-in and its hardening, sessions and tokens, approval rules and audit, monitoring, spend, the command line, putting old tasks away, projects and their network, knowledge, skills, tools, models, old routine links, every theme in light and dark" },
   pages: { journeys: 11, about: "Every main page on desktop and phone, settings, search, pages changing in place, a task with a question opened and answered in place and its result reviewed in place, identity provider, the demo and its scripted lead, the release approval sheet, a running release check, signing out" },
   task: { journeys: 5, about: "A task from an idea to an accepted result, then sent back twice; the same by keyboard alone" },
   builds: { journeys: 1, real: 1, about: "A build that asks a question" },
@@ -1599,6 +1599,112 @@ await journey("console", SCRIPTED, "Models: Check now reads the live model lists
 });
 
 // ------------------------------------------------------------------ old routine links, settings, search, signing out
+
+// Every named theme (design/themes/*.json) in light and dark repaints the window, the cards, the text and the borders,
+// not just the accent: each role's element on a real page, and its token in both the --tr and the --so layer, must read
+// differently from System in the same scheme. 0.9.183's themes changed little more than the accent on the web unnoticed.
+await journey("console", SCRIPTED, "Themes: each theme repaints the window, cards, text and borders in light and dark, not just the accent", [], async () => {
+  // The themes and the colors each must paint come from the generator itself (scripts/design-tokens.mjs), not a copy.
+  const { loadThemes, derivedChrome } = await import("./design-tokens.mjs");
+  const files = readdirSync(new URL("../design/themes/", import.meta.url)).filter(file => file.endsWith(".json"));
+  const themes = loadThemes().filter(one => one.id !== "system");
+  if (files.length !== 6 || themes.length !== 6) throw new Error(`expected the 6 themes in design/themes, found ${files.length} files and ${themes.length} themes`);
+  await watchHydration(page);
+  await page.goto(`${base}/settings/general#appearance`);
+  await untilHydrated(page);
+  const option = (group, name) => page.getByRole("group", { name: group, exact: true }).getByRole("button", { name, exact: true });
+  const theme = name => page.getByRole("radiogroup", { name: "Theme" }).getByRole("radio", { name, exact: true });
+  const choose = async control => {
+    const [saved] = await Promise.all([
+      page.waitForResponse(r => new URL(r.url()).pathname === "/settings/appearance" && r.request().method() === "POST"),
+      control.click(),
+    ]);
+    if (!saved.ok() || !(await saved.json()).saved) throw new Error("Appearance didn't save");
+  };
+  // Each role: the derived color it must show, the element a person sees it on, and the tokens that paint it in both layers.
+  const ROLES = {
+    window: { color: "surface.window", element: [".so-rail", "background-color"], tokens: ["--tr-surface-window", "--so-ground"] },
+    card: { color: "surface.cell", element: [".so-main-column", "background-color"], tokens: ["--tr-surface-cell", "--so-paper"] },
+    text: { color: "text.primary", element: [".so-workspace", "color"], tokens: ["--tr-text-primary", "--so-ink"] },
+    border: { color: "separator", element: [".k-tb", "border-bottom-color"], tokens: ["--tr-separator", "--so-line"] },
+  };
+  const rgb = hex => { const n = parseInt(hex.slice(1, 7), 16); return `rgb(${n >> 16}, ${(n >> 8) & 255}, ${n & 255})`; };
+  // Settings is the same page whatever the world holds (Work and Chat change frame once there is work), freshly loaded. Every token is resolved to the
+  // color it paints (a probe element resolves light-dark() for the page's scheme); an unset token resolves to nothing.
+  const sample = async () => {
+    await gotoSettled(page, `${base}/settings/general`);
+    return page.evaluate(roles => {
+      // The probe's parent has a colour no theme uses: a token that isn't a colour makes the probe inherit it, never a
+      // colour that happens to match.
+      const holder = document.createElement("div"), probe = document.createElement("div");
+      holder.style.color = "rgb(1, 2, 3)";
+      holder.append(probe);
+      document.body.append(holder);
+      const resolve = name => {
+        if (getComputedStyle(document.documentElement).getPropertyValue(name).trim() === "") return "unset";
+        probe.style.color = `var(${name})`;
+        const got = getComputedStyle(probe).color;
+        return got === "rgb(1, 2, 3)" ? `not a color (${getComputedStyle(document.documentElement).getPropertyValue(name).trim()})` : got;
+      };
+      // Seen: displayed, not hidden or transparent, and for a border, drawn (a width and a style).
+      const unseen = (el, prop) => {
+        const style = getComputedStyle(el), box = el.getBoundingClientRect();
+        if (box.width === 0 || box.height === 0 || style.display === "none" || style.visibility !== "visible" || Number(style.opacity) === 0) return "hidden";
+        if (prop.startsWith("border-bottom") && (parseFloat(style.borderBottomWidth) === 0 || style.borderBottomStyle === "none")) return "no border drawn";
+        return null;
+      };
+      const read = Object.fromEntries(Object.entries(roles).map(([role, { element: [selector, prop], tokens }]) => {
+        const el = document.querySelector(selector);
+        const why = el && unseen(el, prop);
+        return [role, {
+          element: !el ? `no ${selector}` : why ? `${why}: ${selector}` : getComputedStyle(el).getPropertyValue(prop),
+          ...Object.fromEntries(tokens.map(name => [name, resolve(name)])),
+        }];
+      }));
+      holder.remove();
+      return { look: [document.documentElement.dataset.theme, document.documentElement.dataset.scheme], read };
+    }, ROLES);
+  };
+  const failed = [], seen = {};
+  for (const scheme of ["Light", "Dark"]) {
+    const mode = scheme.toLowerCase();
+    await page.goto(`${base}/settings/general#appearance`);
+    await untilHydrated(page);
+    await choose(option("Color scheme", scheme));
+    await choose(theme("System"));
+    const system = await sample();
+    await shot(`theme-system-${mode}`);
+    if (system.look.join("/") !== `system/${mode}`) throw new Error(`Work shows ${system.look.join("/")} after choosing System in ${scheme}`);
+    for (const [role, values] of Object.entries(system.read)) for (const [probe, value] of Object.entries(values)) {
+      if (!value.startsWith("rgb")) throw new Error(`System (${scheme}): ${role} ${probe} reads ${value}`);
+    }
+    for (const one of themes) {
+      await page.goto(`${base}/settings/general#appearance`);
+      await untilHydrated(page);
+      await choose(theme(one.name));
+      const got = await sample();
+      seen[`${one.name} ${scheme}`] = got.read;
+      await shot(`theme-${one.id}-${mode}`);
+      // The page sampled must be the theme just saved, in the scheme chosen: never a reload of an earlier one.
+      if (got.look.join("/") !== `${one.id}/${mode}`) { failed.push(`${one.name} (${scheme}): Work shows ${got.look.join("/")}`); continue; }
+      const want = derivedChrome(one[mode], mode);
+      for (const [role, values] of Object.entries(got.read)) {
+        const expected = rgb(want[ROLES[role].color]);
+        for (const [probe, value] of Object.entries(values)) {
+          const what = `${one.name} (${scheme}): ${role} ${probe === "element" ? ROLES[role].element.join(" ") : probe}`;
+          if (value !== expected) failed.push(`${what} is ${value}, expected ${expected} (${ROLES[role].color})`);
+          else if (value === system.read[role][probe]) failed.push(`${what} stays ${value}, as in System`);
+        }
+      }
+    }
+  }
+  await page.goto(`${base}/settings/general#appearance`);
+  await untilHydrated(page);
+  await choose(theme("System"));
+  await choose(option("Color scheme", "Auto"));
+  if (failed.length > 0) throw new Error(`${failed.length} theme colors wrong:\n${failed.join("\n")}`);
+  return { themes: themes.length, schemes: 2, roles: Object.keys(ROLES).length, seen };
+});
 
 await journey("console", SCRIPTED, "Scheduled work: an old link to routines lands on Flows, where schedules now live", [], async () => {
   await page.goto(`${base}/routines/1`);
