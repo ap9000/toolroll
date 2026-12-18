@@ -34,10 +34,13 @@ function distIsStale(): boolean {
 
 export default function globalSetup(): () => void {
   const prev = { TMPDIR: process.env["TMPDIR"], TMP: process.env["TMP"], TEMP: process.env["TEMP"] };
-  const baseTmp = process.platform === "darwin" && tmpdir().startsWith("/private/var/")
-    ? `/var/${tmpdir().slice("/private/var/".length)}`
-    : tmpdir();
-  mkdirSync(baseTmp, { recursive: true });
+  // Canvas reads only folders nobody else can change (src/canvas-fs.ts), so the worlds can't live under a sticky,
+  // world-writable /tmp: on Linux they go in this checkout's ignored .test-outer folder, as the main suite's outside
+  // folders do (test/temp-root.ts). macOS's per-user temp folder is already this user's own.
+  const baseTmp = process.platform === "darwin"
+    ? (tmpdir().startsWith("/private/var/") ? `/var/${tmpdir().slice("/private/var/".length)}` : tmpdir())
+    : join(ROOT, ".test-outer");
+  mkdirSync(baseTmp, { recursive: true, mode: 0o700 });
   const runTmp = mkdtempSync(join(baseTmp, "tr-e2e-"));
   process.env["TMPDIR"] = runTmp;
   process.env["TMP"] = runTmp;

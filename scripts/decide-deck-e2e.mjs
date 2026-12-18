@@ -21,7 +21,7 @@
  */
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
-import { assertNoHorizontalOverflow, option, saveShot as saveJourneyShot, SCRIPTED, world } from "./e2e-kit.mjs";
+import { assertNoHorizontalOverflow, option, saveShot as saveJourneyShot, SCRIPTED, untilHydrated, watchHydration, world } from "./e2e-kit.mjs";
 import { openStore } from "../dist/store.js";
 import { fileTaskProposal } from "../dist/proposal.js";
 import { propose } from "../dist/scope.js";
@@ -118,13 +118,22 @@ await w.check("Swipe to decide is off by default and loads zero lazy deck assets
 // ---- 2. Per-device opt-in in Settings -> Appearance -----------------------------------------------------------------
 
 await w.check("Opting in via Settings -> Appearance enables Deck on this device only", ["Swipe to decide is off by default and loads zero lazy deck assets on default Work"], async () => {
+  // The form carries this browser's key only once the page's script runs: a click before then posts without it (403).
+  await watchHydration(page);
   await page.goto(`${base}/settings/general`, { waitUntil: "domcontentloaded" });
+  await untilHydrated(page);
   const swipeRow = page.locator("form", { hasText: "Swipe to decide" }).first();
   await swipeRow.waitFor({ state: "visible", timeout: 15_000 });
   await Promise.all([
-    page.waitForLoadState("domcontentloaded"),
+    // The save itself, not the page that was already loaded: a page opened before it lands still sees the deck off.
+    page.waitForResponse(r => new URL(r.url()).pathname === "/settings/appearance" && r.request().method() === "POST"),
     swipeRow.getByRole("button", { name: "On", exact: true }).click(),
-  ]);
+  ]).then(async ([saved]) => {
+    if (saved.status() < 400) return;
+    const headers = saved.headers();
+    const said = (await saved.text().catch(() => "")).replace(/<(script|style)[\s\S]*?<\/\1>/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    throw new Error(`Swipe to decide didn't save (${saved.status()}${headers["x-toolroll-refused"] ? `, refused: ${headers["x-toolroll-refused"]}` : ""}): ${said.slice(0, 300)}`);
+  });
   await page.locator("form", { hasText: "Swipe to decide" }).first().getByRole("button", { name: "On", exact: true }).waitFor({ state: "visible", timeout: 10_000 });
   await saveShot(page, "01-web-desktop-appearance-opt-in");
 
@@ -254,13 +263,22 @@ await w.check("Phone viewport (390x844) and prefers-reduced-motion fallback work
   assert((await phone.locator('a[href*="view=deck"]').count()) === 0, "phone device must not inherit desktop opt-in cookie");
 
   // Opt in on phone device via Settings -> Appearance.
+  // The form carries this browser's key only once the page's script runs: a click before then posts without it (403).
+  await watchHydration(phone);
   await phone.goto(`${base}/settings/general`, { waitUntil: "domcontentloaded" });
+  await untilHydrated(phone);
   const form = phone.locator("form", { hasText: "Swipe to decide" }).first();
   await form.waitFor({ state: "visible", timeout: 15_000 });
   await Promise.all([
-    phone.waitForLoadState("domcontentloaded"),
+    // The save itself, not the page that was already loaded: a page opened before it lands still sees the deck off.
+    phone.waitForResponse(r => new URL(r.url()).pathname === "/settings/appearance" && r.request().method() === "POST"),
     form.getByRole("button", { name: "On", exact: true }).click(),
-  ]);
+  ]).then(async ([saved]) => {
+    if (saved.status() < 400) return;
+    const headers = saved.headers();
+    const said = (await saved.text().catch(() => "")).replace(/<(script|style)[\s\S]*?<\/\1>/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    throw new Error(`Swipe to decide didn't save (${saved.status()}${headers["x-toolroll-refused"] ? `, refused: ${headers["x-toolroll-refused"]}` : ""}): ${said.slice(0, 300)}`);
+  });
 
   await phone.goto(`${base}/?view=deck`, { waitUntil: "domcontentloaded" });
   await phone.waitForSelector("[data-decide-deck='ready']", { timeout: 15_000 });
@@ -280,8 +298,14 @@ await w.check("Phone viewport (390x844) and prefers-reduced-motion fallback work
 
   // Emulate prefers-reduced-motion: reduce -> buttons mode, bookmarks and gesture cues hidden.
   await page.emulateMedia({ reducedMotion: "reduce" });
+  // When the deck can't load, say what the server answered (seen once on CI as "Couldn't load the decision deck").
+  const deckReads = [];
+  const onDeck = async r => { if (new URL(r.url()).pathname === "/engine/decide/deck") deckReads.push(`${r.status()}${r.headers()["x-toolroll-refused"] ? ` refused: ${r.headers()["x-toolroll-refused"]}` : ""} ${(await r.text().catch(() => "")).slice(0, 200)}`); };
+  page.on("response", onDeck);
   await page.goto(`${base}/?view=deck`, { waitUntil: "domcontentloaded" });
-  await page.waitForSelector("[data-decide-deck='reduced']", { timeout: 15_000 });
+  const shown = await page.waitForSelector("[data-decide-deck='reduced'], [data-decide-deck='error']", { timeout: 15_000 });
+  page.off("response", onDeck);
+  assert(await shown.getAttribute("data-decide-deck") === "reduced", `desktop deck didn't load; /engine/decide/deck answered: ${deckReads.join(" | ") || "nothing"}`);
   assert((await page.locator("[data-deck-bookmark]").count()) === 0, "reduced-motion mode must hide drag bookmarks");
   await assertNoHorizontalOverflow(page, "desktop reduced-motion deck");
   await saveShot(page, "08-web-desktop-reduced-motion");
