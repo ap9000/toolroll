@@ -6,6 +6,16 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## Unreleased
 
+## 0.9.201 — 2026-12-18
+
+Steadier database clean-up, live pages that stay in their lane, and fewer false alarms.
+
+### Fixed
+- The database's write log no longer reads as almost empty while a reader holds it, so clean-up keeps going.
+- A chat opened while the engine handled database clean-up takes it back when the engine stops.
+- Live page updates run as the server, not as whoever happened to save last.
+- A quiet project no longer writes to the database every few seconds just to say nothing changed.
+
 ## 0.9.200 — 2026-12-18
 
 Faster iPhone chats, pages that update in place, and Chat reads less.

@@ -204,6 +204,9 @@ export function enrichFirstRunPath(
   };
 
   for (const part of (env["PATH"] ?? "").split(delimiter)) add(part);
+  // A throwaway test world (scripts/isolated-env.mjs) keeps exactly its own PATH, so the agents installed on the
+  // computer underneath never show through (#654).
+  if (env["TOOLROLL_PATH_AS_GIVEN"] === "1") return ordered.join(delimiter);
 
   add("/opt/homebrew/bin");
   add("/usr/local/bin");

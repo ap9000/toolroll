@@ -463,6 +463,18 @@ describe("batched WAL checkpointing", () => {
 
     const events: WalCheckpointInfo[] = [];
     const pressures: WalCheckpointPressureInfo[] = [];
+    // [0]=stop, [1]=turn, [2]=ready, [3]=step aside. Readers step aside when an escalation starts (onPressure runs
+    // just before it) and come back once its checkpoint is reported, so a slow runner can't make the escalation's
+    // wait race the readers' timing (#649): what this proves stays that PASSIVE can't recycle under overlapping
+    // readers and the escalation wraps the WAL.
+    const stateBuf = new SharedArrayBuffer(16);
+    const stateArr = new Int32Array(stateBuf);
+    const stepAside = (on: boolean) => {
+      Atomics.store(stateArr, 3, on ? 1 : 0);
+      Atomics.notify(stateArr, 3);
+      Atomics.notify(stateArr, 1);
+      Atomics.notify(stateArr, 0);
+    };
     const store = openStore(file, {
       walCheckpoint: {
         quietMs: 60_000,
@@ -470,22 +482,20 @@ describe("batched WAL checkpointing", () => {
         maxAgeMs: 60_000,
         pressureFrames: 1_000,
         maxWalFrames: 2_500,
-        pressureRestartBusyMs: 100,
+        pressureRestartBusyMs: 2_000,
         pressureCooldownMs: 0,
-        onCheckpoint: info => events.push(info),
-        onPressure: info => pressures.push(info),
+        onCheckpoint: info => { events.push(info); if (info.mode === "RESTART" || info.mode === "TRUNCATE") stepAside(false); },
+        onPressure: info => { pressures.push(info); stepAside(true); },
       },
     });
 
-    const stateBuf = new SharedArrayBuffer(12);
-    const stateArr = new Int32Array(stateBuf);
     // Baton-synchronized alternating readers: reader A never commits until reader B already holds an active snapshot,
     // guaranteeing 100% overlap at every instant (PASSIVE alone can never recycle; RESTART drains both cleanly).
     const readerCode = `
       const { parentPort, workerData } = require("node:worker_threads");
       const { DatabaseSync } = require("node:sqlite");
       const db = new DatabaseSync(workerData.file, { readOnly: true });
-      const state = new Int32Array(workerData.stateBuf); // [0]=stop, [1]=turn, [2]=ready
+      const state = new Int32Array(workerData.stateBuf); // [0]=stop, [1]=turn, [2]=ready, [3]=step aside
       const stmt = db.prepare("SELECT COUNT(*) FROM task");
       const myId = workerData.id;
       const otherId = 1 - myId;
@@ -500,7 +510,14 @@ describe("batched WAL checkpointing", () => {
       Atomics.store(state, 1, otherId);
       Atomics.notify(state, 1);
       parentPort.postMessage("ready");
+      let holding = true;
       while (Atomics.load(state, 0) === 0) {
+        if (Atomics.load(state, 3) !== 0) {
+          if (holding) { db.exec("COMMIT"); holding = false; }
+          Atomics.wait(state, 3, 1, 50);
+          continue;
+        }
+        if (!holding) { db.exec("BEGIN"); stmt.get(); holding = true; }
         if (Atomics.load(state, 1) !== myId) {
           Atomics.wait(state, 1, otherId, 50);
           continue;
@@ -514,7 +531,7 @@ describe("batched WAL checkpointing", () => {
         Atomics.store(state, 1, otherId);
         Atomics.notify(state, 1);
       }
-      try { db.exec("COMMIT"); } catch {}
+      if (holding) try { db.exec("COMMIT"); } catch {}
       db.close();
     `;
     const r1 = new Worker(readerCode, { eval: true, workerData: { file, stateBuf, id: 0 } });
@@ -640,6 +657,64 @@ describe("batched WAL checkpointing", () => {
       expect(events.some(e => e.reason === "backpressure-probe" && e.mode === "TRUNCATE" && e.busy === 0)).toBe(true);
       expect(statSync(`${file}-wal`).size).toBeLessThan(boundedWalBytes);
     } finally {
+      try { reader.exec("ROLLBACK"); } catch { /* already ended */ }
+      reader.close();
+      store.close();
+    }
+  });
+
+  test("#649: a contended checkpoint (busy=1, log=-1, checkpointed=-1) is unknown: backpressure holds and nothing is suppressed", () => {
+    vi.useFakeTimers();
+    let nowMs = 1_000;
+    const events: WalCheckpointInfo[] = [];
+    const pressures: WalCheckpointPressureInfo[] = [];
+    const file = tempDb();
+    openStore(file).close();
+    const store = openStore(file, {
+      walCheckpoint: {
+        quietMs: 60_000, maxFrames: 25, maxAgeMs: 60_000, pressureFrames: 50, maxWalFrames: 110, pressureRestartBusyMs: 5,
+        pressureCooldownMs: 100, backpressureAfterAttempts: 2, clock: () => nowMs,
+        onCheckpoint: info => events.push(info), onPressure: info => pressures.push(info),
+      },
+    });
+    const reader = new DatabaseSync(file, { readOnly: true });
+    // Another connection holding the checkpoint lock, as SQLite reports it to every checkpoint mode.
+    let contended = false;
+    const proto = DatabaseSync.prototype as unknown as { prepare: (this: DatabaseSync, sql: string) => { get: () => unknown } };
+    const prepare = proto.prepare;
+    proto.prepare = function (sql: string) {
+      const stmt = prepare.call(this, sql);
+      if (!/wal_checkpoint/i.test(sql)) return stmt;
+      return new Proxy(stmt, { get: (target, key) => key === "get"
+        ? () => contended ? { busy: 1, log: -1, checkpointed: -1 } : target.get()
+        : Reflect.get(target, key, target) as unknown });
+    };
+    try {
+      reader.exec("BEGIN");
+      reader.prepare("SELECT COUNT(*) FROM task").get();
+      const insert = store.handle.prepare("INSERT INTO task (id, title, state, created_at, updated_at) VALUES (?, ?, 'queued', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')");
+      const payload = "c".repeat(3_600);
+      for (let i = 0; i < 300; i++) {
+        try { insert.run(`ct-${i}`, `${i}:${payload}`); nowMs += 20; vi.advanceTimersByTime(0); } catch (err) { expect(err).toBeInstanceOf(WalBackpressureError); break; }
+      }
+      expect(pressures.some(p => p.action === "backpressure")).toBe(true);
+      const bounded = statSync(`${file}-wal`).size;
+      // The reader is still there, but the lock is now contended: the probe learns nothing, so writes stay held.
+      contended = true;
+      for (let i = 0; i < 5; i++) {
+        expect(() => store.transact(() => { insert.run(`ct-held-${i}`, payload); })).toThrow(WalBackpressureError);
+        nowMs += 200;
+        vi.advanceTimersByTime(60_000);
+      }
+      expect(events.some(e => e.log === -1)).toBe(true);
+      expect(statSync(`${file}-wal`).size).toBe(bounded);
+      // Contention over and the reader gone: the next write's probe reclaims the WAL.
+      contended = false;
+      reader.exec("ROLLBACK");
+      expect(() => store.transact(() => { insert.run("ct-recovered", payload); })).not.toThrow();
+      expect(statSync(`${file}-wal`).size).toBeLessThan(bounded);
+    } finally {
+      proto.prepare = prepare;
       try { reader.exec("ROLLBACK"); } catch { /* already ended */ }
       reader.close();
       store.close();
@@ -859,6 +934,32 @@ describe("batched WAL checkpointing", () => {
         reader.close();
         store.close();
       }
+    }
+  });
+
+  test("#649: a thread opened while the engine owned checkpointing takes it back when the engine goes", () => {
+    vi.useFakeTimers();
+    let nowMs = 0;
+    const file = tempDb();
+    openStore(file).close();
+    const events: WalCheckpointInfo[] = [];
+    const opened = openStoreNoMigrate(file, { walCheckpoint: { disabled: true, quietMs: 500, maxFrames: 25, maxAgeMs: 1_000, clock: () => nowMs, onCheckpoint: info => events.push(info) } });
+    if (!opened.ok) throw new Error(opened.message);
+    try {
+      const insert = opened.store.handle.prepare("INSERT INTO task (id, title, state, created_at, updated_at) VALUES (?, ?, 'queued', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')");
+      const payload = "g".repeat(4_000);
+      for (let i = 0; i < 20; i++) insert.run(`own-${i}`, `${i}:${payload}`);
+      nowMs += 10_000; vi.advanceTimersByTime(10_000);
+      expect(opened.store.walCheckpointerActive()).toBe(false);
+      expect(events).toEqual([]);
+      // The engine stopped: the thread re-enables Node's checkpointer (operate.ts) and its writes are checkpointed again.
+      enableNodeBatchedCheckpoint(opened.store.handle);
+      expect(opened.store.walCheckpointerActive()).toBe(true);
+      for (let i = 20; i < 60; i++) { insert.run(`own-${i}`, `${i}:${payload}`); nowMs += 10; vi.advanceTimersByTime(0); }
+      nowMs += 10_000; vi.advanceTimersByTime(10_000);
+      expect(events.length).toBeGreaterThan(0);
+    } finally {
+      opened.store.close();
     }
   });
 

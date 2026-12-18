@@ -32,7 +32,9 @@ export function shellPathOf(shell: string, env: NodeJS.ProcessEnv = process.env,
 /** Give this process, and all it starts from now on, the person's program folders. Never fails the start. */
 export async function addShellPath(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.Platform = process.platform, brews?: readonly string[]): Promise<void> {
   const shell = env["SHELL"] ?? (platform === "darwin" ? "/bin/zsh" : undefined);
-  if (platform === "win32" || env["CI"] !== undefined || shell === undefined || !/^\/[\w./-]+\/(?:zsh|bash)$/.test(shell)) return;
+  // TOOLROLL_PATH_AS_GIVEN: a throwaway test world (scripts/isolated-env.mjs) keeps exactly its own PATH, so programs
+  // installed on the computer underneath never show through (#654).
+  if (platform === "win32" || env["CI"] !== undefined || env["TOOLROLL_PATH_AS_GIVEN"] === "1" || shell === undefined || !/^\/[\w./-]+\/(?:zsh|bash)$/.test(shell)) return;
   const found = await shellPathOf(shell, env).catch(() => null);
   if (found !== null) env["PATH"] = withShellFolders(env["PATH"] ?? "", found);
   addKegFolders(env, brews);

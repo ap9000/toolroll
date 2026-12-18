@@ -315,3 +315,26 @@ test("a page that may lag one change never leaves its older Crew for the next Re
   spy.mockRestore();
   expect(crewOf(await result()).find(item => item.id === shown.id)?.title).toBe("Renamed between two pages");
 });
+
+test("a recovery read (poll) is never served the one-behind snapshot: it asks for, and shows, the current revision (#651)", async () => {
+  const crewOf = (response: { status: number; body: string }) => {
+    expect(response.status).toBe(200);
+    return (JSON.parse(response.body) as { crew: { id: string; title: string }[] }).crew;
+  };
+  const plan = (purpose = "navigate") => result(world.resultTask, cookie, "tab=plan", purpose);
+  now = new Date(+now + 5_000);
+  vi.setSystemTime(now);
+  await plan();
+  const spy = vi.spyOn(WorkSnapshots.prototype, "take");
+  try {
+    const before = crewOf(await plan());
+    // A page other than Result may take one behind on navigation...
+    expect(spy.mock.calls.at(-1)?.[1]).toBe(false);
+    const shown = before.find(item => store.getTask(item.id) !== null)!;
+    store.handle.prepare("UPDATE task SET title = ? WHERE id = ?").run("Renamed before the recovery read", shown.id);
+    // ...a recovery read never: it asks for the exact revision and shows the write it is recovering from.
+    const recovered = crewOf(await plan("poll"));
+    expect(spy.mock.calls.at(-1)?.[1]).toBe(true);
+    expect(recovered.find(item => item.id === shown.id)?.title).toBe("Renamed before the recovery read");
+  } finally { spy.mockRestore(); }
+});

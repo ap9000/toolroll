@@ -378,6 +378,14 @@ describe("a person's own Resume keeps the parent wait", () => {
 });
 
 describe("a parent put away, cancelled or replaced settles the follow-up by itself", () => {
+  test("an idle project's pass writes no settle cursor, so it never waits on the writer lock for nothing (#656)", async () => {
+    const settle = () => store.handle.prepare("SELECT key, value, updated_at FROM service_cursor WHERE key LIKE 'follow-up-parent-settle%' ORDER BY key").all();
+    pass();
+    await reconcileFollowUpParentsAsync(store, REPO, T0, { sliceMs: 0 });
+    reconcileFollowUpParents(store, null, T0);
+    expect(settle()).toEqual([]);
+  });
+
   test("a parent put away closes the follow-up with its reason", () => {
     const run = finishedBuild(seed("work"));
     const follow = reviewFollowUp("work", run);

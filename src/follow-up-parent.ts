@@ -611,7 +611,10 @@ function settleRound(store: Store, repo: string | null, limit: number, now: Date
     ORDER BY h.id LIMIT ?`).all(repo, repo, after ? 1 : 0, cursor, cursor, count).map(row => ({ id: Number(row["id"]), ref: Number(row["ref"]) }));
   const ahead = read(true, limit);
   const round = ahead.length < limit && cursor > 0 ? [...ahead, ...read(false, limit - ahead.length)] : ahead;
-  store.setServiceCursor(key, round.length === 0 ? 0 : round[round.length - 1]!.id, now);
+  // Written only when it moves: an empty round on an idle project writes nothing, so a pass never waits on the
+  // writer lock for a cursor that didn't change (#656).
+  const next = round.length === 0 ? 0 : round[round.length - 1]!.id;
+  if (next !== cursor) store.setServiceCursor(key, next, now);
   return round.map(one => one.ref);
 }
 

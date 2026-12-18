@@ -25,5 +25,9 @@ describe("the person's program folders", () => {
     const other: NodeJS.ProcessEnv = { PATH: "/usr/bin", SHELL: join(dir, "fish") };
     await addShellPath(other, process.platform, []);
     expect(other["PATH"]).toBe("/usr/bin");
+    // A throwaway test world keeps exactly its own PATH: the login shell isn't asked, no Homebrew folder is added (#654).
+    const world: NodeJS.ProcessEnv = { PATH: "/usr/bin:/bin", SHELL: shell, TOOLROLL_PATH_AS_GIVEN: "1" };
+    await addShellPath(world, process.platform);
+    expect(world["PATH"]).toBe("/usr/bin:/bin");
   });
 });

@@ -2233,6 +2233,11 @@ function walSaltsEqual(a: readonly [number, number] | null, b: readonly [number,
  *   `AsyncResource` captured at Store creation, so background checkpoints never invalidate `work-reads.ts` caches or
  *   leak into request SQL tallies.
  */
+/** SQLite's wal_checkpoint answers log = checkpointed = -1 when it couldn't run (another connection holds the lock). */
+function walCountsUnknown(res: { log: number; checkpointed: number }): boolean {
+  return !Number.isFinite(res.log) || !Number.isFinite(res.checkpointed) || res.log < 0 || res.checkpointed < 0;
+}
+
 class WalCheckpointer {
   private readonly db: Database;
   private readonly native: Database & { isTransaction?: unknown; isOpen?: unknown };
@@ -2580,6 +2585,9 @@ class WalCheckpointer {
       return true;
     }
     this.lastCheckpointSalt = saltAfter;
+    // Another connection holds the checkpoint lock: SQLite reports log = checkpointed = -1. That is unknown, never
+    // "small": keep the pressure state and the last committed position (#649).
+    if (walCountsUnknown(res)) return false;
     this.checkpointedFrames = Math.max(0, res.checkpointed);
     this.lastCommittedLog = Math.max(0, res.log);
     const uncheckpointed = Math.max(0, res.log - res.checkpointed);
@@ -2652,6 +2660,13 @@ class WalCheckpointer {
     }
 
     this.lastCheckpointSalt = saltAfter;
+    if (walCountsUnknown(escalated)) {
+      // Contended (log = checkpointed = -1): an attempt that told nothing. Keep watermarks and pressure; try again.
+      this.dirty = true;
+      if (this.firstDirtyAt === null) this.firstDirtyAt = now;
+      this.armQuietTimer();
+      return;
+    }
     this.checkpointedFrames = Math.max(0, escalated.checkpointed);
     this.lastCommittedLog = Math.max(0, escalated.log);
 
@@ -2749,6 +2764,16 @@ class WalCheckpointer {
     }
 
     this.lastCheckpointSalt = saltAfter;
+    if (walCountsUnknown({ log, checkpointed })) {
+      // Contended (log = checkpointed = -1): no committed position, so nothing is suppressed, no watermark moves and
+      // no pressure clears; the WAL is still dirty and is checked again (#649).
+      if (reason !== "close") {
+        this.dirty = true;
+        if (this.firstDirtyAt === null) this.firstDirtyAt = now;
+        this.armQuietTimer();
+      }
+      return;
+    }
     this.checkpointedFrames = Math.max(0, checkpointed);
     this.lastCommittedLog = Math.max(0, log);
     if (log > 0) this.unrecycledCheckpoints++;
@@ -2970,8 +2995,12 @@ export class Store {
         if (mode === "wal") {
           if (options.walCheckpoint?.disabled === true) {
             // An external owner (`toolroll-engine`) owns checkpointing: turn off SQLite autocheckpoint and leave
-            // Node's batched checkpointer completely off.
+            // Node's batched checkpointer dormant (it never checkpoints while disabled), so a thread whose engine goes
+            // away can take checkpointing back (db-tuning.ts enableNodeBatchedCheckpoint; #649 item 2). Without one,
+            // re-enabling was a no-op and that thread's writes went unchecked.
             db.exec("PRAGMA wal_autocheckpoint = 0");
+            const pageSize = Number((db.prepare("PRAGMA page_size").get() as Record<string, unknown> | undefined)?.["page_size"] ?? 4096) || 4096;
+            checkpointer = new WalCheckpointer(db, this.cachedDatabaseFile, pageSize, options.walCheckpoint);
           } else {
             // Initialize the checkpointer BEFORE disabling SQLite autocheckpoint so an init failure can never leave
             // a standalone writer without either checkpoint mechanism.
