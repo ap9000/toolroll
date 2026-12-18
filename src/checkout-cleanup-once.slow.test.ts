@@ -138,7 +138,10 @@ function serviceFlight() {
       const own = openStore(request.databaseFile);
       try {
         const record = await executeSweep(own, { databaseFile: request.databaseFile, pool: new WorktreePool(own, { root: request.poolRoot! }), tempRoots: [], actor: request.actor,
-          census: () => [], locate: () => new Map(), inUse: () => [], scripts: () => [], cwds: () => new Map() }, () => new Date(request.at));
+          census: () => [], locate: () => new Map(), inUse: () => [], scripts: () => [], cwds: () => new Map(),
+          // Plenty of free disk, whatever this computer has: below the low-disk line (10 GB by default) the sweep may also
+          // remove a checkout waiting for review by design, which isn't what this pass is about (#652).
+          freeBytes: async () => 25 * 1024 ** 3 }, () => new Date(request.at));
         own.close();
         complete({ ok: true, record });
       } catch (error) { own.close(); throw error; }
@@ -284,7 +287,7 @@ const operatorYes = () => {
   if (!alex.ok) throw new Error("alex");
   return ["clean", "--finished", "--yes", "--as", "alex", "--token", alex.token];
 };
-const sweepNow = (when: Date) => executeSweep(store, { databaseFile: file, pool, tempRoots: [], actor: "worker", census: () => [], locate: () => new Map(), inUse: () => [], scripts: () => [], cwds: () => new Map() }, () => when);
+const sweepNow = (when: Date) => executeSweep(store, { databaseFile: file, pool, tempRoots: [], actor: "worker", freeBytes: async () => 25 * 1024 ** 3, census: () => [], locate: () => new Map(), inUse: () => [], scripts: () => [], cwds: () => new Map() }, () => when);
 
 test("a previewed folder already gone when the pass runs (a pass removed it, then stopped before saving) is reported as removed", async () => {
   const [one, two] = await finishedPair();
