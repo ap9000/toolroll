@@ -646,6 +646,64 @@ describe("batched WAL checkpointing", () => {
     }
   });
 
+  test("#649: a contended checkpoint (busy=1, log=-1, checkpointed=-1) is unknown: backpressure holds and nothing is suppressed", () => {
+    vi.useFakeTimers();
+    let nowMs = 1_000;
+    const events: WalCheckpointInfo[] = [];
+    const pressures: WalCheckpointPressureInfo[] = [];
+    const file = tempDb();
+    openStore(file).close();
+    const store = openStore(file, {
+      walCheckpoint: {
+        quietMs: 60_000, maxFrames: 25, maxAgeMs: 60_000, pressureFrames: 50, maxWalFrames: 110, pressureRestartBusyMs: 5,
+        pressureCooldownMs: 100, backpressureAfterAttempts: 2, clock: () => nowMs,
+        onCheckpoint: info => events.push(info), onPressure: info => pressures.push(info),
+      },
+    });
+    const reader = new DatabaseSync(file, { readOnly: true });
+    // Another connection holding the checkpoint lock, as SQLite reports it to every checkpoint mode.
+    let contended = false;
+    const proto = DatabaseSync.prototype as unknown as { prepare: (this: DatabaseSync, sql: string) => { get: () => unknown } };
+    const prepare = proto.prepare;
+    proto.prepare = function (sql: string) {
+      const stmt = prepare.call(this, sql);
+      if (!/wal_checkpoint/i.test(sql)) return stmt;
+      return new Proxy(stmt, { get: (target, key) => key === "get"
+        ? () => contended ? { busy: 1, log: -1, checkpointed: -1 } : target.get()
+        : Reflect.get(target, key, target) as unknown });
+    };
+    try {
+      reader.exec("BEGIN");
+      reader.prepare("SELECT COUNT(*) FROM task").get();
+      const insert = store.handle.prepare("INSERT INTO task (id, title, state, created_at, updated_at) VALUES (?, ?, 'queued', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')");
+      const payload = "c".repeat(3_600);
+      for (let i = 0; i < 300; i++) {
+        try { insert.run(`ct-${i}`, `${i}:${payload}`); nowMs += 20; vi.advanceTimersByTime(0); } catch (err) { expect(err).toBeInstanceOf(WalBackpressureError); break; }
+      }
+      expect(pressures.some(p => p.action === "backpressure")).toBe(true);
+      const bounded = statSync(`${file}-wal`).size;
+      // The reader is still there, but the lock is now contended: the probe learns nothing, so writes stay held.
+      contended = true;
+      for (let i = 0; i < 5; i++) {
+        expect(() => store.transact(() => { insert.run(`ct-held-${i}`, payload); })).toThrow(WalBackpressureError);
+        nowMs += 200;
+        vi.advanceTimersByTime(60_000);
+      }
+      expect(events.some(e => e.log === -1)).toBe(true);
+      expect(statSync(`${file}-wal`).size).toBe(bounded);
+      // Contention over and the reader gone: the next write's probe reclaims the WAL.
+      contended = false;
+      reader.exec("ROLLBACK");
+      expect(() => store.transact(() => { insert.run("ct-recovered", payload); })).not.toThrow();
+      expect(statSync(`${file}-wal`).size).toBeLessThan(bounded);
+    } finally {
+      proto.prepare = prepare;
+      try { reader.exec("ROLLBACK"); } catch { /* already ended */ }
+      reader.close();
+      store.close();
+    }
+  });
+
   test("M1: rolled-back spilled transaction does not inflate committed frame accounting or suppress genuine frame-cap checkpoints", () => {
     const events: WalCheckpointInfo[] = [];
     const file = tempDb();
