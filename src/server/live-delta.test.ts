@@ -917,6 +917,18 @@ describe("chat room chat-message deltas and revocation", () => {
       expect(delta.messages[0]!.text).toBe("All checks passed on the build.");
       expect(wsChanges(alexPage.events)[1]!.data["delta"]).toEqual({ kind: "noop" });
 
+      // Standalone pin write on Alex's thread -> emits chat-message delta with the pin and workspace noop (no resync).
+      const pinAt = new Date(Date.now() + 500).toISOString();
+      store.handle.prepare("INSERT INTO thread_pin (thread_key, pin_kind, lead, text, revision, created_at, refreshed_at) VALUES (?, 'status', NULL, 'Live pin update.', 1, ?, ?)")
+        .run(`lead:${thread.id}`, pinAt, pinAt);
+      await alexPage.until(all => chatChanges(all).length >= 2 && wsChanges(all).length >= 3);
+      const pinDeltaFrame = chatChanges(alexPage.events)[1]!.data;
+      expect(readLiveCursor(pinDeltaFrame)).toBe(3);
+      expect(isLiveDelta(pinDeltaFrame["delta"])).toBe(true);
+      const pinDelta = pinDeltaFrame["delta"] as Extract<LiveDelta, { kind: "chat-message" }>;
+      expect(pinDelta.extras?.some(one => one.kind === "pin" && one.text === "Live pin update.")).toBe(true);
+      expect(wsChanges(alexPage.events)[2]!.data["delta"]).toEqual({ kind: "noop" });
+
       // L1: actively consume Robin's stream AFTER Alex's private write by delivering a message to Robin's own thread,
       // proving Robin's stream kept reading and never received Alex's private message.
       store.handle.prepare("INSERT INTO lead_message (thread, turn, role, text, activity, created_at, pending) VALUES (?, NULL, 'assistant', ?, NULL, ?, 0)")
@@ -1099,6 +1111,9 @@ describe("M4: indexed delta query plans", () => {
       /\bSCAN\s+claim\b/i,
       /\bSCAN\s+runner\b/i,
       /\bSCAN\s+thread_read\b/i,
+      /\bSCAN\s+thread_pin\b/i,
+      /\bSCAN\s+thread_aside\b/i,
+      /\bSCAN\s+decision_anchor\b/i,
     ];
     const wmPlan = (store.handle.prepare(`EXPLAIN QUERY PLAN ${WATERMARK_SQL}`).all(T0.toISOString(), T0.toISOString()) as { detail?: string }[])
       .map(row => String(row.detail ?? "")).join("\n");

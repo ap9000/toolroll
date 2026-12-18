@@ -71,9 +71,11 @@ let root: string, store: Store, server: DecisionServer, world: WireWorld, port: 
 let probe: ReturnType<typeof tallyRequests>;
 const cookies: Record<string, string> = {};
 const realRandom = Math.random;
+let threadWindowGets = 0;
 
 type Answer = { status: number; body: string; sentBytes: number; headers: IncomingHttpHeaders; tally: Tally; ms: number; heap: number };
 function send(path: string, headers: Record<string, string>, method = "GET", body?: string): Promise<Answer> {
+  if (method === "GET" && path.startsWith("/engine/chat/thread/")) threadWindowGets++;
   const tally = newTally();
   probe.expect(tally);
   debug(`${method} ${path}`);
@@ -285,8 +287,10 @@ test("wire budgets: what the browser receives today stays within its committed c
   expect(work?.kind === "work" && work.list.rows.length).toBe(40);
   expect(work?.kind === "work" && work.needs.length).toBeGreaterThan(0);
   expect(result?.kind === "task" && result.result?.selected.taskId).toBe(`${world.resultTask}-r2`);
-  // Chat v2 (V2-A2): the page carries its last 20 messages; earlier ones come through GET /engine/chat/thread/<key>.
+  // Chat v2 (V2-A2): the page carries its last 20 messages, SSR older cursor and extras with 0 thread-window GETs on open.
   expect(opened["alex Chat"]!.conversation?.messages.length).toBe(20);
+  expect(opened["alex Chat"]!.conversation?.older, "Chat open carries SSR older cursor without a thread GET").not.toBeNull();
+  expect(threadWindowGets, "Chat open performs 0 GET /engine/chat/thread requests").toBe(0);
   const samWork = opened["sam Work"]!.view;
   expect(samWork?.kind === "work" && samWork.list.rows.length > 0 && samWork.list.rows.every(row => row.project === null || row.project === world.samProject.split("/").pop())).toBe(true);
   const alexRoadmap = opened["alex Roadmap"]!.view;
@@ -550,6 +554,7 @@ type StepPageResult = {
   rereadProjections: number;
   rereadStatus: number | null;
   rereadMs: number;
+  threadWindowRequests: number;
   threadWindowBytes: number;
   threadWindowStatements: number;
   threadWindowProjections: number;
@@ -576,7 +581,7 @@ async function deliverAndVerifyStep(
     debug(`live ${label} ${page.name}: ${frames.map(one => `${one.event}@${one.room} ${one.bytes}`).join(", ")}`);
     const live = page.ws.view?.kind === "task" ? page.ws.view.live ?? null : null;
     const chatRoom = chatRoomFor(page.ws.conversation);
-    const chatVersionBefore = page.ws.conversation?.version ?? null;
+    const threadGetsBefore = threadWindowGets;
     let needFullReread = false;
     let forceReread = false;
     const seenDeltas: { room: string; delta: LiveDelta }[] = [];
@@ -641,20 +646,10 @@ async function deliverAndVerifyStep(
       }
     }
 
-    // Honest browser effect (M4): `lead-chat.tsx:396-407` fetches the thread window whenever `chat.version` changes on a non-docked chat page.
-    let threadWindowBytes = 0, threadWindowStatements = 0, threadWindowProjections = 0;
-    const chatAfter = page.ws.conversation;
-    const isFullChat = page.ws.view == null && chatAfter !== null && chatAfter.past == null;
-    if (isFullChat && chatAfter.threadKey && chatAfter.version !== chatVersionBefore) {
-      const tw = await send(`/engine/chat/thread/${encodeURIComponent(chatAfter.threadKey)}?limit=20`, {
-        cookie: cookies["alex"]!,
-        accept: "application/json",
-      });
-      expect(tw.status, `${label} ${page.name} thread window fetch`).toBe(200);
-      threadWindowBytes = wireBytes(tw.body);
-      threadWindowStatements = tw.tally.statements;
-      threadWindowProjections = projectionTotal(tw.tally);
-    }
+    // Current browser behavior: SSR and live `chat-message` deltas carry `older` and `extras` directly,
+    // so neither opening Chat nor receiving new live messages fetches `GET /engine/chat/thread/<key>`.
+    const threadWindowRequests = threadWindowGets - threadGetsBefore;
+    const threadWindowBytes = 0, threadWindowStatements = 0, threadWindowProjections = 0;
 
     // State-equivalence verification (M4): compare patched/synced page state against a fresh authorized read (out of band).
     const freshRead = await send(refreshOf(page.ws), { cookie: cookies["alex"]!, accept: "application/json", ...APP_WORK });
@@ -671,6 +666,7 @@ async function deliverAndVerifyStep(
       rereadProjections,
       rereadStatus,
       rereadMs,
+      threadWindowRequests,
       threadWindowBytes,
       threadWindowStatements,
       threadWindowProjections,
@@ -682,9 +678,9 @@ async function deliverAndVerifyStep(
 /**
  * What live-room changes cost across representative workloads (M4):
  * 1. Task cancellation (`world.probeTask`) — Work & Chat honestly re-read (H6), Result stays at 0 re-reads.
- * 2. Chat write (`alex`'s main lead thread) + follow-up read receipt (`POST /engine/chat/thread/<key>/read`, N7) —
- *    0 full workspace re-reads across all 3 pages, plus the real `GET /engine/chat/thread/<key>?limit=20` and read
- *    receipt browser effects measured honestly.
+ * 2. Chat write (`alex`'s main lead thread, carrying a new pin + decision anchor and advancing the older cursor)
+ *    + follow-up read receipt (`POST /engine/chat/thread/<key>/read`, N7) — 0 full workspace re-reads across all
+ *    3 pages and 0 `GET /engine/chat/thread/<key>` fetches, with live deltas carrying updated `older` and `extras`.
  * 3. Active Result live build update (`task-now`) — 0 full workspace re-reads across Work, Active Result & Chat.
  * 4. Mixed burst (task cancellation + live build activity + chat message) — server detects mixed categories (H5)
  *    and fails closed cleanly to resync; every page converges to exact equality with a fresh authorized read.
@@ -730,13 +726,43 @@ async function liveChange(opened: Record<string, BrowserWorkspace>): Promise<voi
     gate("Live change · all four pages", "re-read bytes", "bytes", rereadBytes);
     gate("Live change · all four pages", "re-read SQL statements", "count", rereadStatements);
 
-    // ---- Scenario 2: chat write on alex's main lead thread (0 full workspace re-reads + honest thread-window fetch) ----
+    // ---- Scenario 2: chat write on alex's main lead thread carrying a new pin, decision, and changed older cursor (0 re-reads, 0 thread GETs) ----
     const leadThreadRow = store.handle.prepare(
       "SELECT id FROM lead_thread WHERE approver = 'alex' AND scope_kind = 'lead' ORDER BY id DESC LIMIT 1",
     ).get() as { id: number } | undefined;
     expect(leadThreadRow, "alex main lead thread").toBeDefined();
+    const alexSession = store.activeLeadSession("alex");
+    expect(alexSession, "alex active lead session").not.toBeNull();
+    const chatBeforeS2 = pages.find(p => p.name === "Chat")!.ws.conversation!;
+    const olderBeforeS2 = chatBeforeS2.older;
+    expect(olderBeforeS2, "Chat starts with non-null SSR older cursor").not.toBeNull();
+    expect(chatBeforeS2.extras ?? [], "Chat starts with no extras before live pin/decision").toHaveLength(0);
+    let liveProposalId = 0;
     const s2 = await deliverAndVerifyStep(pages, "chat-write", () => {
-      store.appendLeadMessage({ thread: leadThreadRow!.id, turn: null, role: "assistant", text: "Checked the latest checks — everything is green." }, WIRE_NOW);
+      store.transact(() => {
+        liveProposalId = store.draftLeadProposal({
+          thread: leadThreadRow!.id,
+          turn: 9001,
+          kind: "task",
+          payload: { title: "Ship canary rollout", repo: world.repos[0]! },
+          ceilingDigest: alexSession!.ceilingDigest,
+        }, WIRE_NOW);
+        store.promoteLeadProposals(9001);
+        const msgId = store.appendLeadMessage({
+          thread: leadThreadRow!.id,
+          turn: null,
+          role: "assistant",
+          text: "Checked the latest checks — everything is green.",
+        }, WIRE_NOW);
+        const threadKey = `lead:${leadThreadRow!.id}`;
+        const nowIso = WIRE_NOW.toISOString();
+        store.handle.prepare(
+          "INSERT INTO thread_pin (thread_key, pin_kind, lead, text, revision, created_at, refreshed_at) VALUES (?, 'status', NULL, 'Release checks are green.', 1, ?, ?)",
+        ).run(threadKey, nowIso, nowIso);
+        store.handle.prepare(
+          "INSERT INTO decision_anchor (kind, ref, thread_key, under_message_key, created_at) VALUES ('proposal', ?, ?, ?, ?)",
+        ).run(String(liveProposalId), threadKey, `lm:${msgId}`, nowIso);
+      });
     });
     gate("Live change · chat write · server", "SQL statements after the write", "count", s2.serverStatements);
     gate("Live change · chat write · server", "projection calls after the write", "count", s2.serverProjections);
@@ -744,7 +770,24 @@ async function liveChange(opened: Record<string, BrowserWorkspace>): Promise<voi
     expect(s2Rereads, "chat write needs 0 full workspace re-reads across Work, Result and Chat").toBe(0);
     gate("Live change · chat write · all pages", "full re-reads", "count", s2Rereads);
     const chatWin = s2.byPage["Chat"]!;
-    expect(chatWin.threadWindowBytes, "Chat fetches thread window when chat.version changes").toBeGreaterThan(0);
+    expect(chatWin.threadWindowRequests, "Chat performs 0 GET /engine/chat/thread requests on live message").toBe(0);
+    expect(chatWin.threadWindowBytes, "Chat sends 0 thread-window bytes on live message").toBe(0);
+    const chatMsgDelta = chatWin.seenDeltas.find(d => d.room === "chat" && d.delta.kind === "chat-message")?.delta;
+    expect(chatMsgDelta?.kind, "Chat receives live chat-message delta").toBe("chat-message");
+    if (chatMsgDelta?.kind === "chat-message") {
+      expect(chatMsgDelta.older, "live chat-message delta carries updated older cursor").not.toBeNull();
+      expect(chatMsgDelta.older, "live chat-message delta advances older cursor").not.toBe(olderBeforeS2);
+      expect(chatMsgDelta.extras?.some(one => one.kind === "pin" && one.text === "Release checks are green."),
+        "live chat-message delta carries new pin").toBe(true);
+      expect(chatMsgDelta.extras?.some(one => one.kind === "decision" && one.decisionKind === "proposal" && one.refId === String(liveProposalId)),
+        "live chat-message delta carries new decision").toBe(true);
+    }
+    const chatAfterS2 = pages.find(p => p.name === "Chat")!.ws.conversation!;
+    expect(chatAfterS2.older, "patched Chat advances older cursor without a thread GET").not.toBe(olderBeforeS2);
+    expect(chatAfterS2.extras?.some(one => one.kind === "pin" && one.text === "Release checks are green."),
+      "patched Chat carries new pin without a thread GET").toBe(true);
+    expect(chatAfterS2.extras?.some(one => one.kind === "decision" && one.decisionKind === "proposal" && one.refId === String(liveProposalId)),
+      "patched Chat carries new decision without a thread GET").toBe(true);
     gate("Live change · chat write · Chat · thread window", "bytes", "bytes", chatWin.threadWindowBytes);
     gate("Live change · chat write · Chat · thread window", "SQL statements", "count", chatWin.threadWindowStatements);
     gate("Live change · chat write · Chat · thread window", "projection calls", "count", chatWin.threadWindowProjections);
