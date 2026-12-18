@@ -106,6 +106,7 @@ export const CONSOLE_FORMS = {
   // Before sign-in.
   signup: formContract("POST /signup", ["code", "name", "password"]),
   login: formContract("POST /login", ["name", "token", "return"]),
+  loginPasskeyOptions: formContract("POST /login/passkey/options", []),
   loginPasskey: formContract("POST /login/passkey", ["credentialId", "clientDataJSON", "authenticatorData", "signature", "userHandle", "return"]),
   join: formContract("POST /join/<invite>", ["name", "password"]),
   rekey: formContract("POST /login/rekey", ["token", "return"]),
