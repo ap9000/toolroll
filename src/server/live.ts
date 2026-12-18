@@ -208,7 +208,7 @@ type ChatViewer = LiveViewer & { scope: LeadThreadScope; valid: (thread?: number
   lastThreadFp: string | null;
   lastReadMarkFp: string | null;
   messageDigests: Map<number, string> | null;
-  readDelta: (threadId: number) => ChatDeltaProjection | null };
+  readDelta: (threadId: number, includeTimeline?: boolean) => ChatDeltaProjection | null };
 
 /** The same session, still signed in, from the cookie and the account (never this request's context): a live room's and
  * a live terminal's re-proof. Null when it was signed out, ended elsewhere, revoked, rotated or re-roled. */
@@ -762,7 +762,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
           }
           return scope.kind !== "project" || live.chatProjectOf([scope.key]) === scope.key;
         });
-        const readDelta = (expectedThread: number | null): ChatDeltaProjection | null => requestContext.run(
+        const readDelta = (expectedThread: number | null, includeTimeline = false): ChatDeltaProjection | null => requestContext.run(
           { actor: who.name, csrf: "", returnTo: "/chat", ...(remotePrincipal === null ? {} : { tokenProjects: remotePrincipal.projects }) },
           () => {
             let currentWho: Who = who;
@@ -784,7 +784,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
             }
             if (scope.kind === "task" && taskScopeRoot(room.task) !== scope.key) return null;
             if (scope.kind === "project" && live.chatProjectOf([scope.key]) !== scope.key) return null;
-            return projectChatDelta(runtime, currentWho, principal, scope, expectedThread, clock());
+            return projectChatDelta(runtime, currentWho, principal, scope, expectedThread, clock(), includeTimeline);
           },
         );
         joins.push(connection => {
@@ -1110,7 +1110,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
       return;
     }
     if (!admitted(viewer, thread.id)) return;
-    const projected = viewer.readDelta(thread.id);
+    const projected = viewer.readDelta(thread.id, true);
     if (projected === null) {
       if (!admitted(viewer, thread.id)) return;
       viewer.threadId = thread.id;
@@ -1146,6 +1146,8 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
         version: projected.version,
         failure: projected.failure,
         readMark: projected.readMark,
+        ...(projected.older === undefined ? {} : { older: projected.older }),
+        ...(projected.extras === undefined ? {} : { extras: projected.extras }),
       } satisfies LiveDelta,
     }, viewer.order = liveOrderAfter(viewer.order));
   };

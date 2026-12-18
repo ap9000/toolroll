@@ -222,8 +222,15 @@ export function isWorkspace(value: unknown): value is BrowserWorkspace {
     && (chat.project === undefined || chat.project === null || typeof chat.project === "string")
     && (chat.pendingTurnId === null || typeof chat.pendingTurnId === "number")
     && Array.isArray(chat.messages) && chat.messages.every(isMessage)
+    && (chat.older === undefined || chat.older === null || typeof chat.older === "string")
+    && (chat.extras === undefined || (Array.isArray(chat.extras) && chat.extras.every(isThreadExtra)))
     && (chat.previous === undefined || chat.previous === null || (record(chat.previous) && Array.isArray(chat.previous.messages) && chat.previous.messages.every(isMessage)))
     && (chat.failure === undefined || chat.failure === null || typeof chat.failure === "string"));
+}
+
+function isThreadExtra(item: unknown): boolean {
+  return record(item) && (item.kind === "aside" || item.kind === "pin" || item.kind === "decision")
+    && typeof item.key === "string" && typeof item.at === "string";
 }
 
 function isMessage(item: unknown): boolean {

@@ -10,7 +10,7 @@
  * back to a full workspace read.
  */
 import type { RunActivity } from "./activity-line.js";
-import type { BrowserMessage } from "./browser-workspace.js";
+import type { BrowserMessage, BrowserThreadExtra } from "./browser-workspace.js";
 import type { TaskState } from "./store.js";
 
 /** One task family whose stored state or membership moved. */
@@ -53,6 +53,8 @@ export type LiveDelta =
       version: string;
       failure: string | null;
       readMark?: ChatReadMark | null;
+      older?: string | null;
+      extras?: BrowserThreadExtra[];
     }
   | { kind: "chat-read"; threadId: number; readMark: ChatReadMark | null }
   | { kind: "noop" }
@@ -96,6 +98,11 @@ function isReadMark(v: unknown): v is ChatReadMark | null {
   return v === null || (isRecord(v) && isStr(v["key"]) && isStr(v["at"]));
 }
 
+function isThreadExtra(v: unknown): v is BrowserThreadExtra {
+  return isRecord(v) && (v["kind"] === "aside" || v["kind"] === "pin" || v["kind"] === "decision")
+    && isStr(v["key"]) && isStr(v["at"]);
+}
+
 /** Strictly validate a `delta` field from an SSE `change` event before applying it to client state. */
 export function isLiveDelta(v: unknown): v is LiveDelta {
   if (!isRecord(v) || !isStr(v["kind"])) return false;
@@ -113,7 +120,9 @@ export function isLiveDelta(v: unknown): v is LiveDelta {
         && (v["messageIds"] === undefined || (Array.isArray(v["messageIds"]) && v["messageIds"].every(isInt)))
         && (v["pendingTurnId"] === null || isInt(v["pendingTurnId"]))
         && isStr(v["version"]) && (v["failure"] === null || isStr(v["failure"]))
-        && (v["readMark"] === undefined || isReadMark(v["readMark"]));
+        && (v["readMark"] === undefined || isReadMark(v["readMark"]))
+        && (v["older"] === undefined || v["older"] === null || isStr(v["older"]))
+        && (v["extras"] === undefined || (Array.isArray(v["extras"]) && v["extras"].every(isThreadExtra)));
     case "chat-read":
       return isInt(v["threadId"]) && isReadMark(v["readMark"]);
     default:

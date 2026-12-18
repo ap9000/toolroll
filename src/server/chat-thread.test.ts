@@ -1,9 +1,15 @@
 /** GET /engine/chat/thread/<key> and POST …/read (chat-thread.ts, chat-v2.md V2-A2): one page of a thread as the wire sends
  * it (messages with the console's blocks, the lead's cards and files; the pin; decisions), cursors that page, the
  * person's aliases, admission by the store's records, and a read mark that only moves forward. */
+import { request as httpRequest } from "node:http";
+import { brotliDecompressSync } from "node:zlib";
 import { afterAll, beforeAll, describe, expect, test } from "vitest";
 import { chatThreadSchema } from "../contracts/engine-api.js";
+import { credentialKeyOf } from "../converse.js";
+import { verifyApproverStanding } from "../principal.js";
+import { hashPassword } from "../scope.js";
 import { jsonPost, trayWorld, type TrayWorld } from "../../test/chat-tray-world.js";
+import { workspaceOf } from "../../test/serve-kit.js";
 
 let w: TrayWorld;
 beforeAll(async () => { w = await trayWorld({ scoped: true }); }, 60_000);
@@ -76,5 +82,113 @@ describe("POST /engine/chat/thread/<key>/read", () => {
     }
     expect((await jsonPost(w.base, `/engine/chat/thread/${encodeURIComponent(`lead:${w.thread}`)}/read`, w.tokens.pat, { key: "lm:2", at })).status).toBe(404);
     expect(w.store.handle.prepare("SELECT COUNT(*) AS n FROM thread_read").get()!["n"]).toBe(1);
+  });
+});
+
+describe("SSR conversation older cursor, extras admission parity, and thread compression", () => {
+  test("SSR /chat carries older and extras matching GET /engine/chat/thread, and never leaks another project's extras to a restricted-project account", async () => {
+    // Give alex > 20 messages so `older` is non-null, plus an aside beside the pin and decision already on w.thread.
+    const baseMs = w.clock.now.getTime();
+    for (let i = 0; i < 22; i++) {
+      w.store.appendLeadMessage({ thread: w.thread, turn: null, role: i % 2 === 0 ? "operator" : "assistant", text: `Alex history line ${i + 1}` }, new Date(baseMs - (25 - i) * 60_000));
+    }
+    const alexAsideAt = new Date(baseMs + 1_000).toISOString();
+    w.store.handle.prepare("INSERT INTO thread_aside (thread_key, account, text, reply_to_key, origin, created_at) VALUES (?, 'alex', 'Alex private aside', NULL, 'console', ?)").run(`lead:${w.thread}`, alexAsideAt);
+
+    const alexApi = await read(`lead:${w.thread}`, "?limit=20", { cookie: w.cookies.alex });
+    expect(alexApi.status).toBe(200);
+    const alexWin = alexApi.body as ReturnType<typeof chatThreadSchema.parse>;
+    expect(alexWin.older).not.toBeNull();
+    const alexExpectedExtras = alexWin.items.filter(one => one.kind !== "message");
+    expect(alexExpectedExtras.map(one => one.kind)).toEqual(expect.arrayContaining(["aside", "pin", "decision"]));
+
+    const alexHtml = await (await fetch(`${w.base}/chat`, { headers: { cookie: w.cookies.alex, accept: "text/html" } })).text();
+    const alexWs = workspaceOf(alexHtml);
+    expect(alexWs.conversation?.older).toBe(alexWin.older);
+    expect(alexWs.conversation?.extras).toEqual(alexExpectedExtras);
+
+    // Restricted-project account (`rio`, limited strictly to `w.repo`, NEVER `w.scoped.repoB`), admitted to /chat via a team lead on `w.repo`.
+    const repoB = w.scoped!.repoB;
+    const invite = w.store.mintInvite("approver", "alex", w.clock.now, undefined, [w.repo]);
+    expect(w.store.admitInviteAttempt(invite.token, w.clock.now)).not.toBeNull();
+    expect(w.store.consumeInviteAndCreateAccount({ tokenValue: invite.token, name: "rio", credentialHash: hashPassword("pw-rio-12345") }, w.clock.now).ok).toBe(true);
+    expect(w.store.accountOf("rio")?.projects).toEqual([w.repo]);
+    const nowIso = w.clock.now.toISOString();
+    w.store.handle.prepare("INSERT INTO team_lead (id, name, instructions, status, created_by, created_at) VALUES ('tl-a', 'Lead A', '', 'active', 'alex', ?)").run(nowIso);
+    w.store.handle.prepare("INSERT INTO team_lead_project (lead, project) VALUES ('tl-a', ?)").run(w.repo);
+    w.store.handle.prepare("INSERT INTO team_lead_member (lead, account, role, active) VALUES ('tl-a', 'rio', 'contributor', 1)").run();
+
+    const rioVerified = verifyApproverStanding(w.store, "rio", 1, [w.repo, repoB], "personal");
+    if (!rioVerified.ok) throw new Error("rio standing");
+    const credentialKey = credentialKeyOf("anthropic-api", "sk-ant-test-key");
+    const rioSession = w.store.mintLeadSession({ approver: "rio", approverGeneration: 1, credentialKey, ceilingMicrousd: 10_000_000, ceilingDigest: rioVerified.who.ceilingDigest, termsDigest: "r".repeat(64) }, w.clock.now);
+    const rioThread = w.store.openLeadThread("rio", rioVerified.who, w.clock.now).thread.id;
+    const rioTurn = w.store.openLeadTurn({ approver: "rio", session: rioSession, thread: rioThread, credentialKey, provider: "anthropic-api", principal: rioVerified.who, reservedMicrousd: 100, dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, deadlineMs: 60_000 }, w.clock.now);
+    if (!rioTurn.ok) throw new Error(`rio turn: ${rioTurn.reason}`);
+    const rioStarted = w.store.startLeadTurn(rioTurn.id, w.clock.now);
+    if (!rioStarted.ok) throw new Error("rio turn start");
+    w.store.appendLeadMessage({ thread: rioThread, turn: rioTurn.id, role: "assistant", text: "Repo A status ready." }, w.clock.now);
+    const propA = w.store.draftLeadProposal({ thread: rioThread, turn: rioTurn.id, kind: "task", payload: { title: "Ship repoA feature", repo: w.repo }, ceilingDigest: rioVerified.who.ceilingDigest }, w.clock.now);
+    w.store.promoteLeadProposals(rioTurn.id);
+    w.store.finalizeLeadTurn(rioTurn.id, rioStarted.generation, { state: "answered", settledMicrousd: 50, unknownSpend: false, tokensIn: 10, tokensOut: 10 }, w.clock.now);
+
+    // Seed a proposal and a task decision in forbidden repoB (on alex's thread / repoB task), and anchor all three onto rio's thread.
+    const alexSession = w.store.activeLeadSession("alex")!;
+    const propB = w.store.draftLeadProposal({ thread: w.thread, turn: w.turn, kind: "task", payload: { title: "SECRET_REPO_B_PROPOSAL", repo: repoB }, ceilingDigest: alexSession.ceilingDigest }, w.clock.now);
+    w.store.promoteLeadProposals(w.turn);
+    w.store.createTask({ id: "t-secret-b", title: "Secret B task" }, w.clock.now);
+    const refB = w.store.refFor("built-in", "t-secret-b", "ours").id;
+    w.store.placeTask(refB, repoB);
+    const runB = w.store.startRun({ taskRef: refB, leaseId: "l-secret-b", runner: "r1", branch: "so/t-secret-b", worktree: "/w/t-secret-b", route: { routeDigest: "legacy", phase: "build", provider: "claude", model: null, chosen: "legacy" }, now: w.clock.now });
+    const decB = w.store.saveDecision({ run: runB, urgency: "blocking", recap: "secret", question: "SECRET_REPO_B_DECISION", options: [{ id: "a", label: "Yes", consequence: "c", reversible: true }], recommendation: "a" }, w.clock.now);
+
+    const tPlus = (ms: number) => new Date(baseMs + ms).toISOString();
+    w.store.handle.prepare("INSERT INTO thread_pin (thread_key, pin_kind, lead, text, revision, created_at, refreshed_at) VALUES (?, 'status', NULL, 'Rio repoA pin', 1, ?, ?)").run(`lead:${rioThread}`, tPlus(2_000), tPlus(2_000));
+    w.store.handle.prepare("INSERT INTO thread_aside (thread_key, account, text, reply_to_key, origin, created_at) VALUES (?, 'rio', 'Rio repoA aside', NULL, 'console', ?)").run(`lead:${rioThread}`, tPlus(3_000));
+    w.store.handle.prepare("INSERT INTO decision_anchor (kind, ref, thread_key, under_message_key, created_at) VALUES ('proposal', ?, ?, NULL, ?)").run(String(propA), `lead:${rioThread}`, tPlus(4_000));
+    w.store.handle.prepare("INSERT INTO decision_anchor (kind, ref, thread_key, under_message_key, created_at) VALUES ('proposal', ?, ?, NULL, ?)").run(String(propB), `lead:${rioThread}`, tPlus(5_000));
+    w.store.handle.prepare("INSERT INTO decision_anchor (kind, ref, thread_key, under_message_key, created_at) VALUES ('decision', ?, ?, NULL, ?)").run(String(decB), `lead:${rioThread}`, tPlus(6_000));
+
+    const rioLogin = await fetch(`${w.base}/login`, { method: "POST", body: new URLSearchParams({ name: "rio", token: "pw-rio-12345" }), redirect: "manual" });
+    expect(rioLogin.status).toBe(303);
+    const rioCookie = (rioLogin.headers.get("set-cookie") ?? "").split(";")[0]!;
+
+    const rioApi = await read(`lead:${rioThread}`, "?limit=20", { cookie: rioCookie });
+    expect(rioApi.status).toBe(200);
+    const rioWin = rioApi.body as ReturnType<typeof chatThreadSchema.parse>;
+    const rioExpectedExtras = rioWin.items.filter(one => one.kind !== "message");
+    expect(rioExpectedExtras.map(one => one.kind)).toEqual(["pin", "aside", "decision"]);
+
+    const rioRes = await fetch(`${w.base}/chat`, { headers: { cookie: rioCookie, accept: "text/html" } });
+    expect(rioRes.status).toBe(200);
+    const rioHtml = await rioRes.text();
+    const rioWs = workspaceOf(rioHtml);
+    expect(rioWs.conversation?.older).toBe(rioWin.older);
+    expect(rioWs.conversation?.extras).toEqual(rioExpectedExtras);
+    for (const admitted of ["Rio repoA pin", "Rio repoA aside", "Ship repoA feature"]) {
+      expect(rioHtml).toContain(admitted);
+    }
+    // Forbidden repoB extras and alex's thread extras MUST NOT appear anywhere in SSR HTML or workspace JSON.
+    for (const forbidden of ["SECRET_REPO_B_PROPOSAL", "SECRET_REPO_B_DECISION", "Alex private aside", "Shipping the totals fix"]) {
+      expect(rioHtml).not.toContain(forbidden);
+      expect(JSON.stringify(rioWs)).not.toContain(forbidden);
+    }
+
+    // GET /engine/chat/thread compresses responses >= 1 KB when the caller accepts brotli.
+    const raw = await new Promise<{ status: number; encoding: string | undefined; vary: string | undefined; body: Buffer }>((resolve, reject) => {
+      const req = httpRequest(`${w.base}/engine/chat/thread/${encodeURIComponent(`lead:${w.thread}`)}?limit=20`, {
+        headers: { cookie: w.cookies.alex, accept: "application/json", "accept-encoding": "br" },
+      }, res => {
+        const chunks: Buffer[] = [];
+        res.on("data", c => chunks.push(c as Buffer));
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, encoding: res.headers["content-encoding"], vary: res.headers["vary"], body: Buffer.concat(chunks) }));
+      });
+      req.on("error", reject);
+      req.end();
+    });
+    expect(raw.status).toBe(200);
+    expect(raw.encoding).toBe("br");
+    expect(raw.vary).toContain("Accept-Encoding");
+    expect(chatThreadSchema.parse(JSON.parse(brotliDecompressSync(raw.body).toString("utf8"))).older).toBe(alexWin.older);
   });
 });

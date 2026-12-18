@@ -351,7 +351,7 @@ export function createChatHandlers(
         const shown = leadScreenData(chromeFor(null, "chat", undefined, "all"), {
             session: notStarted || ceilingStale ? null : leadSession,
             approver: who.name,
-            ...leadConversationRows(who, principal, focusTask, now, chatProject, past?.thread ?? null),
+            ...leadConversationRows(who, principal, focusTask, now, chatProject, past?.thread ?? null, past === null),
             past: past === null ? null : { id: past.thread.id, title: past.place === null ? "Earlier conversation" : `Earlier conversation · ${past.place}`, endedAt: past.thread.closedAt ?? "",
               current: past.thread.scope.kind === "task" ? taskChatHref(past.thread.scope.key) : past.thread.scope.kind === "project" ? projectChatHref(past.thread.scope.key) : "/chat" },
             earlier: earlierLinks(who.name),
@@ -2046,9 +2046,11 @@ function leadScreenData(chrome: Chrome, data: LeadThreadRows & {
         project: chatProject,
         failure: data.pending === null ? data.failure ?? null : null,
         ...(data.previous == null ? {} : { previous: { messages: replacedBrowserMessages(data.previous) } }),
-        // Chat v2: the thread's key for the timeline window, and where this person has read to (the unread hairline).
+        // Chat v2: the thread's key for the timeline window, its read mark, and SSR older cursor + non-message extras.
         threadKey: data.thread == null ? null : `lead:${data.thread}`,
         readMark: data.readMark ?? null,
+        older: data.older ?? null,
+        extras: data.extras ?? [],
         ...(data.past == null ? {} : { past: data.past }),
         ...(data.earlier === undefined ? {} : { earlier: data.earlier }),
       },

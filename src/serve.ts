@@ -64,7 +64,7 @@ import { createSharedGuards } from "./server/guards.js";
 import { createDirectionHandlers } from "./server/directions.js";
 import { createRoadmapHandlers } from "./server/roadmap.js";
 import { createDecideHandlers } from "./server/decide.js";
-import { createChatThreadHandlers, readMarkOf } from "./server/chat-thread.js";
+import { createChatThreadHandlers, readMarkOf, threadWindowExtras } from "./server/chat-thread.js";
 import { createPanelHandlers } from "./server/panels.js";
 import { createHandoffHandlers } from "./server/handoff.js";
 import { createTaskOverviewHandlers } from "./server/task-overview.js";
@@ -1758,16 +1758,17 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const CHAT_PAGE_MESSAGES = 20;
   /** An earlier conversation shows whole up to this many messages (it never grows). */
   const PAST_PAGE_MESSAGES = 200;
-  function leadConversationRows(who: Who, principal: VerifiedApprover, focusTask: TaskChatFocus | null, now: Date, chatProject: string | null = null, past: LeadThread | null = null): {
+  function leadConversationRows(who: Who, principal: VerifiedApprover, focusTask: TaskChatFocus | null, now: Date, chatProject: string | null = null, past: LeadThread | null = null, timeline = false): {
     messages: LeadMessage[]; proposals: LeadProposal[]; decisions: Map<number, Decision>; coordinatorProposals: CoordinatorProposal[]; pending: LeadTurn | null; recent: LeadTurn[]; ask: LeadAsk | null; staleAsk: number | null; asks: Map<number, LeadAsk>; queue: Map<number, LeadQueueRow>;
     previous: ReplacedThread | null; failure: string | null; thread: number | null; readMark: { key: string; at: string } | null;
+    older: string | null; extras: import("./browser-workspace.js").BrowserThreadExtra[];
   } {
     // An earlier conversation (New conversation), read only: its own words and cards, nothing running, nothing to answer.
     if (past !== null) {
       const messages = store.listLeadMessages(past.id, PAST_PAGE_MESSAGES), proposals = store.listLeadProposals(past.id);
       const asks = new Map(messages.flatMap(one => { const asked = one.role === "assistant" && one.turn !== null ? store.leadAsk(one.turn) : null; return asked === null ? [] : [[asked.turn, asked] as const]; }));
       return { messages, proposals, decisions: decisionsFor(store, proposals), coordinatorProposals: [], pending: null, recent: [], ask: null, staleAsk: null, asks,
-        queue: new Map(), previous: null, failure: null, thread: null, readMark: null };
+        queue: new Map(), previous: null, failure: null, thread: null, readMark: null, older: null, extras: [] };
     }
     const allCoordinatorRows = store.listCoordinatorProposals({ repos: [...principal.repos], states: ["pending", "confirmed", "refused"], limit: 30 });
     const coordinatorProposals = focusTask !== null ? allCoordinatorRows.filter(one => focusTask.family.versions.some(version => version.id === one.payload["task"]))
@@ -1799,10 +1800,21 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const lastTurn = thread === null ? null : latestLeadTurnOfThread(store, thread.id);
     const failure = lastTurn !== null && lastTurn.state === "failed" && lastTurn.failureReason !== "taken-back" && !messages.some(one => one.role === "assistant" && one.turn === lastTurn.id)
       ? leadFailureText(lastTurn.failureReason, lastTurn.failureDetail ?? null) : null;
+    const window = !timeline || thread === null
+      ? { older: null, extras: [] }
+      : threadWindowExtras(
+          store,
+          { name: who.name, generation: who.via === "cookie" ? who.session.generation : who.generation },
+          `lead:${thread.id}`,
+          { enrolled: managedRepos(), limitedTo: who.via === "bearer" ? who.principal?.projects ?? null : null },
+          CHAT_PAGE_MESSAGES,
+        );
     return {
       failure,
       thread: thread?.id ?? null,
       readMark: thread === null ? null : readMarkOf(store, `lead:${thread.id}`, who.name),
+      older: window.older,
+      extras: window.extras,
       previous: replaced === null ? null : { messages: store.listLeadMessages(replaced.id, CHAT_PAGE_MESSAGES), proposals: previousProposals, decisions: decisionsFor(store, previousProposals) },
       messages,
       ask,

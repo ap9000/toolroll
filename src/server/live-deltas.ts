@@ -18,7 +18,7 @@
  */
 import { createHash } from "node:crypto";
 import type { RunActivity } from "../activity-line.js";
-import type { BrowserMessage } from "../browser-workspace.js";
+import type { BrowserMessage, BrowserThreadExtra } from "../browser-workspace.js";
 import type { ChatReadMark, TaskStateDeltaItem } from "../live-delta.js";
 import { queueSlot } from "../lead-queue-order.js";
 import { machineChecked } from "../machine-check.js";
@@ -649,6 +649,8 @@ export type ChatDeltaProjection = {
   version: string;
   failure: string | null;
   readMark: ChatReadMark | null;
+  older?: string | null;
+  extras?: BrowserThreadExtra[];
 };
 
 /**
@@ -663,6 +665,7 @@ export function projectChatDelta(
   scope: LeadThreadScope,
   threadId: number | null,
   now: Date,
+  includeTimeline = false,
 ): ChatDeltaProjection | null {
   const chatProject = scope.kind === "project" ? scope.key : null;
   const focusTask = scope.kind === "task" ? runtime.taskChatFocus(scope.key, now, who, { mintNonce: false }) : null;
@@ -670,7 +673,7 @@ export function projectChatDelta(
   const enabled = runtime.chatEnablement(chatProject);
   const found = enabled.ok ? runtime.store.activeLeadSession(who.name, enabled.credentialKey) : null;
   const session = found !== null && principal.acceptsCeiling(found.ceilingDigest) && found.approverGeneration === principal.generation ? found : null;
-  const rows = runtime.leadConversationRows(who, principal, focusTask, now, chatProject);
+  const rows = runtime.leadConversationRows(who, principal, focusTask, now, chatProject, null, includeTimeline);
   if (rows.thread !== threadId) return null;
   // Matches `server/chat.ts:2063` (lead thread uses `back = null`, project uses `/chat?project=...`, docked task uses `taskHref`).
   const back = scope.kind === "task" ? taskHref(scope.key) : scope.kind === "project" ? `/chat?project=${encodeURIComponent(scope.key)}` : null;
@@ -683,6 +686,7 @@ export function projectChatDelta(
     version: leadChatVersion({ ...rows, focusTask }),
     failure: rows.pending === null ? rows.failure : null,
     readMark: rows.readMark,
+    ...(includeTimeline ? { older: rows.older, extras: rows.extras } : {}),
   };
 }
 

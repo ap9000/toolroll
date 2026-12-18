@@ -225,6 +225,7 @@ export type BrowserActionCard = {
   /** A Toolroll card: `body` is its data, and it confirms nothing. */
   data?: true;
 };
+export type BrowserThreadExtra = Exclude<import('./contracts/engine-api.js').ChatThreadItem, { kind: 'message' }>;
 export type BrowserConversation = {
   blocked?: { reason: string; href?: string; label?: string };
   sessionId: number; user: string; version: string; messages: BrowserMessage[];
@@ -240,6 +241,10 @@ export type BrowserConversation = {
   threadKey?: string | null;
   /** Where this person has read to in that thread (the unread hairline sits after it); null when never marked. */
   readMark?: { key: string; at: string } | null;
+  /** Cursor for "Show earlier" (`GET /engine/chat/thread/<key>?before=`), null at the start of the thread. */
+  older?: string | null;
+  /** Non-message timeline items in this window (asides, pins, decisions), admitted by the same rules as chat-thread.ts. */
+  extras?: BrowserThreadExtra[];
   /** An earlier conversation shown read only (`/chat?past=<id>`): when it ended and where the current one is. */
   past?: { id: number; title: string; endedAt: string; current: string } | null;
   /** This person's earlier conversations, newest first, each opening read only. */

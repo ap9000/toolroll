@@ -144,6 +144,8 @@ export function applyLiveDelta(
       version: delta.version,
       failure: delta.failure,
       ...(delta.readMark === undefined ? {} : { readMark: delta.readMark }),
+      ...(delta.older === undefined || chat.threadKey === undefined ? {} : { older: delta.older }),
+      ...(delta.extras === undefined || chat.threadKey === undefined ? {} : { extras: delta.extras }),
     };
     return ok({ ...workspace, conversation: nextConversation }, true);
   }

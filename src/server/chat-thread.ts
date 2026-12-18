@@ -10,6 +10,7 @@
  * console renders (chat-projection.ts leadBrowserMessages, the same code the page's own HTML uses), the lead's cards as
  * GET /engine/chat sends them, and their files. Reading writes nothing; the read mark is the one write, the person's own.
  */
+import type { BrowserThreadExtra } from "../browser-workspace.js";
 import { admitThread, readTimeline, type AdmissionFacts, type TimelineItem } from "../chat-v2/timeline.js";
 import { parseMessageKey, parseThreadKey } from "../chat-v2/keys.js";
 import { checkEngineResponse, type ChatThread, type ChatThreadItem } from "../contracts/engine-api.js";
@@ -23,6 +24,7 @@ import type { HandlerContext } from "./handler-context.js";
 import { handlersOf } from "./handler-registry.js";
 import { jsonBodyOf, respond } from "./http.js";
 import { rereadBrowser } from "./live.js";
+import { requestContext } from "./request-context.js";
 import type { ServerRuntime } from "./runtime.js";
 
 const PAGE_DEFAULT = 20;
@@ -90,15 +92,41 @@ function enrichItems(store: Store, items: readonly TimelineItem[], leadThreads: 
     }
   }
   return items.map(item => {
-    if (item.kind === "decision") {
-      const { ref, ...rest } = item;
-      return { ...rest, refId: ref, options: [...item.options], href: decisionHref(item) };
-    }
-    if (item.kind !== "message") return item;
+    if (item.kind !== "message") return wireExtraOf(item);
     const id = item.key.startsWith("lm:") ? Number(item.key.slice(3)) : null;
     const blocks = id === null ? null : blocksOf.get(id) ?? null;
     return { ...item, blocks: blocks ?? [{ kind: "paragraph", lines: [[{ kind: "text", text: item.text }]] }], cards: id === null ? [] : cardsOf.get(id) ?? [], attachments: id === null ? [] : attachmentsOf.get(id) ?? [] };
   });
+}
+
+/** Project one non-message timeline item (aside, pin, decision) into the wire shape shared by HTTP and SSR. */
+function wireExtraOf(item: Exclude<TimelineItem, { kind: "message" }>): BrowserThreadExtra {
+  if (item.kind === "decision") {
+    const { ref, ...rest } = item;
+    return { ...rest, refId: ref, options: [...item.options], href: decisionHref(item) };
+  }
+  return item;
+}
+
+/**
+ * The newest page's `older` cursor and non-message `extras` (asides, pins, decisions) for SSR `/chat` and live
+ * `chat-message` deltas, read through the exact same `readTimeline` admission and per-item project-access filter
+ * as `GET /engine/chat/thread/<key>`. Fails closed to `{ older: null, extras: [] }` when not admitted.
+ */
+export function threadWindowExtras(
+  store: Store,
+  viewer: { name: string; generation: number },
+  threadKey: string,
+  facts: AdmissionFacts,
+  limit = PAGE_DEFAULT,
+): { older: string | null; extras: BrowserThreadExtra[] } {
+  const read = readTimeline(store, viewer, threadKey, { limit, ...facts });
+  if (!read.ok) return { older: null, extras: [] };
+  const extras: BrowserThreadExtra[] = [];
+  for (const item of read.window.items) {
+    if (item.kind !== "message") extras.push(wireExtraOf(item));
+  }
+  return { older: read.window.older, extras };
 }
 
 /** Where a decision item opens: its own route, never an answer from here. */
@@ -160,7 +188,9 @@ export function createChatThreadHandlers(runtime: ServerRuntime) {
       older: read.window.older, newer: read.window.newer,
       readMark: readMarkOf(store, read.window.threads[0] ?? key, viewer.name),
     };
-    respond(ctx.response, 200, "application/json", JSON.stringify(checkEngineResponse("chatThread", body)));
+    const reqFacts = requestContext.getStore();
+    respond(ctx.response, 200, "application/json", JSON.stringify(checkEngineResponse("chatThread", body)),
+      reqFacts === undefined ? undefined : { accept: reqFacts.acceptEncoding, csrf: reqFacts.csrf });
   }
 
   /** The person's own read mark: the key and position of the newest item they saw, kept only when it moves forward. */
