@@ -1741,7 +1741,67 @@ await journey("lead", SCRIPTED, "Chat first open: Frame-1 bottom scroll, SSR pin
     const phone = await alexPhone("light");
     const small = await checkViewport("phone", phone.context(), { width: 390, height: 844 });
     await putPhoneDown();
-    return { desktop: desk, phone: small };
+
+    // 3. Deliver a real new live message to a mounted, open /chat and assert zero real GET /engine/chat/thread requests
+    // (counted directly from Chromium page request events, covering both mount and live chat.version updates).
+    const livePrompt = "Deliver a live reply without fetching thread window";
+    const liveAnswer = "Live reply arrived over SSE with zero thread-window GET requests.";
+    script({ role: "lead", when: [new RegExp(`^${livePrompt}$`)], answer: { text: liveAnswer } });
+    const liveMsg = await page.context().newPage();
+    let liveMessage;
+    try {
+      await liveMsg.setViewportSize({ width: 1440, height: 900 });
+      await watchHydration(liveMsg);
+      const liveThreadGets = [];
+      const liveReadPosts = [];
+      liveMsg.on("request", req => {
+        if (req.method() === "GET" && req.url().includes("/engine/chat/thread/")) liveThreadGets.push(req.url());
+      });
+      liveMsg.on("response", res => {
+        const req = res.request();
+        if (req.method() === "POST" && req.url().includes("/engine/chat/thread/") && req.url().endsWith("/read")) {
+          liveReadPosts.push({ status: res.status(), body: req.postData() ?? "" });
+        }
+      });
+      await liveMsg.goto(`${base}/chat`, { waitUntil: "load" });
+      await untilHydrated(liveMsg);
+      const composer = liveMsg.locator("[data-workspace-composer] textarea");
+      await waitFor(composer, "live-message composer");
+      await liveMsg.evaluate(() => { window.__sameLiveChatDoc = true; });
+      if (liveThreadGets.length !== 0) {
+        throw new Error(`live-message check: unexpected GET /engine/chat/thread on open: ${JSON.stringify(liveThreadGets)}`);
+      }
+      await composer.fill(livePrompt);
+      const sendBtn = liveMsg.locator('[data-workspace-composer] button[type="submit"].k-send:not(.k-stop):not([aria-disabled="true"])');
+      await waitFor(sendBtn, "live-message Send");
+      await sendBtn.click();
+      const replyArticle = liveMsg.locator("article.lc-lead[data-message-id]", { hasText: liveAnswer });
+      await waitFor(replyArticle, "live assistant reply on mounted /chat", { timeoutMs: 30_000 });
+      await until("live reply indicator to clear", async () => (await liveMsg.locator("[data-live-reply]").count()) === 0, { timeoutMs: 20_000, everyMs: 200 });
+      const newReplyId = await replyArticle.first().getAttribute("data-message-id");
+      if (!newReplyId) throw new Error("live-message check: rendered reply missing data-message-id");
+      const expectedReadKey = `lm:${newReplyId}`;
+      await until(`POST /read for live reply ${expectedReadKey}`, () => liveReadPosts.some(one => {
+        if (one.status !== 200) return false;
+        try { return JSON.parse(one.body).key === expectedReadKey; } catch { return false; }
+      }), { timeoutMs: 15_000, everyMs: 200 });
+      await liveMsg.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+      const liveState = await liveMsg.evaluate(() => ({
+        sameDoc: window.__sameLiveChatDoc === true,
+        pinCount: document.querySelectorAll(".tv-pin").length,
+        asideCount: document.querySelectorAll(".tv-aside").length,
+      }));
+      if (!liveState.sameDoc) throw new Error("live-message check: /chat reloaded instead of updating in place");
+      if (liveState.pinCount !== 1 || liveState.asideCount !== 1) {
+        throw new Error(`live-message check: SSR extras lost after live update (${JSON.stringify(liveState)})`);
+      }
+      if (liveThreadGets.length !== 0) {
+        throw new Error(`live-message check: unexpected GET /engine/chat/thread during live message delivery: ${JSON.stringify(liveThreadGets)}`);
+      }
+      liveMessage = { threadGets: liveThreadGets.length, replyMessageId: Number(newReplyId), readMarkKey: expectedReadKey };
+    } finally { await liveMsg.close(); }
+
+    return { desktop: desk, phone: small, liveMessage };
   } finally {
     const store = openStore(w.db);
     try {

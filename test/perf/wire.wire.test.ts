@@ -71,11 +71,9 @@ let root: string, store: Store, server: DecisionServer, world: WireWorld, port: 
 let probe: ReturnType<typeof tallyRequests>;
 const cookies: Record<string, string> = {};
 const realRandom = Math.random;
-let threadWindowGets = 0;
 
 type Answer = { status: number; body: string; sentBytes: number; headers: IncomingHttpHeaders; tally: Tally; ms: number; heap: number };
 function send(path: string, headers: Record<string, string>, method = "GET", body?: string): Promise<Answer> {
-  if (method === "GET" && path.startsWith("/engine/chat/thread/")) threadWindowGets++;
   const tally = newTally();
   probe.expect(tally);
   debug(`${method} ${path}`);
@@ -287,10 +285,10 @@ test("wire budgets: what the browser receives today stays within its committed c
   expect(work?.kind === "work" && work.list.rows.length).toBe(40);
   expect(work?.kind === "work" && work.needs.length).toBeGreaterThan(0);
   expect(result?.kind === "task" && result.result?.selected.taskId).toBe(`${world.resultTask}-r2`);
-  // Chat v2 (V2-A2): the page carries its last 20 messages, SSR older cursor and extras with 0 thread-window GETs on open.
+  // Chat v2 (V2-A2): the page carries its last 20 messages, SSR older cursor and extras (zero real thread-window GETs
+  // on open and live message delivery are enforced in the mounted browser journey in scripts/app-e2e.mjs).
   expect(opened["alex Chat"]!.conversation?.messages.length).toBe(20);
-  expect(opened["alex Chat"]!.conversation?.older, "Chat open carries SSR older cursor without a thread GET").not.toBeNull();
-  expect(threadWindowGets, "Chat open performs 0 GET /engine/chat/thread requests").toBe(0);
+  expect(opened["alex Chat"]!.conversation?.older, "Chat open carries SSR older cursor").not.toBeNull();
   const samWork = opened["sam Work"]!.view;
   expect(samWork?.kind === "work" && samWork.list.rows.length > 0 && samWork.list.rows.every(row => row.project === null || row.project === world.samProject.split("/").pop())).toBe(true);
   const alexRoadmap = opened["alex Roadmap"]!.view;
@@ -554,10 +552,6 @@ type StepPageResult = {
   rereadProjections: number;
   rereadStatus: number | null;
   rereadMs: number;
-  threadWindowRequests: number;
-  threadWindowBytes: number;
-  threadWindowStatements: number;
-  threadWindowProjections: number;
 };
 
 async function deliverAndVerifyStep(
@@ -581,7 +575,6 @@ async function deliverAndVerifyStep(
     debug(`live ${label} ${page.name}: ${frames.map(one => `${one.event}@${one.room} ${one.bytes}`).join(", ")}`);
     const live = page.ws.view?.kind === "task" ? page.ws.view.live ?? null : null;
     const chatRoom = chatRoomFor(page.ws.conversation);
-    const threadGetsBefore = threadWindowGets;
     let needFullReread = false;
     let forceReread = false;
     const seenDeltas: { room: string; delta: LiveDelta }[] = [];
@@ -646,11 +639,6 @@ async function deliverAndVerifyStep(
       }
     }
 
-    // Current browser behavior: SSR and live `chat-message` deltas carry `older` and `extras` directly,
-    // so neither opening Chat nor receiving new live messages fetches `GET /engine/chat/thread/<key>`.
-    const threadWindowRequests = threadWindowGets - threadGetsBefore;
-    const threadWindowBytes = 0, threadWindowStatements = 0, threadWindowProjections = 0;
-
     // State-equivalence verification (M4): compare patched/synced page state against a fresh authorized read (out of band).
     const freshRead = await send(refreshOf(page.ws), { cookie: cookies["alex"]!, accept: "application/json", ...APP_WORK });
     expect(freshRead.status, `${label} ${page.name} fresh authorized verification read`).toBe(200);
@@ -666,10 +654,6 @@ async function deliverAndVerifyStep(
       rereadProjections,
       rereadStatus,
       rereadMs,
-      threadWindowRequests,
-      threadWindowBytes,
-      threadWindowStatements,
-      threadWindowProjections,
     };
   }
   return { serverStatements, serverProjections, byPage };
@@ -680,7 +664,7 @@ async function deliverAndVerifyStep(
  * 1. Task cancellation (`world.probeTask`) — Work & Chat honestly re-read (H6), Result stays at 0 re-reads.
  * 2. Chat write (`alex`'s main lead thread, carrying a new pin + decision anchor and advancing the older cursor)
  *    + follow-up read receipt (`POST /engine/chat/thread/<key>/read`, N7) — 0 full workspace re-reads across all
- *    3 pages and 0 `GET /engine/chat/thread/<key>` fetches, with live deltas carrying updated `older` and `extras`.
+ *    3 pages, with live deltas carrying updated `older` and `extras`.
  * 3. Active Result live build update (`task-now`) — 0 full workspace re-reads across Work, Active Result & Chat.
  * 4. Mixed burst (task cancellation + live build activity + chat message) — server detects mixed categories (H5)
  *    and fails closed cleanly to resync; every page converges to exact equality with a fresh authorized read.
@@ -726,7 +710,7 @@ async function liveChange(opened: Record<string, BrowserWorkspace>): Promise<voi
     gate("Live change · all four pages", "re-read bytes", "bytes", rereadBytes);
     gate("Live change · all four pages", "re-read SQL statements", "count", rereadStatements);
 
-    // ---- Scenario 2: chat write on alex's main lead thread carrying a new pin, decision, and changed older cursor (0 re-reads, 0 thread GETs) ----
+    // ---- Scenario 2: chat write on alex's main lead thread carrying a new pin, decision, and changed older cursor (0 re-reads) ----
     const leadThreadRow = store.handle.prepare(
       "SELECT id FROM lead_thread WHERE approver = 'alex' AND scope_kind = 'lead' ORDER BY id DESC LIMIT 1",
     ).get() as { id: number } | undefined;
@@ -770,8 +754,6 @@ async function liveChange(opened: Record<string, BrowserWorkspace>): Promise<voi
     expect(s2Rereads, "chat write needs 0 full workspace re-reads across Work, Result and Chat").toBe(0);
     gate("Live change · chat write · all pages", "full re-reads", "count", s2Rereads);
     const chatWin = s2.byPage["Chat"]!;
-    expect(chatWin.threadWindowRequests, "Chat performs 0 GET /engine/chat/thread requests on live message").toBe(0);
-    expect(chatWin.threadWindowBytes, "Chat sends 0 thread-window bytes on live message").toBe(0);
     const chatMsgDelta = chatWin.seenDeltas.find(d => d.room === "chat" && d.delta.kind === "chat-message")?.delta;
     expect(chatMsgDelta?.kind, "Chat receives live chat-message delta").toBe("chat-message");
     if (chatMsgDelta?.kind === "chat-message") {
@@ -783,14 +765,13 @@ async function liveChange(opened: Record<string, BrowserWorkspace>): Promise<voi
         "live chat-message delta carries new decision").toBe(true);
     }
     const chatAfterS2 = pages.find(p => p.name === "Chat")!.ws.conversation!;
-    expect(chatAfterS2.older, "patched Chat advances older cursor without a thread GET").not.toBe(olderBeforeS2);
+    expect(chatAfterS2.older, "patched Chat advances older cursor").not.toBe(olderBeforeS2);
     expect(chatAfterS2.extras?.some(one => one.kind === "pin" && one.text === "Release checks are green."),
-      "patched Chat carries new pin without a thread GET").toBe(true);
+      "patched Chat carries new pin").toBe(true);
     expect(chatAfterS2.extras?.some(one => one.kind === "decision" && one.decisionKind === "proposal" && one.refId === String(liveProposalId)),
-      "patched Chat carries new decision without a thread GET").toBe(true);
-    gate("Live change · chat write · Chat · thread window", "bytes", "bytes", chatWin.threadWindowBytes);
-    gate("Live change · chat write · Chat · thread window", "SQL statements", "count", chatWin.threadWindowStatements);
-    gate("Live change · chat write · Chat · thread window", "projection calls", "count", chatWin.threadWindowProjections);
+      "patched Chat carries new decision").toBe(true);
+    // Zero real GET /engine/chat/thread/<key> requests on open and live message delivery is enforced in the mounted
+    // Chromium journey (`scripts/app-e2e.mjs` lead group) via real page request events rather than synthetic harness zeros.
 
     // ---- Scenario 2b (N7): visible full-page Chat's follow-up read receipt (`lead-chat.tsx:418-426`, 1.5 s after message) ----
     const chatAfterMsg = pages.find(p => p.name === "Chat")!.ws;
@@ -809,7 +790,6 @@ async function liveChange(opened: Record<string, BrowserWorkspace>): Promise<voi
     });
     const s2ReadRereads = pages.reduce((n, p) => n + (s2Read.byPage[p.name]!.reread ? 1 : 0), 0);
     expect(s2ReadRereads, "Chat read receipt needs 0 full workspace re-reads across Work, Result and Chat (N7)").toBe(0);
-    expect(s2Read.byPage["Chat"]!.threadWindowBytes, "Chat read receipt does not re-fetch thread window").toBe(0);
     expect(s2Read.byPage["Chat"]!.seenDeltas.some(d => d.room === "chat" && d.delta.kind === "chat-read"),
       "Chat receives narrow chat-read delta (N7)").toBe(true);
     for (const page of pages) {
