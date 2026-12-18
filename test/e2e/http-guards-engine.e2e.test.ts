@@ -91,7 +91,7 @@ describe("F4 & F5 — HTTP/SSE Route Table, Guards & Engine API", () => {
     });
 
     test("5. Step-up route POST /settings/local-mode/off or /settings/appearance succeeds with password/key", async () => {
-      const res = await admin.postForm("/settings/appearance", { accent: "3b82f6" });
+      const res = await admin.postForm("/settings/appearance", { theme: "system", scheme: "auto", interface: "glass", accent: "auto" });
       expect(res.status).toBe(303);
       const step = await admin.postForm("/people/invite", { role: "viewer", token: PASS });
       expect(step.status).toBe(200);

@@ -148,6 +148,19 @@ jobs:
             *) echo "unknown lane $LANE" >&2; exit 2 ;;
           esac
           node scripts/e2e-parallel.mjs "scripts/$script-e2e.mjs" --skip-build --journeys scripted --at-once 3 --output "$RUNNER_TEMP/journeys" ${groups:+--run-groups "$groups"} --every-group
+      # The core lane also runs the end-to-end contract suite (test/e2e: HTTP guards, SSE, chat threads, contracts,
+      # pairwise features) against the same build, even when a journey failed, so both report. Native suites are nightly.
+      - name: End-to-end contract suite (core lane)
+        if: ${{ !cancelled() && matrix.lane == 'core' }}
+        env:
+          CI: "true"
+        run: npx vitest run --config test/e2e/vitest.config.ts
+      # The swipe-to-decide deck's own journeys (scripts/decide-deck-e2e.mjs, all scripted), the core lane's too.
+      - name: Decide deck journeys (core lane)
+        if: ${{ !cancelled() && matrix.lane == 'core' }}
+        env:
+          CI: "true"
+        run: node scripts/decide-deck-e2e.mjs --journeys scripted --skip-build --output "$RUNNER_TEMP/journeys/decide-deck"
       - if: ${{ failure() }}
         uses: actions/upload-artifact@v4
         with:
