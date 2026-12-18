@@ -6,6 +6,21 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## Unreleased
 
+## 0.9.200 — 2026-12-18
+
+Faster iPhone chats, pages that update in place, and Chat reads less.
+
+### Changed
+- iPhone: chats open from a saved copy and fill in, instead of waiting on the network. Message text is never written to
+  the phone's disk.
+- Pages update in place: a task, a result, Work and Chat now take just the change, not a reload of the whole page.
+- Chat and Work read less from the database, and the database's write log stays small under heavy reading.
+
+### Fixed
+- Chat no longer pulls you down to the newest message after you've scrolled up. Only scrolling back down or
+  Jump to the latest message follows new messages again.
+- The decision deck tries again when Work is busy instead of saying it couldn't load.
+
 ## 0.9.199 — 2026-12-17
 
 Clearer commit titles, and chats and replaced tasks pick up where they left off.
