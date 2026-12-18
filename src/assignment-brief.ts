@@ -103,8 +103,8 @@ export function assignmentCatchUp(store: Store, now: Date, access: AssignmentAcc
       const runIds = [...new Set(chosen.map(item => item.resultRunId).filter((id): id is number => id !== null))];
       if (runIds.length > 0) {
         for (const row of store.handle.prepare(`SELECT r.id, t.external_id, t.repo, substr(r.handoff,1,1601) AS handoff
-          FROM run r JOIN task_ref t ON t.id=r.task_ref
-          WHERE r.id IN (SELECT value FROM json_each(?)) AND t.backend='built-in'`).all(JSON.stringify(runIds))) {
+          FROM json_each(?) s CROSS JOIN run r CROSS JOIN task_ref t
+          WHERE r.id=s.value AND t.id=r.task_ref AND t.backend='built-in'`).all(JSON.stringify(runIds))) {
           if (row["handoff"] != null) {
             handoffByKey.set(JSON.stringify([Number(row["id"]), String(row["external_id"]), row["repo"] ?? null]), String(row["handoff"]));
           }
@@ -114,21 +114,25 @@ export function assignmentCatchUp(store: Store, now: Date, access: AssignmentAcc
         const k = JSON.stringify([item.rootId, item.repo]);
         return [k, { k, rootId: item.rootId, repo: item.repo }] as const;
       })).values()];
+      // Drive both base and recursive joins from the small seed/family sets (CROSS JOIN fixes join order) so SQLite
+      // uses the unique (backend, external_id) lookup and work_family_parent(backend, revision_of, repo) instead of
+      // scanning task_ref(backend=?).
       const decisionRows = store.handle.prepare(`WITH RECURSIVE seeds(k, root_id, repo) AS (
           SELECT json_extract(value, '$.k'), json_extract(value, '$.rootId'), json_extract(value, '$.repo')
           FROM json_each(?)
         ), family(k, id, external_id, repo, depth) AS (
           SELECT s.k, t.id, t.external_id, s.repo, 0
-          FROM seeds s JOIN task_ref t ON t.backend='built-in' AND t.external_id=s.root_id AND t.repo IS s.repo
+          FROM seeds s CROSS JOIN task_ref t
+          WHERE t.backend='built-in' AND t.external_id=s.root_id AND t.repo IS s.repo
           UNION ALL
           SELECT f.k, t.id, t.external_id, f.repo, f.depth+1
-          FROM task_ref t JOIN family f ON t.revision_of=f.external_id
+          FROM family f CROSS JOIN task_ref t
           JOIN artifact a ON a.id=t.revision_brief_artifact AND a.kind='revision-brief'
           JOIN run source ON source.id=a.run AND source.task_ref=f.id
-          WHERE t.backend='built-in' AND t.repo IS f.repo AND f.depth<63
+          WHERE t.revision_of=f.external_id AND t.backend='built-in' AND t.repo IS f.repo AND f.depth<63
         ), matched AS (
           SELECT DISTINCT f.k, d.id, d.run, substr(d.question,1,961) AS question, d.state, d.deadline, substr(d.choice,1,321) AS choice, d.answered_at
-          FROM family f JOIN run r ON r.task_ref=f.id JOIN decision d ON d.run=r.id
+          FROM decision d JOIN run r ON r.id=d.run JOIN family f ON f.id=r.task_ref
         ), ranked AS (
           SELECT k, id, run, question, state, deadline, choice,
             ROW_NUMBER() OVER (PARTITION BY k ORDER BY (answered_at IS NULL) DESC, id DESC) AS rn,
