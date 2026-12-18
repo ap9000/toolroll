@@ -1975,7 +1975,7 @@ async function beginMain(options: ReleaseOptions, adapters: ReleaseAdapters, now
   const proven = await main.prove(github, pull.sha);
   if (!proven.ok) throw new Stop("proof", mainProofWords(version, short, proven.why, nothing));
   if (proven.sha !== pull.sha || proven.pr !== pull.pr) throw new Stop("proof", mainProofWords(version, short, `the proof names pull request #${proven.pr} at ${proven.sha.slice(0, 7)}`, nothing));
-  if (proven.branch !== releaseBranchFor(version)) throw new Stop("proof", mainProofWords(version, short, `pull request #${proven.pr} came from ${proven.branch}, not ${releaseBranchFor(version)} (where Node 22 runs)`, nothing));
+  if (proven.branch !== releaseBranchFor(version)) throw new Stop("proof", mainProofWords(version, short, `pull request #${proven.pr} came from ${proven.branch}, not ${releaseBranchFor(version)}`, nothing));
   const placed = await main.firstParent(github, pull.sha);
   if (!placed.ok) throw new Stop("proof", mainProofWords(version, short, `it isn't on main's history (${placed.why})`, nothing));
   // Every other check GitHub reported on the tested head (node 26 · SQLite, say) passing too, judged as a person's
@@ -2200,10 +2200,14 @@ export function prChecksVerdict(runs: readonly CheckRun[], head: string, require
     judged.add(name);
     standing.add(latest);
     if (latest.status !== "completed") { waiting.push(`${name} (${latest.status})`); continue; }
-    // Skipped is never success (test-matrix.md): GitHub's protection reads a skipped job as passing a merge, a release
-    // never does. A documentation-only pull request skips the area lanes, and any pull request but a release-* branch's
-    // skips Node 22, so a release needs every lane executed on its exact head.
-    if (latest.conclusion === "skipped" && required.includes(name)) { failed.push(`${name} (skipped: a release needs it run on this exact commit; release from a branch named release-*, whose pull request runs every lane)`); continue; }
+    // A skipped required check is never success (test-matrix.md): GitHub's protection reads a skipped job as passing a
+    // merge, a release never does, so a release needs every required lane executed on its exact head. A skipped job that
+    // isn't required (Node 22, which release-candidate.yml runs nightly only and skips on every pull request) is neither
+    // a pass nor a failure: it says nothing about this commit.
+    if (latest.conclusion === "skipped") {
+      if (required.includes(name)) failed.push(`${name} (skipped: a release needs it run on this exact commit)`);
+      continue;
+    }
     if (latest.conclusion !== "success") { failed.push(`${name} (${latest.conclusion ?? "no conclusion"})`); failedAttempts.push(latest); continue; }
   }
   // Every failed attempt on the commit that no current job stands on — an earlier attempt of a job, a job a newer run
@@ -2215,7 +2219,7 @@ export function prChecksVerdict(runs: readonly CheckRun[], head: string, require
   if (options.auto === true) {
     for (const one of history) if (one.status !== "completed") waiting.push(`${one.name} (an earlier attempt still running)`);
   }
-  const flaked = history.filter(one => one.status === "completed" && one.conclusion !== "success");
+  const flaked = history.filter(one => one.status === "completed" && one.conclusion !== "success" && one.conclusion !== "skipped");
   if (options.auto === true) {
     const unexplained = new Map<string, number>();
     for (const one of flaked) if (one.beforeTests !== true) unexplained.set(one.name, (unexplained.get(one.name) ?? 0) + 1);

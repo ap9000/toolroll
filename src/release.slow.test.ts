@@ -1595,8 +1595,17 @@ describe("toolroll release: approve automatically when checks pass", () => {
       // A documentation-only pull request: the area lanes skipped. (Node 22 runs nightly and is no release requirement.)
       for (const skipped of ["linux fence · sandbox-runtime", "Windows Job Object containment", "git 2.41 · debian trixie"]) {
         expect(prChecksVerdict(all(name => name === skipped ? { conclusion: "skipped" } : {}), SHA, REQUIRED_PR_CHECKS, { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW }), skipped)
-          .toMatchObject({ state: "failed", failed: [expect.stringContaining(`${skipped} (skipped: a release needs it run on this exact commit; release from a branch named release-*, whose pull request runs every lane)`)] });
+          .toMatchObject({ state: "failed", failed: [expect.stringContaining(`${skipped} (skipped: a release needs it run on this exact commit)`)] });
       }
+      // Every pull request, release-* included (#657): release-candidate.yml's Node 22 jobs are skipped (they run nightly).
+      // A skipped job that isn't required is neither pass nor failure, and a skipped earlier attempt is no failure either.
+      const node22 = ["node 22 · engine · darwin-arm64", "node 22 · build · dist", "node 22 · ubuntu-latest", "node 22 · macos-latest"]
+        .map((name, i): CheckRun => ({ id: 500 + i, name, status: "completed", conclusion: "skipped", app: "github-actions", head: SHA, suite: 6, workflow: 2, workflowPath: RC_YML }));
+      expect(prChecksVerdict([...all(), ...node22], SHA, REQUIRED_PR_CHECKS, { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW })).toMatchObject({ state: "passed", failures: [] });
+      const first = REQUIRED_PR_CHECKS[0]!, earlier: CheckRun = { ...all().find(one => one.name === first)!, id: 50, conclusion: "skipped" };
+      expect(prChecksVerdict([earlier, ...all(), ...node22], SHA, REQUIRED_PR_CHECKS, { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW })).toMatchObject({ state: "passed" });
+      // A non-required job that ran and failed still fails the verdict.
+      expect(prChecksVerdict([...all(), { ...node22[0]!, conclusion: "failure" }], SHA, REQUIRED_PR_CHECKS, { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW })).toMatchObject({ state: "failed" });
       // A required name from another workflow (Node 24 reported by the release candidate workflow) never stands for it.
       expect(prChecksVerdict(all(name => name === "node 24 · macos-latest" ? { workflowPath: RC_YML, workflow: 2, suite: 6 } : {}), SHA, REQUIRED_PR_CHECKS, { ...auto, workflow: REQUIRED_PR_CHECKS_WORKFLOW }))
         .toMatchObject({ state: "failed" });
