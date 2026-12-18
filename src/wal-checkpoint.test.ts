@@ -11,14 +11,19 @@ import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { Worker } from "node:worker_threads";
 import {
+  briefly,
+  isDatabaseBusy,
   openStore,
   openStoreNoMigrate,
   openStoreReadOnly,
+  shortWriterWait,
   Store,
   WAL_CHECKPOINT_MAX_AGE_MS,
   WAL_CHECKPOINT_MAX_FRAMES,
   WAL_CHECKPOINT_QUIET_MS,
+  WalBackpressureError,
   type Database,
   type WalCheckpointInfo,
   type WalCheckpointPressureInfo,
@@ -351,7 +356,7 @@ describe("batched WAL checkpointing", () => {
     }
   });
 
-  test("escalates a persistently pinned reader with a bounded pressure RESTART, cooldown, and busy_timeout restore", () => {
+  test("escalates a persistently pinned reader off-path with bounded RESTART -> TRUNCATE, cooldown, and busy_timeout restore", () => {
     vi.useFakeTimers();
     let nowMs = 1_000;
     const events: WalCheckpointInfo[] = [];
@@ -365,6 +370,7 @@ describe("batched WAL checkpointing", () => {
         maxFrames: 25,
         maxAgeMs: 60_000,
         pressureFrames: 80,
+        maxWalFrames: 1_200,
         pressureRestartBusyMs: 15,
         pressureCooldownMs: 5_000,
         clock: () => nowMs,
@@ -382,43 +388,468 @@ describe("batched WAL checkpointing", () => {
 
       const insert = store.handle.prepare("INSERT INTO task (id, title, state, created_at, updated_at) VALUES (?, ?, 'queued', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')");
       const payload = "p".repeat(3_500);
-      // Cross 25, 50, 80 (pressure!), 105, 130 frames within the 5 s pressure cooldown window.
+      // Cross 25, 50, 80 (pressure!), 105, 130 frames synchronously: blocking RESTART must stay off the commit path.
       for (let i = 0; i < 45; i++) {
         insert.run(`press-${i}`, `${i}:${payload}`);
         nowMs += 10;
       }
+      expect(pressures).toHaveLength(0);
+      expect(events.filter(e => e.mode !== "PASSIVE")).toHaveLength(0);
 
-      // Bounded pressure fired exactly once despite crossing 80+ frames and continuing writes inside the cooldown.
+      // Next event-loop turn (off request path) runs attempt 1 (RESTART), restoring busy_timeout immediately.
+      vi.advanceTimersByTime(0);
       expect(pressures).toHaveLength(1);
       expect(pressures[0]!.uncheckpointed).toBeGreaterThanOrEqual(80);
       expect(pressures[0]!.attempts).toBe(1);
+      expect(pressures[0]!.action).toBe("restart");
       const restarts = events.filter(e => e.reason === "pressure-restart");
       expect(restarts).toHaveLength(1);
       expect(restarts[0]!.mode).toBe("RESTART");
       expect(restarts[0]!.busy).toBe(1);
-      // Original busy_timeout must be restored immediately after the bounded RESTART.
       expect(Number((store.handle.prepare("PRAGMA busy_timeout").get() as Record<string, unknown>)["timeout"])).toBe(initialTimeout);
 
-      // Once cooldown elapses and another frame cap hits, pressure escalates once more (bounded periodic retry).
+      // Additional writes inside the 5 s cooldown do not re-escalate.
+      for (let i = 45; i < 55; i++) insert.run(`press-${i}`, `${i}:${payload}`);
+      vi.advanceTimersByTime(0);
+      expect(pressures).toHaveLength(1);
+
+      // Once cooldown elapses and another frame cap hits, repeated escalation upgrades to TRUNCATE off-path.
       nowMs += 5_000;
-      for (let i = 45; i < 60; i++) insert.run(`press-${i}`, `${i}:${payload}`);
+      for (let i = 55; i < 75; i++) insert.run(`press-${i}`, `${i}:${payload}`);
+      vi.advanceTimersByTime(0);
       expect(pressures).toHaveLength(2);
       expect(pressures[1]!.attempts).toBe(2);
-      expect(events.filter(e => e.reason === "pressure-restart")).toHaveLength(2);
+      expect(pressures[1]!.action).toBe("truncate");
+      const truncates = events.filter(e => e.reason === "pressure-truncate");
+      expect(truncates).toHaveLength(1);
+      expect(truncates[0]!.mode).toBe("TRUNCATE");
+      expect(truncates[0]!.busy).toBe(1);
 
-      // Releasing the reader allows the next quiet checkpoint to drain 100% of frames and reset pressure state.
+      // Releasing the reader allows the next quiet checkpoint to drain and recycle cleanly.
       reader.exec("ROLLBACK");
-      nowMs += 2_000;
+      nowMs += 5_000;
       vi.advanceTimersByTime(2_000);
       const last = events.at(-1)!;
-      expect(last.reason).toBe("quiet");
-      expect(last.mode).toBe("PASSIVE");
       expect(last.busy).toBe(0);
       expect(last.checkpointed).toBe(last.log);
     } finally {
       try { reader.exec("ROLLBACK"); } catch { /* already ended */ }
       reader.close();
       store.close();
+    }
+  });
+
+  test("H3: alternating overlapping readers fail to recycle under PASSIVE, trigger off-path RESTART, and keep WAL bounded", async () => {
+    const file = tempDb();
+    const seed = openStore(file, { walCheckpoint: { disabled: true } });
+    let pageSize = 4096;
+    try {
+      pageSize = Number((seed.handle.prepare("PRAGMA page_size").get() as Record<string, unknown>)["page_size"]);
+      const ins = seed.handle.prepare("INSERT INTO task (id, title, state, created_at, updated_at) VALUES (?, ?, 'queued', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')");
+      const pad = "r".repeat(3_600);
+      seed.transact(() => {
+        for (let i = 0; i < 300; i++) ins.run(`alt-${i}`, `${i}:${pad}`);
+      });
+      seed.handle.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get();
+    } finally {
+      seed.close();
+    }
+
+    const events: WalCheckpointInfo[] = [];
+    const pressures: WalCheckpointPressureInfo[] = [];
+    const store = openStore(file, {
+      walCheckpoint: {
+        quietMs: 60_000,
+        maxFrames: 250,
+        maxAgeMs: 60_000,
+        pressureFrames: 1_000,
+        maxWalFrames: 2_500,
+        pressureRestartBusyMs: 100,
+        pressureCooldownMs: 0,
+        onCheckpoint: info => events.push(info),
+        onPressure: info => pressures.push(info),
+      },
+    });
+
+    const stateBuf = new SharedArrayBuffer(12);
+    const stateArr = new Int32Array(stateBuf);
+    // Baton-synchronized alternating readers: reader A never commits until reader B already holds an active snapshot,
+    // guaranteeing 100% overlap at every instant (PASSIVE alone can never recycle; RESTART drains both cleanly).
+    const readerCode = `
+      const { parentPort, workerData } = require("node:worker_threads");
+      const { DatabaseSync } = require("node:sqlite");
+      const db = new DatabaseSync(workerData.file, { readOnly: true });
+      const state = new Int32Array(workerData.stateBuf); // [0]=stop, [1]=turn, [2]=ready
+      const stmt = db.prepare("SELECT COUNT(*) FROM task");
+      const myId = workerData.id;
+      const otherId = 1 - myId;
+      if (myId === 1) {
+        while (Atomics.load(state, 0) === 0 && Atomics.load(state, 1) !== 1) {
+          Atomics.wait(state, 1, 0, 50);
+        }
+      }
+      db.exec("BEGIN");
+      stmt.get();
+      Atomics.add(state, 2, 1);
+      Atomics.store(state, 1, otherId);
+      Atomics.notify(state, 1);
+      parentPort.postMessage("ready");
+      while (Atomics.load(state, 0) === 0) {
+        if (Atomics.load(state, 1) !== myId) {
+          Atomics.wait(state, 1, otherId, 50);
+          continue;
+        }
+        // Hold briefly so writes land across active snapshots without busy-spinning CPU.
+        Atomics.wait(state, 0, 0, 4);
+        db.exec("COMMIT");
+        if (Atomics.load(state, 0) !== 0) break;
+        db.exec("BEGIN");
+        stmt.get();
+        Atomics.store(state, 1, otherId);
+        Atomics.notify(state, 1);
+      }
+      try { db.exec("COMMIT"); } catch {}
+      db.close();
+    `;
+    const r1 = new Worker(readerCode, { eval: true, workerData: { file, stateBuf, id: 0 } });
+    const r2 = new Worker(readerCode, { eval: true, workerData: { file, stateBuf, id: 1 } });
+    const r1Exit = new Promise<number>(resolve => r1.once("exit", resolve));
+    const r2Exit = new Promise<number>(resolve => r2.once("exit", resolve));
+    const r1Ready = new Promise<void>((resolve, reject) => {
+      r1.once("message", () => resolve());
+      r1.once("error", reject);
+      r1.once("exit", code => reject(new Error(`reader 1 exited early (${code})`)));
+    });
+    const r2Ready = new Promise<void>((resolve, reject) => {
+      r2.once("message", () => resolve());
+      r2.once("error", reject);
+      r2.once("exit", code => reject(new Error(`reader 2 exited early (${code})`)));
+    });
+    try {
+      await Promise.all([r1Ready, r2Ready]);
+      const frameBytes = pageSize + 24;
+      const upd = store.handle.prepare("UPDATE task SET title = ? WHERE id = ?");
+      const pad = "u".repeat(3_600);
+      let peakWalBytes = 0;
+
+      // 18 write batches of ~300 pages each (~5,400+ total WAL frames if never recycled).
+      // Overlapping readers keep PASSIVE from recycling; off-path RESTART must drain them and wrap the WAL.
+      for (let batch = 0; batch < 18; batch++) {
+        store.transact(() => {
+          for (let i = 0; i < 300; i++) upd.run(`${batch}:${i}:${pad}`, `alt-${i}`);
+        });
+        // Yield to the timer phase so any scheduled off-path pressure timer runs cleanly between requests.
+        await new Promise<void>(resolve => setImmediate(resolve));
+        await new Promise<void>(resolve => setImmediate(resolve));
+        try {
+          const size = statSync(`${file}-wal`).size;
+          if (size > peakWalBytes) peakWalBytes = size;
+        } catch { /* wal truncated */ }
+      }
+
+      const peakFrames = Math.floor(Math.max(0, peakWalBytes - 32) / frameBytes);
+      // Pressure fired on failure to recycle, RESTART drained readers (busy === 0), and peak WAL stayed bounded
+      // far below unbounded ~5,400+ frame growth.
+      expect(pressures.some(p => p.action === "restart" || p.action === "truncate")).toBe(true);
+      const successfulEscalations = events.filter(e => (e.mode === "RESTART" || e.mode === "TRUNCATE") && e.busy === 0);
+      expect(successfulEscalations.length).toBeGreaterThanOrEqual(2);
+      expect(peakFrames).toBeLessThan(2_200);
+    } finally {
+      Atomics.store(stateArr, 0, 1);
+      Atomics.notify(stateArr, 0);
+      Atomics.notify(stateArr, 1);
+      await Promise.all([r1Exit, r2Exit]);
+      store.close();
+    }
+  });
+
+  test("H3: bounded backpressure stops unbounded WAL growth when repeated escalation fails, and unblocks immediately once reader leaves", () => {
+    vi.useFakeTimers();
+    let nowMs = 1_000;
+    const events: WalCheckpointInfo[] = [];
+    const pressures: WalCheckpointPressureInfo[] = [];
+    const file = tempDb();
+    openStore(file).close();
+
+    const store = openStore(file, {
+      walCheckpoint: {
+        quietMs: 60_000,
+        maxFrames: 25,
+        maxAgeMs: 60_000,
+        pressureFrames: 50,
+        maxWalFrames: 110,
+        pressureRestartBusyMs: 5,
+        pressureCooldownMs: 100,
+        backpressureAfterAttempts: 2,
+        clock: () => nowMs,
+        onCheckpoint: info => events.push(info),
+        onPressure: info => pressures.push(info),
+      },
+    });
+    const reader = new DatabaseSync(file, { readOnly: true });
+    try {
+      const pageSize = Number((store.handle.prepare("PRAGMA page_size").get() as Record<string, unknown>)["page_size"]);
+      const frameBytes = pageSize + 24;
+      reader.exec("BEGIN");
+      reader.prepare("SELECT COUNT(*) FROM task").get();
+
+      const insert = store.handle.prepare("INSERT INTO task (id, title, state, created_at, updated_at) VALUES (?, ?, 'queued', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')");
+      const payload = "b".repeat(3_600);
+      let backpressureError: unknown = null;
+      let written = 0;
+
+      for (let i = 0; i < 300; i++) {
+        try {
+          insert.run(`bp-${i}`, `${i}:${payload}`);
+          written++;
+          nowMs += 20;
+          vi.advanceTimersByTime(0);
+        } catch (err) {
+          backpressureError = err;
+          break;
+        }
+      }
+
+      expect(backpressureError).toBeInstanceOf(WalBackpressureError);
+      expect(isDatabaseBusy(backpressureError)).toBe(true);
+      expect(written).toBeLessThan(150);
+      expect(pressures.some(p => p.action === "restart")).toBe(true);
+      expect(pressures.some(p => p.action === "truncate")).toBe(true);
+      expect(pressures.some(p => p.action === "backpressure")).toBe(true);
+
+      const boundedWalBytes = statSync(`${file}-wal`).size;
+      const boundedFrames = Math.floor(Math.max(0, boundedWalBytes - 32) / frameBytes);
+      expect(boundedFrames).toBeLessThan(160);
+
+      // Additional writes while reader remains pinned fail fast without growing the WAL by even 1 byte.
+      expect(() => store.transact(() => { insert.run("bp-blocked", payload); })).toThrow(WalBackpressureError);
+      expect(statSync(`${file}-wal`).size).toBe(boundedWalBytes);
+
+      // Once the reader finishes, the very next write's zero-wait TRUNCATE probe reclaims the WAL and succeeds.
+      reader.exec("ROLLBACK");
+      expect(() => store.transact(() => { insert.run("bp-recovered", payload); })).not.toThrow();
+      expect(events.some(e => e.reason === "backpressure-probe" && e.mode === "TRUNCATE" && e.busy === 0)).toBe(true);
+      expect(statSync(`${file}-wal`).size).toBeLessThan(boundedWalBytes);
+    } finally {
+      try { reader.exec("ROLLBACK"); } catch { /* already ended */ }
+      reader.close();
+      store.close();
+    }
+  });
+
+  test("M1: rolled-back spilled transaction does not inflate committed frame accounting or suppress genuine frame-cap checkpoints", () => {
+    const events: WalCheckpointInfo[] = [];
+    const file = tempDb();
+    openStore(file).close();
+
+    const store = openStore(file, {
+      walCheckpoint: {
+        quietMs: 60_000,
+        maxFrames: 150,
+        maxAgeMs: 60_000,
+        pressureFrames: 10_000,
+        onCheckpoint: info => events.push(info),
+      },
+    });
+    const reader = new DatabaseSync(file, { readOnly: true });
+    const spiller = new DatabaseSync(file);
+    try {
+      // Commit a small initial batch first so the WAL already has a live salt cycle (mxFrame > 0) before the
+      // reader pins it; otherwise rolling back the spill leaves mxFrame === 0 and SQLite starts a fresh salt cycle.
+      const insert = store.handle.prepare("INSERT INTO task (id, title, state, created_at, updated_at) VALUES (?, ?, 'queued', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')");
+      for (let i = 0; i < 4; i++) insert.run(`seed-${i}`, "seed");
+      expect(events).toHaveLength(0);
+
+      // Pin a reader so the WAL stays in the same salt cycle across the rolled-back spill and subsequent commits.
+      reader.exec("BEGIN");
+      reader.prepare("SELECT COUNT(*) FROM task").get();
+
+      // Force a large spilled transaction (~1,100 frames) on a small-cache connection and roll it back so stale
+      // matching-salt frames sit past both frame 150 and frame 300 while SQLite's committed log stays ~25.
+      spiller.exec("PRAGMA wal_autocheckpoint = 0; PRAGMA cache_size = 10;");
+      const spillIns = spiller.prepare("INSERT INTO task (id, title, state, created_at, updated_at) VALUES (?, ?, 'queued', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')");
+      const pad = "s".repeat(3_800);
+      spiller.exec("BEGIN");
+      for (let i = 0; i < 1_100; i++) spillIns.run(`spill-${i}`, `${i}:${pad}`);
+      spiller.exec("ROLLBACK");
+
+      const pageSize = Number((store.handle.prepare("PRAGMA page_size").get() as Record<string, unknown>)["page_size"]);
+      expect(statSync(`${file}-wal`).size).toBeGreaterThan(32 + 900 * (pageSize + 24));
+
+      // Small genuine commits: first commit hits stale frame 150 -> 1 false positive (actual SQLite log << 150).
+      // Subsequent small commits (keeping genuine log well below 150) must NOT spin-checkpoint OR inflate
+      // committed progress past SQLite's actual log.
+      insert.run("small-1", "small");
+      expect(events).toHaveLength(1);
+      expect(events[0]!.log).toBeLessThan(60);
+
+      for (let i = 2; i <= 10; i++) insert.run(`small-${i}`, "small");
+      // False-positive retry suppression prevented spin-checkpoints while committed log stayed below 150.
+      expect(events).toHaveLength(1);
+
+      // Now commit genuine frames past 150 and past 300: MUST trigger genuine frame-cap checkpoints
+      // right around 150 and 300 (never suppressed by the rolled-back spill!).
+      for (let i = 0; i < 90; i++) insert.run(`real-a-${i}`, `${i}:${pad}`);
+      const genuine1 = events.slice(1).filter(e => e.reason === "frame-cap" && e.log >= 150);
+      expect(genuine1.length).toBeGreaterThanOrEqual(1);
+      expect(genuine1[0]!.log).toBeLessThan(190);
+
+      for (let i = 0; i < 100; i++) insert.run(`real-b-${i}`, `${i}:${pad}`);
+      const genuine2 = events.slice(1).filter(e => e.reason === "frame-cap" && e.log >= 300);
+      expect(genuine2.length).toBeGreaterThanOrEqual(1);
+      expect(genuine2[0]!.log).toBeLessThan(360);
+    } finally {
+      try { reader.exec("ROLLBACK"); } catch { /* already ended */ }
+      spiller.close();
+      reader.close();
+      store.close();
+    }
+  });
+
+  test("M2: drops stale cycle watermark if another writer resets the WAL between checkpoint and salt capture", () => {
+    const events: WalCheckpointInfo[] = [];
+    const file = tempDb();
+    openStore(file).close();
+
+    const otherWriter = new DatabaseSync(file);
+    otherWriter.exec("PRAGMA wal_autocheckpoint = 0");
+    const raw = new DatabaseSync(file);
+    let injectResetAfterNextPassive = false;
+
+    const intercepted = new Proxy(raw, {
+      get(target, prop) {
+        if (prop === "prepare") {
+          return (sql: string) => {
+            const stmt = target.prepare(sql);
+            if (sql === "PRAGMA wal_checkpoint(PASSIVE)") {
+              return new Proxy(stmt, {
+                get(stTarget, stProp) {
+                  if (stProp === "get") {
+                    return (...args: unknown[]) => {
+                      const row = (stTarget.get as (...a: unknown[]) => unknown)(...args);
+                      if (injectResetAfterNextPassive) {
+                        injectResetAfterNextPassive = false;
+                        // Simulate another connection starting a fresh WAL cycle (new salts!) right after PASSIVE
+                        // returned the old cycle's high log count, before WalCheckpointer reads the WAL header.
+                        otherWriter.prepare("INSERT INTO task (id, title, state, created_at, updated_at) VALUES (?, ?, 'queued', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')")
+                          .run("other-cycle-reset", "reset");
+                      }
+                      return row;
+                    };
+                  }
+                  const v: unknown = Reflect.get(stTarget, stProp, stTarget);
+                  return typeof v === "function" ? v.bind(stTarget) : v;
+                },
+              });
+            }
+            return stmt;
+          };
+        }
+        const value: unknown = Reflect.get(target, prop, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    }) as unknown as Database;
+
+    const store = new Store(intercepted, {
+      walCheckpoint: {
+        quietMs: 60_000,
+        maxFrames: 40,
+        maxAgeMs: 60_000,
+        pressureFrames: 10_000,
+        onCheckpoint: info => events.push(info),
+      },
+    });
+    try {
+      const insert = store.handle.prepare("INSERT INTO task (id, title, state, created_at, updated_at) VALUES (?, ?, 'queued', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')");
+      const pad = "m".repeat(3_800);
+
+      // Build a large (~220-frame) transaction so cycle 1's PASSIVE reports log >= 200, and inject the other
+      // writer's WAL reset immediately after PASSIVE returns.
+      injectResetAfterNextPassive = true;
+      store.transact(() => {
+        for (let i = 0; i < 200; i++) insert.run(`c1-${i}`, `${i}:${pad}`);
+      });
+      expect(events).toHaveLength(1);
+      expect(events[0]!.log).toBeGreaterThanOrEqual(200);
+
+      // Now on cycle 2 (new salt), the stale >=200 watermark must have been dropped: writing ~45 frames MUST
+      // checkpoint around 40 frames (not wait for 200 + 40 = 240!).
+      for (let i = 0; i < 50; i++) insert.run(`c2-${i}`, `${i}:${pad}`);
+      const cycle2Events = events.slice(1).filter(e => e.reason === "frame-cap");
+      expect(cycle2Events.length).toBeGreaterThanOrEqual(1);
+      expect(cycle2Events[0]!.log).toBeGreaterThanOrEqual(40);
+      expect(cycle2Events[0]!.log).toBeLessThan(80);
+    } finally {
+      store.close();
+      otherWriter.close();
+    }
+  });
+
+  test("M4: pressure escalation clamps busy_timeout to the connection's existing budget (never raises 0/25/50 ms) and stays off briefly() commit paths", () => {
+    vi.useFakeTimers();
+    for (const budgetMs of [0, 25, 50] as const) {
+      let nowMs = 1_000;
+      const setTimeouts: number[] = [];
+      const events: WalCheckpointInfo[] = [];
+      const file = tempDb();
+      openStore(file).close();
+
+      const raw = new DatabaseSync(file);
+      const spy = new Proxy(raw, {
+        get(target, prop) {
+          if (prop === "exec") {
+            return (sql: string) => {
+              const match = /PRAGMA\s+busy_timeout\s*=\s*(\d+)/i.exec(sql);
+              if (match !== null) setTimeouts.push(Number(match[1]));
+              return target.exec(sql);
+            };
+          }
+          const value: unknown = Reflect.get(target, prop, target);
+          return typeof value === "function" ? value.bind(target) : value;
+        },
+      }) as unknown as Database;
+
+      const store = new Store(spy, {
+        walCheckpoint: {
+          quietMs: 60_000,
+          maxFrames: 20,
+          maxAgeMs: 60_000,
+          pressureFrames: 40,
+          maxWalFrames: 500,
+          pressureRestartBusyMs: 100,
+          pressureCooldownMs: 0,
+          clock: () => nowMs,
+          onCheckpoint: info => events.push(info),
+        },
+      });
+      const reader = new DatabaseSync(file, { readOnly: true });
+      try {
+        shortWriterWait(store, budgetMs);
+        setTimeouts.length = 0;
+
+        reader.exec("BEGIN");
+        reader.prepare("SELECT COUNT(*) FROM task").get();
+
+        const insert = store.handle.prepare("INSERT INTO task (id, title, state, created_at, updated_at) VALUES (?, ?, 'queued', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')");
+        const pad = "t".repeat(3_600);
+        // Run commits inside briefly() to verify blocking RESTART never runs synchronously inside the commit path.
+        briefly(store, () => {
+          for (let i = 0; i < 50; i++) insert.run(`bt-${budgetMs}-${i}`, `${i}:${pad}`);
+        }, budgetMs);
+        expect(events.filter(e => e.mode !== "PASSIVE")).toHaveLength(0);
+
+        // Run the deferred off-path pressure escalation: busy_timeout must NEVER be raised above budgetMs.
+        setTimeouts.length = 0;
+        nowMs += 100;
+        vi.advanceTimersByTime(0);
+        expect(events.some(e => e.reason === "pressure-restart")).toBe(true);
+        expect(setTimeouts.every(ms => ms <= budgetMs)).toBe(true);
+        expect(Number((store.handle.prepare("PRAGMA busy_timeout").get() as Record<string, unknown>)["timeout"])).toBe(budgetMs);
+      } finally {
+        try { reader.exec("ROLLBACK"); } catch { /* already ended */ }
+        reader.close();
+        store.close();
+      }
     }
   });
 
