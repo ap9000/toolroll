@@ -42,9 +42,12 @@ function send(at: Served, path: string, headers: Record<string, string>, method 
     request.end(body);
   });
 }
-/** Per-request secrets only (a form's request id, a page's script nonce): everything else must match as sent. */
+/** Per-request values only (a form's request id, a page's script nonce, and the live anchor: the revision the page's data
+ * stands for, which any unrelated write between two reads moves; its ordering is checked in fast-reads.slow.test.ts):
+ * everything else must match as sent. */
 const normalized = (text: string) => text.replace(/(nonce=\\?"|"nonce":")[A-Za-z0-9_\-+/=]+/g, "$1<token>")
-  .replace(/(name=\\?"request\\?" value=\\?"|"requestId":"|"request":")[0-9a-f]{32}/g, "$1<request>");
+  .replace(/(name=\\?"request\\?" value=\\?"|"requestId":"|"request":")[0-9a-f]{32}/g, "$1<request>")
+  .replace(/"liveRevision":"v1:\d+"/g, '"liveRevision":"v1:<n>"');
 const asRead = (headers: Record<string, string>, json: boolean) => json
   ? { ...headers, accept: "application/json", "x-toolroll-read": "navigate", "x-toolroll-work": "1" } : { ...headers, accept: "text/html" };
 const withFormat = (path: string) => `${path}${path.includes("?") ? "&" : "?"}format=workspace`;

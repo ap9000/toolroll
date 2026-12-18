@@ -1262,13 +1262,13 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           // Authorize every read before considering a conditional response.
           // Task/result opening and receipt reconciliation always re-read work.
           const facts = requestContext.getStore();
-          if (facts !== undefined) facts.liveRevision = workspaceRevision.current();
           if (facts?.workspaceRead && who.via === 'cookie' && route.id === 'chat.page' &&
               !url.searchParams.has('task') && !url.searchParams.has('result') && !url.searchParams.has('request')) {
             const key = createHash('sha256').update(JSON.stringify([workspaceIncarnation, who.name,
               who.session.generation, who.session.csrf, who.session.project, who.session.projectRevision,
               admissionList(), url.pathname + url.search, localSignIn?.signedIn ?? null, facts.fastActs ?? null])).digest('hex');
-            const revision = facts.liveRevision ?? workspaceRevision.current(), now = clock();
+            const revision = workspaceRevision.current(), now = clock();
+            facts.liveRevision = revision;
             const prior = workspaceValidators.get(key);
             if (prior && prior.revision === revision && prior.expiresAt > now.getTime() && validatorMatches(request.headers['if-none-match'], prior.etag)) {
               response.setHeader('ETag', prior.etag);
@@ -1291,7 +1291,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
               who.session.generation, who.session.csrf, who.session.project, who.session.projectRevision,
               admissionList(), url.pathname + url.search, localSignIn?.signedIn ?? null, facts.appearance ?? null,
               facts.updateSeen ?? null, facts.readPurpose ?? null, facts.appWork === true, facts.advanced ?? null, facts.passwordless ?? null, facts.fastActs ?? null])).digest('hex');
-            const revision = facts.liveRevision ?? workspaceRevision.current(), now = clock();
+            const revision = workspaceRevision.current(), now = clock();
+            facts.liveRevision = revision;
             const prior = workspaceValidators.get(key);
             if (prior && prior.revision === revision && prior.expiresAt > now.getTime() && validatorMatches(request.headers['if-none-match'], prior.etag)) {
               response.setHeader('ETag', prior.etag);
@@ -1303,6 +1304,10 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           }
           // Work knows its exact inputs at the handler, including the very first visit.
           const ahead = workRoute ? null : await prefetchChrome(route, url, who);
+          // The live anchor: the revision this page's data stands for, read before the page reads anything (a
+          // validator's own revision, else a snapshot's, else the cursor now). Never newer than the data; a later
+          // snapshot one behind lowers it below.
+          if (facts !== undefined && facts.liveRevision === undefined) facts.liveRevision = ahead?.snapshot?.revision ?? workspaceRevision.current();
           // A validator stands for the OLDEST revision and the earliest clock boundary of everything the page reads: a
           // snapshot one revision behind lowers its revision (it will then never match a later request at the newer
           // one), and a snapshot's own boundary (a hold or lease ending) caps its expiry, whichever revision it read.
