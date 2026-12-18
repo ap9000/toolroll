@@ -108,6 +108,23 @@ function wireExtraOf(item: Exclude<TimelineItem, { kind: "message" }>): BrowserT
   return item;
 }
 
+function timelineItemPositionOf(item: TimelineItem): TimelinePosition | null {
+  if (item.kind === "decision") {
+    return { ts: item.at, rank: 4, seq: item.anchorId, key: item.key };
+  }
+  const parsed = parseMessageKey(item.key);
+  if (item.kind === "message" && parsed?.kind === "lm") {
+    return { ts: item.at, rank: 0, seq: parsed.id, key: item.key };
+  }
+  if (item.kind === "aside" && parsed?.kind === "aside") {
+    return { ts: item.at, rank: 2, seq: parsed.id, key: item.key };
+  }
+  if (item.kind === "pin" && parsed?.kind === "pin") {
+    return { ts: item.at, rank: 3, seq: parsed.id, key: item.key };
+  }
+  return null;
+}
+
 function extraPositionOf(extra: BrowserThreadExtra): TimelinePosition | null {
   if (extra.kind === "decision") {
     return { ts: extra.at, rank: 4, seq: extra.anchorId, key: extra.key };
@@ -127,9 +144,12 @@ function extraPositionOf(extra: BrowserThreadExtra): TimelinePosition | null {
  * `chat-message` deltas, read through the exact same `readTimeline` admission and per-item project-access filter
  * as `GET /engine/chat/thread/<key>`. Fails closed to `{ older: null, extras: [] }` when not admitted.
  *
- * When `displayedMessages` is provided, verifies that no visible message in the timeline window precedes the oldest
- * displayed message without being shown; if one does, anchors `older` to the oldest displayed message and defers
- * strictly earlier extras so "Show earlier" fetches them without a gap.
+ * When `displayedMessages` is provided, aligns `older` and `extras` to the SSR-displayed message boundary so:
+ * - if `readTimeline` reached earlier than `oldestDisplayed` (leaving an undisplayed message in its window), `older`
+ *   anchors to `oldestDisplayed` and strictly earlier extras defer to "Show earlier" with no gap;
+ * - if extras in the newest window displaced older SSR-displayed messages out of `readTimeline(limit)`, walks back to
+ *   `oldestDisplayed` to preserve intervening extras (`>= oldestDisplayed`) and advertises `older` only when at least
+ *   one admitted item exists strictly before `oldestDisplayed`, keeping every earlier page disjoint and non-empty.
  */
 export function threadWindowExtras(
   store: Store,
@@ -145,7 +165,7 @@ export function threadWindowExtras(
   for (const item of read.window.items) {
     if (item.kind !== "message") extras.push(wireExtraOf(item));
   }
-  if (displayedMessages === undefined || displayedMessages.length === 0) {
+  if (displayedMessages === undefined || displayedMessages.length === 0 || read.window.items.length === 0) {
     return { older: read.window.older, extras };
   }
   const displayedKeys = new Set(displayedMessages.map(one => `lm:${one.id}`));
@@ -162,18 +182,72 @@ export function threadWindowExtras(
   }
   const hasUndisplayedEarlierMessage = read.window.items.some(item => {
     if (item.kind !== "message" || displayedKeys.has(item.key)) return false;
-    const parsed = parseMessageKey(item.key);
-    if (parsed?.kind !== "lm") return false;
-    return comparePositions({ ts: item.at, rank: 0, seq: parsed.id, key: item.key }, oldestDisplayed) < 0;
+    const pos = timelineItemPositionOf(item);
+    return pos !== null && comparePositions(pos, oldestDisplayed) < 0;
   });
-  if (!hasUndisplayedEarlierMessage) {
+  if (hasUndisplayedEarlierMessage) {
+    const keptExtras = extras.filter(extra => {
+      const pos = extraPositionOf(extra);
+      return pos === null || comparePositions(pos, oldestDisplayed) >= 0;
+    });
+    return { older: encodeCursor(oldestDisplayed), extras: keptExtras };
+  }
+  const windowOldestPos = timelineItemPositionOf(read.window.items[0]!);
+  if (windowOldestPos === null || comparePositions(windowOldestPos, oldestDisplayed) <= 0) {
     return { older: read.window.older, extras };
   }
-  const keptExtras = extras.filter(extra => {
-    const pos = extraPositionOf(extra);
-    return pos === null || comparePositions(pos, oldestDisplayed) >= 0;
-  });
-  return { older: encodeCursor(oldestDisplayed), extras: keptExtras };
+  const MAX_ALIGN_PAGES = 32;
+  let cursor = read.window.older;
+  let hasEarlier = false;
+  let reachedBoundary = cursor === null;
+  const earlierInWindowExtras: BrowserThreadExtra[][] = [];
+  for (let step = 0; step < MAX_ALIGN_PAGES && cursor !== null; step++) {
+    const stepLimit = step === 0 ? Math.min(100, Math.max(limit, PAGE_DEFAULT)) : 100;
+    const prev = readTimeline(store, viewer, threadKey, { limit: stepLimit, before: cursor, ...facts });
+    if (!prev.ok) return { older: null, extras: [] };
+    if (prev.window.items.length === 0) {
+      reachedBoundary = true;
+      break;
+    }
+    const pageExtras: BrowserThreadExtra[] = [];
+    for (const item of prev.window.items) {
+      const pos = timelineItemPositionOf(item);
+      if (pos !== null && comparePositions(pos, oldestDisplayed) < 0) {
+        hasEarlier = true;
+      } else if (item.kind !== "message") {
+        pageExtras.push(wireExtraOf(item));
+      }
+    }
+    if (pageExtras.length > 0) earlierInWindowExtras.push(pageExtras);
+    const prevOldestPos = timelineItemPositionOf(prev.window.items[0]!);
+    if (prevOldestPos === null) {
+      cursor = prev.window.older;
+      if (cursor === null) reachedBoundary = true;
+      continue;
+    }
+    const cmp = comparePositions(prevOldestPos, oldestDisplayed);
+    if (cmp < 0) {
+      hasEarlier = true;
+      reachedBoundary = true;
+      break;
+    }
+    if (cmp === 0) {
+      hasEarlier = prev.window.older !== null;
+      reachedBoundary = true;
+      break;
+    }
+    cursor = prev.window.older;
+    if (cursor === null) reachedBoundary = true;
+  }
+  if (!reachedBoundary && !hasEarlier) {
+    const probe = readTimeline(store, viewer, threadKey, { limit: 1, before: encodeCursor(oldestDisplayed), ...facts });
+    if (!probe.ok) return { older: null, extras: [] };
+    hasEarlier = probe.window.items.length > 0;
+  }
+  const mergedExtras = earlierInWindowExtras.length === 0
+    ? extras
+    : [...earlierInWindowExtras.reverse().flat(), ...extras];
+  return { older: hasEarlier ? encodeCursor(oldestDisplayed) : null, extras: mergedExtras };
 }
 
 /** Where a decision item opens: its own route, never an answer from here. */

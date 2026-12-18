@@ -106,8 +106,19 @@ describe("SSR conversation older cursor, extras admission parity, and thread com
 
     const alexHtml = await (await fetch(`${w.base}/chat`, { headers: { cookie: w.cookies.alex, accept: "text/html" } })).text();
     const alexWs = workspaceOf(alexHtml);
-    expect(alexWs.conversation?.older).toBe(alexWin.older);
+    expect(alexWs.conversation?.older).not.toBeNull();
     expect(alexWs.conversation?.extras).toEqual(alexExpectedExtras);
+    // SSR's older cursor aligns with the 20 SSR-displayed messages so Show earlier returns strictly earlier items with zero overlap.
+    const alexSsrKeys = new Set([
+      ...alexWs.conversation!.messages.map(one => `lm:${one.id}`),
+      ...(alexWs.conversation!.extras ?? []).map(one => one.key),
+    ]);
+    const alexEarlier = await read(`lead:${w.thread}`, `?limit=40&before=${encodeURIComponent(alexWs.conversation!.older!)}`, { cookie: w.cookies.alex });
+    expect(alexEarlier.status).toBe(200);
+    const alexEarlierWin = alexEarlier.body as ReturnType<typeof chatThreadSchema.parse>;
+    expect(alexEarlierWin.items.length).toBe(4);
+    expect(alexEarlierWin.items.filter(one => alexSsrKeys.has(one.key))).toEqual([]);
+    expect(alexEarlierWin.older).toBeNull();
 
     // Restricted-project account (`rio`, limited strictly to `w.repo`, NEVER `w.scoped.repoB`), admitted to /chat via a team lead on `w.repo`.
     const repoB = w.scoped!.repoB;
@@ -205,22 +216,45 @@ describe("SSR conversation older cursor, extras admission parity, and thread com
     expect(patLogin.status).toBe(303);
     const patCookie = (patLogin.headers.get("set-cookie") ?? "").split(";")[0]!;
 
-    const reachableFromSsr = async (): Promise<{ ssrIds: number[]; older: string | null; allIds: Set<number> }> => {
+    const reachableFromSsr = async (): Promise<{
+      ssrIds: number[];
+      ssrExtras: string[];
+      older: string | null;
+      pages: string[][];
+      allIds: Set<number>;
+      allExtraKeys: Set<string>;
+    }> => {
       const html = await (await fetch(`${w.base}/chat`, { headers: { cookie: patCookie, accept: "text/html" } })).text();
       const conv = workspaceOf(html).conversation!;
       const ssrIds = conv.messages.map(one => one.id);
+      const ssrExtras = (conv.extras ?? []).map(one => one.key);
+      expect(new Set(ssrIds).size, "SSR message ids must be unique").toBe(ssrIds.length);
+      expect(new Set(ssrExtras).size, "SSR extra keys must be unique").toBe(ssrExtras.length);
+      const seenKeys = new Set<string>([...ssrIds.map(id => `lm:${id}`), ...ssrExtras]);
       const allIds = new Set<number>(ssrIds);
+      const allExtraKeys = new Set<string>(ssrExtras);
+      const pages: string[][] = [];
       let cursor = conv.older ?? null;
       for (let guard = 0; guard < 10 && cursor !== null; guard++) {
         const page = await read(`lead:${patThread}`, `?limit=40&before=${encodeURIComponent(cursor)}`, { cookie: patCookie });
         expect(page.status).toBe(200);
         const win = page.body as ReturnType<typeof chatThreadSchema.parse>;
+        const pageKeys = win.items.map(one => one.key);
+        expect(new Set(pageKeys).size, `earlier page ${guard + 1} keys must be unique`).toBe(pageKeys.length);
+        const overlaps = pageKeys.filter(key => seenKeys.has(key));
+        expect(overlaps, `earlier page ${guard + 1} must be disjoint from SSR and prior pages`).toEqual([]);
+        const unseen = pageKeys.filter(key => !seenKeys.has(key));
+        expect(unseen.length, `advertised earlier page ${guard + 1} must add unseen items`).toBeGreaterThan(0);
+        pages.push(pageKeys);
         for (const item of win.items) {
+          seenKeys.add(item.key);
           if (item.kind === "message" && item.key.startsWith("lm:")) allIds.add(Number(item.key.slice(3)));
+          else allExtraKeys.add(item.key);
         }
         cursor = win.older;
       }
-      return { ssrIds, older: conv.older ?? null, allIds };
+      expect(cursor, "pagination should terminate within guard").toBeNull();
+      return { ssrIds, ssrExtras, older: conv.older ?? null, pages, allIds, allExtraKeys };
     };
 
     // 1. Exact M2 boundary: 21 stored lead_message rows in chronological order, including 1 internal Automatic update
@@ -243,15 +277,29 @@ describe("SSR conversation older cursor, extras admission parity, and thread com
     expect(visibleIds).toHaveLength(20);
 
     const at21 = await reachableFromSsr();
+    expect(at21.older).toBeNull();
     expect(at21.allIds.has(internalId)).toBe(false);
     expect([...at21.allIds].sort((a, b) => a - b)).toEqual(visibleIds);
 
-    // 2. 22 stored rows (21 visible + 1 internal): clicking Show earlier must reach both #1 and #2 without skipping #2.
+    // 1b. Codex M2 overlap case (a): 20 visible messages + a newer pin (21 timeline items total).
+    // SSR shows all 20 messages and the pin, so `older` MUST be null (no redundant Show earlier button).
+    const newerPinAt = new Date(t0 + 21_500).toISOString();
+    const newerPinId = Number(w.store.handle.prepare(
+      "INSERT INTO thread_pin (thread_key, pin_kind, lead, text, revision, created_at, refreshed_at) VALUES (?, 'status', NULL, 'Newer status pin', 1, ?, ?)",
+    ).run(`lead:${patThread}`, newerPinAt, newerPinAt).lastInsertRowid);
+    const at20WithPin = await reachableFromSsr();
+    expect(at20WithPin.older, "20 visible messages + 1 newer pin must not advertise Show earlier").toBeNull();
+    expect(at20WithPin.pages).toEqual([]);
+    expect(at20WithPin.ssrExtras).toContain(`pin:${newerPinId}`);
+    expect([...at20WithPin.allIds].sort((a, b) => a - b)).toEqual(visibleIds);
+
+    // 2. 22 stored rows (21 visible + 1 internal + 1 newer pin): Show earlier must return only the 1 older message with zero overlap.
     visibleIds.push(w.store.appendLeadMessage({ thread: patThread, turn: null, role: "assistant", text: "Pat msg #22" }, new Date(t0 + 22_000)));
     const at22 = await reachableFromSsr();
     expect(at22.older).not.toBeNull();
     expect(at22.allIds.has(internalId)).toBe(false);
     expect([...at22.allIds].sort((a, b) => a - b)).toEqual(visibleIds);
+    expect(at22.allExtraKeys.has(`pin:${newerPinId}`)).toBe(true);
 
     // 3. Out-of-order timestamps: a newer-id row with an earlier timestamp must not strand a newer-timestamp message.
     const backdatedId = w.store.appendLeadMessage({ thread: patThread, turn: null, role: "operator", text: "Backdated note" }, new Date(t0 + 500));
@@ -261,6 +309,7 @@ describe("SSR conversation older cursor, extras admission parity, and thread com
 
     // 4. Direct boundary guard: if displayedMessages stops newer than readTimeline's window, older anchors to the
     // oldest displayed message and strictly earlier extras defer to Show earlier so neither messages nor extras drop.
+    w.store.handle.prepare("DELETE FROM thread_pin WHERE thread_key = ?").run(`lead:${patThread}`);
     const patDisplayed = w.store.listVisibleLeadMessages(patThread, 5).filter(m => m.id !== internalId);
     const oldestDisplayed = patDisplayed[0]!;
     const earlierPinAt = new Date(Date.parse(oldestDisplayed.createdAt) - 500).toISOString();
@@ -273,5 +322,44 @@ describe("SSR conversation older cursor, extras admission parity, and thread com
     const earlierItems = (earlierPage.body as ReturnType<typeof chatThreadSchema.parse>).items;
     expect(earlierItems.some(one => one.kind === "pin" && one.text === "Earlier pin before displayed")).toBe(true);
     expect(earlierItems.some(one => one.kind === "message" && one.key === `lm:${visibleIds[0]}`)).toBe(true);
+
+    // 5. Codex M2 overlap case (b) + intervening extras: 60 visible messages + newer pin + newer aside + intervening
+    // extras between #41 and #43 (displaced out of readTimeline(limit=20)) + a strictly older aside before #41.
+    // Every page must be strictly disjoint, every earlier page must add unseen items, and intervening extras must stay in SSR.
+    w.store.handle.prepare("DELETE FROM thread_pin WHERE thread_key = ?").run(`lead:${patThread}`);
+    for (let i = 23; i <= 60; i++) {
+      visibleIds.push(w.store.appendLeadMessage({ thread: patThread, turn: null, role: i % 2 === 1 ? "operator" : "assistant", text: `Pat msg #${i}` }, new Date(t0 + i * 1_000)));
+    }
+    expect(visibleIds).toHaveLength(60);
+    // Oldest of the 20 SSR messages is msg #41 (t0 + 41_000); msg #42 is at t0 + 42_000; msg #40 is at t0 + 40_000.
+    const latestPinAt = new Date(t0 + 58_500).toISOString();
+    const latestPinId = Number(w.store.handle.prepare(
+      "INSERT INTO thread_pin (thread_key, pin_kind, lead, text, revision, created_at, refreshed_at) VALUES (?, 'status', NULL, 'Latest status pin', 2, ?, ?)",
+    ).run(`lead:${patThread}`, latestPinAt, latestPinAt).lastInsertRowid);
+    const latestAsideAt = new Date(t0 + 59_500).toISOString();
+    const latestAsideId = Number(w.store.handle.prepare(
+      "INSERT INTO thread_aside (thread_key, account, text, reply_to_key, origin, created_at) VALUES (?, 'pat', 'Latest aside', NULL, 'console', ?)",
+    ).run(`lead:${patThread}`, latestAsideAt).lastInsertRowid);
+    const interveningPinAt = new Date(t0 + 41_500).toISOString();
+    const interveningPinId = Number(w.store.handle.prepare(
+      "INSERT INTO thread_pin (thread_key, pin_kind, lead, text, revision, created_at, refreshed_at) VALUES (?, 'digest', NULL, 'Intervening digest pin between 41 and 42', 1, ?, ?)",
+    ).run(`lead:${patThread}`, interveningPinAt, interveningPinAt).lastInsertRowid);
+    const interveningAsideAt = new Date(t0 + 42_500).toISOString();
+    const interveningAsideId = Number(w.store.handle.prepare(
+      "INSERT INTO thread_aside (thread_key, account, text, reply_to_key, origin, created_at) VALUES (?, 'pat', 'Intervening aside between 42 and 43', NULL, 'console', ?)",
+    ).run(`lead:${patThread}`, interveningAsideAt).lastInsertRowid);
+    const olderAsideAt = new Date(t0 + 40_500).toISOString();
+    const olderAsideId = Number(w.store.handle.prepare(
+      "INSERT INTO thread_aside (thread_key, account, text, reply_to_key, origin, created_at) VALUES (?, 'pat', 'Older aside before 41', NULL, 'console', ?)",
+    ).run(`lead:${patThread}`, olderAsideAt).lastInsertRowid);
+
+    const at60 = await reachableFromSsr();
+    expect(at60.ssrIds).toHaveLength(20);
+    expect(at60.older).not.toBeNull();
+    expect(at60.pages.length).toBeGreaterThanOrEqual(1);
+    expect(at60.ssrExtras).toEqual([`pin:${interveningPinId}`, `aside:${interveningAsideId}`, `pin:${latestPinId}`, `aside:${latestAsideId}`]);
+    expect(at60.ssrExtras).not.toContain(`aside:${olderAsideId}`);
+    expect(at60.allExtraKeys.has(`aside:${olderAsideId}`)).toBe(true);
+    expect([...at60.allIds].sort((a, b) => a - b)).toEqual([...visibleIds].sort((a, b) => a - b));
   });
 });
