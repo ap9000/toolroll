@@ -52,7 +52,7 @@ beforeEach(async () => {
   const store = f.store;
   const runtime = {
     store, clock: () => NOW, evidenceRoot: f.dir, visible: (repo: string | null) => repo === f.repo, familyOf: (id: string) => store.taskFamilyOf(id, null, true),
-    runVisible: () => true, taskRepoOf: (ref: number) => store.refById(ref)?.repo ?? null, workAccess: () => ({ ok: true }) as never, options: {} as never,
+    runVisible: () => true, taskRepoOf: (ref: number) => store.refById(ref)?.repo ?? null, workAccess: () => ({ principal: "operator" as const, repos: [f.repo], includeUnplaced: false, viewer: null }) as never, options: {} as never,
     liveCeiling: () => ({ repos: [f.repo], roots: [f.repo] }), managedRepos: () => [f.repo],
   } as unknown as CompanionReadRuntime;
   actions = createCompanionActions({ runtime, workspaceLabel: () => "Shop" });
@@ -69,6 +69,16 @@ beforeEach(async () => {
 afterEach(() => f.close());
 
 describe("release.card and release.approve", () => {
+  test("a release from main (sealed as a release check, no release terms) tells the phone it is a release, so the task page opens the release card (0.9.202: Approve and build was refused)", async () => {
+    expect(f.store.getScope(f.taskId)?.releaseTerms ?? null).toBeNull();
+    const steps = await reads.taskSteps(phone, { task: f.taskId }) as { passkey: { release: boolean }; waitingTerms: unknown };
+    expect(steps.waitingTerms).not.toBeNull();
+    expect(steps.passkey.release).toBe(true);
+    // ...and the card that page then loads is the one the release sheet would approve.
+    const { card } = await readCard({ task: f.taskId }) as { card: { digest: string; refusal: string | null } };
+    expect(card).toMatchObject({ digest: sheetDigest(), refusal: null });
+  });
+
   test("the phone reads the sheet's card, signs for that release, and release.approve seals it", async () => {
     const { card } = await readCard({ task: f.taskId }) as { card: { digest: string; commit: string; version: string; consequence: string[]; changes: { commits: unknown[] | null }; refusal: string | null } };
     expect(card.digest).toBe(sheetDigest());

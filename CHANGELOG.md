@@ -6,6 +6,14 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## Unreleased
 
+## 0.9.203 — 2026-12-18
+
+Releases can be approved from your iPhone again.
+
+### Fixed
+- A release from main opens its release card on the iPhone, so Face ID approves it. Before, the task page offered the
+  ordinary "Approve and build", which the Mac refused, and the web page sends release approvals to the iPhone.
+
 ## 0.9.202 — 2026-12-18
 
 Chat opens on your latest message, with nothing jumping.
