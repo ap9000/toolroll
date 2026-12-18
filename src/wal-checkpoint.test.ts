@@ -559,7 +559,10 @@ describe("batched WAL checkpointing", () => {
       expect(pressures.some(p => p.action === "restart" || p.action === "truncate")).toBe(true);
       const successfulEscalations = events.filter(e => (e.mode === "RESTART" || e.mode === "TRUNCATE") && e.busy === 0);
       expect(successfulEscalations.length).toBeGreaterThanOrEqual(2);
-      expect(peakFrames).toBeLessThan(2_200);
+      // Unbounded growth is 18 × 300 = 5,400 frames; bounded means under half of that. A slow runner lets one more
+      // batch land before an off-path RESTART runs (2,408 seen on a macOS runner), so the line is half, not a fast
+      // machine's figure.
+      expect(peakFrames).toBeLessThan(2_700);
     } finally {
       Atomics.store(stateArr, 0, 1);
       Atomics.notify(stateArr, 0);
