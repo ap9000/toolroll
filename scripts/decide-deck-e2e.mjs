@@ -122,9 +122,10 @@ await w.check("Opting in via Settings -> Appearance enables Deck on this device 
   const swipeRow = page.locator("form", { hasText: "Swipe to decide" }).first();
   await swipeRow.waitFor({ state: "visible", timeout: 15_000 });
   await Promise.all([
-    page.waitForLoadState("domcontentloaded"),
+    // The save itself, not the page that was already loaded: a page opened before it lands still sees the deck off.
+    page.waitForResponse(r => new URL(r.url()).pathname === "/settings/appearance" && r.request().method() === "POST"),
     swipeRow.getByRole("button", { name: "On", exact: true }).click(),
-  ]);
+  ]).then(([saved]) => { if (saved.status() >= 400) throw new Error(`Swipe to decide didn't save (${saved.status()})`); });
   await page.locator("form", { hasText: "Swipe to decide" }).first().getByRole("button", { name: "On", exact: true }).waitFor({ state: "visible", timeout: 10_000 });
   await saveShot(page, "01-web-desktop-appearance-opt-in");
 
@@ -258,9 +259,10 @@ await w.check("Phone viewport (390x844) and prefers-reduced-motion fallback work
   const form = phone.locator("form", { hasText: "Swipe to decide" }).first();
   await form.waitFor({ state: "visible", timeout: 15_000 });
   await Promise.all([
-    phone.waitForLoadState("domcontentloaded"),
+    // The save itself, not the page that was already loaded: a page opened before it lands still sees the deck off.
+    phone.waitForResponse(r => new URL(r.url()).pathname === "/settings/appearance" && r.request().method() === "POST"),
     form.getByRole("button", { name: "On", exact: true }).click(),
-  ]);
+  ]).then(([saved]) => { if (saved.status() >= 400) throw new Error(`Swipe to decide didn't save (${saved.status()})`); });
 
   await phone.goto(`${base}/?view=deck`, { waitUntil: "domcontentloaded" });
   await phone.waitForSelector("[data-decide-deck='ready']", { timeout: 15_000 });
