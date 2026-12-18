@@ -345,16 +345,19 @@ test("a chat validator issued over a snapshot one revision behind is never a 304
     let hold = false;
     const held = new Promise<void>(resolve => { release = resolve; });
     reads.snapshot = async job => { if (hold) await held; return await read(job); };
+    // A page move (`x-toolroll-read: navigate`) may be served one revision behind; a recovery read after a live change
+    // (no header: "poll") never is (it must hold the write it recovers from), so this test moves between pages.
+    const visit = (more: Record<string, string> = {}) => serverRequest(server, "/chat?format=workspace", { cookie, "x-toolroll-read": "navigate", ...more });
     // Teach /chat its pages and keep a snapshot at this revision; every later worker read then waits.
     // (Its pages settle over the first visits: what one visit reads through the chrome cache, the next learns.)
-    for (let i = 0; i < 4; i++) expect((await serverRequest(server, "/chat?format=workspace", { cookie })).status).toBe(200);
+    for (let i = 0; i < 4; i++) expect((await visit()).status).toBe(200);
     hold = true;
     // An ordinary write (no task moved between projects): the kept snapshot is one revision behind and may serve.
     store.recordAction({ at: new Date().toISOString(), actor: "alex", repo: project, taskId: null, runId: null, action: "test note", outcome: "ok", source: "work" });
-    const lagged = await Promise.race([serverRequest(server, "/chat?format=workspace", { cookie }),
+    const lagged = await Promise.race([visit(),
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error("the visit waited for a held worker read instead of the kept snapshot")), 5_000))]); // guard: bound fails fast instead of hanging on the held read; the answer is the fact
     expect(lagged.status).toBe(200);
-    const again = await serverRequest(server, "/chat?format=workspace", { cookie, "if-none-match": lagged.headers.get("etag")! });
+    const again = await visit({ "if-none-match": lagged.headers.get("etag")! });
     expect(again.status).toBe(200);
   } finally { release?.(); await new Promise<void>(resolve => server.close(() => resolve())); }
 });
