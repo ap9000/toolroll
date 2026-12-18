@@ -1626,13 +1626,13 @@ await journey("console", SCRIPTED, "Themes: each theme repaints the window, card
     window: { color: "surface.window", element: [".so-rail", "background-color"], tokens: ["--tr-surface-window", "--so-ground"] },
     card: { color: "surface.cell", element: [".so-main-column", "background-color"], tokens: ["--tr-surface-cell", "--so-paper"] },
     text: { color: "text.primary", element: [".so-workspace", "color"], tokens: ["--tr-text-primary", "--so-ink"] },
-    border: { color: "separator", element: [".so-workspace-header", "border-bottom-color"], tokens: ["--tr-separator", "--so-line"] },
+    border: { color: "separator", element: [".k-tb", "border-bottom-color"], tokens: ["--tr-separator", "--so-line"] },
   };
   const rgb = hex => { const n = parseInt(hex.slice(1, 7), 16); return `rgb(${n >> 16}, ${(n >> 8) & 255}, ${n & 255})`; };
-  // Work is a page every fresh world has, with the rail, the main column and its header. Every token is resolved to the
+  // Settings is the same page whatever the world holds (Work and Chat change frame once there is work), freshly loaded. Every token is resolved to the
   // color it paints (a probe element resolves light-dark() for the page's scheme); an unset token resolves to nothing.
   const sample = async () => {
-    await gotoSettled(page, `${base}/work`);
+    await gotoSettled(page, `${base}/settings/general`);
     return page.evaluate(roles => {
       // The probe's parent has a colour no theme uses: a token that isn't a colour makes the probe inherit it, never a
       // colour that happens to match.
