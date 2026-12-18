@@ -18,8 +18,8 @@ Selected sources: `conversation.tsx`, `message.tsx`, `plan.tsx`,
 registry at https://elements.ai-sdk.dev/api/registry/ was also inspected.
 
 Adaptations in `src/browser/ui/conversation.tsx` and `workflow.tsx` use local CSS
-classes and semantic HTML instead of Tailwind classes. Conversation retains the
-upstream stick-to-bottom integration, with instant scrolling. Unused download,
+classes and semantic HTML instead of Tailwind classes. Conversation uses a local
+scroll handler to preserve the reader’s position during live updates. Unused download,
 branch, tooltip, shimmer, and markdown features are omitted. Plan and sources use
 semantic containers/native disclosures. Confirmation is driven by Standing
 Orders' supplied pending/approved/rejected state instead of AI SDK tool types;

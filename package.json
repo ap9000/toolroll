@@ -120,7 +120,6 @@
     "tailwindcss": "4.3.3",
     "tsx": "4.23.15",
     "typescript": "7.0.2",
-    "use-stick-to-bottom": "1.1.6",
     "vitest": "4.1.11"
   },
   "files": [

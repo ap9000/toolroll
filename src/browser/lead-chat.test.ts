@@ -263,3 +263,52 @@ test("the composer's ring is for keyboard focus only: Tab marks it, a pointer cl
   await act(async () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "a", bubbles: true })));
   expect(root.classList.contains("k-kbd")).toBe(false);
 });
+
+test("a live redraw and a taller composer keep a reader 40px up until they return to the end", async () => {
+  // happy-dom has no layout. Deliver the same resize notifications as a shrinking
+  // reply, its replacement and the keyboard, with the browser's scroll clamp.
+  const observers = new Map<Element, ResizeObserverCallback>();
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private callback: ResizeObserverCallback) {}
+    observe(node: Element) { observers.set(node, this.callback); }
+    disconnect() { for (const [node, callback] of observers) if (callback === this.callback) observers.delete(node); }
+  });
+  await mount(workspace({ conversation: conversation({ messages: [message(1, "assistant", "Here are the refunds.")] }) }));
+  const thread = document.querySelector<HTMLElement>(".lc-thread")!;
+  const box = thread.parentElement!;
+  let height = 400, total = 2071, top = 0;
+  Object.defineProperties(box, {
+    scrollHeight: { get: () => total }, clientHeight: { get: () => height },
+    scrollTop: { get: () => top, set: (value: number) => { top = Math.max(0, Math.min(value, total - height)); } },
+  });
+  const resize = (node: Element, size: number) => act(() => {
+    observers.get(node)!([{ target: node, contentRect: { height: size } } as ResizeObserverEntry], {} as ResizeObserver);
+  });
+  const scroll = (to: number) => act(() => {
+    box.scrollTop = to;
+    box.dispatchEvent(new Event("scroll"));
+  });
+  resize(thread, total);
+  expect(top).toBe(total - height);
+  scroll(top - 40);
+  const before = top;
+  expect(before).toBe(1631);
+  resize(thread, total -= 32);
+  expect(top).toBe(before);
+  resize(thread, total += 32);
+  resize(box, height -= 32);
+  expect(top).toBe(before);
+  // A temporary shrink of more than the remaining gap clamps scrollTop. That
+  // browser scroll isn't a request to resume following when the reply returns.
+  resize(thread, total -= 104);
+  scroll(total - height);
+  resize(thread, total += 104);
+  expect(top).toBe(before);
+  scroll(total - height);
+  resize(thread, total += 80);
+  expect(top).toBe(total - height);
+  scroll(top - 40);
+  await act(async () => button("Jump to the latest message")!.click());
+  resize(box, height -= 20);
+  expect(top).toBe(total - height);
+});
