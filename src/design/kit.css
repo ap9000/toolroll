@@ -95,7 +95,7 @@
 .k-input.k-input, .k-textarea.k-textarea, .k-sel.k-sel { box-sizing: border-box; width: 100%; margin: 0; border: 1px solid transparent; border-radius: 12px; background: var(--so-field); color: var(--so-ink); font: 400 13.5px/1.4 var(--so-font-sans); box-shadow: none; transition: background-color var(--m-quick) var(--m-ease); }
 .k-input.k-input { height: 36px; min-height: 0; padding: 0 12px; }
 .k-textarea.k-textarea { min-height: 76px; max-height: 360px; padding: 10px 12px; resize: none; field-sizing: content; overflow-y: auto; max-width: 640px; line-height: 1.5; }
-.k-input::placeholder, .k-textarea::placeholder { color: var(--so-muted); opacity: 1; }
+.k-input::placeholder, .k-textarea::placeholder { color: var(--so-placeholder); opacity: 1; }
 .k-input:focus-visible, .k-textarea:focus-visible, .k-sel:focus-visible { outline: 2px solid var(--so-ring); outline-offset: 2px; box-shadow: 0 0 0 3px var(--so-signal-soft); }
 .k-input[aria-invalid="true"], .k-textarea[aria-invalid="true"], .k-sel[aria-invalid="true"] { border-color: var(--so-danger); }
 .k-input:disabled, .k-textarea:disabled, .k-sel:disabled { color: var(--so-muted); cursor: default; }
@@ -185,7 +185,7 @@
 /* ---------- List tools: the text filter, the List / Board switch, the phone's tool row ---------- */
 .k-filter { display: inline-flex; align-items: center; gap: 6px; box-sizing: border-box; height: 28px; width: 168px; margin: 0; padding: 0 8px; border: 1px solid transparent; border-radius: var(--so-radius-md); background: var(--so-field); color: var(--so-muted); cursor: text; }
 .k-filter > input { flex: 1; min-width: 0; height: 100%; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; outline: none; color: var(--so-ink); font: 400 12.5px/1 var(--so-font-sans); }
-.k-filter > input::placeholder { color: var(--so-muted); }
+.k-filter > input::placeholder { color: var(--so-placeholder); }
 .k-filter > input::-webkit-search-cancel-button { display: none; }
 .k-filter:focus-within { outline: 2px solid var(--so-ring); outline-offset: 2px; box-shadow: 0 0 0 3px var(--so-signal-soft); }
 .k-filter > input:focus-visible { outline: none; box-shadow: none; }
@@ -409,7 +409,7 @@ button.k-steprow-head[aria-expanded="true"]::after { transform: rotate(45deg); }
 html:not(.k-js) .k-composer:focus-within, html.k-kbd .k-composer:focus-within { outline-color: var(--so-ring); }
 .k-composer.off { background: var(--so-raised); color: var(--so-muted); }
 .k-composer-ta.k-composer-ta { box-sizing: border-box; width: 100%; min-height: 44px; margin: 0; padding: 10px 10px 8px; border: 0; border-radius: 0; outline: none; resize: none; background: transparent; box-shadow: none; color: var(--so-ink); font: 400 17px/1.5 var(--so-font-sans); letter-spacing: -0.005em; overflow-y: hidden; scrollbar-width: thin; }
-.k-composer-ta::placeholder { color: var(--so-muted); opacity: 1; }
+.k-composer-ta::placeholder { color: var(--so-placeholder); opacity: 1; }
 .k-composer-ta:focus, .k-composer-ta:focus-visible { outline: none; box-shadow: none; }
 .k-composer:has(.k-composer-ta[aria-invalid="true"]) { border-color: var(--so-danger); }
 .k-composer + .k-err { margin-top: 6px; }
