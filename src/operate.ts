@@ -434,7 +434,7 @@ import { PROVIDER_KEY_ENV, clearProviderKey, keyStatus, readAuthMode, readAuthMo
 import { OPENROUTER_MANAGEMENT, OPENROUTER_MANAGEMENT_ENV, forgetOpenRouterKey, forgetOpenRouterManagementKey, openRouterManagementKeyStatus, saveOpenRouterKey, saveOpenRouterManagementKey } from "./openrouter-key.js";
 import { attachSharedLiveProviders, attachSharedOwnedCounts, run, terminateLiveProviders, liveProviderCount, mirrorOwnedProcesses, readOwnedCounts, run as execRun } from "./exec.js";
 import { hardenedGit, lazyFetchSafeGit, noLazyFetch, PARTIAL_CLONE_REFUSAL, setActiveGitEngineClient } from "./teardown-git.js";
-import { disableNodeAutoCheckpoint } from "./db-tuning.js";
+import { disableNodeAutoCheckpoint, enableNodeBatchedCheckpoint } from "./db-tuning.js";
 import { activeEngineClient, OwnEngine, PortEngineChannel, setActiveEngineClient } from "./engine-launch.js";
 import { isPatchedNodeSqlite, nodeCandidates, nodeSqliteWarning, warnUnpatchedNodeSqliteOnce } from "./engine-sqlite-floor.js";
 import { DispatchCoordinator, startDispatchWorker, type DispatchWorkerHandle, type DispatchWorkerStart, type FromDispatchWorker, type ToDispatchWorker } from "./dispatch-worker.js";
@@ -9986,6 +9986,9 @@ async function upCommand(
       if (!workerReady.ok && fatal === null && !stopping) {
         fatal = workerReady.detail;
         stop();
+      } else if (workerReady.ok && context.databaseFile !== ":memory:") {
+        // The worker's Rust engine now owns WAL checkpointing for this database.
+        disableNodeAutoCheckpoint(store.handle);
       }
     }
 
@@ -10136,6 +10139,7 @@ async function upCommand(
     const workerClosed = workerRole === null
       ? { problem: null }
       : await Promise.race([workerRole.done, forced.then(() => ({ problem: null }))]);
+    if (context.databaseFile !== ":memory:") enableNodeBatchedCheckpoint(store.handle);
     if (workerClosed.problem !== null && fatal === null) fatal = workerClosed.problem;
     if (runnerHeartbeat !== undefined) clearInterval(runnerHeartbeat);
     if (runTimer !== undefined) clearTimeout(runTimer);
@@ -15330,6 +15334,9 @@ async function upRoleCommand(context: Context, host: UpRoleHost): Promise<number
 /** The console role: HTTP only — serving, reading, and the person's ceremonies. It never holds the runner token. */
 async function runUpConsoleRole(context: Context, config: UpConsoleConfig, port: RolePort, build: string): Promise<number> {
   const { store, clock } = context;
+  // `up` pairs this console role with the worker's `toolroll-engine` checkpointer; keep Node's checkpointer off so
+  // only the Rust engine checkpoints the database.
+  if (context.databaseFile !== ":memory:") disableNodeAutoCheckpoint(store.handle);
   const progress = (line: string): void => port.send({ type: "log", line });
   // Mutated only by the worker's word (relayed by `up`): the console's project rail and unified chat follow the live
   // builder instead of freezing at process start.
@@ -20669,7 +20676,7 @@ async function reconcileAfterPart(gate: ReconcileGate, context: Context, during:
  * (AfterPartStopped), and a loop's storage sweep belongs to that loop (its own owner, stopped with its maintenance).
  */
 export function hostHousekeeping(port: import("node:worker_threads").MessagePort, setup: HousekeeperStart): void {
-  const opened = openStoreNoMigrate(setup.databaseFile);
+  const opened = openStoreNoMigrate(setup.databaseFile, setup.engineActive === true ? { walCheckpoint: { disabled: true } } : undefined);
   if (!opened.ok) throw new Error(opened.message);
   const store = opened.store;
   if (setup.engineActive === true) disableNodeAutoCheckpoint(store.handle);
@@ -20839,7 +20846,7 @@ export function hostDispatchWorker(port: import("node:worker_threads").MessagePo
     setActiveEngineClient(channel);
     setActiveGitEngineClient(channel);
   }
-  const opened = openStoreNoMigrate(setup.databaseFile);
+  const opened = openStoreNoMigrate(setup.databaseFile, setup.engineActive ? { walCheckpoint: { disabled: true } } : undefined);
   if (!opened.ok) throw new Error(opened.message);
   const store = opened.store;
   if (setup.engineActive) disableNodeAutoCheckpoint(store.handle);
@@ -21068,6 +21075,7 @@ async function startEngineDispatch(context: Context, args: { runner: string; rep
       setActiveEngineClient(null);
       setActiveGitEngineClient(null);
       await engine.stop();
+      enableNodeBatchedCheckpoint(context.store.handle);
     },
   };
 }
