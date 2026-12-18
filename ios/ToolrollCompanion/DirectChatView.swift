@@ -17,10 +17,9 @@ struct DirectChatView: View {
     @State private var busy = false
     @State private var revision = 0
     @State private var focusRequest = 0
-    @State private var atBottom = true
-    @State private var newReply = false
+    @State private var scrollFollow = ChatScrollFollowState()
+    @State private var scrollThrottler = ChatScrollThrottler()
     @State private var userScrolling = false
-    @State private var lastStreamScrollAt: ContinuousClock.Instant?
     @State private var prewarmTask: Task<Void, Never>?
     /// Bumped when your message has gone: the chat scrolls to it, whatever was read meanwhile.
     @State private var sentTick = 0
@@ -111,6 +110,7 @@ struct DirectChatView: View {
         }
         .onDisappear {
             visible = false
+            scrollThrottler.cancel()
             prewarmTask?.cancel()
             prewarmTask = nil
         }
@@ -240,38 +240,51 @@ struct DirectChatView: View {
                 }
                 .padding(.horizontal, 16).padding(.vertical, 8)
                 .containerRelativeFrame(.horizontal, alignment: .leading)
+                .modifier(ChatScrollContentProbe(coordinateSpaceName: "directChatScroll"))
             }
             .defaultScrollAnchor(.bottom)
-            .modifier(BottomTracker(atBottom: $atBottom, newReply: $newReply))
+            .modifier(BottomTracker(
+                follow: $scrollFollow,
+                userScrolling: userScrolling,
+                coordinateSpaceName: "directChatScroll",
+                onCatchUp: {
+                    scrollThrottler.request(throttled: value.running) {
+                        guard scrollFollow.followingBottom, !userScrolling else { return }
+                        proxy.scrollTo("end", anchor: .bottom)
+                    }
+                }
+            ))
             .modifier(UserScrollTracker(isScrolling: $userScrolling))
             .modifier(EndOvershootFix { proxy.scrollTo("end", anchor: .bottom) })
             .modifier(KeepsEndInView { proxy.scrollTo("end", anchor: .bottom) })
             .scrollDismissesKeyboard(.interactively)
             .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
+            .onChange(of: userScrolling) { _, scrolling in
+                if scrolling { scrollThrottler.cancel() }
+            }
             .onChange(of: value.version) { _, _ in
-                if !atBottom {
-                    newReply = true
+                guard scrollFollow.noteReplyUpdate(userScrolling: userScrolling) else {
+                    scrollThrottler.cancel()
                     return
                 }
-                guard !userScrolling else { return }
-                newReply = false
-                if value.running {
-                    let now = ContinuousClock.now
-                    if let last = lastStreamScrollAt, now - last < .milliseconds(80) { return }
-                    lastStreamScrollAt = now
-                } else {
-                    lastStreamScrollAt = nil
+                scrollThrottler.request(throttled: value.running) {
+                    guard scrollFollow.followingBottom, !userScrolling else { return }
+                    proxy.scrollTo("end", anchor: .bottom)
                 }
-                proxy.scrollTo("end", anchor: .bottom)
             }
             .onChange(of: sentTick) { _, _ in
-                atBottom = true
-                newReply = false
-                lastStreamScrollAt = nil
+                scrollFollow.jumpToBottom()
+                scrollThrottler.reset()
                 proxy.scrollTo("end", anchor: .bottom)
             }
             .overlay(alignment: .bottom) {
-                if !atBottom { JumpToLatestButton(newReply: newReply) { proxy.scrollTo("end", anchor: .bottom) } }
+                if !scrollFollow.followingBottom {
+                    JumpToLatestButton(newReply: scrollFollow.newReply) {
+                        scrollFollow.jumpToBottom()
+                        scrollThrottler.reset()
+                        proxy.scrollTo("end", anchor: .bottom)
+                    }
+                }
             }
             .refreshable { revision += 1 }
         }

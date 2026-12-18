@@ -166,3 +166,98 @@ func longThreadMarkdownCacheTiming() async {
         messageCount, beforeRenderPassMs, prewarmMs, afterAllLookupMs, afterViewportMs, streamBeforeMs, streamAfterSettleMs
     ))
 }
+
+@Test("Clearing and evicting the Markdown cache deallocates every linked-list node without retain cycles (M4)")
+func clearAndEvictionDeallocateNodesWithoutLeaks() async {
+    let cache = ChatMarkdownCache(capacity: 20)
+    for i in 1...25 {
+        _ = await cache.parseAndCache(messageId: "m\(i)", text: "Message **\(i)** with `code`")
+    }
+    #expect(cache.count == 20)
+    #expect(cache.liveNodeCount == 20)
+
+    cache.removeAll(messageIdPrefix: "m2")
+    #expect(cache.liveNodeCount == cache.count)
+    #expect(cache.count < 20)
+
+    cache.clear()
+    #expect(cache.count == 0)
+    #expect(cache.liveNodeCount == 0)
+}
+
+@Test("In-flight Markdown deduplication verifies source text equality so colliding keys never share parses (L2)")
+func inFlightDeduplicationVerifiesSourceTextOnHashCollision() async {
+    let cache = ChatMarkdownCache(capacity: 16)
+    let collidingKey = ChatMarkdownCache.Key(messageId: "lead:m42", textHash: 0xDEAD_BEEF_CAFE_BABE)
+    let textA = "# Alpha\nFirst **body** with `alpha()`\n```swift\nlet a = 1\n```"
+    let textB = "# Beta\nSecond *different* body\n```python\nb = 2\n```"
+
+    async let parsedA = cache.parseAndCache(key: collidingKey, text: textA)
+    async let parsedB = cache.parseAndCache(key: collidingKey, text: textB)
+    let (blocksA, blocksB) = await (parsedA, parsedB)
+
+    #expect(blocksA == ChatMarkdownCache.parseBlocks(textA))
+    #expect(blocksB == ChatMarkdownCache.parseBlocks(textB))
+    #expect(blocksA != blocksB)
+}
+
+@Test("ChatScrollFollowState preserves bottom intent across large streaming/Markdown growth and disengages on iOS 17 upward scroll (M6)")
+func scrollFollowStatePreservesBottomIntentOnGrowthAndDisengagesOnScrollUp() {
+    var follow = ChatScrollFollowState()
+
+    // 1. Initial layout at bottom (content 2000, viewport 600, offset 1400).
+    #expect(follow.observe(ChatScrollMetrics(contentOffsetY: 1400, contentHeight: 2000, viewportHeight: 600), userScrolling: false) == .none)
+    #expect(follow.followingBottom == true)
+
+    // 2. Rubber-band bounce past bottom (offset 1430) then settling back to 1400 keeps followingBottom true.
+    #expect(follow.observe(ChatScrollMetrics(contentOffsetY: 1430, contentHeight: 2000, viewportHeight: 600), userScrolling: false) == .none)
+    #expect(follow.observe(ChatScrollMetrics(contentOffsetY: 1400, contentHeight: 2000, viewportHeight: 600), userScrolling: false) == .none)
+    #expect(follow.followingBottom == true)
+
+    // 3. Large streaming chunk (+200 pt, exceeding 80 pt threshold) preserves bottom intent and requests catch-up.
+    #expect(follow.observe(ChatScrollMetrics(contentOffsetY: 1400, contentHeight: 2200, viewportHeight: 600), userScrolling: false) == .catchUp)
+    #expect(follow.followingBottom == true)
+    #expect(follow.noteReplyUpdate(userScrolling: false) == true)
+    // Scroll catches up to new bottom (offset 1600).
+    #expect(follow.observe(ChatScrollMetrics(contentOffsetY: 1600, contentHeight: 2200, viewportHeight: 600), userScrolling: false) == .none)
+
+    // 4. Asynchronous Markdown expansion (+140 pt after streaming ends) also preserves intent and catches up.
+    #expect(follow.observe(ChatScrollMetrics(contentOffsetY: 1600, contentHeight: 2340, viewportHeight: 600), userScrolling: false) == .catchUp)
+    #expect(follow.followingBottom == true)
+    #expect(follow.observe(ChatScrollMetrics(contentOffsetY: 1740, contentHeight: 2340, viewportHeight: 600), userScrolling: false) == .none)
+
+    // 5. Keyboard viewport shrink (600 -> 300) keeps followingBottom true without fighting KeepsEndInView.
+    #expect(follow.observe(ChatScrollMetrics(contentOffsetY: 1740, contentHeight: 2340, viewportHeight: 300), userScrolling: false) == .none)
+    #expect(follow.followingBottom == true)
+    #expect(follow.observe(ChatScrollMetrics(contentOffsetY: 1740, contentHeight: 2340, viewportHeight: 600), userScrolling: false) == .none)
+
+    // 6. iOS 17 fallback (userScrolling always false): slow upward drag in 2 pt steps past 80 pt disengages follow!
+    var offset: Double = 1740
+    for _ in 0..<50 {
+        offset -= 2
+        _ = follow.observe(ChatScrollMetrics(contentOffsetY: offset, contentHeight: 2340, viewportHeight: 600), userScrolling: false)
+    }
+    #expect(follow.followingBottom == false)
+    // Subsequent streaming growth must NOT pull the user back down; instead it marks newReply.
+    #expect(follow.observe(ChatScrollMetrics(contentOffsetY: offset, contentHeight: 2500, viewportHeight: 600), userScrolling: false) == .none)
+    #expect(follow.noteReplyUpdate(userScrolling: false) == false)
+    #expect(follow.followingBottom == false)
+    #expect(follow.newReply == true)
+
+    // 7. Jump to latest keeps followingBottom true across intermediate downward frames until reaching bottom.
+    follow.jumpToBottom()
+    #expect(follow.followingBottom == true)
+    #expect(follow.newReply == false)
+    #expect(follow.observe(ChatScrollMetrics(contentOffsetY: 1720, contentHeight: 2500, viewportHeight: 600), userScrolling: false) == .none)
+    #expect(follow.followingBottom == true)
+    #expect(follow.observe(ChatScrollMetrics(contentOffsetY: 1900, contentHeight: 2500, viewportHeight: 600), userScrolling: false) == .none)
+    #expect(follow.followingBottom == true)
+
+    // 8. iOS 18+ interactive drag away from bottom immediately disengages follow.
+    #expect(follow.observe(ChatScrollMetrics(contentOffsetY: 1750, contentHeight: 2500, viewportHeight: 600), userScrolling: true) == .none)
+    #expect(follow.followingBottom == false)
+    // Dragging back near bottom re-engages follow.
+    #expect(follow.observe(ChatScrollMetrics(contentOffsetY: 1850, contentHeight: 2500, viewportHeight: 600), userScrolling: true) == .none)
+    #expect(follow.followingBottom == true)
+    #expect(follow.newReply == false)
+}

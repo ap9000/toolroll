@@ -382,7 +382,13 @@ struct ReplyText: View {
     private let cache: ChatMarkdownCache
     private let cacheKey: ChatMarkdownCache.Key?
     private let initialBlocks: [ChatMarkdownCache.ParsedBlock]?
-    @State private var loaded: (key: ChatMarkdownCache.Key, blocks: [ChatMarkdownCache.ParsedBlock])?
+    private struct ParseTaskID: Equatable {
+        let key: ChatMarkdownCache.Key?
+        let text: String
+        let streaming: Bool
+    }
+
+    @State private var loaded: (key: ChatMarkdownCache.Key, text: String, blocks: [ChatMarkdownCache.ParsedBlock])?
 
     init(
         text: String,
@@ -435,23 +441,22 @@ struct ReplyText: View {
         .discardingLinks()
         .task(id: parseTaskID) {
             guard let key = cacheKey, !streaming, !text.isEmpty else { return }
-            if initialBlocks != nil || loaded?.key == key { return }
+            if initialBlocks != nil || (loaded?.key == key && loaded?.text == text) { return }
             let state = Self.signposter.beginInterval("MarkdownParse")
             let parsed = await cache.parseAndCache(key: key, text: text)
             Self.signposter.endInterval("MarkdownParse", state)
             guard !Task.isCancelled else { return }
-            loaded = (key, parsed)
+            loaded = (key, text, parsed)
         }
     }
 
-    private var parseTaskID: String {
-        guard let key = cacheKey, !streaming else { return "streaming" }
-        return "\(key.messageId)#\(key.textHash)"
+    private var parseTaskID: ParseTaskID {
+        ParseTaskID(key: streaming ? nil : cacheKey, text: streaming ? "" : text, streaming: streaming)
     }
 
     private var resolvedBlocks: [ChatMarkdownCache.ParsedBlock]? {
         guard let key = cacheKey else { return nil }
-        if let loaded, loaded.key == key { return loaded.blocks }
+        if let loaded, loaded.key == key, loaded.text == text { return loaded.blocks }
         return initialBlocks
     }
 

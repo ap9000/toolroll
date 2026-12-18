@@ -34,32 +34,57 @@ public final class ChatMarkdownCache: @unchecked Sendable {
         public let count: Int
     }
 
+    private struct InFlightKey: Hashable {
+        let key: Key
+        let sourceText: String
+    }
+
+    private final class NodeCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var count = 0
+        var value: Int { lock.withLock { count } }
+        func increment() { lock.withLock { count += 1 } }
+        func decrement() { lock.withLock { count -= 1 } }
+    }
+
     private final class Node {
         let key: Key
         var sourceText: String
         var blocks: [ParsedBlock]
-        var prev: Node?
+        weak var prev: Node?
         var next: Node?
+        private let counter: NodeCounter
 
-        init(key: Key, sourceText: String, blocks: [ParsedBlock]) {
+        init(key: Key, sourceText: String, blocks: [ParsedBlock], counter: NodeCounter) {
             self.key = key
             self.sourceText = sourceText
             self.blocks = blocks
+            self.counter = counter
+            counter.increment()
+        }
+
+        deinit {
+            counter.decrement()
         }
     }
 
     private let lock = NSLock()
     private let capacity: Int
+    private let nodeCounter = NodeCounter()
     private var nodes: [Key: Node] = [:]
     private var head: Node?
     private var tail: Node?
-    private var inFlight: [Key: Task<[ParsedBlock], Never>] = [:]
+    private var inFlight: [InFlightKey: Task<[ParsedBlock], Never>] = [:]
     private var generation: UInt64 = 0
     private var hits = 0
     private var misses = 0
 
     public init(capacity: Int = defaultCapacity) {
         self.capacity = max(1, capacity)
+    }
+
+    deinit {
+        unlinkAllLocked()
     }
 
     /// Fast, allocation-free deterministic 64-bit FNV-1a hash over UTF-8 bytes.
@@ -116,13 +141,14 @@ public final class ChatMarkdownCache: @unchecked Sendable {
         if let existing = cached(key: key, text: text) {
             return existing
         }
+        let flightKey = InFlightKey(key: key, sourceText: text)
         let task: Task<[ParsedBlock], Never> = lock.withLock {
             if let node = nodes[key], node.sourceText == text {
                 moveToFront(node)
                 let blocks = node.blocks
                 return Task { blocks }
             }
-            if let running = inFlight[key] {
+            if let running = inFlight[flightKey] {
                 return running
             }
             let startedGen = generation
@@ -131,7 +157,7 @@ public final class ChatMarkdownCache: @unchecked Sendable {
                 self?.finishParse(key: key, text: text, blocks: parsed, generation: startedGen)
                 return parsed
             }
-            inFlight[key] = created
+            inFlight[flightKey] = created
             return created
         }
         return await task.value
@@ -171,8 +197,7 @@ public final class ChatMarkdownCache: @unchecked Sendable {
         let cancelled: [Task<[ParsedBlock], Never>] = lock.withLock {
             generation &+= 1
             nodes.removeAll(keepingCapacity: false)
-            head = nil
-            tail = nil
+            unlinkAllLocked()
             let running = Array(inFlight.values)
             inFlight.removeAll(keepingCapacity: false)
             return running
@@ -191,8 +216,8 @@ public final class ChatMarkdownCache: @unchecked Sendable {
                 }
             }
             var tasks: [Task<[ParsedBlock], Never>] = []
-            for (key, task) in inFlight where key.messageId.hasPrefix(prefix) {
-                inFlight.removeValue(forKey: key)
+            for (flightKey, task) in inFlight where flightKey.key.messageId.hasPrefix(prefix) {
+                inFlight.removeValue(forKey: flightKey)
                 tasks.append(task)
             }
             return tasks
@@ -202,6 +227,9 @@ public final class ChatMarkdownCache: @unchecked Sendable {
 
     public var count: Int { lock.withLock { nodes.count } }
 
+    /// Test helper: number of live LRU `Node` instances still retained in memory.
+    var liveNodeCount: Int { nodeCounter.value }
+
     public var stats: Stats {
         lock.withLock { Stats(hits: hits, misses: misses, count: nodes.count) }
     }
@@ -210,7 +238,7 @@ public final class ChatMarkdownCache: @unchecked Sendable {
 
     private func finishParse(key: Key, text: String, blocks: [ParsedBlock], generation startedGen: UInt64) {
         lock.withLock {
-            inFlight.removeValue(forKey: key)
+            inFlight.removeValue(forKey: InFlightKey(key: key, sourceText: text))
             guard generation == startedGen else { return }
             upsertLocked(key: key, text: text, blocks: blocks)
         }
@@ -230,12 +258,23 @@ public final class ChatMarkdownCache: @unchecked Sendable {
             moveToFront(existing)
             return
         }
-        let node = Node(key: key, sourceText: text, blocks: blocks)
+        let node = Node(key: key, sourceText: text, blocks: blocks, counter: nodeCounter)
         nodes[key] = node
         insertAtFront(node)
         while nodes.count > capacity, let evicted = tail {
             nodes.removeValue(forKey: evicted.key)
             unlink(evicted)
+        }
+    }
+
+    private func unlinkAllLocked() {
+        var current = head
+        head = nil
+        tail = nil
+        while let node = current {
+            current = node.next
+            node.prev = nil
+            node.next = nil
         }
     }
 
