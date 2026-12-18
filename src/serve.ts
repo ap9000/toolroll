@@ -2693,7 +2693,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
             // their own (learning-look.ts): a folder that doesn't answer costs its own recovery, never the console. An
             // in-memory database (a test) can't be shared, so it is read here.
             if (databaseFile !== null) {
-              await recoverLearningOffThread({ databaseFile, evidenceRoot, repos: managedRepos() }, options.learningRunner === undefined ? {} : { runner: options.learningRunner });
+              await recoverLearningOffThread({ databaseFile, evidenceRoot, repos: managedRepos(), ...(store.walCheckpointerActive() ? {} : { disableCheckpointer: true }) }, options.learningRunner === undefined ? {} : { runner: options.learningRunner });
               return;
             }
             for (const repo of managedRepos()) {

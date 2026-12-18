@@ -17,8 +17,9 @@ import { createConnection, createServer, type AddressInfo, type Socket } from "n
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { EngineRoleClient, ENGINE_RESTART_BACKOFF_MS, OwnEngine, spawnEngine, type RolePushEvent } from "./engine-launch.js";
-import { openStore } from "./store.js";
+import { EngineRoleClient, ENGINE_RESTART_BACKOFF_MS, OwnEngine, setEngineBinaryForTests, spawnEngine, type RolePushEvent } from "./engine-launch.js";
+import { disableNodeAutoCheckpoint, enableNodeBatchedCheckpoint } from "./db-tuning.js";
+import { openStore, type WalCheckpointInfo } from "./store.js";
 
 const dirs: string[] = [];
 function shortScratch(prefix: string): string {
@@ -453,6 +454,101 @@ describe("engine IPC error handling and disconnect recovery", () => {
       process.off("uncaughtException", onUncaught);
       process.off("unhandledRejection", onUnhandled);
       await engine.stop();
+    }
+  }, 30_000);
+
+  test("M3: Node reclaims WAL checkpoint ownership while engine stays down and hands it back on recovery", async () => {
+    const dir = shortScratch("tr-el-ckpt-owner");
+    const dbFile = join(dir, "orders.db");
+    openStore(dbFile).close();
+
+    const checkpoints: WalCheckpointInfo[] = [];
+    const availability: boolean[] = [];
+    const store = openStore(dbFile, {
+      walCheckpoint: {
+        quietMs: 80,
+        maxFrames: 1_000,
+        maxAgeMs: 60_000,
+        onCheckpoint: info => checkpoints.push(info),
+      },
+    });
+
+    let resolveUnavailable!: () => void;
+    const becameUnavailable = new Promise<void>(done => { resolveUnavailable = done; });
+    let resolveRecovered!: () => void;
+    const recovered = new Promise<void>(done => { resolveRecovered = done; });
+    let resolveOutageCheckpoint!: () => void;
+    const outageCheckpointed = new Promise<void>(done => { resolveOutageCheckpoint = done; });
+
+    const engine = await OwnEngine.start({
+      dbPath: dbFile,
+      stateDir: dir,
+      runner: "r-ckpt-owner",
+      repos: [],
+      disableCheckpointer: true,
+      restartBackoffMs: [50, 100, 200],
+      onAvailabilityChange: available => {
+        availability.push(available);
+        if (available) disableNodeAutoCheckpoint(store.handle);
+        else enableNodeBatchedCheckpoint(store.handle);
+      },
+    });
+    // Mirror startEngineDispatch: Rust owns checkpointing once OwnEngine.start succeeds.
+    disableNodeAutoCheckpoint(store.handle);
+
+    const storeWithWatcher = store;
+    const origPush = checkpoints.push.bind(checkpoints);
+    checkpoints.push = (...items: WalCheckpointInfo[]) => {
+      const len = origPush(...items);
+      if (items.some(one => one.reason === "quiet")) resolveOutageCheckpoint();
+      return len;
+    };
+
+    try {
+      expect(engine.isAvailable()).toBe(true);
+      expect(storeWithWatcher.walCheckpointerActive()).toBe(false);
+
+      engine.onEvent(ev => {
+        if (ev.event === "engine.unavailable") resolveUnavailable();
+        else if (ev.event === "dispatch.ready" && (ev.payload as { reason?: unknown } | null)?.reason === "restart") {
+          resolveRecovered();
+        }
+      });
+
+      // Keep DB writable while simulating persistent engine outage by pointing restarts at a missing binary.
+      const internals = engine as unknown as {
+        engine: { child: { pid: number; exitCode: number | null; signalCode: NodeJS.Signals | null; once: (ev: "exit", cb: () => void) => void } };
+      };
+      setEngineBinaryForTests(join(dir, "missing-toolroll-engine"));
+      const firstChild = internals.engine.child;
+      const firstExited = firstChild.exitCode !== null || firstChild.signalCode !== null
+        ? Promise.resolve()
+        : new Promise<void>(done => firstChild.once("exit", done));
+      process.kill(firstChild.pid, "SIGKILL");
+      await firstExited;
+      await becameUnavailable;
+
+      // Engine stayed down across repeated restart failures -> Node took ownership back and checkpoints live writes!
+      expect(engine.isAvailable()).toBe(false);
+      expect(availability).toEqual([false]);
+      expect(storeWithWatcher.walCheckpointerActive()).toBe(true);
+
+      storeWithWatcher.handle
+        .prepare("INSERT INTO task (id, title, state, created_at, updated_at) VALUES (?, ?, 'queued', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')")
+        .run("outage-write-1", "written during engine outage");
+      await outageCheckpointed;
+      expect(checkpoints.some(c => c.reason === "quiet" && c.busy === 0 && c.checkpointed === c.log)).toBe(true);
+
+      // Restore the real engine binary -> engine recovers -> Rust takes checkpoint ownership back!
+      setEngineBinaryForTests(null);
+      await recovered;
+      expect(engine.isAvailable()).toBe(true);
+      expect(availability).toEqual([false, true]);
+      expect(storeWithWatcher.walCheckpointerActive()).toBe(false);
+    } finally {
+      setEngineBinaryForTests(null);
+      await engine.stop();
+      store.close();
     }
   }, 30_000);
 });

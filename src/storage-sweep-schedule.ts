@@ -19,6 +19,7 @@ import { finishedOnceOwed, onceFileFor, SWEEP_RECLAIM_CURSOR, sweepReclaimBacklo
 import { diagnoseTaskDispatch, diagnosisIsDispatchable } from "./dispatch.js";
 import { lastSweep, RETRY_MS, saveSweep, storageSweepOff, sweepFailure, SWEEP_CURSOR, SWEEP_EVERY_MS, type SweepDeps, type SweepRecord } from "./storage-sweep.js";
 import { storageSweepSupervisor, SWEEP_KILL_GRACE_MS, SWEEP_TIMEOUT_MS, type SweepSupervisor } from "./storage-sweep-process.js";
+import { disableNodeAutoCheckpoint } from "./db-tuning.js";
 import { openStoreNoMigrate, type Store } from "./store.js";
 
 /** How often the service looks again at a due sweep. */
@@ -155,7 +156,10 @@ export function idleStorageSweep(store: Store, deps: SweepDeps, now: () => Date,
   };
   if (!ready()) return null;
   // This handle belongs to the flight, not to the pass that has already returned by the time it finishes.
-  const connection = openStoreNoMigrate(deps.databaseFile);
+  // When an external owner (toolroll-engine) owns WAL checkpointing for this database, keep Node checkpointing off
+  // on both the result connection and the forked sweep child.
+  const externalCheckpointer = deps.databaseFile !== ":memory:" && store.databaseFile() !== null && store.databaseFile() !== ":memory:" && !store.walCheckpointerActive();
+  const connection = openStoreNoMigrate(deps.databaseFile, externalCheckpointer ? { walCheckpoint: { disabled: true } } : undefined);
   if (!connection.ok) throw new Error("Sweep result store unavailable");
   const results = connection.store;
   let completed: SweepRecord | null = null;
@@ -170,7 +174,15 @@ export function idleStorageSweep(store: Store, deps: SweepDeps, now: () => Date,
     });
     if (!mine) return null;
     if (owedNow) startedOwed.add(supervisor);
-    const request = { version: 1 as const, databaseFile: deps.databaseFile, poolRoot: deps.pool?.root ?? null, tempRoots: [...deps.tempRoots], actor: deps.actor ?? "worker", at: at.toISOString() };
+    const request = {
+      version: 1 as const,
+      databaseFile: deps.databaseFile,
+      poolRoot: deps.pool?.root ?? null,
+      tempRoots: [...deps.tempRoots],
+      actor: deps.actor ?? "worker",
+      at: at.toISOString(),
+      ...(externalCheckpointer ? { disableCheckpointer: true } : {}),
+    };
     owned = supervisor.start(request, result => {
       const record = result.ok ? result.record : sweepFailure(request.at, request.actor, deps.pool !== null, result.reason);
       try {
@@ -186,7 +198,12 @@ export function idleStorageSweep(store: Store, deps: SweepDeps, now: () => Date,
       } catch {
         // No exception/path from a process or database is safe to copy into a log.
         console.error("Could not save the storage sweep result.");
-      } finally { results.close(); }
+      } finally {
+        if (deps.databaseFile !== ":memory:" && !store.walCheckpointerActive()) {
+          disableNodeAutoCheckpoint(results.handle);
+        }
+        results.close();
+      }
     }, deps.owner);
     if (!owned) {
       store.transact(() => {

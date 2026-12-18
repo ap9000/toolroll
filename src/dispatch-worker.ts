@@ -47,6 +47,7 @@ export type ToDispatchWorker =
   | { type: "drain-reviews"; id: string; repos?: string[]; stop?: boolean }
   | { type: "acp-checks"; id: string; flags: [string, string | true][] }
   | { type: "stopping"; id: string }
+  | { type: "engine-active"; active: boolean }
   | { type: "stop-all" }
   | { type: "hard-stop" };
 
@@ -89,6 +90,7 @@ export type DispatchWorkerHandle = {
   }>;
   drainReviews: (repos?: readonly string[], stop?: boolean) => Promise<void>;
   acpChecks: (flags: [string, string | true][]) => Promise<{ code: number; lines: string[]; busy?: boolean }>;
+  setEngineActive: (active: boolean) => void;
   stopAll: () => void;
   hardStop: () => void;
   close: () => Promise<void>;
@@ -106,6 +108,7 @@ export function startDispatchWorker(
   for (let i = ADMISSION_SLOTS - 1; i >= 1; i--) freePauseSlots.push(i);
 
   const { engine: parentEngine, ...cloneableSetup } = setup;
+  let currentEngineActive = cloneableSetup.engineActive;
   const baseWorkerData = {
     ...cloneableSetup,
     owned: ownedCountsBuffer(),
@@ -150,12 +153,12 @@ export function startDispatchWorker(
     const existing = workers[lane];
     if (existing !== null) return existing;
     closeBridge(lane);
-    let workerData: DispatchWorkerStart = baseWorkerData;
+    let workerData: DispatchWorkerStart = { ...baseWorkerData, engineActive: currentEngineActive };
     const transferList: MessagePort[] = [];
     if (parentEngine !== undefined) {
       const { port1, port2 } = new MessageChannel();
       engineBridges[lane] = bridgeEngineToPort(parentEngine, port1);
-      workerData = { ...baseWorkerData, enginePort: port2 };
+      workerData = { ...workerData, enginePort: port2 };
       transferList.push(port2);
     }
     const spawned = import.meta.url.endsWith(".ts")
@@ -290,6 +293,10 @@ export function startDispatchWorker(
         acps.set(id, resolve);
         send({ type: "acp-checks", id, flags });
       });
+    },
+    setEngineActive(active) {
+      currentEngineActive = active;
+      everyThread({ type: "engine-active", active });
     },
     stopAll() {
       Atomics.store(admissionView, 0, 1);

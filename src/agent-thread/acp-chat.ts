@@ -78,6 +78,8 @@ export type AcpTurnSpec = {
   attestationId: number;
   runner: string;
   databaseFile: string;
+  /** When true, an external owner (`toolroll-engine`) owns WAL checkpointing; keep Node's checkpointer off. */
+  disableCheckpointer?: boolean;
   /** Direct Chat's state folder: the turn's skills folder is removed only inside it. */
   stateRoot: string;
   /** The turn's fence (fence.ts directChatAcpFence), less its network: the turn starts its own proxy. */
@@ -109,6 +111,7 @@ export function acpTurnSpecFrom(raw: unknown): AcpTurnSpec | null {
   if (!isRecord(s["launch"]) || !isText(s["launch"]["file"]) || !isTexts(s["launch"]["prefix"]) || !Array.isArray(s["launch"]["bindings"]) || !isTexts(s["argv"])) return null;
   if (!isRecord(s["expect"]) || !isText(s["expect"]["name"]) || !isText(s["expect"]["version"]) || !(s["authMethod"] === null || isText(s["authMethod"]))) return null;
   if (!Number.isSafeInteger(s["attestationId"]) || !isText(s["runner"]) || !isText(s["databaseFile"]) || !isText(s["stateRoot"])) return null;
+  if (!(s["disableCheckpointer"] === undefined || typeof s["disableCheckpointer"] === "boolean")) return null;
   if (!isRecord(s["fence"]) || !isTexts(s["fence"]["fence"]) || !isRecord(s["fence"]["fenceGrants"])) return null;
   const net = s["network"];
   if (!isRecord(net) || typeof net["open"] !== "boolean" || !isTexts(net["hosts"]) || !isText(net["loopback"]) || !isTexts(s["socketRoots"])) return null;

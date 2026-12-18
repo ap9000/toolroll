@@ -49,7 +49,10 @@ process.once("message", async (request: unknown) => {
   // Node and the sweep's code are loaded: from here on, on macOS, the work and everything it starts runs in the background.
   enterSweepBackground();
   try {
-    const opened = openStoreNoMigrate(request.databaseFile);
+    const opened = openStoreNoMigrate(
+      request.databaseFile,
+      request.disableCheckpointer === true ? { walCheckpoint: { disabled: true } } : undefined,
+    );
     if (!opened.ok) throw new Error("Sweep database unavailable");
     store = opened.store;
     // Its commits out of the background policy, so a throttled fsync never holds the write lock (storage-sweep-process.ts).

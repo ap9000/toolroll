@@ -7,7 +7,7 @@
  * - Cancels timers and checkpoints on Store.close(), even when another connection keeps the WAL open.
  */
 import { afterEach, describe, expect, test, vi } from "vitest";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -30,6 +30,12 @@ import {
 } from "./store.js";
 import { disableNodeAutoCheckpoint, enableNodeBatchedCheckpoint } from "./db-tuning.js";
 import { writesSoFar } from "./sqlite-telemetry.js";
+import { idleStorageSweep } from "./storage-sweep-schedule.js";
+import { sweepRequest, type SweepCompletion, type SweepRequest, type SweepSupervisor } from "./storage-sweep-process.js";
+import { ONCE_ACTION } from "./checkout-cleanup.js";
+import { chatTurnSpecFrom, runChatTurn, type ChatTurnSpec } from "./agent-thread/chat-turn.js";
+import { acpTurnSpecFrom } from "./agent-thread/acp-chat.js";
+import { parentMessage, roleMessage } from "./up-processes.js";
 
 const dirs: string[] = [];
 function tempDb(): string {
@@ -948,6 +954,160 @@ describe("batched WAL checkpointing", () => {
         store.close();
       }
     } finally {
+      keepWal.close();
+    }
+  });
+
+  test("M3: storage sweep and chat custody writers do not checkpoint while an external engine owns checkpointing", async () => {
+    const file = tempDb();
+    const dir = join(file, "..");
+    openStore(file).close();
+
+    const readSalt = (): [number, number] => {
+      const hdr = readFileSync(`${file}-wal`);
+      return [hdr.readUInt32BE(16), hdr.readUInt32BE(20)];
+    };
+
+    // Keep a passive reader open (no active transaction) so sqlite3WalClose on auxiliary writer close does not
+    // auto-checkpoint, while any explicit PASSIVE checkpoint WOULD backfill all frames and cause the next write to
+    // wrap to frame 1 with a brand new WAL salt.
+    const prevSweepEnv = process.env["TOOLROLL_STORAGE_SWEEP"];
+    delete process.env["TOOLROLL_STORAGE_SWEEP"];
+    const keepWal = new DatabaseSync(file, { readOnly: true });
+    const store = openStore(file, { walCheckpoint: { disabled: true } });
+    try {
+      keepWal.prepare("SELECT COUNT(*) FROM task").get();
+      expect(store.walCheckpointerActive()).toBe(false);
+
+      // Mark one-time checkout cleanup done so idleStorageSweep follows the regular schedule cleanly.
+      const T0 = new Date("2026-12-01T09:00:00.000Z");
+      store.recordAction({
+        at: T0.toISOString(), actor: "worker", repo: null, taskId: null, runId: null,
+        action: ONCE_ACTION, outcome: "nothing due", source: "policy", detail: "test",
+      });
+      // Seed a direct chat thread/turn/custody row so runChatTurn executes both its startup check (line 140) and
+      // its custody write (`UPDATE direct_chat_custody SET agent_pid = ...`, line 264) and closes both connections.
+      const turnId = "turn-m3-custody";
+      store.handle.prepare(
+        "INSERT INTO direct_chat_thread (id, owner, account_generation, title, repo, clone_path, branch, base_sha, provider, model_id, created_at, updated_at) VALUES (?, 'alex', 1, 'M3', ?, ?, 'main', '0000000000000000000000000000000000000000', 'codex', 'gpt-5', ?, ?)",
+      ).run("thread-m3", dir, dir, T0.toISOString(), T0.toISOString());
+      store.handle.prepare(
+        "INSERT INTO direct_chat_turn (id, thread_id, seq, request_id, user_prompt, log_path, stderr_path, pid, status, created_at) VALUES (?, 'thread-m3', 1, 'req-m3', 'hi', ?, ?, ?, 'running', ?)",
+      ).run(turnId, join(dir, "turn.log"), join(dir, "turn.err"), process.pid, T0.toISOString());
+      store.handle.prepare(
+        "INSERT INTO direct_chat_custody (turn_id) VALUES (?)",
+      ).run(turnId);
+
+      // Accumulate >40 uncheckpointed WAL frames in cycle S1 while the engine owns checkpointing (use state='done'
+      // so sweepBusy() considers the worker idle and launches the scheduled sweep).
+      const insert = store.handle.prepare("INSERT INTO task (id, title, state, created_at, updated_at) VALUES (?, ?, 'done', '2026-12-01T00:00:00Z', '2026-12-01T00:00:00Z')");
+      const pad = "w".repeat(3_800);
+      for (let i = 0; i < 45; i++) insert.run(`m3-seed-${i}`, `${i}:${pad}`);
+      const saltBefore = readSalt();
+
+      // 1. Automatic storage sweep: both `results` connection and `SweepRequest` must carry disableCheckpointer=true
+      //    and must NOT run a PASSIVE checkpoint on close while Rust owns checkpointing.
+      let capturedRequest: SweepRequest | null = null;
+      let completeSweep: ((result: SweepCompletion) => void) | null = null;
+      const supervisor: SweepSupervisor = {
+        running: false,
+        stop() {},
+        start(request, complete) {
+          capturedRequest = request;
+          completeSweep = complete;
+          return true;
+        },
+      };
+      const dueAt = new Date(Date.now() + 72 * 3_600_000);
+      idleStorageSweep(store, { databaseFile: file, pool: null, tempRoots: [], owner: {} }, () => dueAt, supervisor);
+      expect(capturedRequest).not.toBeNull();
+      expect(sweepRequest(capturedRequest)).toBe(true);
+      expect(capturedRequest!.disableCheckpointer).toBe(true);
+
+      // Simulate storage-sweep-child opening with request.disableCheckpointer === true, writing, and closing.
+      const childOpened = openStoreNoMigrate(
+        capturedRequest!.databaseFile,
+        capturedRequest!.disableCheckpointer === true ? { walCheckpoint: { disabled: true } } : undefined,
+      );
+      expect(childOpened.ok).toBe(true);
+      if (!childOpened.ok) throw new Error(childOpened.message);
+      expect(childOpened.store.walCheckpointerActive()).toBe(false);
+      childOpened.store.setServiceCursor("m3-child-probe", 1, dueAt);
+      childOpened.store.close();
+
+      // Complete the sweep so idleStorageSweep's `results` connection writes saveSweep() and calls results.close().
+      completeSweep!({
+        ok: true,
+        record: { at: dueAt.toISOString(), source: "automatic", actor: "worker", parts: [{ kind: "test temp", count: 0, bytes: 0, failed: 0, items: [] }] },
+      });
+
+      // 2. Chat custody writer (`runChatTurn`): spec validates `disableCheckpointer: true`, opens custody store with
+      //    checkpointer disabled, writes pid/pgid/start_identity, and closes without checkpointing.
+      const specPath = join(dir, "turn.chat.json");
+      const spec: ChatTurnSpec = {
+        version: 1,
+        provider: "codex",
+        binary: "/usr/bin/true",
+        model: "gpt-5",
+        effort: null,
+        prompt: "hi",
+        sessionId: null,
+        capMicrousd: null,
+        cwd: dir,
+        env: {},
+        secretEnv: [],
+        fence: null,
+        network: null,
+        socketRoots: [],
+        temp: null,
+        home: null,
+        tools: { turnId, threadId: "thread-m3", person: "alex", repo: dir },
+        untrusted: [],
+        databaseFile: file,
+        disableCheckpointer: true,
+        stateRoot: dir,
+        owned: { temp: "", skills: null },
+        notice: null,
+      };
+      expect(chatTurnSpecFrom(spec)?.disableCheckpointer).toBe(true);
+      expect(chatTurnSpecFrom({ ...spec, disableCheckpointer: "yes" })).toBeNull();
+      expect(acpTurnSpecFrom({
+        version: 1, provider: "claude", model: "sonnet", prompt: "hi", cwd: dir,
+        launch: { file: "/bin/true", prefix: [], bindings: [] }, argv: [], expect: { name: "c", version: "1" },
+        authMethod: null, attestationId: 1, runner: "r", databaseFile: file, disableCheckpointer: "bad",
+        stateRoot: dir, fence: { fence: [], fenceGrants: {} }, network: { open: false, hosts: [], loopback: "none" },
+        socketRoots: [], env: {}, tools: null, untrusted: [], owned: { temp: "", skills: null }, notice: null,
+      })).toBeNull();
+      writeFileSync(specPath, JSON.stringify(spec), { mode: 0o600 });
+      await runChatTurn(specPath, () => {});
+
+      // Verify custody write actually landed in direct_chat_custody without triggering a PASSIVE checkpoint on close.
+      const custodyRow = store.handle.prepare("SELECT agent_pid FROM direct_chat_custody WHERE turn_id = ?").get(turnId) as { agent_pid: number | null };
+      expect(custodyRow.agent_pid).not.toBeNull();
+
+      // Write one more row on `store`: if ANY auxiliary writer had run PASSIVE on close, SQLite would have wrapped
+      // the WAL to frame 1 with a new salt and tiny `log`. Same salt + log > 45 proves ZERO auxiliary checkpoints ran.
+      insert.run("m3-after", "after");
+      expect(readSalt()).toEqual(saltBefore);
+      const probe = new DatabaseSync(file);
+      try {
+        const ckpt = probe.prepare("PRAGMA wal_checkpoint(PASSIVE)").get() as { busy: number; log: number; checkpointed: number };
+        expect(ckpt.log).toBeGreaterThan(45);
+        expect(ckpt.checkpointed).toBe(ckpt.log);
+      } finally {
+        probe.close();
+      }
+
+      // 3. `up` IPC message validation: only worker may emit `engine-checkpoint`, parent may relay it to console.
+      expect(roleMessage({ type: "engine-checkpoint", active: false }, "worker")).toEqual({ type: "engine-checkpoint", active: false });
+      expect(roleMessage({ type: "engine-checkpoint", active: true }, "console")).toBeNull();
+      expect(roleMessage({ type: "engine-checkpoint", active: "yes" }, "worker")).toBeNull();
+      expect(parentMessage({ type: "engine-checkpoint", active: false })).toEqual({ type: "engine-checkpoint", active: false });
+      expect(parentMessage({ type: "engine-checkpoint", active: 1 })).toBeNull();
+    } finally {
+      if (prevSweepEnv === undefined) delete process.env["TOOLROLL_STORAGE_SWEEP"];
+      else process.env["TOOLROLL_STORAGE_SWEEP"] = prevSweepEnv;
+      store.close();
       keepWal.close();
     }
   });

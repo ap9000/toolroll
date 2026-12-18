@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 import { withoutLeadTokenEnv } from "./names.js";
 import type { SweepRecord } from "./storage-sweep.js";
 
-export type SweepRequest = { version: 1; databaseFile: string; poolRoot: string | null; tempRoots: string[]; actor: string; at: string };
+export type SweepRequest = { version: 1; databaseFile: string; poolRoot: string | null; tempRoots: string[]; actor: string; at: string; disableCheckpointer?: boolean };
 export type SweepExecutor = (request: SweepRequest) => Promise<SweepRecord>;
 const object = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 const date = (value: unknown): value is string => typeof value === "string" && Number.isFinite(Date.parse(value));
@@ -15,7 +15,8 @@ const strings = (value: unknown): value is string[] => Array.isArray(value) && v
 
 export function sweepRequest(value: unknown): value is SweepRequest {
   return object(value) && value.version === 1 && typeof value.databaseFile === "string" && value.databaseFile !== ":memory:" &&
-    (value.poolRoot === null || typeof value.poolRoot === "string") && strings(value.tempRoots) && typeof value.actor === "string" && date(value.at);
+    (value.poolRoot === null || typeof value.poolRoot === "string") && strings(value.tempRoots) && typeof value.actor === "string" && date(value.at) &&
+    (value.disableCheckpointer === undefined || typeof value.disableCheckpointer === "boolean");
 }
 
 export function sweepResponse(value: unknown, request: SweepRequest): value is { version: 1; record: SweepRecord } {

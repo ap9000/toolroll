@@ -121,9 +121,9 @@ export function acpTurnFailure(
  * recorded there. Null: none (a turn with nothing to hand, or a store this process can't open); `refused`: its sign-ins
  * couldn't be kept, and it doesn't start.
  */
-export async function turnToolsOf(turn: Pick<AcpTurnSpec, "tools" | "databaseFile" | "untrusted">, agent: DirectChatProvider, fenced: boolean): Promise<ToolLaunchArgs | { refused: string } | null> {
+export async function turnToolsOf(turn: Pick<AcpTurnSpec, "tools" | "databaseFile" | "untrusted" | "disableCheckpointer">, agent: DirectChatProvider, fenced: boolean): Promise<ToolLaunchArgs | { refused: string } | null> {
   if (turn.tools === null) return null;
-  const opened = openStoreNoMigrate(turn.databaseFile);
+  const opened = openStoreNoMigrate(turn.databaseFile, turn.disableCheckpointer === true ? { walCheckpoint: { disabled: true } } : undefined);
   if (!opened.ok) return null;
   const store = opened.store;
   let retained = false;
@@ -156,10 +156,11 @@ export async function runAcpTurn(
   try { rmSync(specPath, { force: true }); } catch {}
   if (spec === null) { out({ kind: "failed", message: "Toolroll couldn't read this turn's setup, so the agent didn't start." }); return 1; }
   const turn = spec, agent = ACP_AGENTS[turn.provider];
+  const storeOpenOpts = turn.disableCheckpointer === true ? { walCheckpoint: { disabled: true } } : undefined;
   // If the host died between spawning this wrapper and saving its pid, save it ourselves before starting anything.
   // Recovery keeps a reserved turn with no process identity occupied until this handoff is resolved.
   if (turn.tools !== null) {
-    const opened = openStoreNoMigrate(turn.databaseFile);
+    const opened = openStoreNoMigrate(turn.databaseFile, storeOpenOpts);
     if (!opened.ok) { out({ kind: "failed", message: "Toolroll couldn't open this turn's process record. Nothing was started." }); return 1; }
     try {
       opened.store.transact(() => {
@@ -234,7 +235,7 @@ export async function runAcpTurn(
       if (turn.tools === null) throw new Error("the agent has no process record");
       const identity = lookupProcessSpawn(defaultCustodyIO(), pid);
       if (identity.startIdentity === null || identity.pgid !== identity.pid) throw new Error("the agent's process couldn't be identified");
-      const opened = openStoreNoMigrate(turn.databaseFile);
+      const opened = openStoreNoMigrate(turn.databaseFile, storeOpenOpts);
       if (!opened.ok) throw new Error("the agent's process record couldn't be opened");
       try {
         const wrote = opened.store.handle.prepare("UPDATE direct_chat_custody SET agent_pid = ?, agent_pgid = ?, agent_start = ? WHERE turn_id = ? AND agent_pid IS NULL AND settled_at IS NULL")
