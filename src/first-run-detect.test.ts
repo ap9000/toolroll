@@ -38,6 +38,11 @@ describe("enrichFirstRunPath", () => {
     ]);
   });
 
+  test("a throwaway test world (TOOLROLL_PATH_AS_GIVEN=1) looks only on its PATH (#654)", () => {
+    const enriched = enrichFirstRunPath({ PATH: "/world/bin:/world/tools", NVM_BIN: "/Users/sam/.nvm/versions/node/v22.14.0/bin", TOOLROLL_PATH_AS_GIVEN: "1" }, "/Users/sam", () => ["v22.14.0"]);
+    expect(enriched.split(delimiter)).toEqual(["/world/bin", "/world/tools"]);
+  });
+
   test("picks highest semver nvm directory when NVM_BIN is unset", () => {
     const home = "/Users/sam";
     const enriched = enrichFirstRunPath(
