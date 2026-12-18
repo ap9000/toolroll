@@ -282,8 +282,14 @@ await w.check("Phone viewport (390x844) and prefers-reduced-motion fallback work
 
   // Emulate prefers-reduced-motion: reduce -> buttons mode, bookmarks and gesture cues hidden.
   await page.emulateMedia({ reducedMotion: "reduce" });
+  // When the deck can't load, say what the server answered (seen once on CI as "Couldn't load the decision deck").
+  const deckReads = [];
+  const onDeck = async r => { if (new URL(r.url()).pathname === "/engine/decide/deck") deckReads.push(`${r.status()} ${(await r.text().catch(() => "")).slice(0, 200)}`); };
+  page.on("response", onDeck);
   await page.goto(`${base}/?view=deck`, { waitUntil: "domcontentloaded" });
-  await page.waitForSelector("[data-decide-deck='reduced']", { timeout: 15_000 });
+  const shown = await page.waitForSelector("[data-decide-deck='reduced'], [data-decide-deck='error']", { timeout: 15_000 });
+  page.off("response", onDeck);
+  assert(await shown.getAttribute("data-decide-deck") === "reduced", `desktop deck didn't load; /engine/decide/deck answered: ${deckReads.join(" | ") || "nothing"}`);
   assert((await page.locator("[data-deck-bookmark]").count()) === 0, "reduced-motion mode must hide drag bookmarks");
   await assertNoHorizontalOverflow(page, "desktop reduced-motion deck");
   await saveShot(page, "08-web-desktop-reduced-motion");
