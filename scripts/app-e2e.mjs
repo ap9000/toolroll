@@ -316,6 +316,12 @@ await journey("console", SCRIPTED, "A wrong password is refused, and a signed-ou
   await Promise.all([stranger.waitForLoadState("load"), stranger.press('input[name="token"]', "Enter")]);
   if (!stranger.url().includes("/login")) throw new Error(`a wrong password got in: ${stranger.url()}`);
   if ((await stranger.locator(".k-out-brand .so-brand-mark").count()) !== 1) throw new Error("the sign-in page doesn't carry the brand");
+  // Every word on the page is in the app's own font: the footer once fell back to the browser's serif.
+  const fonts = await stranger.evaluate(() => {
+    const of = selector => { const one = document.querySelector(selector); return one === null ? null : getComputedStyle(one).fontFamily; };
+    return { heading: of(".k-out h1"), foot: of(".k-out-f") };
+  });
+  if (fonts.heading === null || fonts.foot !== fonts.heading) throw new Error(`the sign-in footer isn't in the app's font: ${JSON.stringify(fonts)}`);
   const text = (await stranger.locator("body").innerText()).toLowerCase();
   if (!/password|sign in|didn't|not/.test(text)) throw new Error(`no refusal shown: ${text.slice(0, 200)}`);
   const locked = await stranger.request.get(`${base}/flows`, { maxRedirects: 0 });
