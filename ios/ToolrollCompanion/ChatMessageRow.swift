@@ -1,3 +1,4 @@
+import os
 import SwiftUI
 import UIKit
 import ToolrollCompanionCore
@@ -34,6 +35,10 @@ struct ChatMessageRow: View {
     var askedAt: String? = nil
     var canAnswer = false
     var onAnswer: (ChatAsk, String) -> Void = { _, _ in }
+    /// Namespace prefix for `ChatMarkdownCache` keys so distinct threads don't collide on numeric message ids.
+    var cacheScope = ""
+    /// True while this row's text is the actively streaming reply tail (renders plain text until settled).
+    var streaming = false
     @State private var selecting = false
     @State private var detailsOpen = false
 
@@ -66,9 +71,13 @@ struct ChatMessageRow: View {
             case .message(let message):
                 VStack(alignment: .leading, spacing: 10) {
                     ReplyHeader(leadName: message.updateTitle ?? (message.automatic == true ? "Automatic update" : leadName),
-                                sentAt: RelativeTime.date(message.createdAt), activity: message.activity, details: message.details,
-                                askedAt: message.automatic == true ? nil : RelativeTime.date(askedAt), detailsOpen: $detailsOpen)
-                    ReplyText(text: message.text)
+                                sentAt: message.createdAt.isEmpty ? nil : RelativeTime.date(message.createdAt),
+                                activity: message.activity, details: message.details,
+                                askedAt: (message.automatic == true || askedAt == nil) ? nil : RelativeTime.date(askedAt),
+                                detailsOpen: $detailsOpen)
+                    ReplyText(text: message.text,
+                              messageId: cacheScope.isEmpty ? item.id : "\(cacheScope):\(item.id)",
+                              streaming: streaming)
                     if message.truncated {
                         Text("This reply is too long to show here in full.")
                             .font(.footnote)
@@ -361,30 +370,97 @@ struct OperatorBubble: View {
 }
 
 /// The lead's words: prose with inline markdown (links never tappable), code in its own block with Copy.
+/// Actively streaming tails render plain text (skipping full Markdown/autolink parsing) until the turn settles;
+/// settled messages read pre-parsed blocks from `ChatMarkdownCache` and parse cache misses off the main render pass.
 struct ReplyText: View {
+    private static let signposter = OSSignposter(subsystem: "dev.toolroll.ios", category: "ChatRender")
+
     let text: String
-    var streaming = false
-    var font: Font = .body
+    let messageId: String
+    let streaming: Bool
+    let font: Font
+    private let cache: ChatMarkdownCache
+    private let cacheKey: ChatMarkdownCache.Key?
+    private let initialBlocks: [ChatMarkdownCache.ParsedBlock]?
+    @State private var loaded: (key: ChatMarkdownCache.Key, blocks: [ChatMarkdownCache.ParsedBlock])?
+
+    init(
+        text: String,
+        messageId: String = "",
+        streaming: Bool = false,
+        font: Font = .body,
+        cache: ChatMarkdownCache = .shared
+    ) {
+        self.text = text
+        self.messageId = messageId
+        self.streaming = streaming
+        self.font = font
+        self.cache = cache
+        if streaming || text.isEmpty {
+            self.cacheKey = nil
+            self.initialBlocks = nil
+        } else {
+            let key = ChatMarkdownCache.Key(messageId: messageId, text: text)
+            self.cacheKey = key
+            self.initialBlocks = cache.cached(key: key, text: text)
+        }
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(ChatMarkdown.blocks(text).enumerated()), id: \.offset) { _, block in
-                switch block {
-                case .prose(let prose):
-                    markdownText(prose)
-                        .font(font)
-                        .foregroundStyle(ToolrollTheme.ink)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                case .code(let language, let code):
-                    CodeBlock(language: language, code: code)
+        Group {
+            if streaming {
+                plainText
+            } else if let blocks = resolvedBlocks {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                        switch block {
+                        case .prose(let prose):
+                            Text(prose)
+                                .font(font)
+                                .foregroundStyle(ToolrollTheme.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        case .code(let language, let code):
+                            CodeBlock(language: language, code: code)
+                        }
+                    }
                 }
+            } else {
+                plainText
             }
         }
         // New words appear in place. A crossfade of the whole block ghosts the old lines while the text reflows, so a
         // streaming reply never animates its text; the Writing row's bars carry the motion (and honour Reduce Motion).
         .transaction { $0.animation = nil }
         .discardingLinks()
+        .task(id: parseTaskID) {
+            guard let key = cacheKey, !streaming, !text.isEmpty else { return }
+            if initialBlocks != nil || loaded?.key == key { return }
+            let state = Self.signposter.beginInterval("MarkdownParse")
+            let parsed = await cache.parseAndCache(key: key, text: text)
+            Self.signposter.endInterval("MarkdownParse", state)
+            guard !Task.isCancelled else { return }
+            loaded = (key, parsed)
+        }
+    }
+
+    private var parseTaskID: String {
+        guard let key = cacheKey, !streaming else { return "streaming" }
+        return "\(key.messageId)#\(key.textHash)"
+    }
+
+    private var resolvedBlocks: [ChatMarkdownCache.ParsedBlock]? {
+        guard let key = cacheKey else { return nil }
+        if let loaded, loaded.key == key { return loaded.blocks }
+        return initialBlocks
+    }
+
+    private var plainText: some View {
+        Text(verbatim: text)
+            .font(font)
+            .foregroundStyle(ToolrollTheme.ink)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
