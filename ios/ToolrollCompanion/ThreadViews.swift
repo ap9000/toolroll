@@ -147,7 +147,14 @@ struct ThreadsView: View {
     }
 
     private var snapshotUpdatedAt: Date? {
-        chat.threadSnapshotSavedAt ?? app.lastUpdated
+        let hasDirect = !(chat.directList?.isEmpty ?? true)
+        let hasInbox = !(page.value?.rows.isEmpty ?? true)
+        switch (hasDirect ? chat.directListSavedAt : nil, hasInbox ? app.lastUpdated : nil) {
+        case let (directDate?, inboxDate?): return min(directDate, inboxDate)
+        case let (directDate?, nil): return directDate
+        case let (nil, inboxDate?): return inboxDate
+        case (nil, nil): return chat.directListSavedAt ?? app.lastUpdated
+        }
     }
 
     var body: some View {

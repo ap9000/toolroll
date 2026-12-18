@@ -134,30 +134,35 @@ struct DirectChatView: View {
             prewarmTask?.cancel()
             prewarmTask = nil
         }
-        .task(id: active && (app.isDemoMode || app.connection == .connected) ? "\(revision)-\(app.liveThreadsTick)-\(app.refreshTick)-\(app.pushesThreads)" : nil) {
+        .onChange(of: chat.directAccessGeneration) { _, _ in
+            if isCachedSnapshot && chat.cachedDirectSnapshot(for: id) == nil {
+                snapshot = nil
+                isCachedSnapshot = false
+                cachedSavedAt = nil
+            }
+        }
+        .task(id: active && (app.isDemoMode || app.connection == .connected) ? "\(revision)-\(chat.directAccessGeneration)-\(app.liveThreadsTick)-\(app.refreshTick)-\(app.pushesThreads)" : nil) {
             guard active, app.isDemoMode || app.connection == .connected else { return }
+            let accessGeneration = chat.directAccessGeneration
             do {
-                try await DirectChat.follow(pushed: app.pushesThreads, visible: { active }, read: { version in
+                try await DirectChat.follow(pushed: app.pushesThreads, visible: { active && chat.directAccessGeneration == accessGeneration }, read: { version in
                     let liveVersion = isCachedSnapshot ? nil : snapshot?.version
                     let tag = version ?? (app.pushesThreads ? liveVersion : nil)
                     let read = try await app.chatFetch(scope: scope) { [id] in try await $0.directRead(id, version: tag) }
-                    if active && !Task.isCancelled { readError = nil }
+                    if active && !Task.isCancelled && chat.directAccessGeneration == accessGeneration { readError = nil }
                     return read
                 }, update: { next in
+                    guard chat.directAccessGeneration == accessGeneration else { return }
                     snapshot = next
                     isCachedSnapshot = false
                     cachedSavedAt = Date()
                     readError = nil
-                    chat.recordDirectSnapshot(next)
+                    chat.recordDirectSnapshot(next, accessGeneration: accessGeneration)
                     prewarmMarkdown(for: next)
                 })
             } catch {
                 guard active, !Task.isCancelled else { return }
-                if let rpc = error as? CompanionRPCError, ["not_found", "not_allowed", "not_approver", "standing_revoked"].contains(rpc.code) {
-                    snapshot = nil
-                    isCachedSnapshot = false
-                    chat.forgetDirectThread(id)
-                }
+                handleDirectAccessRefusalIfNeeded(error)
                 if snapshot == nil || !app.isOffline {
                     readError = loadFailureMessage(error)
                 }
@@ -361,8 +366,32 @@ struct DirectChatView: View {
                 revision += 1
             } catch is CancellationError {
             } catch {
+                handleDirectAccessRefusalIfNeeded(error)
                 writeError = (error as? CompanionRPCError)?.message ?? loadFailureMessage(error)
             }
+        }
+    }
+
+    private func handleDirectAccessRefusalIfNeeded(_ error: Error) {
+        guard let rpc = error as? CompanionRPCError else { return }
+        switch rpc.code {
+        case "not_approver":
+            snapshot = nil
+            isCachedSnapshot = false
+            cachedSavedAt = nil
+            chat.refuseNotApprover()
+        case "not_allowed", "standing_revoked":
+            snapshot = nil
+            isCachedSnapshot = false
+            cachedSavedAt = nil
+            chat.revokeAllDirectAccess()
+        case "not_found":
+            snapshot = nil
+            isCachedSnapshot = false
+            cachedSavedAt = nil
+            chat.forgetDirectThread(id)
+        default:
+            break
         }
     }
 }

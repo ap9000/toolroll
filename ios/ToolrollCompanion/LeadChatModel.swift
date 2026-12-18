@@ -50,8 +50,10 @@ final class LeadChatModel {
     @ObservationIgnored private let store = CompanionChatBookStore.standard()
     @ObservationIgnored private let threadSnapshotStore = CompanionThreadSnapshotStore.standard()
     @ObservationIgnored private var threadSnapshot: CompanionThreadSnapshot?
+    @ObservationIgnored private var threadSnapshotRevision: UInt64 = 0
     @ObservationIgnored private var threadSnapshotSaveTask: Task<Void, Never>?
-    @ObservationIgnored private var cachedDirectSnapshots: [String: (snapshot: DirectSnapshot, savedAt: Date)] = [:]
+    @ObservationIgnored private var cachedDirectSnapshots = DirectSnapshotMemoryCache()
+    @ObservationIgnored private var directListOrder = OrderedReadGate()
 
     var tab: RootTab = .work
     var direct = DirectChat.Selection()
@@ -61,7 +63,10 @@ final class LeadChatModel {
     var lastThread: ThreadPage?
     var directList: [DirectChatSummary]?
     private(set) var directListStale = false
-    private(set) var threadSnapshotSavedAt: Date?
+    private(set) var directListSavedAt: Date?
+    /// Bumped whenever Direct Chat access is revoked or a previously cached Direct Chat disappears from the Mac's list,
+    /// invalidating in-flight Direct Chat reads and prompting open cached screens to clear immediately.
+    private(set) var directAccessGeneration: UInt64 = 0
     var directFailure: String?
     var reloadThreads = 0
 
@@ -105,10 +110,13 @@ final class LeadChatModel {
 
     private func resetThreads() {
         direct.openLead()
+        directListOrder.invalidate()
+        directAccessGeneration &+= 1
         directList = nil
         directListStale = false
+        directListSavedAt = nil
         directFailure = nil
-        cachedDirectSnapshots = [:]
+        cachedDirectSnapshots.removeAll()
         threadPath = []
         lastThread = nil
         returnTab = .threads
@@ -121,6 +129,7 @@ final class LeadChatModel {
         if app.isDemoMode {
             directList = []
             directListStale = false
+            directListSavedAt = nil
             directFailure = nil
             return
         }
@@ -130,35 +139,40 @@ final class LeadChatModel {
             return
         }
         guard app.macFeatures?.contains(DirectChat.feature) == true else {
-            directList = []
-            directListStale = false
-            directFailure = nil
+            revokeAllDirectAccess()
             return
         }
+        let readTicket = directListOrder.begin()
         do {
             let list = try await app.chatFetch(scope: scope) { try await $0.directList() }
-            guard !Task.isCancelled, scope == app.chatScope, fence.admits(ticket) else { return }
+            guard !Task.isCancelled, scope == app.chatScope, fence.admits(ticket), directListOrder.accept(readTicket) else { return }
             let now = Date()
+            let allowedIDs = Set(list.map(\.id))
+            let purgedFromMemory = cachedDirectSnapshots.retainOnly(allowedIDs)
+            let purgedFromDisk = mutateThreadSnapshot { $0.updateDirectThreads(list, at: now) } ?? []
+            let vanished = purgedFromMemory.union(purgedFromDisk)
+            for id in vanished {
+                ChatMarkdownCache.shared.removeAll(messageIdPrefix: "direct:\(id):")
+            }
             directList = list
             directListStale = false
+            directListSavedAt = now
             directFailure = nil
-            threadSnapshotSavedAt = now
-            if threadSnapshot != nil {
-                threadSnapshot?.updateDirectThreads(list, at: now)
+            if !vanished.isEmpty {
+                directAccessGeneration &+= 1
+                flushThreadSnapshotSave()
+            } else if threadSnapshot != nil {
                 scheduleThreadSnapshotSave()
             }
         } catch {
             guard !Task.isCancelled, scope == app.chatScope, fence.admits(ticket) else { return }
             let code = (error as? CompanionRPCError)?.code ?? ""
-            if ["not_allowed", "not_approver"].contains(code) {
-                directList = []
-                directListStale = false
-                directFailure = nil
-                cachedDirectSnapshots = [:]
-                if code == "not_approver" {
-                    threadSnapshot?.forget(.notApprover, threadKeys: [])
-                    flushThreadSnapshotSave()
-                }
+            let isRefusal = ["not_allowed", "not_approver", "standing_revoked"].contains(code)
+            guard directListOrder.acceptsFailure(readTicket, isRefusal: isRefusal) else { return }
+            if code == "not_approver" {
+                refuse(.notApprover)
+            } else if code == "not_allowed" || code == "standing_revoked" {
+                revokeAllDirectAccess()
             } else if directList != nil {
                 directListStale = true
                 directFailure = nil
@@ -171,29 +185,55 @@ final class LeadChatModel {
     /// Returns the cached message tail for a Direct Chat thread so cold open paints immediately before the relay connects.
     func cachedDirectSnapshot(for id: String) -> (snapshot: DirectSnapshot, savedAt: Date)? {
         ensureBook()
-        if let cached = cachedDirectSnapshots[id] { return cached }
+        if let cached = cachedDirectSnapshots.snapshot(for: id) { return cached }
         return threadSnapshot?.hydratedDirectSnapshot(for: id)
     }
 
-    /// Updates the in-memory and on-disk message tail cache for a Direct Chat thread after a live read.
-    func recordDirectSnapshot(_ snapshot: DirectSnapshot) {
-        guard let app, !app.isDemoMode, bookIdentity != nil, bookIdentity != "demo" else { return }
+    /// Updates the bounded in-memory and on-disk message tail cache for a Direct Chat thread after an authoritative read.
+    func recordDirectSnapshot(_ snapshot: DirectSnapshot, accessGeneration: UInt64) {
+        guard let app, !app.isDemoMode, bookIdentity != nil, bookIdentity != "demo",
+              accessGeneration == directAccessGeneration else { return }
         let now = Date()
-        cachedDirectSnapshots[snapshot.chat.id] = (snapshot, now)
-        threadSnapshotSavedAt = now
+        cachedDirectSnapshots.store(snapshot, at: now)
         if threadSnapshot != nil {
-            threadSnapshot?.updateDirectTail(from: snapshot, at: now)
+            mutateThreadSnapshot { $0.updateDirectTail(from: snapshot, at: now) }
             scheduleThreadSnapshotSave()
         }
     }
 
+    /// Purges all Direct Chat lists and tails from memory, Markdown cache, and disk when Direct Chat access is revoked
+    /// (`not_allowed`, `standing_revoked`, or feature unavailable), leaving Lead Chat tails intact.
+    func revokeAllDirectAccess() {
+        directListOrder.invalidate()
+        directAccessGeneration &+= 1
+        directList = []
+        directListStale = false
+        directListSavedAt = nil
+        directFailure = nil
+        cachedDirectSnapshots.removeAll()
+        ChatMarkdownCache.shared.removeAll(messageIdPrefix: "direct:")
+        let hadPersistedDirect = threadSnapshot.map {
+            !$0.directThreads.isEmpty || !$0.directTails.isEmpty || $0.directListSavedAt != nil
+        } ?? false
+        if hadPersistedDirect {
+            mutateThreadSnapshot { $0.forgetAllDirect() }
+            flushThreadSnapshotSave()
+        }
+    }
+
+    /// Handles a `not_approver` refusal surfaced from Direct Chat by purging both Lead and Direct cached data.
+    func refuseNotApprover() {
+        refuse(.notApprover)
+    }
+
     /// Scrubs a Direct Chat thread from the local snapshot cache and Markdown cache after an access refusal.
     func forgetDirectThread(_ id: String) {
-        cachedDirectSnapshots.removeValue(forKey: id)
+        directAccessGeneration &+= 1
+        cachedDirectSnapshots.remove(id: id)
         directList?.removeAll { $0.id == id }
         ChatMarkdownCache.shared.removeAll(messageIdPrefix: "direct:\(id):")
         if threadSnapshot != nil {
-            threadSnapshot?.forgetDirect(id: id)
+            mutateThreadSnapshot { $0.forgetDirect(id: id) }
             flushThreadSnapshotSave()
         }
     }
@@ -1170,8 +1210,11 @@ final class LeadChatModel {
         threadSnapshotSaveTask?.cancel()
         threadSnapshotSaveTask = nil
         threadSnapshot = nil
-        threadSnapshotSavedAt = nil
-        cachedDirectSnapshots = [:]
+        threadSnapshotRevision = 0
+        directListSavedAt = nil
+        cachedDirectSnapshots.removeAll()
+        directListOrder.invalidate()
+        directAccessGeneration &+= 1
         prewarmTask?.cancel()
         prewarmTask = nil
         ChatMarkdownCache.shared.clear()
@@ -1304,8 +1347,7 @@ final class LeadChatModel {
         book.cache(read, for: thread.key, at: now)
         scheduleSave()
         if threadSnapshot != nil {
-            threadSnapshot?.updateLeadTail(from: read, for: thread.key, title: threadTitle, at: now)
-            threadSnapshotSavedAt = now
+            mutateThreadSnapshot { $0.updateLeadTail(from: read, for: thread.key, title: threadTitle, at: now) }
             scheduleThreadSnapshotSave()
         }
         // The Mac answered: sends whose outcome was unclear try again now (same keys), not only on the next foreground.
@@ -1340,11 +1382,15 @@ final class LeadChatModel {
     /// can't put it back, and an offline launch won't show it. A late send refusal for another thread leaves the screen be.
     private func refuse(_ refusal: ChatAccessRefusal, threadKeys submitted: Set<String>? = nil) {
         let refused = book.forget(refusal, threadKeys: submitted ?? threadKeys)
-        threadSnapshot?.forget(refusal, threadKeys: refused)
+        mutateThreadSnapshot { $0.forget(refusal, threadKeys: refused) }
         if refusal == .notApprover {
+            directListOrder.invalidate()
+            directAccessGeneration &+= 1
             directList = []
             directListStale = false
-            cachedDirectSnapshots = [:]
+            directListSavedAt = nil
+            directFailure = nil
+            cachedDirectSnapshots.removeAll()
             ChatMarkdownCache.shared.clear()
         } else {
             for key in refused { ChatMarkdownCache.shared.removeAll(messageIdPrefix: "\(key):") }
@@ -1677,8 +1723,9 @@ final class LeadChatModel {
             threadSnapshotSaveTask?.cancel()
             threadSnapshotSaveTask = nil
             threadSnapshot = nil
-            threadSnapshotSavedAt = nil
-            cachedDirectSnapshots = [:]
+            threadSnapshotRevision = 0
+            directListSavedAt = nil
+            cachedDirectSnapshots.removeAll()
             prewarmTask?.cancel()
             prewarmTask = nil
             ChatMarkdownCache.shared.clear()
@@ -1693,8 +1740,9 @@ final class LeadChatModel {
         if app.isDemoMode {
             book = CompanionChatBook(machineId: "demo", deviceId: "demo")
             threadSnapshot = nil
-            threadSnapshotSavedAt = nil
-            cachedDirectSnapshots = [:]
+            threadSnapshotRevision = 0
+            directListSavedAt = nil
+            cachedDirectSnapshots.removeAll()
             directListStale = false
         } else if let record = app.pairedRecord {
             let interval = Self.signposter.beginInterval("SnapshotRestore")
@@ -1702,22 +1750,18 @@ final class LeadChatModel {
             book.expireRetries(now: Date())
             if let loaded = threadSnapshotStore.load(machineId: record.machineId, deviceId: record.deviceId) {
                 threadSnapshot = loaded
-                threadSnapshotSavedAt = loaded.savedAt
-                var directCache: [String: (snapshot: DirectSnapshot, savedAt: Date)] = [:]
-                for id in loaded.directTails.keys {
-                    if let hydrated = loaded.hydratedDirectSnapshot(for: id) {
-                        directCache[id] = hydrated
-                    }
-                }
-                cachedDirectSnapshots = directCache
+                threadSnapshotRevision = 0
+                directListSavedAt = loaded.directListSavedAt
+                cachedDirectSnapshots.hydrate(from: loaded)
                 if !loaded.directThreads.isEmpty {
                     directList = loaded.hydratedDirectSummaries
                     directListStale = true
                 }
             } else {
                 threadSnapshot = CompanionThreadSnapshot(machineId: record.machineId, deviceId: record.deviceId)
-                threadSnapshotSavedAt = nil
-                cachedDirectSnapshots = [:]
+                threadSnapshotRevision = 0
+                directListSavedAt = nil
+                cachedDirectSnapshots.removeAll()
                 directListStale = false
             }
             showCached()
@@ -1725,8 +1769,9 @@ final class LeadChatModel {
         } else {
             book = CompanionChatBook(machineId: "", deviceId: "")
             threadSnapshot = nil
-            threadSnapshotSavedAt = nil
-            cachedDirectSnapshots = [:]
+            threadSnapshotRevision = 0
+            directListSavedAt = nil
+            cachedDirectSnapshots.removeAll()
             directListStale = false
         }
     }
@@ -1747,24 +1792,39 @@ final class LeadChatModel {
         try? store.save(book)
     }
 
+    @discardableResult
+    private func mutateThreadSnapshot<T>(_ body: (inout CompanionThreadSnapshot) -> T) -> T? {
+        guard var snapshot = threadSnapshot, !snapshot.machineId.isEmpty, !snapshot.deviceId.isEmpty else { return nil }
+        let result = body(&snapshot)
+        threadSnapshot = snapshot
+        threadSnapshotRevision = threadSnapshotStore.nextRevision(machineId: snapshot.machineId, deviceId: snapshot.deviceId)
+        return result
+    }
+
     private func scheduleThreadSnapshotSave() {
         threadSnapshotSaveTask?.cancel()
+        let revision = threadSnapshotRevision
+        guard revision > 0 else { return }
         threadSnapshotSaveTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(600))
             guard !Task.isCancelled, let self,
                   self.bookIdentity != nil, self.bookIdentity != "demo",
+                  self.threadSnapshotRevision == revision,
                   let snapshot = self.threadSnapshot, !snapshot.machineId.isEmpty else { return }
             let store = self.threadSnapshotStore
-            Task.detached(priority: .utility) { try? store.save(snapshot) }
+            await Task.detached(priority: .utility) {
+                _ = try? store.save(snapshot, revision: revision)
+            }.value
         }
     }
 
     private func flushThreadSnapshotSave() {
         threadSnapshotSaveTask?.cancel()
         threadSnapshotSaveTask = nil
-        guard bookIdentity != nil, bookIdentity != "demo",
+        let revision = threadSnapshotRevision
+        guard revision > 0, bookIdentity != nil, bookIdentity != "demo",
               let snapshot = threadSnapshot, !snapshot.machineId.isEmpty else { return }
-        try? threadSnapshotStore.save(snapshot)
+        _ = try? threadSnapshotStore.save(snapshot, revision: revision)
     }
 }
 
