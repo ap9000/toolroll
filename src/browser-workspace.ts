@@ -1887,8 +1887,6 @@ export type BrowserWorkspace = {
   firstRun?: BrowserFirstRun;
   /** Chat, after the first Ready result until put away: use it from the phone. */
   phone?: BrowserPhoneCard;
-  /** The Chat landing's live view: who is working now, four counts, and Catch up in tabs. */
-  home?: BrowserHome | null;
   /** Easy-start C2: this tab's mutation key is from an earlier Toolroll start (or it has none): it reads, but needs to
    * reconnect before it can change anything (the password again, or `toolroll open` for a local owner). */
   reconnect?: { kind: 'password'; href: string } | { kind: 'command'; command: string };
@@ -1988,27 +1986,6 @@ export type BrowserSearchView = {
   tasks: { id: string; title: string; href: string; project: string | null; age: string; chip: { word: string; tone: '' | 'needs' | 'ask' | 'live' | 'done' | 'failed' }; archived: boolean }[];
   /** More tasks exist than were read: the Tasks list has them all. */
   truncated: boolean;
-};
-
-/** One agent at work now: its task and the machine's own phase, in words. */
-type BrowserHomeAgent = { runId: number; taskId: string; title: string; href: string; agent: string; phase: string; project: string | null; since: string;
-  /** What the agent did last, and when. */
-  activity?: RunActivity };
-export type BrowserHomeCount = { key: 'working' | 'waiting' | 'ready' | 'done'; label: string; value: number; href: string };
-type BrowserCatchUpTab = 'needs-you' | 'ready' | 'running' | 'all';
-export type BrowserCatchUpItem = {
-  id: string; title: string; href: string; project: string | null; tab: Exclude<BrowserCatchUpTab, 'all'> | 'finished';
-  label: string; tone: StatusTone; detail: string; at: string;
-  /** Needs you: the one action that resolves it. */
-  action?: { label: string; href: string } | null;
-};
-/** Plan-window use stands in for spend: subscriptions don't bill per run. */
-export type BrowserHome = {
-  agents: BrowserHomeAgent[]; counts: BrowserHomeCount[];
-  planUse: { name: string; window: string; percent: number; detail: string; tone: 'neutral' | 'warning' | 'danger' }[];
-  catchUp: BrowserCatchUpItem[]; allHref: string;
-  /** What this person's lead is doing now and when it last acted (lead-voice.ts); its task when it named one. */
-  lead?: { name?: string; doing: string; at: string; href: string | null } | null;
 };
 
 /** `sandbox`: the demo command, offered beside the sign-in command while no agent is signed in. `intro`: how it works,

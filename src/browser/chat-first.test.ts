@@ -3,21 +3,10 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { BrowserHome, BrowserMessage, BrowserWorkspace } from "../browser-workspace.js";
+import type { BrowserMessage, BrowserWorkspace } from "../browser-workspace.js";
 import { WorkspaceApp } from "./app.js";
 import { lazyPartsReady } from "./lazy-views.js";
 import { REPLACED_THREAD_DIVIDER } from "./lead-chat.js";
-
-const home: BrowserHome = {
-  agents: [{ runId: 3, taskId: "t-1", title: "Fix the login button", phase: "Building", agent: "Claude", since: "2026-10-05T10:00:00.000Z", href: "/t/t-1" }],
-  counts: [
-    { key: "working", label: "Working now", value: 1, href: "/tasks?view=running" },
-    { key: "waiting", label: "Waiting on you", value: 0, href: "/tasks?view=needs-you" },
-    { key: "ready", label: "Ready to review", value: 0, href: "/tasks?view=needs-you" },
-    { key: "done", label: "Done this week", value: 2, href: "/tasks?view=completed" },
-  ],
-  planUse: [], catchUp: [], allHref: "/tasks",
-} as unknown as BrowserHome;
 
 const message = (id: number, role: "operator" | "assistant", text: string, extra: Partial<BrowserMessage> = {}): BrowserMessage =>
   ({ id, role, text, blocks: [{ kind: "paragraph", lines: [[{ kind: "text", text }]] }], cards: [], activity: null, createdAt: "2026-10-05T09:00:00.000Z", ...extra });
@@ -28,10 +17,9 @@ const workspace = (over: Partial<BrowserWorkspace> = {}): BrowserWorkspace => ({
   crew: [{ id: "t-1", title: "Fix the login button", state: "running", label: "Building", tone: "working", href: "/t/t-1", resultHref: null, project: null, action: null, updatedAt: "2026-10-05T10:00:00.000Z", detail: null }],
   conversation: { sessionId: 7, user: "alex", version: "v1", messages: [], pendingTurnId: null, requestId: "a".repeat(32), maxChars: 2000, taskId: null, resultRunId: null },
   focus: null, result: null,
-  catchUp: { brief: { groups: [{ title: "Working", entries: [{ rootId: "t-1", title: "Fix login", state: "working", chipWords: null, detail: "Building", nextAction: null }] }], seeAll: false }, coordinatorProposals: [] },
+  catchUp: null,
   controls: null, notices: [],
   navigation: [{ label: "Chat", href: "/chat", active: true }],
-  home,
   ...over,
 } as BrowserWorkspace);
 
@@ -66,6 +54,16 @@ test("the Chat page is the conversation alone: Home lives at /, nothing sits bes
   expect(document.querySelector("[data-workspace-detail]")).toBeNull();
   expect(document.querySelector("[data-home]")).toBeNull();
   expect(document.activeElement?.id).toBe("lead-message");
+});
+
+test("project/task lenses with a catchUp brief still render [data-brief]", async () => {
+  await mount(workspace({
+    path: "/chat?project=%2Frepo",
+    catchUp: { brief: { groups: [{ title: "Working", entries: [{ rootId: "t-1", title: "Fix login", state: "working", chipWords: null, detail: "Building", nextAction: null }] }], seeAll: false }, coordinatorProposals: [] },
+  }));
+  const brief = document.querySelector("[data-workspace-chat] [data-brief]");
+  expect(brief).not.toBeNull();
+  expect(brief?.textContent).toContain("Fix login");
 });
 
 test("a replaced thread stays readable above the divider; its cards have no buttons and only the new thread continues", async () => {

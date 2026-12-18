@@ -305,13 +305,21 @@ describe("applyLiveDelta — H6 (zero browser derivation) & M2 (runId/room)", ()
       tasks: [{ taskId: "t-unrelated", rootId: "t-unrelated", repo: "/repo/other", project: "other", state: "cancelled", updatedAt: "2026-10-07T12:00:00.000Z" }],
     }, { room: "workspace", at: "v1:2" })).toEqual({ patched: false });
 
-    // Main Chat with `workspace.home` counts/catchUp -> resync on any task-state.
-    const chatWithHome = makeChatWorkspace(null, {
-      home: { agents: [], counts: [], planUse: [], catchUp: [], allHref: "/" },
-    });
-    expect(applyLiveDelta(chatWithHome, {
+    // Main Chat no longer carries dead `workspace.home` counts/catchUp -> off-crew archived task-state is a 0-read no-op,
+    // while non-archived off-crew task-state and global `needsYou` still fail closed to resync.
+    const chatWs = makeChatWorkspace(null);
+    const chatOffCrew = applyLiveDelta(chatWs, {
       kind: "task-state",
       tasks: [{ taskId: "t-unrelated", rootId: "t-unrelated", repo: "/repo/other", project: "other", state: "cancelled", archived: true, updatedAt: "2026-10-07T12:00:00.000Z" }],
+    }, { room: "workspace", at: "v1:2" });
+    expect(chatOffCrew.patched).toBe(true);
+    if (chatOffCrew.patched) {
+      expect(chatOffCrew.changed).toBe(false);
+      expect(chatOffCrew.workspace.liveRevision).toBe("v1:2");
+    }
+    expect(applyLiveDelta(chatWs, {
+      kind: "task-state",
+      tasks: [{ taskId: "t-unrelated", rootId: "t-unrelated", repo: "/repo/other", project: "other", state: "cancelled", updatedAt: "2026-10-07T12:00:00.000Z" }],
     }, { room: "workspace", at: "v1:2" })).toEqual({ patched: false });
 
     // N6: Task page with truncated Crew (40 of 41 tasks) MUST resync on off-crew task-state.

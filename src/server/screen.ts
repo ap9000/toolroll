@@ -53,7 +53,7 @@ export type Screen = {
   workspace?: Partial<
     Pick<
       BrowserWorkspace,
-      "conversation" | "team" | "focus" | "result" | "catchUp" | "controls" | "notices" | "view" | "firstRun" | "phone" | "home"
+      "conversation" | "team" | "focus" | "result" | "catchUp" | "controls" | "notices" | "view" | "firstRun" | "phone"
     >
   >;
 };

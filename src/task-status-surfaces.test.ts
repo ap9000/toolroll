@@ -237,12 +237,10 @@ describe("one headline on every surface", () => {
     // Any version of the family reads Complete, and only the current one is a task of its own.
     for (const id of ["review-once", "review-once-2", "review-once-3"]) expect(taskWaitSnapshot(store, id, NOW)?.outcome, id).toBe("Complete");
     expect(status.tasks.filter(one => one.task.startsWith("review-once")).map(one => one.headline)).toEqual(["Complete"]);
-    // The console: Home's counts, Catch up, and the Tasks list.
-    const home = workspaceOf(await page("/chat")).home!;
-    expect(home.counts.find(one => one.key === "ready")!.value).toBe(1);
-    expect(home.catchUp.filter(one => one.id.startsWith("review-once")).map(one => [one.tab, one.label])).toEqual([["finished", "Complete"]]);
+    // The console: Work's counts and the Tasks list.
     const tasks = (workspaceOf(await page("/")).view as Extract<BrowserWorkspace["view"], { kind: "work" }>).list;
     expect(tasks.rows.filter(row => row.status.label === "Ready").map(row => row.id)).toEqual(["search-typo-tolerance"]);
+    expect(tasks.rows.filter(row => row.id.startsWith("review-once")).map(row => row.status.label)).toEqual(["Complete"]);
     // Chat: the status reply, the task picker and the result card.
     const reply = phoneStatus(store, [REPO], NOW);
     // Four finished families; the task and its two revisions are one of them.
@@ -274,8 +272,9 @@ describe("one headline on every surface", () => {
     expect(Object.fromEntries(status.tasks.map(one => [one.task, one.headline]))).toEqual(Object.fromEntries(shown.map(one => [one.id, one.headline])));
     expect(work.totals.completed).toBe(headlines("Complete"));
     expect(work.totals["needs-you"]).toBe(shown.filter(one => one.state === "needs-decision" || one.state === "ready-to-check").length);
-    const home = workspaceOf(await page("/chat")).home!;
-    expect(home.counts.find(one => one.key === "ready")!.value).toBe(headlines("Ready"));
-    expect(home.counts.find(one => one.key === "waiting")!.value).toBe(headlines("Needs you") + headlines("Failed"));
+    const workView = (workspaceOf(await page("/")).view as Extract<BrowserWorkspace["view"], { kind: "work" }>).list;
+    expect(workView.rows.filter(row => row.status.label === "Ready")).toHaveLength(headlines("Ready"));
+    expect(workView.tabs.find(one => one.key === "needs-you")!.count).toBe(headlines("Ready") + headlines("Needs you") + headlines("Failed"));
+    expect(workView.tabs.find(one => one.key === "completed")!.count).toBe(headlines("Complete"));
   });
 });

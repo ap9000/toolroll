@@ -486,7 +486,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
     <Conversation className="so-conversation lc-scroll" contentClassName="lc-thread">
       {!dock && workspace.firstRun && <FirstRun firstRun={workspace.firstRun} />}
       {/* The landing's Home lives in the Work panel; other conversations keep their brief here. */}
-      {!dock && !workspace.home && workspace.catchUp != null && <CatchUpBrief catchUp={workspace.catchUp} />}
+      {!dock && workspace.catchUp != null && <CatchUpBrief catchUp={workspace.catchUp} />}
       {previous.length > 0 && <>
         <section className="lc-previous" aria-label="Earlier conversation" data-previous-thread>
           {previous.map(message => message.role === "operator"
