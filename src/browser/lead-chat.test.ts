@@ -314,9 +314,9 @@ test("a live redraw and a taller composer keep a reader 40px up until they retur
 });
 
 test("SSR older cursor and extras render immediately with zero /engine/chat/thread fetch on open, while Show earlier fetches before cursor", async () => {
-  const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+  const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
-    if (url.startsWith("/engine/chat/thread/lead%3A1?limit=40&before=")) {
+    if ((init?.method ?? "GET") === "GET" && url.startsWith("/engine/chat/thread/lead%3A1?limit=40&before=")) {
       return Response.json({
         items: [{
           kind: "message", key: "lm:1", sender: { kind: "person", name: "alex" }, text: "Earlier message",
@@ -394,7 +394,7 @@ test("New divider stays pinned to the opening readMark after POST /read fires, a
     await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
     expect(readPosts).toHaveLength(1);
     // Sending a message clears the opening New divider.
-    await type("Got it, thanks");
+    type("Got it, thanks");
     await act(async () => { document.querySelector<HTMLFormElement>("form[data-workspace-composer]")!.requestSubmit(); await vi.advanceTimersByTimeAsync(0); });
     expect(document.querySelector("[data-unread]")).toBeNull();
   } finally {

@@ -508,7 +508,7 @@ describe("workspace deltas and per-viewer access", () => {
     const chatBefore = await fetch(url("/chat?format=workspace"), { headers: { cookie: alexCookie, accept: "application/json" } });
     expect(chatBefore.status).toBe(200);
     const chatWsBefore = parseWorkspaceText(await chatBefore.text()) as BrowserWorkspace;
-    expect(chatWsBefore.home?.agents.length).toBe(2);
+    expect(chatWsBefore.crew.filter(one => one.state === "working").map(one => one.id).sort((a, b) => a.localeCompare(b))).toEqual(["t-n5-a", "t-n5-b"]);
 
     const ws = await openStream(live("workspace"), alexCookie, { [LIVE_FRAMES_HEADER]: "1" });
     try {
@@ -526,11 +526,11 @@ describe("workspace deltas and per-viewer access", () => {
       expect(frame["delta"]).toEqual({ kind: "resync" });
       expect(tracker.advance(wr.current(), false, clockNow)).toEqual({ kind: "resync" });
 
-      // Fresh read now shows only 1 working agent (runB), matching the recovery triggered by resync.
+      // Fresh read now shows only 1 working task (t-n5-b / runB), matching the recovery triggered by resync.
       const chatAfter = await fetch(url("/chat?format=workspace"), { headers: { cookie: alexCookie, accept: "application/json" } });
       expect(chatAfter.status).toBe(200);
       const chatWsAfter = parseWorkspaceText(await chatAfter.text()) as BrowserWorkspace;
-      expect(chatWsAfter.home?.agents.map(a => a.runId)).toEqual([runB]);
+      expect(chatWsAfter.crew.filter(one => one.state === "working").map(one => one.id)).toEqual(["t-n5-b"]);
     } finally {
       ws.close();
     }
