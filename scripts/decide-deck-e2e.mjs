@@ -21,7 +21,7 @@
  */
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
-import { assertNoHorizontalOverflow, option, saveShot as saveJourneyShot, SCRIPTED, world } from "./e2e-kit.mjs";
+import { assertNoHorizontalOverflow, option, saveShot as saveJourneyShot, SCRIPTED, untilHydrated, watchHydration, world } from "./e2e-kit.mjs";
 import { openStore } from "../dist/store.js";
 import { fileTaskProposal } from "../dist/proposal.js";
 import { propose } from "../dist/scope.js";
@@ -118,7 +118,10 @@ await w.check("Swipe to decide is off by default and loads zero lazy deck assets
 // ---- 2. Per-device opt-in in Settings -> Appearance -----------------------------------------------------------------
 
 await w.check("Opting in via Settings -> Appearance enables Deck on this device only", ["Swipe to decide is off by default and loads zero lazy deck assets on default Work"], async () => {
+  // The form carries this browser's key only once the page's script runs: a click before then posts without it (403).
+  await watchHydration(page);
   await page.goto(`${base}/settings/general`, { waitUntil: "domcontentloaded" });
+  await untilHydrated(page);
   const swipeRow = page.locator("form", { hasText: "Swipe to decide" }).first();
   await swipeRow.waitFor({ state: "visible", timeout: 15_000 });
   await Promise.all([
@@ -128,7 +131,8 @@ await w.check("Opting in via Settings -> Appearance enables Deck on this device 
   ]).then(async ([saved]) => {
     if (saved.status() < 400) return;
     const headers = saved.headers();
-    throw new Error(`Swipe to decide didn't save (${saved.status()}${headers["x-toolroll-refused"] ? `, refused: ${headers["x-toolroll-refused"]}` : ""}): ${(await saved.text().catch(() => "")).slice(0, 200)}`);
+    const said = (await saved.text().catch(() => "")).replace(/<(script|style)[\s\S]*?<\/\1>/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    throw new Error(`Swipe to decide didn't save (${saved.status()}${headers["x-toolroll-refused"] ? `, refused: ${headers["x-toolroll-refused"]}` : ""}): ${said.slice(0, 300)}`);
   });
   await page.locator("form", { hasText: "Swipe to decide" }).first().getByRole("button", { name: "On", exact: true }).waitFor({ state: "visible", timeout: 10_000 });
   await saveShot(page, "01-web-desktop-appearance-opt-in");
@@ -259,7 +263,10 @@ await w.check("Phone viewport (390x844) and prefers-reduced-motion fallback work
   assert((await phone.locator('a[href*="view=deck"]').count()) === 0, "phone device must not inherit desktop opt-in cookie");
 
   // Opt in on phone device via Settings -> Appearance.
+  // The form carries this browser's key only once the page's script runs: a click before then posts without it (403).
+  await watchHydration(phone);
   await phone.goto(`${base}/settings/general`, { waitUntil: "domcontentloaded" });
+  await untilHydrated(phone);
   const form = phone.locator("form", { hasText: "Swipe to decide" }).first();
   await form.waitFor({ state: "visible", timeout: 15_000 });
   await Promise.all([
@@ -269,7 +276,8 @@ await w.check("Phone viewport (390x844) and prefers-reduced-motion fallback work
   ]).then(async ([saved]) => {
     if (saved.status() < 400) return;
     const headers = saved.headers();
-    throw new Error(`Swipe to decide didn't save (${saved.status()}${headers["x-toolroll-refused"] ? `, refused: ${headers["x-toolroll-refused"]}` : ""}): ${(await saved.text().catch(() => "")).slice(0, 200)}`);
+    const said = (await saved.text().catch(() => "")).replace(/<(script|style)[\s\S]*?<\/\1>/g, "").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    throw new Error(`Swipe to decide didn't save (${saved.status()}${headers["x-toolroll-refused"] ? `, refused: ${headers["x-toolroll-refused"]}` : ""}): ${said.slice(0, 300)}`);
   });
 
   await phone.goto(`${base}/?view=deck`, { waitUntil: "domcontentloaded" });
