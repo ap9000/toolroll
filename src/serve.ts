@@ -46,6 +46,7 @@ import { CONSOLE_FORMS,readForm,type FormFieldOf,type FormView } from "./contrac
 import type { DemoLead } from "./demo.js";
 import { createFlowRooms,flowFingerprint } from "./flow-live.js";
 import { type GoogleVisit } from "./google-mail.js";
+import { displayLeadMessages } from "./lead-display.js";
 import { carryLeadFollow,type LeadFollowStart,recordLeadFollowFailure,runLeadFollowPass,startLeadFollowWake } from './lead-follow.js';
 import { leadNameOf } from "./lead-identity.js";
 import { createLiveBus,followWorkspace } from "./live-bus.js";
@@ -1780,7 +1781,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // One reply runs at a time per person; this thread shows it only when
     // the reply is its own.
     const live = store.liveLeadTurnFor(who.name);
-    const messages = thread === null ? [] : store.listLeadMessages(thread.id, CHAT_PAGE_MESSAGES);
+    const messages = thread === null ? [] : store.listVisibleLeadMessages(thread.id, CHAT_PAGE_MESSAGES);
     // The lead's question with buttons, while its reply is the last word in the thread.
     const last = messages.at(-1);
     const asking = last?.role === "assistant" && last.turn !== null && store.getLeadTurn(last.turn)?.approver === who.name ? store.leadAskOpen(last.turn, now) : null;
@@ -1808,6 +1809,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           `lead:${thread.id}`,
           { enrolled: managedRepos(), limitedTo: who.via === "bearer" ? who.principal?.projects ?? null : null },
           CHAT_PAGE_MESSAGES,
+          displayLeadMessages(messages),
         );
     return {
       failure,

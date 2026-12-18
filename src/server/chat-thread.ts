@@ -12,7 +12,7 @@
  */
 import type { BrowserThreadExtra } from "../browser-workspace.js";
 import { admitThread, readTimeline, type AdmissionFacts, type TimelineItem } from "../chat-v2/timeline.js";
-import { parseMessageKey, parseThreadKey } from "../chat-v2/keys.js";
+import { comparePositions, encodeCursor, parseMessageKey, parseThreadKey, type TimelinePosition } from "../chat-v2/keys.js";
 import { checkEngineResponse, type ChatThread, type ChatThreadItem } from "../contracts/engine-api.js";
 import { projectLeadCard } from "../engine-chat.js";
 import { leadNameOf } from "../lead-identity.js";
@@ -108,10 +108,28 @@ function wireExtraOf(item: Exclude<TimelineItem, { kind: "message" }>): BrowserT
   return item;
 }
 
+function extraPositionOf(extra: BrowserThreadExtra): TimelinePosition | null {
+  if (extra.kind === "decision") {
+    return { ts: extra.at, rank: 4, seq: extra.anchorId, key: extra.key };
+  }
+  const parsed = parseMessageKey(extra.key);
+  if (extra.kind === "aside" && parsed?.kind === "aside") {
+    return { ts: extra.at, rank: 2, seq: parsed.id, key: extra.key };
+  }
+  if (extra.kind === "pin" && parsed?.kind === "pin") {
+    return { ts: extra.at, rank: 3, seq: parsed.id, key: extra.key };
+  }
+  return null;
+}
+
 /**
  * The newest page's `older` cursor and non-message `extras` (asides, pins, decisions) for SSR `/chat` and live
  * `chat-message` deltas, read through the exact same `readTimeline` admission and per-item project-access filter
  * as `GET /engine/chat/thread/<key>`. Fails closed to `{ older: null, extras: [] }` when not admitted.
+ *
+ * When `displayedMessages` is provided, verifies that no visible message in the timeline window precedes the oldest
+ * displayed message without being shown; if one does, anchors `older` to the oldest displayed message and defers
+ * strictly earlier extras so "Show earlier" fetches them without a gap.
  */
 export function threadWindowExtras(
   store: Store,
@@ -119,6 +137,7 @@ export function threadWindowExtras(
   threadKey: string,
   facts: AdmissionFacts,
   limit = PAGE_DEFAULT,
+  displayedMessages?: readonly { id: number; createdAt: string }[],
 ): { older: string | null; extras: BrowserThreadExtra[] } {
   const read = readTimeline(store, viewer, threadKey, { limit, ...facts });
   if (!read.ok) return { older: null, extras: [] };
@@ -126,7 +145,35 @@ export function threadWindowExtras(
   for (const item of read.window.items) {
     if (item.kind !== "message") extras.push(wireExtraOf(item));
   }
-  return { older: read.window.older, extras };
+  if (displayedMessages === undefined || displayedMessages.length === 0) {
+    return { older: read.window.older, extras };
+  }
+  const displayedKeys = new Set(displayedMessages.map(one => `lm:${one.id}`));
+  let oldestDisplayed: TimelinePosition = {
+    ts: displayedMessages[0]!.createdAt,
+    rank: 0,
+    seq: displayedMessages[0]!.id,
+    key: `lm:${displayedMessages[0]!.id}`,
+  };
+  for (let i = 1; i < displayedMessages.length; i++) {
+    const one = displayedMessages[i]!;
+    const pos: TimelinePosition = { ts: one.createdAt, rank: 0, seq: one.id, key: `lm:${one.id}` };
+    if (comparePositions(pos, oldestDisplayed) < 0) oldestDisplayed = pos;
+  }
+  const hasUndisplayedEarlierMessage = read.window.items.some(item => {
+    if (item.kind !== "message" || displayedKeys.has(item.key)) return false;
+    const parsed = parseMessageKey(item.key);
+    if (parsed?.kind !== "lm") return false;
+    return comparePositions({ ts: item.at, rank: 0, seq: parsed.id, key: item.key }, oldestDisplayed) < 0;
+  });
+  if (!hasUndisplayedEarlierMessage) {
+    return { older: read.window.older, extras };
+  }
+  const keptExtras = extras.filter(extra => {
+    const pos = extraPositionOf(extra);
+    return pos === null || comparePositions(pos, oldestDisplayed) >= 0;
+  });
+  return { older: encodeCursor(oldestDisplayed), extras: keptExtras };
 }
 
 /** Where a decision item opens: its own route, never an answer from here. */

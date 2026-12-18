@@ -8,6 +8,8 @@ import { chatThreadSchema } from "../contracts/engine-api.js";
 import { credentialKeyOf } from "../converse.js";
 import { verifyApproverStanding } from "../principal.js";
 import { hashPassword } from "../scope.js";
+import { LEAD_FOLLOW_MESSAGE } from "../store.js";
+import { threadWindowExtras } from "./chat-thread.js";
 import { jsonPost, trayWorld, type TrayWorld } from "../../test/chat-tray-world.js";
 import { workspaceOf } from "../../test/serve-kit.js";
 
@@ -190,5 +192,86 @@ describe("SSR conversation older cursor, extras admission parity, and thread com
     expect(raw.encoding).toBe("br");
     expect(raw.vary).toContain("Accept-Encoding");
     expect(chatThreadSchema.parse(JSON.parse(brotliDecompressSync(raw.body).toString("utf8"))).older).toBe(alexWin.older);
+  });
+
+  test("SSR message window and older cursor never strand the oldest visible message across internal automatic-update rows or out-of-order timestamps", async () => {
+    // Give pat a clean personal lead thread so we can control the exact message count at the 20-item page boundary.
+    const patVerified = verifyApproverStanding(w.store, "pat", 1, [w.repo, w.scoped!.repoB], "personal");
+    if (!patVerified.ok) throw new Error("pat standing");
+    const credentialKey = credentialKeyOf("anthropic-api", "sk-ant-test-key");
+    const patSession = w.store.mintLeadSession({ approver: "pat", approverGeneration: 1, credentialKey, ceilingMicrousd: 10_000_000, ceilingDigest: patVerified.who.ceilingDigest, termsDigest: "p".repeat(64) }, w.clock.now);
+    const patThread = w.store.openLeadThread("pat", patVerified.who.ceilingDigest, w.clock.now).thread.id;
+    const patLogin = await fetch(`${w.base}/login`, { method: "POST", body: new URLSearchParams({ name: "pat", token: "pw-pat-12345" }), redirect: "manual" });
+    expect(patLogin.status).toBe(303);
+    const patCookie = (patLogin.headers.get("set-cookie") ?? "").split(";")[0]!;
+
+    const reachableFromSsr = async (): Promise<{ ssrIds: number[]; older: string | null; allIds: Set<number> }> => {
+      const html = await (await fetch(`${w.base}/chat`, { headers: { cookie: patCookie, accept: "text/html" } })).text();
+      const conv = workspaceOf(html).conversation!;
+      const ssrIds = conv.messages.map(one => one.id);
+      const allIds = new Set<number>(ssrIds);
+      let cursor = conv.older ?? null;
+      for (let guard = 0; guard < 10 && cursor !== null; guard++) {
+        const page = await read(`lead:${patThread}`, `?limit=40&before=${encodeURIComponent(cursor)}`, { cookie: patCookie });
+        expect(page.status).toBe(200);
+        const win = page.body as ReturnType<typeof chatThreadSchema.parse>;
+        for (const item of win.items) {
+          if (item.kind === "message" && item.key.startsWith("lm:")) allIds.add(Number(item.key.slice(3)));
+        }
+        cursor = win.older;
+      }
+      return { ssrIds, older: conv.older ?? null, allIds };
+    };
+
+    // 1. Exact M2 boundary: 21 stored lead_message rows in chronological order, including 1 internal Automatic update
+    // operator request (20 visible messages total). The oldest visible message (#1) must be shown or reachable via older.
+    const t0 = w.clock.now.getTime();
+    const visibleIds: number[] = [];
+    for (let i = 1; i <= 10; i++) {
+      visibleIds.push(w.store.appendLeadMessage({ thread: patThread, turn: null, role: i % 2 === 1 ? "operator" : "assistant", text: `Pat msg #${i}` }, new Date(t0 + i * 1_000)));
+    }
+    const autoTurn = w.store.openLeadTurn({ approver: "pat", session: patSession, thread: patThread, credentialKey, provider: "anthropic-api", principal: patVerified.who, reservedMicrousd: 100, dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, deadlineMs: 60_000 }, new Date(t0 + 11_000));
+    if (!autoTurn.ok) throw new Error(`autoTurn: ${autoTurn.reason}`);
+    const autoStarted = w.store.startLeadTurn(autoTurn.id, new Date(t0 + 11_000));
+    if (!autoStarted.ok) throw new Error("autoTurn start");
+    const internalId = w.store.appendLeadMessage({ thread: patThread, turn: autoTurn.id, role: "operator", text: LEAD_FOLLOW_MESSAGE, activity: "Automatic update" }, new Date(t0 + 11_000));
+    visibleIds.push(w.store.appendLeadMessage({ thread: patThread, turn: autoTurn.id, role: "assistant", text: "Automatic update reply", activity: "Automatic update · 1 task" }, new Date(t0 + 12_000)));
+    w.store.finalizeLeadTurn(autoTurn.id, autoStarted.generation, { state: "answered", settledMicrousd: 10, unknownSpend: false, tokensIn: 10, tokensOut: 10 }, new Date(t0 + 12_000));
+    for (let i = 13; i <= 21; i++) {
+      visibleIds.push(w.store.appendLeadMessage({ thread: patThread, turn: null, role: i % 2 === 1 ? "operator" : "assistant", text: `Pat msg #${i}` }, new Date(t0 + i * 1_000)));
+    }
+    expect(visibleIds).toHaveLength(20);
+
+    const at21 = await reachableFromSsr();
+    expect(at21.allIds.has(internalId)).toBe(false);
+    expect([...at21.allIds].sort((a, b) => a - b)).toEqual(visibleIds);
+
+    // 2. 22 stored rows (21 visible + 1 internal): clicking Show earlier must reach both #1 and #2 without skipping #2.
+    visibleIds.push(w.store.appendLeadMessage({ thread: patThread, turn: null, role: "assistant", text: "Pat msg #22" }, new Date(t0 + 22_000)));
+    const at22 = await reachableFromSsr();
+    expect(at22.older).not.toBeNull();
+    expect(at22.allIds.has(internalId)).toBe(false);
+    expect([...at22.allIds].sort((a, b) => a - b)).toEqual(visibleIds);
+
+    // 3. Out-of-order timestamps: a newer-id row with an earlier timestamp must not strand a newer-timestamp message.
+    const backdatedId = w.store.appendLeadMessage({ thread: patThread, turn: null, role: "operator", text: "Backdated note" }, new Date(t0 + 500));
+    visibleIds.push(backdatedId);
+    const withBackdated = await reachableFromSsr();
+    expect([...withBackdated.allIds].sort((a, b) => a - b)).toEqual([...visibleIds].sort((a, b) => a - b));
+
+    // 4. Direct boundary guard: if displayedMessages stops newer than readTimeline's window, older anchors to the
+    // oldest displayed message and strictly earlier extras defer to Show earlier so neither messages nor extras drop.
+    const patDisplayed = w.store.listVisibleLeadMessages(patThread, 5).filter(m => m.id !== internalId);
+    const oldestDisplayed = patDisplayed[0]!;
+    const earlierPinAt = new Date(Date.parse(oldestDisplayed.createdAt) - 500).toISOString();
+    w.store.handle.prepare("INSERT INTO thread_pin (thread_key, pin_kind, lead, text, revision, created_at, refreshed_at) VALUES (?, 'status', NULL, 'Earlier pin before displayed', 1, ?, ?)").run(`lead:${patThread}`, earlierPinAt, earlierPinAt);
+    const guarded = threadWindowExtras(w.store, { name: "pat", generation: 1 }, `lead:${patThread}`, { enrolled: [w.repo, w.scoped!.repoB] }, 20, patDisplayed);
+    expect(guarded.older).not.toBeNull();
+    expect(guarded.extras.some(one => one.kind === "pin" && one.text === "Earlier pin before displayed")).toBe(false);
+    const earlierPage = await read(`lead:${patThread}`, `?limit=40&before=${encodeURIComponent(guarded.older!)}`, { cookie: patCookie });
+    expect(earlierPage.status).toBe(200);
+    const earlierItems = (earlierPage.body as ReturnType<typeof chatThreadSchema.parse>).items;
+    expect(earlierItems.some(one => one.kind === "pin" && one.text === "Earlier pin before displayed")).toBe(true);
+    expect(earlierItems.some(one => one.kind === "message" && one.key === `lm:${visibleIds[0]}`)).toBe(true);
   });
 });
