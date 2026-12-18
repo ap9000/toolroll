@@ -15,6 +15,7 @@ import { background, installSqlCounter, newTally, projectionTotal, tallyRequests
 import { seeded, seedWireWorld, WIRE_NOW, type WireWorld } from "../wire-world.js";
 import type { BrowserProjectState, BrowserWorkspace } from "../../src/browser-workspace.js";
 import { applyLiveDelta, chatRoomFor, parseLiveRevision, sequenceLiveEvent } from "../../src/browser/live-delta.js";
+import { mergeThreadItems, threadItemsOf } from "../../src/browser/thread-view.js";
 import { parseWorkspaceText } from "../../src/browser/workspace-client.js";
 import { acquire } from "../../src/claim.js";
 import { isLiveDelta, type LiveDelta } from "../../src/live-delta.js";
@@ -773,10 +774,15 @@ async function liveChange(opened: Record<string, BrowserWorkspace>): Promise<voi
     // Zero real GET /engine/chat/thread/<key> requests on open and live message delivery is enforced in the mounted
     // Chromium journey (`scripts/app-e2e.mjs` lead group) via real page request events rather than synthetic harness zeros.
 
-    // ---- Scenario 2b (N7): visible full-page Chat's follow-up read receipt (`lead-chat.tsx:418-426`, 1.5 s after message) ----
+    // ---- Scenario 2b (N7): visible full-page Chat's follow-up read receipt (`lead-chat.tsx:436-443`, 1.5 s after message) ----
     const chatAfterMsg = pages.find(p => p.name === "Chat")!.ws;
-    const newestChatMsg = chatAfterMsg.conversation!.messages.at(-1)!;
-    const readThreadKey = chatAfterMsg.conversation!.threadKey!;
+    const chatConvAfterMsg = chatAfterMsg.conversation!;
+    const newestTimelineItem = mergeThreadItems(
+      threadItemsOf(chatConvAfterMsg.messages, chatConvAfterMsg.user, chatAfterMsg.leadName ?? "Toolroll"),
+      chatConvAfterMsg.extras ?? [],
+    ).at(-1)!;
+    expect(newestTimelineItem.kind, "newest merged timeline item at equal timestamp is the decision").toBe("decision");
+    const readThreadKey = chatConvAfterMsg.threadKey!;
     let readPost!: Answer;
     const s2Read = await deliverAndVerifyStep(pages, "chat-read", async () => {
       readPost = await send(`/engine/chat/thread/${encodeURIComponent(readThreadKey)}/read`, {
@@ -785,11 +791,13 @@ async function liveChange(opened: Record<string, BrowserWorkspace>): Promise<voi
         "content-type": "application/json",
         "x-csrf-token": chatAfterMsg.csrf,
         origin: `http://127.0.0.1:${port}`,
-      }, "POST", JSON.stringify({ key: `lm:${newestChatMsg.id}`, at: newestChatMsg.createdAt }));
+      }, "POST", JSON.stringify({ key: newestTimelineItem.key, at: newestTimelineItem.at }));
       expect(readPost.status, "Chat read receipt POST").toBe(200);
     });
     const s2ReadRereads = pages.reduce((n, p) => n + (s2Read.byPage[p.name]!.reread ? 1 : 0), 0);
     expect(s2ReadRereads, "Chat read receipt needs 0 full workspace re-reads across Work, Result and Chat (N7)").toBe(0);
+    expect(pages.find(p => p.name === "Chat")!.ws.conversation!.readMark, "Chat readMark matches newest merged timeline item (decision)")
+      .toEqual({ key: newestTimelineItem.key, at: newestTimelineItem.at });
     expect(s2Read.byPage["Chat"]!.seenDeltas.some(d => d.room === "chat" && d.delta.kind === "chat-read"),
       "Chat receives narrow chat-read delta (N7)").toBe(true);
     for (const page of pages) {
