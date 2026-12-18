@@ -6,6 +6,18 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## Unreleased
 
+## 0.9.202 — 2026-12-18
+
+Chat opens on your latest message, with nothing jumping.
+
+### Changed
+- Chat opens straight on the newest message: no flash of older messages, no jump when the page finishes loading, and
+  pinned notes and "Show earlier" are there from the first frame.
+- Chat sends less and reads less on open: the page is about a quarter smaller and no longer makes a second request.
+
+### Fixed
+- The "New" divider stays put while you read instead of moving the messages a moment after you open a chat.
+
 ## 0.9.201 — 2026-12-18
 
 Steadier database clean-up, live pages that stay in their lane, and fewer false alarms.
