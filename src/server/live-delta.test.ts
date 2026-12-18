@@ -508,7 +508,7 @@ describe("workspace deltas and per-viewer access", () => {
     const chatBefore = await fetch(url("/chat?format=workspace"), { headers: { cookie: alexCookie, accept: "application/json" } });
     expect(chatBefore.status).toBe(200);
     const chatWsBefore = parseWorkspaceText(await chatBefore.text()) as BrowserWorkspace;
-    expect(chatWsBefore.home?.agents.length).toBe(2);
+    expect(chatWsBefore.crew.filter(one => one.state === "working").map(one => one.id).sort((a, b) => a.localeCompare(b))).toEqual(["t-n5-a", "t-n5-b"]);
 
     const ws = await openStream(live("workspace"), alexCookie, { [LIVE_FRAMES_HEADER]: "1" });
     try {
@@ -526,11 +526,11 @@ describe("workspace deltas and per-viewer access", () => {
       expect(frame["delta"]).toEqual({ kind: "resync" });
       expect(tracker.advance(wr.current(), false, clockNow)).toEqual({ kind: "resync" });
 
-      // Fresh read now shows only 1 working agent (runB), matching the recovery triggered by resync.
+      // Fresh read now shows only 1 working task (t-n5-b / runB), matching the recovery triggered by resync.
       const chatAfter = await fetch(url("/chat?format=workspace"), { headers: { cookie: alexCookie, accept: "application/json" } });
       expect(chatAfter.status).toBe(200);
       const chatWsAfter = parseWorkspaceText(await chatAfter.text()) as BrowserWorkspace;
-      expect(chatWsAfter.home?.agents.map(a => a.runId)).toEqual([runB]);
+      expect(chatWsAfter.crew.filter(one => one.state === "working").map(one => one.id)).toEqual(["t-n5-b"]);
     } finally {
       ws.close();
     }
@@ -917,6 +917,18 @@ describe("chat room chat-message deltas and revocation", () => {
       expect(delta.messages[0]!.text).toBe("All checks passed on the build.");
       expect(wsChanges(alexPage.events)[1]!.data["delta"]).toEqual({ kind: "noop" });
 
+      // Standalone pin write on Alex's thread -> emits chat-message delta with the pin and workspace noop (no resync).
+      const pinAt = new Date(Date.now() + 500).toISOString();
+      store.handle.prepare("INSERT INTO thread_pin (thread_key, pin_kind, lead, text, revision, created_at, refreshed_at) VALUES (?, 'status', NULL, 'Live pin update.', 1, ?, ?)")
+        .run(`lead:${thread.id}`, pinAt, pinAt);
+      await alexPage.until(all => chatChanges(all).length >= 2 && wsChanges(all).length >= 3);
+      const pinDeltaFrame = chatChanges(alexPage.events)[1]!.data;
+      expect(readLiveCursor(pinDeltaFrame)).toBe(3);
+      expect(isLiveDelta(pinDeltaFrame["delta"])).toBe(true);
+      const pinDelta = pinDeltaFrame["delta"] as Extract<LiveDelta, { kind: "chat-message" }>;
+      expect(pinDelta.extras?.some(one => one.kind === "pin" && one.text === "Live pin update.")).toBe(true);
+      expect(wsChanges(alexPage.events)[2]!.data["delta"]).toEqual({ kind: "noop" });
+
       // L1: actively consume Robin's stream AFTER Alex's private write by delivering a message to Robin's own thread,
       // proving Robin's stream kept reading and never received Alex's private message.
       store.handle.prepare("INSERT INTO lead_message (thread, turn, role, text, activity, created_at, pending) VALUES (?, NULL, 'assistant', ?, NULL, ?, 0)")
@@ -1099,6 +1111,9 @@ describe("M4: indexed delta query plans", () => {
       /\bSCAN\s+claim\b/i,
       /\bSCAN\s+runner\b/i,
       /\bSCAN\s+thread_read\b/i,
+      /\bSCAN\s+thread_pin\b/i,
+      /\bSCAN\s+thread_aside\b/i,
+      /\bSCAN\s+decision_anchor\b/i,
     ];
     const wmPlan = (store.handle.prepare(`EXPLAIN QUERY PLAN ${WATERMARK_SQL}`).all(T0.toISOString(), T0.toISOString()) as { detail?: string }[])
       .map(row => String(row.detail ?? "")).join("\n");

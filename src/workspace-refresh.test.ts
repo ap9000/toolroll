@@ -77,7 +77,9 @@ async function fresh(cookie: string, path = CHAT): Promise<{ etag: string; works
 
 test('authenticated unchanged refresh returns an empty 304 before querying or projecting work', async () => {
   const cookie = await login();
-  const query = vi.spyOn(workIndex, 'workIndexPage');
+  // Chat no longer projects the work index (its landing views were never shown); every build still reads the person's
+  // conversation, and a 304 must answer before that.
+  const query = vi.spyOn(store, 'liveLeadThreadFor');
   const initial = await fresh(cookie);
   expect(initial.workspace.user).toBe('alex'); expect(query).toHaveBeenCalled(); query.mockClear();
   const unchanged = await read(cookie, initial.etag);
@@ -140,7 +142,7 @@ test('receipt reconciliation, task and result reads always execute a fresh proje
   store.createTask({ id: 'focused-work', title: 'Read the current task' }, now);
   store.placeTask(store.lookupRef('focused-work')!.id, repo);
   const cookie = await login(); const initial = await fresh(cookie);
-  const query = vi.spyOn(workIndex, 'workIndexPage');
+  const query = vi.spyOn(store, 'liveLeadThreadFor');
   for (const suffix of ['&request=' + 'a'.repeat(32), '&task=focused-work', '&task=focused-work&result=999', '&result=999']) {
     query.mockClear();
     const response = await read(cookie, initial.etag, CHAT + suffix);

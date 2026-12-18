@@ -516,12 +516,11 @@ describe("Toolroll proves a build stopped itself, end to end", () => {
     expect(hasInternalWords(index.status.detail)).toBe(false);
     expect(index.primaryAction).toMatchObject({ code: "recheck-stopped", label: "Check again", target: { runId: runs["half-contained"] } });
     expect(browserWorkActionHref(index)).toBe("/t/half-contained#recheck-stopped");
-    const home = workspaceOf(await page("/chat")).home!;
-    const item = home.catchUp.find(one => one.id === "half-contained")!;
-    expect(item.tab).toBe("needs-you");
+    const workRows = (workspaceOf(await page("/?view=needs-you")).view as Extract<BrowserWorkspace["view"], { kind: "work" }>).list.rows;
+    const item = workRows.find(one => one.id === "half-contained")!;
     expect(item.action).toEqual({ label: "Check again", href: "/t/half-contained#recheck-stopped" });
-    expect(home.catchUp.find(one => one.id === "still-alive")?.tab).not.toBe("needs-you");
-    expect(home.catchUp.find(one => one.id === "spawn-gap")?.tab).not.toBe("needs-you");
+    expect(workRows.some(one => one.id === "still-alive")).toBe(false);
+    expect(workRows.some(one => one.id === "spawn-gap")).toBe(false);
     // The saved catch-up shown before the lead is on: the same button under the same sentence.
     const brief = htmlString(leadBriefHtml(assignmentCatchUp(store, NOW, { principal: "operator", repos: [REPO] }, { limit: 8 }, root)));
     expect(brief).toContain(`href="/t/half-contained#recheck-stopped" data-catch-up-action>Check again</a>`);

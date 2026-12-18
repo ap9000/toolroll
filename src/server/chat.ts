@@ -19,7 +19,7 @@ import type {
   BrowserDemoChatView,
   BrowserDemoResultView,
 } from "../browser/views/extra-types.js";
-import { browserWorkActionHref,type BrowserCatchUpBrief,type BrowserCatchUpItem,type BrowserChatControls,type BrowserFirstRun,type BrowserHome,type BrowserHomeCount,type BrowserPhoneCard } from '../browser-workspace.js';
+import type { BrowserCatchUpBrief,BrowserChatControls,BrowserFirstRun,BrowserPhoneCard } from '../browser-workspace.js';
 import { CHAT_ACTIONS,mintSharedActionReview,sharedActionPayload,sharedActionReviewPath } from '../chat-actions.js';
 import { TAKE_BACK_EXPIRED_MESSAGE, takeBackLeadMessage } from '../chat-take-back.js';
 import { CONSOLE_FORMS,readForm } from "../contracts/console-api.js";
@@ -59,8 +59,6 @@ import { firstTaskSuggestions,HOW_IT_WORKS,START_COMMAND,withBuilderStep,type Fi
 import { browserFirstRunAgentsFromCache } from "../first-run-detect.js";
 import { leadBriefData } from '../lead-context.js';
 import { configureLeadFollow,leadFollowStartDefault,leadFollowStatus } from '../lead-follow.js';
-import { leadActivity } from "../lead-voice.js";
-import { limitsView } from "../settings-data.js";
 import { confirmCoordinatorProposal,confirmLeadProposal,dismissCoordinatorProposal,dismissLeadProposal } from "../lead-doors.js";
 import type { LeadProgress } from "../lead-progress.js";
 import { createLiveReply } from "../live-reply.js";
@@ -86,9 +84,7 @@ import {
 resolveChatDailyTurns,
 type Store
 } from "../store.js";
-import { runActivityOf } from "../task-activity.js";
 import { loadBotToken } from "../telegram.js";
-import { WORK_INDEX_MAX_LIMIT,type WorkIndexItem } from "../work-index.js";
 import type { HandlerContext } from './handler-context.js';
 import type { ServerRuntime } from './runtime.js';
 import { binaryViewRunner, viewAllowedFor } from '../view-tools.js';
@@ -100,7 +96,7 @@ import { refuse } from "./refuse.js";
 import { chatPanelResultHref,chatReturnWithLatest,chatRefusal,chatReturnWithSaid,jsonBodyOf,projectChatHref,redirect,respond,safeChatReturn,safeReturn,taskChatHref,taskHref } from "./http.js";
 import { rereadBrowser } from "./live.js";
 import { chatRecovery,coordinatorProposalData,decisionsFor,leadBrowserMessages,leadChatVersion,NOT_STARTED_SESSION,PHONE_CARD_FACT,replacedBrowserMessages,TASK_COMPOSER_MODES,taskChatFocusData,teamProposalCardData,type ChatEnablement,type LeadThreadRows,type LiveTurn,type TaskChatFocus,type TaskComposerMode } from "./chat-projection.js";
-import { hardBlockerOf,homePhaseWords,owedAcceptanceOf,resultPanelData } from "../result-projection.js";
+import { hardBlockerOf,owedAcceptanceOf,resultPanelData } from "../result-projection.js";
 import { drawFocusTask,viewerOf } from "../workspace-ssr.js";
 import { browserCaller,oneLineUa,type ChatCandidate,type Session,type Who } from "./session.js";
 export function createChatHandlers(
@@ -113,7 +109,7 @@ export function createChatHandlers(
     sharedBrowser?: import("./shared-browser.js").SharedBrowserLeadRunner;
   },
 ) {
-  const { firstRunStepsNow, managedRepos, leadWords, store, options, phoneSetup, visible, liveTurns, leadSaid, evidenceRoot, clock, sessions, CHAT_CANDIDATE_TTL_MS, chatFetcher, CHAT_CANDIDATES_PER_APPROVER, workAccess, familyOf, firstTasks, leadPrincipal, taskChatFocus, chatScopeOf, leadConversationRows, demoLeadHere, sendScreen, chromeFor, teamBrowserReply, team, teamChatProvider, runVisible, runIsLive, resultDetailOf, pullRequestTargetOf, chatEnablement, sharedIndexPage, startLeadConversation, liveRefreshSeconds, chatCatalog, checkLocalAgents, agentSignInCommand, bustBadge, authenticateApprover, revisionDestination, armTaskResume } = runtime;
+  const { firstRunStepsNow, managedRepos, leadWords, store, options, phoneSetup, visible, liveTurns, leadSaid, evidenceRoot, clock, sessions, CHAT_CANDIDATE_TTL_MS, chatFetcher, CHAT_CANDIDATES_PER_APPROVER, firstTasks, leadPrincipal, taskChatFocus, chatScopeOf, leadConversationRows, demoLeadHere, sendScreen, chromeFor, teamBrowserReply, team, teamChatProvider, runVisible, runIsLive, resultDetailOf, pullRequestTargetOf, chatEnablement, startLeadConversation, liveRefreshSeconds, chatCatalog, checkLocalAgents, agentSignInCommand, bustBadge, authenticateApprover, revisionDestination, armTaskResume } = runtime;
 
 
   // The read-only refresh (package 2): the same JSON status as before —
@@ -305,12 +301,7 @@ export function createChatHandlers(
         },
       });
     }
-    // Pending cards, and the recently answered ones so the door's words are read (last 30).
     const repos = managedRepos();
-    const allCoordinatorRows = who.role === "approver" ? store.listCoordinatorProposals({ repos, states: ["pending", "confirmed", "refused"], limit: 30 }) : [];
-    const coordinatorRows = focusTask === null
-      ? allCoordinatorRows
-      : allCoordinatorRows.filter(one => focusTask.family.versions.some(version => version.id === one.payload["task"]));
     const enabled = chatEnablement(chatProject);
     const pending = store.liveChatTurnFor(who.name);
     // The mate (mate arc §5): while a mate session is live, /chat IS the
@@ -332,16 +323,16 @@ export function createChatHandlers(
     // writes nothing (slice-2 review, finding 7) — the mint card below
     // starts a new conversation, and minting ends the old session.
     const ceilingStale = !notStarted && enabled.ok && leadSession !== null && principal !== null && !principal.acceptsCeiling(leadSession.ceilingDigest);
-    const brief = assignmentCatchUp(store, now, { principal: "operator", repos }, { limit: 6 }, evidenceRoot);
-    const catchUpData = leadBriefData(brief);
+    const isLanding = focusTask === null && chatProject === null;
+    const catchUpData = isLanding || past !== null
+      ? null
+      : leadBriefData(assignmentCatchUp(store, now, { principal: "operator", repos }, { limit: 6 }, evidenceRoot));
     // The first run belongs to the lead conversation, for someone who can act on it.
     const firstRun = focusTask === null && principal?.allProjects ? chatFirstRun(now, chatProject) : undefined;
     const phone = focusTask === null && who.via === "cookie" ? phoneCard(who, now) : undefined;
-    // Console v2: the landing's live view (who is working, four counts, Catch up in tabs).
-    const home = focusTask === null && chatProject === null && !roomId ? chatHomeOf(who, repos, now) : null;
-    const withFirstRun = (shown: Screen): Screen => firstRun === undefined && phone === undefined && home === null ? shown
-      : { ...shown, ...(home === null ? {} : { refreshSeconds: liveRefreshSeconds() }),
-        workspace: { ...shown.workspace, ...(firstRun === undefined ? {} : { firstRun }), ...(phone === undefined ? {} : { phone }), ...(home === null ? {} : { home }) } };
+    const withFirstRun = (shown: Screen): Screen => firstRun === undefined && phone === undefined && !isLanding ? shown
+      : { ...shown, ...(!isLanding ? {} : { refreshSeconds: liveRefreshSeconds() }),
+        workspace: { ...shown.workspace, ...(firstRun === undefined ? {} : { firstRun }), ...(phone === undefined ? {} : { phone }) } };
     const setup = enabled.ok ? null : chatRecovery(enabled.code, enabled.why, principal?.allProjects === true);
     // Losing the last project disables sending, but the owner can still read their conversation.
     if (principal !== null && (enabled.ok ? (past !== null || notStarted || (leadSession !== null && !ceilingStale))
@@ -351,7 +342,7 @@ export function createChatHandlers(
         const shown = leadScreenData(chromeFor(null, "chat", undefined, "all"), {
             session: notStarted || ceilingStale ? null : leadSession,
             approver: who.name,
-            ...leadConversationRows(who, principal, focusTask, now, chatProject, past?.thread ?? null),
+            ...leadConversationRows(who, principal, focusTask, now, chatProject, past?.thread ?? null, past === null),
             past: past === null ? null : { id: past.thread.id, title: past.place === null ? "Earlier conversation" : `Earlier conversation · ${past.place}`, endedAt: past.thread.closedAt ?? "",
               current: past.thread.scope.kind === "task" ? taskChatHref(past.thread.scope.key) : past.thread.scope.kind === "project" ? projectChatHref(past.thread.scope.key) : "/chat" },
             earlier: earlierLinks(who.name),
@@ -375,6 +366,11 @@ export function createChatHandlers(
         return sendScreen(response, 200, past !== null ? shown : withFirstRun(shown));
       }
     }
+    // Pending cards, and the recently answered ones so the door's words are read (last 30).
+    const allCoordinatorRows = who.role === "approver" ? store.listCoordinatorProposals({ repos, states: ["pending", "confirmed", "refused"], limit: 30 }) : [];
+    const coordinatorRows = focusTask === null
+      ? allCoordinatorRows
+      : allCoordinatorRows.filter(one => focusTask.family.versions.some(version => version.id === one.payload["task"]));
     const problemText = url.searchParams.get("said") ??
       focusProblem ??
       (ceilingStale ? "Project access changed. Your tasks and results are saved. Start a conversation with the current projects to continue." : null) ??
@@ -1810,51 +1806,6 @@ export function createChatHandlers(
     tell(envelope.envelope.reply, null, envelope.proposalsDiscarded);
   }
 
-  /** The Chat landing's live view: each agent at work now with its task and
-   * phase, four counts, plan-window use (never dollars: subscriptions don't
-   * bill per run) and Catch up's items, each tagged with its tab. Reads only. */
-  function chatHomeOf(who: Who, repos: readonly string[], now: Date): BrowserHome {
-    const access = workAccess();
-    const admitted = (repo: string | null) => repo === null ? visible(null) : repos.includes(repo);
-    const agents = store.liveRuns(now).filter(run => admitted(run.repo)).map(run => {
-      const family = familyOf(run.taskId);
-      const root = family !== null && family.versions.some(v => v.refId === run.taskRef) ? family.root : null;
-      return { runId: run.id, taskId: root?.id ?? run.taskId, title: root?.title ?? run.title, href: taskHref(root?.id ?? run.taskId),
-        agent: `${providerName(run.provider)} on ${run.runner}`, phase: homePhaseWords(run), project: run.repo === null ? null : projectName(run.repo), since: run.startedAt,
-        activity: runActivityOf(store, run, now) };
-    });
-    // The three whole views, read at most once per workspace revision (and on a read worker first when one is attached).
-    const view = (name: "all" | "needs-you" | "completed") => sharedIndexPage(access, { view: name, limit: WORK_INDEX_MAX_LIMIT, ...(evidenceRoot === undefined ? {} : { root: evidenceRoot }) });
-    const all = view("all"), needs = view("needs-you"), done = view("completed");
-    const weekAgo = new Date(now.getTime() - 7 * 86_400_000).toISOString();
-    const counts: BrowserHomeCount[] = [
-      { key: "working", label: "Working now", value: agents.length, href: "/?view=running" },
-      // Each by its shared headline, as the Tasks list words it: a result whose checks failed waits on you, it isn't ready.
-      { key: "waiting", label: "Waiting on you", value: needs.items.filter(one => one.status.label !== "Ready").length, href: "/?view=needs-you" },
-      { key: "ready", label: "Ready", value: needs.items.filter(one => one.status.label === "Ready").length, href: "/?view=needs-you" },
-      { key: "done", label: "Done this week", value: done.items.filter(one => (one.completion?.at ?? one.updatedAt) >= weekAgo).length, href: "/?view=completed" },
-    ];
-    const tabOf = (one: WorkIndexItem): BrowserCatchUpItem["tab"] => one.assignmentState === "ready-to-check" ? one.status.label === "Ready" ? "ready" : "needs-you"
-      : one.assignmentState === "needs-decision" ? "needs-you" : one.assignmentState === "working" || one.assignmentState === "checking" ? "running" : "finished";
-    const catchUp = all.items.filter(one => tabOf(one) !== "finished" || one.updatedAt >= weekAgo).slice(0, 40).map(one => ({
-      id: one.rootId, title: one.title, href: taskHref(one.rootId), project: one.repo === null ? null : projectName(one.repo), tab: tabOf(one),
-      label: one.status.label, tone: one.status.tone, detail: one.status.detail, at: one.updatedAt,
-      action: (() => {
-        const href = one.status.label === "Needs you" && one.primaryAction !== null ? browserWorkActionHref(one) : null;
-        return href === null ? null : { label: one.primaryAction!.label, href };
-      })(),
-    }));
-    const windows = who.via === "cookie" && store.isInstanceOperator(who.name) ? limitsView(store.providerLimits(), [], { project: projectName, subagent: id => `Subagent ${id}` }, now) : null;
-    // One line: what this person's lead is doing now and when it last acted.
-    const activity = leadActivity(store, who.name);
-    const leadTask = activity?.taskId == null ? null : store.lookupRef(activity.taskId);
-    const lead = activity === null ? null : { name: activity.name, doing: activity.doing, at: activity.at,
-      href: leadTask == null || !admitted(leadTask.repo) ? null : taskHref(familyOf(activity.taskId!)?.root.id ?? activity.taskId!) };
-    return {
-      agents, counts, catchUp, allHref: "/", ...(lead === null ? {} : { lead }),
-      planUse: (windows?.tiles ?? []).map(one => ({ name: one.name, window: one.window, percent: one.percent, detail: one.detail, tone: one.tone })),
-    };
-  }
   /** The first tasks last found for a project (docs/plans/get-side-effects.md): the background checks ask gh and
    * git grep while the first run is open; a page shows what they found, or the generic three. */
   function firstTasksFor(repo: string): FirstTaskSuggestion[] {
@@ -1930,7 +1881,7 @@ export function createChatHandlers(
   const viewAllowed = (request: import("node:http").IncomingMessage, who: { name: string; via: string; authority?: string }): boolean =>
     viewAllowedFor({ via: who.via, ...(who.authority === undefined ? {} : { authority: who.authority }), name: who.name,
       fromThisComputer: runtime.fromThisComputer(request), approvers: store.listApprovers().map(one => one.name) });
-  return { registrations, chatFirstRun, phoneCard, chatProjectOf, beginLiveTurn, endLiveTurn, noteLead, takeLeadNote, demoResultView, storeChatKey, forgetChatKey, sweepChatDrafts, runChatTurn, chatHomeOf, firstTasksFor, approverCandidateCount, evictOldestCandidate };
+  return { registrations, chatFirstRun, phoneCard, chatProjectOf, beginLiveTurn, endLiveTurn, noteLead, takeLeadNote, demoResultView, storeChatKey, forgetChatKey, sweepChatDrafts, runChatTurn, firstTasksFor, approverCandidateCount, evictOldestCandidate };
 }
 
 function deferredAdmission<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
@@ -2022,8 +1973,9 @@ function leadScreenData(chrome: Chrome, data: LeadThreadRows & {
         : (data.estimates.turns.has(turn.id) ? "Estimated " : "") + chatMoney(turn.settledMicrousd ?? turn.reservedMicrousd),
     })),
   };
+  const isLanding = data.focusTask === null && chatProject === null;
   const catchUpReturn = data.focusTask === null ? null : returnTo;
-  const catchUpBrief: BrowserCatchUpBrief = {
+  const catchUpBrief: BrowserCatchUpBrief | null = isLanding || data.past != null ? null : {
     brief: data.focusTask === null ? data.catchUpData ?? null : null,
     coordinatorProposals: data.coordinatorProposals.map(one =>
       coordinatorProposalData(one, data.now, data.decisions.get(typeof one.payload["decision"] === "number" ? one.payload["decision"] : -1) ?? null, catchUpReturn)),
@@ -2046,9 +1998,11 @@ function leadScreenData(chrome: Chrome, data: LeadThreadRows & {
         project: chatProject,
         failure: data.pending === null ? data.failure ?? null : null,
         ...(data.previous == null ? {} : { previous: { messages: replacedBrowserMessages(data.previous) } }),
-        // Chat v2: the thread's key for the timeline window, and where this person has read to (the unread hairline).
+        // Chat v2: the thread's key for the timeline window, its read mark, and SSR older cursor + non-message extras.
         threadKey: data.thread == null ? null : `lead:${data.thread}`,
         readMark: data.readMark ?? null,
+        older: data.older ?? null,
+        extras: data.extras ?? [],
         ...(data.past == null ? {} : { past: data.past }),
         ...(data.earlier === undefined ? {} : { earlier: data.earlier }),
       },

@@ -264,6 +264,7 @@ a.lc-card-row:focus-visible { outline: 2px solid var(--so-ring); outline-offset:
 .tv { display: flex; flex-direction: column; gap: 22px; outline: none; }
 .tv:focus-visible { box-shadow: 0 0 0 2px var(--so-focus, var(--so-ink)) inset; border-radius: 8px; }
 .tv-row { content-visibility: auto; contain-intrinsic-size: auto 72px; min-width: 0; }
+.tv-row:nth-last-child(-n+24) { content-visibility: visible; }
 .tv-row:focus { outline: none; }
 .tv-row:focus-visible > :first-child { box-shadow: 0 0 0 2px var(--so-focus, var(--so-ink)); border-radius: 8px; }
 .tv-earlier { display: flex; justify-content: center; }

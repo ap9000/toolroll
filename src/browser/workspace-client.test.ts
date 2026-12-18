@@ -158,6 +158,32 @@ test("snapshot checks use same-origin read transport and reject incomplete data 
   expect(isWorkspace(incomplete)).toBe(false);
   fetcher.mockResolvedValue(json(incomplete));
   await expect(readWorkspace(fixture(), a, fetcher)).rejects.toThrow("incomplete");
+
+  // Thread extras: accept complete aside/pin/decision variants and reject incomplete or malformed rows before rendering.
+  const validAside = { kind: "aside" as const, key: "aside:1", sender: { kind: "person" as const, name: "alex" }, text: "Hold deploy", at: "2026-10-07T12:00:00.000Z", replyTo: null };
+  const validPin = { kind: "pin" as const, key: "pin:1", pinKind: "status" as const, sender: { kind: "lead" as const, leadId: null, name: "Ada" }, text: "Checks green", at: "2026-10-07T12:00:00.000Z", editedAt: "2026-10-07T12:01:00.000Z", revision: 1 };
+  const validDecision = { kind: "decision" as const, key: "anchor:1", anchorId: 1, decisionKind: "decision" as const, refId: "42", underMessageKey: "lm:1", question: "Ship now?", options: ["Yes", "No"], state: "open" as const, answeredBy: null, at: "2026-10-07T12:00:00.000Z", href: "/d/42" };
+  expect(isWorkspace({ ...complete, conversation: { ...complete.conversation!, extras: [validAside, validPin, validDecision] } })).toBe(true);
+  const malformedExtras: unknown[] = [
+    { kind: "decision", key: "anchor:1", at: "2026-10-07T12:00:00.000Z" },
+    { ...validDecision, options: ["Yes", 2] },
+    { ...validDecision, state: "bogus" },
+    { ...validDecision, decisionKind: "bogus" },
+    { ...validDecision, href: "javascript:alert(1)" },
+    { ...validDecision, anchorId: 1.5 },
+    { kind: "aside", key: "aside:1", text: "Hold deploy", at: "2026-10-07T12:00:00.000Z", replyTo: null },
+    { ...validAside, sender: { kind: "person" } },
+    { ...validAside, sender: { kind: "lead", name: "Ada" } },
+    { ...validAside, sender: { kind: "agent", provider: "claude" } },
+    { ...validAside, replyTo: 123 },
+    { kind: "pin", key: "pin:1", at: "2026-10-07T12:00:00.000Z" },
+    { ...validPin, pinKind: "banner" },
+    { ...validPin, revision: 0 },
+    { ...validPin, editedAt: null },
+  ];
+  for (const bad of malformedExtras) {
+    expect(isWorkspace({ ...complete, conversation: { ...complete.conversation!, extras: [bad] } }), JSON.stringify(bad)).toBe(false);
+  }
 });
 
 test("auth and changed conversation identities require explicit reconnection", async () => {

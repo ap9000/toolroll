@@ -10,7 +10,7 @@
  * back to a full workspace read.
  */
 import type { RunActivity } from "./activity-line.js";
-import type { BrowserMessage } from "./browser-workspace.js";
+import type { BrowserMessage, BrowserThreadExtra } from "./browser-workspace.js";
 import type { TaskState } from "./store.js";
 
 /** One task family whose stored state or membership moved. */
@@ -53,6 +53,8 @@ export type LiveDelta =
       version: string;
       failure: string | null;
       readMark?: ChatReadMark | null;
+      older?: string | null;
+      extras?: BrowserThreadExtra[];
     }
   | { kind: "chat-read"; threadId: number; readMark: ChatReadMark | null }
   | { kind: "noop" }
@@ -96,6 +98,48 @@ function isReadMark(v: unknown): v is ChatReadMark | null {
   return v === null || (isRecord(v) && isStr(v["key"]) && isStr(v["at"]));
 }
 
+const DECISION_KINDS: ReadonlySet<string> = new Set(["decision", "proposal", "lead_ask", "acp_request"]);
+const DECISION_STATES: ReadonlySet<string> = new Set(["open", "answered", "dismissed", "overtaken"]);
+
+function isThreadSender(v: unknown): boolean {
+  if (!isRecord(v)) return false;
+  switch (v["kind"]) {
+    case "person":
+      return isStr(v["name"]);
+    case "lead":
+      return (v["leadId"] === null || isStr(v["leadId"])) && isStr(v["name"]);
+    case "agent":
+      return isStr(v["provider"]) && (v["model"] === null || isStr(v["model"]));
+    default:
+      return false;
+  }
+}
+
+/** Validate a non-message timeline item (`aside`, `pin`, `decision`) before accepting workspace or live delta data. */
+export function isThreadExtra(v: unknown): v is BrowserThreadExtra {
+  if (!isRecord(v) || !isStr(v["key"]) || !isStr(v["at"])) return false;
+  switch (v["kind"]) {
+    case "aside":
+      return isThreadSender(v["sender"]) && isStr(v["text"]) && (v["replyTo"] === null || isStr(v["replyTo"]));
+    case "pin":
+      return (v["pinKind"] === "status" || v["pinKind"] === "digest")
+        && isThreadSender(v["sender"]) && isStr(v["text"]) && isStr(v["editedAt"])
+        && isInt(v["revision"]) && v["revision"] > 0;
+    case "decision":
+      return isInt(v["anchorId"])
+        && isStr(v["decisionKind"]) && DECISION_KINDS.has(v["decisionKind"])
+        && isStr(v["refId"])
+        && (v["underMessageKey"] === null || isStr(v["underMessageKey"]))
+        && isStr(v["question"])
+        && Array.isArray(v["options"]) && v["options"].every(isStr)
+        && isStr(v["state"]) && DECISION_STATES.has(v["state"])
+        && (v["answeredBy"] === null || isStr(v["answeredBy"]))
+        && (v["href"] === null || (isStr(v["href"]) && v["href"].startsWith("/")));
+    default:
+      return false;
+  }
+}
+
 /** Strictly validate a `delta` field from an SSE `change` event before applying it to client state. */
 export function isLiveDelta(v: unknown): v is LiveDelta {
   if (!isRecord(v) || !isStr(v["kind"])) return false;
@@ -113,7 +157,9 @@ export function isLiveDelta(v: unknown): v is LiveDelta {
         && (v["messageIds"] === undefined || (Array.isArray(v["messageIds"]) && v["messageIds"].every(isInt)))
         && (v["pendingTurnId"] === null || isInt(v["pendingTurnId"]))
         && isStr(v["version"]) && (v["failure"] === null || isStr(v["failure"]))
-        && (v["readMark"] === undefined || isReadMark(v["readMark"]));
+        && (v["readMark"] === undefined || isReadMark(v["readMark"]))
+        && (v["older"] === undefined || v["older"] === null || isStr(v["older"]))
+        && (v["extras"] === undefined || (Array.isArray(v["extras"]) && v["extras"].every(isThreadExtra)));
     case "chat-read":
       return isInt(v["threadId"]) && isReadMark(v["readMark"]);
     default:

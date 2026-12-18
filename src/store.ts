@@ -13757,6 +13757,32 @@ export class Store {
   /** The last `limit` messages, oldest first. */
   listLeadMessages(thread: number, limit: number): LeadMessage[] { return this.mapAll("SELECT * FROM (SELECT * FROM lead_message WHERE thread = ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC", readLeadMessageRow, thread, limit); }
 
+  /** The last `limit` visible messages ordered like readTimeline (`created_at`, `id`), omitting internal
+   * automatic-update prompts from the page budget while keeping any paired internal prompt whose turn is in the page
+   * so `displayLeadMessages` preserves automatic-update splicing and legacy labeling. */
+  listVisibleLeadMessages(thread: number, limit: number): LeadMessage[] {
+    // The activity label is a parameter, never literal text: a WITH statement whose text says "update" is counted as a
+    // write (sqlite-telemetry.ts), which would drop every saved page read after it.
+    const automatic = "Automatic update";
+    return this.mapAll(
+      `WITH visible AS (
+        SELECT id, turn, created_at FROM lead_message
+        WHERE thread = ?
+          AND NOT (role = 'operator' AND (coalesce(activity, '') = ?
+            OR (turn IS NOT NULL AND pending = 0 AND activity IS NULL AND text = ?)))
+        ORDER BY created_at DESC, id DESC LIMIT ?
+      )
+      SELECT * FROM lead_message
+      WHERE id IN (SELECT id FROM visible)
+         OR (thread = ? AND role = 'operator' AND turn IS NOT NULL AND pending = 0
+           AND (activity = ? OR (activity IS NULL AND text = ?))
+           AND turn IN (SELECT turn FROM visible WHERE turn IS NOT NULL))
+      ORDER BY created_at ASC, id ASC`,
+      readLeadMessageRow,
+      thread, automatic, LEAD_FOLLOW_MESSAGE, limit, thread, automatic, LEAD_FOLLOW_MESSAGE,
+    );
+  }
+
   /** A proposal is inert (`drafting`) until its turn finalizes. */
   draftLeadProposal(proposal: { thread: number; turn: number; kind: LeadProposalKind; payload: Record<string, unknown>; ceilingDigest: string }, now: Date): number {
     return this.insertId("INSERT INTO lead_proposal (thread, turn, kind, payload_json, ceiling_digest, state, created_at) VALUES (?, ?, ?, ?, ?, 'drafting', ?)", proposal.thread, proposal.turn, proposal.kind, JSON.stringify(proposal.payload), proposal.ceilingDigest, now.toISOString());

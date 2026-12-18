@@ -312,3 +312,92 @@ test("a live redraw and a taller composer keep a reader 40px up until they retur
   resize(box, height -= 20);
   expect(top).toBe(total - height);
 });
+
+test("SSR older cursor and extras render immediately with zero /engine/chat/thread fetch on open, while Show earlier fetches before cursor", async () => {
+  const fetcher = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if ((init?.method ?? "GET") === "GET" && url.startsWith("/engine/chat/thread/lead%3A1?limit=40&before=")) {
+      return Response.json({
+        items: [{
+          kind: "message", key: "lm:1", sender: { kind: "person", name: "alex" }, text: "Earlier message",
+          at: "2026-10-05T08:00:00.000Z", origin: "toolroll",
+          blocks: [{ kind: "paragraph", lines: [[{ kind: "text", text: "Earlier message" }]] }], cards: [], attachments: [],
+        }],
+        older: null,
+      });
+    }
+    return new Response(null, { status: 204 });
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const ssrExtras = [
+    { kind: "pin" as const, key: "pin:1", pinKind: "status" as const, sender: { kind: "lead" as const, leadId: null, name: "Ada" }, text: "Two tasks running", at: "2026-10-05T09:01:00.000Z", editedAt: "2026-10-05T09:01:00.000Z", revision: 1 },
+    { kind: "aside" as const, key: "aside:1", sender: { kind: "person" as const, name: "alex" }, text: "Check EUR rounding", at: "2026-10-05T09:02:00.000Z", replyTo: null },
+  ];
+  await mount(workspace({
+    conversation: conversation({
+      threadKey: "lead:1",
+      messages: [message(20, "assistant", "Latest message", { createdAt: "2026-10-05T09:03:00.000Z" })],
+      older: "cursor-older-1",
+      extras: ssrExtras,
+    }),
+  }));
+  // Extras and Show earlier are present immediately from SSR, with ZERO GET /engine/chat/thread calls on mount.
+  expect(document.querySelector(".tv-pin")?.textContent).toContain("Two tasks running");
+  expect(document.querySelector(".tv-aside")?.textContent).toContain("Check EUR rounding");
+  const showEarlier = document.querySelector<HTMLButtonElement>("[data-show-earlier]");
+  expect(showEarlier).not.toBeNull();
+  const threadGets = () => fetcher.mock.calls.filter(([url, init]) => String(url).includes("/engine/chat/thread/") && (init?.method ?? "GET") === "GET");
+  expect(threadGets()).toHaveLength(0);
+
+  // Clicking Show earlier fetches the compressed earlier page with the SSR cursor and prepends its items.
+  await act(async () => showEarlier!.click());
+  await vi.waitFor(() => expect(document.querySelector("#chat-thread")?.textContent).toContain("Earlier message"));
+  expect(threadGets().map(([url]) => String(url))).toEqual(["/engine/chat/thread/lead%3A1?limit=40&before=cursor-older-1"]);
+  expect(document.querySelector("[data-show-earlier]")).toBeNull();
+});
+
+test("New divider stays pinned to the opening readMark after POST /read fires, and clears when sending a message", async () => {
+  vi.useFakeTimers();
+  try {
+    const readPosts: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (init?.method === "POST" && url.endsWith("/read")) {
+        readPosts.push(String(init.body));
+        return Response.json({ ok: true, readMark: JSON.parse(String(init.body)) });
+      }
+      if (init?.method === "POST" && url === "/chat") {
+        const body = new URLSearchParams(String(init.body));
+        return Response.json({ ok: true, queued: true, request: body.get("request") }, { status: 202 });
+      }
+      return new Response(null, { status: 204 });
+    }));
+    await mount(workspace({
+      conversation: conversation({
+        threadKey: "lead:1",
+        messages: [
+          message(1, "operator", "Old message", { createdAt: "2026-10-05T09:00:00.000Z" }),
+          message(2, "assistant", "Unread reply", { createdAt: "2026-10-05T09:05:00.000Z" }),
+        ],
+        readMark: { key: "lm:1", at: "2026-10-05T09:00:00.000Z" },
+        older: null,
+        extras: [],
+      }),
+    }));
+    expect(document.querySelector("[data-unread]")).not.toBeNull();
+    // Advance past the 1,500 ms read-mark timer: POST /read fires once, but the New divider stays pinned (no mid-read yank).
+    await act(async () => { await vi.advanceTimersByTimeAsync(1_600); });
+    expect(readPosts).toHaveLength(1);
+    expect(JSON.parse(readPosts[0]!)).toEqual({ key: "lm:2", at: "2026-10-05T09:05:00.000Z" });
+    expect(document.querySelector("[data-unread]")).not.toBeNull();
+    // No duplicate POST /read after it succeeded.
+    await act(async () => { await vi.advanceTimersByTimeAsync(3_000); });
+    expect(readPosts).toHaveLength(1);
+    // Sending a message clears the opening New divider.
+    type("Got it, thanks");
+    await act(async () => { document.querySelector<HTMLFormElement>("form[data-workspace-composer]")!.requestSubmit(); await vi.advanceTimersByTimeAsync(0); });
+    expect(document.querySelector("[data-unread]")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});

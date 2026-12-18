@@ -18,7 +18,7 @@
  */
 import { createHash } from "node:crypto";
 import type { RunActivity } from "../activity-line.js";
-import type { BrowserMessage } from "../browser-workspace.js";
+import type { BrowserMessage, BrowserThreadExtra } from "../browser-workspace.js";
 import type { ChatReadMark, TaskStateDeltaItem } from "../live-delta.js";
 import { queueSlot } from "../lead-queue-order.js";
 import { machineChecked } from "../machine-check.js";
@@ -51,6 +51,9 @@ const CHAT_ONLY_TABLES: ReadonlySet<string> = new Set([
   "lead_ask",
   "lead_thread",
   "thread_read",
+  "thread_pin",
+  "thread_aside",
+  "decision_anchor",
 ]);
 const CHAT_READ_AUDIT_ACTION = "chat thread read";
 const CHAT_AND_AUDIT_TABLES: ReadonlySet<string> = new Set([
@@ -615,6 +618,12 @@ export const THREAD_CHAT_FINGERPRINT_SQL = `SELECT
   (SELECT COALESCE(group_concat(d.id || ':' || d.state || ':' || COALESCE(d.choice, '') || ':' || COALESCE(d.superseded_reason, '')), '')
      FROM lead_proposal p JOIN decision d ON d.id = json_extract(p.payload_json, '$.decision')
      WHERE p.thread = ?1 AND p.kind = 'answer') AS decisions,
+  (SELECT COALESCE(MAX(id), 0) || ':' || COUNT(*) || ':' || COALESCE(SUM(revision), 0) || ':' || COALESCE(MAX(refreshed_at), '')
+     FROM thread_pin WHERE thread_key = 'lead:' || CAST(?1 AS INTEGER)) AS pins,
+  (SELECT COALESCE(MAX(id), 0) || ':' || COUNT(*) || ':' || COALESCE(SUM(length(text)), 0)
+     FROM thread_aside WHERE thread_key = 'lead:' || CAST(?1 AS INTEGER)) AS asides,
+  (SELECT COALESCE(MAX(id), 0) || ':' || COUNT(*) || ':' || COALESCE(MAX(COALESCE(dismissed_at, '')), '')
+     FROM decision_anchor WHERE thread_key = 'lead:' || CAST(?1 AS INTEGER)) AS anchors,
   (SELECT COALESCE(last_read_key || char(31) || last_read_at, '')
      FROM thread_read WHERE thread_key = 'lead:' || CAST(?1 AS INTEGER) AND account = ?2) AS read_mark`;
 
@@ -627,7 +636,7 @@ export type ThreadChatFingerprints = {
 /** Fast indexed per-thread fingerprint split into content vs per-person read mark (N7). */
 export function threadChatFingerprints(store: Store, threadId: number, approver: string): ThreadChatFingerprints {
   const row = store.handle.prepare(THREAD_CHAT_FINGERPRINT_SQL).get(threadId, approver) as Record<string, unknown> | undefined;
-  const content = `${String(row?.["msgs"] ?? "")}|${String(row?.["turns"] ?? "")}|${String(row?.["props"] ?? "")}|${String(row?.["asks"] ?? "")}|${String(row?.["queue"] ?? "")}|${String(row?.["decisions"] ?? "")}`;
+  const content = `${String(row?.["msgs"] ?? "")}|${String(row?.["turns"] ?? "")}|${String(row?.["props"] ?? "")}|${String(row?.["asks"] ?? "")}|${String(row?.["queue"] ?? "")}|${String(row?.["decisions"] ?? "")}|${String(row?.["pins"] ?? "")}|${String(row?.["asides"] ?? "")}|${String(row?.["anchors"] ?? "")}`;
   const readMarkRaw = String(row?.["read_mark"] ?? "");
   const sep = readMarkRaw.indexOf("\u001f");
   const readMark: ChatReadMark | null = sep > 0
@@ -649,6 +658,8 @@ export type ChatDeltaProjection = {
   version: string;
   failure: string | null;
   readMark: ChatReadMark | null;
+  older?: string | null;
+  extras?: BrowserThreadExtra[];
 };
 
 /**
@@ -663,6 +674,7 @@ export function projectChatDelta(
   scope: LeadThreadScope,
   threadId: number | null,
   now: Date,
+  includeTimeline = false,
 ): ChatDeltaProjection | null {
   const chatProject = scope.kind === "project" ? scope.key : null;
   const focusTask = scope.kind === "task" ? runtime.taskChatFocus(scope.key, now, who, { mintNonce: false }) : null;
@@ -670,7 +682,7 @@ export function projectChatDelta(
   const enabled = runtime.chatEnablement(chatProject);
   const found = enabled.ok ? runtime.store.activeLeadSession(who.name, enabled.credentialKey) : null;
   const session = found !== null && principal.acceptsCeiling(found.ceilingDigest) && found.approverGeneration === principal.generation ? found : null;
-  const rows = runtime.leadConversationRows(who, principal, focusTask, now, chatProject);
+  const rows = runtime.leadConversationRows(who, principal, focusTask, now, chatProject, null, includeTimeline);
   if (rows.thread !== threadId) return null;
   // Matches `server/chat.ts:2063` (lead thread uses `back = null`, project uses `/chat?project=...`, docked task uses `taskHref`).
   const back = scope.kind === "task" ? taskHref(scope.key) : scope.kind === "project" ? `/chat?project=${encodeURIComponent(scope.key)}` : null;
@@ -683,6 +695,7 @@ export function projectChatDelta(
     version: leadChatVersion({ ...rows, focusTask }),
     failure: rows.pending === null ? rows.failure : null,
     readMark: rows.readMark,
+    ...(includeTimeline ? { older: rows.older, extras: rows.extras } : {}),
   };
 }
 

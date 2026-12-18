@@ -364,11 +364,6 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   }, []);
   useEffect(() => { if (!busy) setStopping("idle"); }, [busy]);
   const [settingsFrom, setSettingsFrom] = useState<HTMLElement | null>(null);
-  const submit = async (event: FormEvent) => {
-    setRefused(false);
-    setAttachError(null);
-    if ((await controller.send(event)) === "refused") setRefused(true);
-  };
   // Stop the lead's running turn through the conversation's own door (/chat/mate/stop, the one the page without script
   // posts): the conversation stays open and what was written so far is kept.
   const stop = async () => {
@@ -379,47 +374,80 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   };
   useTurnEscape(busy && commandMatches.length === 0, () => { void stop(); });
   const previous = !dock ? chat.previous?.messages ?? [] : [];
-  // Chat v2: the thread's other items (asides, the pin, decisions) and earlier messages come from the thread window after
-  // first paint; the page's own messages stay the SSR'd copy. Where this person has read to arrives with the page.
+  // Chat v2: the thread's non-message items (asides, the pin, decisions), earlier cursor and read mark arrive with the
+  // page (SSR and live chat-message deltas). Only clicking "Show earlier" fetches GET /engine/chat/thread/<key>.
   const threadKey = chat.threadKey ?? null;
-  const [extras, setExtras] = useState<ThreadItem[]>([]);
-  const [earlier, setEarlier] = useState<{ cursor: string | null; items: ThreadItem[]; loading: boolean }>({ cursor: null, items: [], loading: false });
-  const [readMark, setReadMark] = useState<ReadMark>(chat.readMark ?? null);
+  const threadKeyRef = useRef(threadKey);
+  threadKeyRef.current = threadKey;
+  const extras: ThreadItem[] = dock ? [] : (chat.extras ?? []);
+  const [earlier, setEarlier] = useState<{ threadKey: string | null; cursor: string | null; items: ThreadItem[]; loaded: boolean; loading: boolean }>({
+    threadKey, cursor: null, items: [], loaded: false, loading: false,
+  });
+  const sameEarlier = earlier.threadKey === threadKey;
+  const earlierItems = sameEarlier ? earlier.items : [];
+  const earlierCursor = sameEarlier && earlier.loaded ? earlier.cursor : (chat.older ?? null);
+  const earlierLoading = sameEarlier && earlier.loading;
+  // Pin the "New" divider to the read mark captured when the thread opened so the 1.5 s POST /read never yanks rows mid-read.
+  const [dividerState, setDividerState] = useState<{ threadKey: string | null; mark: ReadMark }>(() => ({ threadKey, mark: chat.readMark ?? null }));
+  const dividerMark: ReadMark = dividerState.threadKey === threadKey ? dividerState.mark : (chat.readMark ?? null);
+  useEffect(() => {
+    setDividerState(prev => prev.threadKey === threadKey ? prev : { threadKey, mark: chat.readMark ?? null });
+  }, [threadKey]);
+  const submit = async (event: FormEvent) => {
+    setRefused(false);
+    setAttachError(null);
+    const outcome = await controller.send(event);
+    if (outcome === "refused") setRefused(true);
+    else if (outcome === "accepted" || outcome === "queued") setDividerState({ threadKey, mark: null });
+  };
+  const [markedRead, setMarkedRead] = useState<{ threadKey: string | null; mark: ReadMark }>(() => ({ threadKey, mark: chat.readMark ?? null }));
+  const currentReadMark: ReadMark = markedRead.threadKey === threadKey ? markedRead.mark : (chat.readMark ?? null);
   useEffect(() => {
     const incoming = chat.readMark ?? null;
-    if (incoming !== null) setReadMark(prev => prev === null || incoming.at >= prev.at ? incoming : prev);
-  }, [chat.readMark?.key, chat.readMark?.at]);
-  useEffect(() => {
-    if (threadKey === null || dock) return;
-    let gone = false;
-    void fetch(`/engine/chat/thread/${encodeURIComponent(threadKey)}?limit=20`, { credentials: "same-origin", headers: { accept: "application/json" } })
-      .then(async response => response.ok ? await response.json() as { items: ThreadItem[]; older: string | null; readMark: ReadMark } : null)
-      .then(window => {
-        if (gone || window === null) return;
-        setExtras(window.items.filter(one => one.kind !== "message"));
-        setEarlier(previous => previous.items.length === 0 ? { ...previous, cursor: window.older } : previous);
-      }).catch(() => undefined);
-    return () => { gone = true; };
-  }, [threadKey, chat.version, dock]);
+    setMarkedRead(prev => {
+      const base = prev.threadKey === threadKey ? prev.mark : null;
+      const next = incoming !== null && (base === null || incoming.at >= base.at) ? incoming : base;
+      return prev.threadKey === threadKey && prev.mark?.key === next?.key && prev.mark?.at === next?.at ? prev : { threadKey, mark: next };
+    });
+  }, [threadKey, chat.readMark?.key, chat.readMark?.at]);
   const loadEarlier = () => {
-    if (threadKey === null || earlier.cursor === null || earlier.loading) return;
-    setEarlier(previous => ({ ...previous, loading: true }));
-    void fetch(`/engine/chat/thread/${encodeURIComponent(threadKey)}?limit=40&before=${encodeURIComponent(earlier.cursor)}`, { credentials: "same-origin", headers: { accept: "application/json" } })
+    if (threadKey === null || earlierCursor === null || earlierLoading) return;
+    const targetKey = threadKey, cursor = earlierCursor;
+    setEarlier(previous => ({
+      threadKey: targetKey, cursor, items: previous.threadKey === targetKey ? previous.items : [],
+      loaded: previous.threadKey === targetKey && previous.loaded, loading: true,
+    }));
+    void fetch(`/engine/chat/thread/${encodeURIComponent(targetKey)}?limit=40&before=${encodeURIComponent(cursor)}`, { credentials: "same-origin", headers: { accept: "application/json" } })
       .then(async response => response.ok ? await response.json() as { items: ThreadItem[]; older: string | null } : null)
-      .then(window => setEarlier(previous => window === null ? { ...previous, loading: false } : { cursor: window.older, items: [...window.items, ...previous.items], loading: false }))
-      .catch(() => setEarlier(previous => ({ ...previous, loading: false })));
+      .then(window => {
+        if (threadKeyRef.current !== targetKey) return;
+        setEarlier(previous => {
+          if (previous.threadKey !== targetKey) return previous;
+          return window === null
+            ? { ...previous, loading: false }
+            : { threadKey: targetKey, cursor: window.older, items: [...window.items, ...previous.items], loaded: true, loading: false };
+        });
+      })
+      .catch(() => {
+        if (threadKeyRef.current !== targetKey) return;
+        setEarlier(previous => previous.threadKey === targetKey ? { ...previous, loading: false } : previous);
+      });
   };
-  const threadItems = mergeThreadItems([...earlier.items, ...threadItemsOf(chat.messages, chat.user, leadName)], extras);
+  const threadItems = mergeThreadItems([...earlierItems, ...threadItemsOf(chat.messages, chat.user, leadName)], extras);
   // The newest item this person has seen: marked once it has been on screen a moment, never while the tab is hidden.
   const newest = threadItems.at(-1);
   useEffect(() => {
-    if (threadKey === null || dock || newest === undefined || readMark?.key === newest.key || document.visibilityState !== "visible") return;
+    if (threadKey === null || dock || newest === undefined || currentReadMark?.key === newest.key || document.visibilityState !== "visible") return;
+    const targetKey = threadKey, mark = { key: newest.key, at: newest.at };
     const timer = window.setTimeout(() => {
-      void fetch(`/engine/chat/thread/${encodeURIComponent(threadKey)}/read`, { method: "POST", credentials: "same-origin", headers: keyed({ "content-type": "application/json", "x-csrf-token": workspace.csrf, accept: "application/json" }), body: JSON.stringify({ key: newest.key, at: newest.at }) })
-        .then(() => setReadMark({ key: newest.key, at: newest.at })).catch(() => undefined);
+      void fetch(`/engine/chat/thread/${encodeURIComponent(targetKey)}/read`, { method: "POST", credentials: "same-origin", headers: keyed({ "content-type": "application/json", "x-csrf-token": workspace.csrf, accept: "application/json" }), body: JSON.stringify(mark) })
+        .then(response => {
+          if (!response.ok || threadKeyRef.current !== targetKey) return;
+          setMarkedRead(previous => previous.threadKey === targetKey ? { threadKey: targetKey, mark } : previous);
+        }).catch(() => undefined);
     }, 1_500);
     return () => window.clearTimeout(timer);
-  }, [threadKey, dock, newest?.key, newest?.at, readMark?.key, workspace.csrf]);
+  }, [threadKey, dock, newest?.key, newest?.at, currentReadMark?.key, workspace.csrf]);
   const byId = new Map(chat.messages.map(message => [message.id, message] as const));
   // The messages the page opened with: only ones arriving later fade in.
   const opened = useRef<ReadonlySet<number>>(new Set(chat.messages.map(message => message.id)));
@@ -458,7 +486,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
     <Conversation className="so-conversation lc-scroll" contentClassName="lc-thread">
       {!dock && workspace.firstRun && <FirstRun firstRun={workspace.firstRun} />}
       {/* The landing's Home lives in the Work panel; other conversations keep their brief here. */}
-      {!dock && !workspace.home && workspace.catchUp != null && <CatchUpBrief catchUp={workspace.catchUp} />}
+      {!dock && workspace.catchUp != null && <CatchUpBrief catchUp={workspace.catchUp} />}
       {previous.length > 0 && <>
         <section className="lc-previous" aria-label="Earlier conversation" data-previous-thread>
           {previous.map(message => message.role === "operator"
@@ -476,7 +504,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
           : <ChatEmpty title="What should we work on?" text="Builds start after approval.">
               {starters(["What needs me?", "File a task: "])}
             </ChatEmpty>)}
-      <ThreadView id="chat-thread" className="lc-messages" items={threadItems} readMark={readMark} earlier={threadKey === null || dock ? null : { more: earlier.cursor !== null, loading: earlier.loading, load: loadEarlier }} renderMessage={item => {
+      <ThreadView id="chat-thread" className="lc-messages" items={threadItems} readMark={dividerMark} earlier={threadKey === null || dock ? null : { more: earlierCursor !== null, loading: earlierLoading, load: loadEarlier }} renderMessage={item => {
         const message = item.key.startsWith("lm:") ? byId.get(Number(item.key.slice(3))) : undefined;
         if (message === undefined) return undefined;
         const index = chat.messages.indexOf(message);

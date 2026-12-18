@@ -19,6 +19,7 @@ import type {
   BrowserMessage,
   BrowserReplyBlock,
   BrowserReplyInline,
+  BrowserThreadExtra,
 } from "../browser-workspace.js";
 import { cardOfProposal, cardPlainOf, cardsFirst, isCardProposal } from "../chat-card.js";
 import { CHAT_ACTIONS, sharedActionNeedsReview, sharedActionPayload, sharedActionReviewPath } from "../chat-actions.js";
@@ -744,6 +745,8 @@ export type LeadThreadRows = {
   /** Chat v2: the lead thread the rows came from, and where this person has read to in it. */
   thread?: number | null;
   readMark?: { key: string; at: string } | null;
+  older?: string | null;
+  extras?: BrowserThreadExtra[];
   messages: LeadMessage[];
   proposals: LeadProposal[];
   decisions: Map<number, Decision>;

@@ -10,8 +10,9 @@
  * console renders (chat-projection.ts leadBrowserMessages, the same code the page's own HTML uses), the lead's cards as
  * GET /engine/chat sends them, and their files. Reading writes nothing; the read mark is the one write, the person's own.
  */
+import type { BrowserThreadExtra } from "../browser-workspace.js";
 import { admitThread, readTimeline, type AdmissionFacts, type TimelineItem } from "../chat-v2/timeline.js";
-import { parseMessageKey, parseThreadKey } from "../chat-v2/keys.js";
+import { comparePositions, encodeCursor, parseMessageKey, parseThreadKey, type TimelinePosition } from "../chat-v2/keys.js";
 import { checkEngineResponse, type ChatThread, type ChatThreadItem } from "../contracts/engine-api.js";
 import { projectLeadCard } from "../engine-chat.js";
 import { leadNameOf } from "../lead-identity.js";
@@ -23,6 +24,7 @@ import type { HandlerContext } from "./handler-context.js";
 import { handlersOf } from "./handler-registry.js";
 import { jsonBodyOf, respond } from "./http.js";
 import { rereadBrowser } from "./live.js";
+import { requestContext } from "./request-context.js";
 import type { ServerRuntime } from "./runtime.js";
 
 const PAGE_DEFAULT = 20;
@@ -90,15 +92,162 @@ function enrichItems(store: Store, items: readonly TimelineItem[], leadThreads: 
     }
   }
   return items.map(item => {
-    if (item.kind === "decision") {
-      const { ref, ...rest } = item;
-      return { ...rest, refId: ref, options: [...item.options], href: decisionHref(item) };
-    }
-    if (item.kind !== "message") return item;
+    if (item.kind !== "message") return wireExtraOf(item);
     const id = item.key.startsWith("lm:") ? Number(item.key.slice(3)) : null;
     const blocks = id === null ? null : blocksOf.get(id) ?? null;
     return { ...item, blocks: blocks ?? [{ kind: "paragraph", lines: [[{ kind: "text", text: item.text }]] }], cards: id === null ? [] : cardsOf.get(id) ?? [], attachments: id === null ? [] : attachmentsOf.get(id) ?? [] };
   });
+}
+
+/** Project one non-message timeline item (aside, pin, decision) into the wire shape shared by HTTP and SSR. */
+function wireExtraOf(item: Exclude<TimelineItem, { kind: "message" }>): BrowserThreadExtra {
+  if (item.kind === "decision") {
+    const { ref, ...rest } = item;
+    return { ...rest, refId: ref, options: [...item.options], href: decisionHref(item) };
+  }
+  return item;
+}
+
+function timelineItemPositionOf(item: TimelineItem): TimelinePosition | null {
+  if (item.kind === "decision") {
+    return { ts: item.at, rank: 4, seq: item.anchorId, key: item.key };
+  }
+  const parsed = parseMessageKey(item.key);
+  if (item.kind === "message" && parsed?.kind === "lm") {
+    return { ts: item.at, rank: 0, seq: parsed.id, key: item.key };
+  }
+  if (item.kind === "aside" && parsed?.kind === "aside") {
+    return { ts: item.at, rank: 2, seq: parsed.id, key: item.key };
+  }
+  if (item.kind === "pin" && parsed?.kind === "pin") {
+    return { ts: item.at, rank: 3, seq: parsed.id, key: item.key };
+  }
+  return null;
+}
+
+function extraPositionOf(extra: BrowserThreadExtra): TimelinePosition | null {
+  if (extra.kind === "decision") {
+    return { ts: extra.at, rank: 4, seq: extra.anchorId, key: extra.key };
+  }
+  const parsed = parseMessageKey(extra.key);
+  if (extra.kind === "aside" && parsed?.kind === "aside") {
+    return { ts: extra.at, rank: 2, seq: parsed.id, key: extra.key };
+  }
+  if (extra.kind === "pin" && parsed?.kind === "pin") {
+    return { ts: extra.at, rank: 3, seq: parsed.id, key: extra.key };
+  }
+  return null;
+}
+
+/**
+ * The newest page's `older` cursor and non-message `extras` (asides, pins, decisions) for SSR `/chat` and live
+ * `chat-message` deltas, read through the exact same `readTimeline` admission and per-item project-access filter
+ * as `GET /engine/chat/thread/<key>`. Fails closed to `{ older: null, extras: [] }` when not admitted.
+ *
+ * When `displayedMessages` is provided, aligns `older` and `extras` to the SSR-displayed message boundary so:
+ * - if `readTimeline` reached earlier than `oldestDisplayed` (leaving an undisplayed message in its window), `older`
+ *   anchors to `oldestDisplayed` and strictly earlier extras defer to "Show earlier" with no gap;
+ * - if extras in the newest window displaced older SSR-displayed messages out of `readTimeline(limit)`, walks back to
+ *   `oldestDisplayed` to preserve intervening extras (`>= oldestDisplayed`) and advertises `older` only when at least
+ *   one admitted item exists strictly before `oldestDisplayed`, keeping every earlier page disjoint and non-empty.
+ */
+export function threadWindowExtras(
+  store: Store,
+  viewer: { name: string; generation: number },
+  threadKey: string,
+  facts: AdmissionFacts,
+  limit = PAGE_DEFAULT,
+  displayedMessages?: readonly { id: number; createdAt: string }[],
+): { older: string | null; extras: BrowserThreadExtra[] } {
+  const read = readTimeline(store, viewer, threadKey, { limit, ...facts });
+  if (!read.ok) return { older: null, extras: [] };
+  const extras: BrowserThreadExtra[] = [];
+  for (const item of read.window.items) {
+    if (item.kind !== "message") extras.push(wireExtraOf(item));
+  }
+  if (displayedMessages === undefined || displayedMessages.length === 0 || read.window.items.length === 0) {
+    return { older: read.window.older, extras };
+  }
+  const displayedKeys = new Set(displayedMessages.map(one => `lm:${one.id}`));
+  let oldestDisplayed: TimelinePosition = {
+    ts: displayedMessages[0]!.createdAt,
+    rank: 0,
+    seq: displayedMessages[0]!.id,
+    key: `lm:${displayedMessages[0]!.id}`,
+  };
+  for (let i = 1; i < displayedMessages.length; i++) {
+    const one = displayedMessages[i]!;
+    const pos: TimelinePosition = { ts: one.createdAt, rank: 0, seq: one.id, key: `lm:${one.id}` };
+    if (comparePositions(pos, oldestDisplayed) < 0) oldestDisplayed = pos;
+  }
+  const hasUndisplayedEarlierMessage = read.window.items.some(item => {
+    if (item.kind !== "message" || displayedKeys.has(item.key)) return false;
+    const pos = timelineItemPositionOf(item);
+    return pos !== null && comparePositions(pos, oldestDisplayed) < 0;
+  });
+  if (hasUndisplayedEarlierMessage) {
+    const keptExtras = extras.filter(extra => {
+      const pos = extraPositionOf(extra);
+      return pos === null || comparePositions(pos, oldestDisplayed) >= 0;
+    });
+    return { older: encodeCursor(oldestDisplayed), extras: keptExtras };
+  }
+  const windowOldestPos = timelineItemPositionOf(read.window.items[0]!);
+  if (windowOldestPos === null || comparePositions(windowOldestPos, oldestDisplayed) <= 0) {
+    return { older: read.window.older, extras };
+  }
+  const MAX_ALIGN_PAGES = 32;
+  let cursor = read.window.older;
+  let hasEarlier = false;
+  let reachedBoundary = cursor === null;
+  const earlierInWindowExtras: BrowserThreadExtra[][] = [];
+  for (let step = 0; step < MAX_ALIGN_PAGES && cursor !== null; step++) {
+    const stepLimit = step === 0 ? Math.min(100, Math.max(limit, PAGE_DEFAULT)) : 100;
+    const prev = readTimeline(store, viewer, threadKey, { limit: stepLimit, before: cursor, ...facts });
+    if (!prev.ok) return { older: null, extras: [] };
+    if (prev.window.items.length === 0) {
+      reachedBoundary = true;
+      break;
+    }
+    const pageExtras: BrowserThreadExtra[] = [];
+    for (const item of prev.window.items) {
+      const pos = timelineItemPositionOf(item);
+      if (pos !== null && comparePositions(pos, oldestDisplayed) < 0) {
+        hasEarlier = true;
+      } else if (item.kind !== "message") {
+        pageExtras.push(wireExtraOf(item));
+      }
+    }
+    if (pageExtras.length > 0) earlierInWindowExtras.push(pageExtras);
+    const prevOldestPos = timelineItemPositionOf(prev.window.items[0]!);
+    if (prevOldestPos === null) {
+      cursor = prev.window.older;
+      if (cursor === null) reachedBoundary = true;
+      continue;
+    }
+    const cmp = comparePositions(prevOldestPos, oldestDisplayed);
+    if (cmp < 0) {
+      hasEarlier = true;
+      reachedBoundary = true;
+      break;
+    }
+    if (cmp === 0) {
+      hasEarlier = prev.window.older !== null;
+      reachedBoundary = true;
+      break;
+    }
+    cursor = prev.window.older;
+    if (cursor === null) reachedBoundary = true;
+  }
+  if (!reachedBoundary && !hasEarlier) {
+    const probe = readTimeline(store, viewer, threadKey, { limit: 1, before: encodeCursor(oldestDisplayed), ...facts });
+    if (!probe.ok) return { older: null, extras: [] };
+    hasEarlier = probe.window.items.length > 0;
+  }
+  const mergedExtras = earlierInWindowExtras.length === 0
+    ? extras
+    : [...earlierInWindowExtras.reverse().flat(), ...extras];
+  return { older: hasEarlier ? encodeCursor(oldestDisplayed) : null, extras: mergedExtras };
 }
 
 /** Where a decision item opens: its own route, never an answer from here. */
@@ -160,7 +309,9 @@ export function createChatThreadHandlers(runtime: ServerRuntime) {
       older: read.window.older, newer: read.window.newer,
       readMark: readMarkOf(store, read.window.threads[0] ?? key, viewer.name),
     };
-    respond(ctx.response, 200, "application/json", JSON.stringify(checkEngineResponse("chatThread", body)));
+    const reqFacts = requestContext.getStore();
+    respond(ctx.response, 200, "application/json", JSON.stringify(checkEngineResponse("chatThread", body)),
+      reqFacts === undefined ? undefined : { accept: reqFacts.acceptEncoding, csrf: reqFacts.csrf });
   }
 
   /** The person's own read mark: the key and position of the newest item they saw, kept only when it moves forward. */

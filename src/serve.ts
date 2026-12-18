@@ -46,6 +46,7 @@ import { CONSOLE_FORMS,readForm,type FormFieldOf,type FormView } from "./contrac
 import type { DemoLead } from "./demo.js";
 import { createFlowRooms,flowFingerprint } from "./flow-live.js";
 import { type GoogleVisit } from "./google-mail.js";
+import { displayLeadMessages } from "./lead-display.js";
 import { carryLeadFollow,type LeadFollowStart,recordLeadFollowFailure,runLeadFollowPass,startLeadFollowWake } from './lead-follow.js';
 import { leadNameOf } from "./lead-identity.js";
 import { createLiveBus,followWorkspace } from "./live-bus.js";
@@ -64,7 +65,7 @@ import { createSharedGuards } from "./server/guards.js";
 import { createDirectionHandlers } from "./server/directions.js";
 import { createRoadmapHandlers } from "./server/roadmap.js";
 import { createDecideHandlers } from "./server/decide.js";
-import { createChatThreadHandlers, readMarkOf } from "./server/chat-thread.js";
+import { createChatThreadHandlers, readMarkOf, threadWindowExtras } from "./server/chat-thread.js";
 import { createPanelHandlers } from "./server/panels.js";
 import { createHandoffHandlers } from "./server/handoff.js";
 import { createTaskOverviewHandlers } from "./server/task-overview.js";
@@ -85,7 +86,7 @@ import type { TeamResponse } from './team-contract.js';
 import { createTeamRuntime } from './team-runtime.js';
 import { createPersonalQueueRuntime } from './lead-queue-runtime.js';
 import type { LeadQueueRow } from './lead-queue.js';
-import { WORK_INDEX_MAX_LIMIT, workCountsByProject, workIndexPage, type WorkIndexOptions, type WorkIndexPage } from "./work-index.js";
+import { workCountsByProject, workIndexPage, type WorkIndexOptions, type WorkIndexPage } from "./work-index.js";
 import { askedPages, outsideWorkReads, pageReaderOf, pageReadsOf, prefetchedPage, providePages, readerOf, resultReaderOf, withWorkReads } from "./work-reads.js";
 import { WorkSnapshots, type SnapshotJob, type SnapshotPage } from "./work-snapshots.js";
 import { createEngineHandlers } from "./server/engine-api.js";
@@ -1758,16 +1759,17 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const CHAT_PAGE_MESSAGES = 20;
   /** An earlier conversation shows whole up to this many messages (it never grows). */
   const PAST_PAGE_MESSAGES = 200;
-  function leadConversationRows(who: Who, principal: VerifiedApprover, focusTask: TaskChatFocus | null, now: Date, chatProject: string | null = null, past: LeadThread | null = null): {
+  function leadConversationRows(who: Who, principal: VerifiedApprover, focusTask: TaskChatFocus | null, now: Date, chatProject: string | null = null, past: LeadThread | null = null, timeline = false): {
     messages: LeadMessage[]; proposals: LeadProposal[]; decisions: Map<number, Decision>; coordinatorProposals: CoordinatorProposal[]; pending: LeadTurn | null; recent: LeadTurn[]; ask: LeadAsk | null; staleAsk: number | null; asks: Map<number, LeadAsk>; queue: Map<number, LeadQueueRow>;
     previous: ReplacedThread | null; failure: string | null; thread: number | null; readMark: { key: string; at: string } | null;
+    older: string | null; extras: import("./browser-workspace.js").BrowserThreadExtra[];
   } {
     // An earlier conversation (New conversation), read only: its own words and cards, nothing running, nothing to answer.
     if (past !== null) {
       const messages = store.listLeadMessages(past.id, PAST_PAGE_MESSAGES), proposals = store.listLeadProposals(past.id);
       const asks = new Map(messages.flatMap(one => { const asked = one.role === "assistant" && one.turn !== null ? store.leadAsk(one.turn) : null; return asked === null ? [] : [[asked.turn, asked] as const]; }));
       return { messages, proposals, decisions: decisionsFor(store, proposals), coordinatorProposals: [], pending: null, recent: [], ask: null, staleAsk: null, asks,
-        queue: new Map(), previous: null, failure: null, thread: null, readMark: null };
+        queue: new Map(), previous: null, failure: null, thread: null, readMark: null, older: null, extras: [] };
     }
     const allCoordinatorRows = store.listCoordinatorProposals({ repos: [...principal.repos], states: ["pending", "confirmed", "refused"], limit: 30 });
     const coordinatorProposals = focusTask !== null ? allCoordinatorRows.filter(one => focusTask.family.versions.some(version => version.id === one.payload["task"]))
@@ -1779,7 +1781,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     // One reply runs at a time per person; this thread shows it only when
     // the reply is its own.
     const live = store.liveLeadTurnFor(who.name);
-    const messages = thread === null ? [] : store.listLeadMessages(thread.id, CHAT_PAGE_MESSAGES);
+    const messages = thread === null ? [] : store.listVisibleLeadMessages(thread.id, CHAT_PAGE_MESSAGES);
     // The lead's question with buttons, while its reply is the last word in the thread.
     const last = messages.at(-1);
     const asking = last?.role === "assistant" && last.turn !== null && store.getLeadTurn(last.turn)?.approver === who.name ? store.leadAskOpen(last.turn, now) : null;
@@ -1799,10 +1801,22 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     const lastTurn = thread === null ? null : latestLeadTurnOfThread(store, thread.id);
     const failure = lastTurn !== null && lastTurn.state === "failed" && lastTurn.failureReason !== "taken-back" && !messages.some(one => one.role === "assistant" && one.turn === lastTurn.id)
       ? leadFailureText(lastTurn.failureReason, lastTurn.failureDetail ?? null) : null;
+    const window = !timeline || thread === null
+      ? { older: null, extras: [] }
+      : threadWindowExtras(
+          store,
+          { name: who.name, generation: who.via === "cookie" ? who.session.generation : who.generation },
+          `lead:${thread.id}`,
+          { enrolled: managedRepos(), limitedTo: who.via === "bearer" ? who.principal?.projects ?? null : null },
+          CHAT_PAGE_MESSAGES,
+          displayLeadMessages(messages),
+        );
     return {
       failure,
       thread: thread?.id ?? null,
       readMark: thread === null ? null : readMarkOf(store, `lead:${thread.id}`, who.name),
+      older: window.older,
+      extras: window.extras,
       previous: replaced === null ? null : { messages: store.listLeadMessages(replaced.id, CHAT_PAGE_MESSAGES), proposals: previousProposals, decisions: decisionsFor(store, previousProposals) },
       messages,
       ask,
@@ -2093,11 +2107,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       } catch { chats = []; }
       const conversation = extras.conversation ?? null;
       const request = requestFacts.workspaceRequest;
-      const ownScript = conversation === null || extras.view;
-      const pageScript = ownScript ? (s.functional?.script ?? '') : RESULT_REVIEW_SCRIPT;
+      const needsResultScript = conversation !== null && !extras.view && extras.result != null;
+      const pageScript = needsResultScript ? RESULT_REVIEW_SCRIPT : (s.functional?.script ?? '');
       const routeInPlace = inPlaceRoute(requestFacts.routeId, path);
       const hasAppWork = s.functional?.app !== undefined && s.functional.app.length > 0;
-      const covered = ownScript ? s.functional?.app : undefined;
+      const covered = needsResultScript ? undefined : s.functional?.app;
       const work = covered !== undefined && covered.length > 0 && !sensitive && routeInPlace
         && (!requestFacts.workspaceRead || requestFacts.appWork === true) ? covered : null;
       const functional = work === null ? pageScript : '';
@@ -2154,7 +2168,6 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         ...(s.chrome.nodeSqlite === undefined ? {} : { nodeSqlite: s.chrome.nodeSqlite }),
         ...(extras.firstRun === undefined ? {} : { firstRun: extras.firstRun }),
         ...(extras.phone === undefined ? {} : { phone: extras.phone }),
-        ...(extras.home == null ? {} : { home: extras.home }),
         ...(requestFacts.reconnect == null ? {} : { reconnect: requestFacts.reconnect }),
       };
       const liveRevision = requestFacts.liveRevision;
@@ -2422,9 +2435,6 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     if (facts !== undefined) (facts.chromeReads ??= new Map()).set(key, value);
     return value;
   }
-  /** The chat landing's three whole views (chat.ts chatHomeOf), as it asks for them. */
-  const chatHomeViews = (): WorkIndexOptions[] => (["all", "needs-you", "completed"] as const)
-    .map(view => ({ view, limit: WORK_INDEX_MAX_LIMIT, ...(evidenceRoot === undefined ? {} : { root: evidenceRoot }) }));
   /** A workspace revision's place in order (`v1:<n>`); unreadable ones sort first, so they are taken as the oldest. */
   const revisionOrder = (revision: string): number => Number(/^v1:(\d+)$/.exec(revision)?.[1] ?? -1);
   /** Workspace re-reads answered 304 before building when nothing moved (see the GET path): pages whose every fact is
@@ -2461,13 +2471,10 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           const chatLanding = route.id === "chat.page" && demoLeadHere() === null
             && !CHAT_LANDING_EXCLUDED_PARAMS.some(name => url.searchParams.has(name));
           // The task pane follows the session project except for a restricted reader.
-          // Ask for Crew (and on the chat landing, the home views, catch-up brief, and Crew) on the very first visit,
-          // each under its own exact access key so cold document loads run their work projection on the worker too.
+          // Ask for Crew on the very first chat landing visit under its exact access key so cold loads run on the worker.
           const learned = learnedPages.get(learn);
           const managed = chatLanding && learned === undefined ? managedRepos() : null;
           const pages: SnapshotPage[] = learned ?? (chatLanding ? [
-            { access: { principal: "operator", repos: managed!, includeUnplaced: false }, options: { view: "all", limit: 19 } },
-            ...chatHomeViews().map(options => ({ access, options })),
             { access: { principal: "operator", repos: managed!, includeUnplaced: false, viewer: facts?.actor ?? null },
               options: { limit: BROWSER_CREW_LIMIT, project: null, ...(evidenceRoot === undefined ? {} : { root: evidenceRoot }) } },
           ] : []);
@@ -2494,7 +2501,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         return { pages: new Map(), learn: prepared.learn };
       } catch { /* the page computes what is missing */ }
     }
-    await prefetchChromeEach(route, url, who);
+    await prefetchChromeEach(route, who);
     return null;
   }
   /** What the next visit to an address reads ahead: the pages this one asked for (a few, the newest addresses kept). */
@@ -2504,7 +2511,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     learnedPages.set(key, asked.slice(0, 16));
   }
   /** Without a snapshot: the chrome's reads on a worker each, into the revision cache. */
-  async function prefetchChromeEach(route: RouteDeclaration, url: URL, who: Who): Promise<void> {
+  async function prefetchChromeEach(route: RouteDeclaration, who: Who): Promise<void> {
     if (reads === null) return;
     try {
       const actor = requestContext.getStore()?.actor ?? "";
@@ -2517,8 +2524,6 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         fill(summaryKey(actor, access, projects), () => reads.projectSummary(now, access, actor, projects, evidenceRoot)),
       ];
       if (route.id === "chat.page") {
-        if (!CHAT_LANDING_EXCLUDED_PARAMS.some(name => url.searchParams.has(name)) && requestContext.getStore()?.freshWork !== true)
-          for (const options of chatHomeViews()) jobs.push(fill(indexKey(access, options), () => reads.workIndexPage(now, access, options)));
         // The conversation's briefing (chat.ts: the fleet snapshot's states), read as chat reads it.
         const repos = managedRepos();
         if (repos.length > 0 && requestContext.getStore()?.freshWork !== true) {

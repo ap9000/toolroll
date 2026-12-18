@@ -87,7 +87,7 @@ export function applyLiveDelta(
     const view = workspace.view;
     if (view?.kind === "agents") return fail;
     if (meta.room === "workspace") {
-      // `workspace` task-now uses `localLive = false` and carries a workspace revision: patch only `crew` and `home.agents`,
+      // `workspace` task-now uses `localLive = false` and carries a workspace revision: patch only `crew`,
       // NEVER overwrite a task view's `activity` or `live.at` fingerprint (M2).
       let crewChanged = false;
       const crew = workspace.crew.map(item => {
@@ -96,25 +96,10 @@ export function applyLiveDelta(
         return item.state === "working" ? { ...item, activity: delta.activity } : null;
       });
       if (crew.some(item => item === null)) return fail;
-      let homeChanged = false;
-      let matchedOtherRun = false;
-      const home = workspace.home == null ? workspace.home : {
-        ...workspace.home,
-        agents: workspace.home.agents.map(agent => {
-          if (agent.runId === delta.runId && agent.taskId === delta.rootId) {
-            homeChanged = true;
-            return { ...agent, activity: delta.activity };
-          }
-          if (agent.taskId === delta.rootId) matchedOtherRun = true;
-          return agent;
-        }),
-      };
-      if (!homeChanged && matchedOtherRun) return fail;
-      const changed = crewChanged || homeChanged;
-      const next = changed
-        ? { ...workspace, ...(crewChanged ? { crew: crew as BrowserWorkspace["crew"] } : {}), ...(homeChanged && home !== undefined ? { home } : {}) }
+      const next = crewChanged
+        ? { ...workspace, crew: crew as BrowserWorkspace["crew"] }
         : workspace;
-      return ok(next, changed);
+      return ok(next, crewChanged);
     }
     // `task:<root>` room: require exact room match, current non-historical version, matching live `runId`, and non-null activity (M2).
     if (view?.kind !== "task" || view.live == null || meta.room !== view.live.room) return fail;
@@ -144,6 +129,8 @@ export function applyLiveDelta(
       version: delta.version,
       failure: delta.failure,
       ...(delta.readMark === undefined ? {} : { readMark: delta.readMark }),
+      ...(delta.older === undefined || chat.threadKey === undefined ? {} : { older: delta.older }),
+      ...(delta.extras === undefined || chat.threadKey === undefined ? {} : { extras: delta.extras }),
     };
     return ok({ ...workspace, conversation: nextConversation }, true);
   }
@@ -162,7 +149,7 @@ export function applyLiveDelta(
   // delta.kind === "task-state": NEVER derive Complete/Ready/Failed/Queued/Building/Cancelled,
   // counts, ordering, groups, crew, or catchUp in the browser (H6).
   // Only treat as a 0-read no-op when every changed task is provably outside this page's view,
-  // focus, crew, catchUp, needsYou, and home counts (N6: truncated Crew can reorder on any cancel).
+  // focus, crew, catchUp, and needsYou (N6: truncated Crew can reorder on any cancel).
   const ids = new Set<string>();
   for (const item of delta.tasks) {
     ids.add(item.rootId);
@@ -188,7 +175,7 @@ export function applyLiveDelta(
   if (workspace.needsYou != null && (workspace.needsYou.scope === null || delta.tasks.some(item => item.repo === workspace.needsYou!.scope))) {
     return fail;
   }
-  if (view == null) return workspace.home != null ? fail : ok(workspace, false);
+  if (view == null) return ok(workspace, false);
   if (view.kind === "task") {
     const openRoot = taskRoomRoot(view.live?.room) ?? view.id;
     return ids.has(openRoot) || ids.has(view.id) ? fail : ok(workspace, false);
@@ -375,10 +362,11 @@ export function createLiveDeltaController(host: LiveDeltaApplyHost) {
     if (!needsRefresh) {
       for (const entry of pending) {
         if (entry.room?.startsWith("task:") && ws.view?.kind === "task" && entry.at !== undefined && ws.view.live?.at === entry.at) continue;
-        if (entry.delta.kind === "chat-message" && ws.conversation?.version === entry.delta.version) continue;
         const deltaRev = parseLiveRevision(revisionOfMeta(entry));
         if (snapshotRev === null || deltaRev === null) { needsRefresh = true; break; }
         if (deltaRev <= snapshotRev) continue;
+        // Strictly newer `chat-message` deltas (deltaRev > snapshotRev) can update thread extras (e.g. a standalone pin
+        // or aside) without changing `leadChatVersion`, so replay them rather than skipping on matching `version`.
         const roomKey = entry.room ?? "";
         const prevRoomRev = roomRev.get(roomKey);
         if (prevRoomRev !== undefined && deltaRev < prevRoomRev) { needsRefresh = true; break; }

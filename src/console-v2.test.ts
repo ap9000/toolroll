@@ -22,6 +22,7 @@ import { TaskView } from "./browser/views/task-view.js";
 import { TaskLeadCard } from "./browser/views/task-view-parts.js";
 import { SelectedResult } from "./browser/views/result-view.js";
 import { nativePage } from "../test/native-page.js";
+import { applyLiveDelta } from "./browser/live-delta.js";
 
 const T0 = new Date("2026-10-01T12:00:00.000Z");
 
@@ -264,36 +265,36 @@ repos: [repo, other], clock: () => T0, chatEnv: {},
     expect(store.taskFamilyOf("t1", [repo, other], false)?.versions).toHaveLength(1);
   });
 
-  test("the home shows each admitted agent at work, four counts and Catch up's tabs; work outside the admitted projects stays out", async () => {
+  test("Work shows each admitted running and waiting task; work outside the admitted projects stays out, and a restricted member is refused /chat", async () => {
     building("mine", "Export orders", "builder-1");
     building("theirs", "Rotate keys", "builder-2", other);
     filed("waiting", "Show the balance", T0, false);
     const cookie = await login();
-    const home = (await workspace(cookie, "/chat")).home!;
-    expect(home.agents.map(one => [one.taskId, one.phase]).sort()).toEqual([["mine", "Writing the change"], ["theirs", "Writing the change"]]);
-    expect(home.counts.map(one => one.key)).toEqual(["working", "waiting", "ready", "done"]);
-    expect(home.counts.find(one => one.key === "working")!.value).toBe(2);
-    expect(home.catchUp.find(one => one.id === "mine")?.tab).toBe("running");
-    expect(home.catchUp.find(one => one.id === "waiting")?.tab).toBe("needs-you");
-    expect(JSON.stringify(home)).not.toMatch(/\$\d/);
+    const work = (await workspace(cookie, "/")).view as Extract<BrowserWorkspace["view"], { kind: "work" }>;
+    expect(work.kind).toBe("work");
+    expect(work.list.tabs.find(one => one.key === "running")!.count).toBe(2);
+    expect(work.list.tabs.find(one => one.key === "needs-you")!.count).toBe(1);
+    expect(work.list.rows.filter(one => one.status.label === "Building").map(one => one.id).sort()).toEqual(["mine", "theirs"]);
+    expect(work.list.rows.find(one => one.id === "waiting")?.status.label).toBe("Needs you");
+    expect(JSON.stringify(work)).not.toMatch(/\$\d/);
     // Work outside this installation's projects never appears, nor counts.
     const outside = realpathSync(mkdtempSync(join(tmpdir(), "console-v2-outside-")));
     try {
       register(store, { name: "builder-3", host: "test", capacity: 1, repos: [outside], now: T0, newToken: () => "tok-builder-3" });
       building("elsewhere", "Somebody else's work", "builder-3", outside);
-      const again = (await workspace(cookie, "/chat")).home!;
-      expect(again.agents.map(one => one.taskId).sort()).toEqual(["mine", "theirs"]);
-      expect(again.catchUp.some(one => one.id === "elsewhere")).toBe(false);
-      expect(again.counts.find(one => one.key === "working")!.value).toBe(2);
+      const again = (await workspace(cookie, "/")).view as Extract<BrowserWorkspace["view"], { kind: "work" }>;
+      expect(again.list.rows.filter(one => one.status.label === "Building").map(one => one.id).sort()).toEqual(["mine", "theirs"]);
+      expect(again.list.rows.some(one => one.id === "elsewhere")).toBe(false);
+      expect(again.list.tabs.find(one => one.key === "running")!.count).toBe(2);
     } finally { rmSync(outside, { recursive: true, force: true }); }
-    // A project-restricted member has no lead chat, so no home either: the refusal is unchanged.
+    // A project-restricted member has no lead chat: the refusal is unchanged.
     const minted = store.mintInvite("approver", "alex", T0, undefined, [repo]);
     expect(store.admitInviteAttempt(minted.token, T0)).not.toBeNull();
     expect(store.consumeInviteAndCreateAccount({ tokenValue: minted.token, name: "sam", credentialHash: hashPassword("sam-member-password") }, T0).ok).toBe(true);
     const samCookie = await login("sam", "sam-member-password");
     const refused = await fetch(url("/chat?format=workspace"), { headers: { cookie: samCookie } });
     expect(refused.status).toBe(403);
-    expect((await refused.json() as BrowserWorkspace).home).toBeUndefined();
+    expect("home" in (await refused.json() as Record<string, unknown>)).toBe(false);
   });
 
   test("the retired Inbox lands on Home, which holds what needs you and what runs (docs/plans/plain-toolroll.md P1.4)", async () => {
@@ -345,5 +346,50 @@ repos: [repo, other], clock: () => T0, chatEnv: {},
     expect(resultAt).toBeLessThan(stepsAt);
     expect(fallback).toMatch(/data-task-steps="folded"[\s\S]*<summary>Plan and steps<\/summary>/);
     expect(fallback.slice(stepsAt)).not.toContain("data-result-panel");
+  });
+
+  test("chat landing omits dead home, landing catchUp and RESULT_REVIEW_SCRIPT, keeps ?project= catchUp and ?result= review script, and stops resyncing on off-crew archived task-state", async () => {
+    const ref = filed("shipped", "Serve smaller images", T0);
+    const authority = store.routeAuthorityFor(ref, "builder");
+    if (!authority?.ok) throw new Error("route");
+    const run = store.startRun({ taskRef: ref, leaseId: "l-shipped", runner: "builder-1", branch: "b/shipped", worktree: "/w/shipped", route: authority.stamp, now: T0 });
+    store.stampRun(run, { scopeDigest: store.getScope("shipped")!.digest, baseRevision: "1".repeat(40) });
+    store.recordOutcomeFacts(run, { headRevision: "2".repeat(40), handoff: "Images now use responsive sizes." });
+    store.finishRun(run, { outcome: "built", committed: true, now: T0 });
+    store.setTaskState("shipped", "done", T0);
+    building("live-a", "Export orders", "builder-1");
+    const cookie = await login();
+
+    // /chat landing: no dead home, no landing catchUp, no RESULT_REVIEW_SCRIPT, not scripted.
+    const landingHtml = await (await fetch(url("/chat"), { headers: { cookie, accept: "text/html" } })).text();
+    expect(landingHtml).not.toContain("standing-orders:review-draft:");
+    const landingWs = await workspace(cookie, "/chat");
+    expect("home" in landingWs).toBe(false);
+    expect(landingWs.catchUp).toBeNull();
+    expect(landingWs.scripted).toBeUndefined();
+    expect(landingWs.refreshSeconds).toBe(10);
+
+    // live-delta on the real /chat workspace no longer resyncs on an off-crew archived task-state (scoped needsYou).
+    const scopedChatWs: BrowserWorkspace = {
+      ...landingWs,
+      needsYou: { count: 0, saturated: false, scope: repo, label: "0 need you", href: `/?project=${encodeURIComponent(repo)}&view=needs-you` },
+    };
+    const offCrew = applyLiveDelta(scopedChatWs, {
+      kind: "task-state",
+      tasks: [{ taskId: "t-unrelated", rootId: "t-unrelated", repo: other, project: "other", state: "cancelled", archived: true, updatedAt: T0.toISOString() }],
+    }, { room: "workspace", at: "v1:99" });
+    expect(offCrew.patched).toBe(true);
+    if (offCrew.patched) {
+      expect(offCrew.changed).toBe(false);
+      expect(offCrew.workspace.liveRevision).toBe("v1:99");
+    }
+
+    // ?project= lens STILL keeps assignmentCatchUp brief.
+    const projectWs = await workspace(cookie, `/chat?project=${encodeURIComponent(repo)}`);
+    expect(projectWs.catchUp?.brief).not.toBeNull();
+
+    // ?task=&result= STILL injects RESULT_REVIEW_SCRIPT when a result panel is open.
+    const resultChatHtml = await (await fetch(url(`/chat?task=shipped&result=${run}`), { headers: { cookie, accept: "text/html" } })).text();
+    expect(resultChatHtml).toContain("standing-orders:review-draft:");
   });
 });
