@@ -14,6 +14,8 @@ import { Window } from "happy-dom";
 import { background, installSqlCounter, newTally, projectionTotal, tallyRequests, withTally, type Tally } from "./wire-probe.js";
 import { seeded, seedWireWorld, WIRE_NOW, type WireWorld } from "../wire-world.js";
 import type { BrowserWorkspace } from "../../src/browser-workspace.js";
+import { applyLiveDelta, chatRoomFor } from "../../src/browser/live-delta.js";
+import { isLiveDelta, readLiveCursor, type LiveDelta } from "../../src/live-delta.js";
 import type { DecisionServer } from "../../src/serve.js";
 import { writesSoFar } from "../../src/sqlite-telemetry.js";
 import type { Store } from "../../src/store.js";
@@ -410,7 +412,7 @@ function ceilingFor(row: Row): number {
   return row.observed + Math.max(2, Math.ceil(row.observed * 0.1));
 }
 
-type Frame = { event: string; room: string | null; bytes: number };
+type Frame = { event: string; room: string | null; bytes: number; data: Record<string, unknown> };
 type Stream = { frames: Frame[]; close: () => void; status: number };
 function openStream(rooms: string[], who: string): Promise<Stream> {
   const query = new URLSearchParams(rooms.map(room => ["room", room]));
@@ -426,9 +428,13 @@ function openStream(rooms: string[], who: string): Promise<Stream> {
           const frame = buffer.slice(0, end + 2);
           buffer = buffer.slice(end + 2);
           const event = /^event: (.*)$/m.exec(frame)?.[1] ?? "comment";
-          let room: string | null = null;
-          try { room = (JSON.parse(/^data: (.*)$/m.exec(frame)?.[1] ?? "{}") as { room?: string }).room ?? null; } catch { /* a comment */ }
-          frames.push({ event, room, bytes: wireBytes(frame) });
+          let data: Record<string, unknown> = {};
+          try {
+            const parsed: unknown = JSON.parse(/^data: (.*)$/m.exec(frame)?.[1] ?? "{}");
+            if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) data = parsed as Record<string, unknown>;
+          } catch { /* a comment */ }
+          const room = typeof data["room"] === "string" ? data["room"] : null;
+          frames.push({ event, room, bytes: wireBytes(frame), data });
         }
       });
       resolve({ frames, status: response.statusCode!, close: () => { request.destroy(); } });
@@ -462,11 +468,11 @@ async function quiet(streams: Stream[], work: Tally): Promise<void> {
 }
 
 /**
- * What one live-room change costs today. Work, the result page and Chat are open (the operator's), each with its
+ * What one live-room change costs. Work, the result page and Chat are open (the operator's), each with its
  * one stream; one task in a project every page shows moves state. Counted: the frames each stream receives, the room
- * reads the write sets off on the server, and the whole-workspace re-read each page makes after its hint, as the app
- * makes it (browser/app.tsx check: a workspace `change` re-reads with the page's ETag; a task room `change` re-reads
- * without one).
+ * reads the write sets off on the server, and any whole-workspace re-read a page still needs after applying the
+ * typed SSE delta locally (browser/live.ts cursor tracking + browser/live-delta.ts applyLiveDelta: falls back to a
+ * full HTTP re-read only on a cursor gap, bare hint, or resync delta).
  */
 async function liveChange(opened: Record<string, BrowserWorkspace>): Promise<void> {
   const pages = ["Work", "Result", "Chat"].map(name => {
@@ -482,6 +488,7 @@ async function liveChange(opened: Record<string, BrowserWorkspace>): Promise<voi
     page.ws = JSON.parse(read.body) as BrowserWorkspace;
   }
   const streams: Record<string, Stream> = {};
+  const cursors: Record<string, Map<string, number>> = {};
   try {
     for (const page of pages) {
       const rooms = roomsOf(page.ws);
@@ -494,6 +501,13 @@ async function liveChange(opened: Record<string, BrowserWorkspace>): Promise<voi
       const frames = told(streams[page.name]!.frames);
       gate(`Live change · ${page.name} · stream opened`, "events", "count", frames.length);
       gate(`Live change · ${page.name} · stream opened`, "bytes", "bytes", frames.reduce((sum, one) => sum + one.bytes, 0));
+      const pageCursors = new Map<string, number>();
+      for (const frame of frames) {
+        if (frame.room === null) continue;
+        const cursor = readLiveCursor(frame.data);
+        if (cursor !== null) pageCursors.set(frame.room, cursor);
+      }
+      cursors[page.name] = pageCursors;
       streams[page.name]!.frames.length = 0;
     }
     // The one write: the task moves. What it sets off on the server (the bus's read, each room's fingerprint, the summary
@@ -503,7 +517,7 @@ async function liveChange(opened: Record<string, BrowserWorkspace>): Promise<voi
     withTally(change, () => store.setTaskState(world.probeTask, "cancelled", WIRE_NOW));
     const own = { statements: change.statements, projections: projectionTotal(change) };
     await quiet(Object.values(streams), change);
-    // What each page heard by then; the re-reads below may write (a session's bookkeeping) and say more, never counted.
+    // What each page heard by then; any fallback re-reads below may write (a session's bookkeeping) and say more, never counted.
     const heard = Object.fromEntries(pages.map(page => [page.name, [...streams[page.name]!.frames]]));
     gate("Live change · server", "SQL statements after the write (bus and room reads)", "count", change.statements - own.statements);
     gate("Live change · server", "projection calls after the write (bus and room reads)", "count", projectionTotal(change) - own.projections);
@@ -514,12 +528,59 @@ async function liveChange(opened: Record<string, BrowserWorkspace>): Promise<voi
       gate(`Live change · ${page.name} · after one write`, "events", "count", frames.length);
       gate(`Live change · ${page.name} · after one write`, "bytes", "bytes", frames.reduce((sum, one) => sum + one.bytes, 0));
       const live = page.ws.view?.kind === "task" ? page.ws.view.live ?? null : null;
-      const workspaceHint = frames.some(one => one.event === "change" && one.room === "workspace");
-      const taskHint = live !== null && frames.some(one => one.event === "change" && one.room === live.room);
-      if (!workspaceHint && !taskHint) { gate(`Live change · ${page.name} · re-read`, "re-reads", "count", 0); continue; }
-      // The page reads itself again: the whole workspace, with its ETag unless a task room nudged it (a forced read).
+      const chatRoom = chatRoomFor(page.ws.conversation);
+      const pageCursors = cursors[page.name]!;
+      let needFullReread = false;
+      let forceReread = false;
+      let appliedDelta: LiveDelta | null = null;
+      for (const frame of frames) {
+        if (frame.event !== "change" || frame.room === null) continue;
+        const watched = frame.room === "workspace"
+          || (live !== null && frame.room === live.room)
+          || (chatRoom !== null && frame.room === chatRoom);
+        if (!watched) continue;
+        const cursor = readLiveCursor(frame.data);
+        const rawDelta = frame.data["delta"];
+        if (cursor !== null && isLiveDelta(rawDelta)) {
+          const prev = pageCursors.get(frame.room);
+          pageCursors.set(frame.room, cursor);
+          if (prev !== undefined && cursor !== prev + 1) {
+            needFullReread = true;
+            if (live !== null && frame.room === live.room) forceReread = true;
+            continue;
+          }
+          const patched = applyLiveDelta(page.ws, rawDelta, {
+            room: frame.room,
+            ...(typeof frame.data["at"] === "string" ? { at: frame.data["at"] } : {}),
+          });
+          if (!patched.patched) {
+            needFullReread = true;
+            if (live !== null && frame.room === live.room) forceReread = true;
+          } else {
+            page.ws = patched.workspace;
+            appliedDelta = rawDelta;
+          }
+        } else {
+          needFullReread = true;
+          if (live !== null && frame.room === live.room) forceReread = true;
+        }
+      }
+      // Every open page must actually receive the monotonic typed delta for the moved task, not silent hints.
+      expect(appliedDelta?.kind, `${page.name} typed delta kind`).toBe("task-state");
+      if (appliedDelta?.kind === "task-state") {
+        expect(appliedDelta.tasks.some(item => item.rootId === world.probeTask && item.state === "cancelled"),
+          `${page.name} task-state delta names cancelled ${world.probeTask}`).toBe(true);
+      }
+      if (!needFullReread) {
+        gate(`Live change · ${page.name} · re-read`, "re-reads", "count", 0);
+        gate(`Live change · ${page.name} · re-read`, "bytes", "bytes", 0);
+        gate(`Live change · ${page.name} · re-read`, "SQL statements", "count", 0);
+        gate(`Live change · ${page.name} · re-read`, "projection calls", "count", 0);
+        continue;
+      }
+      // Fallback: full workspace re-read (only on cursor gap, resync, or bare hint).
       const read = await send(refreshOf(page.ws),
-        { cookie: cookies["alex"]!, accept: "application/json", ...APP_WORK, ...(!taskHint && tags[page.name] ? { "if-none-match": tags[page.name]! } : {}) });
+        { cookie: cookies["alex"]!, accept: "application/json", ...APP_WORK, ...(!forceReread && tags[page.name] ? { "if-none-match": tags[page.name]! } : {}) });
       rereads++; rereadBytes += wireBytes(read.body); rereadStatements += read.tally.statements;
       gate(`Live change · ${page.name} · re-read`, "re-reads", "count", 1);
       gate(`Live change · ${page.name} · re-read`, "bytes", "bytes", wireBytes(read.body));
