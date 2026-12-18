@@ -1518,17 +1518,96 @@ await journey("lead", SCRIPTED, "Chat first open: Frame-1 bottom scroll, SSR pin
     } finally { store.close(); }
   };
 
+  const watchFirstFrameScroll = async p => {
+    await p.addInitScript(() => {
+      const samples = [];
+      const paints = [];
+      window.__firstFrameScroll = { samples, paints };
+      const capture = (source, extra = {}) => {
+        const scroller = document.querySelector(".ui-conversation > div");
+        if (!scroller) return false;
+        const msgs = [...document.querySelectorAll("article[data-message-id]")];
+        const last = msgs.at(-1);
+        const sRect = scroller.getBoundingClientRect();
+        const lRect = last?.getBoundingClientRect() ?? null;
+        const entry = {
+          source,
+          t: Math.round(performance.now()),
+          readyState: document.readyState,
+          hydrated: globalThis.__soRendered === true,
+          scrollTop: scroller.scrollTop,
+          scrollHeight: scroller.scrollHeight,
+          clientHeight: scroller.clientHeight,
+          gap: scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop,
+          lastVisible: lRect !== null && lRect.top < sRect.bottom && lRect.bottom <= sRect.bottom + 4,
+          ...extra,
+        };
+        if (source === "paint") paints.push(entry);
+        else samples.push(entry);
+        return true;
+      };
+      try {
+        new PerformanceObserver(list => {
+          for (const entry of list.getEntries()) {
+            capture("paint", { paintName: entry.name, paintAt: Math.round(entry.startTime) });
+          }
+        }).observe({ type: "paint", buffered: true });
+      } catch { /* paint observer unavailable */ }
+      let postLoadFrames = 0;
+      const step = () => {
+        const seen = capture("raf");
+        if (document.readyState === "complete" && seen) postLoadFrames++;
+        if (postLoadFrames < 3) requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    });
+  };
+
+  const assertFirstFramesAtBottom = (label, phase, recorded, requirePreHydration) => {
+    const { samples, paints } = recorded;
+    if (!Array.isArray(samples) || samples.length === 0) {
+      throw new Error(`${label} (${phase}): no rAF frame recorded where conversation existed (${JSON.stringify(recorded)})`);
+    }
+    const fcp = (paints ?? []).find(one => one.paintName === "first-contentful-paint");
+    if (!fcp) {
+      throw new Error(`${label} (${phase}): no first-contentful-paint sample recorded (${JSON.stringify(recorded)})`);
+    }
+    const first = samples[0];
+    if (requirePreHydration && first.hydrated) {
+      throw new Error(`${label} (${phase}): first rendered frame unexpectedly hydrated (${JSON.stringify(first)})`);
+    }
+    for (const frame of [first, fcp, ...samples, ...paints]) {
+      if (!(frame.scrollHeight > frame.clientHeight)) {
+        throw new Error(`${label} (${phase}): thread did not overflow on ${frame.source} (${JSON.stringify(frame)})`);
+      }
+      if (frame.scrollTop < frame.scrollHeight - frame.clientHeight - 2) {
+        throw new Error(`${label} (${phase}): earlier rendered frame not at bottom on ${frame.source} (${JSON.stringify(frame)})`);
+      }
+      if (!frame.lastVisible) {
+        throw new Error(`${label} (${phase}): last tall message not visible on ${frame.source} (${JSON.stringify(frame)})`);
+      }
+    }
+  };
+
   const checkViewport = async (label, ctx, viewport) => {
     resetReadMark();
-    // 1. Pre-hydration Frame-1 check: replace workspace.js with a no-op module so React never hydrates.
+    // 1. Pre-hydration Frame-1 check: block workspace.js so React never hydrates, and record the very first rendered
+    // frame (rAF + first-contentful-paint) before load rather than only sampling after load.
     const pre = await ctx.newPage();
     try {
       await pre.setViewportSize(viewport);
       await watchHydration(pre);
+      await watchFirstFrameScroll(pre);
       await pre.route(/\/assets\/workspace\.[^/]+\.js$/, r => r.abort());
       const docRes = await pre.goto(`${base}/chat`, { waitUntil: "load" });
       const rawHtml = await docRes.text();
       if (rawHtml.includes("standing-orders:review-draft:")) throw new Error(`${label}: /chat landing still injected RESULT_REVIEW_SCRIPT`);
+      await pre.waitForFunction(
+        () => (window.__firstFrameScroll?.samples?.length ?? 0) > 0
+          && (window.__firstFrameScroll?.paints ?? []).some(one => one.paintName === "first-contentful-paint"),
+        null,
+        { timeout: 10_000 },
+      );
       const preFacts = await pre.evaluate(() => {
         const scroller = document.querySelector(".ui-conversation > div");
         const msgs = [...document.querySelectorAll("article[data-message-id]")];
@@ -1537,6 +1616,7 @@ await journey("lead", SCRIPTED, "Chat first open: Frame-1 bottom scroll, SSR pin
         const lRect = last?.getBoundingClientRect() ?? null;
         return {
           hydrated: globalThis.__soRendered === true,
+          firstFrame: window.__firstFrameScroll,
           scrollTop: scroller?.scrollTop ?? -1,
           scrollHeight: scroller?.scrollHeight ?? 0,
           clientHeight: scroller?.clientHeight ?? 0,
@@ -1548,6 +1628,7 @@ await journey("lead", SCRIPTED, "Chat first open: Frame-1 bottom scroll, SSR pin
         };
       });
       if (preFacts.hydrated) throw new Error(`${label}: pre-hydration page unexpectedly hydrated`);
+      assertFirstFramesAtBottom(label, "pre-hydration", preFacts.firstFrame, true);
       if (!(preFacts.scrollHeight > preFacts.clientHeight)) throw new Error(`${label}: thread did not overflow (${JSON.stringify(preFacts)})`);
       if (preFacts.scrollTop < preFacts.scrollHeight - preFacts.clientHeight - 2) throw new Error(`${label}: Frame-1 scroll not at bottom (${JSON.stringify(preFacts)})`);
       if (!preFacts.lastVisible) throw new Error(`${label}: last tall message not visible on Frame 1 (${JSON.stringify(preFacts)})`);
@@ -1557,12 +1638,13 @@ await journey("lead", SCRIPTED, "Chat first open: Frame-1 bottom scroll, SSR pin
       if (preFacts.unreadCount !== 1) throw new Error(`${label}: SSR New unread divider missing on Frame 1 (${JSON.stringify(preFacts)})`);
     } finally { await pre.close(); }
 
-    // 2. Full hydrated open: 0 GET /engine/chat/thread on open, CLS === 0 through POST /read, compressed Show earlier.
+    // 2. Full hydrated open: Frame-1 bottom scroll before hydration, 0 GET /engine/chat/thread on open, CLS === 0 through POST /read, compressed Show earlier.
     resetReadMark();
     const live = await ctx.newPage();
     try {
       await live.setViewportSize(viewport);
       await watchHydration(live);
+      await watchFirstFrameScroll(live);
       await live.addInitScript(() => {
         window.__cls = 0;
         window.__clsSources = [];
@@ -1612,6 +1694,7 @@ await journey("lead", SCRIPTED, "Chat first open: Frame-1 bottom scroll, SSR pin
         return {
           cls: window.__cls,
           clsSources: window.__clsSources,
+          firstFrame: window.__firstFrameScroll,
           scrollTop: scroller?.scrollTop ?? -1,
           scrollHeight: scroller?.scrollHeight ?? 0,
           clientHeight: scroller?.clientHeight ?? 0,
@@ -1621,6 +1704,7 @@ await journey("lead", SCRIPTED, "Chat first open: Frame-1 bottom scroll, SSR pin
           overflowX: document.scrollingElement.scrollWidth > window.innerWidth + 1,
         };
       });
+      assertFirstFramesAtBottom(label, "live", postRead.firstFrame, false);
       if (postRead.cls !== 0) throw new Error(`${label}: non-zero CLS through POST /read (${postRead.cls}, sources=${JSON.stringify(postRead.clsSources)})`);
       if (postRead.unreadCount !== 1) throw new Error(`${label}: New unread divider disappeared after POST /read`);
       if (postRead.pinCount !== 1 || postRead.asideCount !== 1) throw new Error(`${label}: SSR extras missing after hydration (${JSON.stringify(postRead)})`);
@@ -1641,7 +1725,14 @@ await journey("lead", SCRIPTED, "Chat first open: Frame-1 bottom scroll, SSR pin
       const encoding = earlierRes.headers()["content-encoding"] ?? "";
       if (encoding !== "br" && encoding !== "gzip") throw new Error(`${label}: Show earlier response was not compressed (${encoding})`);
       await waitFor(live.locator("article", { hasText: "Earlier seeded history #1:" }), `${label} earlier message #1`);
-      return { cls: postRead.cls, encoding, threadGetsOnOpen: 0 };
+      const fcp = postRead.firstFrame.paints.find(one => one.paintName === "first-contentful-paint");
+      return {
+        cls: postRead.cls,
+        encoding,
+        threadGetsOnOpen: 0,
+        firstRafGap: postRead.firstFrame.samples[0].gap,
+        fcpGap: fcp.gap,
+      };
     } finally { await live.close(); }
   };
 
