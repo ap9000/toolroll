@@ -76,6 +76,35 @@ describe("the workspace document", () => {
       { sensitive: false, view: { kind: "work" } } as unknown as BrowserWorkspace, "n0nce", "", html``, { markup: reactMarkup('<div class="so-workspace">drawn</div>'), env }));
     expect(charset.indexOf("document.addEventListener('load',o,true)")).toBeLessThan(charset.indexOf('rel="stylesheet"'));
   });
+
+  test("a drawn conversation scrolls to the bottom inside the existing body script without adding a script tag or breaking the sensitive CSP contract", () => {
+    const document = html`<html><head><meta charset="utf-8"><title>Chat</title></head><body><main>Chat</main></body></html>`;
+    const env = { now: 1, zone: "UTC", locale: "en-US", width: 390 };
+    const drawn = { markup: reactMarkup('<div class="ui-conversation"><div><div id="chat-thread">hi</div></div></div>'), env };
+    const chat = { sensitive: false, conversation: { sessionId: 1, messages: [] } } as unknown as BrowserWorkspace;
+    const page = htmlString(browserWorkspaceDocument(document, chat, "n0nce", "", html``, drawn));
+    const scripts = [...page.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
+    // Exact same 4 scripts (2 head + data + 1 trailing body script), every one carrying the nonce.
+    expect(scripts).toHaveLength(4);
+    for (const [, attrs] of scripts) expect(attrs).toContain('nonce="n0nce"');
+    const bodyScript = scripts[3]![2]!;
+    expect(bodyScript).toContain(".ui-conversation>div");
+    expect(bodyScript).toContain("c.scrollTop=c.scrollHeight");
+    // Runs after html.k-js unhides the drawn workspace and before the module loader appends workspace.js.
+    expect(bodyScript.indexOf("classList.add('k-js')")).toBeLessThan(bodyScript.indexOf("c.scrollTop=c.scrollHeight"));
+    expect(bodyScript.indexOf("c.scrollTop=c.scrollHeight")).toBeLessThan(bodyScript.indexOf("s.type='module'"));
+    // Sensitive page keeps its one executable script (data + 1 body script) and still scrolls after k-js.
+    const sensitivePage = htmlString(browserWorkspaceDocument(document, { ...chat, sensitive: true } as BrowserWorkspace, "n0nce", "", html``, drawn));
+    const sensitiveScripts = [...sensitivePage.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)];
+    expect(sensitiveScripts).toHaveLength(2);
+    expect(sensitiveScripts[1]![2]).toContain("c.scrollTop=c.scrollHeight");
+    expect(sensitiveScripts[1]![2]!.indexOf("classList.add('k-js')")).toBeLessThan(sensitiveScripts[1]![2]!.indexOf("c.scrollTop=c.scrollHeight"));
+    // Non-conversation pages and undrawn pages omit the snippet.
+    const work = htmlString(browserWorkspaceDocument(document, { sensitive: false, conversation: null, view: { kind: "work" } } as unknown as BrowserWorkspace, "n0nce", "", html``, drawn));
+    expect(work).not.toContain("c.scrollTop=c.scrollHeight");
+    const undrawn = htmlString(browserWorkspaceDocument(document, chat, "n0nce", ""));
+    expect(undrawn).not.toContain("c.scrollTop=c.scrollHeight");
+  });
 });
 
 /** Raw bytes as sent: node:http never decodes a body (fetch would). */

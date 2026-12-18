@@ -392,7 +392,8 @@ export function browserWorkspaceDocument(document: Html, workspace: BrowserWorks
   let out = head === null ? document : replaceMarkup(document, /<meta charset="utf-8">/, () => { early = true; return html`<meta charset="utf-8">${head}`; });
   out = replaceMarkup(out, /<\/head>/, () => html`<link rel="stylesheet" href="${browserAssetPath('workspace.css')}">${extraStyles.map(path => html`<link rel="stylesheet" href="${path}">`)}${head === null || early ? "" : head}${fetchAhead ?? ""}</head>`);
   // Any other page fetches them at once, beside the bundle.
-  const own = drawn === null ? initialize : initialize + scriptLoader(entry, fetchAhead === null ? [entry, ...preloads] : []);
+  const scrollChat = drawn !== null && workspace.conversation != null ? SCROLL_CHAT : '';
+  const own = drawn === null ? initialize : initialize + scrollChat + scriptLoader(entry, fetchAhead === null ? [entry, ...preloads] : []);
   const data = html`${beside}${jsonScript(workspace, { id: "standing-orders-workspace-data", nonce })}${scriptElement(own, { nonce })}`;
   const scripts = drawn !== null ? data : html`${data}<script type="module" src="${browserAssetPath('workspace.js')}" nonce="${nonce}"></script>`;
   if (drawn === null) out = replaceMarkup(out, /<\/head>/, () => html`${preloads.map(path => html`<link rel="modulepreload" href="${path}" nonce="${nonce}">`)}</head>`);
@@ -416,6 +417,8 @@ export function browserWorkspaceDocument(document: Html, workspace: BrowserWorks
 
 /** Reads the time zone once after the first frame (requestAnimationFrame runs just before it; the timeout, after it). */
 const WARM_DATES = "requestAnimationFrame(function(){setTimeout(function(){try{Intl.DateTimeFormat().resolvedOptions()}catch(e){}})});";
+/** Before the first paint of a drawn conversation: land at the latest message instead of snapping there at hydration. */
+const SCROLL_CHAT = "(function(){var c=document.querySelector('.ui-conversation>div');if(c){c.scrollTop=c.scrollHeight;c.scrollTop=c.scrollHeight;}})();";
 const quoted = (path: string) => JSON.stringify(path).replace(/</g, '\\u003c');
 /** The inline script that asks for the workspace bundle and the chunks it needs (with this script's own nonce, which the
  * page's policy admits them by). The addresses are this build's hashed asset paths, JSON-quoted, never able to close
