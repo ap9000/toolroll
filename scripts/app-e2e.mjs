@@ -20,7 +20,8 @@
  */
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer as createHttpServer } from "node:http";
+import { createServer as createHttpServer, request as httpRequest } from "node:http";
+import { createServer as createHttpsServer } from "node:https";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { createRequire } from "node:module";
@@ -39,7 +40,7 @@ const savedLoginOf = state => existsSync(join(state, ".toolroll-secrets", "up-lo
  * real-model is scripted: it tests Toolroll's own behaviour with the model scripted. */
 const GROUPS = {
   watch: { journeys: 6, about: "Follow the current step and plan on a running build" },
-  console: { journeys: 17, about: "Sign-in and its hardening, sessions and tokens, approval rules and audit, monitoring, spend, the command line, putting old tasks away, projects and their network, knowledge, skills, tools, models, old routine links, every theme in light and dark" },
+  console: { journeys: 18, about: "Sign-in and its hardening, passkeys, sessions and tokens, approval rules and audit, monitoring, spend, the command line, putting old tasks away, projects and their network, knowledge, skills, tools, models, old routine links, every theme in light and dark" },
   pages: { journeys: 11, about: "Every main page on desktop and phone, settings, search, pages changing in place, a task with a question opened and answered in place and its result reviewed in place, identity provider, the demo and its scripted lead, the release approval sheet, a running release check, signing out" },
   task: { journeys: 5, about: "A task from an idea to an accepted result, then sent back twice; the same by keyboard alone" },
   builds: { journeys: 1, real: 1, about: "A build that asks a question" },
@@ -316,6 +317,15 @@ await journey("console", SCRIPTED, "A wrong password is refused, and a signed-ou
   await Promise.all([stranger.waitForLoadState("load"), stranger.press('input[name="token"]', "Enter")]);
   if (!stranger.url().includes("/login")) throw new Error(`a wrong password got in: ${stranger.url()}`);
   if ((await stranger.locator(".k-out-brand .so-brand-mark").count()) !== 1) throw new Error("the sign-in page doesn't carry the brand");
+  // Every word on the page is in the app's own font: the footer once fell back to the browser's serif.
+  for (const viewport of [{ width: 1280, height: 720 }, { width: 390, height: 844 }]) {
+    await stranger.setViewportSize(viewport);
+    const fonts = await stranger.evaluate(() => {
+      const of = selector => { const one = document.querySelector(selector); return one === null ? null : getComputedStyle(one).fontFamily; };
+      return { heading: of(".k-out h1"), foot: of(".k-out-f") };
+    });
+    if (fonts.heading === null || fonts.foot !== fonts.heading) throw new Error(`the sign-in footer isn't in the app's font at ${viewport.width}px: ${JSON.stringify(fonts)}`);
+  }
   const text = (await stranger.locator("body").innerText()).toLowerCase();
   if (!/password|sign in|didn't|not/.test(text)) throw new Error(`no refusal shown: ${text.slice(0, 200)}`);
   const locked = await stranger.request.get(`${base}/flows`, { maxRedirects: 0 });
@@ -1935,6 +1945,104 @@ await journey("console", SCRIPTED, "Knowledge: instructions saved for a project 
   const said = await page.locator('p[role="status"]').first().innerText().catch(() => "");
   if (!/Saved for future tasks/.test(said)) throw new Error(`saving said: ${said}`);
   if (!/Every function gets a test/.test(await page.locator("body").innerText())) throw new Error("the instructions aren't shown back");
+});
+
+await journey("console", SCRIPTED, "Passkeys: added in Settings at the console's public https address, then used to sign in from the button and from the Username field; removed, it stops working and signs its browser out", [], async () => {
+  // Its own console, set up as a public one is: plain HTTP on this computer behind an https proxy at a name of its own.
+  const at = join(w.root, "passkeys"), db = join(at, "orders.db"), secret = `alex-${randomBytes(8).toString("hex")}`, name = "console.test";
+  mkdirSync(at);
+  const run = (...args) => execFileSync(process.execPath, [w.bin, ...args, "--db", db], { stdio: ["ignore", "ignore", "pipe"], env: checkedEnv(process.env, { NODE_OPTIONS: "" }) });
+  run("approver", "add", "alex", "--password", secret);
+  execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "2", "-subj", `/CN=${name}`, "-addext", `subjectAltName=DNS:${name}`, "-keyout", join(at, "key.pem"), "-out", join(at, "cert.pem")], { stdio: "ignore" });
+  const inner = await freePort(), outer = await freePort(), origin = `https://${name}:${outer}`;
+  const proxy = createHttpsServer({ key: readFileSync(join(at, "key.pem")), cert: readFileSync(join(at, "cert.pem")) }, (request, response) => {
+    const onward = httpRequest({ host: "127.0.0.1", port: inner, path: request.url, method: request.method, headers: { ...request.headers, "x-forwarded-for": "203.0.113.10", "x-forwarded-proto": "https" } },
+      answer => { response.writeHead(answer.statusCode, answer.rawHeaders); answer.pipe(response); });
+    onward.on("error", () => response.destroy());
+    response.on("close", () => onward.destroy());
+    request.pipe(onward);
+  });
+  await new Promise(done => proxy.listen(outer, "127.0.0.1", done));
+  const child = spawnOwned("passkey console", process.execPath, [w.bin, "serve", "--port", String(inner), "--public-url", origin, "--db", db], { env: { ...process.env, NODE_OPTIONS: "" }, stdio: "ignore" });
+  const browser = await w.browser.browserType().launch(chromiumLaunchOptions({ args: [`--host-resolver-rules=MAP ${name} 127.0.0.1`, "--ignore-certificate-errors"] }, { ephemeral: true }));
+  try {
+    await w.until("the passkey console to answer", async () => (await fetch(`http://127.0.0.1:${inner}/healthz`)).ok, { timeoutMs: 30_000, everyMs: 250 });
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, ignoreHTTPSErrors: true });
+    const person = await context.newPage(), faults = [];
+    person.on("pageerror", error => { if (!SKIPPED_FADE.test(String(error))) faults.push(String(error)); });
+    const device = await context.newCDPSession(person);
+    await device.send("WebAuthn.enable", { enableUI: false });
+    const { authenticatorId } = await device.send("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+    const held = async () => (await device.send("WebAuthn.getCredentials", { authenticatorId })).credentials.length;
+    const landed = () => person.waitForURL(url => !url.pathname.startsWith("/login"), { timeout: 20_000 });
+
+    await person.goto(`${origin}/login?return=/settings/access`);
+    await person.locator("[data-passkey-login] button").waitFor({ timeout: 10_000 });
+    await person.screenshot({ path: join(w.out, "passkey-sign-in.png") });
+    // A wrong password keeps the passkey on offer.
+    await person.fill('input[name="name"]', "alex"); await person.fill('input[name="token"]', "not-the-password");
+    await person.press('input[name="token"]', "Enter");
+    await person.getByText("wrong username or password").waitFor({ timeout: 10_000 });
+    await person.locator("[data-passkey-login] button").waitFor({ timeout: 10_000 });
+    await person.fill('input[name="name"]', "alex"); await person.fill('input[name="token"]', secret);
+    await Promise.all([landed(), person.press('input[name="token"]', "Enter")]);
+    await person.locator('a[href="/settings/passkeys"]').first().click();
+    const add = person.locator("form[data-add-passkey]");
+    await add.waitFor({ timeout: 15_000 });
+    // The wrong password adds nothing, and says why where it was typed.
+    await add.locator('input[name="password"]').fill("not-the-password");
+    await add.locator('button[type="submit"]').click();
+    await add.getByText("Enter your Toolroll password to add a passkey.").waitFor({ timeout: 10_000 });
+    if (await held() !== 0) throw new Error("a wrong password still made a passkey");
+    await add.locator('input[name="label"]').fill("My phone"); await add.locator('input[name="password"]').fill(secret);
+    await add.locator('button[type="submit"]').click();
+    await person.getByText("Added My phone. You can sign in with it from now on.").first().waitFor({ timeout: 15_000 });
+    if (await held() !== 1) throw new Error("the device holds no passkey after adding one");
+    await person.locator("[data-passkey]", { hasText: "My phone" }).waitFor({ timeout: 15_000 });
+    await person.evaluate(() => Promise.all(document.getAnimations().filter(one => one.effect?.getComputedTiming().iterations !== Infinity).map(one => one.finished.catch(() => undefined))));
+    await person.screenshot({ path: join(w.out, "passkey-settings.png"), fullPage: true });
+
+    // From the Username field's own suggestions: the virtual device answers the quiet request as a person choosing it.
+    await context.clearCookies();
+    await person.goto(`${origin}/login`);
+    await landed();
+
+    // From the button, in a browser without those suggestions.
+    await context.clearCookies();
+    await person.addInitScript(() => { if (globalThis.PublicKeyCredential) PublicKeyCredential.isConditionalMediationAvailable = async () => false; });
+    await person.goto(`${origin}/login?return=/settings/sessions`);
+    await person.locator("[data-passkey-login] button").click();
+    await landed();
+    await person.waitForURL(`${origin}/settings/sessions`, { timeout: 20_000 });
+    await person.getByText(/Passkey ·/).first().waitFor({ timeout: 15_000 });
+
+    // Removed with the password: this browser, signed in with it, is signed out, and the key opens nothing any more.
+    await person.goto(`${origin}/settings/passkeys`);
+    const record = person.locator("[data-passkey]").first();
+    await record.locator("summary", { hasText: "Rename or remove" }).click();
+    await record.locator('input[name="label"]').fill("My phone, the one that lives by the front door");
+    await record.locator('button:has-text("Rename")').click();
+    await person.locator("[data-passkey]", { hasText: "by the front door" }).waitFor({ timeout: 15_000 });
+    await record.locator("summary", { hasText: "Rename or remove" }).click();
+    await record.locator('button:has-text("Remove")').waitFor();
+    await person.screenshot({ path: join(w.out, "passkey-manage.png"), fullPage: true });
+    await person.setViewportSize({ width: 1280, height: 800 });
+    await person.screenshot({ path: join(w.out, "passkey-manage-wide.png"), fullPage: true });
+    await person.setViewportSize({ width: 390, height: 844 });
+    await record.locator('button:has-text("Remove")').click();
+    const asked = person.locator('input[type="password"][name="password"]:visible').last();
+    await asked.fill(secret);
+    await Promise.all([person.waitForURL(url => url.pathname === "/login", { timeout: 20_000 }), asked.press("Enter")]);
+    if (await held() !== 1) throw new Error("the device's own copy should still be there to try");
+    await person.locator("[data-passkey-login] button").click();
+    await person.getByText("That passkey didn't work here. Try again, or use your password.").waitFor({ timeout: 20_000 });
+    if (!new URL(person.url()).pathname.startsWith("/login")) throw new Error(`a removed passkey landed on ${person.url()}`);
+    if (faults.length > 0) throw new Error(`page errors: ${faults.join("; ")}`);
+  } finally {
+    await browser.close().catch(() => undefined);
+    proxy.closeAllConnections(); proxy.close();
+    if (child.pid !== undefined) await stopGroups([child.pid]);
+  }
 });
 
 await journey("console", SCRIPTED, "Skills: a pasted skill joins the library and can be turned on", [], async () => {

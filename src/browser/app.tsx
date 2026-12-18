@@ -784,7 +784,7 @@ const KIT_VIEWS = new Set([
   "settings-home", "settings-area", "settings-spend", "settings-mode", "settings-mode-confirm",
   "settings-control", "settings-models", "settings-tools", "settings-project", "settings-project-picker",
   "settings-approval", "settings-updates", "settings-knowledge", "settings-learning", "settings-lead",
-  "settings-chat-app", "settings-chat-approval", "settings-skills", "settings-phone", "settings-sessions",
+  "settings-chat-app", "settings-chat-approval", "settings-skills", "settings-phone", "settings-passkeys", "settings-sessions",
   "people", "caps",
   // ExtraBrowserView kinds that draw KPageHeader, KPhoneHeader, KDoc, or KNotFound
   "flows-list", "flow-import", "new-flow", "gallery-use", "kit", "kit-gallery", "subagents", "subagent",

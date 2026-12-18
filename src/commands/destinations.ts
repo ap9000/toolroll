@@ -16,6 +16,7 @@ export const DESTINATIONS: readonly (readonly [title: string, href: string, wher
   ["Pull requests", "/settings/pull-requests", "Settings → Projects", "github publish merge"],
   ["People", "/people", "Settings → People and sign-in", "invite roles members"],
   ["Sessions and tokens", "/settings/sessions", "Settings → People and sign-in", "api token"],
+  ["Passkeys", "/settings/passkeys", "Settings → People and sign-in", "sign in face id touch id"],
   ["Sign-in with a provider", "/settings/sign-in", "Settings → People and sign-in", "sso oauth github google"],
   ["Passwordless", "/settings/passwordless", "Settings → People and sign-in", "password"],
   ["Audit log", "/ledger", "Settings → People and sign-in", "history ledger action ledger"],

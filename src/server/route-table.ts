@@ -409,6 +409,8 @@ export const EDGE_LOCAL: Readonly<Record<string, { local: "allow" | "deny"; why:
   "edge.sso-finish": { local: "allow", why: "before sign-in" },
   "edge.signup": { local: "allow", why: "before sign-in" },
   "edge.login": { local: "allow", why: "before sign-in: a password typed now makes a full session" },
+  "edge.login-passkey-options": { local: "allow", why: "before sign-in: a challenge that names no account" },
+  "edge.login-passkey": { local: "allow", why: "before sign-in: a passkey used now makes a full session" },
   "edge.logout": { local: "allow", why: "only narrows: ends this session" },
   "edge.join": { local: "allow", why: "before sign-in: an invitation" },
   "edge.join-send": { local: "allow", why: "before sign-in: an invitation" },
@@ -509,6 +511,9 @@ edge("people", "edge.sso-callback", "GET", "/login/sso/callback", { callers: ["s
 edge("people", "edge.sso-finish", "GET", "/login/sso/finish");
 edge("people", "edge.signup", "POST", "/signup");
 edge("people", "edge.login", "POST", "/login");
+// v233: signing in with a passkey (passkey-sign-in.ts proves the page, the browser, the address and the key).
+edge("people", "edge.login-passkey-options", "POST", "/login/passkey/options");
+edge("people", "edge.login-passkey", "POST", "/login/passkey");
 edge("people", "edge.logout", "POST", "/logout", { callers: ["anonymous", "cookie"] });
 // Easy-start C2: a browser session's fresh mutation key after a restart: its own password again (the handler proves both).
 edge("people", "edge.rekey-page", "GET", "/login/rekey", { callers: ["anonymous", "cookie"] });
@@ -836,6 +841,8 @@ get("settings", "settings.flows", "/settings/flows", { limited: "collection", ..
 get("settings", "settings.knowledge", "/settings/knowledge", { limited: "unscoped", ...free });
 get("settings", "settings.learning", "/settings/learning", { limited: "unscoped", ...free });
 get("settings", "settings.telegram", "/settings/telegram", { limited: "self", ...free, ...approver("An approver can pair their own phone.", "/settings") });
+// A person's own sign-in passkeys, whoever they are: a viewer and a project-limited account too, in a browser only.
+get("people", "settings.passkeys", "/settings/passkeys", { ...free, limited: "self", callers: ["cookie"] });
 get("settings", "settings.phone", "/settings/phone", { limited: "self", ...free, ...approver("An approver can pair their own phone.", "/settings") });
 // The pairing in progress, as JSON for the page's own poller: the same person, session and policy as the page.
 get("settings", "settings.phone-pairing", "^\\/settings\\/phone\\/pairings\\/[A-Za-z0-9_-]{1,128}$", { limited: "self", ...free, sample: "/settings/phone/pairings/pair_0123456789abcdef", ...approver("An approver can pair their own phone.", "/settings") });
@@ -1069,6 +1076,10 @@ post("settings", "settings.telegram-retry", "/settings/telegram/retry", { limite
 for (const one of ["confirm", "save", "off"]) post("settings", `settings.chat-approval-${one}`, `/settings/chat-approval/${one}`, { limited: "self", callers: ["cookie"], ...(one === "save" ? { scope: "step-up" as const } : {}), ...approver("An approver turns on approving from their own chat.", "/settings") });
 post("settings", "settings.telegram-pair", "/settings/telegram/pair", { limited: "self", scope: "step-up", ...approver("An approver can pair their own phone.", "/settings") });
 post("settings", "settings.telegram-unpair", "/settings/telegram/unpair", { limited: "self", scope: "step-up", ...approver("An approver can pair their own phone.", "/settings") });
+for (const one of ["options", "remove"]) post("people", `settings.passkeys-${one}`, `/settings/passkeys/${one}`, { ...free, limited: "self", viewer: true, scope: "step-up" });
+// The password was typed for the challenge this answers (options), which is spent here.
+post("people", "settings.passkeys-add", "/settings/passkeys/add", { ...free, limited: "self", viewer: true, callers: ["cookie"] });
+post("people", "settings.passkeys-rename", "/settings/passkeys/rename", { ...free, limited: "self", viewer: true, callers: ["cookie"] });
 post("settings", "settings.phone-access", "/settings/phone/access", { limited: "deny", scope: "step-up", ...operator("An instance operator turns phone access on or off.", "/settings/phone") });
 post("settings", "settings.phone-pair", "/settings/phone/pair", { limited: "self", scope: "step-up", ...approver("An approver can pair their own phone.", "/settings") });
 post("settings", "settings.phone-confirm", "/settings/phone/confirm", { limited: "self", ...approver("An approver can pair their own phone.", "/settings") });

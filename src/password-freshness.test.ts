@@ -441,7 +441,9 @@ describe("where freshness may be honoured", () => {
     for (const line of files.find(one => one.path === "src/server/settings-phone.ts")!.text.split("\n").filter(one => one.includes("authenticateAccount("))) expect(line).toMatch(/authenticateAccount\(store, who\.name, password\)/);
     // The two settings checks are typed-now ceremonies (they also compare the generation); never an empty field.
     for (const line of files.find(one => one.path === "src/server/settings.ts")!.text.split("\n").filter(one => one.includes("authenticateAccount("))) expect(line).toMatch(/body\.get\("(token|password)"\)/);
-    expect(hits["proveAccountNow()"]).toEqual({ "src/device-pair.ts": 1, "src/scope.ts": 1, "src/server/people-tokens.ts": 1, "src/server/remote.ts": 1 });
+    expect(hits["proveAccountNow()"]).toEqual({ "src/device-pair.ts": 1, "src/scope.ts": 1, "src/server/passkey-sign-in.ts": 1, "src/server/people-tokens.ts": 1, "src/server/remote.ts": 1 });
+    // Settings → Passkeys: adding or removing a way in takes the password typed into that form (method "password-now").
+    for (const line of files.find(one => one.path === "src/server/passkey-sign-in.ts")!.text.split("\n").filter(one => one.includes("proveAccountNow("))) expect(line).toMatch(/typedPasswordNow\(proveAccountNow\(store, who\.name, body\.get\("password"\) \?\? "", \{ credential: true \}\)\)/);
     // The two known empty-password branches: starting chat stands on the signed-in session's standing by design (no
     // password stand-in), and a Telegram log redaction. Anything new that branches on one must be reviewed.
     expect(using(/(typed|token|password)\s*===\s*""\s*\?/)).toEqual(["src/server/chat.ts", "src/telegram-api.ts"]);
@@ -947,6 +949,8 @@ const TRIPWIRE_PINS: Record<string, Record<string, number>> = {
     "src/device-pair.ts#createDevicePairHandlers@1>confirm@1>proved:freshFacts.run(freshFactsOf(request,who),_)@1": 1,
     "src/scope.ts#authenticateApprover@1": 1,
     "src/scope.ts#proveAccountNow@1": 1,
+    "src/server/passkey-sign-in.ts#<module>": 2,
+    "src/server/passkey-sign-in.ts#createPasskeySignInHandlers@1>typedNow@1><anonymous>@1": 1,
     "src/server/people-tokens.ts#<module>": 2,
     "src/server/people-tokens.ts#createPeopleHandlers@1>sessionsSend@1>store.transact(_)@1": 1,
     "src/server/remote.ts#<module>": 2,

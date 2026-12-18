@@ -615,6 +615,14 @@ export type PhoneViewData = {
   };
 };
 
+/** Settings → Passkeys: `offered` says whether one can be added here, or what stops it (the account, or the address). */
+export type PasskeysViewData = {
+  offered: "yes" | "account" | "address";
+  host: string | null;
+  suggested: string;
+  keys: ReadonlyArray<{ id: string; label: string; host: string; added: string; used: string | null }>;
+};
+
 export type SessionsViewData = {
   hasPassword: boolean;
   everyone: boolean;
@@ -954,6 +962,12 @@ export type SettingsBrowserView = { nav?: import("../../settings-shared.js").Set
   | {
       kind: "settings-phone";
       data: PhoneViewData;
+      said: string | null;
+      problem: string | null;
+    }
+  | {
+      kind: "settings-passkeys";
+      data: PasskeysViewData;
       said: string | null;
       problem: string | null;
     }

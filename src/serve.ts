@@ -240,6 +240,7 @@ import { terminalAccess } from './companion/terminal-access.js';
 import { createCompanionUpdate } from './companion/update.js';
 import { markLocalActivity } from './presence-hold.js';
 import { createPeopleHandlers } from './server/people-tokens.js';
+import { createPasskeySignInHandlers } from './server/passkey-sign-in.js';
 import type { RouteDeclaration } from './server/route-table.js';
 import type { ServerRuntime } from './server/runtime.js';
 import { createSettingsHandlers } from './server/settings.js';
@@ -2005,7 +2006,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       : pathname === "/settings/alerts" || pathname.startsWith("/settings/slack") || pathname === "/settings/discord" || pathname === "/settings/teams" || pathname === "/settings/telegram" || pathname.startsWith("/settings/chat-approval") ? "alerts"
       : pathname === "/settings/approval" || pathname === "/settings/policy" || pathname === "/mode" || pathname === "/settings/release-approval" || pathname === "/settings/auto-finish" ? "approval"
       : pathname === "/settings/projects" || pathname === "/settings/project" || pathname === "/settings/pull-requests" || pathname === "/settings/checks" || pathname === "/settings/skills" || pathname === "/settings/flows" ? "projects"
-      : pathname === "/settings/access" || pathname === "/settings/sessions" || pathname === "/settings/sign-in" || pathname === "/settings/passwordless" || pathname === "/people" ? "access"
+      : pathname === "/settings/access" || pathname === "/settings/sessions" || pathname === "/settings/passkeys" || pathname === "/settings/sign-in" || pathname === "/settings/passwordless" || pathname === "/people" ? "access"
       : pathname === "/spend" ? "spend"
       : pathname === "/settings/general" ? "general"
       : undefined);
@@ -2972,7 +2973,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       onMutated: () => liveBus.publish({ revision: `browser:${Date.now()}` }),
     }),
   });
-  const peopleHandlers = createPeopleHandlers(handlerRuntime);
+  const passkeySignIn = createPasskeySignInHandlers(handlerRuntime);
+  const peopleHandlers = createPeopleHandlers(handlerRuntime, passkeySignIn.addressOf);
 
   const remoteRuntime: RemoteRuntime = {
     identify, browserKeys, freshFactsOf, store, admitPasswordSource, admitBearer, allowedHost, team, teamBrowserReply, requestBudget, options,
@@ -2993,7 +2995,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   const remoteHandlers = createRemoteHandlers(remoteRuntime);
   const registry = createHandlerRegistry([
     ...tasksHandlers.registrations, ...flowsHandlers.registrations, ...chatHandlers.registrations,
-    ...settingsHandlers.registrations, ...peopleHandlers.registrations, ...pagesHandlers.registrations,
+    ...settingsHandlers.registrations, ...peopleHandlers.registrations, ...passkeySignIn.registrations, ...pagesHandlers.registrations,
     ...remoteHandlers.registrations, ...phoneSettingsHandlers.registrations, ...liveHandlers.registrations, ...terminalHandlers.registrations, ...directChatHandlers.registrations, ...createSweepHandlers(handlerRuntime).registrations,
     ...createWelcomeHandlers(handlerRuntime).registrations, ...engineHandlers.registrations,
     ...createDirectionHandlers(handlerRuntime).registrations,

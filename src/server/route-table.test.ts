@@ -86,6 +86,7 @@ const LIMITED_ACCESS = {
   'settings.telegram-retry': 'self', 'settings.chat-approval-confirm': 'self',
   'settings.chat-approval-save': 'self', 'settings.chat-approval-off': 'self',
   'settings.telegram-pair': 'self', 'settings.telegram-unpair': 'self',
+  'settings.passkeys': 'self', 'settings.passkeys-options': 'self', 'settings.passkeys-add': 'self', 'settings.passkeys-rename': 'self', 'settings.passkeys-remove': 'self',
   'settings.phone': 'self', 'settings.phone-pairing': 'self', 'settings.phone-rename': 'self', 'settings.phone-pair': 'self', 'settings.phone-confirm': 'self', 'settings.phone-cancel': 'self', 'settings.phone-remove': 'self', 'settings.phone-approvals': 'self', 'settings.phone-passkey-enable': 'self', 'settings.phone-passkey-revoke': 'self',
   'projects.select': 'unscoped', 'agents': 'unscoped', 'agents.live': 'unscoped', 'agents.live.read': 'unscoped', 'agents.seen': 'unscoped', 'agents.watch': 'unscoped', 'tasks.add': 'collection', 'tasks.fast': 'collection', 'task.act.keep-grown': 'resource', 'task.act.follow-through': 'resource', 'task.release.go-on': 'resource', 'task.release.passkey-challenge': 'resource', 'task.release.push-phone': 'resource', 'decision.answer': 'resource',
   'task.act.hold': 'resource', 'task.act.unhold': 'resource', 'task.act.requeue': 'resource',
@@ -145,7 +146,7 @@ describe("the route table", () => {
     for (const route of ROUTES.filter(one => one.limited !== "deny")) expect(route.stage, route.id).toBe("console");
     for (const route of ROUTES.filter(one => one.needsProject)) expect([route.stage, route.method], route.id).toEqual(["console", "GET"]);
     for (const route of ROUTES.filter(one => one.viewer)) expect([route.method, route.callers.includes("cookie")], route.id).toEqual(["POST", true]);
-    expect(ids(consoleRoutes.filter(one => one.viewer))).toEqual(["engine.roadmap.filter-preview", "session.forget-password", "settings.appearance-send", "settings.advanced", "projects.select", "engine.chat.thread-read", "session.editor-links", "agents.seen", "agents.watch"]);
+    expect(ids(consoleRoutes.filter(one => one.viewer))).toEqual(["engine.roadmap.filter-preview", "session.forget-password", "settings.appearance-send", "settings.advanced", "settings.passkeys-options", "settings.passkeys-remove", "settings.passkeys-add", "settings.passkeys-rename", "projects.select", "engine.chat.thread-read", "session.editor-links", "agents.seen", "agents.watch"]);
     // Each limited kind names how its object is found.
     for (const route of ROUTES.filter(one => one.limited === "self")) expect(["coding", "session"], route.id).toContain(route.project);
     expect(ids(ROUTES.filter(one => one.limited === "proposal"))).toEqual(ids(ROUTES.filter(one => one.project === "proposal")));

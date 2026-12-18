@@ -188,6 +188,7 @@ function PeopleListView({ view }: { view: PeopleDataView }): React.ReactElement 
           </KNote>
         </KSettingsSection>
       ) : null}
+      <KActs><KLinkButton href="/settings/passkeys" sm label="Your passkeys" /></KActs>
     </KSettingsShell>
   );
 }
@@ -208,6 +209,7 @@ function OwnAccessView({ ownAccess }: { ownAccess: { name: string; approver: boo
         <KNote>An instance operator manages invites and project access.</KNote>
         <KActs>
           <KLinkButton href={ownAccess.activity} sm label="Your activity" />
+          <KLinkButton href="/settings/passkeys" sm label="Your passkeys" />
         </KActs>
       </KSettingsSection>
     </KSettingsShell>
