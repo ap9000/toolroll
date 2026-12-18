@@ -45,7 +45,8 @@ BEGIN
       END
   WHERE id = NEW.thread;
 END`,
-  `CREATE TRIGGER lead_message_summary_update AFTER UPDATE OF id, thread, text, created_at ON lead_message
+  `CREATE TRIGGER lead_message_summary_update AFTER UPDATE ON lead_message
+WHEN NEW.id IS NOT OLD.id OR NEW.thread IS NOT OLD.thread OR NEW.text IS NOT OLD.text OR NEW.created_at IS NOT OLD.created_at
 BEGIN
   UPDATE lead_thread
   SET message_count = MAX(0, message_count - 1),

@@ -40,7 +40,7 @@ import type { Database } from "./store.js";
 export const BASELINE_SCHEMA_VERSION = 232;
 
 /** The sha256 of `schemaShape` over a database BASELINE_SCHEMA creates. */
-export const BASELINE_SHAPE_SHA256 = "5f28ae36e012907b4f684971d6a26537d6fcd09b86cda1face748d1af02eafbe";
+export const BASELINE_SHAPE_SHA256 = "afc7a9b398d4207e7168981d5115754bc6ad08c2497bf8ef8f282ecb8e24e918";
 
 /** Every schema object, as SQLite keeps it (type, name, table and text), in one deterministic order, hashed. */
 export function schemaShape(db: Database): string {

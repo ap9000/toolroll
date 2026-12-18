@@ -145,6 +145,22 @@ test("v232 update trigger maintains both affected thread summaries on thread or 
     expect(store.handle.prepare("SELECT message_count, last_message_id, last_message_at, last_message_text FROM lead_thread WHERE id = ?").get(t2)).toEqual({
       message_count: 2, last_message_id: newId, last_message_at: "2026-12-01T05:00:00.000Z", last_message_text: "first in t1",
     });
+
+    // L2: updating via SQLite's rowid alias (followed by a text edit) must also maintain summary columns,
+    // while unrelated column updates (e.g. pending) leave the summary intact.
+    const rowidNew = newId + 11;
+    store.handle.prepare("UPDATE lead_message SET rowid = ? WHERE id = ?").run(rowidNew, newId);
+    expect(store.handle.prepare("SELECT message_count, last_message_id, last_message_at, last_message_text FROM lead_thread WHERE id = ?").get(t2)).toEqual({
+      message_count: 2, last_message_id: rowidNew, last_message_at: "2026-12-01T05:00:00.000Z", last_message_text: "first in t1",
+    });
+    store.handle.prepare("UPDATE lead_message SET text = ? WHERE id = ?").run("edited after rowid alias", rowidNew);
+    expect(store.handle.prepare("SELECT message_count, last_message_id, last_message_at, last_message_text FROM lead_thread WHERE id = ?").get(t2)).toEqual({
+      message_count: 2, last_message_id: rowidNew, last_message_at: "2026-12-01T05:00:00.000Z", last_message_text: "edited after rowid alias",
+    });
+    store.handle.prepare("UPDATE lead_message SET pending = 1 WHERE id = ?").run(rowidNew);
+    expect(store.handle.prepare("SELECT message_count, last_message_id, last_message_at, last_message_text FROM lead_thread WHERE id = ?").get(t2)).toEqual({
+      message_count: 2, last_message_id: rowidNew, last_message_at: "2026-12-01T05:00:00.000Z", last_message_text: "edited after rowid alias",
+    });
   } finally {
     store.close();
   }

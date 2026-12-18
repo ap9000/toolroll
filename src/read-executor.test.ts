@@ -380,3 +380,28 @@ test("Home's early validator never outlives a hold that began while its snapshot
     expect(after.status).toBe(200);
   } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
 });
+
+test("L1: /chat?lead and /chat?proposal skip personal Chat landing prefetch while cold /chat prefetches landing views", async () => {
+  let at = Date.now();
+  const { server, cookie } = snapshotServer(() => new Date(at));
+  try {
+    const reads = readExecutorOf(store)!, read = reads.snapshot.bind(reads);
+    const pageCounts: number[] = [];
+    reads.snapshot = async (job, ...rest) => {
+      pageCounts.push(job.pages.length);
+      return await read(job, ...rest);
+    };
+
+    // Cold /chat?lead=... and /chat?proposal=... enter the team handler without consuming personal landing views,
+    // so they must not enqueue personal landing pages on the read worker.
+    await serverRequest(server, "/chat?lead=lead-1&format=workspace", { cookie });
+    at += 10_000; // expire cached chrome snapshot so the next request is also a cold worker read
+    await serverRequest(server, "/chat?proposal=1&format=workspace", { cookie });
+    expect(pageCounts).toEqual([0, 0]);
+
+    // Plain cold /chat still prefetches its personal landing views (catch-up, home views, crew).
+    at += 10_000;
+    await serverRequest(server, "/chat?format=workspace", { cookie });
+    expect(pageCounts[2]).toBeGreaterThan(0);
+  } finally { await new Promise<void>(resolve => server.close(() => resolve())); }
+});

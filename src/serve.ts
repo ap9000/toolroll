@@ -2392,6 +2392,8 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   /** Pages that wear the chrome (the sidebar's states and the Tasks count). */
   const CHROME_PAGES = new Set(["home", "work", "board", "agents", "agents.live", "task.page", "run.page", "chat.page", "review", "tasks", "inbox",
     "next", "done", "projects.page", "flows.page", "flow.page", "settings.page", "decision.page", "menu"]);
+  /** Query parameters that route `/chat` away from the personal landing views (team chat, thread lenses, past view). */
+  const CHAT_LANDING_EXCLUDED_PARAMS = ["project", "room", "team", "conversation", "lead", "proposal", "task", "past"] as const;
   /** Before a chromed page renders: its chrome reads (and the chat landing's views) run on a read worker, so the
    * request thread finds them cached instead of computing them. The reader is the one this request admitted; the keys
    * carry its exact access (console-chrome.ts). Without a worker, or when one fails, the page computes them as before. */
@@ -2410,7 +2412,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
           const learn = JSON.stringify([route.id, url.pathname, query.toString(), actor, accessKey(access)]);
           const result = route.id === "task.page" && url.searchParams.get("tab") === "result";
           const chatLanding = route.id === "chat.page" && demoLeadHere() === null
-            && !["project", "room", "team", "conversation", "task", "past"].some(name => url.searchParams.has(name));
+            && !CHAT_LANDING_EXCLUDED_PARAMS.some(name => url.searchParams.has(name));
           // The task pane follows the session project except for a restricted reader.
           // Ask for Crew (and on the chat landing, the home views, catch-up brief, and Crew) on the very first visit,
           // each under its own exact access key so cold document loads run their work projection on the worker too.
@@ -2465,7 +2467,7 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
         fill(summaryKey(actor, access, projects), () => reads.projectSummary(now, access, actor, projects, evidenceRoot)),
       ];
       if (route.id === "chat.page") {
-        if (!["project", "room", "team"].some(name => url.searchParams.has(name)) && requestContext.getStore()?.freshWork !== true)
+        if (!CHAT_LANDING_EXCLUDED_PARAMS.some(name => url.searchParams.has(name)) && requestContext.getStore()?.freshWork !== true)
           for (const options of chatHomeViews()) jobs.push(fill(indexKey(access, options), () => reads.workIndexPage(now, access, options)));
         // The conversation's briefing (chat.ts: the fleet snapshot's states), read as chat reads it.
         const repos = managedRepos();
