@@ -62,8 +62,10 @@ test("each teammate pairs and unpairs their own phone from the console; a code s
     const samSettings = await (await fetch(`${base}/settings/alerts`, { headers: { cookie: samCookie } })).text();
     expect(samSettings).toContain('href="/settings/telegram"');
     // A project-limited account sees nothing of the installation's bot: not its id, not its last characters, no form.
-    expect(samSettings).not.toContain("777000");
-    expect(samSettings).not.toContain("7890");
+    // Asset file names are content hashes: any four digits can turn up in one by chance.
+    const samText = samSettings.replace(/\/assets\/[\w.-]+/g, "/assets/…");
+    expect(samText).not.toContain("777000");
+    expect(samText).not.toContain("7890");
     expect(samSettings).not.toContain('action="/settings/telegram-token"');
     expect((await post("/settings/telegram-token", { csrf: samCsrf, password: samPassword, token: BOT_TOKEN }, samCookie)).status).toBe(403);
     const samResponse = await post("/settings/telegram/pair", { csrf: samCsrf, password: samPassword }, samCookie);
