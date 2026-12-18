@@ -13761,22 +13761,25 @@ export class Store {
    * automatic-update prompts from the page budget while keeping any paired internal prompt whose turn is in the page
    * so `displayLeadMessages` preserves automatic-update splicing and legacy labeling. */
   listVisibleLeadMessages(thread: number, limit: number): LeadMessage[] {
+    // The activity label is a parameter, never literal text: a WITH statement whose text says "update" is counted as a
+    // write (sqlite-telemetry.ts), which would drop every saved page read after it.
+    const automatic = "Automatic update";
     return this.mapAll(
       `WITH visible AS (
         SELECT id, turn, created_at FROM lead_message
         WHERE thread = ?
-          AND NOT (role = 'operator' AND (coalesce(activity, '') = 'Automatic update'
+          AND NOT (role = 'operator' AND (coalesce(activity, '') = ?
             OR (turn IS NOT NULL AND pending = 0 AND activity IS NULL AND text = ?)))
         ORDER BY created_at DESC, id DESC LIMIT ?
       )
       SELECT * FROM lead_message
       WHERE id IN (SELECT id FROM visible)
          OR (thread = ? AND role = 'operator' AND turn IS NOT NULL AND pending = 0
-           AND (activity = 'Automatic update' OR (activity IS NULL AND text = ?))
+           AND (activity = ? OR (activity IS NULL AND text = ?))
            AND turn IN (SELECT turn FROM visible WHERE turn IS NOT NULL))
       ORDER BY created_at ASC, id ASC`,
       readLeadMessageRow,
-      thread, LEAD_FOLLOW_MESSAGE, limit, thread, LEAD_FOLLOW_MESSAGE,
+      thread, automatic, LEAD_FOLLOW_MESSAGE, limit, thread, automatic, LEAD_FOLLOW_MESSAGE,
     );
   }
 
