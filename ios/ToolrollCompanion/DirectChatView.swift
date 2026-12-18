@@ -12,7 +12,7 @@ struct DirectChatView: View {
     let scope: String?
     @Environment(\.scenePhase) private var phase
     @State private var snapshot: DirectSnapshot?
-    @State private var isCachedSnapshot = false
+    @State private var authority = DirectChat.Authority()
     @State private var cachedSavedAt: Date?
     @State private var readError: String?
     @State private var writeError: String?
@@ -36,7 +36,9 @@ struct DirectChatView: View {
         if !app.isDemoMode, app.chatScope == scope, let cached = chat.cachedDirectSnapshot(for: id) {
             _snapshot = State(initialValue: cached.snapshot)
             _cachedSavedAt = State(initialValue: cached.savedAt)
-            _isCachedSnapshot = State(initialValue: true)
+            var initialAuthority = DirectChat.Authority()
+            initialAuthority.showCached()
+            _authority = State(initialValue: initialAuthority)
         }
     }
 
@@ -107,10 +109,10 @@ struct DirectChatView: View {
                     chat: chat,
                     id: id,
                     snapshot: snapshot,
+                    canAct: canAct(on: snapshot),
                     cachedSavedAt: cachedSavedAt,
                     readError: readError,
                     writeError: writeError,
-                    busy: busy,
                     focusRequest: focusRequest,
                     onRetryRead: { revision += 1 },
                     onSend: { write($0) },
@@ -134,10 +136,16 @@ struct DirectChatView: View {
             prewarmTask?.cancel()
             prewarmTask = nil
         }
+        .onChange(of: phase) { _, newPhase in
+            if newPhase != .active { authority.invalidate() }
+        }
+        .onChange(of: app.canRunActions) { _, canRun in
+            if !canRun { authority.invalidate() }
+        }
         .onChange(of: chat.directAccessGeneration) { _, _ in
-            if isCachedSnapshot && chat.cachedDirectSnapshot(for: id) == nil {
+            authority.invalidate()
+            if chat.cachedDirectSnapshot(for: id) == nil {
                 snapshot = nil
-                isCachedSnapshot = false
                 cachedSavedAt = nil
             }
         }
@@ -146,15 +154,14 @@ struct DirectChatView: View {
             let accessGeneration = chat.directAccessGeneration
             do {
                 try await DirectChat.follow(pushed: app.pushesThreads, visible: { active && chat.directAccessGeneration == accessGeneration }, read: { version in
-                    let liveVersion = isCachedSnapshot ? nil : snapshot?.version
-                    let tag = version ?? (app.pushesThreads ? liveVersion : nil)
+                    let tag = version ?? authority.readVersion(pushed: app.pushesThreads)
                     let read = try await app.chatFetch(scope: scope) { [id] in try await $0.directRead(id, version: tag) }
                     if active && !Task.isCancelled && chat.directAccessGeneration == accessGeneration { readError = nil }
                     return read
                 }, update: { next in
                     guard chat.directAccessGeneration == accessGeneration else { return }
                     snapshot = next
-                    isCachedSnapshot = false
+                    authority.confirm(next, allowEmptyVersion: app.isDemoMode)
                     cachedSavedAt = Date()
                     readError = nil
                     chat.recordDirectSnapshot(next, accessGeneration: accessGeneration)
@@ -162,6 +169,7 @@ struct DirectChatView: View {
                 })
             } catch {
                 guard active, !Task.isCancelled else { return }
+                authority.invalidate()
                 handleDirectAccessRefusalIfNeeded(error)
                 if snapshot == nil || !app.isOffline {
                     readError = loadFailureMessage(error)
@@ -170,8 +178,12 @@ struct DirectChatView: View {
         }
     }
 
+    private func canAct(on value: DirectSnapshot) -> Bool {
+        authority.canAct(connected: app.canRunActions, busy: busy, readError: readError, readOnly: value.chat.readOnly)
+    }
+
     private func subtitle(for info: DirectChatSummary) -> String {
-        if isCachedSnapshot && !app.isOffline { return "\(info.agent) · Updating…" }
+        if !authority.isAuthoritative && !app.isOffline && readError == nil { return "\(info.agent) · Updating…" }
         return info.project.isEmpty ? info.agent : "\(info.agent) · \(info.project)"
     }
 
@@ -180,7 +192,7 @@ struct DirectChatView: View {
               let cached = chat.cachedDirectSnapshot(for: id) else { return }
         snapshot = cached.snapshot
         cachedSavedAt = cached.savedAt
-        isCachedSnapshot = true
+        authority.showCached()
     }
 
     private func rowItems(for value: DirectSnapshot) -> [DirectRowItem] {
@@ -231,7 +243,7 @@ struct DirectChatView: View {
                                     Text(problem).font(.footnote).foregroundStyle(ToolrollTheme.danger)
                                     if turn.retryable == true && !value.chat.readOnly && turn.id == value.turns.last?.id && !value.held {
                                         Button("Try again") { write(turn.prompt, retry: true) }
-                                            .buttonStyle(ThemeButtonStyle(busy: busy)).disabled(busy || !app.canRunActions || value.running || value.held)
+                                            .buttonStyle(ThemeButtonStyle(busy: busy)).disabled(!canAct(on: value) || value.running || value.held)
                                     }
                                 } else {
                                     MessageReceipt(state: turn.receipt, agent: turn.agent ?? value.chat.agent)
@@ -349,7 +361,7 @@ struct DirectChatView: View {
     }
 
     private func write(_ message: String?, retry: Bool = false) {
-        guard !busy, active, scope == app.chatScope else { return }
+        guard let current = snapshot, canAct(on: current), active, scope == app.chatScope else { return }
         busy = true
         writeError = nil
         Task {
@@ -377,17 +389,17 @@ struct DirectChatView: View {
         switch rpc.code {
         case "not_approver":
             snapshot = nil
-            isCachedSnapshot = false
+            authority.invalidate()
             cachedSavedAt = nil
             chat.refuseNotApprover()
         case "not_allowed", "standing_revoked":
             snapshot = nil
-            isCachedSnapshot = false
+            authority.invalidate()
             cachedSavedAt = nil
             chat.revokeAllDirectAccess()
         case "not_found":
             snapshot = nil
-            isCachedSnapshot = false
+            authority.invalidate()
             cachedSavedAt = nil
             chat.forgetDirectThread(id)
         default:
@@ -402,10 +414,10 @@ private struct DirectComposerDock: View {
     let chat: LeadChatModel
     let id: String
     let snapshot: DirectSnapshot
+    let canAct: Bool
     let cachedSavedAt: Date?
     let readError: String?
     let writeError: String?
-    let busy: Bool
     let focusRequest: Int
     let onRetryRead: () -> Void
     let onSend: (String) -> Void
@@ -437,9 +449,9 @@ private struct DirectComposerDock: View {
             if let writeError { Text(writeError).foregroundStyle(ToolrollTheme.danger) }
             if !snapshot.chat.readOnly {
                 ChatComposer(text: Binding(get: { draft }, set: { chat.setDirectDraft($0, thread: id) }),
-                             canSend: !busy && app.canRunActions, placeholder: snapshot.running ? "Queue a message" : "Message \(snapshot.chat.agent)",
+                             canSend: canAct, placeholder: snapshot.running ? "Queue a message" : "Message \(snapshot.chat.agent)",
                              onStop: snapshot.running ? onStop : nil, stopping: snapshot.stopping,
-                             canStop: !busy && app.canRunActions, focusRequest: focusRequest,
+                             canStop: canAct, focusRequest: focusRequest,
                              onSend: { onSend(draft) })
             }
         }

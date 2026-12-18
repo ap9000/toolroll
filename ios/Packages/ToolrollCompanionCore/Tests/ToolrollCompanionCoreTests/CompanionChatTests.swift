@@ -723,3 +723,49 @@ func phoneCardDisplay() throws {
     let cut = try decode(display + #","truncated":true"#)
     #expect(cut.display == nil && !cut.canConfirm && cut.actionLabel == nil)
 }
+
+@Test("DirectChat.Authority keeps send/retry/stop disabled on cached snapshots until an authoritative read confirms state (H4)")
+func directChatAuthorityGatesActionsUntilAuthoritativeRead() {
+    var authority = DirectChat.Authority()
+    let summary = DirectChatSummary(id: "d-1", agent: "Claude", title: "Fix auth", project: "toolroll")
+
+    // 1. Cached cold-open snapshot: even once connected, actions stay disabled and readVersion forces a full read.
+    authority.showCached()
+    #expect(!authority.isAuthoritative)
+    #expect(authority.readVersion(pushed: true) == nil)
+    #expect(!authority.canAct(connected: true, busy: false, readError: nil, readOnly: false))
+
+    // 2. Empty-version hydrated snapshots cannot grant authority.
+    let cachedSnap = DirectSnapshot(chat: summary, version: "", running: false, stopping: false, earlier: false, turns: [])
+    authority.confirm(cachedSnap)
+    #expect(!authority.isAuthoritative)
+    #expect(!authority.canAct(connected: true, busy: false, readError: nil, readOnly: false))
+
+    // 3. Authoritative live read (carrying held message state) grants authority.
+    let liveSnap = DirectSnapshot(
+        chat: summary,
+        version: "v-live-42",
+        running: false,
+        stopping: false,
+        waiting: "Earlier held instruction",
+        held: true,
+        holdReason: "The agent stopped with an error.",
+        earlier: false,
+        turns: []
+    )
+    authority.confirm(liveSnap)
+    #expect(authority.isAuthoritative)
+    #expect(authority.readVersion(pushed: true) == "v-live-42")
+    #expect(authority.readVersion(pushed: false) == nil)
+    #expect(authority.canAct(connected: true, busy: false, readError: nil, readOnly: false))
+    #expect(!authority.canAct(connected: true, busy: true, readError: nil, readOnly: false))
+    #expect(!authority.canAct(connected: true, busy: false, readError: "Timed out", readOnly: false))
+    #expect(!authority.canAct(connected: true, busy: false, readError: nil, readOnly: true))
+    #expect(!authority.canAct(connected: false, busy: false, readError: nil, readOnly: false))
+
+    // 4. Disconnect / background / failed refresh invalidates authority and forces a full read on resume.
+    authority.invalidate()
+    #expect(!authority.isAuthoritative)
+    #expect(authority.readVersion(pushed: true) == nil)
+    #expect(!authority.canAct(connected: true, busy: false, readError: nil, readOnly: false))
+}

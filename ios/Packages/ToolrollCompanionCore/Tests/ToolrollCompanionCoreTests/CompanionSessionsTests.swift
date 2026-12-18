@@ -361,3 +361,113 @@ func workKeysArePerMac() {
     #expect(b.workKeys.key(for: action) != keyA)
     #expect(a.workKeys !== b.workKeys)
 }
+
+@Test("Foreground reconnect inspects actual client socket state even when UI still reports .connected (M1)")
+func foregroundReconnectUsesActualClientConnectionState() {
+    // Socket closed during 120s background grace while app state still reports .connected -> must reset and reconnect.
+    #expect(
+        CompanionForegroundReconnectDecision.decide(clientConnected: false, appReportsConnected: true)
+            == .reconnect(resetConnectedState: true)
+    )
+    // Socket closed while app already shows .connecting/.unreachable -> reconnect without flipping offline UI.
+    #expect(
+        CompanionForegroundReconnectDecision.decide(clientConnected: false, appReportsConnected: false)
+            == .reconnect(resetConnectedState: false)
+    )
+    // Socket still open within grace period -> checkAlive.
+    #expect(
+        CompanionForegroundReconnectDecision.decide(clientConnected: true, appReportsConnected: true)
+            == .checkAlive
+    )
+    // Background glance already connected the socket while UI is not .connected -> promote it.
+    #expect(
+        CompanionForegroundReconnectDecision.decide(clientConnected: true, appReportsConnected: false)
+            == .promoteConnected
+    )
+}
+
+@Test("Switching Macs across a liveSession suspension rejects promoting the previous Mac's session (M2)")
+@MainActor
+func macSwitchDuringPromotionRejectsPreviousSession() async throws {
+    let all = sessions()
+    let macA = mac("aaaa", machine: "m-a", pub: 1)
+    let macB = mac("bbbb", machine: "m-b", pub: 2)
+    let sessionA = all.activate(macA)
+    let ticketA = all.ticket()
+    let liveA = CompanionConnectResult(
+        hello: DeviceHello(
+            workspaceId: macA.record.workspaceId,
+            workspaceLabel: "Mac A",
+            deviceId: macA.record.deviceId,
+            features: ["chat.direct.v1"]
+        ),
+        path: hostedRelay,
+        record: macA.record
+    )
+
+    // Before switching Macs, promotion is valid.
+    #expect(all.canPromote(
+        ticket: ticketA,
+        session: sessionA,
+        live: liveA,
+        expectedRecord: macA.record,
+        currentRecord: macA.record,
+        storedRecord: macA.record,
+        startedEpoch: 1,
+        currentEpoch: 1,
+        startedConnectEpoch: 1,
+        currentConnectEpoch: 1
+    ))
+
+    // Simulate suspension while awaiting sessionA.client.liveSession during which user switches to Mac B.
+    let gate = Gate()
+    let resumed = Task { @MainActor in
+        await gate.wait()
+        return all.canPromote(
+            ticket: ticketA,
+            session: sessionA,
+            live: liveA,
+            expectedRecord: macA.record,
+            currentRecord: macB.record,
+            storedRecord: macA.record,
+            startedEpoch: 1,
+            currentEpoch: 2,
+            startedConnectEpoch: 1,
+            currentConnectEpoch: 1
+        )
+    }
+    _ = all.activate(macB)
+    await gate.release()
+    #expect(await resumed.value == false)
+
+    // Even if user switches back to Mac A, the earlier ticketA generation is still refused.
+    _ = all.activate(macA)
+    #expect(!all.canPromote(
+        ticket: ticketA,
+        session: sessionA,
+        live: liveA,
+        expectedRecord: macA.record,
+        currentRecord: macA.record,
+        storedRecord: macA.record,
+        startedEpoch: 1,
+        currentEpoch: 1,
+        startedConnectEpoch: 1,
+        currentConnectEpoch: 1
+    ))
+
+    // A mismatched live record pin (e.g. Mac B's record passed to session A) is also refused.
+    let freshTicketA = all.ticket()
+    let mismatchedLive = CompanionConnectResult(hello: liveA.hello, path: hostedRelay, record: macB.record)
+    #expect(!all.canPromote(
+        ticket: freshTicketA,
+        session: sessionA,
+        live: mismatchedLive,
+        expectedRecord: macA.record,
+        currentRecord: macA.record,
+        storedRecord: macA.record,
+        startedEpoch: 1,
+        currentEpoch: 1,
+        startedConnectEpoch: 1,
+        currentConnectEpoch: 1
+    ))
+}

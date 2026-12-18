@@ -879,11 +879,13 @@ final class CompanionAppState {
         guard isCurrent(ticket, session) else { return false }
         if let running = connectTask { return await running.value && isCurrent(ticket, session) }
         // Connected already (a background read's session): promote it, applying its verified hello, unless the screen
-        // already shows it connected.
+        // already shows it connected. Revalidate ticket, record, and pin immediately *after* the final suspension.
         if await session.client.isConnected {
-            guard isCurrent(ticket, session) else { return false }
+            let live = await session.client.liveSession
+            guard isCurrent(ticket, session), !isDemoMode, !isTerminal,
+                  let record = pairedRecord, pairings.mac(session.id)?.record == record else { return false }
             if connection != .connected {
-                guard let live = await session.client.liveSession, isCurrent(ticket, session), let record = pairedRecord else { return false }
+                guard let live, CompanionMacPin(record: live.record) == session.pin else { return false }
                 adopt(live, session: session, record: record)
             }
             return true
@@ -900,7 +902,7 @@ final class CompanionAppState {
     /// handshake instead of starting a second dial.
     func startBackgroundReconnect() {
         guard !isDebugFrozen, !isDemoMode, !isTerminal, isActive, pairing == .idle,
-              connection != .connected, connectTask == nil,
+              connectTask == nil,
               let ticket = sessions.ticket(), let session = sessions.current(ticket),
               let record = pairedRecord, let mac = pairings.mac(session.id), mac.record == record
         else { return }
@@ -928,15 +930,38 @@ final class CompanionAppState {
         let task = Task<Bool, Never> { [weak self] in
             guard let self else { return false }
             if let glance = session.glance { await glance.value }
-            guard self.isCurrent(ticket, session), started == self.epoch, startedConnect == self.connectEpoch else { return false }
+            guard self.isCurrent(ticket, session), started == self.epoch, startedConnect == self.connectEpoch,
+                  !self.isDemoMode, !self.isTerminal, self.isActive, self.pairing == .idle else { return false }
             if await session.client.isConnected {
-                guard self.isCurrent(ticket, session), started == self.epoch, startedConnect == self.connectEpoch,
-                      let live = await session.client.liveSession, let currentRecord = self.pairedRecord else { return false }
+                let live = await session.client.liveSession
+                guard let live,
+                      !self.isDemoMode, !self.isTerminal, self.isActive, self.pairing == .idle,
+                      self.sessions.canPromote(
+                          ticket: ticket,
+                          session: session,
+                          live: live,
+                          expectedRecord: record,
+                          currentRecord: self.pairedRecord,
+                          storedRecord: self.pairings.mac(session.id)?.record,
+                          startedEpoch: started,
+                          currentEpoch: self.epoch,
+                          startedConnectEpoch: startedConnect,
+                          currentConnectEpoch: self.connectEpoch
+                      )
+                else { return false }
                 if self.connection != .connected {
-                    self.adopt(live, session: session, record: currentRecord)
+                    self.adopt(live, session: session, record: record)
                     self.refreshTick += 1
                 }
                 return true
+            }
+            guard self.isCurrent(ticket, session), started == self.epoch, startedConnect == self.connectEpoch,
+                  !self.isDemoMode, !self.isTerminal, self.isActive, self.pairing == .idle,
+                  self.pairedRecord == record, self.pairings.mac(session.id)?.record == record
+            else { return false }
+            if self.connection == .connected {
+                self.connectedPath = nil
+                self.connection = .connecting
             }
             return await withCheckedContinuation { continuation in
                 Task {
@@ -976,7 +1001,10 @@ final class CompanionAppState {
     ) async -> Bool {
         switch outcome {
         case .success(let result):
-            guard started == epoch, startedConnect == connectEpoch, pairedRecord == record, !isDemoMode, isCurrent(ticket, session) else {
+            guard started == epoch, startedConnect == connectEpoch, !isDemoMode, !isTerminal,
+                  pairedRecord == record, pairings.mac(session.id)?.record == record,
+                  CompanionMacPin(record: result.record) == session.pin,
+                  isCurrent(ticket, session) else {
                 if sessions.active !== session { await session.client.disconnect() }
                 return false
             }
@@ -1075,6 +1103,10 @@ final class CompanionAppState {
 
     /// The on-screen Mac's session passed its hello (just now, or for a background read being promoted): show it.
     private func adopt(_ result: CompanionConnectResult, session: MacSession, record: PairedWorkspaceRecord) {
+        guard !isDemoMode, !isTerminal, sessions.active === session, !session.retired,
+              activeMacID == session.id, pairedRecord == record,
+              pairings.mac(session.id)?.record == record,
+              CompanionMacPin(record: result.record) == session.pin else { return }
         let hello = result.hello
         // The Mac's current addresses (from a hello that passed the identity checks) are where we dial next time.
         if result.record != record {
@@ -1164,9 +1196,18 @@ final class CompanionAppState {
 
     /// The network changed: a live session is checked at once (A6); a Mac that couldn't be reached is tried now.
     private func networkChanged(satisfied: Bool) {
-        guard satisfied, isActive, !isDemoMode, pairedRecord != nil else { return }
-        if isConnectedState, let session = sessions.active {
-            Task { await session.client.checkAlive() }
+        guard satisfied, isActive, !isDemoMode, !isTerminal, pairedRecord != nil else { return }
+        if isConnectedState, let ticket = sessions.ticket(), let session = sessions.current(ticket) {
+            Task { [weak self] in
+                guard let self else { return }
+                if await session.client.isConnected {
+                    await session.client.checkAlive()
+                } else if self.isActive, !self.isDemoMode, !self.isTerminal, self.isCurrent(ticket, session) {
+                    self.connectedPath = nil
+                    if self.connection == .connected { self.connection = .connecting }
+                    self.startBackgroundReconnect()
+                }
+            }
         } else if connection.isUnreachable {
             cancelRetry()
             Task { await autoReconnect() }
@@ -1213,17 +1254,30 @@ final class CompanionAppState {
         if !wasActive { leadChat.foreground() }
         // Back in front and covered: run the unlock now (the cover's own task may have fired while in the background).
         if !wasActive, lockState == .covered, unlocksAutomatically { Task { await unlock() } }
-        guard !wasActive, !isDemoMode, pairedRecord != nil, pairing == .idle, !isTerminal, let session = sessions.active else { return }
+        guard !wasActive, !isDemoMode, pairedRecord != nil, pairing == .idle, !isTerminal,
+              let ticket = sessions.ticket(), let session = sessions.current(ticket) else { return }
         cancelRetry()
-        if await session.client.isConnected {
+        let clientConnected = await session.client.isConnected
+        guard isActive, !isDemoMode, !isTerminal, pairing == .idle, isCurrent(ticket, session) else { return }
+        switch CompanionForegroundReconnectDecision.decide(
+            clientConnected: clientConnected,
+            appReportsConnected: connection == .connected
+        ) {
+        case .checkAlive:
             await session.client.checkAlive()
-        } else {
+            // A lock still owed from leaving. Covered: the unlock sends it first.
+            if lockState == .open { await payOwedLock() }
+            if liveEventsTask == nil { restartLiveEvents() }
+        case .promoteConnected:
+            startBackgroundReconnect()
+        case .reconnect(let resetConnectedState):
+            if resetConnectedState {
+                connectedPath = nil
+                connection = .connecting
+            }
             startBackgroundReconnect()
         }
-        // A lock still owed from leaving. Covered: the unlock sends it first.
-        if lockState == .open { await payOwedLock() }
         refreshOtherMacs()
-        if liveEventsTask == nil { restartLiveEvents() }
     }
 
     /// Keep everything on screen; end the approvals window at once and close the socket after a short grace. The next

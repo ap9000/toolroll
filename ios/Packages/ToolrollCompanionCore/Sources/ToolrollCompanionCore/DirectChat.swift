@@ -149,6 +149,50 @@ public enum DirectChat {
     public static let liveFeature = "threads.live.v1"
     public static let feature = "chat.direct.v1"
 
+    /// Tracks whether the displayed Direct Chat snapshot came from an authoritative Mac read for the current active
+    /// session. Cached snapshots render immediately while keeping drafts editable, whereas Send, Retry, and Stop stay
+    /// disabled until an authoritative read confirms the conversation's live state (including any held follow-up).
+    public struct Authority: Equatable, Sendable {
+        public private(set) var isAuthoritative = false
+        public private(set) var confirmedVersion: String?
+
+        public init() {}
+
+        /// Marks the displayed snapshot as cached/unverified (drafts remain editable; actions stay disabled).
+        public mutating func showCached() {
+            isAuthoritative = false
+            confirmedVersion = nil
+        }
+
+        /// Version token to send on `chat.direct.read`: `nil` while unverified so the Mac returns a full authoritative
+        /// snapshot instead of `.unchanged`.
+        public func readVersion(pushed: Bool) -> String? {
+            guard pushed, isAuthoritative, let confirmedVersion, !confirmedVersion.isEmpty else { return nil }
+            return confirmedVersion
+        }
+
+        /// Records an authoritative `.changed(snapshot)` read from the Mac.
+        public mutating func confirm(_ snapshot: DirectSnapshot, allowEmptyVersion: Bool = false) {
+            guard allowEmptyVersion || !snapshot.version.isEmpty else {
+                isAuthoritative = false
+                confirmedVersion = nil
+                return
+            }
+            isAuthoritative = true
+            confirmedVersion = snapshot.version.isEmpty ? nil : snapshot.version
+        }
+
+        /// Invalidates authority (disconnect, background, read failure, or access change) while keeping cached UI visible.
+        public mutating func invalidate() {
+            isAuthoritative = false
+        }
+
+        /// True only when Send, Retry, and Stop may act on this conversation.
+        public func canAct(connected: Bool, busy: Bool, readError: String?, readOnly: Bool) -> Bool {
+            connected && isAuthoritative && !busy && readError == nil && !readOnly
+        }
+    }
+
     /// A navigation choice supersedes any start still waiting for the Mac.
     public struct Selection {
         public init() {}

@@ -585,9 +585,9 @@ final class LeadChatModel {
         return app.macFeatures?.contains(ChatLimits.attachFeature) == true
     }
 
-    /// Whether the Mac supports inline card confirm & dismiss (`chat.cards.v1`) and is currently reachable.
+    /// Whether the Mac supports inline card confirm & dismiss (`chat.cards.v1`) and the shown conversation is live.
     var canActOnCards: Bool {
-        app?.supportsChatCards == true && app?.canRunActions == true
+        app?.supportsChatCards == true && app?.canRunActions == true && !stale
     }
 
     func setDirectDraft(_ text: String, thread: String) {
@@ -1084,9 +1084,9 @@ final class LeadChatModel {
         update(id) { $0.state = .uploading(min(1, fraction)) }
     }
 
-    /// Whether a tap on Send goes out now (the Mac is connected and takes messages in this thread).
+    /// Whether a tap on Send goes out now (the Mac is connected, the thread has an authoritative read, and it accepts messages).
     var canSendNow: Bool {
-        guard let app, app.canRunActions, phase != .notApprover, phase != .unsupported else { return false }
+        guard let app, app.canRunActions, !stale, phase != .notApprover, phase != .unsupported else { return false }
         return chat?.canSend ?? false
     }
 
@@ -1096,6 +1096,7 @@ final class LeadChatModel {
         if !app.canRunActions {
             return draft.isEmpty ? "Offline" : "Offline. Draft not sent."
         }
+        if stale { return nil }
         if let chat, !chat.canSend { return chat.problem ?? "Chat is unavailable." }
         return nil
     }
@@ -1523,7 +1524,7 @@ final class LeadChatModel {
     }
 
     func stopTurn() async {
-        guard let app, let live, !live.done else { return }
+        guard let app, app.canRunActions, !stale, let live, !live.done else { return }
         let scope = bookIdentity, target = thread, turn = live.turn
         do {
             let stopped = try await app.chatFetch(scope: scope) { try await $0.chatStop(thread: target, turn: turn) }
