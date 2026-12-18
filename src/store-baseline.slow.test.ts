@@ -427,6 +427,11 @@ describe("schema v233 baseline & v190..v233 live compatibility", () => {
     }
   });
 
+  test("the packaged engine is built for this same schema", () => {
+    const contract = JSON.parse(readFileSync(new URL("../tui/crates/toolroll-engine/src/schema-contract.json", import.meta.url), "utf8"));
+    expect(contract).toMatchObject({ schemaVersion: BASELINE_SCHEMA_VERSION, baselineShapeSha256: BASELINE_SHAPE_SHA256 });
+  });
+
   test("src/store.ts no longer embeds pre-v190 migration DDL or migrator constants", () => {
     const storeSource = readFileSync(new URL("./store.ts", import.meta.url), "utf8");
     const preV190Ids = [...storeSource.matchAll(/\bV(1[0-8]\d)_[A-Z_]+\b/g)].map(m => m[0]);
