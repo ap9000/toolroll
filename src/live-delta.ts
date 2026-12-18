@@ -98,9 +98,46 @@ function isReadMark(v: unknown): v is ChatReadMark | null {
   return v === null || (isRecord(v) && isStr(v["key"]) && isStr(v["at"]));
 }
 
-function isThreadExtra(v: unknown): v is BrowserThreadExtra {
-  return isRecord(v) && (v["kind"] === "aside" || v["kind"] === "pin" || v["kind"] === "decision")
-    && isStr(v["key"]) && isStr(v["at"]);
+const DECISION_KINDS: ReadonlySet<string> = new Set(["decision", "proposal", "lead_ask", "acp_request"]);
+const DECISION_STATES: ReadonlySet<string> = new Set(["open", "answered", "dismissed", "overtaken"]);
+
+function isThreadSender(v: unknown): boolean {
+  if (!isRecord(v)) return false;
+  switch (v["kind"]) {
+    case "person":
+      return isStr(v["name"]);
+    case "lead":
+      return (v["leadId"] === null || isStr(v["leadId"])) && isStr(v["name"]);
+    case "agent":
+      return isStr(v["provider"]) && (v["model"] === null || isStr(v["model"]));
+    default:
+      return false;
+  }
+}
+
+/** Validate a non-message timeline item (`aside`, `pin`, `decision`) before accepting workspace or live delta data. */
+export function isThreadExtra(v: unknown): v is BrowserThreadExtra {
+  if (!isRecord(v) || !isStr(v["key"]) || !isStr(v["at"])) return false;
+  switch (v["kind"]) {
+    case "aside":
+      return isThreadSender(v["sender"]) && isStr(v["text"]) && (v["replyTo"] === null || isStr(v["replyTo"]));
+    case "pin":
+      return (v["pinKind"] === "status" || v["pinKind"] === "digest")
+        && isThreadSender(v["sender"]) && isStr(v["text"]) && isStr(v["editedAt"])
+        && isInt(v["revision"]) && v["revision"] > 0;
+    case "decision":
+      return isInt(v["anchorId"])
+        && isStr(v["decisionKind"]) && DECISION_KINDS.has(v["decisionKind"])
+        && isStr(v["refId"])
+        && (v["underMessageKey"] === null || isStr(v["underMessageKey"]))
+        && isStr(v["question"])
+        && Array.isArray(v["options"]) && v["options"].every(isStr)
+        && isStr(v["state"]) && DECISION_STATES.has(v["state"])
+        && (v["answeredBy"] === null || isStr(v["answeredBy"]))
+        && (v["href"] === null || (isStr(v["href"]) && v["href"].startsWith("/")));
+    default:
+      return false;
+  }
 }
 
 /** Strictly validate a `delta` field from an SSE `change` event before applying it to client state. */

@@ -1,4 +1,5 @@
 import type { BrowserWorkspace } from "../browser-workspace.js";
+import { isThreadExtra } from "../live-delta.js";
 import { PAGE_WORK_HEADER, PAGE_WORK_VERSION } from "../page-work-contract.js";
 import { keyed } from "./mutation-key.js";
 
@@ -226,11 +227,6 @@ export function isWorkspace(value: unknown): value is BrowserWorkspace {
     && (chat.extras === undefined || (Array.isArray(chat.extras) && chat.extras.every(isThreadExtra)))
     && (chat.previous === undefined || chat.previous === null || (record(chat.previous) && Array.isArray(chat.previous.messages) && chat.previous.messages.every(isMessage)))
     && (chat.failure === undefined || chat.failure === null || typeof chat.failure === "string"));
-}
-
-function isThreadExtra(item: unknown): boolean {
-  return record(item) && (item.kind === "aside" || item.kind === "pin" || item.kind === "decision")
-    && typeof item.key === "string" && typeof item.at === "string";
 }
 
 function isMessage(item: unknown): boolean {

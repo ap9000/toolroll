@@ -15,7 +15,7 @@ import type {
   BrowserWorkspace,
   BrowserWorkView,
 } from "../browser-workspace.js";
-import type { LiveDelta } from "../live-delta.js";
+import { isLiveDelta, type LiveDelta } from "../live-delta.js";
 import { useWorkspace } from "./app.js";
 import { LiveHub, type LiveEventName } from "./live.js";
 import { applyLiveDelta } from "./live-delta.js";
@@ -425,6 +425,31 @@ describe("applyLiveDelta — H6 (zero browser derivation) & M2 (runId/room)", ()
       version: "v2",
       failure: null,
     })).toEqual({ patched: false });
+
+    // Live chat-message extras validation: accept complete aside/pin/decision items and reject incomplete rows.
+    const validAside = { kind: "aside", key: "aside:1", sender: { kind: "person", name: "alex" }, text: "Hold deploy", at: "2026-10-07T12:00:00.000Z", replyTo: null };
+    const validPin = { kind: "pin", key: "pin:1", pinKind: "digest", sender: { kind: "lead", leadId: "tl-1", name: "Ada" }, text: "Daily digest", at: "2026-10-07T12:00:00.000Z", editedAt: "2026-10-07T12:05:00.000Z", revision: 2 };
+    const validDecision = { kind: "decision", key: "anchor:1", anchorId: 1, decisionKind: "lead_ask", refId: "9", underMessageKey: "lm:2", question: "Ship now?", options: ["Ship", "Wait"], state: "open", answeredBy: null, at: "2026-10-07T12:00:00.000Z", href: null };
+    const baseChatDelta = {
+      kind: "chat-message", sessionId: 7, threadId: 1, messages: [reply], messageIds: [1, 2],
+      pendingTurnId: null, version: "v2", failure: null,
+    };
+    expect(isLiveDelta({ ...baseChatDelta, extras: [validAside, validPin, validDecision] })).toBe(true);
+    const malformedExtras: unknown[] = [
+      { kind: "decision", key: "anchor:1", at: "2026-10-07T12:00:00.000Z" },
+      { ...validDecision, options: null },
+      { ...validDecision, state: "unknown" },
+      { ...validDecision, href: "https://evil.example/d/1" },
+      { kind: "aside", key: "aside:1", text: "Hold deploy", at: "2026-10-07T12:00:00.000Z", replyTo: null },
+      { ...validAside, sender: { kind: "bot", name: "x" } },
+      { ...validAside, text: 42 },
+      { kind: "pin", key: "pin:1", at: "2026-10-07T12:00:00.000Z" },
+      { ...validPin, revision: 0 },
+      { ...validPin, sender: { kind: "lead", leadId: null } },
+    ];
+    for (const bad of malformedExtras) {
+      expect(isLiveDelta({ ...baseChatDelta, extras: [bad] }), JSON.stringify(bad)).toBe(false);
+    }
   });
 });
 
