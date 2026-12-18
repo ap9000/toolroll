@@ -23,6 +23,7 @@ import { agentsLiveOf } from "../agents-live.js";
 import type { WorkRows } from "../contracts/engine-api.js";
 import { checkEngineResponse, ENGINE_API_VERSION } from "../contracts/engine-api.js";
 import { isProtectedWork, protectedChanges } from "../approval-policy.js";
+import { releaseCheckScope } from "../scope.js";
 import { createHash } from "node:crypto";
 import { assignmentChecksForRun } from "../assignment.js";
 import { readVerifiedArtifact } from "../evidence.js";
@@ -178,12 +179,13 @@ export function createCompanionReads(deps: CompanionReadDeps): CompanionReadHand
    * declared paths — never from separation-of-duties eligibility. The Mac decides again on every act. */
   function passkeyHintsOf(family: TaskFamily): { protectedWork: boolean; release: boolean; protectedPaths: string[] } {
     const scope = store.getScope(family.current.id);
-    if (family.current.repo === null) return { protectedWork: false, release: scope?.releaseTerms != null, protectedPaths: [] };
+    if (family.current.repo === null) return { protectedWork: false, release: releaseCheckScope(scope), protectedPaths: [] };
     const rules = store.approvalRules(family.current.repo);
     const touches = scope === null ? [] : [...scope.touches];
     return {
       protectedWork: isProtectedWork(rules, touches),
-      release: scope?.releaseTerms != null,
+      // Both release forms: release terms (a branch release) and a release check's purpose (a release from main).
+      release: releaseCheckScope(scope),
       protectedPaths: rules.protectProject ? [] : protectedChanges(rules, touches).slice(0, 5),
     };
   }
