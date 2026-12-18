@@ -6,6 +6,8 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## Unreleased
 
+## 0.9.204 — 2026-12-18
+
 Sign in to the web console with a passkey.
 
 ### New
