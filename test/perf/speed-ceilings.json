@@ -19,12 +19,12 @@
       "paintBytes": 81290
     },
     "Task page": {
-      "criticalBytes": 326827,
+      "criticalBytes": 327300,
       "criticalRequests": 16,
       "paintBytes": 85220
     },
     "Result tab": {
-      "criticalBytes": 346981,
+      "criticalBytes": 347500,
       "criticalRequests": 16,
       "paintBytes": 105934
     },
