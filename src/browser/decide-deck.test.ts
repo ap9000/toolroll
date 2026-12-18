@@ -606,6 +606,39 @@ describe("DecideDeckView component", () => {
     expect(host.querySelector("[data-deck-card]")?.getAttribute("data-deck-card")).toBe("roadmap:RM-2");
   });
 
+  test("a busy Work read (503, Retry-After) is tried again before the deck says it couldn't load", async () => {
+    const busy = () => new Response(JSON.stringify({ error: "Work is unavailable. Try again shortly." }), { status: 503, headers: { "content-type": "application/json", "retry-after": "1" } });
+    const ready = () => new Response(JSON.stringify(makeDeck([samplePlanCard])), { status: 200, headers: { "content-type": "application/json" } });
+    let answers = [busy(), busy(), ready()];
+    const fetcher = vi.fn<typeof fetch>(async () => answers.shift()!);
+    await act(async () => {
+      root.render(createElement(FormToken.Provider, { value: "csrf-p" },
+        createElement(DecideDeckView, { project: null, projectName: "All projects", listHref: "/", fetcher, act: TEST_ACT }),
+      ));
+    });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000); });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(host.textContent).not.toContain("Couldn't load the decision deck");
+    expect(host.textContent).toContain("Add health check endpoint");
+
+    // Busy three times in a row: said plainly, with no fourth read.
+    act(() => root.unmount());
+    root = createRoot(host);
+    answers = [busy(), busy(), busy(), ready()];
+    fetcher.mockClear();
+    await act(async () => {
+      root.render(createElement(FormToken.Provider, { value: "csrf-p" },
+        createElement(DecideDeckView, { project: null, projectName: "All projects", listHref: "/", fetcher, act: TEST_ACT }),
+      ));
+    });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+    expect(host.textContent).toContain("Couldn't load the decision deck");
+  });
+
   test("truncated deck displays 'N of total' and continues paging via cursor", async () => {
     const page1Cards = [
       { ...sampleRoadmapCard, id: "task:t-1", title: "Card 1" },

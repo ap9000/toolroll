@@ -782,11 +782,19 @@ export function DecideDeckView({ project, projectName, listHref, act, initialDec
   const loadDeck = useCallback(async (quiet = false) => {
     if (!quiet) { setLoading(true); setLoadError(null); }
     try {
-      const res = await fetchImpl(deckUrl(null), {
+      const read = () => fetchImpl(deckUrl(null), {
         credentials: "same-origin",
         headers: { accept: "application/json" },
         signal: AbortSignal.timeout(timeoutMs),
       });
+      let res = await read();
+      // Work busy (it changed while being read): the server says when to try again. Try twice more before saying so.
+      for (let retry = 0; retry < 2 && res.status === 503 && aliveRef.current; retry++) {
+        const after = Number(res.headers.get("retry-after"));
+        await new Promise(done => setTimeout(done, Math.min(Number.isFinite(after) && after > 0 ? after * 1000 : 1000, 2000)));
+        if (!aliveRef.current) return;
+        res = await read();
+      }
       if (!aliveRef.current) return;
       if (!res.ok) {
         if (!quiet) setLoadError("Couldn't load the decision deck. Reload to try again.");
