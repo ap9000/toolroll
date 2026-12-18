@@ -45,23 +45,27 @@ export function simulatedPasskey(name = `cred-${randomUUID()}`): SimulatedPasske
   return { credentialId: Buffer.from(name, "utf8").toString("base64url"), privateKey, x: Buffer.from(jwk.x, "base64url"), y: Buffer.from(jwk.y, "base64url") };
 }
 
+/** Where a simulated passkey lives: the phone's approval address unless a suite says another. */
+const APPROVAL_ADDRESS = { rpId: PASSKEY_RP_ID, origin: PASSKEY_ORIGIN };
+
 /** A `none`-attestation registration for `challenge` (UP, UV, BE, BS, AT; sign count 0). */
-export function registrationPayload(key: SimulatedPasskey, challenge: string): { credentialId: string; clientDataJSON: string; attestationObject: string } {
-  const rpHash = createHash("sha256").update(PASSKEY_RP_ID).digest();
+export function registrationPayload(key: SimulatedPasskey, challenge: string, at = APPROVAL_ADDRESS): { credentialId: string; clientDataJSON: string; attestationObject: string } {
+  const rpHash = createHash("sha256").update(at.rpId).digest();
   const credId = Buffer.from(key.credentialId, "base64url");
   const credLen = Buffer.alloc(2);
   credLen.writeUInt16BE(credId.length, 0);
   const cose = new Map<number, number | Buffer>([[1, 2], [3, -7], [-1, 1], [-2, key.x], [-3, key.y]]);
   const authData = Buffer.concat([rpHash, Buffer.from([0x01 | 0x04 | 0x08 | 0x10 | 0x40]), Buffer.alloc(4), Buffer.alloc(16), credLen, credId, encodeCbor(cose)]);
   const attestation = encodeCbor(new Map<string, string | Buffer | Map<string, never>>([["fmt", "none"], ["attStmt", new Map<string, never>()], ["authData", authData]]));
-  const clientDataJSON = Buffer.from(JSON.stringify({ type: "webauthn.create", challenge, origin: PASSKEY_ORIGIN }), "utf8").toString("base64url");
+  const clientDataJSON = Buffer.from(JSON.stringify({ type: "webauthn.create", challenge, origin: at.origin }), "utf8").toString("base64url");
   return { credentialId: key.credentialId, clientDataJSON, attestationObject: attestation.toString("base64url") };
 }
 
 /** An assertion over `challenge` by `key` for `userHandle` (UP, UV, BE, BS; sign count 0, as Apple's synced passkeys). */
-export function assertionPayload(key: SimulatedPasskey, challenge: string, userHandle: Buffer, verified = true): WebAuthnAssertionPayload {
-  const authData = Buffer.concat([createHash("sha256").update(PASSKEY_RP_ID).digest(), Buffer.from([0x01 | (verified ? 0x04 : 0) | 0x08 | 0x10]), Buffer.alloc(4)]);
-  const clientRaw = Buffer.from(JSON.stringify({ type: "webauthn.get", challenge, origin: PASSKEY_ORIGIN }), "utf8");
+export function assertionPayload(key: SimulatedPasskey, challenge: string, userHandle: Buffer, verified = true, at = APPROVAL_ADDRESS, signCount = 0): WebAuthnAssertionPayload {
+  const count = Buffer.alloc(4); count.writeUInt32BE(signCount, 0);
+  const authData = Buffer.concat([createHash("sha256").update(at.rpId).digest(), Buffer.from([0x01 | (verified ? 0x04 : 0) | 0x08 | 0x10]), count]);
+  const clientRaw = Buffer.from(JSON.stringify({ type: "webauthn.get", challenge, origin: at.origin }), "utf8");
   const signature = cryptoSign("sha256", Buffer.concat([authData, createHash("sha256").update(clientRaw).digest()]), key.privateKey);
   return { credentialId: key.credentialId, clientDataJSON: clientRaw.toString("base64url"), authenticatorData: authData.toString("base64url"),
     signature: signature.toString("base64url"), userHandle: userHandle.toString("base64url") };

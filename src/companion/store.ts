@@ -64,9 +64,11 @@ const UNSAFE_DEVICE_NAME = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u061c\u200b-
 const MAX_DEVICE_NAME = 48;
 
 export function sanitizeDeviceName(raw: unknown): string {
-  if (typeof raw !== "string") return "iPhone";
-  const cleaned = [...raw.replace(UNSAFE_DEVICE_NAME, "").trim()].slice(0, MAX_DEVICE_NAME).join("").trim();
-  return cleaned.length > 0 ? cleaned : "iPhone";
+  return (typeof raw === "string" ? cleanDeviceName(raw) : "") || "iPhone";
+}
+/** A name a person typed, safe to show: empty when nothing is left of it. */
+export function cleanDeviceName(raw: string): string {
+  return [...raw.replace(UNSAFE_DEVICE_NAME, "").trim()].slice(0, MAX_DEVICE_NAME).join("").trim();
 }
 
 export function loadOrCreateCompanionHostKeys(db: CompanionDb, now = new Date()): CompanionHostKeys {

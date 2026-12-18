@@ -45,6 +45,8 @@ const COOKIE_ONLY_POSTS = [
   'term.agent-sign-in', 'term.agent-install', 'engine.agents-check',
   // Passwordless: an operator's switch, from a browser (on proves a typed password in the handler; off is one click).
   'settings.passwordless-send', 'settings.phone-access', 'settings.phone-pair', 'settings.phone-remove', 'settings.phone-terminal', 'settings.phone-approvals', 'settings.phone-passkey-enable', 'settings.phone-passkey-revoke', 'settings.phone-passkey-window',
+  // A person's own sign-in passkeys, from their own browser (adding and removing take a password typed now in the handler).
+  'settings.passkeys-options', 'settings.passkeys-add', 'settings.passkeys-rename', 'settings.passkeys-remove',
   // Easy-start C5: turning local mode off, an operator's step-up from a full browser session.
   'settings.local-mode-off',
   // Solo or team: "It's just me", an operator's credential act from a full browser session.

@@ -6,6 +6,18 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## Unreleased
 
+Sign in to the web console with a passkey.
+
+### New
+- Sign in with Face ID, Touch ID or your password manager: add a passkey in Settings → People and sign-in → Passkeys,
+  then use "Sign in with a passkey" or the Username field's suggestion. It needs your https address; passwords still work.
+
+### Changed
+- Settings → Sessions says when a browser signed in with a passkey. Removing the passkey signs those browsers out.
+
+### Fixed
+- The sign-in page's footer is in the app's font.
+
 ## 0.9.203 — 2026-12-18
 
 Releases can be approved from your iPhone again.

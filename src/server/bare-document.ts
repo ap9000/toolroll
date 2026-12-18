@@ -88,10 +88,11 @@ ${options.foot ? html`<p class="k-out-f">${options.foot}</p>` : ""}</div>`;
 /** Convenience wrapper for chromeless out-of-shell pages inside `bareDocument`. */
 export function bareOutPage(
   title: string,
-  options: { brand?: Html; brandHref?: string; title: string; sub?: HtmlValue; note?: HtmlValue; body?: HtmlValue; foot?: HtmlValue },
+  options: { brand?: Html; brandHref?: string; title: string; sub?: HtmlValue; note?: HtmlValue; body?: HtmlValue; foot?: HtmlValue; live?: { nonce: string; script: string } },
 ): Html {
   return bareDocument({
     title,
+    ...(options.live === undefined ? {} : { live: options.live }),
     body: outPage({
       brand: options.brand ?? BRAND_HTML,
       ...(options.brandHref === undefined ? {} : { brandHref: options.brandHref }),

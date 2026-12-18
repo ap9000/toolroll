@@ -21,7 +21,7 @@ const PART_OF = new Map<string, LazyPart>([
   ...["settings-home", "settings-area", "settings-spend", "settings-mode", "settings-mode-confirm",
     "settings-control", "settings-models", "settings-tools", "settings-project", "settings-project-picker",
     "settings-approval", "settings-updates", "settings-knowledge", "settings-learning", "settings-lead",
-    "settings-chat-app", "settings-chat-approval", "settings-skills", "settings-phone", "settings-sessions",
+    "settings-chat-app", "settings-chat-approval", "settings-skills", "settings-phone", "settings-passkeys", "settings-sessions",
     "people", "caps"].map(kind => [kind, "settings"] as const),
   ...["flows-list", "flow-import", "new-flow", "gallery-use", "kit",
     "subagents", "subagent", "recipe-run", "recipe-editor", "recipe-preview"].map(kind => [kind, "flows"] as const),

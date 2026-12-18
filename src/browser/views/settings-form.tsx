@@ -247,6 +247,7 @@ function SettingsFieldView({ field }: { field: SettingsFieldSpec }): React.React
           id={field.id}
           name={field.name}
           type={field.type ?? "text"}
+          maxLength={field.maxLength}
           defaultValue={field.value}
           placeholder={field.placeholder}
           required={field.required}

@@ -13,6 +13,7 @@
 import { randomBytes } from "node:crypto";
 import { ChatCore } from "./chat-core.js";
 import { retireCompanionOnRestore } from "./companion/store.js";
+import { retireLoginPasskeysOnRestore } from "./web-login-passkeys.js";
 import { cancelPhoneWork, PHONE_RESTORED } from "./companion/chat-origin.js";
 import { retireUnsentAttachments } from "./companion/attachments.js";
 import { CHAT_PROVIDERS } from "./contracts/chat-tables.js";
@@ -189,6 +190,7 @@ export function retireRestoredAuthority(
   // 9b. ADR 0001: Unconditionally retire all companion paired devices (including device_psk),
   //     push tokens, passkey registrations, pending challenges, idempotency rows, phone chat origins and uploads.
   retireCompanionOnRestore(store.handle);
+  retireLoginPasskeysOnRestore(store);
 
   // 10. Strict postcondition verification before commit.
   const afterIdentity = store.workspaceIdentity();

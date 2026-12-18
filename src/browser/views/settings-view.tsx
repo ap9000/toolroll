@@ -1,6 +1,7 @@
 import React from "react";
 import { SettingsNavContext } from "../ui/kit/index.js";
 import { PeopleView, SessionsView } from "./people-view.js";
+import { PasskeysView } from "./passkeys-view.js";
 import { SettingsHomeView } from "./settings-home-view.js";
 import { SpendView } from "./spend-view.js";
 import {
@@ -114,6 +115,8 @@ function settingsPage(view: Exclude<SettingsBrowserView, { kind: "settings-home"
       return <SkillsPageView state={view} />;
     case "settings-phone":
       return <PhonePageView data={view.data} said={view.said} problem={view.problem} />;
+    case "settings-passkeys":
+      return <PasskeysView data={view.data} said={view.said} problem={view.problem} />;
     case "settings-sessions":
       return <SessionsView data={view.data} said={view.said} problem={view.problem} />;
     case "people":

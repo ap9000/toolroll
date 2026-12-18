@@ -14,6 +14,7 @@ import {
 } from "../settings-data.js";
 import { bareOutPage } from "./bare-document.js";
 import type { LoginHelp } from "./login-help.js";
+import { PASSKEY_LOGIN_SCRIPT } from "./passkey-login-script.js";
 
 function btn(label: string, options: { variant?: "primary" | "tinted" | "ghost"; href?: string; type?: "button" | "submit"; className?: string } = {}): Html {
   const cls = `k-btn k-btn-${options.variant ?? "tinted"}${options.className ? ` ${options.className}` : ""}`;
@@ -122,6 +123,8 @@ export function loginPage(
   returnTo = "/",
   sso: { label: string; operatorsOnly: boolean } | null = null,
   help: LoginHelp = { kind: "password", savedAt: null },
+  /** Offer a passkey: the page carries its one script under this nonce. Hidden until the script finds the browser able. */
+  passkeyNonce: string | null = null,
 ): Html {
   const form = postForm(
     "/login",
@@ -130,22 +133,29 @@ export function loginPage(
         id: "login-name",
         label: "Username",
         name: "name",
-        attrs: { autocomplete: "username", autocapitalize: "none", spellcheck: "false", required: true, ...(sso === null ? { autofocus: true } : {}) },
+        attrs: { autocomplete: passkeyNonce === null ? "username" : "username webauthn", autocapitalize: "none", spellcheck: "false", required: true, ...(sso === null ? { autofocus: true } : {}) },
       }),
       outField({ id: "login-password", label: "Password", name: "token", type: "password", attrs: { autocomplete: "current-password" } }),
       btn("Sign in", { variant: sso === null ? "primary" : "tinted", type: "submit", className: "k-wide" }),
     ]),
     { signedOut: true, returnTo: returnTo === "/" ? null : returnTo, attrs: { class: "k-form" } },
   );
+  const passkey = passkeyNonce === null ? "" : html`<div data-passkey-login hidden>${postForm("/login/passkey", joinHtml([
+    ...["credentialId", "clientDataJSON", "authenticatorData", "signature", "userHandle"].map(name => html`<input type="hidden" name="${name}">`),
+    btn("Sign in with a passkey", { variant: "tinted", type: "submit", className: "k-wide" }),
+    html`<p class="k-hint" role="status" data-passkey-said></p>`,
+  ]), { signedOut: true, returnTo: returnTo === "/" ? null : returnTo, attrs: { class: "k-form" } })}</div>`;
   const body =
     sso === null
-      ? joinHtml([problem === null ? "" : html`<div class="k-refusal">${notice(problem)}</div>`, form])
+      ? joinHtml([problem === null ? "" : html`<div class="k-refusal">${notice(problem)}</div>`, form, passkey])
       : joinHtml([
           problem === null ? "" : html`<div class="k-refusal">${notice(problem)}</div>`,
           btn(`Sign in with ${sso.label}`, { variant: "primary", href: `/login/sso${returnTo === "/" ? "" : `?return=${encodeURIComponent(returnTo)}`}`, className: "k-wide" }),
+          passkey,
           disclose(sso.operatorsOnly ? "Instance operators: use a password" : "Use a password", form),
         ]);
   return bareOutPage("Sign in · Toolroll", {
+    ...(passkeyNonce === null ? {} : { live: { nonce: passkeyNonce, script: PASSKEY_LOGIN_SCRIPT } }),
     brandHref: "/login",
     title: "Sign in",
     body,

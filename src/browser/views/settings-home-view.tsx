@@ -943,6 +943,7 @@ function AccessGroupView({ facts, flags }: { facts: SettingsFacts; flags: Record
           title="Sessions and tokens"
           status={`${plural(facts.access.sessions, "session", "sessions")} signed in · ${plural(facts.access.tokens, "API token", "API tokens")}`}
         />
+        <SettingsNavLink href="/settings/passkeys" icon="shield" title="Passkeys" status="Your passkeys for signing in" />
         {facts.approver ? <SettingsNavLink href="/settings/phone" icon="monitor" title="Phone" status="Pair, rename or remove an iPhone" /> : null}
         {facts.operator && (advancedOn(facts) || facts.sso !== null) ? (
           <SettingsNavLink

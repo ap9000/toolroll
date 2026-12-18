@@ -140,6 +140,7 @@ function renderView(
 
     // SettingsBrowserView (22)
     case "people":
+    case "settings-passkeys":
     case "settings-sessions":
     case "caps":
     case "settings-home":

@@ -35,6 +35,7 @@ import { KEY_FILL_SCRIPT } from "./mutation-key.js";
 import { LOCAL_OWNER_LAPSED } from "../local-owner.js";
 import { withFormToken } from "./request-context.js";
 import { loginHelpOf } from "./login-help.js";
+import { PASSKEY_REFUSED } from "./passkey-sign-in.js";
 import type { ApiTokenRow, Store, WebSessionRow } from "../store.js";
 import { FULL_SESSION,SESSION_COOKIE,SIGN_IN_LINK_PATH,type SsoIntent } from "./session.js";
 import { admitLink, saveLinkSession, spendLink } from "./link-redemption.js";
@@ -63,7 +64,8 @@ export function sameVisitCheck(authTime: number | null, startedAt: number, now: 
   if (at < Math.floor(startedAt / 1000) * 1000 || at > now + AUTH_TIME_SKEW_MS) return null;
   return Math.min(Math.max(at, startedAt), now);
 }
-export function createPeopleHandlers(runtime: ServerRuntime) {
+/** `passkeyAddress`: where this request may sign in with a passkey, or null (passkey-sign-in.ts). */
+export function createPeopleHandlers(runtime: ServerRuntime, passkeyAddress: (request: IncomingMessage) => unknown = () => null) {
   const { joinBySource, ssoOffer, ssoVisits, ssoSettings, options, clock, ssoHandoffs, managedRepos, store, visible, admissionList, sendScreen, chromeFor, restricted, sessions, consoleProjects, authenticateCredential, bustBadge, projectOf, fromThisComputer, recordSignIn, passwordAllowed, arrival, cookieSecure, consoleOrigin, providerKnown, joinSourceOf, signInBudget, signInActor, minutesWords, browserKeys } = runtime;
 
   // v101: Settings → Sessions & tokens: where you're signed in, and your API tokens. An instance operator can see everyone's.
@@ -351,7 +353,9 @@ export function createPeopleHandlers(runtime: ServerRuntime) {
       response.setHeader("Referrer-Policy", "same-origin");
       return page(response, 200, signupPage(null, runtime.setupAttemptsLeft));
     }
-    return page(response, 200, loginWith(store, fromThisComputer(ctx.request), null, loginReturn(url.searchParams.get("return")), ssoOffer()));
+    const returnTo = loginReturn(url.searchParams.get("return"));
+    const problem = url.searchParams.get("passkey") === "refused" ? PASSKEY_REFUSED : null;
+    return signInScreen(ctx.request, response, 200, problem, returnTo);
   }
 
   // The one-time link `up` opens (onboarding): it signs the browser on this computer in and lands on Chat. Spent on
@@ -567,12 +571,12 @@ export function createPeopleHandlers(runtime: ServerRuntime) {
         response.setHeader("Retry-After", String(Math.ceil(locked / 1000)));
         const msg = `Too many wrong passwords. Try again in ${minutesWords(locked)}.`;
         if (terminalJson) return respond(response, 429, "application/json; charset=utf-8", JSON.stringify({ error: msg }));
-        return page(response, 429, loginWith(store, fromThisComputer(ctx.request), msg, returnTo));
+        return signInScreen(ctx.request, response, 429, msg, returnTo);
       }
       signInBudget.failed(source, at);
       recordSignIn(signInActor(name), "sign-in refused", "wrong password");
       if (terminalJson) return respond(response, 403, "application/json; charset=utf-8", JSON.stringify({ error: "wrong username or password" }));
-      return page(response, 403, loginWith(store, fromThisComputer(ctx.request), "wrong username or password", returnTo, ssoOffer()));
+      return signInScreen(ctx.request, response, 403, "wrong username or password", returnTo);
     }
     if (!passwordAllowed(name as string)) {
       recordSignIn(name as string, "sign-in refused", "provider only");
@@ -980,6 +984,14 @@ export function createPeopleHandlers(runtime: ServerRuntime) {
     "edge.password-set-page": passwordSetForm,
     "edge.password-set": passwordSetSend,
   });
+  /** The sign-in page, offering a passkey where this request could use one: then it is the one signed-out page with a
+   * script, which may fetch from this console only (the passkey's challenge). */
+  function signInScreen(request: IncomingMessage, response: ServerResponse, status: number, problem: string | null, returnTo: string): void {
+    const here = fromThisComputer(request);
+    if (passkeyAddress(request) === null) return page(response, status, loginWith(store, here, problem, returnTo, ssoOffer()));
+    const nonce = randomBytes(16).toString("base64");
+    return page(response, status, loginPage(problem, returnTo, ssoOffer(), loginHelpOf(store, { here }), nonce), nonce, true);
+  }
   return { registrations, takeJoinAttempt, ssoCallback, readAccessForm };
 }
 
@@ -1022,7 +1034,7 @@ export function credentialsViewData(view: {
     others: sessions.filter(one => !one.here && one.account === view.who).length,
     sessions: sessions.map(one => ({
       idHash: one.idHash, idShort: one.idHash.slice(0, 12), account: one.account, here: one.here, device: deviceWords(one.agent),
-      sub: `${one.ssoAt === null ? "Password" : "Identity provider"} · ${one.address ?? "unknown address"} · signed in ${ago(one.createdAt)}`,
+      sub: `${one.loginPasskey != null ? "Passkey" : one.ssoAt === null ? "Password" : "Identity provider"} · ${one.address ?? "unknown address"} · signed in ${ago(one.createdAt)}`,
       when: `Active ${ago(one.lastSeen)}`,
     })),
     tokens: view.tokens.filter(one => tokenLive(one, view.now)).map(one => ({
