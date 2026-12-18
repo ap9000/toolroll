@@ -253,8 +253,11 @@ describe("applyLiveDelta — H6 (zero browser derivation) & M2 (runId/room)", ()
         tasks: [{ taskId: "t-1", rootId: "t-1", repo: "/repo/demo", project: "demo", state, updatedAt: "2026-10-07T12:00:00.000Z" }],
       }, { room: "workspace", at: "v1:2" })).toEqual({ patched: false });
     }
-    // Off-project task-state on a project-scoped Work view (and not in crew/catchUp) is a provable 0-read no-op.
-    const scoped = makeWorkWorkspace({ project: "/repo/demo", projectName: "demo" });
+    // Off-project task-state on a project-scoped Work view (with matching project-scoped needsYou and not in crew/catchUp) is a provable 0-read no-op.
+    const scoped = makeWorkWorkspace(
+      { project: "/repo/demo", projectName: "demo" },
+      { needsYou: { scope: "/repo/demo", count: 1, saturated: false, label: "Needs you", href: "/?project=%2Frepo%2Fdemo&view=needs-you" } },
+    );
     const offProject = applyLiveDelta(scoped, {
       kind: "task-state",
       tasks: [{ taskId: "t-other", rootId: "t-other", repo: "/repo/other", project: "other", state: "cancelled", updatedAt: "2026-10-07T12:00:00.000Z" }],
@@ -269,6 +272,11 @@ describe("applyLiveDelta — H6 (zero browser derivation) & M2 (runId/room)", ()
       kind: "task-state",
       tasks: [{ taskId: "t-1", rootId: "t-1", repo: "/repo/demo", project: "demo", state: "cancelled", updatedAt: "2026-10-07T12:00:00.000Z" }],
     }, { room: "workspace", at: "v1:2" })).toEqual({ patched: false });
+    // Project-scoped Work with a global `needsYou` badge (`scope: null`) also resyncs on off-project task-state.
+    expect(applyLiveDelta({ ...scoped, needsYou: { count: 1, saturated: false, scope: null, label: "1 needs you", href: "/?view=needs-you" } }, {
+      kind: "task-state",
+      tasks: [{ taskId: "t-other", rootId: "t-other", repo: "/repo/other", project: "other", state: "cancelled", updatedAt: "2026-10-07T12:00:00.000Z" }],
+    }, { room: "workspace", at: "v1:2" })).toEqual({ patched: false });
   });
 
   test("H6: task-state touching crew, catchUp, focus, or Chat home resyncs rather than inventing state", () => {
@@ -279,10 +287,10 @@ describe("applyLiveDelta — H6 (zero browser derivation) & M2 (runId/room)", ()
       tasks: [{ taskId: "t-run", rootId: "t-run", repo: "/repo/demo", project: "demo", state: "done", updatedAt: "2026-10-07T12:00:00.000Z" }],
     }, { room: "workspace", at: "v1:2" })).toEqual({ patched: false });
 
-    // Off-crew, off-task pure cancellation on Result/Task is a provable no-op.
+    // Off-crew, off-task already-archived task on non-truncated Result/Task is a provable no-op.
     const offTask = applyLiveDelta(taskWs, {
       kind: "task-state",
-      tasks: [{ taskId: "t-unrelated", rootId: "t-unrelated", repo: "/repo/other", project: "other", state: "cancelled", updatedAt: "2026-10-07T12:00:00.000Z" }],
+      tasks: [{ taskId: "t-unrelated", rootId: "t-unrelated", repo: "/repo/other", project: "other", state: "cancelled", archived: true, updatedAt: "2026-10-07T12:00:00.000Z" }],
     }, { room: "workspace", at: "v1:2" });
     expect(offTask.patched).toBe(true);
     if (offTask.patched) {
@@ -290,16 +298,23 @@ describe("applyLiveDelta — H6 (zero browser derivation) & M2 (runId/room)", ()
       expect(offTask.workspace.liveRevision).toBe("v1:2");
     }
 
+    // N6: Non-archived off-crew cancellation on Task fails closed to resync (whether Crew is truncated or not, since
+    // cancelling an unshown completed or truncated-list task moves it into Crew).
+    expect(applyLiveDelta(taskWs, {
+      kind: "task-state",
+      tasks: [{ taskId: "t-unrelated", rootId: "t-unrelated", repo: "/repo/other", project: "other", state: "cancelled", updatedAt: "2026-10-07T12:00:00.000Z" }],
+    }, { room: "workspace", at: "v1:2" })).toEqual({ patched: false });
+
     // Main Chat with `workspace.home` counts/catchUp -> resync on any task-state.
     const chatWithHome = makeChatWorkspace(null, {
       home: { agents: [], counts: [], planUse: [], catchUp: [], allHref: "/" },
     });
     expect(applyLiveDelta(chatWithHome, {
       kind: "task-state",
-      tasks: [{ taskId: "t-unrelated", rootId: "t-unrelated", repo: "/repo/other", project: "other", state: "cancelled", updatedAt: "2026-10-07T12:00:00.000Z" }],
+      tasks: [{ taskId: "t-unrelated", rootId: "t-unrelated", repo: "/repo/other", project: "other", state: "cancelled", archived: true, updatedAt: "2026-10-07T12:00:00.000Z" }],
     }, { room: "workspace", at: "v1:2" })).toEqual({ patched: false });
 
-    // N6: Task page with truncated Crew (40 of 41 tasks) MUST resync on off-crew cancellation because reordering can pull #41 to position 0.
+    // N6: Task page with truncated Crew (40 of 41 tasks) MUST resync on off-crew task-state.
     const truncatedTaskWs = makeTaskWorkspace({}, { crewTruncated: true });
     expect(applyLiveDelta(truncatedTaskWs, {
       kind: "task-state",
@@ -309,11 +324,11 @@ describe("applyLiveDelta — H6 (zero browser derivation) & M2 (runId/room)", ()
     // N6: Global `needsYou` badge (`scope: null`) or unplaced task (`repo: null`) also fails closed to resync.
     expect(applyLiveDelta(makeTaskWorkspace({}, { needsYou: { count: 2, saturated: false, scope: null, label: "2 need you", href: "/?view=needs-you" } }), {
       kind: "task-state",
-      tasks: [{ taskId: "t-unrelated", rootId: "t-unrelated", repo: "/repo/other", project: "other", state: "cancelled", updatedAt: "2026-10-07T12:00:00.000Z" }],
+      tasks: [{ taskId: "t-unrelated", rootId: "t-unrelated", repo: "/repo/other", project: "other", state: "cancelled", archived: true, updatedAt: "2026-10-07T12:00:00.000Z" }],
     }, { room: "workspace", at: "v1:2" })).toEqual({ patched: false });
     expect(applyLiveDelta(taskWs, {
       kind: "task-state",
-      tasks: [{ taskId: "t-unplaced", rootId: "t-unplaced", repo: null, project: null, state: "cancelled", updatedAt: "2026-10-07T12:00:00.000Z" }],
+      tasks: [{ taskId: "t-unplaced", rootId: "t-unplaced", repo: null, project: null, state: "cancelled", archived: true, updatedAt: "2026-10-07T12:00:00.000Z" }],
     }, { room: "workspace", at: "v1:2" })).toEqual({ patched: false });
   });
 

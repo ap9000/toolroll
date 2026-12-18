@@ -558,10 +558,11 @@ type StepPageResult = {
 async function deliverAndVerifyStep(
   pages: LivePage[],
   label: string,
-  write: () => void,
+  write: () => void | Promise<void>,
 ): Promise<{ serverStatements: number; serverProjections: number; byPage: Record<string, StepPageResult> }> {
   const change = newTally();
-  withTally(change, write);
+  const maybe = withTally(change, write);
+  if (maybe instanceof Promise) await maybe;
   const own = { statements: change.statements, projections: projectionTotal(change) };
   await quiet(pages.map(p => p.stream), change);
   const heard = Object.fromEntries(pages.map(page => [page.name, [...page.stream.frames]]));
@@ -681,8 +682,9 @@ async function deliverAndVerifyStep(
 /**
  * What live-room changes cost across representative workloads (M4):
  * 1. Task cancellation (`world.probeTask`) — Work & Chat honestly re-read (H6), Result stays at 0 re-reads.
- * 2. Chat write (`alex`'s main lead thread) — 0 full workspace re-reads across all 3 pages, plus the real
- *    `GET /engine/chat/thread/<key>?limit=20` browser effect measured honestly.
+ * 2. Chat write (`alex`'s main lead thread) + follow-up read receipt (`POST /engine/chat/thread/<key>/read`, N7) —
+ *    0 full workspace re-reads across all 3 pages, plus the real `GET /engine/chat/thread/<key>?limit=20` and read
+ *    receipt browser effects measured honestly.
  * 3. Active Result live build update (`task-now`) — 0 full workspace re-reads across Work, Active Result & Chat.
  * 4. Mixed burst (task cancellation + live build activity + chat message) — server detects mixed categories (H5)
  *    and fails closed cleanly to resync; every page converges to exact equality with a fresh authorized read.
@@ -746,6 +748,36 @@ async function liveChange(opened: Record<string, BrowserWorkspace>): Promise<voi
     gate("Live change · chat write · Chat · thread window", "bytes", "bytes", chatWin.threadWindowBytes);
     gate("Live change · chat write · Chat · thread window", "SQL statements", "count", chatWin.threadWindowStatements);
     gate("Live change · chat write · Chat · thread window", "projection calls", "count", chatWin.threadWindowProjections);
+
+    // ---- Scenario 2b (N7): visible full-page Chat's follow-up read receipt (`lead-chat.tsx:418-426`, 1.5 s after message) ----
+    const chatAfterMsg = pages.find(p => p.name === "Chat")!.ws;
+    const newestChatMsg = chatAfterMsg.conversation!.messages.at(-1)!;
+    const readThreadKey = chatAfterMsg.conversation!.threadKey!;
+    let readPost!: Answer;
+    const s2Read = await deliverAndVerifyStep(pages, "chat-read", async () => {
+      readPost = await send(`/engine/chat/thread/${encodeURIComponent(readThreadKey)}/read`, {
+        cookie: cookies["alex"]!,
+        accept: "application/json",
+        "content-type": "application/json",
+        "x-csrf-token": chatAfterMsg.csrf,
+        origin: `http://127.0.0.1:${port}`,
+      }, "POST", JSON.stringify({ key: `lm:${newestChatMsg.id}`, at: newestChatMsg.createdAt }));
+      expect(readPost.status, "Chat read receipt POST").toBe(200);
+    });
+    const s2ReadRereads = pages.reduce((n, p) => n + (s2Read.byPage[p.name]!.reread ? 1 : 0), 0);
+    expect(s2ReadRereads, "Chat read receipt needs 0 full workspace re-reads across Work, Result and Chat (N7)").toBe(0);
+    expect(s2Read.byPage["Chat"]!.threadWindowBytes, "Chat read receipt does not re-fetch thread window").toBe(0);
+    expect(s2Read.byPage["Chat"]!.seenDeltas.some(d => d.room === "chat" && d.delta.kind === "chat-read"),
+      "Chat receives narrow chat-read delta (N7)").toBe(true);
+    for (const page of pages) {
+      expect(s2Read.byPage[page.name]!.seenDeltas.some(d => d.delta.kind === "resync"),
+        `${page.name} never resyncs on Chat read receipt (N7)`).toBe(false);
+    }
+    const s2ReadSseBytes = pages.reduce((sum, p) => sum + s2Read.byPage[p.name]!.frames.reduce((s, f) => s + f.bytes, 0), 0);
+    gate("Live change · chat write · Chat · read receipt", "bytes", "bytes", wireBytes(readPost.body) + s2ReadSseBytes);
+    gate("Live change · chat write · Chat · read receipt", "SQL statements", "count", readPost.tally.statements + s2Read.serverStatements);
+    gate("Live change · chat write · Chat · read receipt", "projection calls", "count", projectionTotal(readPost.tally) + s2Read.serverProjections);
+    gate("Live change · chat write · Chat · read receipt", "full re-reads", "count", s2ReadRereads);
   } finally {
     for (const page of pages) page.stream.close();
   }

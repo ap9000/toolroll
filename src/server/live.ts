@@ -244,26 +244,45 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
   // The reader's workspace: one shared room whose delta wave is computed ONCE per tick and filtered per viewer right
   // before delivery (after `viewer.valid()` succeeds), so no viewer ever receives a delta outside their live access.
   const deltaTracker = new WorkspaceDeltaTracker(store);
+  let lastReadClockMs: number | null = null;
+  let lastWorkspaceClockMs: number | null = null;
   const splitWorkspaceFp = (raw: string | null): { rev: string | null; exp: string } => {
     if (raw === null) return { rev: null, exp: "" };
     const cut = raw.lastIndexOf(":");
     return cut <= 0 ? { rev: raw, exp: "" } : { rev: raw.slice(0, cut), exp: raw.slice(cut + 1) };
   };
   const workspaceRooms = createLiveRooms<"workspace", WorkspaceViewer, { wave: WorkspaceWave; scopes: Map<string, string | null>; access: Map<string, boolean> }>(
-    () => `${live.workspaceRevision.current()}:${live.workspaceRevision.expiresAt(clock())}`,
+    () => {
+      const now = clock();
+      lastReadClockMs = now.getTime();
+      return `${live.workspaceRevision.current()}:${live.workspaceRevision.expiresAt(now)}`;
+    },
     null,
     {
       bus: live.bus,
       minIntervalMs: WORKSPACE_SETTLE_MS,
-      onEmpty: () => { deltaTracker.reset(); },
+      onEmpty: () => {
+        deltaTracker.reset();
+        lastReadClockMs = null;
+        lastWorkspaceClockMs = null;
+      },
       prepareWave: ({ fingerprint, previous, revision }) => {
-        const now = clock();
+        const nowMs = lastReadClockMs ?? clock().getTime();
+        const now = new Date(nowMs);
+        const prevNowMs = lastWorkspaceClockMs;
+        lastWorkspaceClockMs = nowMs;
         const prev = splitWorkspaceFp(previous);
         const next = splitWorkspaceFp(fingerprint);
         const prevExp = prev.exp === "" ? NaN : Number(prev.exp);
         // N5: a crossed expiry boundary requires recovery even when a write also advanced the revision.
-        const expiryCrossed = (prev.rev !== null && prev.rev === next.rev && prev.exp !== next.exp)
-          || (Number.isFinite(prevExp) && now.getTime() >= prevExp);
+        // An inclusive validator boundary already at equality when `previous` was read (e.g. runner liveness)
+        // only crosses once the clock moves strictly past it; any future boundary crosses at `nowMs >= prevExp`.
+        const boundaryCrossed = Number.isFinite(prevExp) && (
+          prevNowMs !== null && prevNowMs >= prevExp
+            ? (nowMs > prevExp || nowMs < prevNowMs)
+            : (nowMs >= prevExp || (prevNowMs !== null && nowMs < prevNowMs))
+        );
+        const expiryCrossed = (prev.rev !== null && prev.rev === next.rev && prev.exp !== next.exp) || boundaryCrossed;
         return { wave: deltaTracker.advance(revision ?? next.rev, expiryCrossed, now), scopes: new Map(), access: new Map() };
       },
       viewerFrame: ({ viewer, fingerprint, previous, revision, cursor, initial, wave }) => {
@@ -272,7 +291,9 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
         const at = !initial && prev.rev !== null && prev.rev === next.rev && prev.exp !== next.exp
           ? `${next.rev}:e${cursor}` : next.rev;
         if (initial) {
-          deltaTracker.ensureBaseline(next.rev ?? revision, clock());
+          const initMs = lastReadClockMs ?? clock().getTime();
+          deltaTracker.ensureBaseline(next.rev ?? revision, new Date(initMs));
+          if (lastWorkspaceClockMs === null) lastWorkspaceClockMs = initMs;
           viewer.lastScope = viewer.scopeTag();
           return { at, cursor, revision: next.rev ?? revision };
         }

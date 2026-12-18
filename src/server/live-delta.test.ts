@@ -536,6 +536,45 @@ describe("workspace deltas and per-viewer access", () => {
     }
   });
 
+  test("N5: an inclusive runner boundary already at equality on join does not falsely resync at 0ms elapsed, and resyncs once crossed", async () => {
+    let clockNow = new Date("2026-10-07T12:00:00.000Z");
+    await w.boot({ repos: [repoA, repoB], clock: () => clockNow });
+    // Register runner exactly DEFAULT_LIVENESS_MS (60s) before clockNow so `expiresAt(clockNow) === clockNow.getTime()`.
+    register(store, {
+      name: "builder-n5-eq",
+      host: "here",
+      capacity: 4,
+      repos: [repoA],
+      now: new Date(clockNow.getTime() - 60_000),
+      newToken: () => "tok-n5-eq",
+    });
+    placed("t-n5-eq-1", repoA);
+    placed("t-n5-eq-2", repoA);
+
+    const alexCookie = await login("alex", alexToken);
+    const ws = await openStream(live("workspace"), alexCookie, { [LIVE_FRAMES_HEADER]: "1" });
+    try {
+      await ws.until(all => all.some(one => one.event === "synced"));
+      const wsChanges = (all: { event: string; data: Record<string, unknown> }[]) =>
+        all.filter(one => one.event === "change" && one.data["room"] === "workspace");
+      const before = wsChanges(ws.events).length;
+
+      // Write at the exact same timestamp (0ms elapsed): no expiry boundary crossed -> typed `task-state` delta.
+      expect(store.setTaskState("t-n5-eq-1", "cancelled", clockNow)).toEqual({ ok: true });
+      await ws.until(all => wsChanges(all).length > before);
+      expect((wsChanges(ws.events).at(-1)!.data["delta"] as LiveDelta).kind).toBe("task-state");
+
+      // Move 1ms past the inclusive equality boundary + write -> boundary IS crossed -> `resync`.
+      const beforeCross = wsChanges(ws.events).length;
+      clockNow = new Date(clockNow.getTime() + 1);
+      expect(store.setTaskState("t-n5-eq-2", "cancelled", clockNow)).toEqual({ ok: true });
+      await ws.until(all => wsChanges(all).length > beforeCross);
+      expect(wsChanges(ws.events).at(-1)!.data["delta"]).toEqual({ kind: "resync" });
+    } finally {
+      ws.close();
+    }
+  });
+
   test("N6: cancelling a 41st same-project task outside truncated Crew forces Task page resync and matches fresh Crew order", async () => {
     const baseMs = Date.parse("2026-10-07T10:00:00.000Z");
     // Construct 41 same-project tasks all at ORDER=4: #1 (`t-n6-01`, oldest) is approved/queued, #2..41 are cancelled.

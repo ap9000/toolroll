@@ -172,18 +172,17 @@ export function applyLiveDelta(
 
   if (view?.kind === "work" || view?.kind === "tasks") {
     const scopedProject = view.kind === "work" ? view.project : view.projects?.find(one => one.active)?.key || null;
-    const needsScope = workspace.needsYou?.scope ?? scopedProject;
-    if (scopedProject !== null && needsScope === scopedProject && delta.tasks.every(item => item.repo !== null && item.repo !== scopedProject)) {
+    const needsOk = workspace.needsYou == null || (scopedProject !== null && workspace.needsYou.scope === scopedProject);
+    if (scopedProject !== null && needsOk && delta.tasks.every(item => item.repo !== null && item.repo !== scopedProject)) {
       return ok(workspace, false);
     }
     return fail;
   }
 
-  if (workspace.crewTruncated || delta.tasks.some(item => item.repo === null)) return fail;
+  // Non-project-scoped pages carry unscoped `crew`: only an already-archived task outside crew/catchUp/focus/needsYou
+  // is provably unable to enter or reorder Crew (N6).
+  if (workspace.crewTruncated || delta.tasks.some(item => item.repo === null || item.archived !== true)) return fail;
   if (workspace.needsYou != null && (workspace.needsYou.scope === null || delta.tasks.some(item => item.repo === workspace.needsYou!.scope))) {
-    return fail;
-  }
-  if (!delta.tasks.every(item => item.archived === true || (item.state === "cancelled" && item.created !== true && item.structural !== true))) {
     return fail;
   }
   if (view == null) return workspace.home != null ? fail : ok(workspace, false);
