@@ -140,6 +140,20 @@ func workspaceActivity() {
 }
 
 @MainActor
+@Test("Waiting work stays listed whatever project or owner the sidebar is filtered to")
+func waitingSpansProjects() {
+    let store = WorkbenchStore(demoMode: true)
+    let waiting = store.needsRows
+    #expect(!waiting.isEmpty && !store.runningRows.isEmpty)
+    store.selectedProject = "another project"
+    store.teamFilter = .mine
+    #expect(store.needsRows == waiting && WorkHomeView(store: store).waiting == store.waitingRows)
+    #expect(store.runningRows.isEmpty)
+    store.sidebarSearch = "no match"
+    #expect(store.needsRows.isEmpty)
+}
+
+@MainActor
 @Test("Settings routes preserve onboarding and restore the last pane outside the demo")
 func settingsRoutes() async throws {
     let name = UUID().uuidString

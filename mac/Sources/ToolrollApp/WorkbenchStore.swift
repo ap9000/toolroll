@@ -1983,24 +1983,29 @@ public final class WorkbenchStore {
             if let proj = selectedProject, row.project != proj {
                 return false
             }
-            let owner = presence.owners[row.id] ?? nil
             switch teamFilter {
             case .everyone:
                 break
             case .mine:
-                if owner != presence.me { return false }
+                if owner(of: row) != presence.me { return false }
             case .team:
-                if owner == nil || owner == presence.me { return false }
+                if owner(of: row) == nil || owner(of: row) == presence.me { return false }
             case .unassigned:
-                if owner != nil { return false }
+                if owner(of: row) != nil { return false }
             }
-            let q = sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if !q.isEmpty {
-                let hay = "\(row.title) \(row.id) \(row.project ?? "") \(owner ?? "")".lowercased()
-                if !hay.contains(q) { return false }
-            }
-            return true
+            return matchesSearch(row)
         }
+    }
+
+    private func owner(of row: WorkRow) -> String? { presence.owners[row.id] ?? nil }
+
+    private func matchesSearch(_ row: WorkRow) -> Bool {
+        let q = sidebarSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return q.isEmpty || "\(row.title) \(row.id) \(row.project ?? "") \(owner(of: row) ?? "")".lowercased().contains(q)
+    }
+
+    public var waitingRows: [WorkRow] {
+        workRowsResponse.rows.filter { ($0.rank == 0 || $0.status == .needs || $0.need != nil) && matchesSearch($0) }
     }
 
     private func rowsInOrder(_ client: ToolrollClient) async -> WorkRowsResponse? {
@@ -2009,7 +2014,7 @@ public final class WorkbenchStore {
         return rows
     }
 
-    public var needsRows: [WorkRow] { needsOrder.sorted(filteredRows.filter { $0.status == .needs }) { $0.need?.at } }
+    public var needsRows: [WorkRow] { needsOrder.sorted(waitingRows.filter { $0.status == .needs }) { $0.need?.at } }
     public var runningRows: [WorkRow] { filteredRows.filter { $0.status == .running } }
     public var queuedRows: [WorkRow] { filteredRows.filter { $0.status == .queued } }
     public var failedRows: [WorkRow] { filteredRows.filter { $0.status == .failed } }

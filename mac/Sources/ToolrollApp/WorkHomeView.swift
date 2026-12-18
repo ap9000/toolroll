@@ -71,7 +71,7 @@ struct WorkHomeView: View {
         }
     }
 
-    var waiting: [WorkRow] { store.filteredRows.filter { $0.rank == 0 || $0.status == .needs || $0.need != nil } }
+    var waiting: [WorkRow] { store.waitingRows }
     var running: [WorkRow] { store.runningRows.filter { $0.rank != 0 && $0.need == nil } }
     private var queued: [WorkRow] { store.queuedRows.filter { $0.rank != 0 && $0.need == nil } }
     private var activeChats: [AgentChatThread] { store.filteredChatThreads.filter { store.runningChatThreadIds.contains($0.id) } }
