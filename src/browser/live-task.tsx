@@ -82,6 +82,7 @@ export function useLiveTask(live: { room: string; at?: string | null } | null | 
  * the single synchronously updated authoritative workspace ref (H3) and serializing reads (H4). */
 export function useWorkspaceLive(
   page: BrowserWorkspace,
+  epoch: number,
   conversation: BrowserWorkspace["conversation"],
   stale: boolean,
   state: { current: { workspace: BrowserWorkspace; draft: { pending: unknown } } },
@@ -91,7 +92,7 @@ export function useWorkspaceLive(
 ): {
   active: boolean;
   replyDone: () => void;
-  reset: () => void;
+  adopt: (prev: BrowserWorkspace, next: BrowserWorkspace, ahead: boolean) => void;
   readStart: () => void;
   readEnd: (input: ReadSettledInput) => BrowserWorkspace | undefined;
 } {
@@ -114,18 +115,26 @@ export function useWorkspaceLive(
     },
     refresh: force => refresh.current(force),
   });
+  const adoptStale = useRef(false);
   const actions = useRef<{
     replyDone: () => void;
-    reset: () => void;
+    adopt: (prev: BrowserWorkspace, next: BrowserWorkspace, ahead: boolean) => void;
     readStart: () => void;
     readEnd: (input: ReadSettledInput) => BrowserWorkspace | undefined;
   } | null>(null);
   actions.current ??= {
     replyDone: () => controller.current!.onReplyDone(),
-    reset: () => controller.current?.reset(),
+    adopt: (prev, next, ahead) => { adoptStale.current = controller.current!.onAdopt(prev, next, ahead); },
     readStart: () => controller.current!.onReadStart(),
     readEnd: input => controller.current!.onReadSettled(input),
   };
+  useEffect(() => {
+    if (!adoptStale.current) return;
+    adoptStale.current = false;
+    let cancelled = false;
+    queueMicrotask(() => { if (!cancelled) refresh.current(true); });
+    return () => { cancelled = true; };
+  }, [epoch]);
   useLiveRoom(followsWorkspace && !stale ? "workspace" : null, (event, data) => controller.current!.onWorkspaceEvent(event, data));
   const chatRoom = !page.sensitive && !stale ? chatRoomFor(conversation) : null;
   useLiveRoom(chatRoom, (event, data) => controller.current!.onChatEvent(event, data));

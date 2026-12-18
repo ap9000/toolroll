@@ -1817,7 +1817,8 @@ export function createChatHandlers(
     const access = workAccess();
     const admitted = (repo: string | null) => repo === null ? visible(null) : repos.includes(repo);
     const agents = store.liveRuns(now).filter(run => admitted(run.repo)).map(run => {
-      const root = familyOf(run.taskId)?.root ?? null;
+      const family = familyOf(run.taskId);
+      const root = family !== null && family.versions.some(v => v.refId === run.taskRef) ? family.root : null;
       return { runId: run.id, taskId: root?.id ?? run.taskId, title: root?.title ?? run.title, href: taskHref(root?.id ?? run.taskId),
         agent: `${providerName(run.provider)} on ${run.runner}`, phase: homePhaseWords(run), project: run.repo === null ? null : projectName(run.repo), since: run.startedAt,
         activity: runActivityOf(store, run, now) };

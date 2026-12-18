@@ -1408,6 +1408,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       const ref = run === null ? null : store.refForId(run.taskRef);
       return { repo: ref?.repo ?? null, taskId: ref?.externalId ?? null, runId, action: `${resource[1] === "d" ? "decision" : resource[1] === "i" ? "incident" : "run"} ${resource[3] ?? "view"}` };
     }
+    if (/^\/engine\/chat\/thread\/[A-Za-z0-9%._:-]{1,4200}\/read$/.test(url.pathname)) {
+      return { repo: null, taskId: null, runId: null, action: "chat thread read" };
+    }
     const known = new Set(["/recipes/prepare", "/recipes/preview", "/recipes/import", "/recipes/save", "/recipes/launch", "/tasks/add", "/queue/move", "/queue/note", "/people/invite", "/people/invite-revoke", "/people/revoke", "/people/projects", "/projects/select", "/projects/open", "/mode/confirm", "/mode/sign", "/mode/revoke", "/settings/chat-approval/save", "/settings/chat-approval/off", "/settings/project/live-view"]);
     const placed = url.pathname === "/tasks/add" ? body?.get("repo")?.trim() : null;
     return { repo: url.pathname.startsWith("/people/") ? null : placed ? identities.strict(placed) ?? placed : projectOf(who, request) ?? null, taskId: null, runId: null,
@@ -2055,8 +2058,11 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
       try {
         const now = clock(), live = new Map<string, RunActivity>();
         if (requestFacts.workCrew === undefined && crew.crew.length > 0) for (const run of store.liveRuns(now)) {
-          const root = familyOf(run.taskId)?.root.id;
-          if (root !== undefined && !live.has(root)) live.set(root, runActivityOf(store, run, now));
+          if (!visible(run.repo)) continue;
+          const family = familyOf(run.taskId);
+          if (family === null || !family.versions.some(v => v.refId === run.taskRef)) continue;
+          const root = family.root.id;
+          if (!live.has(root)) live.set(root, runActivityOf(store, run, now));
         }
         if (live.size > 0) crew = { ...crew, crew: crew.crew.map(item => { const activity = live.get(item.id); return activity === undefined ? item : { ...item, activity }; }) };
       } catch { /* the rows keep their status; the line returns on the next read */ }

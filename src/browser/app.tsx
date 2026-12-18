@@ -193,7 +193,7 @@ export function useWorkspace(initial: BrowserWorkspace) {
   }, []);
 
   // On a sensitive page no room opens at all (live.ts setLiveQuiet, set by WorkspaceApp), whatever this follows.
-  const liveDeltas = useWorkspaceLive(page, workspace.conversation, stale, state, refreshTag, setWorkspace, refreshRef);
+  const liveDeltas = useWorkspaceLive(page, epoch, workspace.conversation, stale, state, refreshTag, setWorkspace, refreshRef);
   const liveActive = liveDeltas.active;
   const check = useCallback(async (force = true, retry = false, manual = false): Promise<void> => {
     clearRefreshRetry();
@@ -421,7 +421,7 @@ export function useWorkspace(initial: BrowserWorkspace) {
   const adopt = useCallback((next: BrowserWorkspace, ahead = false) => {
     generation.current += 1;
     provisional.current = ahead;
-    liveDeltas.reset();
+    liveDeltas.adopt(state.current.workspace, next, ahead);
     clearRefreshRetry();
     polling.current = false; refreshQueued.current = false; refreshTag.current = null;
     startedBySend.current = null; sendLatch.current = false;

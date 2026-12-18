@@ -394,6 +394,10 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   const [earlier, setEarlier] = useState<{ cursor: string | null; items: ThreadItem[]; loading: boolean }>({ cursor: null, items: [], loading: false });
   const [readMark, setReadMark] = useState<ReadMark>(chat.readMark ?? null);
   useEffect(() => {
+    const incoming = chat.readMark ?? null;
+    if (incoming !== null) setReadMark(prev => prev === null || incoming.at >= prev.at ? incoming : prev);
+  }, [chat.readMark?.key, chat.readMark?.at]);
+  useEffect(() => {
     if (threadKey === null || dock) return;
     let gone = false;
     void fetch(`/engine/chat/thread/${encodeURIComponent(threadKey)}?limit=20`, { credentials: "same-origin", headers: { accept: "application/json" } })

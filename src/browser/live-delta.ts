@@ -43,7 +43,7 @@ export function parseLiveRevision(revision: string | null | undefined): number |
   return Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 
-function revisionOfMeta(meta: { room?: string; at?: string; revision?: string }): string | null {
+function revisionOfMeta(meta: { room?: string | undefined; at?: string | undefined; revision?: string | undefined }): string | null {
   if (parseLiveRevision(meta.revision) !== null) return meta.revision!;
   if (meta.room === "workspace" && parseLiveRevision(meta.at) !== null) return meta.at!;
   return null;
@@ -51,6 +51,9 @@ function revisionOfMeta(meta: { room?: string; at?: string; revision?: string })
 
 function withLiveRevision(workspace: BrowserWorkspace, revision: string | null): BrowserWorkspace {
   if (revision === null || workspace.liveRevision === revision) return workspace;
+  const nextNum = parseLiveRevision(revision);
+  const curNum = parseLiveRevision(workspace.liveRevision);
+  if (nextNum === null || (curNum !== null && nextNum < curNum)) return workspace;
   return { ...workspace, liveRevision: revision };
 }
 
@@ -62,49 +65,7 @@ function taskRoomRoot(room: string | undefined): string | null {
 
 /** Live run id currently displayed by a `BrowserTaskView`, or null when no live build is shown. */
 function liveRunIdOf(view: BrowserTaskView): number | null {
-  if (view.work?.live === true) return view.work.run;
-  if (view.stop != null) return view.stop.run;
-  if (view.pause != null) return view.pause.run;
-  return null;
-}
-
-function patchCrewNow(
-  crew: BrowserWorkspace["crew"],
-  delta: Extract<LiveDelta, { kind: "task-now" }>,
-): { crew: BrowserWorkspace["crew"]; changed: boolean } | null {
-  if (crew.length === 0) return { crew, changed: false };
-  let changed = false;
-  const next = crew.slice();
-  for (let i = 0; i < crew.length; i += 1) {
-    const item = crew[i]!;
-    if (item.id !== delta.rootId) continue;
-    // Fail closed if the crew item was not already in a live working state.
-    if (item.state !== "working") return null;
-    next[i] = { ...item, activity: delta.activity };
-    changed = true;
-  }
-  return changed ? { crew: next, changed: true } : { crew, changed: false };
-}
-
-function patchHomeAgentsNow(
-  home: BrowserWorkspace["home"],
-  delta: Extract<LiveDelta, { kind: "task-now" }>,
-): { home: BrowserWorkspace["home"]; changed: boolean } | null {
-  if (home == null) return { home, changed: false };
-  let changed = false;
-  const nextAgents = home.agents.slice();
-  let matchedTaskDifferentRun = false;
-  for (let i = 0; i < home.agents.length; i += 1) {
-    const agent = home.agents[i]!;
-    if (agent.runId === delta.runId && agent.taskId === delta.rootId) {
-      nextAgents[i] = { ...agent, activity: delta.activity };
-      changed = true;
-    } else if (agent.taskId === delta.rootId) {
-      matchedTaskDifferentRun = true;
-    }
-  }
-  if (!changed && matchedTaskDifferentRun) return null;
-  return changed ? { home: { ...home, agents: nextAgents }, changed: true } : { home, changed: false };
+  return view.work?.live === true ? view.work.run : view.stop?.run ?? view.pause?.run ?? null;
 }
 
 /**
@@ -114,60 +75,66 @@ function patchHomeAgentsNow(
 export function applyLiveDelta(
   workspace: BrowserWorkspace,
   delta: LiveDelta,
-  meta: { room?: string; at?: string; revision?: string } = {},
+  meta: { room?: string | undefined; at?: string | undefined; revision?: string | undefined } = {},
 ): DeltaPatchResult {
   const rev = revisionOfMeta(meta);
-  if (delta.kind === "resync") return { patched: false };
-  if (delta.kind === "noop") {
-    return { patched: true, workspace: withLiveRevision(workspace, rev), changed: false };
-  }
+  const ok = (next: BrowserWorkspace, changed: boolean): DeltaPatchResult => ({ patched: true, workspace: withLiveRevision(next, rev), changed });
+  const fail: DeltaPatchResult = { patched: false };
+  if (delta.kind === "resync") return fail;
+  if (delta.kind === "noop") return ok(workspace, false);
 
   if (delta.kind === "task-now") {
     const view = workspace.view;
-    if (view?.kind === "agents") return { patched: false };
+    if (view?.kind === "agents") return fail;
     if (meta.room === "workspace") {
       // `workspace` task-now uses `localLive = false` and carries a workspace revision: patch only `crew` and `home.agents`,
       // NEVER overwrite a task view's `activity` or `live.at` fingerprint (M2).
-      const crewPatch = patchCrewNow(workspace.crew, delta);
-      if (crewPatch === null) return { patched: false };
-      const homePatch = patchHomeAgentsNow(workspace.home, delta);
-      if (homePatch === null) return { patched: false };
-      const changed = crewPatch.changed || homePatch.changed;
+      let crewChanged = false;
+      const crew = workspace.crew.map(item => {
+        if (item.id !== delta.rootId) return item;
+        crewChanged = true;
+        return item.state === "working" ? { ...item, activity: delta.activity } : null;
+      });
+      if (crew.some(item => item === null)) return fail;
+      let homeChanged = false;
+      let matchedOtherRun = false;
+      const home = workspace.home == null ? workspace.home : {
+        ...workspace.home,
+        agents: workspace.home.agents.map(agent => {
+          if (agent.runId === delta.runId && agent.taskId === delta.rootId) {
+            homeChanged = true;
+            return { ...agent, activity: delta.activity };
+          }
+          if (agent.taskId === delta.rootId) matchedOtherRun = true;
+          return agent;
+        }),
+      };
+      if (!homeChanged && matchedOtherRun) return fail;
+      const changed = crewChanged || homeChanged;
       const next = changed
-        ? { ...workspace, ...(crewPatch.changed ? { crew: crewPatch.crew } : {}), ...(homePatch.changed && homePatch.home !== undefined ? { home: homePatch.home } : {}) }
+        ? { ...workspace, ...(crewChanged ? { crew: crew as BrowserWorkspace["crew"] } : {}), ...(homeChanged && home !== undefined ? { home } : {}) }
         : workspace;
-      return { patched: true, workspace: withLiveRevision(next, rev), changed };
+      return ok(next, changed);
     }
     // `task:<root>` room: require exact room match, current non-historical version, matching live `runId`, and non-null activity (M2).
-    if (view?.kind !== "task" || view.live == null || meta.room !== view.live.room) return { patched: false };
-    if (view.historical != null || view.version != null) return { patched: false };
-    if (taskRoomRoot(view.live.room) !== delta.rootId) return { patched: false };
-    if (liveRunIdOf(view) !== delta.runId) return { patched: false };
-    if (view.result != null && !view.result.current) return { patched: false };
-    if (view.activity === null) return { patched: false };
+    if (view?.kind !== "task" || view.live == null || meta.room !== view.live.room) return fail;
+    if (view.historical != null || view.version != null || taskRoomRoot(view.live.room) !== delta.rootId) return fail;
+    if (liveRunIdOf(view) !== delta.runId || (view.result != null && !view.result.current) || view.activity === null) return fail;
     const nextLive = meta.at !== undefined ? { ...view.live, at: meta.at } : view.live;
     const nextView: BrowserTaskView = { ...view, activity: delta.activity, live: nextLive };
-    return {
-      patched: true,
-      workspace: withLiveRevision({ ...workspace, view: nextView }, rev),
-      changed: true,
-    };
+    return ok({ ...workspace, view: nextView }, true);
   }
 
   if (delta.kind === "chat-message") {
     const chat = workspace.conversation;
-    if (chat === null || chat.past != null) {
-      return { patched: true, workspace: withLiveRevision(workspace, rev), changed: false };
-    }
-    if (chat.sessionId <= 0 || chat.sessionId !== delta.sessionId || delta.messageIds === undefined) {
-      return { patched: false };
-    }
+    if (chat === null || chat.past != null) return ok(workspace, false);
+    if (chat.sessionId <= 0 || chat.sessionId !== delta.sessionId || delta.messageIds === undefined) return fail;
     const byId = new Map(chat.messages.map(one => [one.id, one] as const));
     for (const one of delta.messages) byId.set(one.id, one);
     const ordered = [];
     for (const id of delta.messageIds) {
       const found = byId.get(id);
-      if (found === undefined) return { patched: false };
+      if (found === undefined) return fail;
       ordered.push(found);
     }
     const nextConversation = {
@@ -176,57 +143,55 @@ export function applyLiveDelta(
       pendingTurnId: delta.pendingTurnId,
       version: delta.version,
       failure: delta.failure,
+      ...(delta.readMark === undefined ? {} : { readMark: delta.readMark }),
     };
-    return {
-      patched: true,
-      workspace: withLiveRevision({ ...workspace, conversation: nextConversation }, rev),
-      changed: true,
-    };
+    return ok({ ...workspace, conversation: nextConversation }, true);
+  }
+
+  if (delta.kind === "chat-read") {
+    const chat = workspace.conversation;
+    if (chat === null || chat.past != null) return ok(workspace, false);
+    if (chat.threadKey !== `lead:${delta.threadId}`) return fail;
+    const same = chat.readMark?.key === delta.readMark?.key && chat.readMark?.at === delta.readMark?.at;
+    return ok(same ? workspace : { ...workspace, conversation: { ...chat, readMark: delta.readMark } }, !same);
   }
 
   // delta.kind === "task-state": NEVER derive Complete/Ready/Failed/Queued/Building/Cancelled,
   // counts, ordering, groups, crew, or catchUp in the browser (H6).
   // Only treat as a 0-read no-op when every changed task is provably outside this page's view,
-  // focus, crew, catchUp, and home counts.
+  // focus, crew, catchUp, needsYou, and home counts (N6: truncated Crew can reorder on any cancel).
   const ids = new Set<string>();
   for (const item of delta.tasks) {
     ids.add(item.rootId);
     ids.add(item.taskId);
   }
-  if (workspace.crew.some(item => ids.has(item.id))) return { patched: false };
-  if (workspace.catchUp?.brief?.groups.some(group => group.entries.some(entry => ids.has(entry.rootId)))) {
-    return { patched: false };
-  }
-  if (workspace.focus !== null && (ids.has(workspace.focus.id) || ids.has(workspace.focus.executionId))) {
-    return { patched: false };
-  }
-  const pureTerminalOnly = delta.tasks.every(
-    item => item.archived === true || (item.state === "cancelled" && item.created !== true && item.structural !== true),
-  );
+  if (workspace.crew.some(item => ids.has(item.id))) return fail;
+  if (workspace.catchUp?.brief?.groups.some(group => group.entries.some(entry => ids.has(entry.rootId)))) return fail;
+  if (workspace.focus !== null && (ids.has(workspace.focus.id) || ids.has(workspace.focus.executionId))) return fail;
   const view = workspace.view;
 
-  if (view == null) {
-    // Main Chat page carries `workspace.home` (global counts + catchUp); only docked/project chat without `home` can skip.
-    if (workspace.home != null || !pureTerminalOnly) return { patched: false };
-    return { patched: true, workspace: withLiveRevision(workspace, rev), changed: false };
+  if (view?.kind === "work" || view?.kind === "tasks") {
+    const scopedProject = view.kind === "work" ? view.project : view.projects?.find(one => one.active)?.key || null;
+    const needsScope = workspace.needsYou?.scope ?? scopedProject;
+    if (scopedProject !== null && needsScope === scopedProject && delta.tasks.every(item => item.repo !== null && item.repo !== scopedProject)) {
+      return ok(workspace, false);
+    }
+    return fail;
   }
 
+  if (workspace.crewTruncated || delta.tasks.some(item => item.repo === null)) return fail;
+  if (workspace.needsYou != null && (workspace.needsYou.scope === null || delta.tasks.some(item => item.repo === workspace.needsYou!.scope))) {
+    return fail;
+  }
+  if (!delta.tasks.every(item => item.archived === true || (item.state === "cancelled" && item.created !== true && item.structural !== true))) {
+    return fail;
+  }
+  if (view == null) return workspace.home != null ? fail : ok(workspace, false);
   if (view.kind === "task") {
     const openRoot = taskRoomRoot(view.live?.room) ?? view.id;
-    if (ids.has(openRoot) || ids.has(view.id)) return { patched: false };
-    if (!pureTerminalOnly) return { patched: false };
-    return { patched: true, workspace: withLiveRevision(workspace, rev), changed: false };
+    return ids.has(openRoot) || ids.has(view.id) ? fail : ok(workspace, false);
   }
-
-  if (view.kind === "work" || view.kind === "tasks") {
-    const scopedProject = view.kind === "work" ? view.project : view.projects?.find(one => one.active)?.key || null;
-    if (scopedProject !== null && delta.tasks.every(item => item.repo !== scopedProject)) {
-      return { patched: true, workspace: withLiveRevision(workspace, rev), changed: false };
-    }
-    return { patched: false };
-  }
-
-  return { patched: false };
+  return fail;
 }
 
 /** Enforce strict monotonic cursor sequencing on `/live` `change` and `turn` frames (M3). */
@@ -236,44 +201,27 @@ export function sequenceLiveEvent(
   room: string | null,
   data: Record<string, unknown>,
 ): Record<string, unknown> {
-  if (event === "reload") {
-    cursors.clear();
-  } else if (event === "gone" && room !== null) {
-    cursors.delete(room);
-  } else if (event === "turn" && room !== null) {
-    if (data["cursor"] !== undefined) {
-      const cursor = readLiveCursor(data);
-      if (cursor === null) {
-        cursors.delete(room);
-        return { ...data, anchor: true, cursorGap: true };
-      }
-      const prev = cursors.get(room);
-      cursors.set(room, cursor);
-      return prev === undefined || prev === cursor
-        ? { ...data, anchor: true }
-        : { ...data, anchor: true, cursorGap: true };
-    }
-  } else if (event === "change" && room !== null) {
+  if (event === "reload") { cursors.clear(); return data; }
+  if (room === null) return data;
+  if (event === "gone") { cursors.delete(room); return data; }
+  const resync = (cursorGap: boolean) => ({ ...data, delta: { kind: "resync" }, ...(cursorGap ? { cursorGap: true } : {}) });
+  if (event === "turn" && data["cursor"] !== undefined) {
+    const cursor = readLiveCursor(data);
+    if (cursor === null) { cursors.delete(room); return { ...data, anchor: true, cursorGap: true }; }
+    const prev = cursors.get(room);
+    cursors.set(room, cursor);
+    return prev === undefined || prev === cursor ? { ...data, anchor: true } : { ...data, anchor: true, cursorGap: true };
+  }
+  if (event === "change") {
     const hasDelta = data["delta"] !== undefined;
     if (hasDelta || data["cursor"] !== undefined) {
       const cursor = readLiveCursor(data);
-      if (cursor === null) {
-        cursors.delete(room);
-        return { ...data, delta: { kind: "resync" }, cursorGap: true };
-      }
+      if (cursor === null) { cursors.delete(room); return resync(true); }
       const prev = cursors.get(room);
       cursors.set(room, cursor);
-      if (!hasDelta) {
-        return prev === undefined || prev === cursor
-          ? { ...data, anchor: true }
-          : { ...data, delta: { kind: "resync" }, cursorGap: true };
-      }
-      if (!isLiveDelta(data["delta"])) {
-        return { ...data, delta: { kind: "resync" } };
-      }
-      if (prev === undefined || cursor !== prev + 1) {
-        return { ...data, delta: { kind: "resync" }, cursorGap: true };
-      }
+      if (!hasDelta) return prev === undefined || prev === cursor ? { ...data, anchor: true } : resync(true);
+      if (!isLiveDelta(data["delta"])) return resync(false);
+      if (prev === undefined || cursor !== prev + 1) return resync(true);
     }
   }
   return data;
@@ -327,11 +275,27 @@ export function createLiveDeltaController(host: LiveDeltaApplyHost) {
   let lastChatDoneAt = 0;
   let waitingFor: "idle" | "any" | "done" = "idle";
   let replyTimer: ReturnType<typeof setTimeout> | null = null;
+  // N3: monotonic highest observed workspace revision across in-place navigations.
+  let maxObservedRev = parseLiveRevision(host.current().liveRevision);
+  let staleAdoption = false;
+
+  const noteRevision = (revision: string | null | undefined) => {
+    const num = parseLiveRevision(revision);
+    if (num !== null && (maxObservedRev === null || num > maxObservedRev)) maxObservedRev = num;
+  };
 
   const clearReplyTimer = () => {
     if (replyTimer !== null) clearTimeout(replyTimer);
     replyTimer = null;
     waitingFor = "idle";
+  };
+  const clearState = () => {
+    clearReplyTimer();
+    inFlightRead = false;
+    buffered = [];
+    resyncWhileReading = false;
+    staleAdoption = false;
+    lastChatDoneAt = 0;
   };
 
   const triggerRefresh = (force: boolean) => {
@@ -352,11 +316,7 @@ export function createLiveDeltaController(host: LiveDeltaApplyHost) {
     force: boolean,
   ) => {
     const before = host.current();
-    const result = applyLiveDelta(before, delta, {
-      ...(room === undefined ? {} : { room }),
-      ...(at === undefined ? {} : { at }),
-      ...(revision === undefined ? {} : { revision }),
-    });
+    const result = applyLiveDelta(before, delta, { room, at, revision });
     if (!result.patched) {
       clearReplyTimer();
       host.refresh(force);
@@ -374,6 +334,9 @@ export function createLiveDeltaController(host: LiveDeltaApplyHost) {
     }
   };
 
+  const strField = (data: Record<string, unknown>, key: string): string | undefined =>
+    typeof data[key] === "string" ? data[key] as string : undefined;
+
   const receiveDelta = (
     delta: LiveDelta,
     room: string | undefined,
@@ -381,6 +344,8 @@ export function createLiveDeltaController(host: LiveDeltaApplyHost) {
     revision: string | undefined,
     force: boolean,
   ) => {
+    noteRevision(revisionOfMeta({ room, at, revision }));
+    if (staleAdoption) return;
     if (inFlightRead) {
       if (delta.kind === "resync" || buffered.length >= MAX_BUFFERED_DELTAS) {
         resyncWhileReading = true;
@@ -401,98 +366,80 @@ export function createLiveDeltaController(host: LiveDeltaApplyHost) {
     let ws = base;
     let replayed = false;
     let chatSettled = false;
+    // N2: compare every buffered delta against the immutable HTTP snapshot revision, not the progressively patched `ws`.
+    const snapshotRev = parseLiveRevision(base.liveRevision);
+    const roomRev = new Map<string, number>();
 
     if (!needsRefresh) {
       for (const entry of pending) {
-        if (entry.room !== undefined && entry.room.startsWith("task:") && ws.view?.kind === "task"
-          && entry.at !== undefined && ws.view.live?.at === entry.at) {
-          continue;
-        }
-        if (entry.delta.kind === "chat-message" && ws.conversation?.version === entry.delta.version) {
-          continue;
-        }
-        const wsRev = parseLiveRevision(ws.liveRevision);
-        const deltaRev = parseLiveRevision(entry.revision ?? (entry.room === "workspace" ? entry.at : undefined));
-        if (wsRev === null || deltaRev === null) {
-          // Cannot prove ordering relative to the returned HTTP snapshot -> fail closed.
-          needsRefresh = true;
-          break;
-        }
-        if (deltaRev <= wsRev) {
-          // Already reflected in the HTTP snapshot.
-          continue;
-        }
-        const applied = applyLiveDelta(ws, entry.delta, {
-          ...(entry.room === undefined ? {} : { room: entry.room }),
-          ...(entry.at === undefined ? {} : { at: entry.at }),
-          ...(entry.revision === undefined ? {} : { revision: entry.revision }),
-        });
-        if (!applied.patched) {
-          needsRefresh = true;
-          break;
-        }
+        if (entry.room?.startsWith("task:") && ws.view?.kind === "task" && entry.at !== undefined && ws.view.live?.at === entry.at) continue;
+        if (entry.delta.kind === "chat-message" && ws.conversation?.version === entry.delta.version) continue;
+        const deltaRev = parseLiveRevision(revisionOfMeta(entry));
+        if (snapshotRev === null || deltaRev === null) { needsRefresh = true; break; }
+        if (deltaRev <= snapshotRev) continue;
+        const roomKey = entry.room ?? "";
+        const prevRoomRev = roomRev.get(roomKey);
+        if (prevRoomRev !== undefined && deltaRev < prevRoomRev) { needsRefresh = true; break; }
+        roomRev.set(roomKey, deltaRev);
+        const applied = applyLiveDelta(ws, entry.delta, entry);
+        if (!applied.patched) { needsRefresh = true; break; }
         ws = applied.workspace;
         if (applied.changed) replayed = true;
         if (entry.delta.kind === "chat-message") {
-          if (entry.delta.pendingTurnId === null) {
-            lastChatDoneAt = Date.now();
-            chatSettled = true;
-          }
+          if (entry.delta.pendingTurnId === null) { lastChatDoneAt = Date.now(); chatSettled = true; }
           if (host.hasPendingDraft()) needsRefresh = true;
         }
       }
     }
 
-    if (chatSettled && (waitingFor === "any" || waitingFor === "done")) {
-      clearReplyTimer();
-    }
+    if (chatSettled && (waitingFor === "any" || waitingFor === "done")) clearReplyTimer();
+    noteRevision(ws.liveRevision);
     return { workspace: ws, replayed, needsRefresh };
   };
 
   return {
     onReadStart() {
+      staleAdoption = false;
       inFlightRead = true;
       buffered = [];
       resyncWhileReading = false;
     },
     onReadSettled(input: ReadSettledInput): BrowserWorkspace | undefined {
       inFlightRead = false;
-      if (input === null) {
-        buffered = [];
-        resyncWhileReading = false;
-        return undefined;
-      }
+      if (input === null) { buffered = []; resyncWhileReading = false; return undefined; }
       if (input.kind === "unchanged") {
-        const rev = parseLiveRevision(input.revision) !== null ? input.revision! : null;
-        const settled = replayOnto(withLiveRevision(host.current(), rev));
+        noteRevision(input.revision);
+        const settled = replayOnto(withLiveRevision(host.current(), input.revision ?? null));
         if (settled.workspace !== host.current()) host.commit(settled.workspace, settled.replayed);
         if (settled.needsRefresh) host.refresh(true);
         return undefined;
       }
+      noteRevision(input.workspace.liveRevision);
       const settled = replayOnto(input.workspace);
       if (settled.needsRefresh) host.refresh(true);
       return settled.workspace;
     },
+    onAdopt(prev: BrowserWorkspace, next: BrowserWorkspace, ahead: boolean): boolean {
+      clearState();
+      noteRevision(prev.liveRevision);
+      const prevMax = maxObservedRev;
+      const nextRev = parseLiveRevision(next.liveRevision);
+      noteRevision(next.liveRevision);
+      staleAdoption = !ahead && prevMax !== null && (nextRev === null || nextRev < prevMax);
+      return staleAdoption;
+    },
     onWorkspaceEvent(event: string, data: Record<string, unknown>) {
-      if (event === "lost") { triggerRefresh(true); return; }
-      if (event === "reload") { triggerRefresh(false); return; }
+      if (event === "lost" || event === "reload") { triggerRefresh(event === "lost"); return; }
       if (event !== "change") return;
-      const at = typeof data["at"] === "string" ? data["at"] : undefined;
-      const revision = typeof data["revision"] === "string"
-        ? data["revision"]
-        : (parseLiveRevision(at) !== null ? at : undefined);
+      const at = strField(data, "at");
+      const revision = revisionOfMeta({ room: "workspace", at, revision: strField(data, "revision") }) ?? undefined;
+      noteRevision(revision);
       if (data["anchor"] === true) {
-        // H2: compare opening workspace anchor revision against the rendered snapshot's liveRevision.
         const currentRev = host.current().liveRevision;
-        if (revision === undefined || parseLiveRevision(currentRev) === null || currentRev !== revision) {
-          triggerRefresh(false);
-        }
+        if (revision === undefined || parseLiveRevision(currentRev) === null || currentRev !== revision) triggerRefresh(false);
         return;
       }
-      if (isLiveDelta(data["delta"])) {
-        receiveDelta(data["delta"], "workspace", at, revision, false);
-        return;
-      }
+      if (isLiveDelta(data["delta"])) { receiveDelta(data["delta"], "workspace", at, revision, false); return; }
       triggerRefresh(false);
     },
     onChatEvent(event: string, data: Record<string, unknown>) {
@@ -503,23 +450,19 @@ export function createLiveDeltaController(host: LiveDeltaApplyHost) {
           if (chat === null || chat.past != null) return;
           const anchorVersion = data["version"];
           const anchorSession = data["sessionId"];
-          if (chat.sessionId === 0) {
-            if (anchorSession !== 0 || (anchorVersion !== null && anchorVersion !== chat.version)) triggerRefresh(true);
-            return;
-          }
-          if (typeof anchorVersion !== "string" || anchorVersion !== chat.version || anchorSession !== chat.sessionId) {
+          if (chat.sessionId === 0
+            ? (anchorSession !== 0 || (anchorVersion !== null && anchorVersion !== chat.version))
+            : (typeof anchorVersion !== "string" || anchorVersion !== chat.version || anchorSession !== chat.sessionId)) {
             triggerRefresh(true);
           }
         }
         return;
       }
-      if (event !== "change") return;
-      if (data["anchor"] === true) return;
+      if (event !== "change" || data["anchor"] === true) return;
+      const revision = strField(data, "revision");
+      noteRevision(revision);
       if (isLiveDelta(data["delta"])) {
-        const room = typeof data["room"] === "string" ? data["room"] : "chat";
-        const at = typeof data["at"] === "string" ? data["at"] : undefined;
-        const revision = typeof data["revision"] === "string" ? data["revision"] : undefined;
-        receiveDelta(data["delta"], room, at, revision, false);
+        receiveDelta(data["delta"], strField(data, "room") ?? "chat", strField(data, "at"), revision, false);
         return;
       }
       triggerRefresh(true);
@@ -539,12 +482,6 @@ export function createLiveDeltaController(host: LiveDeltaApplyHost) {
         triggerRefresh(true);
       }, 150);
     },
-    reset() {
-      clearReplyTimer();
-      inFlightRead = false;
-      buffered = [];
-      resyncWhileReading = false;
-      lastChatDoneAt = 0;
-    },
+    reset: clearState,
   };
 }

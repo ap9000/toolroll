@@ -19,10 +19,11 @@
 import { createHash } from "node:crypto";
 import type { RunActivity } from "../activity-line.js";
 import type { BrowserMessage } from "../browser-workspace.js";
-import type { TaskStateDeltaItem } from "../live-delta.js";
+import type { ChatReadMark, TaskStateDeltaItem } from "../live-delta.js";
 import { queueSlot } from "../lead-queue-order.js";
 import { machineChecked } from "../machine-check.js";
 import { projectName } from "../project.js";
+import { DEFAULT_LIVENESS_MS } from "../runner.js";
 import { BUILT_IN, type LeadThreadScope, type Store, type TaskState } from "../store.js";
 import { runActivityOf } from "../task-activity.js";
 import { ENGINE_DIRTY_OVERFLOW_KEY } from "../engine-triggers-schema.js";
@@ -49,6 +50,12 @@ const CHAT_ONLY_TABLES: ReadonlySet<string> = new Set([
   "lead_queue",
   "lead_ask",
   "lead_thread",
+  "thread_read",
+]);
+const CHAT_READ_AUDIT_ACTION = "chat thread read";
+const CHAT_AND_AUDIT_TABLES: ReadonlySet<string> = new Set([
+  ...CHAT_ONLY_TABLES,
+  "action_ledger",
 ]);
 const CHAT_WATCH_TABLES: ReadonlySet<string> = new Set([
   ...CHAT_ONLY_TABLES,
@@ -92,12 +99,22 @@ export type WorkspaceWave =
   | { kind: "noop" }
   | { kind: "resync" }
   | { kind: "task-state"; tasks: TaskStateDeltaItem[] }
-  | { kind: "task-now"; repo: string | null; taskId: string; rootId: string; runId: number; activityFor: (localLive: boolean) => RunActivity };
+  | {
+      kind: "task-now";
+      backend: string;
+      taskRef: number;
+      repo: string | null;
+      taskId: string;
+      rootId: string;
+      runId: number;
+      activityFor: (localLive: boolean) => RunActivity;
+    };
 
 /**
  * Indexed single-statement watermark read: zero scans of `agent_now`, `mate_turn`,
- * `lead_proposal`, `lead_queue`, or `lead_thread`. Open runs use partial index
- * `run_live_open` (`WHERE outcome IS NULL AND id > 0`) with PK joins.
+ * `lead_proposal`, `lead_queue`, `lead_thread`, `claim`, `runner`, or `thread_read`.
+ * Open runs use partial index `run_live_open` (`WHERE outcome IS NULL AND id > 0`) with PK joins,
+ * and hash every `runActivityOf` / `projectNow` input plus live claim and worker liveness (N4/N5).
  */
 export const WATERMARK_SQL = `SELECT
   COALESCE((SELECT CAST(value AS INTEGER) FROM service_cursor WHERE key = '${WORKSPACE_REVISION_KEY}'), 0) AS rev,
@@ -109,20 +126,20 @@ export const WATERMARK_SQL = `SELECT
   COALESCE((SELECT MAX(id) FROM action_ledger), 0) AS ledger_max,
   COALESCE((SELECT MAX(id) FROM lead_message), 0) AS lead_msg_max,
   COALESCE((SELECT MAX(id) FROM lead_thread), 0) AS lead_thread_max,
-  COALESCE((SELECT group_concat(sig, '\n') FROM (
-    SELECT r.id || '|' || COALESCE(a.at, '') || '|' || COALESCE(a.kind, '') || '|' ||
-      COALESCE(n.state, '') || '|' || COALESCE(n.state_at, '') || '|' ||
-      COALESCE(n.plan_at, '') || '|' || COALESCE(n.step_at, '') || '|' ||
-      COALESCE(n.intent_at, '') || '|' || COALESCE(n.said_at, '') || '|' ||
-      COALESCE(n.tool_at, '') || '|' || COALESCE(n.stuck_at, '') || '|' ||
-      COALESCE(n.diff_files, -1) || '|' ||
-      length(COALESCE(n.plan_json, '')) || '|' ||
-      length(COALESCE(n.step_text, '')) || '|' ||
-      length(COALESCE(n.intent_text, '')) || '|' ||
-      length(COALESCE(n.said_note, '')) AS sig
+  COALESCE((SELECT group_concat(sig, char(10)) FROM (
+    SELECT r.id || '|' || json_array(
+      EXISTS(SELECT 1 FROM claim c WHERE c.lease_id = r.lease_id AND c.task_ref = r.task_ref AND c.released_at IS NULL AND c.expires_at > ?1),
+      COALESCE((SELECT w.heartbeat_at > ?2 FROM runner w WHERE w.name = r.runner), 1),
+      a.at, a.kind,
+      n.run, n.attempt_key, n.state, n.state_at, n.transcript_at, n.stuck_at,
+      n.said, n.said_note, n.said_at, n.blocked_on,
+      n.plan_json, n.plan_at, n.step_text, n.step_at,
+      n.intent_text, n.intent_item, n.intent_at,
+      n.diff_files, n.tool_kind, n.tool_at, n.question_note
+    ) AS sig
     FROM run r
     LEFT JOIN run_activity a ON a.run = r.id
-    LEFT JOIN agent_now n ON n.task_ref = r.task_ref AND n.run = r.id
+    LEFT JOIN agent_now n ON n.task_ref = r.task_ref AND n.run = r.id AND n.attempt_key = r.attempt_key
     WHERE r.outcome IS NULL AND r.id > 0
     ORDER BY r.id ASC
   )), '') AS live_now_sig`;
@@ -139,8 +156,10 @@ function parseLiveNowByRun(raw: string): Map<number, string> {
   return out;
 }
 
-function readWorkspaceWatermark(store: Store): WorkspaceWatermark {
-  const row = store.handle.prepare(WATERMARK_SQL).get() as Record<string, unknown> | undefined;
+function readWorkspaceWatermark(store: Store, now: Date): WorkspaceWatermark {
+  const nowIso = now.toISOString();
+  const aliveIso = new Date(now.getTime() - DEFAULT_LIVENESS_MS).toISOString();
+  const row = store.handle.prepare(WATERMARK_SQL).get(nowIso, aliveIso) as Record<string, unknown> | undefined;
   const revRaw = Number(row?.["rev"] ?? NaN);
   const dirtyMax = Number(row?.["dirty_max"] ?? 0);
   const dirtyHead = Number(row?.["dirty_head"] ?? 0);
@@ -379,18 +398,28 @@ function readChangedLiveNow(
   if (changedRunId === null) return { kind: "resync" };
   const run = store.getRun(changedRunId);
   if (run === null || run.outcome !== null) return { kind: "resync" };
-  if (store.currentLiveLease(run.taskRef, now) !== run.leaseId) return { kind: "resync" };
+  // Prove live lease matching both `store.liveRuns(now)` and `task-views.ts` (`currentLiveLease`).
+  const liveClaim = store.handle.prepare(
+    "SELECT 1 FROM claim WHERE lease_id = ? AND task_ref = ? AND released_at IS NULL AND expires_at > ?",
+  ).get(run.leaseId, run.taskRef, now.toISOString());
+  if (liveClaim === undefined || store.currentLiveLease(run.taskRef, now) !== run.leaseId) return { kind: "resync" };
+  // N1: prove exact backend (`built-in`), task_ref, external_id, and repo of this run before projecting activity.
   const ref = store.refForId(run.taskRef);
-  if (ref === null) return { kind: "resync" };
+  if (ref === null || ref.backend !== BUILT_IN) return { kind: "resync" };
   const family = store.taskFamilyOf(ref.externalId, null, true);
-  if (family === null || family.problem !== null || family.current.id !== ref.externalId) return { kind: "resync" };
-  if (family.versions.some(one => one.repo !== family.root.repo)) return { kind: "resync" };
+  if (family === null || family.problem !== null) return { kind: "resync" };
+  if (family.current.refId !== ref.id || family.current.id !== ref.externalId || family.current.repo !== ref.repo) {
+    return { kind: "resync" };
+  }
+  if (family.root.repo !== ref.repo || family.versions.some(one => one.repo !== ref.repo)) return { kind: "resync" };
   if (machineChecked(store, ref.externalId)) return { kind: "resync" };
   let plain: RunActivity | null = null;
   let local: RunActivity | null = null;
   return {
     kind: "task-now",
-    repo: family.root.repo,
+    backend: ref.backend,
+    taskRef: ref.id,
+    repo: ref.repo,
     taskId: ref.externalId,
     rootId: family.root.id,
     runId: run.id,
@@ -437,24 +466,25 @@ function leadThreadOnlyChatWrite(
 export class WorkspaceDeltaTracker {
   private last: WorkspaceWatermark | null = null;
   private lastChatRev: number | null = null;
-  private cached: { revision: string | null; watermark: WorkspaceWatermark } | null = null;
+  private cached: { revision: string | null; nowMs: number; watermark: WorkspaceWatermark } | null = null;
 
   constructor(private readonly store: Store) {}
 
-  private read(revision: string | null): WorkspaceWatermark {
-    if (revision !== null && this.cached !== null && this.cached.revision === revision) {
+  private read(revision: string | null, now: Date): WorkspaceWatermark {
+    const nowMs = now.getTime();
+    if (revision !== null && this.cached !== null && this.cached.revision === revision && this.cached.nowMs === nowMs) {
       return this.cached.watermark;
     }
-    const watermark = readWorkspaceWatermark(this.store);
-    this.cached = { revision, watermark };
+    const watermark = readWorkspaceWatermark(this.store, now);
+    this.cached = { revision, nowMs, watermark };
     return watermark;
   }
 
   /** Capture baseline when the first workspace viewer joins. */
-  ensureBaseline(revision: string | null): void {
+  ensureBaseline(revision: string | null, now: Date = new Date()): void {
     if (this.last !== null) return;
     try {
-      const current = this.read(revision);
+      const current = this.read(revision, now);
       this.last = current;
       this.lastChatRev ??= current.rev;
     } catch { /* fallback to resync on next change */ }
@@ -467,13 +497,13 @@ export class WorkspaceDeltaTracker {
 
   /**
    * Whether any chat-affecting table (`lead_message`, `mate_turn`, `lead_proposal`,
-   * `lead_queue`, `lead_ask`, `lead_thread`, `decision`) may have changed since last check.
+   * `lead_queue`, `lead_ask`, `lead_thread`, `thread_read`, `decision`) may have changed since last check.
    * Uses the in-process table write log first (0 SQL on non-chat writes) and falls back
    * to `true` for cross-process writes so each open chat viewer checks its own indexed fingerprint.
    */
-  chatChanged(revision: string | null): boolean {
+  chatChanged(revision: string | null, now: Date = new Date()): boolean {
     try {
-      const curRev = parseWorkspaceRevision(revision) ?? this.read(revision).rev;
+      const curRev = parseWorkspaceRevision(revision) ?? this.read(revision, now).rev;
       if (this.lastChatRev === null || curRev === null) {
         this.lastChatRev = curRev;
         return true;
@@ -492,71 +522,73 @@ export class WorkspaceDeltaTracker {
   }
 
   /** Initialize chat revision baseline when the first chat viewer joins (without triggering a spurious delta). */
-  ensureChatBaseline(revision: string | null): void {
+  ensureChatBaseline(revision: string | null, now: Date = new Date()): void {
     if (this.lastChatRev !== null) return;
     try {
-      this.lastChatRev = parseWorkspaceRevision(revision) ?? this.read(revision).rev;
+      this.lastChatRev = parseWorkspaceRevision(revision) ?? this.read(revision, now).rev;
     } catch { /* next tick checks */ }
   }
 
   /** Classify what changed since the previous emitted `workspace` wave. */
-  advance(revision: string | null, clockMovedOnly: boolean, now: Date): WorkspaceWave {
-    if (clockMovedOnly) return { kind: "resync" };
+  advance(revision: string | null, expiryCrossed: boolean, now: Date): WorkspaceWave {
     let current: WorkspaceWatermark;
-    try { current = this.read(revision); } catch { return { kind: "resync" }; }
+    try { current = this.read(revision, now); } catch { this.last = null; return { kind: "resync" }; }
     const prev = this.last;
     // Every path below either returns a complete delta representing all changes in (prev, current]
-    // or returns `{ kind: "resync" }`, so advancing `this.last` never skips an unrepresented change.
+    // or returns `{ kind: "resync" }`, so advancing `this.last` never skips an unrepresented change
+    // (including when a crossed expiry boundary coincides with a write, N5).
     this.last = current;
-    if (prev === null) return { kind: "resync" };
+    if (expiryCrossed || prev === null) return { kind: "resync" };
     if (current.overflow !== prev.overflow || current.placement !== prev.placement) return { kind: "resync" };
 
     const dirtyMoved = current.dirtySeq !== prev.dirtySeq || current.dirtyDrained !== prev.dirtyDrained;
     const liveNowMoved = current.liveNowSig !== prev.liveNowSig;
     const ledgerMoved = current.ledgerMax !== prev.ledgerMax;
-    const revDelta = prev.rev !== null && current.rev !== null ? current.rev - prev.rev : null;
 
     const commits = prev.rev !== null && current.rev !== null && current.rev > prev.rev
       ? workspaceCommitTables(this.store.handle, prev.rev, current.rev)
       : null;
 
-    if (commits !== null) {
-      if (commits.length === 0) return { kind: "resync" };
-      const allChat = commits.every(tx => tx.size > 0 && [...tx].every(t => CHAT_ONLY_TABLES.has(t)));
-      const allLiveNow = commits.every(tx => tx.size > 0 && [...tx].every(t => LIVE_NOW_TABLES.has(t)));
-      const allTaskState = commits.every(tx => tx.size > 0
-        && (tx.has("task") || tx.has("task_archive"))
-        && [...tx].every(t => TASK_STATE_TABLES.has(t)));
+    // N4: when per-transaction table provenance is unavailable (cross-process write, ring overflow,
+    // script exec, or placement bump), fail closed to resync rather than guessing single-category scope.
+    if (commits === null || commits.length === 0) return { kind: "resync" };
 
-      if (allChat && !dirtyMoved && !liveNowMoved && !ledgerMoved) {
-        try {
-          const union = new Set<string>();
-          for (const tx of commits) for (const t of tx) union.add(t);
-          return leadThreadOnlyChatWrite(this.store, prev, current, union) ? { kind: "noop" } : { kind: "resync" };
-        } catch {
-          return { kind: "resync" };
+    const allChat = commits.every(tx => tx.size > 0 && [...tx].every(t => CHAT_AND_AUDIT_TABLES.has(t)));
+    const allLiveNow = commits.every(tx => tx.size > 0 && [...tx].every(t => LIVE_NOW_TABLES.has(t)));
+    const allTaskState = commits.every(tx => tx.size > 0
+      && (tx.has("task") || tx.has("task_archive"))
+      && [...tx].every(t => TASK_STATE_TABLES.has(t)));
+
+    if (allChat && !dirtyMoved && !liveNowMoved) {
+      try {
+        if (ledgerMoved) {
+          if (current.ledgerMax < prev.ledgerMax) return { kind: "resync" };
+          const ledgerRows = this.store.handle.prepare(
+            "SELECT action, task_id, run_id, source FROM action_ledger WHERE id > ?1 AND id <= ?2",
+          ).all(prev.ledgerMax, current.ledgerMax) as Record<string, unknown>[];
+          if (ledgerRows.length === 0 || ledgerRows.some(row =>
+            String(row["action"]) !== CHAT_READ_AUDIT_ACTION
+            || row["task_id"] != null
+            || row["run_id"] != null
+            || String(row["source"]) !== "request",
+          )) {
+            return { kind: "resync" };
+          }
         }
+        const union = new Set<string>();
+        for (const tx of commits) for (const t of tx) union.add(t);
+        return leadThreadOnlyChatWrite(this.store, prev, current, union) ? { kind: "noop" } : { kind: "resync" };
+      } catch {
+        return { kind: "resync" };
       }
-      if (allLiveNow && !dirtyMoved && !ledgerMoved && liveNowMoved) {
-        try { return readChangedLiveNow(this.store, prev.liveNowByRun, current.liveNowByRun, now); } catch { return { kind: "resync" }; }
-      }
-      if (allTaskState && !liveNowMoved && dirtyMoved) {
-        return readContiguousDirtyTasks(this.store, prev, current);
-      }
-      // Mixed categories, non-state task updates (`task:meta`), or untracked tables: fail closed to resync.
-      return { kind: "resync" };
     }
-
-    // Cross-process or unlogged writes: only fast-path a proven single transaction (`revDelta === 1`)
-    // touching exactly one tracked category with zero unexpected ledger/placement/overflow/mixed movement.
-    if (revDelta !== 1) return { kind: "resync" };
-    if (dirtyMoved && liveNowMoved) return { kind: "resync" };
-    if (liveNowMoved && !dirtyMoved && !ledgerMoved) {
+    if (allLiveNow && !dirtyMoved && !ledgerMoved && liveNowMoved) {
       try { return readChangedLiveNow(this.store, prev.liveNowByRun, current.liveNowByRun, now); } catch { return { kind: "resync" }; }
     }
-    if (dirtyMoved && !liveNowMoved) {
+    if (allTaskState && !liveNowMoved && dirtyMoved) {
       return readContiguousDirtyTasks(this.store, prev, current);
     }
+    // Mixed categories, non-state task updates (`task:meta`), or untracked tables: fail closed to resync.
     return { kind: "resync" };
   }
 }
@@ -582,12 +614,31 @@ export const THREAD_CHAT_FINGERPRINT_SQL = `SELECT
              ORDER BY ${queueSlot("q")})) AS queue,
   (SELECT COALESCE(group_concat(d.id || ':' || d.state || ':' || COALESCE(d.choice, '') || ':' || COALESCE(d.superseded_reason, '')), '')
      FROM lead_proposal p JOIN decision d ON d.id = json_extract(p.payload_json, '$.decision')
-     WHERE p.thread = ?1 AND p.kind = 'answer') AS decisions`;
+     WHERE p.thread = ?1 AND p.kind = 'answer') AS decisions,
+  (SELECT COALESCE(last_read_key || char(31) || last_read_at, '')
+     FROM thread_read WHERE thread_key = 'lead:' || CAST(?1 AS INTEGER) AND account = ?2) AS read_mark`;
+
+export type ThreadChatFingerprints = {
+  content: string;
+  readMarkRaw: string;
+  readMark: ChatReadMark | null;
+};
+
+/** Fast indexed per-thread fingerprint split into content vs per-person read mark (N7). */
+export function threadChatFingerprints(store: Store, threadId: number, approver: string): ThreadChatFingerprints {
+  const row = store.handle.prepare(THREAD_CHAT_FINGERPRINT_SQL).get(threadId, approver) as Record<string, unknown> | undefined;
+  const content = `${String(row?.["msgs"] ?? "")}|${String(row?.["turns"] ?? "")}|${String(row?.["props"] ?? "")}|${String(row?.["asks"] ?? "")}|${String(row?.["queue"] ?? "")}|${String(row?.["decisions"] ?? "")}`;
+  const readMarkRaw = String(row?.["read_mark"] ?? "");
+  const sep = readMarkRaw.indexOf("\u001f");
+  const readMark: ChatReadMark | null = sep > 0
+    ? { key: readMarkRaw.slice(0, sep), at: readMarkRaw.slice(sep + 1) }
+    : null;
+  return { content, readMarkRaw, readMark };
+}
 
 /** Fast indexed per-thread fingerprint so a chat write in thread A never projects thread B. */
 export function threadChatFingerprint(store: Store, threadId: number, approver: string): string {
-  const row = store.handle.prepare(THREAD_CHAT_FINGERPRINT_SQL).get(threadId, approver) as Record<string, unknown> | undefined;
-  return `${String(row?.["msgs"] ?? "")}|${String(row?.["turns"] ?? "")}|${String(row?.["props"] ?? "")}|${String(row?.["asks"] ?? "")}|${String(row?.["queue"] ?? "")}|${String(row?.["decisions"] ?? "")}`;
+  return threadChatFingerprints(store, threadId, approver).content;
 }
 
 export type ChatDeltaProjection = {
@@ -597,6 +648,7 @@ export type ChatDeltaProjection = {
   pendingTurnId: number | null;
   version: string;
   failure: string | null;
+  readMark: ChatReadMark | null;
 };
 
 /**
@@ -630,6 +682,7 @@ export function projectChatDelta(
     pendingTurnId: rows.pending?.id ?? null,
     version: leadChatVersion({ ...rows, focusTask }),
     failure: rows.pending === null ? rows.failure : null,
+    readMark: rows.readMark,
   };
 }
 

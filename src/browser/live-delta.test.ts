@@ -298,6 +298,23 @@ describe("applyLiveDelta — H6 (zero browser derivation) & M2 (runId/room)", ()
       kind: "task-state",
       tasks: [{ taskId: "t-unrelated", rootId: "t-unrelated", repo: "/repo/other", project: "other", state: "cancelled", updatedAt: "2026-10-07T12:00:00.000Z" }],
     }, { room: "workspace", at: "v1:2" })).toEqual({ patched: false });
+
+    // N6: Task page with truncated Crew (40 of 41 tasks) MUST resync on off-crew cancellation because reordering can pull #41 to position 0.
+    const truncatedTaskWs = makeTaskWorkspace({}, { crewTruncated: true });
+    expect(applyLiveDelta(truncatedTaskWs, {
+      kind: "task-state",
+      tasks: [{ taskId: "t-41", rootId: "t-41", repo: "/repo/demo", project: "demo", state: "cancelled", updatedAt: "2026-10-07T12:00:00.000Z" }],
+    }, { room: "workspace", at: "v1:2" })).toEqual({ patched: false });
+
+    // N6: Global `needsYou` badge (`scope: null`) or unplaced task (`repo: null`) also fails closed to resync.
+    expect(applyLiveDelta(makeTaskWorkspace({}, { needsYou: { count: 2, saturated: false, scope: null, label: "2 need you", href: "/?view=needs-you" } }), {
+      kind: "task-state",
+      tasks: [{ taskId: "t-unrelated", rootId: "t-unrelated", repo: "/repo/other", project: "other", state: "cancelled", updatedAt: "2026-10-07T12:00:00.000Z" }],
+    }, { room: "workspace", at: "v1:2" })).toEqual({ patched: false });
+    expect(applyLiveDelta(taskWs, {
+      kind: "task-state",
+      tasks: [{ taskId: "t-unplaced", rootId: "t-unplaced", repo: null, project: null, state: "cancelled", updatedAt: "2026-10-07T12:00:00.000Z" }],
+    }, { room: "workspace", at: "v1:2" })).toEqual({ patched: false });
   });
 
   test("M2: Task/Result task-now enforces exact runId, task room, non-historical version, and never overwrites live.at from workspace", () => {
@@ -789,5 +806,184 @@ describe("useWorkspace mounted React regressions (H2, H3, H4, M2, M3)", () => {
     expect(fetcher).not.toHaveBeenCalled();
     expect(get().workspace.conversation?.messages.map(m => m.id)).toEqual([1, 2]);
     expect(get().workspace.conversation?.pendingTurnId).toBeNull();
+  });
+
+  test("N2: recovery replay compares against immutable HTTP snapshot revision and preserves same-revision workspace + task-room updates in both delivery orders", async () => {
+    for (const order of ["workspace-first", "task-first"] as const) {
+      await act(async () => root!.unmount());
+      root = createRoot(host);
+
+      const makeResultState = (rev: string, at: string, what: string) => makeTaskWorkspace(
+        {
+          work: { run: 5, live: true, agent: "claude", transcript: null },
+          live: { room: "task:t-run", at },
+          activity: { what, at: "2026-10-07T12:00:00.000Z", worker: "online" },
+        },
+        {
+          liveRevision: rev,
+          refreshSeconds: 30,
+          crew: [{
+            id: "t-run",
+            title: "Run task",
+            state: "working",
+            label: "Building",
+            tone: "live",
+            updatedAt: "2026-10-07T11:59:00.000Z",
+            project: "/repo/demo",
+            href: "/t/t-run",
+            resultHref: null,
+            action: null,
+            activity: { what, at: "2026-10-07T12:00:00.000Z", worker: "online" },
+          }],
+        },
+      );
+
+      let resolveHttp!: (response: Response) => void;
+      const fetcher = vi.fn<typeof fetch>().mockImplementationOnce(() => new Promise<Response>(resolve => { resolveHttp = resolve; }));
+      vi.stubGlobal("fetch", fetcher);
+
+      const get = await mountWorkspace(makeResultState("v1:1", "fp-1", "Started"));
+      await act(async () => {
+        FakeEventSource.latest!.emit("change", { room: "workspace", at: "v1:1", revision: "v1:1", cursor: 1 });
+        FakeEventSource.latest!.emit("change", { room: "task:t-run", at: "fp-1", revision: "v1:1", cursor: 1 });
+      });
+
+      // Trigger a recovery read (HTTP response will arrive delayed at v1:2).
+      await act(async () => {
+        FakeEventSource.latest!.emit("change", { room: "workspace", at: "v1:2", revision: "v1:2", cursor: 2, delta: { kind: "resync" } });
+      });
+      expect(fetcher).toHaveBeenCalledTimes(1);
+
+      // While HTTP v1:2 is in flight, BOTH workspace and task:t-run deliver v1:3 "Edited" deltas.
+      const wsDelta = {
+        room: "workspace",
+        at: "v1:3",
+        revision: "v1:3",
+        cursor: 3,
+        delta: { kind: "task-now", taskId: "t-run", rootId: "t-run", runId: 5, activity: { what: "Edited", at: "2026-10-07T12:00:00.000Z", worker: "online" } },
+      };
+      const taskDelta = {
+        room: "task:t-run",
+        at: "fp-3",
+        revision: "v1:3",
+        cursor: 2,
+        delta: { kind: "task-now", taskId: "t-run", rootId: "t-run", runId: 5, activity: { what: "Edited", at: "2026-10-07T12:00:00.000Z", worker: "online" } },
+      };
+      await act(async () => {
+        if (order === "workspace-first") {
+          FakeEventSource.latest!.emit("change", wsDelta);
+          FakeEventSource.latest!.emit("change", taskDelta);
+        } else {
+          FakeEventSource.latest!.emit("change", taskDelta);
+          FakeEventSource.latest!.emit("change", wsDelta);
+        }
+      });
+
+      // Delayed HTTP recovery response arrives with v1:2 ("Started").
+      const delayedV2 = makeResultState("v1:2", "fp-2", "Started");
+      await act(async () => {
+        resolveHttp(new Response(JSON.stringify(delayedV2), { headers: { etag: '"r2"', "x-toolroll-revision": "v1:2" } }));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+
+      const expectedFresh = makeResultState("v1:3", "fp-3", "Edited");
+      expect(fetcher, `${order} recovery reads`).toHaveBeenCalledTimes(1);
+      expect((get().workspace.view as BrowserTaskView).activity?.what, `${order} Result activity`).toBe("Edited");
+      expect(get().workspace.crew[0]?.activity?.what, `${order} Crew activity`).toBe("Edited");
+      expect(get().workspace, `${order} equals fresh authorized state`).toEqual(expectedFresh);
+    }
+  });
+
+  test("N3: adopting an older in-place navigation response triggers recovery instead of restoring stale activity", async () => {
+    const freshFiltered = makeWorkWorkspace({}, {
+      path: "/?state=failed",
+      refreshUrl: "/?state=failed",
+      liveRevision: "v1:2",
+      crew: [
+        { ...makeWorkWorkspace().crew[0]!, activity: { what: "Edited A", at: "2026-10-07T12:00:01.000Z", worker: "online" } },
+        makeWorkWorkspace().crew[1]!,
+      ],
+    });
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValueOnce(
+      new Response(JSON.stringify(freshFiltered), { headers: { etag: '"f2"', "x-toolroll-revision": "v1:2" } }),
+    );
+    vi.stubGlobal("fetch", fetcher);
+
+    const get = await mountWorkspace(makeWorkWorkspace({}, { liveRevision: "v1:1" }));
+    await act(async () => {
+      FakeEventSource.latest!.emit("change", { room: "workspace", at: "v1:1", revision: "v1:1", cursor: 1 });
+      // Activity for A arrives while navigation to `/?state=failed` is in flight.
+      FakeEventSource.latest!.emit("change", {
+        room: "workspace",
+        at: "v1:2",
+        revision: "v1:2",
+        cursor: 2,
+        delta: { kind: "task-now", taskId: "t-run-a", rootId: "t-run-a", runId: 10, activity: { what: "Edited A", at: "2026-10-07T12:00:01.000Z", worker: "online" } },
+      });
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+
+    // Adopt the older v1:1 navigation response (with A's stale "Started A" activity).
+    const olderNav = makeWorkWorkspace({}, { path: "/?state=failed", refreshUrl: "/?state=failed", liveRevision: "v1:1" });
+    await act(async () => {
+      get().adopt(olderNav, false);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(get().workspace.liveRevision).toBe("v1:2");
+    expect(get().workspace.crew.find(c => c.id === "t-run-a")?.activity?.what).toBe("Edited A");
+
+    // Subsequent update to B at v1:3 patches cleanly onto recovered v1:2 -> BOTH A and B are fresh with 0 extra reads!
+    await act(async () => {
+      FakeEventSource.latest!.emit("change", {
+        room: "workspace",
+        at: "v1:3",
+        revision: "v1:3",
+        cursor: 3,
+        delta: { kind: "task-now", taskId: "t-run-b", rootId: "t-run-b", runId: 11, activity: { what: "Edited B", at: "2026-10-07T12:00:02.000Z", worker: "online" } },
+      });
+    });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(get().workspace.crew.find(c => c.id === "t-run-a")?.activity?.what).toBe("Edited A");
+    expect(get().workspace.crew.find(c => c.id === "t-run-b")?.activity?.what).toBe("Edited B");
+    expect(get().workspace.liveRevision).toBe("v1:3");
+
+    // Adopting an up-to-date v1:3 navigation response requires 0 recovery reads.
+    const freshNav = makeWorkWorkspace({}, { path: "/", refreshUrl: "/", liveRevision: "v1:3" });
+    await act(async () => {
+      get().adopt(freshNav, false);
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  test("N7: Chat patches narrow chat-read delta with 0 fetches and rejects mismatched threadId", async () => {
+    const fetcher = vi.fn<typeof fetch>();
+    vi.stubGlobal("fetch", fetcher);
+    const initialChat = makeChatWorkspace(null, {
+      liveRevision: "v1:1",
+      conversation: { ...makeChatWorkspace(null).conversation!, threadKey: "lead:1", readMark: null },
+    });
+    const get = await mountWorkspace(initialChat);
+    await act(async () => {
+      FakeEventSource.latest!.emit("change", { room: "workspace", at: "v1:1", revision: "v1:1", cursor: 1 });
+      FakeEventSource.latest!.emit("turn", { room: "chat", state: "idle", cursor: 1, version: "v1", sessionId: 7, threadId: 1 });
+      FakeEventSource.latest!.emit("change", { room: "workspace", at: "v1:2", revision: "v1:2", cursor: 2, delta: { kind: "noop" } });
+      FakeEventSource.latest!.emit("change", {
+        room: "chat",
+        at: "read:lm:1:2026-10-07T11:55:00.000Z",
+        revision: "v1:2",
+        cursor: 2,
+        delta: { kind: "chat-read", threadId: 1, readMark: { key: "lm:1", at: "2026-10-07T11:55:00.000Z" } },
+      });
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(get().workspace.conversation?.readMark).toEqual({ key: "lm:1", at: "2026-10-07T11:55:00.000Z" });
+    expect(get().workspace.conversation?.version).toBe("v1");
+    expect(get().workspace.liveRevision).toBe("v1:2");
+
+    // Wrong threadId fails closed to resync.
+    expect(applyLiveDelta(get().workspace, { kind: "chat-read", threadId: 99, readMark: null }, { room: "chat", revision: "v1:3" }))
+      .toEqual({ patched: false });
   });
 });

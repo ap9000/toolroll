@@ -13,7 +13,7 @@ import { beforeEach, describe, expect, test } from "vitest";
 import { mintApiToken } from "../api-tokens.js";
 import { acquire } from "../claim.js";
 import { register } from "../runner.js";
-import { addApprover } from "../scope.js";
+import { addApprover, approve, propose } from "../scope.js";
 import { captureRunLiveDetail, type Store } from "../store.js";
 import { presented, T0 } from "../../test/serve-kit.js";
 import type { BrowserWorkspace } from "../browser-workspace.js";
@@ -347,6 +347,342 @@ describe("workspace deltas and per-viewer access", () => {
     tracker6.ensureBaseline(wr.current());
     store.handle.prepare("UPDATE task SET priority = 9 WHERE id = ?").run("t-h5-meta");
     expect(tracker6.advance(wr.current(), false, new Date())).toEqual({ kind: "resync" });
+  });
+
+  test("N1: shared external_id across different backends/projects never leaks runId or activity to cookie or restricted remote-token viewers", async () => {
+    // Robin is restricted to repoB; Alex's minted remote token is also restricted to repoB.
+    // Built-in task `shared-ext-1` lives in repoB (admitted to both); non-built-in `github` task `shared-ext-1` lives in repoA (excluded from both!).
+    const builtInRef = placed("shared-ext-1", repoB);
+    const foreignRef = store.refFor("github", "shared-ext-1", "ours").id;
+    store.placeTask(foreignRef, repoA);
+    expect(foreignRef).not.toBe(builtInRef);
+
+    const taken = acquire(store, foreignRef, "builder-1", { token: "tok-builder-1", now: new Date(), ttlMs: 3_600_000 });
+    if (!taken.ok) throw new Error("foreign claim failed");
+    const foreignRun = store.startRun({
+      taskRef: foreignRef,
+      leaseId: taken.claim.leaseId,
+      runner: "builder-1",
+      branch: "b-foreign-shared",
+      worktree: "/pool/foreign-shared",
+      now: new Date(),
+      ...presented(store, foreignRef, "builder"),
+    });
+
+    const robinCookie = await login("robin", robinToken);
+    const minted = mintApiToken();
+    store.createApiToken({
+      id: minted.id,
+      account: "alex",
+      name: "n1-repo-b-only",
+      secretHash: minted.hash,
+      access: "read",
+      projects: [repoB],
+      expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
+      by: "alex",
+    }, T0);
+    const identity = store.workspaceIdentity();
+    const remoteHeaders = {
+      authorization: `Bearer ${minted.token}`,
+      "x-toolroll-client": "terminal-remote",
+      "x-toolroll-workspace": identity.id,
+      "x-toolroll-recovery": identity.recoveryGeneration,
+      [LIVE_FRAMES_HEADER]: "1",
+    };
+
+    const robinWs = await openStream(live("workspace"), robinCookie, { [LIVE_FRAMES_HEADER]: "1" });
+    const remoteWs = await openRawStream(live("workspace"), remoteHeaders);
+    expect(remoteWs.status).toBe(200);
+    try {
+      await robinWs.until(all => all.some(one => one.event === "synced"));
+      await remoteWs.until(all => all.some(one => one.event === "synced"));
+      const wsChanges = (all: { event: string; data: Record<string, unknown> }[]) =>
+        all.filter(one => one.event === "change" && one.data["room"] === "workspace");
+      const beforeRobin = wsChanges(robinWs.events).length;
+      const beforeRemote = wsChanges(remoteWs.events).length;
+
+      // Update live activity on the excluded repoA / github run sharing external_id `shared-ext-1`.
+      store.recordRunActivity(foreignRun, "command", new Date());
+      await robinWs.until(all => wsChanges(all).length > beforeRobin);
+      await remoteWs.until(all => wsChanges(all).length > beforeRemote);
+
+      const robinFrame = wsChanges(robinWs.events).at(-1)!.data;
+      const remoteFrame = wsChanges(remoteWs.events).at(-1)!.data;
+      // Identity is non-built-in -> must fail closed to resync; NEVER emit task-now, runId, or "Ran a command".
+      expect(robinFrame["delta"]).toEqual({ kind: "resync" });
+      expect(remoteFrame["delta"]).toEqual({ kind: "resync" });
+      for (const payload of [JSON.stringify(robinWs.events), JSON.stringify(remoteWs.events)]) {
+        expect(payload).not.toContain("Ran a command");
+        expect(payload).not.toContain(`"runId":${foreignRun}`);
+        expect(payload).not.toContain("shared-ext-1");
+      }
+
+      // Fresh authorized read also excludes the repoA run for Robin.
+      const robinFresh = await fetch(url("/?format=workspace"), { headers: { cookie: robinCookie, accept: "application/json" } });
+      expect(robinFresh.status).toBe(200);
+      const robinBody = await robinFresh.text();
+      expect(robinBody).not.toContain("Ran a command");
+      expect(robinBody).not.toContain(`"runId":${foreignRun}`);
+    } finally {
+      robinWs.close();
+      remoteWs.close();
+    }
+  });
+
+  test("N4: unknown transaction coverage and complete activity fingerprint (transcript_at, same-length plan_json, tool_kind) fail closed to resync", () => {
+    const wr = prepareWorkspaceRevision(store);
+    const now = new Date("2026-10-07T12:00:00.000Z");
+    const runA = running("t-n4-a", repoA);
+    const runB = running("t-n4-b", repoA);
+    placed("t-n4-rename", repoA);
+    const attemptA = String((store.handle.prepare("SELECT attempt_key FROM run WHERE id = ?").get(runA.run) as { attempt_key: string }).attempt_key);
+    store.handle.prepare(
+      `INSERT INTO agent_now (task_ref, run, attempt_key, state, state_at, transcript_at, plan_json, plan_at, tool_kind, tool_at)
+       VALUES (?, ?, ?, 'busy', ?, ?, ?, ?, 'tool', ?)`,
+    ).run(runA.ref, runA.run, attemptA, now.toISOString(), now.toISOString(), JSON.stringify([{ text: "Step", status: "todo" }]), now.toISOString(), now.toISOString());
+
+    // 1. Unknown transaction coverage (simulating cross-process/unlogged write on raw handle):
+    //    one transaction renames B and updates A's activity with a single revision increment -> MUST resync!
+    const tracker1 = new WorkspaceDeltaTracker(store);
+    tracker1.ensureBaseline(wr.current(), now);
+    const raw = store.raw();
+    raw.exec("BEGIN IMMEDIATE");
+    try {
+      raw.prepare("UPDATE task SET title = ? WHERE id = ?").run("Renamed concurrently", "t-n4-rename");
+      raw.prepare("INSERT OR REPLACE INTO run_activity (run, kind, at) VALUES (?, 'command', ?)").run(runA.run, new Date(now.getTime() + 1_000).toISOString());
+      raw.prepare("UPDATE service_cursor SET value = CAST(value AS INTEGER) + 1 WHERE key = 'workspace-content:v1'").run();
+      raw.exec("COMMIT");
+    } catch (err) {
+      raw.exec("ROLLBACK");
+      throw err;
+    }
+    expect(tracker1.advance(wr.current(), false, new Date(now.getTime() + 1_000))).toEqual({ kind: "resync" });
+
+    // 2. Advancing A's `transcript_at` while updating B's activity in the same interval -> BOTH A and B changed -> MUST resync!
+    const tracker2 = new WorkspaceDeltaTracker(store);
+    const t2 = new Date(now.getTime() + 2_000);
+    tracker2.ensureBaseline(wr.current(), t2);
+    store.transact(() => {
+      store.handle.prepare("UPDATE agent_now SET transcript_at = ? WHERE run = ?").run(new Date(now.getTime() + 3_000).toISOString(), runA.run);
+      store.recordRunActivity(runB.run, "edit", new Date(now.getTime() + 3_000));
+    });
+    expect(tracker2.advance(wr.current(), false, new Date(now.getTime() + 3_000))).toEqual({ kind: "resync" });
+
+    // 3. Same-length `plan_json` change ("todo" -> "done") on A while updating B's activity -> MUST resync!
+    const tracker3 = new WorkspaceDeltaTracker(store);
+    const t3 = new Date(now.getTime() + 4_000);
+    tracker3.ensureBaseline(wr.current(), t3);
+    store.transact(() => {
+      store.handle.prepare("UPDATE agent_now SET plan_json = ? WHERE run = ?").run(JSON.stringify([{ text: "Step", status: "done" }]), runA.run);
+      store.recordRunActivity(runB.run, "command", new Date(now.getTime() + 5_000));
+    });
+    expect(tracker3.advance(wr.current(), false, new Date(now.getTime() + 5_000))).toEqual({ kind: "resync" });
+
+    // 4. `tool_kind` change on A alone IS detected by taskFingerprintParts too.
+    const fpBefore = taskFingerprintParts(store, "t-n4-a", t3);
+    store.handle.prepare("UPDATE agent_now SET tool_kind = 'command' WHERE run = ?").run(runA.run);
+    const fpAfter = taskFingerprintParts(store, "t-n4-a", t3);
+    expect(fpAfter?.now).not.toBe(fpBefore?.now);
+  });
+
+  test("N5: crossed lease expiry triggers resync even when another run's activity advances the workspace revision", async () => {
+    let clockNow = new Date("2026-10-07T12:00:00.000Z");
+    await w.boot({ repos: [repoA, repoB], clock: () => clockNow });
+    register(store, { name: "builder-n5", host: "here", capacity: 4, repos: [repoA, repoB], now: clockNow, newToken: () => "tok-n5" });
+
+    const refA = placed("t-n5-a", repoA);
+    const refB = placed("t-n5-b", repoA);
+    const claimA = acquire(store, refA, "builder-n5", { token: "tok-n5", now: clockNow, ttlMs: 5_000 });
+    const claimB = acquire(store, refB, "builder-n5", { token: "tok-n5", now: clockNow, ttlMs: 60_000 });
+    if (!claimA.ok || !claimB.ok) throw new Error("claims failed");
+    const runA = store.startRun({ taskRef: refA, leaseId: claimA.claim.leaseId, runner: "builder-n5", branch: "b-n5-a", worktree: "/pool/n5-a", now: clockNow, ...presented(store, refA, "builder") });
+    const runB = store.startRun({ taskRef: refB, leaseId: claimB.claim.leaseId, runner: "builder-n5", branch: "b-n5-b", worktree: "/pool/n5-b", now: clockNow, ...presented(store, refB, "builder") });
+    expect(runA).toBeGreaterThan(0);
+
+    // Also test WorkspaceDeltaTracker directly at the crossed lease boundary.
+    const wr = prepareWorkspaceRevision(store);
+    const tracker = new WorkspaceDeltaTracker(store);
+    tracker.ensureBaseline(wr.current(), clockNow);
+
+    const alexCookie = await login("alex", alexToken);
+    const chatBefore = await fetch(url("/chat?format=workspace"), { headers: { cookie: alexCookie, accept: "application/json" } });
+    expect(chatBefore.status).toBe(200);
+    const chatWsBefore = parseWorkspaceText(await chatBefore.text()) as BrowserWorkspace;
+    expect(chatWsBefore.home?.agents.length).toBe(2);
+
+    const ws = await openStream(live("workspace"), alexCookie, { [LIVE_FRAMES_HEADER]: "1" });
+    try {
+      await ws.until(all => all.some(one => one.event === "synced"));
+      const wsChanges = (all: { event: string; data: Record<string, unknown> }[]) =>
+        all.filter(one => one.event === "change" && one.data["room"] === "workspace");
+      const beforeCount = wsChanges(ws.events).length;
+
+      // Cross runA's 5s lease expiry AND update runB's activity in the same interval -> revision advances!
+      clockNow = new Date(clockNow.getTime() + 6_000);
+      store.recordRunActivity(runB, "command", clockNow);
+      await ws.until(all => wsChanges(all).length > beforeCount);
+
+      const frame = wsChanges(ws.events).at(-1)!.data;
+      expect(frame["delta"]).toEqual({ kind: "resync" });
+      expect(tracker.advance(wr.current(), false, clockNow)).toEqual({ kind: "resync" });
+
+      // Fresh read now shows only 1 working agent (runB), matching the recovery triggered by resync.
+      const chatAfter = await fetch(url("/chat?format=workspace"), { headers: { cookie: alexCookie, accept: "application/json" } });
+      expect(chatAfter.status).toBe(200);
+      const chatWsAfter = parseWorkspaceText(await chatAfter.text()) as BrowserWorkspace;
+      expect(chatWsAfter.home?.agents.map(a => a.runId)).toEqual([runB]);
+    } finally {
+      ws.close();
+    }
+  });
+
+  test("N6: cancelling a 41st same-project task outside truncated Crew forces Task page resync and matches fresh Crew order", async () => {
+    const baseMs = Date.parse("2026-10-07T10:00:00.000Z");
+    // Construct 41 same-project tasks all at ORDER=4: #1 (`t-n6-01`, oldest) is approved/queued, #2..41 are cancelled.
+    // `t-n6-01` sits outside the 40-entry truncated Crew; cancelling it updates `updated_at` and moves it to position 0!
+    for (let i = 1; i <= 41; i += 1) {
+      const id = `t-n6-${String(i).padStart(2, "0")}`;
+      const at = new Date(baseMs + i * 1_000);
+      store.createTask({ id, title: `Task ${i}` }, at);
+      const ref = store.refFor("built-in", id, "ours").id;
+      store.placeTask(ref, repoA, {}, at);
+      if (i === 1) {
+        const scoped = propose(store, { taskId: id, goal: "Goal", touches: ["src/"], now: at });
+        expect(approve(store, id, "alex", at, scoped.digest, alexToken).ok).toBe(true);
+      } else {
+        expect(store.setTaskState(id, "cancelled", at)).toEqual({ ok: true });
+      }
+    }
+    const alexCookie = await login("alex", alexToken);
+    const openRes = await fetch(url("/t/t-n6-41?format=workspace"), { headers: { cookie: alexCookie, accept: "application/json" } });
+    expect(openRes.status).toBe(200);
+    const openWs = parseWorkspaceText(await openRes.text()) as BrowserWorkspace;
+    expect(openWs.crew.length).toBe(40);
+    expect(openWs.crewTruncated).toBe(true);
+    // `t-n6-01` is the oldest task and sits outside the 40-entry Crew window.
+    expect(openWs.crew.some(item => item.id === "t-n6-01")).toBe(false);
+
+    const ws = await openStream(live("workspace"), alexCookie, { [LIVE_FRAMES_HEADER]: "1" });
+    try {
+      await ws.until(all => all.some(one => one.event === "synced"));
+      const wsChanges = (all: { event: string; data: Record<string, unknown> }[]) =>
+        all.filter(one => one.event === "change" && one.data["room"] === "workspace");
+      const before = wsChanges(ws.events).length;
+
+      const cancelAt = new Date(baseMs + 99_000);
+      expect(store.setTaskState("t-n6-01", "cancelled", cancelAt)).toEqual({ ok: true });
+      await ws.until(all => wsChanges(all).length > before);
+      const delta = wsChanges(ws.events).at(-1)!.data["delta"] as LiveDelta;
+      expect(delta.kind).toBe("task-state");
+      // Must NOT accept as unchanged workspace: Crew is truncated and cancelling `t-n6-01` moves it to position 0!
+      expect(applyLiveDelta(openWs, delta, { room: "workspace", at: String(wsChanges(ws.events).at(-1)!.data["at"]) })).toEqual({ patched: false });
+
+      const freshRes = await fetch(url("/t/t-n6-41?format=workspace"), { headers: { cookie: alexCookie, accept: "application/json" } });
+      expect(freshRes.status).toBe(200);
+      const freshWs = parseWorkspaceText(await freshRes.text()) as BrowserWorkspace;
+      expect(freshWs.crew[0]?.id).toBe("t-n6-01");
+    } finally {
+      ws.close();
+    }
+  });
+
+  test("N7: Chat read receipt (POST /engine/chat/thread/<key>/read) emits workspace noop and narrow chat-read delta without resync or cross-viewer leakage", async () => {
+    store.setChatConfig({ provider: "claude-subscription", model: "default", dailyTurns: 200, weeklyCeilingMicrousd: 0, priceInMicrousd: 0, priceOutMicrousd: 0 }, "alex", T0);
+    const alexStanding = verifyApproverStanding(store, "alex", store.accountOf("alex")!.generation, [repoA, repoB], "personal");
+    const robinStanding = verifyApproverStanding(store, "robin", store.accountOf("robin")!.generation, [repoB], "personal");
+    if (!alexStanding.ok || !robinStanding.ok) throw new Error("standing failed");
+    store.mintLeadSession({
+      approver: "alex",
+      approverGeneration: alexStanding.who.generation,
+      credentialKey: subscriptionCredentialKey("claude-subscription"),
+      ceilingMicrousd: 0,
+      ceilingDigest: alexStanding.who.ceilingDigest,
+      termsDigest: "terms-alex",
+    }, T0);
+    store.mintLeadSession({
+      approver: "robin",
+      approverGeneration: robinStanding.who.generation,
+      credentialKey: subscriptionCredentialKey("claude-subscription"),
+      ceilingMicrousd: 0,
+      ceilingDigest: robinStanding.who.ceilingDigest,
+      termsDigest: "terms-robin",
+    }, T0);
+    const alexThread = store.openLeadThread("alex", alexStanding.who, T0, { kind: "lead" }).thread;
+    const robinThread = store.openLeadThread("robin", robinStanding.who, T0, { kind: "lead" }).thread;
+    const msgAt = "2026-10-07T12:00:00.000Z";
+    const msgId = store.appendLeadMessage({ thread: alexThread.id, turn: null, role: "assistant", text: "Checks passed." }, new Date(msgAt));
+
+    const alexCookie = await login("alex", alexToken);
+    const robinCookie = await login("robin", robinToken);
+    const chatRes = await fetch(url("/chat?format=workspace"), { headers: { cookie: alexCookie, accept: "application/json" } });
+    expect(chatRes.status).toBe(200);
+    let alexWs = parseWorkspaceText(await chatRes.text()) as BrowserWorkspace;
+    expect(alexWs.conversation?.threadKey).toBe(`lead:${alexThread.id}`);
+    expect(alexWs.conversation?.readMark).toBeNull();
+
+    const alexStream = await openStream(live("workspace", "chat"), alexCookie, { [LIVE_FRAMES_HEADER]: "1" });
+    const robinStream = await openStream(live("chat"), robinCookie, { [LIVE_FRAMES_HEADER]: "1" });
+    try {
+      await alexStream.until(all => all.some(one => one.event === "synced"));
+      await robinStream.until(all => all.some(one => one.event === "synced"));
+      const wsChanges = (all: { event: string; data: Record<string, unknown> }[]) =>
+        all.filter(one => one.event === "change" && one.data["room"] === "workspace");
+      const chatChanges = (all: { event: string; data: Record<string, unknown> }[]) =>
+        all.filter(one => one.event === "change" && one.data["room"] === "chat");
+      const beforeWs = wsChanges(alexStream.events).length;
+      const beforeChat = chatChanges(alexStream.events).length;
+
+      // Real browser read receipt from `lead-chat.tsx:422`.
+      const postRead = await fetch(url(`/engine/chat/thread/${encodeURIComponent(`lead:${alexThread.id}`)}/read`), {
+        method: "POST",
+        headers: {
+          cookie: alexCookie,
+          "content-type": "application/json",
+          "x-csrf-token": alexWs.csrf,
+          accept: "application/json",
+          origin: url(""),
+        },
+        body: JSON.stringify({ key: `lm:${msgId}`, at: msgAt }),
+      });
+      expect(postRead.status).toBe(200);
+      const postBody = await postRead.json() as { ok: boolean; readMark: unknown };
+      expect(postBody).toEqual({ ok: true, readMark: { key: `lm:${msgId}`, at: msgAt } });
+
+      await alexStream.until(all => wsChanges(all).length > beforeWs && chatChanges(all).length > beforeChat);
+      const wsFrame = wsChanges(alexStream.events).at(-1)!.data;
+      const chatFrame = chatChanges(alexStream.events).at(-1)!.data;
+      // Every workspace change caused by the read receipt (including its request audit rows) must be `noop`, never `resync`.
+      for (const frame of wsChanges(alexStream.events).slice(beforeWs)) {
+        expect(frame.data["delta"]).toEqual({ kind: "noop" });
+      }
+      expect(chatFrame["delta"]).toEqual({
+        kind: "chat-read",
+        threadId: alexThread.id,
+        readMark: { key: `lm:${msgId}`, at: msgAt },
+      });
+
+      // Apply both deltas and prove exact equality with a fresh authorized GET /chat?format=workspace.
+      const p1 = applyLiveDelta(alexWs, wsFrame["delta"] as LiveDelta, { room: "workspace", at: String(wsFrame["at"]), revision: String(wsFrame["revision"]) });
+      expect(p1.patched).toBe(true);
+      if (p1.patched) alexWs = p1.workspace;
+      const p2 = applyLiveDelta(alexWs, chatFrame["delta"] as LiveDelta, { room: "chat", at: String(chatFrame["at"]), revision: String(chatFrame["revision"]) });
+      expect(p2.patched).toBe(true);
+      if (p2.patched) alexWs = p2.workspace;
+      expect(alexWs.conversation?.readMark).toEqual({ key: `lm:${msgId}`, at: msgAt });
+
+      const freshChat = parseWorkspaceText(await (await fetch(url("/chat?format=workspace"), { headers: { cookie: alexCookie, accept: "application/json" } })).text()) as BrowserWorkspace;
+      expect({ ...alexWs, conversation: { ...alexWs.conversation!, requestId: "<req>" } })
+        .toEqual({ ...freshChat, conversation: { ...freshChat.conversation!, requestId: "<req>" } });
+
+      // Drain Robin's stream through a subsequent write on Robin's thread to prove Alex's read receipt never reached Robin.
+      store.appendLeadMessage({ thread: robinThread.id, turn: null, role: "assistant", text: "Robin update." }, new Date("2026-10-07T12:01:00.000Z"));
+      await robinStream.until(all => chatChanges(all).length >= 1);
+      expect(JSON.stringify(robinStream.events)).not.toContain(`lm:${msgId}`);
+      expect(robinStream.events.some(e => (e.data["delta"] as { kind?: string } | undefined)?.kind === "chat-read")).toBe(false);
+    } finally {
+      alexStream.close();
+      robinStream.close();
+    }
   });
 
   test("H2: SSR HTML, workspace JSON, and 304 responses bind liveRevision matching the /live workspace anchor", async () => {
@@ -721,8 +1057,11 @@ describe("M4: indexed delta query plans", () => {
       /\bSCAN\s+lead_proposal\b/i,
       /\bSCAN\s+lead_queue\b/i,
       /\bSCAN\s+lead_thread\b/i,
+      /\bSCAN\s+claim\b/i,
+      /\bSCAN\s+runner\b/i,
+      /\bSCAN\s+thread_read\b/i,
     ];
-    const wmPlan = (store.handle.prepare(`EXPLAIN QUERY PLAN ${WATERMARK_SQL}`).all() as { detail?: string }[])
+    const wmPlan = (store.handle.prepare(`EXPLAIN QUERY PLAN ${WATERMARK_SQL}`).all(T0.toISOString(), T0.toISOString()) as { detail?: string }[])
       .map(row => String(row.detail ?? "")).join("\n");
     const chatPlan = (store.handle.prepare(`EXPLAIN QUERY PLAN ${THREAD_CHAT_FINGERPRINT_SQL}`).all(1, "alex") as { detail?: string }[])
       .map(row => String(row.detail ?? "")).join("\n");

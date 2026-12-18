@@ -408,8 +408,10 @@ export async function readPage(href: string, purpose: "navigate" | "prefetch", f
       headers: { accept: "application/json", "x-toolroll-read": purpose, ...APP_WORK } });
     if (response.status !== 200 || response.redirected || response.type === "opaqueredirect") return null;
     if (!(response.headers.get("content-type") ?? "").includes("application/json")) return null;
+    const rev = response.headers.get("x-toolroll-revision");
     const data: unknown = parseWorkspaceText(await response.text());
-    return isWorkspace(data) ? data : null;
+    if (!isWorkspace(data)) return null;
+    return data.liveRevision === undefined && rev !== null ? { ...data, liveRevision: rev } : data;
   } catch { return null; }
   finally { clearTimeout(timer); signal?.removeEventListener("abort", abort); }
 }

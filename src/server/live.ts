@@ -25,11 +25,11 @@ import { hasForbiddenControls } from "../decision.js";
 import { createLiveRooms, KEEP_ALIVE_MS, LiveConnection, liveOrderAfter, type LiveBus, type LiveViewer } from "../live-bus.js";
 import type { LiveDelta } from "../live-delta.js";
 import type { LiveTaskNowWave } from "../task-live.js";
-import { messageDigest, projectChatDelta, threadChatFingerprint, WorkspaceDeltaTracker, type ChatDeltaProjection, type WorkspaceWave } from "./live-deltas.js";
+import { messageDigest, projectChatDelta, threadChatFingerprints, WorkspaceDeltaTracker, type ChatDeltaProjection, type WorkspaceWave } from "./live-deltas.js";
 import { remoteAllows, reproveRemote } from "../operate-remote.js";
 import { admitRemoteTerminalRequest, isRemoteTerminalRequest } from "../terminal-connection.js";
 import { rowVisible } from "../project.js";
-import type { LeadThreadScope } from "../store.js";
+import { BUILT_IN, type LeadThreadScope } from "../store.js";
 import { groupedCalls, type LeadLiveTool } from "../lead-progress.js";
 import { createLiveSender, LIVE_STATUS, type LiveView } from "../live-reply.js";
 import type { LiveTurn } from "./chat-projection.js";
@@ -206,6 +206,7 @@ type ChatViewer = LiveViewer & { scope: LeadThreadScope; valid: (thread?: number
   cursorKey: string;
   threadId: number | null;
   lastThreadFp: string | null;
+  lastReadMarkFp: string | null;
   messageDigests: Map<number, string> | null;
   readDelta: (threadId: number) => ChatDeltaProjection | null };
 
@@ -256,10 +257,14 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
       minIntervalMs: WORKSPACE_SETTLE_MS,
       onEmpty: () => { deltaTracker.reset(); },
       prepareWave: ({ fingerprint, previous, revision }) => {
+        const now = clock();
         const prev = splitWorkspaceFp(previous);
         const next = splitWorkspaceFp(fingerprint);
-        const clockMovedOnly = prev.rev !== null && prev.rev === next.rev && prev.exp !== next.exp;
-        return { wave: deltaTracker.advance(revision ?? next.rev, clockMovedOnly, clock()), scopes: new Map(), access: new Map() };
+        const prevExp = prev.exp === "" ? NaN : Number(prev.exp);
+        // N5: a crossed expiry boundary requires recovery even when a write also advanced the revision.
+        const expiryCrossed = (prev.rev !== null && prev.rev === next.rev && prev.exp !== next.exp)
+          || (Number.isFinite(prevExp) && now.getTime() >= prevExp);
+        return { wave: deltaTracker.advance(revision ?? next.rev, expiryCrossed, now), scopes: new Map(), access: new Map() };
       },
       viewerFrame: ({ viewer, fingerprint, previous, revision, cursor, initial, wave }) => {
         const prev = splitWorkspaceFp(previous);
@@ -267,7 +272,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
         const at = !initial && prev.rev !== null && prev.rev === next.rev && prev.exp !== next.exp
           ? `${next.rev}:e${cursor}` : next.rev;
         if (initial) {
-          deltaTracker.ensureBaseline(next.rev ?? revision);
+          deltaTracker.ensureBaseline(next.rev ?? revision, clock());
           viewer.lastScope = viewer.scopeTag();
           return { at, cursor, revision: next.rev ?? revision };
         }
@@ -303,7 +308,18 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
           return { at, cursor, revision, delta };
         }
         // shared.kind === "task-now" (crew/home.agents use non-local runActivityOf; TaskView gets localOwner from task:<root>).
-        if (!canSee(shared.repo)) {
+        // N1: re-prove exact backend, task_ref, external_id, repo and open run right at delivery before checking viewer scope.
+        const runProof = store.handle.prepare(
+          "SELECT r.outcome, r.task_ref, tr.backend, tr.external_id, tr.repo FROM run r JOIN task_ref tr ON tr.id = r.task_ref WHERE r.id = ?",
+        ).get(shared.runId) as { outcome: string | null; task_ref: number; backend: string; external_id: string; repo: string | null } | undefined;
+        if (
+          runProof === undefined || runProof.outcome !== null
+          || runProof.task_ref !== shared.taskRef || runProof.backend !== BUILT_IN || runProof.backend !== shared.backend
+          || runProof.external_id !== shared.taskId || runProof.repo !== shared.repo
+        ) {
+          return { at, cursor, revision, delta: { kind: "resync" } satisfies LiveDelta };
+        }
+        if (!canSee(runProof.repo)) {
           return { at, cursor, revision, delta: { kind: "noop" } satisfies LiveDelta };
         }
         try {
@@ -633,6 +649,8 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
           if (current === null || current.root.id !== wave.rootId || current.root.repo !== wave.repo || !seesRepo(wave.repo)) return false;
           const active = current.current;
           if (active.id !== wave.taskId || active.repo !== wave.repo) return false;
+          const ref = store.refForId(active.refId);
+          if (ref === null || ref.backend !== BUILT_IN || ref.externalId !== active.id || ref.repo !== wave.repo) return false;
           const run = store.getRun(wave.runId);
           return run !== null && run.outcome === null && run.taskRef === active.refId
             && store.currentLiveLease(run.taskRef, clock()) === run.leaseId;
@@ -749,7 +767,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
           },
         );
         joins.push(connection => {
-          deltaTracker.ensureChatBaseline(live.workspaceRevision.current());
+          deltaTracker.ensureChatBaseline(live.workspaceRevision.current(), clock());
           const thread = store.liveLeadThreadFor(who.name, scope);
           const cursorKey = chatCursorKey(who.name, initial.ceilingDigest, scope);
           const cursor = chatCursors.get(cursorKey) ?? 1;
@@ -766,10 +784,12 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
           // Project baseline at join so opening `turn` carries `{ cursor, version, sessionId, threadId }` (H2/M3)
           // even before a task/project thread has its first message, and `messageDigests` tracks every visible message (M1).
           const initialProj = readDelta(thread?.id ?? null);
+          const initialFp = thread === null ? null : threadChatFingerprints(store, thread.id, who.name);
           const viewer: ChatViewer = {
             name: who.name, room: name, connection, scope, valid, detach: null, order: 0, cursor, cursorKey,
             threadId: thread?.id ?? null,
-            lastThreadFp: thread === null ? null : threadChatFingerprint(store, thread.id, who.name),
+            lastThreadFp: initialFp?.content ?? null,
+            lastReadMarkFp: initialFp?.readMarkRaw ?? null,
             messageDigests: thread === null || initialProj === null ? null : new Map(initialProj.messages.map(one => [one.id, messageDigest(one)])),
             readDelta,
             leave: () => {
@@ -1032,6 +1052,7 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
       if (viewer.threadId !== null) {
         viewer.threadId = null;
         viewer.lastThreadFp = null;
+        viewer.lastReadMarkFp = null;
         viewer.messageDigests = null;
         if (admitted(viewer)) {
           viewer.connection.send(viewer.room, "change", { at: "ended", revision, cursor: nextCursor(), delta: { kind: "resync" } satisfies LiveDelta },
@@ -1041,8 +1062,10 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
       return;
     }
     if (viewer.threadId !== null && viewer.threadId !== thread.id) {
+      const switchedFp = threadChatFingerprints(store, thread.id, viewer.name);
       viewer.threadId = thread.id;
-      viewer.lastThreadFp = threadChatFingerprint(store, thread.id, viewer.name);
+      viewer.lastThreadFp = switchedFp.content;
+      viewer.lastReadMarkFp = switchedFp.readMarkRaw;
       viewer.messageDigests = null;
       if (admitted(viewer, thread.id)) {
         viewer.connection.send(viewer.room, "change", { at: `thread:${thread.id}`, revision, cursor: nextCursor(), delta: { kind: "resync" } satisfies LiveDelta },
@@ -1050,14 +1073,28 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
       }
       return;
     }
-    const fp = threadChatFingerprint(store, thread.id, viewer.name);
-    if (fp === viewer.lastThreadFp && viewer.threadId === thread.id) return;
+    const fp = threadChatFingerprints(store, thread.id, viewer.name);
+    if (viewer.threadId === thread.id && fp.content === viewer.lastThreadFp) {
+      if (fp.readMarkRaw === viewer.lastReadMarkFp) return;
+      // N7: read-receipt-only write emits a narrow `chat-read` delta with zero full chat projections or resyncs.
+      if (!admitted(viewer, thread.id)) return;
+      viewer.lastReadMarkFp = fp.readMarkRaw;
+      if (!admitted(viewer, thread.id)) return;
+      viewer.connection.send(viewer.room, "change", {
+        at: `read:${fp.readMark === null ? "none" : `${fp.readMark.key}:${fp.readMark.at}`}`,
+        revision,
+        cursor: nextCursor(),
+        delta: { kind: "chat-read", threadId: thread.id, readMark: fp.readMark } satisfies LiveDelta,
+      }, viewer.order = liveOrderAfter(viewer.order));
+      return;
+    }
     if (!admitted(viewer, thread.id)) return;
     const projected = viewer.readDelta(thread.id);
     if (projected === null) {
       if (!admitted(viewer, thread.id)) return;
       viewer.threadId = thread.id;
-      viewer.lastThreadFp = fp;
+      viewer.lastThreadFp = fp.content;
+      viewer.lastReadMarkFp = fp.readMarkRaw;
       viewer.messageDigests = null;
       viewer.connection.send(viewer.room, "change", { at: `thread:${thread.id}`, revision, cursor: nextCursor(), delta: { kind: "resync" } satisfies LiveDelta },
         viewer.order = liveOrderAfter(viewer.order));
@@ -1069,7 +1106,8 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
       ? projected.messages
       : projected.messages.filter(one => viewer.messageDigests!.get(one.id) !== nextDigests.get(one.id));
     viewer.threadId = thread.id;
-    viewer.lastThreadFp = fp;
+    viewer.lastThreadFp = fp.content;
+    viewer.lastReadMarkFp = fp.readMarkRaw;
     viewer.messageDigests = nextDigests;
     // Re-prove right before sending so no message delta crosses a revoked or narrowed boundary.
     if (!admitted(viewer, thread.id)) return;
@@ -1086,12 +1124,13 @@ export function createLiveHandlers(runtime: ServerRuntime, live: { bus: LiveBus;
         pendingTurnId: projected.pendingTurnId,
         version: projected.version,
         failure: projected.failure,
+        readMark: projected.readMark,
       } satisfies LiveDelta,
     }, viewer.order = liveOrderAfter(viewer.order));
   };
 
   const detachChat = live.bus.subscribe(change => {
-    const chatMoved = chatViewers.size > 0 && deltaTracker.chatChanged(change.revision);
+    const chatMoved = chatViewers.size > 0 && deltaTracker.chatChanged(change.revision, clock());
     const bumpedKeys = new Map<string, number>();
     for (const viewer of [...chatViewers]) {
       if (!admitted(viewer)) continue;

@@ -36,6 +36,8 @@ export type TaskStateDeltaItem = {
 };
 
 /** Compact, typed delta attached to `/live` SSE `change` events alongside a monotonic `cursor`. */
+export type ChatReadMark = { key: string; at: string };
+
 export type LiveDelta =
   | { kind: "task-state"; tasks: TaskStateDeltaItem[] }
   | { kind: "task-now"; taskId: string; rootId: string; runId: number; activity: RunActivity }
@@ -50,75 +52,70 @@ export type LiveDelta =
       pendingTurnId: number | null;
       version: string;
       failure: string | null;
+      readMark?: ChatReadMark | null;
     }
+  | { kind: "chat-read"; threadId: number; readMark: ChatReadMark | null }
   | { kind: "noop" }
   | { kind: "resync" };
 
 const TASK_STATES: ReadonlySet<string> = new Set(["queued", "running", "done", "failed", "cancelled"]);
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
+const isRecord = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+const isStr = (v: unknown): v is string => typeof v === "string";
+const isNonEmpty = (v: unknown): v is string => isStr(v) && v.length > 0;
+const isInt = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v);
 
 /** Extract a positive safe integer sequence cursor from an SSE frame's JSON payload, or null when absent/invalid. */
 export function readLiveCursor(data: Record<string, unknown>): number | null {
   const value = data["cursor"];
-  return typeof value === "number" && Number.isSafeInteger(value) && value > 0 ? value : null;
+  return isInt(value) && value > 0 ? value : null;
 }
 
-function isTaskStateDeltaItem(value: unknown): value is TaskStateDeltaItem {
-  if (!isRecord(value)) return false;
-  return typeof value["taskId"] === "string" && value["taskId"].length > 0
-    && typeof value["rootId"] === "string" && value["rootId"].length > 0
-    && typeof value["state"] === "string" && TASK_STATES.has(value["state"])
-    && typeof value["updatedAt"] === "string"
-    && (value["repo"] === null || typeof value["repo"] === "string")
-    && (value["project"] === null || typeof value["project"] === "string")
-    && (value["archived"] === undefined || value["archived"] === true)
-    && (value["created"] === undefined || value["created"] === true)
-    && (value["structural"] === undefined || value["structural"] === true);
+function isTaskStateDeltaItem(v: unknown): v is TaskStateDeltaItem {
+  if (!isRecord(v)) return false;
+  return isNonEmpty(v["taskId"]) && isNonEmpty(v["rootId"])
+    && isStr(v["state"]) && TASK_STATES.has(v["state"]) && isStr(v["updatedAt"])
+    && (v["repo"] === null || isStr(v["repo"])) && (v["project"] === null || isStr(v["project"]))
+    && (v["archived"] === undefined || v["archived"] === true)
+    && (v["created"] === undefined || v["created"] === true)
+    && (v["structural"] === undefined || v["structural"] === true);
 }
 
-function isRunActivity(value: unknown): value is RunActivity {
-  if (!isRecord(value)) return false;
-  return typeof value["what"] === "string"
-    && typeof value["at"] === "string"
-    && (value["worker"] === "online" || value["worker"] === "offline");
+function isRunActivity(v: unknown): v is RunActivity {
+  return isRecord(v) && isStr(v["what"]) && isStr(v["at"]) && (v["worker"] === "online" || v["worker"] === "offline");
 }
 
-function isDeltaMessage(value: unknown): value is BrowserMessage {
-  if (!isRecord(value)) return false;
-  return typeof value["id"] === "number" && Number.isSafeInteger(value["id"])
-    && (value["role"] === "operator" || value["role"] === "assistant")
-    && typeof value["text"] === "string"
-    && Array.isArray(value["blocks"])
-    && typeof value["createdAt"] === "string"
-    && (value["activity"] === null || typeof value["activity"] === "string")
-    && Array.isArray(value["cards"]);
+function isDeltaMessage(v: unknown): v is BrowserMessage {
+  return isRecord(v) && isInt(v["id"])
+    && (v["role"] === "operator" || v["role"] === "assistant")
+    && isStr(v["text"]) && Array.isArray(v["blocks"]) && isStr(v["createdAt"])
+    && (v["activity"] === null || isStr(v["activity"])) && Array.isArray(v["cards"]);
+}
+
+function isReadMark(v: unknown): v is ChatReadMark | null {
+  return v === null || (isRecord(v) && isStr(v["key"]) && isStr(v["at"]));
 }
 
 /** Strictly validate a `delta` field from an SSE `change` event before applying it to client state. */
-export function isLiveDelta(value: unknown): value is LiveDelta {
-  if (!isRecord(value) || typeof value["kind"] !== "string") return false;
-  switch (value["kind"]) {
+export function isLiveDelta(v: unknown): v is LiveDelta {
+  if (!isRecord(v) || !isStr(v["kind"])) return false;
+  switch (v["kind"]) {
     case "noop":
     case "resync":
       return true;
     case "task-state":
-      return Array.isArray(value["tasks"]) && value["tasks"].every(isTaskStateDeltaItem);
+      return Array.isArray(v["tasks"]) && v["tasks"].every(isTaskStateDeltaItem);
     case "task-now":
-      return typeof value["taskId"] === "string" && value["taskId"].length > 0
-        && typeof value["rootId"] === "string" && value["rootId"].length > 0
-        && typeof value["runId"] === "number" && Number.isSafeInteger(value["runId"]) && value["runId"] > 0
-        && isRunActivity(value["activity"]);
+      return isNonEmpty(v["taskId"]) && isNonEmpty(v["rootId"]) && isInt(v["runId"]) && v["runId"] > 0 && isRunActivity(v["activity"]);
     case "chat-message":
-      return typeof value["sessionId"] === "number" && Number.isSafeInteger(value["sessionId"])
-        && typeof value["threadId"] === "number" && Number.isSafeInteger(value["threadId"])
-        && Array.isArray(value["messages"]) && value["messages"].every(isDeltaMessage)
-        && (value["messageIds"] === undefined || (Array.isArray(value["messageIds"]) && value["messageIds"].every(id => typeof id === "number" && Number.isSafeInteger(id))))
-        && (value["pendingTurnId"] === null || (typeof value["pendingTurnId"] === "number" && Number.isSafeInteger(value["pendingTurnId"])))
-        && typeof value["version"] === "string"
-        && (value["failure"] === null || typeof value["failure"] === "string");
+      return isInt(v["sessionId"]) && isInt(v["threadId"])
+        && Array.isArray(v["messages"]) && v["messages"].every(isDeltaMessage)
+        && (v["messageIds"] === undefined || (Array.isArray(v["messageIds"]) && v["messageIds"].every(isInt)))
+        && (v["pendingTurnId"] === null || isInt(v["pendingTurnId"]))
+        && isStr(v["version"]) && (v["failure"] === null || isStr(v["failure"]))
+        && (v["readMark"] === undefined || isReadMark(v["readMark"]));
+    case "chat-read":
+      return isInt(v["threadId"]) && isReadMark(v["readMark"]);
     default:
       return false;
   }

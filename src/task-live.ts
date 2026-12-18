@@ -64,9 +64,10 @@ export function taskFingerprintParts(store: Store, root: string, now: Date, live
          FROM claim c WHERE c.task_ref IN (SELECT ref FROM family) AND c.released_at IS NULL AND c.expires_at > ?4) AS leases,
       (SELECT count(*) || ':' || coalesce(max(d.id), 0) || ':' || coalesce(sum(d.state = 'answered'), 0) FROM decision d JOIN run r ON r.id = d.run WHERE r.task_ref IN (SELECT ref FROM family)) AS decisions,
       (SELECT coalesce(max(c.id), 0) FROM run_checkpoint c WHERE c.task_ref IN (SELECT ref FROM family)) AS progress,
-      (SELECT coalesce(max(a.at), '') FROM run_activity a JOIN run r ON r.id = a.run WHERE r.task_ref IN (SELECT ref FROM family) AND r.outcome IS NULL) AS activity,
-      (SELECT group_concat(json_array(n.run,n.said,n.said_note,n.said_at,n.blocked_on,n.intent_text,n.intent_item,n.intent_at,
-        n.plan_json,n.step_text,n.step_at,n.stuck_at,n.tool_at,n.question_note,n.diff_files))
+      (SELECT coalesce(group_concat(r.id || ':' || coalesce(a.kind, '') || ':' || coalesce(a.at, '')), '')
+         FROM run r LEFT JOIN run_activity a ON a.run = r.id WHERE r.task_ref IN (SELECT ref FROM family) AND r.outcome IS NULL) AS activity,
+      (SELECT group_concat(json_array(n.run,n.attempt_key,n.state,n.state_at,n.transcript_at,n.said,n.said_note,n.said_at,n.blocked_on,n.intent_text,n.intent_item,n.intent_at,
+        n.plan_json,n.plan_at,n.step_text,n.step_at,n.stuck_at,n.tool_kind,n.tool_at,n.question_note,n.diff_files))
         FROM agent_now n WHERE n.task_ref IN (SELECT ref FROM family)) AS board,
       (SELECT coalesce(group_concat(w.heartbeat_at > ?2), '') FROM run r JOIN runner w ON w.name = r.runner WHERE r.task_ref IN (SELECT ref FROM family) AND r.outcome IS NULL) AS workers,
       (SELECT coalesce(max(l.id), 0) FROM action_ledger l WHERE l.task_id IN (SELECT ext FROM family)) AS ledger
@@ -123,6 +124,14 @@ export function liveTaskNowWave(store: Store, root: string, now: Date): LiveTask
     }
   }
   if (picked === null || picked.taskId !== family.current.id) return null;
+  const ref = store.refForId(picked.run.taskRef);
+  if (ref === null || ref.backend !== BUILT_IN || ref.id !== family.current.refId || ref.externalId !== family.current.id || ref.repo !== repo) {
+    return null;
+  }
+  const liveClaim = store.handle.prepare(
+    "SELECT 1 FROM claim WHERE lease_id = ? AND task_ref = ? AND released_at IS NULL AND expires_at > ?",
+  ).get(picked.run.leaseId, picked.run.taskRef, now.toISOString());
+  if (liveClaim === undefined) return null;
   if (machineChecked(store, picked.taskId)) return null;
   const { taskId, run } = picked;
   let plain: RunActivity | null = null;
