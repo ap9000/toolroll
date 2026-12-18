@@ -463,6 +463,18 @@ describe("batched WAL checkpointing", () => {
 
     const events: WalCheckpointInfo[] = [];
     const pressures: WalCheckpointPressureInfo[] = [];
+    // [0]=stop, [1]=turn, [2]=ready, [3]=step aside. Readers step aside when an escalation starts (onPressure runs
+    // just before it) and come back once its checkpoint is reported, so a slow runner can't make the escalation's
+    // wait race the readers' timing (#649): what this proves stays that PASSIVE can't recycle under overlapping
+    // readers and the escalation wraps the WAL.
+    const stateBuf = new SharedArrayBuffer(16);
+    const stateArr = new Int32Array(stateBuf);
+    const stepAside = (on: boolean) => {
+      Atomics.store(stateArr, 3, on ? 1 : 0);
+      Atomics.notify(stateArr, 3);
+      Atomics.notify(stateArr, 1);
+      Atomics.notify(stateArr, 0);
+    };
     const store = openStore(file, {
       walCheckpoint: {
         quietMs: 60_000,
@@ -470,22 +482,20 @@ describe("batched WAL checkpointing", () => {
         maxAgeMs: 60_000,
         pressureFrames: 1_000,
         maxWalFrames: 2_500,
-        pressureRestartBusyMs: 100,
+        pressureRestartBusyMs: 2_000,
         pressureCooldownMs: 0,
-        onCheckpoint: info => events.push(info),
-        onPressure: info => pressures.push(info),
+        onCheckpoint: info => { events.push(info); if (info.mode === "RESTART" || info.mode === "TRUNCATE") stepAside(false); },
+        onPressure: info => { pressures.push(info); stepAside(true); },
       },
     });
 
-    const stateBuf = new SharedArrayBuffer(12);
-    const stateArr = new Int32Array(stateBuf);
     // Baton-synchronized alternating readers: reader A never commits until reader B already holds an active snapshot,
     // guaranteeing 100% overlap at every instant (PASSIVE alone can never recycle; RESTART drains both cleanly).
     const readerCode = `
       const { parentPort, workerData } = require("node:worker_threads");
       const { DatabaseSync } = require("node:sqlite");
       const db = new DatabaseSync(workerData.file, { readOnly: true });
-      const state = new Int32Array(workerData.stateBuf); // [0]=stop, [1]=turn, [2]=ready
+      const state = new Int32Array(workerData.stateBuf); // [0]=stop, [1]=turn, [2]=ready, [3]=step aside
       const stmt = db.prepare("SELECT COUNT(*) FROM task");
       const myId = workerData.id;
       const otherId = 1 - myId;
@@ -500,7 +510,14 @@ describe("batched WAL checkpointing", () => {
       Atomics.store(state, 1, otherId);
       Atomics.notify(state, 1);
       parentPort.postMessage("ready");
+      let holding = true;
       while (Atomics.load(state, 0) === 0) {
+        if (Atomics.load(state, 3) !== 0) {
+          if (holding) { db.exec("COMMIT"); holding = false; }
+          Atomics.wait(state, 3, 1, 50);
+          continue;
+        }
+        if (!holding) { db.exec("BEGIN"); stmt.get(); holding = true; }
         if (Atomics.load(state, 1) !== myId) {
           Atomics.wait(state, 1, otherId, 50);
           continue;
@@ -514,7 +531,7 @@ describe("batched WAL checkpointing", () => {
         Atomics.store(state, 1, otherId);
         Atomics.notify(state, 1);
       }
-      try { db.exec("COMMIT"); } catch {}
+      if (holding) try { db.exec("COMMIT"); } catch {}
       db.close();
     `;
     const r1 = new Worker(readerCode, { eval: true, workerData: { file, stateBuf, id: 0 } });
