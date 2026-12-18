@@ -361,7 +361,7 @@ struct LeadChatView: View {
                 }
             }
             .navigationDestination(item: $chat.direct.id) { id in
-                DirectChatView(app: appState, chat: chat, id: id, scope: appState.chatScope).id(id)
+                DirectChatView(app: appState, chat: chat, id: id, scope: appState.chatScope).id("\(appState.chatScope ?? ""):\(id)")
             }
             .navigationDestination(isPresented: $configureLead) {
                 AgentsModelsView(appState: appState, project: modelProject, leadOnly: true, focus: "lead")

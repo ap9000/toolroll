@@ -17,7 +17,7 @@ struct DirectChatView: View {
     @State private var readError: String?
     @State private var writeError: String?
     @State private var busy = false
-    @State private var revision = 0
+    @State private var readLifecycle = DirectChat.ReadLifecycle()
     @State private var focusRequest = 0
     @State private var scrollFollow = ChatScrollFollowState()
     @State private var scrollThrottler = ChatScrollThrottler()
@@ -70,7 +70,7 @@ struct DirectChatView: View {
                 ContentUnavailableView {
                     Label("Chat unavailable", systemImage: "bubble.left")
                 } description: { Text(readError) } actions: {
-                    Button("Try again") { revision += 1 }.buttonStyle(PillButtonStyle(filled: true))
+                    Button("Try again") { retryRead() }.buttonStyle(PillButtonStyle(filled: true))
                 }
             } else {
                 ProgressView()
@@ -114,13 +114,13 @@ struct DirectChatView: View {
                     readError: readError,
                     writeError: writeError,
                     focusRequest: focusRequest,
-                    onRetryRead: { revision += 1 },
+                    onRetryRead: { retryRead() },
                     onSend: { write($0) },
                     onStop: { write(nil) }
                 )
             }
         }
-        .navigationDestination(isPresented: $changes) { DirectChanges(app: app, id: id, scope: scope) }
+        .navigationDestination(isPresented: $changes) { DirectChanges(app: app, chat: chat, id: id, scope: scope) }
         .onAppear {
             visible = true
             hydrateCachedIfNeeded()
@@ -143,38 +143,84 @@ struct DirectChatView: View {
             if !canRun { authority.invalidate() }
         }
         .onChange(of: chat.directAccessGeneration) { _, _ in
+            guard let event = chat.lastDirectAccessEvent, event.affects(threadId: id) else { return }
             authority.invalidate()
-            if chat.cachedDirectSnapshot(for: id) == nil {
-                snapshot = nil
-                cachedSavedAt = nil
+            snapshot = nil
+            cachedSavedAt = nil
+            if let refusal = event.refusal {
+                readLifecycle.noteRefusal(scope: scope)
+                readError = readError ?? refusal.userMessage
             }
         }
-        .task(id: active && (app.isDemoMode || app.connection == .connected) ? "\(revision)-\(chat.directAccessGeneration)-\(app.liveThreadsTick)-\(app.refreshTick)-\(app.pushesThreads)" : nil) {
-            guard active, app.isDemoMode || app.connection == .connected else { return }
-            let accessGeneration = chat.directAccessGeneration
+        .onChange(of: chat.directListRevision) { _, _ in
+            let listed = chat.directList?.contains { $0.id == id } == true
+            readLifecycle.noteAccessChanged(currentScope: app.chatScope, threadListedByMac: listed)
+        }
+        .onChange(of: app.chatScope) { _, currentScope in
+            readLifecycle.noteAccessChanged(currentScope: currentScope, threadListedByMac: false)
+        }
+        .task(id: readTaskID) {
+            guard active, app.isDemoMode || app.connection == .connected,
+                  scope == app.chatScope, let pairingTicket = chat.ticket()
+            else { return }
+            let readTicket = chat.beginDirectRead()
             do {
-                try await DirectChat.follow(pushed: app.pushesThreads, visible: { active && chat.directAccessGeneration == accessGeneration }, read: { version in
+                try await DirectChat.follow(pushed: app.pushesThreads, visible: {
+                    active && chat.admits(pairingTicket) && chat.admitsDirectRead(readTicket) && scope == app.chatScope
+                }, read: { version in
                     let tag = version ?? authority.readVersion(pushed: app.pushesThreads)
                     let read = try await app.chatFetch(scope: scope) { [id] in try await $0.directRead(id, version: tag) }
-                    if active && !Task.isCancelled && chat.directAccessGeneration == accessGeneration { readError = nil }
+                    guard active, !Task.isCancelled,
+                          chat.admits(pairingTicket), chat.admitsDirectRead(readTicket), scope == app.chatScope
+                    else { throw CancellationError() }
+                    readError = nil
                     return read
                 }, update: { next in
-                    guard chat.directAccessGeneration == accessGeneration else { return }
+                    guard chat.admits(pairingTicket), chat.admitsDirectRead(readTicket), scope == app.chatScope else { return }
                     snapshot = next
                     authority.confirm(next, allowEmptyVersion: app.isDemoMode)
                     cachedSavedAt = Date()
                     readError = nil
-                    chat.recordDirectSnapshot(next, accessGeneration: accessGeneration)
+                    readLifecycle.noteAuthorizedRead()
+                    chat.recordDirectSnapshot(next, readTicket: readTicket, pairingTicket: pairingTicket, scope: scope)
                     prewarmMarkdown(for: next)
                 })
             } catch {
-                guard active, !Task.isCancelled else { return }
+                guard !Task.isCancelled else { return }
+                guard chat.admits(pairingTicket), scope == app.chatScope else { return }
                 authority.invalidate()
-                handleDirectAccessRefusalIfNeeded(error)
-                if snapshot == nil || !app.isOffline {
+                if let refusal = DirectAccessRefusal.of(error, threadId: id) {
+                    _ = chat.purgeDirectAccess(refusal, ticket: pairingTicket, scope: scope)
+                    snapshot = nil
+                    cachedSavedAt = nil
+                    readLifecycle.noteRefusal(scope: scope)
                     readError = loadFailureMessage(error)
+                } else if active {
+                    if snapshot == nil || !app.isOffline {
+                        readError = loadFailureMessage(error)
+                    }
                 }
             }
+        }
+    }
+
+    private var readTaskID: String? {
+        readLifecycle.taskID(
+            active: active,
+            connected: app.isDemoMode || app.connection == .connected,
+            scope: scope,
+            connectionGeneration: 0,
+            liveThreadsTick: app.liveThreadsTick,
+            refreshTick: app.refreshTick,
+            pushesThreads: app.pushesThreads
+        )
+    }
+
+    private func retryRead() {
+        readError = nil
+        readLifecycle.requestManualRetry()
+        if !app.isDemoMode && app.connection != .connected {
+            Task { _ = await app.reconnect(quiet: false) }
         }
     }
 
@@ -348,7 +394,8 @@ struct DirectChatView: View {
                 if !app.isDemoMode && app.connection != .connected {
                     _ = await app.reconnect(quiet: false)
                 }
-                revision += 1
+                readError = nil
+                readLifecycle.requestManualRetry()
             }
         }
     }
@@ -361,49 +408,42 @@ struct DirectChatView: View {
     }
 
     private func write(_ message: String?, retry: Bool = false) {
-        guard let current = snapshot, canAct(on: current), active, scope == app.chatScope else { return }
+        guard let current = snapshot,
+              let pairingTicket = chat.ticket(),
+              canAct(on: current), active, scope == app.chatScope
+        else { return }
         busy = true
         writeError = nil
         Task {
             defer { busy = false }
             do {
                 if let message {
-                    try await chat.sendDirect(message, thread: id, scope: scope)
+                    try await chat.sendDirect(message, thread: id, scope: scope, pairingTicket: pairingTicket)
+                    guard chat.admits(pairingTicket), scope == app.chatScope else { return }
                     let currentDraft = chat.book.drafts["direct:" + id] ?? ""
                     if !retry, currentDraft == message { chat.setDirectDraft("", thread: id) }
                     sentTick += 1
                 } else {
                     try await app.chatFetch(scope: scope) { [id] in try await $0.directStop(id) }
+                    guard chat.admits(pairingTicket), scope == app.chatScope else { return }
                 }
-                revision += 1
+                readLifecycle.requestRefresh()
             } catch is CancellationError {
             } catch {
-                handleDirectAccessRefusalIfNeeded(error)
-                writeError = (error as? CompanionRPCError)?.message ?? loadFailureMessage(error)
+                // Revalidate the original pairing ticket BEFORE any error-side effect or purge.
+                guard chat.admits(pairingTicket), scope == app.chatScope else { return }
+                if let refusal = DirectAccessRefusal.of(error, threadId: id) {
+                    _ = chat.purgeDirectAccess(refusal, ticket: pairingTicket, scope: scope)
+                    snapshot = nil
+                    cachedSavedAt = nil
+                    authority.invalidate()
+                    readLifecycle.noteRefusal(scope: scope)
+                    readError = loadFailureMessage(error)
+                    writeError = nil
+                } else {
+                    writeError = (error as? CompanionRPCError)?.message ?? loadFailureMessage(error)
+                }
             }
-        }
-    }
-
-    private func handleDirectAccessRefusalIfNeeded(_ error: Error) {
-        guard let rpc = error as? CompanionRPCError else { return }
-        switch rpc.code {
-        case "not_approver":
-            snapshot = nil
-            authority.invalidate()
-            cachedSavedAt = nil
-            chat.refuseNotApprover()
-        case "not_allowed", "standing_revoked":
-            snapshot = nil
-            authority.invalidate()
-            cachedSavedAt = nil
-            chat.revokeAllDirectAccess()
-        case "not_found":
-            snapshot = nil
-            authority.invalidate()
-            cachedSavedAt = nil
-            chat.forgetDirectThread(id)
-        default:
-            break
         }
     }
 }
@@ -468,6 +508,7 @@ private struct DirectComposerDock: View {
 
 private struct DirectChanges: View {
     let app: CompanionAppState
+    let chat: LeadChatModel
     let id: String
     let scope: String?
     @State private var diff: DirectDiff?
@@ -487,7 +528,10 @@ private struct DirectChanges: View {
                     } footer: { Text("Ship or keep the branch on your Mac.") }
                 } else if let problem {
                     Text(problem)
-                    Button("Try again") { retry += 1 }.buttonStyle(PillButtonStyle(filled: true))
+                    Button("Try again") {
+                        problem = nil
+                        retry += 1
+                    }.buttonStyle(PillButtonStyle(filled: true))
                 } else {
                     ProgressView()
                 }
@@ -497,8 +541,19 @@ private struct DirectChanges: View {
         .themedGroupedSurface()
         .navigationTitle("Changes")
         .task(id: retry) {
-            do { diff = try await app.chatFetch(scope: scope) { [id] in try await $0.directDiff(id) } }
-            catch { problem = loadFailureMessage(error) }
+            guard scope == app.chatScope, let pairingTicket = chat.ticket() else { return }
+            do {
+                let fetched = try await app.chatFetch(scope: scope) { [id] in try await $0.directDiff(id) }
+                guard !Task.isCancelled, chat.admits(pairingTicket), scope == app.chatScope else { return }
+                diff = fetched
+                problem = nil
+            } catch {
+                guard !Task.isCancelled, chat.admits(pairingTicket), scope == app.chatScope else { return }
+                if let refusal = DirectAccessRefusal.of(error, threadId: id) {
+                    _ = chat.purgeDirectAccess(refusal, ticket: pairingTicket, scope: scope)
+                }
+                problem = loadFailureMessage(error)
+            }
         }
     }
 }

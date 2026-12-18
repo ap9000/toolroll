@@ -243,7 +243,7 @@ struct ThreadsView: View {
             .navigationDestination(for: ThreadPage.self) { selection in
                 switch selection {
                 case .direct(let id):
-                    DirectChatView(app: app, chat: chat, id: id, scope: app.chatScope).id(id)
+                    DirectChatView(app: app, chat: chat, id: id, scope: app.chatScope).id("\(app.chatScope ?? ""):\(id)")
                 case .route(let route):
                     RouteScreen(appState: app, route: route)
                 }

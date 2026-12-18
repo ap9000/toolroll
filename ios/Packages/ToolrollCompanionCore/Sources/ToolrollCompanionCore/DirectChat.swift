@@ -193,6 +193,71 @@ public enum DirectChat {
         }
     }
 
+    /// Controls whether a Direct Chat screen may issue automatic reads.
+    ///
+    /// A refusal (`not_found`, `denied`, `not_allowed`, `standing_revoked`, `not_approver`) is terminal for that
+    /// attempt: no automatic re-request runs when access generations, live ticks, refresh ticks, or push state
+    /// change. Automatic reads resume ONLY after an explicit user retry (`requestManualRetry()`) or a genuine access
+    /// change (`noteAccessChanged(currentScope:threadListedByMac:)`).
+    public struct ReadLifecycle: Equatable, Sendable {
+        public private(set) var isRefused = false
+        public private(set) var refusedScope: String?
+        public private(set) var revision: UInt64 = 0
+
+        public init() {}
+
+        /// SwiftUI `.task(id:)` identity for automatic `chat.direct.read` execution, or `nil` while inactive,
+        /// disconnected, or terminally refused. Deliberately omits `directAccessGeneration` so purges never loop.
+        public func taskID(
+            active: Bool,
+            connected: Bool,
+            scope: String?,
+            connectionGeneration: UInt64,
+            liveThreadsTick: Int,
+            refreshTick: Int,
+            pushesThreads: Bool
+        ) -> String? {
+            guard active, connected, !isRefused else { return nil }
+            return "\(scope ?? "")-\(connectionGeneration)-\(revision)-\(liveThreadsTick)-\(refreshTick)-\(pushesThreads)"
+        }
+
+        /// Marks the current attempt terminally refused until explicit retry or genuine access change.
+        public mutating func noteRefusal(scope: String?) {
+            isRefused = true
+            refusedScope = scope
+        }
+
+        /// Explicit user retry (Try again / Retry / pull-to-refresh).
+        public mutating func requestManualRetry() {
+            isRefused = false
+            refusedScope = nil
+            revision &+= 1
+        }
+
+        /// Triggers a normal refresh after a successful local mutation (send/stop). Never overrides a terminal refusal.
+        public mutating func requestRefresh() {
+            guard !isRefused else { return }
+            revision &+= 1
+        }
+
+        /// Clears terminal refusal ONLY on a genuine access change: pairing changed, or a fresh authoritative list
+        /// from the Mac now includes this thread again.
+        public mutating func noteAccessChanged(currentScope: String?, threadListedByMac: Bool) {
+            guard isRefused else { return }
+            if currentScope != refusedScope || threadListedByMac {
+                isRefused = false
+                refusedScope = nil
+                revision &+= 1
+            }
+        }
+
+        /// Records an authoritative read succeeding.
+        public mutating func noteAuthorizedRead() {
+            isRefused = false
+            refusedScope = nil
+        }
+    }
+
     /// A navigation choice supersedes any start still waiting for the Mac.
     public struct Selection {
         public init() {}

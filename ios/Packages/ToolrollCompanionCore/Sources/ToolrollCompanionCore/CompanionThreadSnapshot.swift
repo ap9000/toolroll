@@ -44,6 +44,282 @@ public struct OrderedReadGate: Equatable, Sendable {
     }
 }
 
+/// Unified authorization refusal taxonomy for every Direct Chat RPC (`chat.direct.list`, `chat.direct.read`,
+/// `chat.direct.diff`, `chat.direct.send`, `chat.direct.stop`, `chat.direct.start`).
+public enum DirectAccessRefusal: Equatable, Sendable {
+    /// Account is no longer an approver (`not_approver`): purges Lead + Direct caches and stops retries.
+    case notApprover
+    /// Direct Chat access revoked globally (`not_allowed`, `standing_revoked`, or feature dropped): purges all Direct
+    /// list entries and tails, leaving Lead tails intact.
+    case allDirect
+    /// Individual Direct Chat thread is gone or inaccessible (`not_found`, `denied`): purges that thread and voids
+    /// every outstanding list and read ticket for the pairing.
+    case thread(String)
+
+    public static func of(code: String, threadId: String? = nil) -> Self? {
+        switch code {
+        case ChatErrorCode.notApprover:
+            return .notApprover
+        case "not_allowed", ChatErrorCode.standingRevoked:
+            return .allDirect
+        case ChatErrorCode.notFound, ChatErrorCode.denied:
+            return threadId.map { .thread($0) }
+        default:
+            return nil
+        }
+    }
+
+    public static func of(_ error: Error, threadId: String? = nil) -> Self? {
+        guard let rpc = error as? CompanionRPCError else { return nil }
+        return of(code: rpc.code, threadId: threadId)
+    }
+
+    public func affects(threadId: String) -> Bool {
+        switch self {
+        case .notApprover, .allDirect: return true
+        case .thread(let id): return id == threadId
+        }
+    }
+
+    public var userMessage: String {
+        switch self {
+        case .notApprover:
+            return "The lead talks with approvers. Ask an approver to change your role."
+        case .allDirect:
+            return "Direct chat isn't available to you any more."
+        case .thread:
+            return "This conversation isn't available to you any more."
+        }
+    }
+}
+
+/// Describes the latest Direct Chat access/purge event for the active pairing so open screens clear invalidated data
+/// without confusing a refusal with a trigger to re-fetch.
+public enum DirectAccessEvent: Equatable, Sendable {
+    case refusal(DirectAccessRefusal)
+    case vanished(Set<String>)
+    case reset
+
+    public var refusal: DirectAccessRefusal? {
+        if case .refusal(let value) = self { return value }
+        return nil
+    }
+
+    public func affects(threadId: String) -> Bool {
+        switch self {
+        case .refusal(let refusal): return refusal.affects(threadId: threadId)
+        case .vanished(let ids): return ids.contains(threadId)
+        case .reset: return true
+        }
+    }
+}
+
+/// Single source of truth for Direct Chat list/tail caching, read ordering, and refusal purging per pairing.
+///
+/// Invariants:
+/// - Every refusal path (`directList`, `directRead`, `directDiff`, `directSend`, `directStop`, `directStart`, and
+///   Lead `not_approver`) goes through `purge(_:pairingTicket:fence:persisted:)`.
+/// - `purge` revalidates `fence.admits(pairingTicket)` BEFORE any mutation so a late error from Mac A after switching
+///   to Mac B can never purge Mac B's cache or outbox.
+/// - Even an individual thread refusal (`.thread(id)`) invalidates EVERY outstanding list ticket AND every
+///   outstanding thread-read ticket for the pairing, so a delayed `chat.direct.list` or `chat.direct.read` started
+///   before the refusal can never restore refused metadata or messages.
+public struct DirectChatAccessCoordinator: Sendable {
+    public struct ListApplyResult: Equatable, Sendable {
+        public let applied: Bool
+        public let vanishedIDs: Set<String>
+    }
+
+    public struct PurgeResult: Equatable, Sendable {
+        public enum MarkdownClearScope: Equatable, Sendable {
+            case all
+            case allDirect
+            case thread(String)
+        }
+
+        public let refusal: DirectAccessRefusal
+        public let markdownClear: MarkdownClearScope
+        public let shouldFlushSnapshot: Bool
+        public let shouldPurgeLeadNotApprover: Bool
+    }
+
+    public private(set) var listOrder = OrderedReadGate()
+    public private(set) var readGate = ChatReadGate()
+    public private(set) var memoryCache: DirectSnapshotMemoryCache
+    public var directList: [DirectChatSummary]?
+    public var directListStale = false
+    public private(set) var directListSavedAt: Date?
+    /// Incremented ONLY when an authoritative `chat.direct.list` succeeds so refused screens can detect genuine
+    /// access restoration when the Mac lists the thread again.
+    public private(set) var directListRevision: UInt64 = 0
+    /// Incremented on purge, vanished threads, or reset so open screens drop invalidated data immediately (NEVER
+    /// used as an automatic read-retry trigger).
+    public private(set) var accessGeneration: UInt64 = 0
+    public private(set) var lastEvent: DirectAccessEvent?
+
+    public init(memoryCache: DirectSnapshotMemoryCache = DirectSnapshotMemoryCache()) {
+        self.memoryCache = memoryCache
+    }
+
+    public mutating func reset() {
+        listOrder.invalidate()
+        readGate.invalidate()
+        accessGeneration &+= 1
+        lastEvent = .reset
+        directList = nil
+        directListStale = false
+        directListSavedAt = nil
+        memoryCache.removeAll()
+    }
+
+    public mutating func hydrate(from snapshot: CompanionThreadSnapshot) {
+        memoryCache.hydrate(from: snapshot)
+        directListSavedAt = snapshot.directListSavedAt
+        if !snapshot.directThreads.isEmpty {
+            directList = snapshot.hydratedDirectSummaries
+            directListStale = true
+        } else {
+            directList = nil
+            directListStale = false
+        }
+    }
+
+    public mutating func setDemoEmpty() {
+        directList = []
+        directListStale = false
+        directListSavedAt = nil
+    }
+
+    public mutating func beginListRead() -> OrderedReadGate.Ticket {
+        listOrder.begin()
+    }
+
+    public func acceptsListFailure(_ ticket: OrderedReadGate.Ticket, isRefusal: Bool) -> Bool {
+        listOrder.acceptsFailure(ticket, isRefusal: isRefusal)
+    }
+
+    @discardableResult
+    public mutating func applyList(
+        _ list: [DirectChatSummary],
+        ticket: OrderedReadGate.Ticket,
+        pairingTicket: CompanionSessionFence.Ticket?,
+        fence: CompanionSessionFence,
+        at now: Date,
+        persisted: inout CompanionThreadSnapshot?
+    ) -> ListApplyResult {
+        guard fence.admits(pairingTicket), listOrder.accept(ticket) else {
+            return ListApplyResult(applied: false, vanishedIDs: [])
+        }
+        let allowedIDs = Set(list.map(\.id))
+        let purgedFromMemory = memoryCache.retainOnly(allowedIDs)
+        let purgedFromDisk = persisted?.updateDirectThreads(list, at: now) ?? []
+        let vanished = purgedFromMemory.union(purgedFromDisk)
+        directList = list
+        directListStale = false
+        directListSavedAt = now
+        directListRevision &+= 1
+        if !vanished.isEmpty {
+            readGate.invalidate()
+            accessGeneration &+= 1
+            lastEvent = .vanished(vanished)
+        }
+        return ListApplyResult(applied: true, vanishedIDs: vanished)
+    }
+
+    public func beginThreadRead() -> Int {
+        readGate.ticket()
+    }
+
+    public func admitsThreadRead(_ ticket: Int) -> Bool {
+        readGate.admits(ticket)
+    }
+
+    public mutating func cachedSnapshot(for id: String, persisted: CompanionThreadSnapshot?) -> (snapshot: DirectSnapshot, savedAt: Date)? {
+        if let cached = memoryCache.snapshot(for: id) { return cached }
+        return persisted?.hydratedDirectSnapshot(for: id)
+    }
+
+    @discardableResult
+    public mutating func recordSnapshot(
+        _ snapshot: DirectSnapshot,
+        readTicket: Int,
+        pairingTicket: CompanionSessionFence.Ticket?,
+        fence: CompanionSessionFence,
+        at now: Date,
+        persisted: inout CompanionThreadSnapshot?
+    ) -> Bool {
+        guard fence.admits(pairingTicket), readGate.admits(readTicket) else { return false }
+        memoryCache.store(snapshot, at: now)
+        persisted?.updateDirectTail(from: snapshot, at: now)
+        return true
+    }
+
+    /// The ONE purge function for every Direct Chat authorization refusal path.
+    ///
+    /// Revalidates `fence.admits(pairingTicket)` first so a late refusal from a previous Mac can never touch the
+    /// currently active Mac. Invalidates ALL outstanding list and read tickets for this pairing (even on an
+    /// individual `.thread(id)` refusal) and scrubs both in-memory and persisted caches.
+    @discardableResult
+    public mutating func purge(
+        _ refusal: DirectAccessRefusal,
+        pairingTicket: CompanionSessionFence.Ticket?,
+        fence: CompanionSessionFence,
+        persisted: inout CompanionThreadSnapshot?
+    ) -> PurgeResult? {
+        guard fence.admits(pairingTicket) else { return nil }
+        listOrder.invalidate()
+        readGate.invalidate()
+        accessGeneration &+= 1
+        lastEvent = .refusal(refusal)
+
+        switch refusal {
+        case .notApprover:
+            directList = []
+            directListStale = false
+            directListSavedAt = nil
+            memoryCache.removeAll()
+            let hadPersisted = persisted.map {
+                !$0.directThreads.isEmpty || !$0.directTails.isEmpty || !$0.leadTails.isEmpty || $0.directListSavedAt != nil
+            } ?? false
+            persisted?.forget(.notApprover, threadKeys: [])
+            return PurgeResult(
+                refusal: refusal,
+                markdownClear: .all,
+                shouldFlushSnapshot: hadPersisted,
+                shouldPurgeLeadNotApprover: true
+            )
+        case .allDirect:
+            directList = []
+            directListStale = false
+            directListSavedAt = nil
+            memoryCache.removeAll()
+            let hadPersisted = persisted.map {
+                !$0.directThreads.isEmpty || !$0.directTails.isEmpty || $0.directListSavedAt != nil
+            } ?? false
+            persisted?.forgetAllDirect()
+            return PurgeResult(
+                refusal: refusal,
+                markdownClear: .allDirect,
+                shouldFlushSnapshot: hadPersisted,
+                shouldPurgeLeadNotApprover: false
+            )
+        case .thread(let id):
+            memoryCache.remove(id: id)
+            directList?.removeAll { $0.id == id }
+            let hadPersisted = persisted.map {
+                $0.directTails[id] != nil || $0.directThreads.contains { $0.id == id }
+            } ?? false
+            persisted?.forgetDirect(id: id)
+            return PurgeResult(
+                refusal: refusal,
+                markdownClear: .thread(id),
+                shouldFlushSnapshot: hadPersisted,
+                shouldPurgeLeadNotApprover: false
+            )
+        }
+    }
+}
+
 /// Bounded LRU in-memory preview cache for recently opened Direct Chat tails so browsing many conversations never
 /// accumulates unbounded message histories in memory.
 public struct DirectSnapshotMemoryCache: Sendable {

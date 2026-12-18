@@ -52,8 +52,7 @@ final class LeadChatModel {
     @ObservationIgnored private var threadSnapshot: CompanionThreadSnapshot?
     @ObservationIgnored private var threadSnapshotRevision: UInt64 = 0
     @ObservationIgnored private var threadSnapshotSaveTask: Task<Void, Never>?
-    @ObservationIgnored private var cachedDirectSnapshots = DirectSnapshotMemoryCache()
-    @ObservationIgnored private var directListOrder = OrderedReadGate()
+    @ObservationIgnored private var directAccess = DirectChatAccessCoordinator()
 
     var tab: RootTab = .work
     var direct = DirectChat.Selection()
@@ -64,9 +63,13 @@ final class LeadChatModel {
     var directList: [DirectChatSummary]?
     private(set) var directListStale = false
     private(set) var directListSavedAt: Date?
-    /// Bumped whenever Direct Chat access is revoked or a previously cached Direct Chat disappears from the Mac's list,
-    /// invalidating in-flight Direct Chat reads and prompting open cached screens to clear immediately.
+    /// Incremented ONLY when an authoritative `chat.direct.list` succeeds so refused screens can detect genuine
+    /// access restoration.
+    private(set) var directListRevision: UInt64 = 0
+    /// Bumped whenever Direct Chat access is revoked, a thread is refused, or a cached Direct Chat disappears from the
+    /// Mac's list, prompting open screens to clear invalidated data immediately (never used as a retry trigger).
     private(set) var directAccessGeneration: UInt64 = 0
+    private(set) var lastDirectAccessEvent: DirectAccessEvent?
     var directFailure: String?
     var reloadThreads = 0
 
@@ -108,18 +111,40 @@ final class LeadChatModel {
         returnTab = .threads
     }
 
+    private func syncDirectAccessState() {
+        directList = directAccess.directList
+        directListStale = directAccess.directListStale
+        directListSavedAt = directAccess.directListSavedAt
+        if directListRevision != directAccess.directListRevision {
+            directListRevision = directAccess.directListRevision
+        }
+        if directAccessGeneration != directAccess.accessGeneration {
+            directAccessGeneration = directAccess.accessGeneration
+        }
+        lastDirectAccessEvent = directAccess.lastEvent
+    }
+
+    private func claimThreadSnapshotRevision() {
+        guard let snapshot = threadSnapshot, !snapshot.machineId.isEmpty, !snapshot.deviceId.isEmpty else { return }
+        threadSnapshotRevision = threadSnapshotStore.nextRevision(machineId: snapshot.machineId, deviceId: snapshot.deviceId)
+    }
+
     private func resetThreads() {
         direct.openLead()
-        directListOrder.invalidate()
-        directAccessGeneration &+= 1
-        directList = nil
-        directListStale = false
-        directListSavedAt = nil
+        directAccess.reset()
+        syncDirectAccessState()
         directFailure = nil
-        cachedDirectSnapshots.removeAll()
         threadPath = []
         lastThread = nil
         returnTab = .threads
+    }
+
+    func beginDirectRead() -> Int {
+        directAccess.beginThreadRead()
+    }
+
+    func admitsDirectRead(_ ticket: Int) -> Bool {
+        directAccess.admitsThreadRead(ticket)
     }
 
     func readDirectList() async {
@@ -127,53 +152,56 @@ final class LeadChatModel {
         ensureBook()
         let ticket = fence.ticket()
         if app.isDemoMode {
-            directList = []
-            directListStale = false
-            directListSavedAt = nil
+            directAccess.setDemoEmpty()
+            syncDirectAccessState()
             directFailure = nil
             return
         }
         guard app.connection == .connected else {
-            if directList != nil { directListStale = true }
+            if directAccess.directList != nil {
+                directAccess.directListStale = true
+                directListStale = true
+            }
             if !app.isOffline { app.startBackgroundReconnect() }
             return
         }
         guard app.macFeatures?.contains(DirectChat.feature) == true else {
-            revokeAllDirectAccess()
+            _ = purgeDirectAccess(.allDirect, ticket: ticket, scope: scope)
             return
         }
-        let readTicket = directListOrder.begin()
+        let readTicket = directAccess.beginListRead()
         do {
             let list = try await app.chatFetch(scope: scope) { try await $0.directList() }
-            guard !Task.isCancelled, scope == app.chatScope, fence.admits(ticket), directListOrder.accept(readTicket) else { return }
+            guard !Task.isCancelled, scope == app.chatScope, fence.admits(ticket) else { return }
             let now = Date()
-            let allowedIDs = Set(list.map(\.id))
-            let purgedFromMemory = cachedDirectSnapshots.retainOnly(allowedIDs)
-            let purgedFromDisk = mutateThreadSnapshot { $0.updateDirectThreads(list, at: now) } ?? []
-            let vanished = purgedFromMemory.union(purgedFromDisk)
-            for id in vanished {
+            let applied = directAccess.applyList(
+                list,
+                ticket: readTicket,
+                pairingTicket: ticket,
+                fence: fence,
+                at: now,
+                persisted: &threadSnapshot
+            )
+            guard applied.applied else { return }
+            if threadSnapshot != nil { claimThreadSnapshotRevision() }
+            for id in applied.vanishedIDs {
                 ChatMarkdownCache.shared.removeAll(messageIdPrefix: "direct:\(id):")
             }
-            directList = list
-            directListStale = false
-            directListSavedAt = now
+            syncDirectAccessState()
             directFailure = nil
-            if !vanished.isEmpty {
-                directAccessGeneration &+= 1
+            if !applied.vanishedIDs.isEmpty {
                 flushThreadSnapshotSave()
             } else if threadSnapshot != nil {
                 scheduleThreadSnapshotSave()
             }
         } catch {
             guard !Task.isCancelled, scope == app.chatScope, fence.admits(ticket) else { return }
-            let code = (error as? CompanionRPCError)?.code ?? ""
-            let isRefusal = ["not_allowed", "not_approver", "standing_revoked"].contains(code)
-            guard directListOrder.acceptsFailure(readTicket, isRefusal: isRefusal) else { return }
-            if code == "not_approver" {
-                refuse(.notApprover)
-            } else if code == "not_allowed" || code == "standing_revoked" {
-                revokeAllDirectAccess()
-            } else if directList != nil {
+            let refusal = DirectAccessRefusal.of(error)
+            guard directAccess.acceptsListFailure(readTicket, isRefusal: refusal != nil) else { return }
+            if let refusal {
+                _ = purgeDirectAccess(refusal, ticket: ticket, scope: scope)
+            } else if directAccess.directList != nil {
+                directAccess.directListStale = true
                 directListStale = true
                 directFailure = nil
             } else {
@@ -185,57 +213,70 @@ final class LeadChatModel {
     /// Returns the cached message tail for a Direct Chat thread so cold open paints immediately before the relay connects.
     func cachedDirectSnapshot(for id: String) -> (snapshot: DirectSnapshot, savedAt: Date)? {
         ensureBook()
-        if let cached = cachedDirectSnapshots.snapshot(for: id) { return cached }
-        return threadSnapshot?.hydratedDirectSnapshot(for: id)
+        return directAccess.cachedSnapshot(for: id, persisted: threadSnapshot)
     }
 
     /// Updates the bounded in-memory and on-disk message tail cache for a Direct Chat thread after an authoritative read.
-    func recordDirectSnapshot(_ snapshot: DirectSnapshot, accessGeneration: UInt64) {
+    func recordDirectSnapshot(
+        _ snapshot: DirectSnapshot,
+        readTicket: Int,
+        pairingTicket: CompanionSessionFence.Ticket?,
+        scope: String?
+    ) {
         guard let app, !app.isDemoMode, bookIdentity != nil, bookIdentity != "demo",
-              accessGeneration == directAccessGeneration else { return }
+              scope == app.chatScope, scope == bookIdentity else { return }
         let now = Date()
-        cachedDirectSnapshots.store(snapshot, at: now)
+        guard directAccess.recordSnapshot(
+            snapshot,
+            readTicket: readTicket,
+            pairingTicket: pairingTicket,
+            fence: fence,
+            at: now,
+            persisted: &threadSnapshot
+        ) else { return }
         if threadSnapshot != nil {
-            mutateThreadSnapshot { $0.updateDirectTail(from: snapshot, at: now) }
+            claimThreadSnapshotRevision()
             scheduleThreadSnapshotSave()
         }
     }
 
-    /// Purges all Direct Chat lists and tails from memory, Markdown cache, and disk when Direct Chat access is revoked
-    /// (`not_allowed`, `standing_revoked`, or feature unavailable), leaving Lead Chat tails intact.
-    func revokeAllDirectAccess() {
-        directListOrder.invalidate()
-        directAccessGeneration &+= 1
-        directList = []
-        directListStale = false
-        directListSavedAt = nil
+    /// The ONE refusal purge entry point for every Direct Chat RPC (`list`, `read`, `diff`, `send`, `stop`, `start`).
+    /// Revalidates `ticket` and `scope` before touching state so a late error from another Mac can never purge the
+    /// active Mac, and invalidates every outstanding list and read ticket even on an individual refusal.
+    @discardableResult
+    func purgeDirectAccess(
+        _ refusal: DirectAccessRefusal,
+        ticket: CompanionSessionFence.Ticket?,
+        scope: String?
+    ) -> Bool {
+        guard let app, scope != nil, scope == app.chatScope, scope == bookIdentity,
+              let result = directAccess.purge(
+                  refusal,
+                  pairingTicket: ticket,
+                  fence: fence,
+                  persisted: &threadSnapshot
+              )
+        else { return false }
+
+        if threadSnapshot != nil { claimThreadSnapshotRevision() }
+        syncDirectAccessState()
         directFailure = nil
-        cachedDirectSnapshots.removeAll()
-        ChatMarkdownCache.shared.removeAll(messageIdPrefix: "direct:")
-        let hadPersistedDirect = threadSnapshot.map {
-            !$0.directThreads.isEmpty || !$0.directTails.isEmpty || $0.directListSavedAt != nil
-        } ?? false
-        if hadPersistedDirect {
-            mutateThreadSnapshot { $0.forgetAllDirect() }
+
+        switch result.markdownClear {
+        case .all:
+            ChatMarkdownCache.shared.clear()
+        case .allDirect:
+            ChatMarkdownCache.shared.removeAll(messageIdPrefix: "direct:")
+        case .thread(let id):
+            ChatMarkdownCache.shared.removeAll(messageIdPrefix: "direct:\(id):")
+        }
+
+        if result.shouldPurgeLeadNotApprover {
+            refuse(.notApprover, purgeDirect: false)
+        } else if result.shouldFlushSnapshot || threadSnapshotSaveTask != nil {
             flushThreadSnapshotSave()
         }
-    }
-
-    /// Handles a `not_approver` refusal surfaced from Direct Chat by purging both Lead and Direct cached data.
-    func refuseNotApprover() {
-        refuse(.notApprover)
-    }
-
-    /// Scrubs a Direct Chat thread from the local snapshot cache and Markdown cache after an access refusal.
-    func forgetDirectThread(_ id: String) {
-        directAccessGeneration &+= 1
-        cachedDirectSnapshots.remove(id: id)
-        directList?.removeAll { $0.id == id }
-        ChatMarkdownCache.shared.removeAll(messageIdPrefix: "direct:\(id):")
-        if threadSnapshot != nil {
-            mutateThreadSnapshot { $0.forgetDirect(id: id) }
-            flushThreadSnapshotSave()
-        }
+        return true
     }
     private(set) var thread: ChatThread = .lead { didSet { if thread != oldValue { rebuildTimeline() } } }
     private(set) var threadTitle = "Lead"
@@ -596,13 +637,30 @@ final class LeadChatModel {
         scheduleSave()
     }
 
-    func sendDirect(_ message: String, thread: String, scope: String?) async throws {
+    func sendDirect(
+        _ message: String,
+        thread: String,
+        scope: String?,
+        pairingTicket: CompanionSessionFence.Ticket? = nil
+    ) async throws {
         guard let app, app.chatScope == scope, scope == bookIdentity else { throw CompanionMacRoutingError.notActive }
         let owner = cardOwner(app)
-        let _: String = try await unlockedWrite(.directSend(thread: thread, message: message), app: app, owner: owner, ridesWindow: true) { key in
-            try await app.chatFetch(scope: scope) { try await $0.directSend(thread, message: message, key: key) }
+        if let pairingTicket, !fence.admits(pairingTicket) { throw CompanionMacRoutingError.notActive }
+        let checkTicket = pairingTicket ?? owner.book
+        do {
+            let _: String = try await unlockedWrite(.directSend(thread: thread, message: message), app: app, owner: owner, ridesWindow: true) { key in
+                try await app.chatFetch(scope: scope) { try await $0.directSend(thread, message: message, key: key) }
+            }
+        } catch {
+            // Revalidate pairing ownership before propagating any RPC error so a switched Mac cannot be purged.
+            guard fence.admits(checkTicket), app.isCurrent(owner.session), app.chatScope == scope else {
+                throw CompanionMacRoutingError.notActive
+            }
+            throw error
         }
-        guard fence.admits(owner.book), app.isCurrent(owner.session) else { throw CompanionMacRoutingError.notActive }
+        guard fence.admits(checkTicket), app.isCurrent(owner.session), app.chatScope == scope else {
+            throw CompanionMacRoutingError.notActive
+        }
     }
 
     func confirmCard(_ cardId: Int) {
@@ -650,6 +708,9 @@ final class LeadChatModel {
                 await self.refresh()
             } catch {
                 guard let self, self.fence.admits(owner.book) else { return }
+                if card?.direct?.stamp != nil, let refusal = DirectAccessRefusal.of(error) {
+                    _ = self.purgeDirectAccess(refusal, ticket: owner.book, scope: owner.scope)
+                }
                 self.finish(cardId, label: card?.label, outcome: .refused(Self.cardWords(error)))
                 await self.refresh()
             }
@@ -730,6 +791,9 @@ final class LeadChatModel {
                 await self.refresh()
             } catch {
                 guard let self, self.fence.admits(owner.book) else { return }
+                if card?.direct?.stamp != nil, let refusal = DirectAccessRefusal.of(error) {
+                    _ = self.purgeDirectAccess(refusal, ticket: owner.book, scope: owner.scope)
+                }
                 self.finish(cardId, label: card?.label, outcome: .refused(Self.cardWords(error)))
                 await self.refresh()
             }
@@ -1168,7 +1232,10 @@ final class LeadChatModel {
             attachmentLoader.macReachable()
         } else {
             if chat != nil { stale = true }
-            if directList != nil { directListStale = true }
+            if directAccess.directList != nil {
+                directAccess.directListStale = true
+                directListStale = true
+            }
         }
     }
 
@@ -1212,10 +1279,6 @@ final class LeadChatModel {
         threadSnapshotSaveTask = nil
         threadSnapshot = nil
         threadSnapshotRevision = 0
-        directListSavedAt = nil
-        cachedDirectSnapshots.removeAll()
-        directListOrder.invalidate()
-        directAccessGeneration &+= 1
         prewarmTask?.cancel()
         prewarmTask = nil
         ChatMarkdownCache.shared.clear()
@@ -1381,19 +1444,18 @@ final class LeadChatModel {
     /// known by (`threadKeys`: the shown thread's by default, or a send's own thread captured when it was sent). When the
     /// refusal reaches the screen, every read and watch started before it is void and watching stops — a delayed read
     /// can't put it back, and an offline launch won't show it. A late send refusal for another thread leaves the screen be.
-    private func refuse(_ refusal: ChatAccessRefusal, threadKeys submitted: Set<String>? = nil) {
+    private func refuse(_ refusal: ChatAccessRefusal, threadKeys submitted: Set<String>? = nil, purgeDirect: Bool = true) {
         let refused = book.forget(refusal, threadKeys: submitted ?? threadKeys)
-        mutateThreadSnapshot { $0.forget(refusal, threadKeys: refused) }
         if refusal == .notApprover {
-            directListOrder.invalidate()
-            directAccessGeneration &+= 1
-            directList = []
-            directListStale = false
-            directListSavedAt = nil
-            directFailure = nil
-            cachedDirectSnapshots.removeAll()
-            ChatMarkdownCache.shared.clear()
+            if purgeDirect {
+                _ = directAccess.purge(.notApprover, pairingTicket: fence.ticket(), fence: fence, persisted: &threadSnapshot)
+                if threadSnapshot != nil { claimThreadSnapshotRevision() }
+                syncDirectAccessState()
+                directFailure = nil
+                ChatMarkdownCache.shared.clear()
+            }
         } else {
+            mutateThreadSnapshot { $0.forget(refusal, threadKeys: refused) }
             for key in refused { ChatMarkdownCache.shared.removeAll(messageIdPrefix: "\(key):") }
         }
         errorCount += 1
@@ -1725,8 +1787,6 @@ final class LeadChatModel {
             threadSnapshotSaveTask = nil
             threadSnapshot = nil
             threadSnapshotRevision = 0
-            directListSavedAt = nil
-            cachedDirectSnapshots.removeAll()
             prewarmTask?.cancel()
             prewarmTask = nil
             ChatMarkdownCache.shared.clear()
@@ -1742,9 +1802,9 @@ final class LeadChatModel {
             book = CompanionChatBook(machineId: "demo", deviceId: "demo")
             threadSnapshot = nil
             threadSnapshotRevision = 0
-            directListSavedAt = nil
-            cachedDirectSnapshots.removeAll()
-            directListStale = false
+            directAccess.reset()
+            directAccess.setDemoEmpty()
+            syncDirectAccessState()
         } else if let record = app.pairedRecord {
             let interval = Self.signposter.beginInterval("SnapshotRestore")
             book = store.load(machineId: record.machineId, deviceId: record.deviceId)
@@ -1752,18 +1812,13 @@ final class LeadChatModel {
             if let loaded = threadSnapshotStore.load(machineId: record.machineId, deviceId: record.deviceId) {
                 threadSnapshot = loaded
                 threadSnapshotRevision = 0
-                directListSavedAt = loaded.directListSavedAt
-                cachedDirectSnapshots.hydrate(from: loaded)
-                if !loaded.directThreads.isEmpty {
-                    directList = loaded.hydratedDirectSummaries
-                    directListStale = true
-                }
+                directAccess.hydrate(from: loaded)
+                syncDirectAccessState()
             } else {
                 threadSnapshot = CompanionThreadSnapshot(machineId: record.machineId, deviceId: record.deviceId)
                 threadSnapshotRevision = 0
-                directListSavedAt = nil
-                cachedDirectSnapshots.removeAll()
-                directListStale = false
+                directAccess.reset()
+                syncDirectAccessState()
             }
             showCached()
             Self.signposter.endInterval("SnapshotRestore", interval)
@@ -1771,9 +1826,8 @@ final class LeadChatModel {
             book = CompanionChatBook(machineId: "", deviceId: "")
             threadSnapshot = nil
             threadSnapshotRevision = 0
-            directListSavedAt = nil
-            cachedDirectSnapshots.removeAll()
-            directListStale = false
+            directAccess.reset()
+            syncDirectAccessState()
         }
     }
 

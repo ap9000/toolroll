@@ -769,3 +769,88 @@ func directChatAuthorityGatesActionsUntilAuthoritativeRead() {
     #expect(authority.readVersion(pushed: true) == nil)
     #expect(!authority.canAct(connected: true, busy: false, readError: nil, readOnly: false))
 }
+
+@Test("DirectChat.ReadLifecycle makes refusals terminal so no automatic re-request loops without user retry or genuine access change")
+func directChatRefusalIsTerminalUntilRetryOrGenuineAccessChange() {
+    var lifecycle = DirectChat.ReadLifecycle()
+    let scopeA = "mac-a\u{0}dev-1"
+
+    // 1. Initial open schedules exactly one read task.
+    let initialTask = lifecycle.taskID(
+        active: true,
+        connected: true,
+        scope: scopeA,
+        connectionGeneration: 1,
+        liveThreadsTick: 0,
+        refreshTick: 0,
+        pushesThreads: true
+    )
+    #expect(initialTask != nil)
+    #expect(!lifecycle.isRefused)
+
+    // 2. Archived/revoked chat returns `not_found` -> refusal is terminal!
+    lifecycle.noteRefusal(scope: scopeA)
+    #expect(lifecycle.isRefused)
+
+    // No automatic re-request may happen across ticks, reconnects, push changes, requestRefresh, or unrelated list reads.
+    for tick in 1...5 {
+        let nextTask = lifecycle.taskID(
+            active: true,
+            connected: true,
+            scope: scopeA,
+            connectionGeneration: UInt64(tick + 1),
+            liveThreadsTick: tick,
+            refreshTick: tick,
+            pushesThreads: tick % 2 == 0
+        )
+        #expect(nextTask == nil)
+    }
+    lifecycle.requestRefresh()
+    #expect(lifecycle.taskID(active: true, connected: true, scope: scopeA, connectionGeneration: 7, liveThreadsTick: 6, refreshTick: 6, pushesThreads: true) == nil)
+
+    // A fresh Mac list that still omits this thread is NOT a genuine access restoration.
+    lifecycle.noteAccessChanged(currentScope: scopeA, threadListedByMac: false)
+    #expect(lifecycle.isRefused)
+    #expect(lifecycle.taskID(active: true, connected: true, scope: scopeA, connectionGeneration: 7, liveThreadsTick: 6, refreshTick: 6, pushesThreads: true) == nil)
+
+    // 3. Explicit tap on "Try again" clears refusal and triggers one fresh attempt.
+    lifecycle.requestManualRetry()
+    #expect(!lifecycle.isRefused)
+    let retryTask = lifecycle.taskID(
+        active: true,
+        connected: true,
+        scope: scopeA,
+        connectionGeneration: 7,
+        liveThreadsTick: 6,
+        refreshTick: 6,
+        pushesThreads: true
+    )
+    #expect(retryTask != nil)
+    #expect(retryTask != initialTask)
+
+    // If that manual retry is refused again, it returns to terminal with zero automatic retries.
+    lifecycle.noteRefusal(scope: scopeA)
+    #expect(lifecycle.taskID(active: true, connected: true, scope: scopeA, connectionGeneration: 8, liveThreadsTick: 7, refreshTick: 7, pushesThreads: true) == nil)
+
+    // 4. Genuine access restoration (authoritative list from Mac now includes this thread) clears refusal.
+    lifecycle.noteAccessChanged(currentScope: scopeA, threadListedByMac: true)
+    #expect(!lifecycle.isRefused)
+    let restoredTask = lifecycle.taskID(
+        active: true,
+        connected: true,
+        scope: scopeA,
+        connectionGeneration: 8,
+        liveThreadsTick: 7,
+        refreshTick: 7,
+        pushesThreads: true
+    )
+    #expect(restoredTask != nil)
+    #expect(restoredTask != retryTask)
+
+    // 5. Switching to another pairing also clears refusal for the new pairing.
+    lifecycle.noteRefusal(scope: scopeA)
+    #expect(lifecycle.isRefused)
+    lifecycle.noteAccessChanged(currentScope: "mac-b\u{0}dev-2", threadListedByMac: false)
+    #expect(!lifecycle.isRefused)
+    #expect(lifecycle.taskID(active: true, connected: true, scope: "mac-b\u{0}dev-2", connectionGeneration: 9, liveThreadsTick: 0, refreshTick: 0, pushesThreads: true) != nil)
+}

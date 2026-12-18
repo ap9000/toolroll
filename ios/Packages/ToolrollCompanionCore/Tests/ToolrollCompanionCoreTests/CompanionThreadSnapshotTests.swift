@@ -751,3 +751,213 @@ func threadSnapshotColdOpenPerformance() throws {
     ))
     #expect(medianMs < 50.0)
 }
+
+@Test("Individual Direct Chat refusal invalidates outstanding list and read tickets so delayed replies cannot restore refused metadata or turns (H1)")
+func directChatIndividualRefusalVoidsOutstandingListAndReadTickets() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("thread-snap-h1-list-race-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = CompanionThreadSnapshotStore(
+        directory: dir,
+        tombstones: CompanionPairingTombstones(),
+        writeGate: CompanionThreadSnapshotWriteGate()
+    )
+
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    var fence = CompanionSessionFence()
+    fence.enter("mac-a\u{0}dev-1")
+    let pairingTicket = try #require(fence.ticket())
+
+    var coordinator = DirectChatAccessCoordinator()
+    var persisted: CompanionThreadSnapshot? = CompanionThreadSnapshot(machineId: "mac-a", deviceId: "dev-1")
+
+    let restricted = DirectChatSummary(id: "d-restricted", agent: "Claude", title: "Restricted title", project: "private", changed: 1, readOnly: false)
+    let allowed = DirectChatSummary(id: "d-allowed", agent: "Codex", title: "Allowed title", project: "public", changed: 0, readOnly: false)
+
+    // Initial authorized list and tail cached in memory and on disk.
+    let initialListTicket = coordinator.beginListRead()
+    let initialReadTicket = coordinator.beginThreadRead()
+    let appliedInitial = coordinator.applyList([restricted, allowed], ticket: initialListTicket, pairingTicket: pairingTicket, fence: fence, at: now, persisted: &persisted)
+    #expect(appliedInitial.applied)
+    let restrictedSnap = DirectSnapshot(chat: restricted, version: "v1", running: false, stopping: false, earlier: false, turns: [
+        DirectTurn(id: 1, agent: "Claude", prompt: "Private question", reply: "Private answer"),
+    ])
+    #expect(coordinator.recordSnapshot(restrictedSnap, readTicket: initialReadTicket, pairingTicket: pairingTicket, fence: fence, at: now, persisted: &persisted))
+    try store.save(try #require(persisted), revision: store.nextRevision(machineId: "mac-a", deviceId: "dev-1"))
+
+    // 1. An outstanding list request AND an outstanding read request start BEFORE the thread is refused.
+    let staleListTicket = coordinator.beginListRead()
+    let staleReadTicket = coordinator.beginThreadRead()
+
+    // 2. Individual refusal (`not_found`) runs through the ONE purge function.
+    let refusal = try #require(DirectAccessRefusal.of(CompanionRPCError(code: "not_found", message: "Not found"), threadId: "d-restricted"))
+    let purged = try #require(coordinator.purge(refusal, pairingTicket: pairingTicket, fence: fence, persisted: &persisted))
+    #expect(purged.markdownClear == .thread("d-restricted"))
+    #expect(purged.shouldFlushSnapshot == true)
+    try store.save(try #require(persisted), revision: store.nextRevision(machineId: "mac-a", deviceId: "dev-1"))
+
+    // 3. Delayed list response started before refusal arrives with restricted metadata -> MUST be rejected!
+    let delayedListResult = coordinator.applyList(
+        [restricted, allowed],
+        ticket: staleListTicket,
+        pairingTicket: pairingTicket,
+        fence: fence,
+        at: now.addingTimeInterval(5),
+        persisted: &persisted
+    )
+    #expect(delayedListResult.applied == false)
+    #expect(coordinator.directList?.map(\.id) == ["d-allowed"])
+    #expect(persisted?.directThreads.map(\.id) == ["d-allowed"])
+
+    // 4. Delayed read response started before refusal arrives -> MUST be rejected!
+    let delayedReadApplied = coordinator.recordSnapshot(
+        restrictedSnap,
+        readTicket: staleReadTicket,
+        pairingTicket: pairingTicket,
+        fence: fence,
+        at: now.addingTimeInterval(5),
+        persisted: &persisted
+    )
+    #expect(delayedReadApplied == false)
+    #expect(coordinator.cachedSnapshot(for: "d-restricted", persisted: persisted) == nil)
+
+    // Disk remains scrubbed.
+    let reloaded = try #require(store.load(machineId: "mac-a", deviceId: "dev-1"))
+    #expect(reloaded.directThreads.map(\.id) == ["d-allowed"])
+    #expect(reloaded.hydratedDirectSnapshot(for: "d-restricted") == nil)
+
+    // 5. A fresh list started AFTER the refusal applies normally.
+    let freshListTicket = coordinator.beginListRead()
+    let freshApplied = coordinator.applyList([allowed], ticket: freshListTicket, pairingTicket: pairingTicket, fence: fence, at: now.addingTimeInterval(10), persisted: &persisted)
+    #expect(freshApplied.applied == true)
+    #expect(coordinator.directList?.map(\.id) == ["d-allowed"])
+}
+
+@Test("Direct Chat diff refusals (not_found and not_allowed) purge cached conversations from memory and disk so offline reopen exposes nothing (H1)")
+func directChatDiffRefusalPurgesCachedConversationFromMemoryAndDisk() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("thread-snap-h1-diff-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = CompanionThreadSnapshotStore(
+        directory: dir,
+        tombstones: CompanionPairingTombstones(),
+        writeGate: CompanionThreadSnapshotWriteGate()
+    )
+
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    var fence = CompanionSessionFence()
+    fence.enter("mac-a\u{0}dev-1")
+    let pairingTicket = try #require(fence.ticket())
+
+    var coordinator = DirectChatAccessCoordinator()
+    var persisted: CompanionThreadSnapshot? = CompanionThreadSnapshot(machineId: "mac-a", deviceId: "dev-1")
+
+    let chat1 = DirectChatSummary(id: "d-proj-1", agent: "Claude", title: "Project A work", project: "proj-a", changed: 2, readOnly: false)
+    let chat2 = DirectChatSummary(id: "d-proj-2", agent: "Codex", title: "Project B work", project: "proj-b", changed: 1, readOnly: false)
+
+    let listTicket = coordinator.beginListRead()
+    _ = coordinator.applyList([chat1, chat2], ticket: listTicket, pairingTicket: pairingTicket, fence: fence, at: now, persisted: &persisted)
+    let readTicket = coordinator.beginThreadRead()
+    for chat in [chat1, chat2] {
+        let snap = DirectSnapshot(chat: chat, version: "v1", running: false, stopping: false, earlier: false, turns: [
+            DirectTurn(id: 1, agent: chat.agent, prompt: "Prompt for \(chat.id)", reply: "Reply for \(chat.id)"),
+        ])
+        #expect(coordinator.recordSnapshot(snap, readTicket: readTicket, pairingTicket: pairingTicket, fence: fence, at: now, persisted: &persisted))
+    }
+    try store.save(try #require(persisted), revision: store.nextRevision(machineId: "mac-a", deviceId: "dev-1"))
+
+    // 1. User opens Changes on d-proj-1 after losing project access -> `chat.direct.diff` returns `not_found`.
+    let diffNotFound = CompanionRPCError(code: "not_found", message: "Chat not found")
+    let threadRefusal = try #require(DirectAccessRefusal.of(diffNotFound, threadId: "d-proj-1"))
+    #expect(threadRefusal == .thread("d-proj-1"))
+    let purge1 = try #require(coordinator.purge(threadRefusal, pairingTicket: pairingTicket, fence: fence, persisted: &persisted))
+    #expect(purge1.shouldFlushSnapshot == true)
+    #expect(coordinator.lastEvent?.affects(threadId: "d-proj-1") == true)
+    #expect(coordinator.lastEvent?.affects(threadId: "d-proj-2") == false)
+    try store.save(try #require(persisted), revision: store.nextRevision(machineId: "mac-a", deviceId: "dev-1"))
+
+    // Offline reopen from disk exposes ZERO previous messages for d-proj-1, while d-proj-2 remains.
+    let afterNotFound = try #require(store.load(machineId: "mac-a", deviceId: "dev-1"))
+    #expect(coordinator.cachedSnapshot(for: "d-proj-1", persisted: afterNotFound) == nil)
+    #expect(afterNotFound.hydratedDirectSnapshot(for: "d-proj-1") == nil)
+    #expect(afterNotFound.directThreads.map(\.id) == ["d-proj-2"])
+    #expect(afterNotFound.hydratedDirectSnapshot(for: "d-proj-2") != nil)
+
+    // 2. `chat.direct.diff` returns `not_allowed` -> purges ALL remaining Direct Chats via the same purge function.
+    let diffNotAllowed = CompanionRPCError(code: "not_allowed", message: "Direct chat disabled")
+    let globalRefusal = try #require(DirectAccessRefusal.of(diffNotAllowed, threadId: "d-proj-2"))
+    #expect(globalRefusal == .allDirect)
+    let purge2 = try #require(coordinator.purge(globalRefusal, pairingTicket: pairingTicket, fence: fence, persisted: &persisted))
+    #expect(purge2.markdownClear == .allDirect)
+    #expect(purge2.shouldFlushSnapshot == true)
+    #expect(coordinator.lastEvent?.affects(threadId: "d-proj-2") == true)
+    try store.save(try #require(persisted), revision: store.nextRevision(machineId: "mac-a", deviceId: "dev-1"))
+
+    let afterNotAllowed = try #require(store.load(machineId: "mac-a", deviceId: "dev-1"))
+    #expect(afterNotAllowed.directThreads.isEmpty)
+    #expect(afterNotAllowed.directTails.isEmpty)
+    #expect(coordinator.cachedSnapshot(for: "d-proj-2", persisted: afterNotAllowed) == nil)
+}
+
+@Test("Switching Macs mid-send prevents a late refusal from Mac A from purging Mac B caches or outbox (Wrong-Mac purge)")
+func lateDirectRefusalAfterMacSwitchDoesNotPurgeActiveMac() throws {
+    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("thread-snap-wrong-mac-\(UUID().uuidString)", isDirectory: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let store = CompanionThreadSnapshotStore(
+        directory: dir,
+        tombstones: CompanionPairingTombstones(),
+        writeGate: CompanionThreadSnapshotWriteGate()
+    )
+
+    let now = Date(timeIntervalSince1970: 1_800_000_000)
+    var fence = CompanionSessionFence()
+
+    // 1. User is on Mac A and taps Send -> captures Mac A's pairing ticket.
+    fence.enter("mac-a\u{0}dev-a")
+    let macATicket = try #require(fence.ticket())
+
+    // 2. While Mac A's send is in flight, user switches to Mac B.
+    fence.enter("mac-b\u{0}dev-b")
+    let macBTicket = try #require(fence.ticket())
+
+    var coordinator = DirectChatAccessCoordinator()
+    var macBSnapshot: CompanionThreadSnapshot? = CompanionThreadSnapshot(machineId: "mac-b", deviceId: "dev-b")
+    let macBChat = DirectChatSummary(id: "d-b1", agent: "Codex", title: "Mac B conversation", project: "app-b", changed: 0, readOnly: false)
+
+    let macBListTicket = coordinator.beginListRead()
+    _ = coordinator.applyList([macBChat], ticket: macBListTicket, pairingTicket: macBTicket, fence: fence, at: now, persisted: &macBSnapshot)
+    let macBReadTicket = coordinator.beginThreadRead()
+    let macBLiveSnap = DirectSnapshot(chat: macBChat, version: "v-b1", running: false, stopping: false, earlier: false, turns: [
+        DirectTurn(id: 1, agent: "Codex", prompt: "Mac B prompt", reply: "Mac B reply"),
+    ])
+    #expect(coordinator.recordSnapshot(macBLiveSnap, readTicket: macBReadTicket, pairingTicket: macBTicket, fence: fence, at: now, persisted: &macBSnapshot))
+    try store.save(try #require(macBSnapshot), revision: store.nextRevision(machineId: "mac-b", deviceId: "dev-b"))
+
+    var macBBook = CompanionChatBook(machineId: "mac-b", deviceId: "dev-b")
+    macBBook.outbox.append(ChatOutboxEntry(key: "k-b1", threadKey: "lead", text: "Pending Mac B send", createdAt: now))
+    let accessGenBefore = coordinator.accessGeneration
+
+    // 3. Mac A's in-flight send throws `not_approver`, `not_allowed`, and `not_found`.
+    // Revalidating macATicket before applying any error-side effect rejects every late refusal from Mac A!
+    for code in ["not_approver", "not_allowed", "not_found"] {
+        let refusal = try #require(DirectAccessRefusal.of(code: code, threadId: "d-b1"))
+        let result = coordinator.purge(refusal, pairingTicket: macATicket, fence: fence, persisted: &macBSnapshot)
+        #expect(result == nil)
+        if result?.shouldPurgeLeadNotApprover == true {
+            macBBook.forget(.notApprover, threadKeys: [])
+        }
+    }
+
+    // 4. Mac B's cached list, tails, disk snapshot, read gates, and pending outbox sends are completely untouched!
+    #expect(coordinator.accessGeneration == accessGenBefore)
+    #expect(coordinator.directList?.map(\.id) == ["d-b1"])
+    #expect(coordinator.cachedSnapshot(for: "d-b1", persisted: macBSnapshot) != nil)
+    #expect(coordinator.admitsThreadRead(macBReadTicket) == true)
+    #expect(macBBook.outbox.first?.state == .sending)
+    let reloadedB = try #require(store.load(machineId: "mac-b", deviceId: "dev-b"))
+    #expect(reloadedB.directThreads.map(\.id) == ["d-b1"])
+    #expect(reloadedB.hydratedDirectSnapshot(for: "d-b1") != nil)
+
+    // 5. Even switching back to Mac A creates a new fence generation, so the pre-switch macATicket stays rejected.
+    fence.enter("mac-a\u{0}dev-a")
+    #expect(fence.admits(macATicket) == false)
+    #expect(coordinator.purge(.notApprover, pairingTicket: macATicket, fence: fence, persisted: &macBSnapshot) == nil)
+}
