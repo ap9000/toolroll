@@ -335,7 +335,10 @@ test("Audit rechecks the session after the ledger walk", async () => {
 });
 
 test("a chat validator issued over a snapshot one revision behind is never a 304 at the newer revision", async () => {
-  const { server, cookie } = snapshotServer(() => new Date());
+  // The server's clock stands still: the kept snapshot is as fresh as the test says, however long a cold worker takes to
+  // read it (the first /chat visit reads its landing pages on the worker). LAGGED_MS itself: work-snapshots.test.ts.
+  const at = Date.now();
+  const { server, cookie } = snapshotServer(() => new Date(at));
   let release!: () => void;
   try {
     const reads = readExecutorOf(store)!, read = reads.snapshot.bind(reads);
