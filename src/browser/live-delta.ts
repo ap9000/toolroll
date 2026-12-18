@@ -362,10 +362,11 @@ export function createLiveDeltaController(host: LiveDeltaApplyHost) {
     if (!needsRefresh) {
       for (const entry of pending) {
         if (entry.room?.startsWith("task:") && ws.view?.kind === "task" && entry.at !== undefined && ws.view.live?.at === entry.at) continue;
-        if (entry.delta.kind === "chat-message" && ws.conversation?.version === entry.delta.version) continue;
         const deltaRev = parseLiveRevision(revisionOfMeta(entry));
         if (snapshotRev === null || deltaRev === null) { needsRefresh = true; break; }
         if (deltaRev <= snapshotRev) continue;
+        // Strictly newer `chat-message` deltas (deltaRev > snapshotRev) can update thread extras (e.g. a standalone pin
+        // or aside) without changing `leadChatVersion`, so replay them rather than skipping on matching `version`.
         const roomKey = entry.room ?? "";
         const prevRoomRev = roomRev.get(roomKey);
         if (prevRoomRev !== undefined && deltaRev < prevRoomRev) { needsRefresh = true; break; }

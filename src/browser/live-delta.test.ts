@@ -781,6 +781,85 @@ describe("useWorkspace mounted React regressions (H2, H3, H4, M2, M3)", () => {
     expect(workFetcher).toHaveBeenCalledTimes(2);
     expect(getWork().workspace.liveRevision).toBe("v1:12");
     expect((getWork().workspace.view as BrowserWorkView).list.rows[0]!.status.token).toBe("cancelled");
+
+    // Part 3: Standalone live pin at v1:12 changes thread fingerprint/extras without changing leadChatVersion (`v5`).
+    // If it arrives while an HTTP refresh returning rev 11 (`v5`, no pins) is in flight, replay MUST keep the pin.
+    await act(async () => root!.unmount());
+    root = createRoot(host);
+    let resolvePinHttp!: (response: Response) => void;
+    const pinFetcher = vi.fn<typeof fetch>().mockImplementationOnce(() => new Promise<Response>(resolve => { resolvePinHttp = resolve; }));
+    vi.stubGlobal("fetch", pinFetcher);
+
+    const baseChatConv = makeChatWorkspace(null).conversation!;
+    const initialPinChat = makeChatWorkspace(null, {
+      liveRevision: "v1:10",
+      conversation: { ...baseChatConv, threadKey: "lead:1", version: "v1", older: null, extras: [] },
+    });
+    const getPinChat = await mountWorkspace(initialPinChat);
+    await act(async () => {
+      FakeEventSource.latest!.emit("change", { room: "workspace", at: "v1:10", revision: "v1:10", cursor: 1 });
+      FakeEventSource.latest!.emit("turn", { room: "chat", state: "idle", cursor: 1, version: "v1", sessionId: 7, threadId: 1 });
+    });
+
+    // Cursor gap triggers HTTP refresh (in flight).
+    await act(async () => {
+      FakeEventSource.latest!.emit("change", { room: "chat", revision: "v1:11", cursor: 5, delta: { kind: "resync" } });
+    });
+    expect(pinFetcher).toHaveBeenCalledTimes(1);
+
+    // While rev 11 HTTP refresh is in flight, a standalone pin arrives at rev 12 with the same conversation version ("v5").
+    const standalonePin = {
+      kind: "pin" as const,
+      key: "pin:1",
+      pinKind: "status" as const,
+      sender: { kind: "lead" as const, leadId: null, name: "Toolroll" },
+      text: "Release checks are green.",
+      at: "2026-10-07T12:00:05.000Z",
+      editedAt: "2026-10-07T12:00:05.000Z",
+      revision: 1,
+    };
+    await act(async () => {
+      FakeEventSource.latest!.emit("change", { room: "workspace", at: "v1:12", revision: "v1:12", cursor: 2, delta: { kind: "noop" } });
+      FakeEventSource.latest!.emit("change", {
+        room: "chat",
+        revision: "v1:12",
+        cursor: 6,
+        delta: {
+          kind: "chat-message",
+          sessionId: 7,
+          threadId: 1,
+          messages: [],
+          messageIds: [1, 2],
+          pendingTurnId: null,
+          version: "v5",
+          failure: null,
+          older: null,
+          extras: [standalonePin],
+        },
+      });
+    });
+
+    // Now the older HTTP refresh settles at rev 11 with version "v5" and zero pins.
+    const refreshRev11 = makeChatWorkspace(null, {
+      liveRevision: "v1:11",
+      conversation: {
+        ...baseChatConv,
+        threadKey: "lead:1",
+        version: "v5",
+        messages: [makeMessage(1, "How is the build?", "operator"), makeMessage(2, "From rev 11")],
+        older: null,
+        extras: [],
+      },
+    });
+    await act(async () => {
+      resolvePinHttp(new Response(JSON.stringify(refreshRev11), { headers: { etag: '"p11"', "x-toolroll-revision": "v1:11" } }));
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    expect(pinFetcher).toHaveBeenCalledTimes(1);
+    expect(getPinChat().workspace.liveRevision).toBe("v1:12");
+    expect(getPinChat().workspace.conversation?.version).toBe("v5");
+    expect(getPinChat().workspace.conversation?.extras).toEqual([standalonePin]);
   });
 
   test("Task patches matching task-now with 0 fetches, rejects wrong runId, and falls back to 1 fetch on resync", async () => {
