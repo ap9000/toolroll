@@ -164,7 +164,8 @@ const RELEASE_READY_KIND = "release-ready";
 const RELEASE_STOPPED_KIND = "release-stopped";
 /** The one push phrase for a release waiting on its person (push.ts PUSH_WORDS.release). */
 export const RELEASE_PUSH_WORDS = "A release is ready for your approval";
-const READY_KEY = /^release-ready:([1-9][0-9]{0,14}):([0-9a-f]{32,64})$/;
+/** The last part only on a prompt a person asked for again. */
+const READY_KEY = /^release-ready:([1-9][0-9]{0,14}):([0-9a-f]{32,64})(?::[0-9]{1,16})?$/;
 
 /** The sheet's own address for a task (the in-app link; a push carries the opaque `/approve/<task ref>` instead). */
 export const releaseSheetHref = (taskId: string): string => `/t/${encodeURIComponent(taskId)}/release`;
@@ -173,15 +174,22 @@ export const releaseSheetHref = (taskId: string): string => `/t/${encodeURICompo
  * The coordinator asked a person (on entering the approval step, a fresh filing or a resumed one): one notification per
  * task and stable scope digest, so a crash between filing and asking is healed by the next run and a repeat says nothing
  * new. Every older `release-ready` row of the project (another task or digest) is resolved first. Nothing when the task
- * isn't a release waiting for a person.
+ * isn't a release waiting for a person. `to`: this person asked for the prompt on their own phone,
+ * so it is a new row for them alone that replaces their last one; everyone's row, and the coordinator's repeat, stay.
  */
-export function noteReleaseReady(store: Store, input: { taskId: string; now: Date }): boolean {
+export function noteReleaseReady(store: Store, input: { taskId: string; now: Date; to?: string }): boolean {
   return store.transact(() => {
     const found = releaseTaskOf(store, input.taskId);
     if (found === null || approvalOf(found.scope).approved || taskArchived(store, input.taskId)) return false;
-    const key = `release-ready:${found.ref.id}:${found.scope.digest}`;
-    store.handle.prepare("UPDATE notification SET resolved_at = ? WHERE kind = ? AND resolved_at IS NULL AND project = ? AND dedupe_key <> ?")
-      .run(input.now.toISOString(), RELEASE_READY_KIND, found.ref.repo, key);
+    const first = `release-ready:${found.ref.id}:${found.scope.digest}`;
+    const key = input.to === undefined ? first : `${first}:${input.now.getTime()}`;
+    if (input.to === undefined) {
+      store.handle.prepare("UPDATE notification SET resolved_at = ? WHERE kind = ? AND resolved_at IS NULL AND project = ? AND dedupe_key <> ? AND substr(dedupe_key, 1, ?) <> ?")
+        .run(input.now.toISOString(), RELEASE_READY_KIND, found.ref.repo, key, key.length + 1, `${key}:`);
+    } else {
+      store.handle.prepare("UPDATE notification SET resolved_at = ? WHERE kind = ? AND resolved_at IS NULL AND project = ? AND dedupe_key <> ? AND recipient = ?")
+        .run(input.now.toISOString(), RELEASE_READY_KIND, found.ref.repo, key, input.to);
+    }
     const id = found.seal.identity;
     const short = id.approvedSha.slice(0, 7);
     const ci = releaseCiOf(store, input.taskId, id.approvedSha);
@@ -189,6 +197,7 @@ export function noteReleaseReady(store: Store, input: { taskId: string; now: Dat
       ? `GitHub CI passed on ${short}. Approve to run the release check, deploy, merge and publish.`
       : `Release ${id.packageVersion} (${short}) is ready to approve. You can approve now: Toolroll runs the release check after your yes, and deploys, merges and publishes only once GitHub CI and the check pass. You're told if something fails.`;
     return store.enqueueNotification({ dedupeKey: key, kind: RELEASE_READY_KIND, pushClass: "decision", link: releaseSheetHref(input.taskId), source: { taskRef: found.ref.id },
+      ...(input.to === undefined ? {} : { recipient: input.to }),
       subject: `Release ${id.packageVersion} is ready for your approval`, body }, input.now);
   });
 }
@@ -215,6 +224,10 @@ export function releasePushOf(store: Store, notification: Pick<Notification, "ki
   if (found.scope.digest !== key[2] || approvalOf(found.scope).approved || taskArchived(store, ref.externalId)) return null;
   return { link: `/approve/${notification.taskRef}` };
 }
+
+/** A prompt a person just asked for on their own phone: it goes out at once, even while they are at the Mac. */
+export const releasePromptAsked = (notification: Pick<Notification, "kind" | "recipient">): boolean =>
+  notification.kind === RELEASE_READY_KIND && notification.recipient !== null;
 
 /** A `release-ready` row that no longer stands (the push pass resolves it instead of sending it). */
 export function releaseReadyObsolete(store: Store, notification: Pick<Notification, "kind" | "dedupeKey" | "taskRef" | "resolvedAt">): boolean {

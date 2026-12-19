@@ -195,9 +195,9 @@ export interface CompanionActionDeps {
   phoneMerge?: boolean;
 }
 
-/** What a phone hears when it approves a release on the plain approve road (an iPhone without the release card). No
- * "changed" in it: the iPhone reads any refusal with that word as the changed-plan notice and asks again. */
-export const RELEASE_ON_MAC = "Approve this release on your Mac.";
+/** What a phone hears when it approves a release on the plain approve road (an iPhone without the release card). It
+ * never sends the person to the Mac, which can't approve a release either. No "changed" in it: the iPhone reads any refusal with that word as the changed-plan notice and asks again. */
+export const RELEASE_NEEDS_CARD = "Open this release from Needs you to approve it. If it still can't be approved, update the Toolroll iPhone app.";
 /** The plan digest a phone's yes is to. Its plan screen names the terms it showed (their key, a hash over the plan and
  * every word on screen); its cards name the plan itself. A key that no longer matches stays as sent, and is refused. */
 function planDigestSeen(store: Store, taskId: string, seen: string, now: Date): string {
@@ -752,7 +752,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
           // { verb: "approve", taskId, sawDigest } the release-authority boundary checks, with the card's scope digest;
           // release.approve checks the card digest again. Always a live tap, never the approvals window.
           const cardDigest = typeof params["cardDigest"] === "string" && params["cardDigest"].length > 0 ? params["cardDigest"] : null;
-          if (cardDigest === null) throw new CompanionActionError("refused", RELEASE_ON_MAC);
+          if (cardDigest === null) throw new CompanionActionError("refused", RELEASE_NEEDS_CARD);
           const built = releaseApprovalCard(store, family.current.id);
           if (!built.ok) throw new CompanionActionError("refused", built.why);
           if (built.card.digest !== cardDigest) throw new CompanionActionError("changed", RELEASE_CHANGED);
@@ -976,7 +976,7 @@ export function createCompanionActions(deps: CompanionActionDeps): CompanionActi
       return perform(principal, params, "task.approve", target, ({ accountName }) => {
         const family = familyInView(runtime, accountName, taskId, false);
         // A release goes through its card (release.approve), never this road: said plainly, before approve() runs.
-        if (releaseTaskOf(store, family.current.id) !== null) throw new CompanionActionError("refused", RELEASE_ON_MAC);
+        if (releaseTaskOf(store, family.current.id) !== null) throw new CompanionActionError("refused", RELEASE_NEEDS_CARD);
         const at = now();
         class ApprovalNoteFailure extends Error {
           constructor(readonly problem: string) { super(problem); }

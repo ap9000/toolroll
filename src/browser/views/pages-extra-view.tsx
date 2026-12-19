@@ -1681,6 +1681,9 @@ export function ReleaseSheetView({ view }: { view: BrowserReleaseSheetView }) {
     }
   };
 
+  // A phone that can't approve yet gets its setup here, never a prompt it can't answer.
+  const phoneSetup = view.hasPhone === false ? "Set up your iPhone" : view.hasPasskey === false ? "Turn on iPhone approvals" : null;
+
   const summaryBlock = (
     <>
       {view.accessWarning !== null && <KNotice>{view.accessWarning}</KNotice>}
@@ -1735,15 +1738,17 @@ export function ReleaseSheetView({ view }: { view: BrowserReleaseSheetView }) {
         <KActs>
           {/* Your passkeys belong to Toolroll's own domain (the iPhone app's), so a browser elsewhere can't use them:
               the phone is the approval there, and this browser's passkey shows only where it can work. */}
-          <KButton
-            variant={browserPasskeyWorks() ? "tinted" : "primary"}
-            type="button"
-            label="Approve on your iPhone"
-            busy={phoneBusy ? "Sending…" : false}
-            disabled={phoneBusy}
-            onClick={() => void pushToPhone()}
-            data-release-phone-push=""
-          />
+          {phoneSetup !== null ? <KLinkButton variant={browserPasskeyWorks() ? "tinted" : "primary"} href="/settings/phone" label={phoneSetup} /> : (
+            <KButton
+              variant={browserPasskeyWorks() ? "tinted" : "primary"}
+              type="button"
+              label="Approve on your iPhone"
+              busy={phoneBusy ? "Sending…" : false}
+              disabled={phoneBusy}
+              onClick={() => void pushToPhone()}
+              data-release-phone-push=""
+            />
+          )}
           {browserPasskeyWorks() && (
             <KButton
               variant="primary"

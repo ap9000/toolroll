@@ -190,9 +190,9 @@ final class CompanionAppState {
     /// What the last approval on each task said, shown in that task's dock only (one confirmation, or why it failed).
     private(set) var taskNotices: [String: TaskNotice] = [:]
     /// The release card the Mac showed for a release task (`release.card`), by task.
-    private(set) var releaseCards: [String: ReleaseCard] = [:]
-    /// Release tasks whose card couldn't be read (the dock then says to approve on the Mac).
-    private(set) var releaseCardsUnavailable: Set<String> = []
+    private(set) var releases = ReleaseCards()
+    var releaseCards: [String: ReleaseCard] { releases.cards }
+    var releaseCardFailures: [String: String] { releases.failures }
     /// Toolroll's own update status on the paired Mac (`update.status.v1`, operators only) and when it was seen.
     private(set) var lastUpdateStatus: UpdateStatus?
     private(set) var lastUpdateSeenAt: Date?
@@ -1480,17 +1480,17 @@ final class CompanionAppState {
     }
 
     /// Reads the release card for a release task (only on a Mac that serves it). A failed read keeps the last card.
-    func loadReleaseCard(_ task: String) async {
+    func loadReleaseCard(_ task: String, again: Bool = false) async {
         guard supportsReleaseApproval else { return }
-        let started = epoch
+        if again { releases.forgetFailure(task) }
+        let started = epoch, read = releases.begin(task)
         do {
             let card = try await fetch { try await $0.releaseCard(task: task) }
             guard started == epoch else { return }
-            releaseCards[task] = card
-            releaseCardsUnavailable.remove(task)
+            releases.finish(task, read: read, card: card)
         } catch {
-            guard started == epoch, releaseCards[task] == nil else { return }
-            releaseCardsUnavailable.insert(task)
+            guard started == epoch else { return }
+            releases.fail(task, read: read, message: ApprovalCopy.readFailure(error))
         }
     }
 
@@ -1503,13 +1503,15 @@ final class CompanionAppState {
         setNotice(nil, for: task)
         outcomeUnknownMessage = nil
         guard canRunActions, supportsReleaseApproval else {
-            setNotice(.init(kind: .failed, text: canRunActions ? "\(ReleaseApprovalCopy.onMac)." : "Approvals are paused until your Mac is back. Nothing is queued."), for: task)
+            setNotice(.init(kind: .failed, text: canRunActions ? "\(ReleaseApprovalCopy.updateMac)." : "Approvals are paused until your Mac is back. Nothing is queued."), for: task)
             return false
         }
         let ticket = sessions.ticket()
         guard let session = sessions.current(ticket) else { return false }
         actionInFlight = true
         defer { actionInFlight = false }
+        // Numbered before the approval starts, so a refresh made meanwhile wins over the card it hands back.
+        let read = releases.begin(task)
         do {
             let outcome = try await ReleaseApprovalRunner.run(card, source: session.source) { challenge in
                 try await self.confirmWithPasskey(challenge, demo: false)
@@ -1522,7 +1524,7 @@ final class CompanionAppState {
                 await loadReleaseCard(task)
                 return true
             case .changed(let fresh):
-                releaseCards[task] = fresh
+                releases.finish(task, read: read, card: fresh)
                 setNotice(.init(kind: .changed, text: ReleaseApprovalCopy.changed), for: task)
                 return false
             }
@@ -1743,7 +1745,8 @@ final class CompanionAppState {
             cache.steps[task] = Loadable(value: steps, phase: .loaded)
             noteSuccess()
         } catch {
-            guard started == epoch, demo == isDemoMode, !quiet else { return }
+            // A quiet refresh that fails also marks what is on screen as old, so the dock offers Try again over it.
+            guard started == epoch, demo == isDemoMode, !quiet || cache.steps[task]?.value != nil else { return }
             let existing = cache.steps[task] ?? Loadable()
             cache.steps[task]?.phase = failurePhase(error, keeping: existing)
         }
@@ -2556,7 +2559,7 @@ final class CompanionAppState {
             if card.kind == "release" {
                 await loadReleaseCard(taskId)
                 guard let releaseCard = releaseCards[taskId] else {
-                    return (false, "Approve this release on your Mac.")
+                    return (false, supportsReleaseApproval ? releaseCardFailures[taskId] ?? ReleaseApprovalCopy.loadFailed : "\(ReleaseApprovalCopy.updateMac).")
                 }
                 let ok = await approveRelease(releaseCard)
                 if ok { await loadDecideDeck(quiet: true) }
@@ -3673,8 +3676,7 @@ final class CompanionAppState {
         connectedPath = nil
         consoleUrl = nil
         macFeatures = nil
-        releaseCards = [:]
-        releaseCardsUnavailable = []
+        releases = ReleaseCards()
         passkeyStatus = nil
         clearApprovalState()
         preparedFinishes = []
@@ -3775,8 +3777,7 @@ final class CompanionAppState {
         connectedPath = nil
         consoleUrl = nil
         macFeatures = nil
-        releaseCards = [:]
-        releaseCardsUnavailable = []
+        releases = ReleaseCards()
         passkeyStatus = nil
         clearApprovalState()
         preparedFinishes = []

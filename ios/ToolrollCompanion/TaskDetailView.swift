@@ -78,7 +78,8 @@ struct TaskDetailView: View {
         if let acceptedAnswer, steps.value?.question?.id == acceptedAnswer.id { return .none }
         let stale = acceptedAnswer != nil && row?.need?.ask == .answer
             && (row?.need?.question == nil || row?.need?.question?.id == acceptedAnswer?.id)
-        return NextStep(row: stale ? nil : row, steps: steps.value, diff: diff.value, supportsWorkV2: appState.supportsWorkV2)
+        return NextStep(row: stale ? nil : row, steps: steps.value, diff: diff.value, supportsWorkV2: appState.supportsWorkV2,
+                        stepsCurrent: steps.failure == nil)
     }
 
     private var showsProgress: Bool {
@@ -127,7 +128,7 @@ struct TaskDetailView: View {
     }
     private var hasDecisionCard: Bool { !isRelease && steps.value?.waitingTerms?.decision != nil }
     /// A release waiting for its person: shown as the Mac's release card (`release.card`), never the plan's Approve.
-    private var isRelease: Bool { steps.value?.waitingTerms != nil && steps.value?.approveAlwaysAsks == .release }
+    private var isRelease: Bool { steps.value?.approvesRelease == true }
     private var releaseCard: ReleaseCard? { appState.releaseCards[taskId] }
 
     var body: some View {
@@ -164,6 +165,8 @@ struct TaskDetailView: View {
                     bodyContent
                     if !pinTaskActions && sendBackTarget == nil && !writingRetry { dock(proxy: proxy) }
                 }
+                // A short page (a title and nothing loaded yet) still fills the screen's width.
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 20)
                 .padding(.top, 8)
                 .padding(.bottom, 24)
@@ -172,6 +175,7 @@ struct TaskDetailView: View {
             .environment(\.showsStaleData, appState.isOffline)
             .refreshable {
                 await appState.loadTask(taskId)
+                if isRelease { await appState.loadReleaseCard(taskId, again: true) }
                 if steps.phase == .loaded { refreshed += 1 }
             }
             .sensoryFeedback(.success, trigger: refreshed)
@@ -471,6 +475,8 @@ struct TaskDetailView: View {
                 let tone = row?.workStatus(steps: steps.value) ?? (steps.value?.passedChecks == nil ? WorkTone.needs : .done)
                 StatusLabel(word: steps.value?.review?.checksFailed == true ? "Checks failed" : "Ready for your review", tone: tone, size: .subheadline)
                 ageText(prefix: "Finished")
+            } else if next != .approvePlan, row?.kind == .decide, steps.value?.planApproved == true {
+                StatusLabel(word: "Plan approved", tone: .neutral, size: .subheadline)
             } else if let row {
                 let word = row.check != nil || steps.value?.check != nil
                     ? row.workSummary(steps: steps.value, diff: diff.value) : row.kind.word(for: row)
@@ -1717,7 +1723,7 @@ struct TaskDetailView: View {
             }
         } else if waitingForAnswer && !appState.isOffline && (notice == nil || sendingAnswer) {
             EmptyView()
-        } else if next != .none || notice != nil || finishOffer != nil {
+        } else if notice != nil || (next != .none && !dockIsEmpty) || finishOffer != nil {
             VStack(spacing: 10) {
                 if let notice, !(sendingAnswer && notice.kind == .confirmed) {
                     NoticeView(notice: notice, verb: next == .reviewChanges ? .accept : .approve, answering: waitingForAnswer)
@@ -1726,18 +1732,16 @@ struct TaskDetailView: View {
                 case .approvePlan:
                     if isRelease { releaseDock } else { approveDock }
                 case .answerQuestion:
-                    if activeQuestion == nil { handoffBar("Answer on your Mac") }
+                    if activeQuestion == nil { handoffOnceLoaded("Answer on your Mac") }
                     else if appState.isOffline { pausedBar }
                 case .answerOnMac:
-                    handoffBar("Answer on your Mac")
+                    handoffOnceLoaded("Answer on your Mac")
                 case .unblockTask:
                     if let cards = steps.value {
                         unblockDock(cards)
-                    } else {
-                        handoffBar("Unblock on your Mac")
                     }
                 case .unblockOnMac:
-                    handoffBar("Unblock on your Mac")
+                    handoffOnceLoaded("Unblock on your Mac")
                 case .reviewChanges:
                     reviewDock(proxy: proxy)
                 case .viewChanges:
@@ -1766,6 +1770,23 @@ struct TaskDetailView: View {
                     .ignoresSafeArea(edges: .bottom)
             }
         }
+    }
+
+    /// The next step has nothing to say or press yet (still loading), or any more (settled): no bar, not an empty one.
+    private var dockIsEmpty: Bool {
+        switch next {
+        case .approvePlan where isRelease: return releaseOffer == .loading || releaseOffer == .settled
+        case .approvePlan: return isDemoDone || (steps.value?.waitingTerms == nil && !appState.isOffline && stepsOnTheWay)
+        case .answerQuestion: return activeQuestion == nil && handoffWaits
+        case .answerOnMac, .unblockOnMac: return handoffWaits
+        default: return false
+        }
+    }
+
+    private var stepsOnTheWay: Bool { steps.value == nil || steps.isLoading }
+    /// Nothing says yet that this phone can't do it: the task, or what the Mac serves, is still on its way.
+    private var handoffWaits: Bool {
+        stepsOnTheWay || (!appState.isOffline && steps.failure == nil && appState.macFeatures == nil && !appState.isDemoMode)
     }
 
     /// Unlocked, eligible, and not overridden by "Always ask": the tap won't prompt.
@@ -1991,7 +2012,7 @@ struct TaskDetailView: View {
     // MARK: Release
 
     /// The release card as the Mac's sheet shows it: commit, pull request, CI, what approving does (visible before the
-    /// passkey), and the changes on demand. Without `release.v1` the dock says to approve it on the Mac.
+    /// passkey), and the changes on demand. Without `release.v1` the dock says to update the Mac.
     @ViewBuilder
     private var releaseContent: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -2064,7 +2085,7 @@ struct TaskDetailView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 4)
                 .card()
-            } else if appState.supportsReleaseApproval, !appState.releaseCardsUnavailable.contains(taskId) {
+            } else if releaseOffer == .loading {
                 HStack { Spacer(); ProgressView(); Spacer() }
                     .padding(.vertical, 24)
             }
@@ -2072,25 +2093,36 @@ struct TaskDetailView: View {
         .task(id: "\(taskId)#\(appState.refreshTick)#release") { await appState.loadReleaseCard(taskId) }
     }
 
+    private var releaseOffer: ReleaseDock {
+        .from(card: releaseCard, features: appState.macFeatures, offline: appState.isOffline, needsPasskey: needsPasskeySetup,
+              failure: appState.releaseCardFailures[taskId])
+    }
+
     @ViewBuilder
     private var releaseDock: some View {
-        if let card = releaseCard, appState.supportsReleaseApproval, card.canApprove {
-            if appState.isOffline {
-                pausedBar
-            } else if needsPasskeySetup {
-                ApprovalsNeedPasskeyCard(appState: appState)
-            } else {
-                Button {
-                    Task { if await appState.approveRelease(card) { actionSuccessCount += 1 } }
-                } label: {
-                    actionLabel(ReleaseApprovalCopy.action, glyph: true)
-                }
-                .buttonStyle(ThemeButtonStyle(busy: appState.actionInFlight))
-                .disabled(appState.actionInFlight || !appState.canRunActions)
-                caption(AlwaysAsksReason.release.caption)
+        switch releaseOffer {
+        case .loading, .settled:
+            EmptyView()
+        case .paused:
+            pausedBar
+        case .setUpPasskey:
+            ApprovalsNeedPasskeyCard(appState: appState)
+        case .updateMac:
+            caption("\(ReleaseApprovalCopy.updateMac).")
+        case .tryAgain(let why):
+            caption(why)
+            Button("Try again") { Task { await appState.loadReleaseCard(taskId, again: true) } }
+                .buttonStyle(ThemeButtonStyle(busy: false))
+                .accessibilityIdentifier("release.tryAgain")
+        case .approve(let card):
+            Button {
+                Task { if await appState.approveRelease(card) { actionSuccessCount += 1 } }
+            } label: {
+                actionLabel(ReleaseApprovalCopy.action, glyph: true)
             }
-        } else if !appState.supportsReleaseApproval || (releaseCard == nil && appState.releaseCardsUnavailable.contains(taskId)) {
-            handoffBar(ReleaseApprovalCopy.onMac)
+            .buttonStyle(ThemeButtonStyle(busy: appState.actionInFlight))
+            .disabled(appState.actionInFlight || !appState.canRunActions)
+            caption(AlwaysAsksReason.release.caption)
         }
     }
 
@@ -2127,8 +2159,10 @@ struct TaskDetailView: View {
                     caption(approveCaption(alwaysAsks: alwaysAsks, unlocked: until != nil))
                 }
             }
-        } else {
-            handoffBar("Approve on your Mac")
+        } else if appState.isOffline {
+            pausedBar
+        } else if !stepsOnTheWay {
+            tryAgain(steps.failure ?? "This plan isn't ready to approve yet.")
         }
     }
 
@@ -2358,6 +2392,29 @@ struct TaskDetailView: View {
         .frame(maxWidth: .infinity, minHeight: 52)
         .card(radius: 12)
         .accessibilityElement(children: .combine)
+    }
+
+    /// Sends the person to the Mac only once the task and what the Mac serves are both known: while either is on its way,
+    /// or failed to load (the page offers Try again), nothing here says this phone can't do it.
+    @ViewBuilder
+    private func handoffOnceLoaded(_ label: String) -> some View {
+        if handoffWaits {
+            EmptyView()
+        } else if appState.isOffline {
+            pausedBar
+        } else if let failure = steps.failure {
+            tryAgain(failure)
+        } else {
+            handoffBar(label)
+        }
+    }
+
+    @ViewBuilder
+    private func tryAgain(_ why: String) -> some View {
+        caption(why)
+        Button("Try again") { Task { await appState.loadTask(taskId) } }
+            .buttonStyle(ThemeButtonStyle(busy: false))
+            .accessibilityIdentifier("task.tryAgain")
     }
 
     private func handoffBar(_ label: String) -> some View {

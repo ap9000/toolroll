@@ -14,7 +14,7 @@ import { previewLine } from "../activity-line.js";
 import { runActivityOf } from "../task-activity.js";
 import type { Notification, Store } from "../store.js";
 import { checkProgressState, isLifecycleNotification, readNotification } from "../notification-rows.js";
-import { releasePushOf, releaseReadyObsolete } from "../release-approval.js";
+import { releasePushOf, releasePromptAsked, releaseReadyObsolete } from "../release-approval.js";
 import { alertLineOf } from "../push-line.js";
 import {
   ApnsSender,
@@ -613,6 +613,11 @@ export class ApnsPushCoordinator {
             taskId: notif.taskId,
           };
 
+          if (releasePromptAsked(notif)) {
+            await this.deliverAlert(pending);
+            report.sent += 1;
+            continue;
+          }
           const outcome = await this.presenceHold.enqueue(pairKey, pending);
           if (outcome === "sent") {
             report.sent += 1;
@@ -697,6 +702,11 @@ export function setStoreApnsCoordinator(store: Store, coordinator: ApnsPushCoord
   } else {
     storeCoordinators.set(store, coordinator);
   }
+}
+
+/** Whether this Mac can send iPhone alerts at all: a sender is running, or its key is in place. */
+export function canSendApns(store: Store, configDir?: string): boolean {
+  return storeCoordinators.has(store) || loadApnsConfig(configDir === undefined ? {} : { configDir }) !== null;
 }
 
 /** Retrieve the active APNs coordinator for a store, auto-creating one if APNs config is available. */

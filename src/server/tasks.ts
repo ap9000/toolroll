@@ -9,7 +9,7 @@ import type {
   BrowserRunView,
 } from "../browser/views/extra-types.js";
 import { checkAccessWords } from "../check-access.js";
-import { ciWords, noteReleaseReady, releaseApprovalCard, releaseSheetHref, releaseTaskOf, retireReleaseReady, approveReleaseCard, type ReleaseApprovalCard } from "../release-approval.js";
+import { ciWords, noteReleaseReady, releaseApprovalCard, releaseSheetHref, releaseTaskOf, approveReleaseCard, type ReleaseApprovalCard } from "../release-approval.js";
 import type { ApprovalFacts } from "../design/kit.js";
 import type { Decision } from "../store.js";
 import type { RouteStamp } from "../phase-routing.js";
@@ -57,6 +57,8 @@ import { allowAutoPublish, autoPublishHeld } from "../release-auto.js";
 import { startReleaseAction } from "../release-start.js";
 import { CONSOLE_PASSKEY_DEVICE_ID, type PasskeyActionProof } from "../companion/passkey-gate.js";
 import { listActiveAccountPasskeys, listPairedDevices, savePasskeyChallenge } from "../companion/store.js";
+import { phoneAccessEnabled } from "../companion/access.js";
+import { canSendApns, listActivePushTokens } from "../companion/push.js";
 import { buildActionChallenge, PASSKEY_CHALLENGE_TTL_MS, PASSKEY_RP_ID } from "../companion/webauthn.js";
 import { startCheckRepair } from "../check-repair.js";
 import { askFailingFirst, dropFailingFirst, rerunEvidence, saveEvidencePair } from "../evidence-pair.js";
@@ -3934,6 +3936,16 @@ function createAgentSignalHandlers(runtime: ServerRuntime) {
 export function createReleaseSheetHandlers(runtime: ServerRuntime) {
   const { store, sendScreen, chromeFor, visible, mintApprovalNonce, clock, authenticateCredential } = runtime;
   const missing = (who: Who, response: ServerResponse) => refuse(response, who, 404, "There's no release waiting for approval at this address.", "/work");
+  /** What this person's iPhone can do for a release: connect, sign with a passkey, and be notified. */
+  const phoneOf = (name: string) => {
+    const identity = store.workspaceIdentity();
+    return {
+      access: phoneAccessEnabled(store.handle),
+      paired: listPairedDevices(store.handle).some(d => d.accountName === name && d.activatedAt !== null && d.revokedAt === null && d.recoveryGeneration === identity.recoveryGeneration),
+      passkey: listActiveAccountPasskeys(store.handle, identity.id, name, identity.recoveryGeneration).length > 0,
+      notified: listActivePushTokens(store, { kind: "alert", approver: name }).length > 0 && canSendApns(store, runtime.options.configDir),
+    };
+  };
 
   /** The sheet, with a problem said where it happened. */
   function sheetScreen(ctx: Pick<HandlerContext, "who" | "response" | "project">, taskId: string, problem: string | null, status: number): void {
@@ -3947,9 +3959,7 @@ export function createReleaseSheetHandlers(runtime: ServerRuntime) {
     // This computer's local owner can't approve a release: the full sign-in comes first (scope.ts localApprovalEligible).
     const local = who.via === "cookie" && who.authority === "local-owner" ? localOwnerRefusal(store.accountOf(who.name)?.passwordSet === true, releaseSheetHref(taskId)) : null;
     const nonce = open && local === null && who.via === "cookie" && who.role === "approver" ? mintApprovalNonce(who.name, taskId, card.digest) : "";
-    const identity = store.workspaceIdentity();
-    const hasPasskey = listActiveAccountPasskeys(store.handle, identity.id, who.name, identity.recoveryGeneration).length > 0;
-    const hasPhone = listPairedDevices(store.handle).some(d => d.accountName === who.name && d.activatedAt !== null && d.revokedAt === null && d.recoveryGeneration === identity.recoveryGeneration);
+    const phone = phoneOf(who.name), hasPasskey = phone.passkey, hasPhone = phone.access && phone.paired;
     const held = who.role === "approver" ? autoPublishHeld(store, taskId) : null;
     // Releases ALWAYS require a live exact-action passkey: never promise passwordless or a remembered password.
     const view = releaseSheetViewData({ card, nonce, facts: { passwordless: false, remembered: false }, local, problem, held, hasPasskey, hasPhone });
@@ -4115,16 +4125,14 @@ export function createReleaseSheetHandlers(runtime: ServerRuntime) {
     if (seenDigest !== "" && seenDigest !== card.digest) {
       return respond(response, 409, "application/json; charset=utf-8", JSON.stringify({ ok: false, error: "This release changed since the page loaded. Reload and try again." }));
     }
-    store.transact(() => {
-      retireReleaseReady(store, ref.id, now);
-      noteReleaseReady(store, { taskId: task.taskId, now });
-    });
-    const identity = store.workspaceIdentity();
-    const hasPhone = listPairedDevices(store.handle).some(d => d.accountName === who.name && d.activatedAt !== null && d.revokedAt === null && d.recoveryGeneration === identity.recoveryGeneration);
-    const message = hasPhone
-      ? "Sent a release approval prompt to your iPhone. Open it there to approve with Face ID or Touch ID."
-      : "Queued the release approval notification. Pair your iPhone in Settings → Phone to approve from your phone.";
-    return respond(response, 200, "application/json; charset=utf-8", JSON.stringify({ ok: true, hasPhone, message }));
+    const phone = phoneOf(who.name);
+    const first = !phone.paired ? "Pair your iPhone" : !phone.access ? "Turn on phone access" : !phone.passkey ? "Turn on iPhone approvals" : null;
+    if (first !== null) return respond(response, 409, "application/json; charset=utf-8", JSON.stringify({ ok: false, error: `${first} in Settings → Phone first.` }));
+    noteReleaseReady(store, { taskId: task.taskId, now, to: who.name });
+    const message = phone.notified
+      ? "Sent to your iPhone. Open it there to approve with your passkey."
+      : "Notifications to your iPhone aren't set up. Open Toolroll on it and choose this release under Needs you.";
+    return respond(response, 200, "application/json; charset=utf-8", JSON.stringify({ ok: true, hasPhone: true, message }));
   }
 
   return { routes: { "task.release": showSheet, "task.release.go-on": goOn, "release.locate": locate, "release.start": startRelease, "task.release.passkey-challenge": passkeyChallenge, "task.release.push-phone": pushPhone }, sheetScreen, approveFromSheet };

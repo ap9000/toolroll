@@ -14,7 +14,7 @@ enum NextStep: Equatable {
     case unblockOnMac
     case none
 
-    init(row: WorkRow?, steps: StepCards?, diff: ResultDiff?, supportsWorkV2: Bool = true) {
+    init(row: WorkRow?, steps: StepCards?, diff: ResultDiff?, supportsWorkV2: Bool = true, stepsCurrent: Bool = true) {
         if steps?.movedToRoadmap != nil || row?.movedToRoadmap != nil {
             self = .none
             return
@@ -29,7 +29,7 @@ enum NextStep: Equatable {
             } else {
                 self = .answerOnMac
             }
-        } else if kind == .decide {
+        } else if kind == .decide, !(stepsCurrent && steps?.planApproved == true) {
             self = .approvePlan
         } else if steps?.review != nil || kind == .review
                     || steps?.cards?.contains(where: { $0.key == .ready && $0.needsYou }) == true {
@@ -104,8 +104,8 @@ enum AlwaysAsksReason: Equatable {
 
 extension StepCards {
     var approveAlwaysAsks: AlwaysAsksReason? {
-        if passkey?.protectedWork == true { return .protectedWork }
         if passkey?.release == true { return .release }
+        if passkey?.protectedWork == true { return .protectedWork }
         return nil
     }
 

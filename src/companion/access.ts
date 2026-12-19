@@ -63,7 +63,8 @@ function saveDirectPort(db: Db, port: number): void {
 /** A relay's identity for approval: its WebSocket connect URL (scheme, host and port). */
 const relayIdentityOf = (url: string): string => relayAddressesOf(url).ws;
 
-function phoneAccessEnabled(db: Db): boolean {
+/** Whether paired phones can connect at all (Settings → Phone); off keeps their pairings. */
+export function phoneAccessEnabled(db: Db): boolean {
   return savedAccess(db).enabled;
 }
 
