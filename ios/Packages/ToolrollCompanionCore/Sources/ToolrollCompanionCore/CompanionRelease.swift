@@ -103,13 +103,53 @@ public enum ReleaseDock: Equatable, Sendable {
     case settled
 
     public static func from(card: ReleaseCard?, features: [String]?, offline: Bool, needsPasskey: Bool, failure: String?) -> ReleaseDock {
-        if let card, !card.canApprove { return .settled }
+        if card?.approved != nil { return .settled }
+        // A refused card whose newer read failed may be out of date (CI can have passed since): read it again.
+        if card?.refusal != nil, offline || failure == nil { return .settled }
         if offline { return .paused }
         guard let features else { return .loading }
         guard features.contains(ReleaseApprovalCopy.feature) else { return .updateMac }
-        guard let card else { return failure.map(ReleaseDock.tryAgain) ?? .loading }
+        guard let card, card.canApprove else { return failure.map(ReleaseDock.tryAgain) ?? .loading }
         return needsPasskey ? .setUpPasskey : .approve(card)
     }
+}
+
+/// The release cards read so far. Only a task's newest read counts, so a slow older answer never replaces a newer one.
+public struct ReleaseCards: Equatable, Sendable {
+    public private(set) var cards: [String: ReleaseCard] = [:]
+    /// Why the newest read failed; the last card, if any, stays.
+    public private(set) var failures: [String: String] = [:]
+    private var newest: [String: Int] = [:]
+    private var reads = 0
+
+    public init() {}
+
+    /// Starts a read (or takes a card read elsewhere): the number its answer must carry.
+    public mutating func begin(_ task: String) -> Int {
+        reads += 1
+        newest[task] = reads
+        return reads
+    }
+
+    public mutating func finish(_ task: String, read: Int, card: ReleaseCard) {
+        guard newest[task] == read else { return }
+        cards[task] = card
+        failures[task] = nil
+    }
+
+    public mutating func fail(_ task: String, read: Int, message: String) {
+        guard newest[task] == read else { return }
+        failures[task] = message
+    }
+
+    public mutating func forgetFailure(_ task: String) { failures[task] = nil }
+}
+
+public extension StepCards {
+    /// This approval is a release, whatever else it is: protected work in a release still opens the release card.
+    var approvesRelease: Bool { waitingTerms != nil && passkey?.release == true }
+    /// The plan was already approved, whatever an older Work row still says.
+    var planApproved: Bool { waitingTerms == nil && cards?.contains { $0.key == .approve && $0.state == .done } == true }
 }
 
 /// How one release approval went.

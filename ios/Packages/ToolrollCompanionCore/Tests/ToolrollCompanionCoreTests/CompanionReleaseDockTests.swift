@@ -51,3 +51,35 @@ func releaseReadFailureWords() {
     #expect(ApprovalCopy.readFailure(CompanionRPCError(code: ApprovalCopy.notFound, message: "")).contains("isn't on your Mac anymore"))
     for words in [dropped, ReleaseApprovalCopy.updateMac] { #expect(!words.localizedCaseInsensitiveContains("approve this release on your mac")) }
 }
+
+@Test("A refused card whose newer read failed offers Try again; offline it keeps its reason")
+func releaseDockRefusedThenFailed() {
+    let refused = card(refusal: "GitHub CI failed.")
+    #expect(dock(refused, failure: ReleaseApprovalCopy.loadFailed) == .tryAgain(ReleaseApprovalCopy.loadFailed))
+    #expect(dock(refused, offline: true, failure: ReleaseApprovalCopy.loadFailed) == .settled)
+}
+
+@Test("A slow older read never replaces a newer one, and a failed read keeps the last card")
+func releaseReadsKeepTheNewest() {
+    var releases = ReleaseCards()
+    let older = releases.begin("r"), newer = releases.begin("r")
+    releases.finish("r", read: newer, card: card())
+    releases.finish("r", read: older, card: card(refusal: "GitHub CI failed."))
+    releases.fail("r", read: older, message: "late")
+    #expect(releases.cards["r"]?.canApprove == true)
+    #expect(releases.failures["r"] == nil)
+    let last = releases.begin("r")
+    releases.fail("r", read: last, message: ReleaseApprovalCopy.loadFailed)
+    #expect(releases.cards["r"]?.canApprove == true)
+    #expect(releases.failures["r"] == ReleaseApprovalCopy.loadFailed)
+}
+
+@Test("A release in a project that protects all its work still opens the release card")
+func protectedReleaseIsARelease() throws {
+    let plan = try CompanionDemoFixtures.steps(task: CompanionDemoFixtures.decideTask)
+    #expect(plan.waitingTerms != nil)
+    #expect(!plan.approvesRelease)
+    let both = StepCards(task: plan.task, chain: plan.chain, cards: plan.cards, passkey: StepPasskeyHints(protectedWork: true, release: true))
+    #expect(both.approvesRelease)
+    #expect(!both.planApproved)
+}

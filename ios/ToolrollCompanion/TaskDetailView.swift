@@ -127,7 +127,7 @@ struct TaskDetailView: View {
     }
     private var hasDecisionCard: Bool { !isRelease && steps.value?.waitingTerms?.decision != nil }
     /// A release waiting for its person: shown as the Mac's release card (`release.card`), never the plan's Approve.
-    private var isRelease: Bool { steps.value?.waitingTerms != nil && steps.value?.approveAlwaysAsks == .release }
+    private var isRelease: Bool { steps.value?.approvesRelease == true }
     private var releaseCard: ReleaseCard? { appState.releaseCards[taskId] }
 
     var body: some View {
@@ -172,6 +172,7 @@ struct TaskDetailView: View {
             .environment(\.showsStaleData, appState.isOffline)
             .refreshable {
                 await appState.loadTask(taskId)
+                if isRelease { await appState.loadReleaseCard(taskId, again: true) }
                 if steps.phase == .loaded { refreshed += 1 }
             }
             .sensoryFeedback(.success, trigger: refreshed)
@@ -2138,11 +2139,8 @@ struct TaskDetailView: View {
             }
         } else if appState.isOffline {
             pausedBar
-        } else if steps.value != nil {
-            caption("This plan isn't ready to approve yet.")
-            Button("Try again") { Task { await appState.loadTask(taskId) } }
-                .buttonStyle(ThemeButtonStyle(busy: false))
-                .accessibilityIdentifier("approve.tryAgain")
+        } else if steps.value != nil, !steps.isLoading {
+            tryAgain(steps.failure ?? "This plan isn't ready to approve yet.")
         }
     }
 
@@ -2378,7 +2376,23 @@ struct TaskDetailView: View {
     /// or failed to load (the page offers Try again), nothing here says this phone can't do it.
     @ViewBuilder
     private func handoffOnceLoaded(_ label: String) -> some View {
-        if steps.value != nil, appState.macFeatures != nil || appState.isDemoMode { handoffBar(label) }
+        if steps.value == nil || steps.isLoading {
+            EmptyView()
+        } else if appState.isOffline {
+            pausedBar
+        } else if let failure = steps.failure {
+            tryAgain(failure)
+        } else if appState.macFeatures != nil || appState.isDemoMode {
+            handoffBar(label)
+        }
+    }
+
+    @ViewBuilder
+    private func tryAgain(_ why: String) -> some View {
+        caption(why)
+        Button("Try again") { Task { await appState.loadTask(taskId) } }
+            .buttonStyle(ThemeButtonStyle(busy: false))
+            .accessibilityIdentifier("task.tryAgain")
     }
 
     private func handoffBar(_ label: String) -> some View {

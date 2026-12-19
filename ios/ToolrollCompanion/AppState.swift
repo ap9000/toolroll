@@ -190,9 +190,9 @@ final class CompanionAppState {
     /// What the last approval on each task said, shown in that task's dock only (one confirmation, or why it failed).
     private(set) var taskNotices: [String: TaskNotice] = [:]
     /// The release card the Mac showed for a release task (`release.card`), by task.
-    private(set) var releaseCards: [String: ReleaseCard] = [:]
-    /// Release tasks whose card couldn't be read (the dock then says to approve on the Mac).
-    private(set) var releaseCardFailures: [String: String] = [:]
+    private(set) var releases = ReleaseCards()
+    var releaseCards: [String: ReleaseCard] { releases.cards }
+    var releaseCardFailures: [String: String] { releases.failures }
     /// Toolroll's own update status on the paired Mac (`update.status.v1`, operators only) and when it was seen.
     private(set) var lastUpdateStatus: UpdateStatus?
     private(set) var lastUpdateSeenAt: Date?
@@ -1482,16 +1482,15 @@ final class CompanionAppState {
     /// Reads the release card for a release task (only on a Mac that serves it). A failed read keeps the last card.
     func loadReleaseCard(_ task: String, again: Bool = false) async {
         guard supportsReleaseApproval else { return }
-        if again { releaseCardFailures[task] = nil }
-        let started = epoch
+        if again { releases.forgetFailure(task) }
+        let started = epoch, read = releases.begin(task)
         do {
             let card = try await fetch { try await $0.releaseCard(task: task) }
             guard started == epoch else { return }
-            releaseCards[task] = card
-            releaseCardFailures[task] = nil
+            releases.finish(task, read: read, card: card)
         } catch {
-            guard started == epoch, releaseCards[task] == nil else { return }
-            releaseCardFailures[task] = ApprovalCopy.readFailure(error)
+            guard started == epoch else { return }
+            releases.fail(task, read: read, message: ApprovalCopy.readFailure(error))
         }
     }
 
@@ -1523,7 +1522,7 @@ final class CompanionAppState {
                 await loadReleaseCard(task)
                 return true
             case .changed(let fresh):
-                releaseCards[task] = fresh
+                releases.finish(task, read: releases.begin(task), card: fresh)
                 setNotice(.init(kind: .changed, text: ReleaseApprovalCopy.changed), for: task)
                 return false
             }
@@ -3674,8 +3673,7 @@ final class CompanionAppState {
         connectedPath = nil
         consoleUrl = nil
         macFeatures = nil
-        releaseCards = [:]
-        releaseCardFailures = [:]
+        releases = ReleaseCards()
         passkeyStatus = nil
         clearApprovalState()
         preparedFinishes = []
@@ -3776,8 +3774,7 @@ final class CompanionAppState {
         connectedPath = nil
         consoleUrl = nil
         macFeatures = nil
-        releaseCards = [:]
-        releaseCardFailures = [:]
+        releases = ReleaseCards()
         passkeyStatus = nil
         clearApprovalState()
         preparedFinishes = []

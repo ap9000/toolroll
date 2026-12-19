@@ -14,7 +14,7 @@ import { createDecisionServer } from "./serve.js";
 import { openStore, openReleaseAuthority, releaseAuthorityOfTask, type Store } from "./store.js";
 import { approve, approvalOf, freshFacts, hashPassword, propose, RELEASE_PASSKEY_REQUIRED } from "./scope.js";
 import { releaseTermsFor } from "./release-carry.js";
-import { recordReleaseCi, releaseApprovalCard } from "./release-approval.js";
+import { recordReleaseCi, releaseApprovalCard, noteReleaseReady, releasePushOf } from "./release-approval.js";
 import { releaseApprovalSetting } from "./release-authority.js";
 import { authorizeAutoCheck, sealAutoGreen, setReleaseApproval } from "./release-auto.js";
 import { journalFile } from "./release.js";
@@ -483,7 +483,13 @@ describe("Finding 1 & Finding 8: shared release boundary, auto-green exception, 
     store.bootstrapApproverIfNone("alex", hashPassword(password), NOW);
     setOwnerMode(store, "fast", "alex", NOW);
     const passkey = enrollPasskey(store, "alex");
+    const phoneAccess = (on: boolean) => store.handle.prepare("INSERT INTO companion_access (singleton, enabled, hosted_relay, changed_by, changed_at) VALUES (1, ?, NULL, 'alex', ?) ON CONFLICT(singleton) DO UPDATE SET enabled = excluded.enabled").run(on ? 1 : 0, NOW.toISOString());
+    phoneAccess(true);
     makeReleaseTask(store, repo, head, "release-1.2.3");
+    // The release already asked once, as the coordinator does on entering the approval step.
+    expect(noteReleaseReady(store, { taskId: "release-1.2.3", now: NOW })).toBe(true);
+    const prompts = () => store.handle.prepare("SELECT id FROM notification WHERE kind = 'release-ready' AND resolved_at IS NULL").all().map(row => store.notificationById(Number(row["id"]))!);
+    const asked = prompts()[0]!.id;
 
     const server: Server = createDecisionServer({
       store,
@@ -536,19 +542,27 @@ describe("Finding 1 & Finding 8: shared release boundary, auto-green exception, 
       expect(pushRes.status).toBe(200);
       // This phone never registered for notifications, so the page says where to find the release instead of "Sent".
       expect(JSON.parse(pushRes.body)).toMatchObject({ ok: true, message: expect.stringContaining("isn't set up for notifications") });
-      expect(store.listNotifications("all").some(n => n.kind === "release-ready")).toBe(true);
+      // A new prompt stands in place of the first, and the push pass still sends it; the coordinator's repeat leaves it.
+      const sent = prompts();
+      expect(sent).toHaveLength(1);
+      expect(sent[0]!.id).not.toBe(asked);
+      expect(releasePushOf(store, sent[0]!)).not.toBeNull();
+      noteReleaseReady(store, { taskId: "release-1.2.3", now: NOW });
+      expect(prompts().map(one => one.id)).toEqual([sent[0]!.id]);
 
       // A phone that can't approve is never sent a prompt: the page offers its setup, and the route says which step is missing.
       const push = () => serverRequest(server, "/t/release-1.2.3/release/push-phone", { cookie, origin: ORIGIN, "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, {
         method: "POST", body: new URLSearchParams({ csrf, digest: cardDigest }).toString() });
       for (const [off, on, label, error] of [
         ["UPDATE account_passkeys SET revoked_at = '2026-01-01T00:00:00.000Z'", "UPDATE account_passkeys SET revoked_at = NULL", "Turn on iPhone approvals", "Turn on iPhone approvals in Settings"],
+        ["UPDATE companion_access SET enabled = 0", "UPDATE companion_access SET enabled = 1", "Set up your iPhone", "Turn on phone access in Settings"],
         ["UPDATE companion_paired_device SET activated_at = NULL", "UPDATE companion_paired_device SET activated_at = created_at", "Set up your iPhone", "Pair your iPhone in Settings"],
       ] as const) {
         store.handle.prepare(off).run();
         const refused = await push();
         expect(refused.status).toBe(409);
         expect(JSON.parse(refused.body).error).toContain(error);
+        expect(prompts().map(one => one.id)).toEqual([sent[0]!.id]);
         const page = (await serverRequest(server, "/t/release-1.2.3/release", { cookie })).body;
         expect(page).toContain(label);
         expect(page).not.toContain("data-release-phone-push");

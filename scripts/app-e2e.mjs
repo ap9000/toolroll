@@ -3720,7 +3720,8 @@ await journey("pages", SCRIPTED, "One-tap release approval: the push's locator o
     sql(`INSERT INTO companion_paired_device (device_id, account_name, device_name, phone_static_pub, device_relay_pub, device_psk, recovery_generation, account_generation, created_at, activated_at)
       SELECT 'journey-release-phone', name, 'iPhone', 'journey', 'journey', 'journey', '${generation}', generation, '${paired}', '${paired}' FROM approver WHERE name = 'alex';
       INSERT INTO account_passkeys (credential_id, workspace_id, account_name, user_handle, public_key_spki, sign_count, label, created_at, recovery_generation)
-      VALUES ('journey-release-passkey', '${workspace}', 'alex', 'journey', 'journey', 0, 'iPhone', '${paired}', '${generation}')`);
+      VALUES ('journey-release-passkey', '${workspace}', 'alex', 'journey', 'journey', 0, 'iPhone', '${paired}', '${generation}');
+      INSERT OR IGNORE INTO companion_access (singleton, enabled, hosted_relay, changed_by, changed_at) VALUES (1, 1, NULL, 'journey-release', '${paired}')`);
     await page.reload();
     await settle(page);
     if ((await page.locator('form[data-release-approve] [data-release-phone-push]').count()) !== 1) problems.push("the sheet doesn't have exactly one Approve on your iPhone button");
@@ -3775,7 +3776,7 @@ await journey("pages", SCRIPTED, "One-tap release approval: the push's locator o
     await phone.setViewportSize({ width: 390, height: 844 });
     await putPhoneDown();
   } finally {
-    sql("DELETE FROM account_passkeys WHERE credential_id = 'journey-release-passkey'; DELETE FROM companion_paired_device WHERE device_id = 'journey-release-phone'");
+    sql("DELETE FROM account_passkeys WHERE credential_id = 'journey-release-passkey'; DELETE FROM companion_paired_device WHERE device_id = 'journey-release-phone'; DELETE FROM companion_access WHERE changed_by = 'journey-release'");
     cli(["task", "archive", id, ...auth], { ok: [0, 1, 2, 3] });
     cli(["project", "check-access", "--repo", repo, "sandboxed", ...auth], { ok: [0, 1, 2, 3] });
   }

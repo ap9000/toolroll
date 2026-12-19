@@ -71,8 +71,8 @@ afterEach(() => f.close());
 describe("release.card and release.approve", () => {
   test("a release from main (sealed as a release check, no release terms) tells the phone it is a release, so the task page opens the release card (0.9.202: Approve and build was refused)", async () => {
     expect(f.store.getScope(f.taskId)?.releaseTerms ?? null).toBeNull();
-    const steps = await reads.taskSteps(phone, { task: f.taskId }) as { passkey: { release: boolean }; waitingTerms: unknown };
-    expect(steps.waitingTerms).not.toBeNull();
+    const steps = await reads.taskSteps(phone, { task: f.taskId }) as { passkey: { release: boolean }; cards: { key: string; terms?: unknown }[] };
+    expect(steps.cards.find(one => one.key === "approve")?.terms ?? null).not.toBeNull();
     expect(steps.passkey.release).toBe(true);
     // ...and the card that page then loads is the one the release sheet would approve.
     const { card } = await readCard({ task: f.taskId }) as { card: { digest: string; refusal: string | null } };
@@ -94,6 +94,10 @@ describe("release.card and release.approve", () => {
 
     const done = await actions.releaseApprove(phone, { task: f.taskId, cardDigest: card.digest, challenge: asked.challenge, assertion: assertionPayload(key, asked.challenge, handle()), idempotencyKey: fresh() });
     expect(done).toMatchObject({ ok: true, approved: true, task: f.taskId });
+    // The phone reads this step as approved, so an older Work row can't keep asking for it.
+    const after = await reads.taskSteps(phone, { task: f.taskId }) as { cards: { key: string; state: string; terms?: unknown }[] };
+    expect(after.cards.find(one => one.key === "approve")).toMatchObject({ state: "done" });
+    expect(after.cards.find(one => one.key === "approve")?.terms ?? null).toBeNull();
     expect(personApprovalOf(f.store, f.taskId)).toMatchObject({ ok: true, by: "alex", method: "passkey" });
     expect(getPasskeyChallenge(f.store.handle, asked.challenge)?.consumedAt).not.toBeNull();
   });
