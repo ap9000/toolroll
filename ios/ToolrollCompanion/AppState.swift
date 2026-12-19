@@ -1510,6 +1510,8 @@ final class CompanionAppState {
         guard let session = sessions.current(ticket) else { return false }
         actionInFlight = true
         defer { actionInFlight = false }
+        // Numbered before the approval starts, so a refresh made meanwhile wins over the card it hands back.
+        let read = releases.begin(task)
         do {
             let outcome = try await ReleaseApprovalRunner.run(card, source: session.source) { challenge in
                 try await self.confirmWithPasskey(challenge, demo: false)
@@ -1522,7 +1524,7 @@ final class CompanionAppState {
                 await loadReleaseCard(task)
                 return true
             case .changed(let fresh):
-                releases.finish(task, read: releases.begin(task), card: fresh)
+                releases.finish(task, read: read, card: fresh)
                 setNotice(.init(kind: .changed, text: ReleaseApprovalCopy.changed), for: task)
                 return false
             }
@@ -1743,7 +1745,8 @@ final class CompanionAppState {
             cache.steps[task] = Loadable(value: steps, phase: .loaded)
             noteSuccess()
         } catch {
-            guard started == epoch, demo == isDemoMode, !quiet else { return }
+            // A quiet refresh that fails also marks what is on screen as old, so the dock offers Try again over it.
+            guard started == epoch, demo == isDemoMode, !quiet || cache.steps[task]?.value != nil else { return }
             let existing = cache.steps[task] ?? Loadable()
             cache.steps[task]?.phase = failurePhase(error, keeping: existing)
         }

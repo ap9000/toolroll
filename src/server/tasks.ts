@@ -58,7 +58,7 @@ import { startReleaseAction } from "../release-start.js";
 import { CONSOLE_PASSKEY_DEVICE_ID, type PasskeyActionProof } from "../companion/passkey-gate.js";
 import { listActiveAccountPasskeys, listPairedDevices, savePasskeyChallenge } from "../companion/store.js";
 import { phoneAccessEnabled } from "../companion/access.js";
-import { listActivePushTokens } from "../companion/push.js";
+import { canSendApns, listActivePushTokens } from "../companion/push.js";
 import { buildActionChallenge, PASSKEY_CHALLENGE_TTL_MS, PASSKEY_RP_ID } from "../companion/webauthn.js";
 import { startCheckRepair } from "../check-repair.js";
 import { askFailingFirst, dropFailingFirst, rerunEvidence, saveEvidencePair } from "../evidence-pair.js";
@@ -3943,7 +3943,7 @@ export function createReleaseSheetHandlers(runtime: ServerRuntime) {
       access: phoneAccessEnabled(store.handle),
       paired: listPairedDevices(store.handle).some(d => d.accountName === name && d.activatedAt !== null && d.revokedAt === null && d.recoveryGeneration === identity.recoveryGeneration),
       passkey: listActiveAccountPasskeys(store.handle, identity.id, name, identity.recoveryGeneration).length > 0,
-      notified: listActivePushTokens(store, { kind: "alert", approver: name }).length > 0,
+      notified: listActivePushTokens(store, { kind: "alert", approver: name }).length > 0 && canSendApns(store, runtime.options.configDir),
     };
   };
 
@@ -4128,10 +4128,10 @@ export function createReleaseSheetHandlers(runtime: ServerRuntime) {
     const phone = phoneOf(who.name);
     const first = !phone.paired ? "Pair your iPhone" : !phone.access ? "Turn on phone access" : !phone.passkey ? "Turn on iPhone approvals" : null;
     if (first !== null) return respond(response, 409, "application/json; charset=utf-8", JSON.stringify({ ok: false, error: `${first} in Settings → Phone first.` }));
-    noteReleaseReady(store, { taskId: task.taskId, now, again: true });
+    noteReleaseReady(store, { taskId: task.taskId, now, to: who.name });
     const message = phone.notified
       ? "Sent to your iPhone. Open it there to approve with your passkey."
-      : "Your iPhone isn't set up for notifications. Open Toolroll on it and choose this release under Needs you.";
+      : "Notifications to your iPhone aren't set up. Open Toolroll on it and choose this release under Needs you.";
     return respond(response, 200, "application/json; charset=utf-8", JSON.stringify({ ok: true, hasPhone: true, message }));
   }
 

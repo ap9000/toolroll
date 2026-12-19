@@ -78,7 +78,8 @@ struct TaskDetailView: View {
         if let acceptedAnswer, steps.value?.question?.id == acceptedAnswer.id { return .none }
         let stale = acceptedAnswer != nil && row?.need?.ask == .answer
             && (row?.need?.question == nil || row?.need?.question?.id == acceptedAnswer?.id)
-        return NextStep(row: stale ? nil : row, steps: steps.value, diff: diff.value, supportsWorkV2: appState.supportsWorkV2)
+        return NextStep(row: stale ? nil : row, steps: steps.value, diff: diff.value, supportsWorkV2: appState.supportsWorkV2,
+                        stepsCurrent: steps.failure == nil)
     }
 
     private var showsProgress: Bool {
@@ -472,6 +473,8 @@ struct TaskDetailView: View {
                 let tone = row?.workStatus(steps: steps.value) ?? (steps.value?.passedChecks == nil ? WorkTone.needs : .done)
                 StatusLabel(word: steps.value?.review?.checksFailed == true ? "Checks failed" : "Ready for your review", tone: tone, size: .subheadline)
                 ageText(prefix: "Finished")
+            } else if next != .approvePlan, row?.kind == .decide, steps.value?.planApproved == true {
+                StatusLabel(word: "Plan approved", tone: .neutral, size: .subheadline)
             } else if let row {
                 let word = row.check != nil || steps.value?.check != nil
                     ? row.workSummary(steps: steps.value, diff: diff.value) : row.kind.word(for: row)

@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "nod
 import type { Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import { serverRequest } from "../test/server-request.js";
 import { createDecisionServer } from "./serve.js";
 import { openStore, openReleaseAuthority, releaseAuthorityOfTask, type Store } from "./store.js";
@@ -21,6 +21,7 @@ import { journalFile } from "./release.js";
 import { setOwnerMode } from "./owner-mode.js";
 import { canonicalJson, derivePasskeyUserHandle, PASSKEY_ORIGIN, PASSKEY_RP_ID } from "./companion/webauthn.js";
 import { insertAccountPasskey, savePasskeyChallenge, savePendingDevice, activatePendingDevice } from "./companion/store.js";
+import { ApnsPushCoordinator, setStoreApnsCoordinator } from "./companion/push.js";
 import { CONSOLE_PASSKEY_DEVICE_ID, type PasskeyAssertionProof } from "./companion/passkey-gate.js";
 import { executeSharedAction, prepareSharedAction } from "./chat-actions.js";
 import { verifyApproverStanding } from "./principal.js";
@@ -541,18 +542,40 @@ describe("Finding 1 & Finding 8: shared release boundary, auto-green exception, 
       });
       expect(pushRes.status).toBe(200);
       // This phone never registered for notifications, so the page says where to find the release instead of "Sent".
-      expect(JSON.parse(pushRes.body)).toMatchObject({ ok: true, message: expect.stringContaining("isn't set up for notifications") });
-      // A new prompt stands in place of the first, and the push pass still sends it; the coordinator's repeat leaves it.
+      expect(JSON.parse(pushRes.body)).toMatchObject({ ok: true, message: expect.stringContaining("aren't set up") });
+      // The prompt is this person's own; everyone's first one stays, and the coordinator's repeat leaves both.
       const sent = prompts();
-      expect(sent).toHaveLength(1);
-      expect(sent[0]!.id).not.toBe(asked);
-      expect(releasePushOf(store, sent[0]!)).not.toBeNull();
+      expect(sent.map(one => one.recipient)).toEqual([null, "alex"]);
+      expect(sent[0]!.id).toBe(asked);
+      expect(releasePushOf(store, sent[1]!)).not.toBeNull();
       noteReleaseReady(store, { taskId: "release-1.2.3", now: NOW });
-      expect(prompts().map(one => one.id)).toEqual([sent[0]!.id]);
+      expect(prompts().map(one => one.id)).toEqual(sent.map(one => one.id));
 
       // A phone that can't approve is never sent a prompt: the page offers its setup, and the route says which step is missing.
       const push = () => serverRequest(server, "/t/release-1.2.3/release/push-phone", { cookie, origin: ORIGIN, "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, {
         method: "POST", body: new URLSearchParams({ csrf, digest: cardDigest }).toString() });
+      // With notifications on, "Sent" means sent: at once, though the person is at their Mac, where other alerts wait.
+      store.handle.prepare("INSERT INTO companion_push_token (device_id, token_hex, kind, activity_id, sandbox, updated_at) VALUES (?, ?, 'alert', '', 0, ?)").run(DEVICE_ID, "ab".repeat(32), NOW.toISOString());
+      vi.stubEnv("TOOLROLL_APNS_DISABLED", "1");
+      expect(JSON.parse((await push()).body).message).toContain("aren't set up");
+      const alerts: string[] = [];
+      const coordinator = new ApnsPushCoordinator({
+        store, config: { keyId: "KEYID12345", teamId: "TEAMID1234", bundleId: "dev.example.app", privateKeyPem: generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey.export({ type: "pkcs8", format: "pem" }).toString() },
+        clock: () => NOW.getTime(), probe: () => ({ screenLocked: false, idleMs: 1_000 }),
+        transport: async sending => { alerts.push(String(sending.headers["apns-collapse-id"])); return { status: 200, apnsId: "ok", reason: null }; },
+      });
+      setStoreApnsCoordinator(store, coordinator);
+      expect(JSON.parse((await push()).body).message).toContain("Sent to your iPhone");
+      expect(await coordinator.pass(NOW)).toMatchObject({ sent: 1, held: 1 });
+      expect(alerts).toEqual([String(prompts().find(one => one.recipient === "alex")!.id)]);
+      setStoreApnsCoordinator(store, null);
+      vi.unstubAllEnvs();
+      // Asking again replaces only this person's own prompt.
+      noteReleaseReady(store, { taskId: "release-1.2.3", now: new Date(NOW.getTime() + 1_000), to: "alex" });
+      const again = prompts().map(one => one.id);
+      expect(again).toHaveLength(2);
+      expect(again[0]).toBe(asked);
+      expect(again[1]).not.toBe(sent[1]!.id);
       for (const [off, on, label, error] of [
         ["UPDATE account_passkeys SET revoked_at = '2026-01-01T00:00:00.000Z'", "UPDATE account_passkeys SET revoked_at = NULL", "Turn on iPhone approvals", "Turn on iPhone approvals in Settings"],
         ["UPDATE companion_access SET enabled = 0", "UPDATE companion_access SET enabled = 1", "Set up your iPhone", "Turn on phone access in Settings"],
@@ -562,7 +585,7 @@ describe("Finding 1 & Finding 8: shared release boundary, auto-green exception, 
         const refused = await push();
         expect(refused.status).toBe(409);
         expect(JSON.parse(refused.body).error).toContain(error);
-        expect(prompts().map(one => one.id)).toEqual([sent[0]!.id]);
+        expect(prompts().map(one => one.id)).toEqual(again);
         const page = (await serverRequest(server, "/t/release-1.2.3/release", { cookie })).body;
         expect(page).toContain(label);
         expect(page).not.toContain("data-release-phone-push");

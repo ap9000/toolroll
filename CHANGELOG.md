@@ -19,7 +19,8 @@ Your iPhone no longer gives up on an approval.
   which can't approve a release.
 - iPhone: a task that is still loading no longer says to answer or unblock it on your Mac.
 - iPhone: a release in a project that protects all its work opens its release card, so it can be approved.
-- "Approve on your iPhone" on a release page sends a new notification each time. Before, it could cancel the one waiting.
+- "Approve on your iPhone" on a release page alerts your iPhone right away. Before, it waited up to 5 minutes while you
+  were at your Mac, or cancelled the alert already waiting.
 
 ## 0.9.204 — 2026-12-18
 
