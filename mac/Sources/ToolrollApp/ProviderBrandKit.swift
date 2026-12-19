@@ -135,16 +135,23 @@ public struct UserMonogramBadge: View {
 public struct ToolrollKineticLoader: View {
     public var provider: String = "lead"
     public var height: CGFloat = 14
+    var color: Color?
+    var still = false
 
     public init(provider: String = "lead", height: CGFloat = 14) {
         self.provider = provider
         self.height = height
     }
 
+    init(height: CGFloat, color: Color, still: Bool) {
+        self.init(height: height)
+        self.color = color
+        self.still = still
+    }
+
     public var body: some View {
-        let color = ProviderBrandGlyph.accentColor(for: provider)
-        let reduced = WorkspaceThemeEngine.shared.config.reducedMotion
-        if reduced {
+        let color = color ?? ProviderBrandGlyph.accentColor(for: provider)
+        if still || WorkspaceThemeEngine.shared.config.reducedMotion {
             bars(phase: 0.4, color: color)
         } else {
             TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { context in

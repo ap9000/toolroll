@@ -1027,104 +1027,9 @@ private struct LeadThreadView: View {
         !draft.isSending && !draft.isEmpty && (store.leadChat.canSend || store.activeProfile.isDemo)
     }
 
-    private func scrollToEnd(_ proxy: ScrollViewProxy, animated: Bool) {
-        let target: AnyHashable? = store.leadChat.busy
-            ? AnyHashable(LeadMessageRow.thinkingId)
-            : store.leadChat.messages.last.map { AnyHashable($0.id) }
-        guard let target else { return }
-        if animated {
-            withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(target, anchor: .bottom) }
-        } else {
-            proxy.scrollTo(target, anchor: .bottom)
-        }
-    }
-
-    private var askedAtById: [Int: String] {
-        var out: [Int: String] = [:]
-        var lastAsked: String? = nil
-        for message in store.leadChat.messages {
-            if message.role == "operator" || message.role == "user" { lastAsked = message.at } else if let lastAsked { out[message.id] = lastAsked }
-        }
-        return out
-    }
-
     var body: some View {
-        let askedAt = askedAtById
         VStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 14) {
-                        ForEach(store.leadChat.messages) { msg in
-                            if msg.id == store.newestOperatorLeadMessageId {
-                                TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                                    let secondsLeft = msg.takeBackRemainingSeconds(now: context.date)
-                                    LeadMessageRow(
-                                        message: msg,
-                                        account: store.activeProfile.account,
-                                        leadName: store.leadChat.leadName,
-                                        wide: false,
-                                        canTakeBack: secondsLeft > 0,
-                                        takeBackSecondsLeft: secondsLeft,
-                                        isTakingBack: store.isTakingBackLeadMessage,
-                                        onTakeBack: {
-                                            Task { _ = await store.takeBackLeadMessage(messageId: msg.id) }
-                                        },
-                                        onSelectAskOption: { option in
-                                            Task { _ = await store.sendLeadMessage(option) }
-                                        },
-                                        onConfirmProposal: { card in
-                                            Task { await store.confirmLeadProposal(card) }
-                                        },
-                                        onDismissProposal: { card in
-                                            Task { await store.dismissLeadProposal(card) }
-                                        },
-                                        onOpenLink: { link in
-                                            Task { await store.openLeadLink(link) }
-                                        }
-                                    )
-                                }
-                                .id(msg.id)
-                            } else {
-                                LeadMessageRow(
-                                    message: msg,
-                                    account: store.activeProfile.account,
-                                    leadName: store.leadChat.leadName,
-                                    wide: false,
-                                    onSelectAskOption: { option in
-                                        Task { _ = await store.sendLeadMessage(option) }
-                                    },
-                                    onConfirmProposal: { card in
-                                        Task { await store.confirmLeadProposal(card) }
-                                    },
-                                    onDismissProposal: { card in
-                                        Task { await store.dismissLeadProposal(card) }
-                                    },
-                                    onOpenLink: { link in
-                                        Task { await store.openLeadLink(link) }
-                                    },
-                                    askedAt: askedAt[msg.id]
-                                )
-                                .id(msg.id)
-                            }
-                        }
-                        if store.leadChat.busy || store.liveLeadTurn != nil {
-                            VStack(alignment: .leading, spacing: 6) {
-                                LeadActivityLine(turn: store.liveLeadTurn)
-                                if let partial = store.liveLeadTurn?.text, !partial.isEmpty {
-                                    Text(partial).textSelection(.enabled)
-                                }
-                            }
-                            .padding(.horizontal, 2)
-                            .id(LeadMessageRow.thinkingId)
-                        }
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 12)
-                }
-                .onAppear { scrollToEnd(proxy, animated: false) }
-                .onChange(of: store.leadChat.messages.count) { scrollToEnd(proxy, animated: true) }
-                .onChange(of: store.leadChat.busy) { scrollToEnd(proxy, animated: true) }
-            }
+            LeadTranscript(store: store, wide: false)
 
             HairlineDivider()
 
@@ -1133,6 +1038,7 @@ private struct LeadThreadView: View {
                 if store.leadChat.canSend || store.activeProfile.isDemo, let problem = draft.problem {
                     Text(verbatim: problem).font(.callout).foregroundStyle(ToolrollPalette.danger)
                 }
+                ForEach(store.leadChat.queued.filter { $0.status == "queued" }) { LeadWaitingMessage(message: $0) }
                 if !draft.attachments.isEmpty {
                     ComposerAttachmentStrip(attachments: draft.attachments) { removedId in
                         draft.attachments.removeAll { $0.id == removedId }
@@ -1160,6 +1066,11 @@ private struct LeadThreadView: View {
                         .focused($draftFocused)
                         .onSubmit { send() }
 
+                    if store.leadIsWorking {
+                        Button("Stop") { Task { await store.stopLeadTurn() } }
+                            .buttonStyle(KitButtonStyle(.ghost, compact: true))
+                            .disabled(!store.leadCanStop)
+                    }
                     Button(draft.isSending ? "Sending…" : draft.problem == nil ? "Send" : "Retry") { send() }
                         .buttonStyle(KitButtonStyle(.primary, compact: true))
                         .disabled(!canSend)

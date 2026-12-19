@@ -55,6 +55,7 @@ enum LeadConversationText {
 struct PastLeadConversationView: View {
     @Bindable var store: WorkbenchStore
     let chat: LeadChatResponse
+    @State private var memory = LeadThreadMemory()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -72,6 +73,8 @@ struct PastLeadConversationView: View {
                         ForEach(chat.messages) { message in
                             LeadMessageRow(
                                 message: message,
+                                memory: memory,
+                                answer: "\(message.id)",
                                 account: store.activeProfile.account,
                                 leadName: chat.leadName,
                                 wide: true,

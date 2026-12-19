@@ -58,6 +58,7 @@ struct CardOverlayView: View {
     @State private var sendBackNote: String = ""
     @State private var actionStatus: String? = nil
     @State private var actionBusy: Bool = false
+    @State private var leadMemory = LeadThreadMemory()
     @State private var sentMessageBaselineId: Int = 0
     @State private var sentInThisOpening: Bool = false
     @State private var deferredIds: [String] = []
@@ -911,9 +912,28 @@ struct CardOverlayView: View {
         .fixedSize()
     }
 
+    private var stopLead: some View {
+        Button {
+            Task { await store.stopLeadTurn() }
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "stop.fill")
+                    .font(.system(size: 8.5))
+                Text("Stop")
+                    .font(.system(size: 10.5, weight: .semibold))
+            }
+            .foregroundStyle(ToolrollPalette.ink)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 3)
+            .background(ToolrollPalette.raised, in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(!store.leadCanStop)
+    }
+
     private var leadComposerSurface: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if !recentRoundMessages.isEmpty || store.leadChat.busy || store.liveLeadTurn != nil {
+            if !recentRoundMessages.isEmpty || store.leadIsWorking {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(recentRoundMessages) { msg in
                         let person = msg.role == "user" || msg.role == "operator"
@@ -932,47 +952,41 @@ struct CardOverlayView: View {
                         }
                     }
 
-                    if store.leadChat.busy || store.liveLeadTurn != nil {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(spacing: 6) {
-                                ProgressView()
-                                    .controlSize(.mini)
-                                TimelineView(.periodic(from: .now, by: 1)) { context in
-                                    let base = store.liveLeadTurn?.status.isEmpty == false ? store.liveLeadTurn!.status : "\(store.leadChat.leadName) is working…"
-                                    let start = store.liveLeadTurn?.stepStartedAt ?? store.leadTurnStartedAt.map { $0.timeIntervalSince1970 * 1000 }
-                                    Text(ChatReplyWords.timedStatus(base, started: start, now: context.date))
-                                        .font(.system(size: 11.5, weight: .medium))
-                                        .foregroundStyle(ToolrollPalette.muted)
-                                        .monospacedDigit()
-                                }
-                                Spacer()
-                                Button {
-                                    Task { await store.stopLeadTurn() }
-                                } label: {
-                                    HStack(spacing: 3) {
-                                        Image(systemName: "stop.fill")
-                                            .font(.system(size: 8.5))
-                                        Text("Stop")
-                                            .font(.system(size: 10.5, weight: .semibold))
+                    if store.leadIsWorking {
+                        if let turn = store.liveLeadTurn, turn.work == nil {
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 6) {
+                                    ProgressView()
+                                        .controlSize(.mini)
+                                    TimelineView(.periodic(from: .now, by: 1)) { context in
+                                        let base = store.liveLeadTurn?.status.isEmpty == false ? store.liveLeadTurn!.status : "\(store.leadChat.leadName) is working…"
+                                        let start = store.liveLeadTurn?.stepStartedAt ?? store.leadTurnStartedAt.map { $0.timeIntervalSince1970 * 1000 }
+                                        Text(ChatReplyWords.timedStatus(base, started: start, now: context.date))
+                                            .font(.system(size: 11.5, weight: .medium))
+                                            .foregroundStyle(ToolrollPalette.muted)
+                                            .monospacedDigit()
                                     }
-                                    .foregroundStyle(ToolrollPalette.ink)
-                                    .padding(.horizontal, 7)
-                                    .padding(.vertical, 3)
-                                    .background(ToolrollPalette.raised, in: Capsule())
+                                    Spacer()
+                                    stopLead
                                 }
-                                .buttonStyle(.plain)
-                            }
 
-                            if let tools = store.liveLeadTurn?.tools, !tools.isEmpty {
-                                FlowChipStrip(tools: tools)
-                            }
+                                if let tools = store.liveLeadTurn?.tools, !tools.isEmpty {
+                                    FlowChipStrip(tools: tools)
+                                }
 
-                            if let partial = store.liveLeadTurn?.text, !partial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                Text(partial)
-                                    .font(.system(size: 12.5))
-                                    .foregroundStyle(ToolrollPalette.ink)
+                                if let partial = store.liveLeadTurn?.text, !partial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                                    Text(partial)
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(ToolrollPalette.ink)
+                                        .lineLimit(8)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        } else {
+                            HStack(alignment: .bottom, spacing: 6) {
+                                LeadLiveAnswer(turn: store.liveLeadTurn, sentAt: store.leadTurnStartedAt, answer: "overlay", memory: leadMemory)
                                     .lineLimit(8)
-                                    .fixedSize(horizontal: false, vertical: true)
+                                stopLead.padding(.bottom, 4)
                             }
                         }
                     }

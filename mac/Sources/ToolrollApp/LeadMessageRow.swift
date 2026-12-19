@@ -206,8 +206,9 @@ struct LocalAttachmentLightbox: View {
 }
 
 struct LeadMessageRow: View {
-    static let thinkingId = -1
     let message: LeadMessage
+    let memory: LeadThreadMemory
+    var answer: String = ""
     var account: String = ""
     var leadName: String = "Lead"
     var wide: Bool = false
@@ -233,23 +234,58 @@ struct LeadMessageRow: View {
 
     private var sentAt: Date? { RelativeTime.date(message.at) }
 
-    private var isYours: Bool { message.role == "operator" || message.role == "user" }
-
-    @State private var seenHere = false
-
     var body: some View {
-        if message.earlierUpdate == true, !seenHere {
+        if let fold = message.work?.fold {
+            foldedUpdate(fold)
+        } else if message.earlierUpdate == true, !memory.seen.contains(message.id) {
             DisclosureGroup("Earlier updates") { content }
                 .font(.callout)
         } else {
             content.onAppear {
-                if message.automatic == true { seenHere = true }
+                if message.automatic == true { memory.seen.insert(message.id) }
+            }
+        }
+    }
+
+    private func foldedUpdate(_ fold: String) -> some View {
+        let isOpen = memory.isOpen("\(message.id)/fold")
+        return VStack(alignment: .leading, spacing: 4) {
+            LeadFoldRow(label: fold, time: sentAt.map(Self.clock.string(from:)), isOpen: isOpen)
+            if isOpen.wrappedValue {
+                LeadProse(text: message.text, size: wide ? 13.5 : 13).transition(.opacity)
+                cardsAndQuestion
+            }
+        }
+        .padding(.horizontal, 2)
+    }
+
+    @ViewBuilder private var cardsAndQuestion: some View {
+        ForEach(message.cards) { card in
+            leadCardView(card)
+        }
+
+        if let ask = message.ask {
+            leadAskView(ask)
+        }
+    }
+
+    private var sender: some View {
+        HStack(spacing: 6) {
+            Text(message.updateTitle ?? (message.automatic == true ? "Automatic update" : leadName))
+                .font(.system(size: wide ? 12 : 11.5, weight: .semibold))
+                .tracking(-0.1)
+                .foregroundStyle(ToolrollPalette.ink)
+            if let sentAt {
+                Text(Self.clock.string(from: sentAt))
+                    .font(.system(size: 11))
+                    .foregroundStyle(ToolrollPalette.muted)
+                    .accessibilityLabel("Sent \(Self.clock.string(from: sentAt))")
             }
         }
     }
 
     @ViewBuilder private var content: some View {
-        if isYours {
+        if message.isOperator {
             let parsed = ComposerAttachmentStore.parseAttachedContext(from: message.text)
             HStack(alignment: .bottom, spacing: 8) {
                 Spacer(minLength: wide ? 120 : 72)
@@ -299,24 +335,25 @@ struct LeadMessageRow: View {
                 LocalAttachmentLightbox(images: gallery.images, initialIndex: gallery.initialIndex)
                     .dismissSheetOnOutsideClick()
             }
+        } else if let work = message.work {
+            VStack(alignment: .leading, spacing: 8) {
+                if message.automatic == true {
+                    HStack(spacing: wide ? 10 : 9) {
+                        ProviderBrandGlyph(provider: "lead", size: wide ? 22 : 20)
+                        sender
+                    }
+                }
+                LeadSavedAnswer(text: message.text, work: work, answer: answer, memory: memory, wide: wide) { cardsAndQuestion }
+            }
+            .padding(.horizontal, 2)
+            .help(sentAt.map { "Sent \(Self.clock.string(from: $0))" } ?? "")
         } else {
             HStack(alignment: .top, spacing: wide ? 10 : 9) {
                 ProviderBrandGlyph(provider: "lead", size: wide ? 22 : 20)
                     .padding(.top, 1)
 
                 VStack(alignment: .leading, spacing: wide ? 8 : 6) {
-                    HStack(spacing: 6) {
-                        Text(message.updateTitle ?? (message.automatic == true ? "Automatic update" : leadName))
-                            .font(.system(size: wide ? 12 : 11.5, weight: .semibold))
-                            .tracking(-0.1)
-                            .foregroundStyle(ToolrollPalette.ink)
-                        if let sentAt {
-                            Text(Self.clock.string(from: sentAt))
-                                .font(.system(size: 11))
-                                .foregroundStyle(ToolrollPalette.muted)
-                                .accessibilityLabel("Sent \(Self.clock.string(from: sentAt))")
-                        }
-                    }
+                    sender
                     if let counts = ChatReplyWords.counts(message.activity) {
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text(ChatReplyWords.workedLine(replyAt: sentAt, askedAt: message.automatic == true ? nil : RelativeTime.date(askedAt)))
@@ -342,13 +379,7 @@ struct LeadMessageRow: View {
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
 
-                    ForEach(message.cards) { card in
-                        leadCardView(card)
-                    }
-
-                    if let ask = message.ask {
-                        leadAskView(ask)
-                    }
+                    cardsAndQuestion
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
