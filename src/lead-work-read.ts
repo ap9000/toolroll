@@ -3,6 +3,9 @@
 /** A message sent while an answer is still being written: it isn't lost, and it isn't part of that answer. */
 export const WAITING_FOR_ANSWER = "Waiting for this answer to finish";
 
+/** After "Had trouble reading a task.", when the step gave no plain reason of its own. */
+export const CARRIED_ON = "Carried on without it.";
+
 export type LeadWorkCall = { id: string; label: string; found?: string } & ({ state: "running" | "succeeded" } | { state: "failed"; reason: string });
 export type LeadWorkPart =
   | { kind: "say"; id: string; text: string }
@@ -33,7 +36,7 @@ export function readLeadWork(value: unknown): LeadWork | null {
       const c = call as Record<string, unknown> | null;
       if (c === null || typeof c !== "object" || !text(c["id"]) || !text(c["label"])) return [];
       const found = text(c["found"]) ? { found: c["found"] } : {};
-      return c["state"] === "failed" ? [{ id: c["id"], label: c["label"], state: "failed", reason: text(c["reason"]) ? c["reason"] : "That step didn't work." }]
+      return c["state"] === "failed" ? [{ id: c["id"], label: c["label"], state: "failed", reason: text(c["reason"]) ? c["reason"] : CARRIED_ON }]
         : [{ id: c["id"], label: c["label"], ...found, state: "succeeded" }];
     });
     return [{ kind: "work", id: one["id"], summary: one["summary"], calls }];

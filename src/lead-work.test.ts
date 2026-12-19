@@ -38,7 +38,11 @@ describe("the words for work", () => {
     expect(phrase([task("A"), task("B"), answeredWords("queue", {})], "did")).toBe("Read 2 tasks, checked the queue");
     expect(phrase([callWords("get_task"), callWords("get_task")], "did")).toBe("Read 2 tasks");
     expect(phrase([answeredWords("list_tasks", { tasks: Array.from({ length: 14 }, () => ({})) })], "did")).toBe("Looked through 14 tasks");
-    expect(phrase([answeredWords("list_tasks", { tasks: [] })], "did")).toBe("Looked through no tasks");
+    // A list says what it lists before it answers, and plainly when it found nothing.
+    expect(phrase([callWords("list_tasks")], "doing")).toBe("Looking through the tasks");
+    expect(phrase([answeredWords("list_tasks", { tasks: [] })], "did")).toBe("Found no tasks");
+    expect(phrase([answeredWords("list_tasks", { tasks: [] })], "doing")).toBe("Looking for tasks");
+    expect(phrase([answeredWords("list_tasks", { tasks: [] })], "did")).toBe("Found no tasks");
     expect(phrase([callWords("get_attachment")], "doing")).toBe("Reading an attached file");
   });
   test("a name that was redacted, holds a secret or is a whole path is never shown", () => {

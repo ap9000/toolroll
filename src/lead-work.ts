@@ -9,7 +9,7 @@
 import { scanForSecrets } from "./evidence.js";
 import { partialDisplay } from "./live-reply.js";
 import type { LeadProgress } from "./lead-progress.js";
-import { readLeadWork, type LeadWork, type LeadWorkNow, type LeadWorkPart } from "./lead-work-read.js";
+import { CARRIED_ON, readLeadWork, type LeadWork, type LeadWorkNow, type LeadWorkPart } from "./lead-work-read.js";
 import { callWords, failedPhrase, phrase, type LeadCallWords } from "./lead-words.js";
 import type { ShapeOptions } from "./reply-shape.js";
 
@@ -38,7 +38,7 @@ export function createLeadWorkLog(shape: ShapeOptions = {}): LeadWorkLog {
     calls: calls.slice(0, MAX_CALLS).map(call => ({
       id: call.id, label: call.state === "failed" ? failedPhrase(call.words) : phrase([call.words], call.state === "running" ? "doing" : "did"),
       ...(call.words.found === undefined || call.state !== "succeeded" ? {} : { found: call.words.found }),
-      ...(call.state === "failed" ? { state: "failed" as const, reason: call.reason ?? "That step didn't work." } : { state: call.state }),
+      ...(call.state === "failed" ? { state: "failed" as const, reason: call.reason === undefined || call.reason.startsWith("That step didn't work") ? CARRIED_ON : call.reason } : { state: call.state }),
     })),
   });
   const sayOf = (step: Step): string => {

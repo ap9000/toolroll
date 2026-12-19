@@ -7,7 +7,7 @@
 .lc .lc-past { display: flex; align-items: center; justify-content: space-between; gap: var(--so-space-md); padding-block: var(--so-space-md); }
 .lc .lc-past p { margin: 0; }
 
-/* ---- the thread: one 760px column, the words 66ch ---- */
+/* ---- the thread: one 760px column, the words as wide as it ---- */
 .lc .lc-thread { box-sizing: border-box; display: flex; flex-direction: column; gap: var(--so-space-2xl); width: 100%; max-width: 760px; min-height: 100%; margin: 0 auto; padding: var(--so-space-3xl) var(--so-space-3xl) 40px; }
 .lc .lc-previous, .lc .lc-messages { display: flex; flex-direction: column; gap: 22px; }
 .lc .lc-messages:empty { display: none; }
@@ -34,7 +34,7 @@
 .lc-mark i:nth-child(2) { height: 11px; }
 .lc-mark i:nth-child(3) { height: 9px; }
 .lc .lc-activity { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--so-muted); font-variant-numeric: tabular-nums; }
-.lc .lc-body { min-width: 0; max-width: 66ch; color: var(--so-ink); font: var(--so-typography-body-reading); line-height: 1.65; overflow-wrap: anywhere; }
+.lc .lc-body { min-width: 0; color: var(--so-ink); font: var(--so-typography-body-reading); line-height: 1.65; overflow-wrap: anywhere; }
 .lc .lc-body :where(p, ul, ol, blockquote) { margin: 0 0 10px; }
 .lc .lc-body :where(ul, ol) { display: grid; gap: var(--so-space-xs); padding-left: var(--so-space-xl); }
 .lc .lc-body :where(ul) { list-style: disc; }
@@ -86,7 +86,7 @@ a.lc-card-row:focus-visible { outline: 2px solid var(--so-ring); outline-offset:
 .lc .lc-card-acts form { display: contents; }
 
 /* ---- the work behind an answer (lead-work.tsx): its sentences, folded groups, one live row ---- */
-.lc .lc-say { max-width: 66ch; margin: 0; color: var(--so-ink); font: var(--so-typography-body-reading); line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+.lc .lc-say { margin: 0; color: var(--so-ink); font: var(--so-typography-body-reading); line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
 .lc .lc-live .so-live-text { margin: 0; white-space: pre-wrap; }
 .lc .lc-work { display: grid; min-width: 0; }
 /* One line: the words give way, never the time or the chevron. */
@@ -174,9 +174,7 @@ a.lc-card-row:focus-visible { outline: 2px solid var(--so-ring); outline-offset:
 @media (max-width: 760px) {
   .lc .lc-thread { padding: var(--so-phone-gutter) var(--so-phone-gutter) var(--so-space-3xl); gap: var(--so-space-xl); }
   .lc .lc-bubble { max-width: 85%; }
-  .lc .lc-row { font-size: 15px; }
   .lc .lc-fold > summary { min-height: 44px; }
-  .lc :is(.lc-fold-body, .lc-failed) { font-size: 14px; }
   .lc .k-btn.lc-act { height: 44px; padding: 0 var(--so-phone-card); font-size: 13px; }
   .lc .lc-sug { min-height: 44px; }
   .lc .lc-meta { margin-top: calc(-1 * var(--so-phone-row)); }

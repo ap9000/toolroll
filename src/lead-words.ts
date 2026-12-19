@@ -131,9 +131,10 @@ export type LeadCallWords = { doing: string; did: string; one?: string; many?: s
 const UNKNOWN: Words = fixed("Looking into it", "Looked into it");
 const wordsFor = (tool: string): Words => Object.hasOwn(WORDS, tool) ? WORDS[tool as LeadToolName] : UNKNOWN;
 
-/** The words before a call has answered: never a subject. */
+/** The words before a call has answered: never a subject, and a list says what it lists ("Looking through the tasks"). */
 export function callWords(tool: string): LeadCallWords {
   const words = wordsFor(tool);
+  if (words.one !== undefined && words.count !== undefined) return { doing: `${words.doing} the ${words.many}`, did: `${words.did} the ${words.many}` };
   return { doing: words.doing, did: words.did, ...(words.one === undefined ? {} : { one: words.one, many: words.many }) };
 }
 
@@ -146,12 +147,13 @@ export function answeredWords(tool: string, body: unknown, subject?: string): Le
   const named = words.one === undefined ? null : plainSubject(words.subject?.(record)) ?? plainSubject(subject);
   const n = words.one === undefined ? undefined : words.count?.(record);
   const found = plainSubject(words.found?.(record));
-  return { ...base, ...(named === null ? {} : { subject: named }), ...(typeof n === "number" && Number.isSafeInteger(n) && n >= 0 ? { n } : {}), ...(found === null ? {} : { found }) };
+  const counts = typeof n === "number" && Number.isSafeInteger(n) && n >= 0;
+  return { ...base, ...(counts && words.one !== undefined ? { doing: words.doing, did: words.did, one: words.one, many: words.many, n } : {}), ...(named === null ? {} : { subject: named }), ...(found === null ? {} : { found }) };
 }
 
 const article = (noun: string): string => /^[aeiou]/i.test(noun) && !/^u[sn]i/i.test(noun) ? `an ${noun}` : `a ${noun}`;
 const quoted = (name: string): string => `“${name}”`;
-const amount = (n: number, one: string, many: string): string => n === 1 ? article(one) : n === 0 ? `no ${many}` : `${n} ${many}`;
+const amount = (n: number, one: string, many: string): string => n === 1 ? article(one) : `${n} ${many}`;
 
 /** Several calls as one phrase: "Read 3 tasks, checked the queue" or "Reading “Fix the login page”". */
 export function phrase(calls: readonly LeadCallWords[], tense: "doing" | "did"): string {
@@ -165,6 +167,7 @@ export function phrase(calls: readonly LeadCallWords[], tense: "doing" | "did"):
     group.n += call.n ?? 1;
   }
   const said = groups.slice(0, 3).map(group => group.one === undefined ? group.verb
+    : group.n === 0 ? `${tense === "did" ? "Found no" : "Looking for"} ${group.many!}`
     : group.names.size === 1 && !group.unnamed ? `${group.verb} ${quoted([...group.names][0]!)}` : `${group.verb} ${amount(group.n, group.one, group.many!)}`);
   return said.map((one, index) => index === 0 ? one : `${one.charAt(0).toLowerCase()}${one.slice(1)}`).join(", ") + (groups.length > 3 ? " and more" : "");
 }

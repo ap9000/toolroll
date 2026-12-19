@@ -459,6 +459,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   const byId = new Map(chat.messages.map(message => [message.id, message] as const));
   // The messages the page opened with: only ones arriving later fade in.
   const opened = useRef<ReadonlySet<number>>(new Set(chat.messages.map(message => message.id)));
+  const sentHere = chat.messages.filter(message => message.role === "operator" && !opened.current.has(message.id)).at(-1);
   const empty = chat.messages.length === 0 && previous.length === 0;
   const projectName = chat.project ? workspace.projects.find(one => one.path === chat.project)?.name ?? chat.project.split("/").filter(Boolean).at(-1) ?? chat.project : null;
   // New conversation (/chat/mate/new): this place's conversation moves to Earlier with its words kept. An earlier
@@ -491,7 +492,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
           <KButton type="submit" variant="ghost" sm lead="plus" label="New conversation" disabled={busy} title={busy ? "Wait for the reply to finish, or stop it, first" : undefined} /></PostForm>)}
       {workspace.canConfigureLead && !chat.blocked && <KLinkButton variant="ghost" sm href="/settings/lead" label="Chat settings" />}
     </>} />}
-    <Conversation className="so-conversation lc-scroll" contentClassName="lc-thread">
+    <Conversation className="so-conversation lc-scroll" contentClassName="lc-thread" turnAt={sentHere === undefined ? null : `[data-message-id="${sentHere.id}"]`}>
       {!dock && workspace.firstRun && <FirstRun firstRun={workspace.firstRun} />}
       {/* The landing's Home lives in the Work panel; other conversations keep their brief here. */}
       {!dock && workspace.catchUp != null && <CatchUpBrief catchUp={workspace.catchUp} />}
