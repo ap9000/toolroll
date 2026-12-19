@@ -165,6 +165,8 @@ struct TaskDetailView: View {
                     bodyContent
                     if !pinTaskActions && sendBackTarget == nil && !writingRetry { dock(proxy: proxy) }
                 }
+                // A short page (a title and nothing loaded yet) still fills the screen's width.
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 20)
                 .padding(.top, 8)
                 .padding(.bottom, 24)
@@ -1721,7 +1723,7 @@ struct TaskDetailView: View {
             }
         } else if waitingForAnswer && !appState.isOffline && (notice == nil || sendingAnswer) {
             EmptyView()
-        } else if next != .none || notice != nil || finishOffer != nil {
+        } else if notice != nil || (next != .none && !dockIsEmpty) || finishOffer != nil {
             VStack(spacing: 10) {
                 if let notice, !(sendingAnswer && notice.kind == .confirmed) {
                     NoticeView(notice: notice, verb: next == .reviewChanges ? .accept : .approve, answering: waitingForAnswer)
@@ -1768,6 +1770,23 @@ struct TaskDetailView: View {
                     .ignoresSafeArea(edges: .bottom)
             }
         }
+    }
+
+    /// The next step has nothing to say or press yet (still loading), or any more (settled): no bar, not an empty one.
+    private var dockIsEmpty: Bool {
+        switch next {
+        case .approvePlan where isRelease: return releaseOffer == .loading || releaseOffer == .settled
+        case .approvePlan: return isDemoDone || (steps.value?.waitingTerms == nil && !appState.isOffline && stepsOnTheWay)
+        case .answerQuestion: return activeQuestion == nil && handoffWaits
+        case .answerOnMac, .unblockOnMac: return handoffWaits
+        default: return false
+        }
+    }
+
+    private var stepsOnTheWay: Bool { steps.value == nil || steps.isLoading }
+    /// Nothing says yet that this phone can't do it: the task, or what the Mac serves, is still on its way.
+    private var handoffWaits: Bool {
+        stepsOnTheWay || (!appState.isOffline && steps.failure == nil && appState.macFeatures == nil && !appState.isDemoMode)
     }
 
     /// Unlocked, eligible, and not overridden by "Always ask": the tap won't prompt.
@@ -2142,7 +2161,7 @@ struct TaskDetailView: View {
             }
         } else if appState.isOffline {
             pausedBar
-        } else if steps.value != nil, !steps.isLoading {
+        } else if !stepsOnTheWay {
             tryAgain(steps.failure ?? "This plan isn't ready to approve yet.")
         }
     }
@@ -2379,13 +2398,13 @@ struct TaskDetailView: View {
     /// or failed to load (the page offers Try again), nothing here says this phone can't do it.
     @ViewBuilder
     private func handoffOnceLoaded(_ label: String) -> some View {
-        if steps.value == nil || steps.isLoading {
+        if handoffWaits {
             EmptyView()
         } else if appState.isOffline {
             pausedBar
         } else if let failure = steps.failure {
             tryAgain(failure)
-        } else if appState.macFeatures != nil || appState.isDemoMode {
+        } else {
             handoffBar(label)
         }
     }
