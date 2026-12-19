@@ -86,7 +86,21 @@ describe("the sheet and its one approval", () => {
   });
 
   test("the sheet shows the release, its CI, what approving does and every term; hostile subjects arrive as escaped text", async () => {
+    // With no iPhone the sheet offers its setup, never a prompt nobody can answer.
+    const phoneless = await page(`/t/${f.taskId}/release`);
+    expect(phoneless.body).toContain("Set up your iPhone");
+    expect(phoneless.body).not.toContain("Approve on your iPhone");
+    const { id: workspace, recoveryGeneration } = f.store.workspaceIdentity(), at = NOW.toISOString();
+    f.store.handle.prepare(`INSERT INTO companion_paired_device (device_id, account_name, device_name, phone_static_pub, device_relay_pub, device_psk, recovery_generation, account_generation, created_at, activated_at)
+      SELECT 'sheet-phone', name, 'iPhone', 'x', 'x', 'x', ?, generation, ?, ? FROM approver WHERE name = 'alex'`).run(recoveryGeneration, at, at);
+    f.store.handle.prepare(`INSERT INTO account_passkeys (credential_id, workspace_id, account_name, user_handle, public_key_spki, sign_count, label, created_at, recovery_generation)
+      VALUES ('sheet-passkey', ?, 'alex', 'x', 'x', 0, 'iPhone', ?, ?)`).run(workspace, at, recoveryGeneration);
+    f.store.handle.prepare("INSERT INTO companion_access (singleton, enabled, hosted_relay, changed_by, changed_at) VALUES (1, 1, NULL, 'sheet-test', ?)").run(at);
     const sheet = await page(`/t/${f.taskId}/release`);
+    // Only this sheet sees that phone: the approvals below start with none.
+    f.store.handle.prepare("DELETE FROM account_passkeys WHERE credential_id = 'sheet-passkey'").run();
+    f.store.handle.prepare("DELETE FROM companion_paired_device WHERE device_id = 'sheet-phone'").run();
+    f.store.handle.prepare("DELETE FROM companion_access WHERE changed_by = 'sheet-test'").run();
     expect(sheet.status).toBe(200);
     expect(sheet.body).toContain("Ready for your approval");
     expect(sheet.body).toContain("Approve on your iPhone");
