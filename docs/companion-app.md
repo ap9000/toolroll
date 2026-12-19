@@ -66,7 +66,8 @@ unlocked window. If the release changed while you were reading (CI finished, a n
 card shows the new state. Behind it are two calls: `release.card` reads the card and its digest, and `release.approve`
 approves through the same check the release sheet on your Mac uses. Each passkey challenge is tied to the exact card it
 was issued for, so a tap made while one card showed can't approve a card that changed after. A Mac without them (no `release.v1` in
-`device.hello`) says **Approve this release on your Mac**.
+`device.hello`) says **Update Toolroll on your Mac to approve releases here**. If the card can't be read, **Try again**
+reads it once more.
 
 ## On iPad
 
