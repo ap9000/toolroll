@@ -332,6 +332,19 @@ function priority(state: string): number {
   return state === "ready-to-check" || state === "complete" ? 1 : 2;
 }
 
+/** Updates that only report an end: nothing in them waits on the person or the lead. An explicit list, so a state added
+ * later keeps its lead turn until someone decides otherwise. */
+const ROUTINE_STATES: readonly string[] = ["complete", "cancelled"];
+
+/** A page of only routine updates, said in Toolroll's own words: one line, and the tasks by name under it. */
+function routineDigest(updates: ReturnType<typeof wakeUpdates>): { fold: string; text: string } | null {
+  if (updates.length === 0 || !updates.every(one => ROUTINE_STATES.includes(one.state))) return null;
+  const finished = updates.filter(one => one.state === "complete").length, cancelled = updates.length - finished;
+  const tasks = (n: number) => `${n} ${n === 1 ? "task" : "tasks"}`;
+  const fold = [finished ? `${tasks(finished)} finished` : "", cancelled ? `${finished ? cancelled : tasks(cancelled)} cancelled` : ""].filter(Boolean).join(", ");
+  return { fold, text: updates.map(one => `${plainLine(one.title, 200)} — ${one.state === "complete" ? "finished" : "cancelled"}`).join("\n") };
+}
+
 /** The lead's follow status line, written once per distinct status. */
 const lastDeliveryStatus = (store: Store, grant: Grant) =>
   store.handle.prepare("SELECT outcome FROM action_ledger WHERE actor=? AND action=? ORDER BY id DESC LIMIT 1").get(grant.actor, `lead delivery status:${grant.id}`)?.['outcome'];
@@ -368,6 +381,9 @@ export type LeadFollowInput = {
   observe?: (job: LeadObservationJob) => Promise<LeadObservation[]>;
   /** "receipt": wake-triggered pass that consumes only targeted worker done receipts (zero 50-root scan). "sweep" (default): full fallback sweep. */
   trigger?: "receipt" | "sweep";
+  /** Give the lead routine pages too instead of folding them (routineDigest). Only tests of the inbox itself set it: a
+   * cancelled task is their cheapest update. */
+  leadReadsRoutine?: boolean;
 };
 
 export async function runLeadFollowPass(input: LeadFollowInput): Promise<void> {
@@ -492,7 +508,7 @@ async function answerInbox(input: LeadFollowInput, grant: Grant, clock: () => Da
   if (batch.id === null) { settle(store, grant, clock()); return true; }
   const batchId = batch.id;
   const began = clock();
-  const acknowledge = (status: string | null, turnStopped: boolean) => store.transact(() => {
+  const acknowledge = (status: string | null, turnStopped: boolean, digest: ReturnType<typeof routineDigest> = null) => store.transact(() => {
     if (!authorized(store, grant, input.repos())) return;
     // Concurrent passes may finish the same receipt, but ACK once.
     const acked = acknowledgeLeadFollowDelivery(store, grant, { consumer: CONSUMER, batchId, through: batch.nextCursor }, clock());
@@ -501,6 +517,9 @@ async function answerInbox(input: LeadFollowInput, grant: Grant, clock: () => Da
     noteDeliveryStatus(store, grant, status, clock());
     if (turnStopped) store.appendLeadMessage({ thread: grant.thread, turn: null, role: 'assistant',
       text: ["The lead couldn’t summarize these changes.", ...updates.map(one => `${plainLine(one.title, 200)} — ${plainLine(one.detail, 400)}`)].join("\n"), activity: automaticTitle(updates.length) }, clock());
+    // Its own activity, not a numbered update: a routine line never folds away an earlier update that still needs the person.
+    if (digest) store.appendLeadMessage({ thread: grant.thread, turn: null, role: 'assistant', text: digest.text, activity: automaticTitle(),
+      work: JSON.stringify({ v: 1, ms: 0, parts: [], fold: digest.fold }) }, clock());
     // Work the lead set going again in this turn no longer waits for the person.
     const first = updates.find(one => !leadTriedSince(store, one.active, began));
     if (first && priority(first.state) < 2) store.enqueueNotification({
@@ -512,6 +531,14 @@ async function answerInbox(input: LeadFollowInput, grant: Grant, clock: () => Da
   // Transitions that ask nothing of the lead (work started, a check began) are read and acknowledged without a model turn.
   const updates = wakeUpdates(store, batch.events);
   if (updates.length === 0) { acknowledge(null, false); return true; }
+  const digest = input.leadReadsRoutine === true ? null : routineDigest(updates);
+  // Nothing here needs the lead's judgment: the line and the acknowledgement are one write. A page whose turn already
+  // started (before an update or a restart) finishes that turn instead, and a sweep keeps its own one-line report.
+  if (digest !== null && !retryMarked(store, grant, batchId) && sweepGroups(store, grant, updates, clock()).length === 0
+    && !store.leadRequestReceipt(grant.session, wakeRequest({ grant: grant.id, batch: batchId, through: batch.nextCursor }, false))) {
+    acknowledge("Crew updates handled.", false, digest);
+    return true;
+  }
   const stuck = updates.filter(one => one.state === "stalled").map(one => one.active);
   const wake = await wakeTurn(input, grant, clock, batchId, { grant: grant.id, batch: batchId, through: batch.nextCursor }, () => {
     const sweeps = sweepGroups(store, grant, updates, clock());

@@ -16,6 +16,9 @@ import { verifyApproverStanding } from "../principal.js";
 import { subscriptionCredentialKey } from "../converse.js";
 import { retireRestoredAuthority } from "../restore-retirement.js";
 import { chatSnapshot } from "../server/live.js";
+import { createLeadWorkLog } from "../lead-work.js";
+import { answeredWords, callWords } from "../lead-words.js";
+import type { LeadProgress } from "../lead-progress.js";
 import { createLiveReply } from "../live-reply.js";
 import type { LiveTurn } from "../server/chat-projection.js";
 import type { ChatEnablement } from "../server/chat-projection.js";
@@ -471,6 +474,28 @@ describe("the watch (F7)", () => {
     expect(chatTurnRecord("lead", 1, 41, shot)).toMatchObject({
       automatic: true, stepStartedAt: 30, status: "Automatic update · Thinking about what it read · Step 3", text: "",
     });
+  });
+
+  test("the phone receives the lead's rows live and saved: the words being written travel once, and the oldest rows go first", () => {
+    const reply = createLiveReply({}), work = createLeadWorkLog();
+    const push = (event: LeadProgress) => { reply.push(event); work.push(event); };
+    push({ kind: "step", turn: 9, step: 1 });
+    push({ kind: "text", turn: 9, step: 1, text: "I'll check the task.", final: true });
+    push({ kind: "tool", turn: 9, step: 1, id: "a", label: "Reading the task", words: callWords("get_task") });
+    push({ kind: "tool-result", turn: 9, step: 1, id: "a", outcome: { state: "succeeded" }, words: answeredWords("get_task", { title: "Fix login" }) });
+    const turn = { turn: 9, reply, work, startedAt: 1_000, steps: [], listeners: new Set<() => void>(), done: false, ok: false };
+    expect(chatTurnRecord("lead", 1, 9, chatSnapshot(turn))).toMatchObject({ startedAt: 1_000, work: { v: 1, now: "Reading “Fix login”", parts: [{ kind: "say", id: "s1", text: "I'll check the task." }] } });
+    push({ kind: "step", turn: 9, step: 2 });
+    push({ kind: "text", turn: 9, step: 2, text: "It is ready to check. " });
+    const writing = chatTurnRecord("lead", 2, 9, chatSnapshot(turn)) as { text: string; work: { now: null; parts: { id: string; text?: string }[] } };
+    expect(writing.text).toBe("It is ready to check.");
+    expect(writing.work).toMatchObject({ now: null, parts: [{ id: "s1" }, { id: "w1", summary: "Read “Fix login”" }, { id: "s2", text: "" }] });
+    // Older phones keep what they read before.
+    expect(writing).toMatchObject({ status: "Writing…", steps: [{ tools: [{ label: "Reading the task", state: "succeeded" }] }, { tools: [] }] });
+    const parts = Array.from({ length: 60 }, (_, i) => ({ kind: "say" as const, id: `s${i}`, text: "w".repeat(1_900) }));
+    const read = boundedRead({ v: 1 }, [{ id: 1, role: "assistant", text: "ok", createdAt: T0.toISOString(), activity: null, cards: [], work: { v: 1, ms: 5, parts } }], false) as { messages: { work: { parts: { id: string }[] } }[] };
+    expect(read.messages[0]!.work.parts.length).toBeLessThan(6);
+    expect(read.messages[0]!.work.parts.at(-1)!.id).toBe("s59");
   });
 
   test("standing is checked again when a paced snapshot leaves the Mac", async () => {

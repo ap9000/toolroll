@@ -17,6 +17,7 @@ import { isCheckLevel } from "./check-levels.js";
 import { ENGINE_API_VERSION, type LeadChat, type LeadChatCard, type LeadChatLink } from "./contracts/engine-api.js";
 import { closedQuestionReason } from "./decision.js";
 import { FLOW_HREF } from "./flow-engine.js";
+import { shownWork, WAITING_FOR_ANSWER } from "./lead-work.js";
 import { PROPOSAL_WAIT_REASON } from "./lead-doors.js";
 import type { LeadQueueRow } from "./lead-queue.js";
 import { parseFeedbackImage } from "./result-review.js";
@@ -538,6 +539,7 @@ export function leadChatOf(input: LeadChatReadInput): LeadChat {
       ...(m.updateTitle ? { updateTitle: m.updateTitle } : {}),
       ...(m.earlierUpdate ? { earlierUpdate: true } : {}),
       activity: m.activity,
+      ...shownWork(m.work, cards.length > 0 || ask?.open === true || m.role === "operator"),
       createdAt: m.createdAt,
       cards,
       ask,
@@ -557,7 +559,7 @@ export function leadChatOf(input: LeadChatReadInput): LeadChat {
         : null;
       if (status === null) continue;
       const detail = status === "queued"
-        ? (row.error?.startsWith("Waiting: ") ? row.error.slice("Waiting: ".length) : "Waiting for your earlier messages…")
+        ? (row.error?.startsWith("Waiting: ") ? row.error.slice("Waiting: ".length) : WAITING_FOR_ANSWER)
         : status === "starting"
           ? null
           : row.error ?? (status === "uncertain" ? "Delivery could not be confirmed. Nothing was sent again." : "It was not sent.");

@@ -678,6 +678,18 @@ const leadAskSchema = z.object({
   stale: z.boolean(),
 });
 
+/** What the lead said and did before an answer (lead-work.ts), for a surface that draws it: additive, absent on older messages. */
+const leadWorkSchema = z.object({
+  v: z.literal(1),
+  ms: z.number(),
+  parts: z.array(z.discriminatedUnion("kind", [
+    z.object({ kind: z.literal("say"), id: z.string(), text: z.string() }),
+    z.object({ kind: z.literal("work"), id: z.string(), summary: z.string(), calls: z.array(z.object({
+      id: z.string(), label: z.string(), found: z.string().optional(), state: z.enum(["running", "succeeded", "failed"]), reason: z.string().optional() })) }),
+  ])),
+  fold: z.string().optional(),
+});
+
 const leadMessageSchema = z.object({
   updateTitle: z.string().optional(),
   earlierUpdate: z.boolean().optional(),
@@ -686,6 +698,7 @@ const leadMessageSchema = z.object({
   role: z.enum(["operator", "assistant"]),
   text: z.string(),
   activity: z.string().nullable(),
+  work: leadWorkSchema.optional(),
   createdAt: iso,
   cards: z.array(leadChatCardSchema),
   ask: leadAskSchema.nullable(),

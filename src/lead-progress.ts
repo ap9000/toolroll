@@ -3,13 +3,15 @@
  * the finished turn's saved message and cards remain the record. */
 
 import { topLevelEvent } from "./stream-scope.js";
+import type { LeadCallWords } from "./lead-words.js";
 
 export type LeadProgress =
   | { kind: "started"; turn: number }
   /** `reason`: the step re-asks the model about its own reply (a repair of a claim it can't back, or a shorten). */
   | { kind: "step"; turn: number; step: number; reason?: "repair" | "shorten" }
-  | { kind: "tool"; turn: number; step: number; id: string; label: string }
-  | { kind: "tool-result"; turn: number; step: number; id: string; label?: string; outcome: LeadToolOutcome }
+  /** `words`: what the call says about itself, before and once it answered (lead-words.ts); never the tool's own name. */
+  | { kind: "tool"; turn: number; step: number; id: string; label: string; words?: LeadCallWords }
+  | { kind: "tool-result"; turn: number; step: number; id: string; label?: string; words?: LeadCallWords; outcome: LeadToolOutcome }
   /** `final`: the provider's finished answer for this step, sent once and secret-checked whole. */
   | { kind: "text"; turn: number; step: number; text: string; final?: true }
   /** Text was held back because it looked like a password or key (mid-stream, or the finished reply refused): every

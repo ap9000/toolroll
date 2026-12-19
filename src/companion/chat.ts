@@ -39,6 +39,7 @@ import { sharedActionPayload } from "../chat-actions.js";
 import { leadChatOf, phoneCardDisplay, type PhoneCardDisplay } from "../engine-chat.js";
 import { scanForSecrets } from "../evidence.js";
 import { leadNameOf } from "../lead-identity.js";
+import { fitWork, WAITING_FOR_ANSWER, type LeadWork } from "../lead-work.js";
 import { CARD_SUPERSEDED, confirmLeadProposal, dismissLeadProposal, phoneCardActOf, phoneCardSuperseded, phoneConfirmable, provedCardOf, settleProvedCard, type PhoneCardAct } from "../lead-doors.js";
 import { LEAD_MESSAGE_MAX_CHARS } from "../lead.js";
 import type { LeadQueueContext, LeadQueueRow, PersonalQueue } from "../lead-queue.js";
@@ -136,6 +137,8 @@ const WATCH_LABEL_CHARS = 120;
 const WATCH_STATUS_CHARS = 160;
 const WATCH_TEXT_CHARS = 40_000;
 /** A chat watch re-reads with no wake-up this often: only a missed signal waits for it. */
+/** The rows of one saved answer, and of the running one (lead-work.ts): the oldest go first. */
+const READ_WORK_BYTES = 8 * 1024, WATCH_WORK_BYTES = 16 * 1024;
 const CHAT_WATCH_SAFETY_NET_MS = 15_000;
 
 type ThreadAsked = { kind: "lead" } | { kind: "project"; project: string } | { kind: "task"; task: string };
@@ -186,7 +189,7 @@ function deliveryOf(row: LeadQueueRow, ahead: boolean): Delivery {
   switch (row.status) {
     case "queued":
       if (row.error?.startsWith("Waiting: ") === true) return { state: "waiting", detail: row.error.slice("Waiting: ".length) };
-      return ahead ? { state: "waiting", detail: "Waiting for your earlier messages…" } : { state: "saved", detail: null };
+      return ahead ? { state: "waiting", detail: WAITING_FOR_ANSWER } : { state: "saved", detail: null };
     case "running": return { state: "replying", detail: null };
     case "answered": return { state: "answered", detail: null };
     case "uncertain": return { state: "uncertain", detail: row.error ?? "Delivery could not be confirmed. Nothing was sent again." };
@@ -207,6 +210,7 @@ export function chatTurnRecord(key: string, seq: number, turn: number, snapshot:
     ...(snapshot.automatic ? { automatic: true } : {}),
     k: "turn", thread: key, turn, seq, phase: snapshot.phase, status: clip(snapshot.status, WATCH_STATUS_CHARS),
     text: clip(snapshot.text, WATCH_TEXT_CHARS), steps, done: snapshot.done, ok: snapshot.ok,
+    ...(snapshot.work === undefined ? {} : { work: fitWork(snapshot.work, WATCH_WORK_BYTES) }), ...(snapshot.startedAt === undefined ? {} : { startedAt: snapshot.startedAt }),
   };
   if (snapshot.text.length > WATCH_TEXT_CHARS) record["truncated"] = true;
   let text = record["text"] as string;
@@ -230,7 +234,7 @@ type PhoneCard = { display?: PhoneCardDisplay; direct?: { receipt?: string; mess
 /** An attachment as a read lists it: one of the person's files (`id` its attachment id) or one of the lead's result
  * images (`id` = `evidence:<turn>:<ordinal>`). */
 type PhoneFile = PhoneAttachment & { caption?: string };
-type PhoneMessage = { automatic?: true; updateTitle?: string; earlierUpdate?: true; details?: string[]; id: number; role: "operator" | "assistant"; text: string; truncated?: true; createdAt: string; activity: string | null; key?: string; delivery?: Delivery; cards: PhoneCard[];
+type PhoneMessage = { work?: LeadWork; automatic?: true; updateTitle?: string; earlierUpdate?: true; details?: string[]; id: number; role: "operator" | "assistant"; text: string; truncated?: true; createdAt: string; activity: string | null; key?: string; delivery?: Delivery; cards: PhoneCard[];
   attachments?: PhoneFile[]; ask?: PhoneAsk };
 /** The question a reply asks its owner; its choices are tappable only while it is open. */
 type PhoneAsk = { turn: number; question: string; options: string[]; open: boolean };
@@ -305,6 +309,7 @@ function boundedMessage(message: PhoneMessage): PhoneMessage {
     ...(message.automatic ? { automatic: true } : {}),
     ...(message.updateTitle ? { updateTitle: clip(message.updateTitle, READ_LIMITS.label) } : {}),
     ...(message.earlierUpdate ? { earlierUpdate: true } : {}),
+    ...(message.work === undefined ? {} : { work: fitWork(message.work, READ_WORK_BYTES) }),
     ...(message.details?.length ? { details: message.details.slice(-WATCH_STEPS * WATCH_TOOLS).map(line => clip(line, WATCH_LABEL_CHARS)) } : {}),
     createdAt: clip(message.createdAt, READ_LIMITS.createdAt), activity: message.activity === null ? null : clip(message.activity, READ_LIMITS.activity),
     ...(message.key === undefined ? {} : { key: clip(message.key, READ_LIMITS.key) }),
@@ -552,6 +557,7 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
       const [summary, ...details] = message.activity?.split("\n") ?? [];
       return {
         id: message.id, role: message.role, text: message.text, createdAt: message.createdAt, activity: summary ?? null,
+        ...(message.work === undefined ? {} : { work: message.work as LeadWork }),
         ...(message.updateTitle ? { updateTitle: message.updateTitle } : {}),
         ...(message.earlierUpdate ? { earlierUpdate: true as const } : {}),
         ...(message.automatic ? { automatic: true as const } : {}), ...(details.length ? { details } : {}),

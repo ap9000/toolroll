@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "ef3f2e29906c6788d705ea4a2ec6898adde191f12b5fa7a0d79e8ddbff10ce5c";
+    "9c6960af77f7bc6c5cdf620d3505eb8c96589f13b0e54143ce2a39a1f90fb376";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -1237,6 +1237,42 @@ pub struct LeadQueued {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct LeadWorkCall {
+    pub id: String,
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found: Option<String>,
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum LeadWorkPart {
+    Say {
+        id: String,
+        text: String,
+    },
+    Work {
+        id: String,
+        summary: String,
+        calls: Vec<LeadWorkCall>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeadWork {
+    pub v: i64,
+    pub ms: f64,
+    pub parts: Vec<LeadWorkPart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fold: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ChatCardFact {
     pub label: String,
     pub value: String,
@@ -1379,6 +1415,8 @@ pub struct LeadMessage {
     pub role: String,
     pub text: String,
     pub activity: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub work: Option<LeadWork>,
     pub created_at: String,
     pub cards: Vec<LeadCard>,
     pub ask: Option<LeadAsk>,

@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { BrowserWorkspace } from "../browser-workspace.js";
 import type { LeadLiveTool } from "../lead-progress.js";
-import { replyPieces } from "../reply-shape.js";
+import { readLeadWork, type LeadWorkNow } from "../lead-work-read.js";
+import { LiveRow, pieces, WorkParts } from "./lead-work.js";
 import { VOCABULARY } from "../design/vocabulary.js";
 import { KDisclose, KIcon } from "./ui/kit/index.js";
 import { roomName, useLiveRoom } from "./live.js";
@@ -10,7 +11,9 @@ import { Message, MessageContent } from "./ui/conversation.js";
 type LiveTool = LeadLiveTool | { id: string; label: string; state: "unknown" };
 /** A running reply as the chat room says it (live-reply.ts on the server): its tools per step, one status line, and the
  * partial text, already settled, checked and shaped there. `ok` is the turn's outcome once `done`. */
-export type LiveReply = { turn?: number; stepStartedAt?: number; steps: { tools: LiveTool[] }[]; status: string; text: string; done: boolean; ok: boolean; disconnected?: boolean };
+export type LiveReply = { turn?: number; stepStartedAt?: number; steps: { tools: LiveTool[] }[]; status: string; text: string; done: boolean; ok: boolean; disconnected?: boolean;
+  /** The rows the lead chat draws (lead-work.ts), and when the turn began. */
+  work?: LeadWorkNow; startedAt?: number };
 const record = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** Old snapshots have labels only. Neither later text nor turn completion
@@ -34,7 +37,9 @@ function readLiveReply(value: unknown): LiveReply | null {
     return [{ tools }];
   });
   const done = value.done === true;
-  return { steps, done, ...(typeof value.turn === "number" ? { turn: value.turn } : {}), ...(typeof value.stepStartedAt === "number" ? { stepStartedAt: value.stepStartedAt } : {}), ok: done && value.ok === true,
+  const saved = record(value.work) ? readLeadWork({ ...value.work, ms: 0 }) : null;
+  const work: LeadWorkNow | null = saved === null ? null : { v: 1, parts: saved.parts, now: record(value.work) && typeof value.work.now === "string" ? value.work.now : null };
+  return { steps, done, ...(work === null ? {} : { work }), ...(typeof value.startedAt === "number" ? { startedAt: value.startedAt } : {}), ...(typeof value.turn === "number" ? { turn: value.turn } : {}), ...(typeof value.stepStartedAt === "number" ? { stepStartedAt: value.stepStartedAt } : {}), ok: done && value.ok === true,
     status: typeof value.status === "string" ? value.status : "", text: typeof value.text === "string" ? value.text : "" };
 }
 
@@ -81,7 +86,7 @@ export function useLiveReply(chat: BrowserWorkspace["conversation"], watching: b
     setLive(previous => {
       if (previous?.turn !== undefined && reply.turn !== undefined && reply.turn < previous.turn) return previous;
       return reply.done && reply.ok && reply.text === "" && previous && previous.turn === reply.turn
-        ? { ...reply, text: previous.text } : reply;
+        ? { ...reply, text: previous.text, ...(previous.work === undefined ? {} : { work: { ...previous.work, now: null } }) } : reply;
     });
     if (reply.done) finished.current();
   });
@@ -93,21 +98,33 @@ export function ChatMark() {
   return <span className="lc-mark" aria-hidden="true"><i /><i /><i /></span>;
 }
 
-/** Shaped partial text through the same pieces a saved reply is drawn from (reply-shape.ts), as React text: bold
- * anchors, inline code and labelled links; fenced code stays as written. */
 function LiveText({ text, writing }: { text: string; writing: boolean }) {
-  const parts: ReactNode[] = replyPieces(text).map((piece, index) =>
-    piece.kind === "bold" ? <strong key={index}>{piece.text}</strong>
-      : piece.kind === "code" ? <code key={index}>{piece.text}</code>
-        : piece.kind === "link" ? <a key={index} href={piece.url} rel="noopener noreferrer" target="_blank">{piece.label}</a>
-          : piece.text);
-  return <p className="so-live-text" data-live-text>{parts}{writing && <span className="so-live-caret" aria-hidden="true" />}</p>;
+  return <p className="so-live-text" data-live-text>{pieces(text)}{writing && <span className="so-live-caret" aria-hidden="true" />}</p>;
 }
 
-/** The reply being written: one live status line, the partial text, and the tool steps behind a "Steps" disclosure.
- * `look="lead"` (the lead chat): the lead's own style — mark and name, plain text, three-dot status (still under reduced
- * motion); the bubble look stays for the task thread. */
-export function LiveReplyBubble({ live, leadName, look = "bubble" }: { live: LiveReply | null; leadName: string; look?: "bubble" | "lead" }) {
+/** The lead chat's running answer: its sentences and finished rows so far, the words being written, then one live row. A
+ * failed or lost answer never presents its partial words as the answer. */
+function LeadLiveReply({ live, leadName }: { live: LiveReply | null; leadName: string }) {
+  // Until the first snapshot arrives the answer has still begun: the row is there the moment the message is sent.
+  const [sent] = useState(Date.now);
+  const parts = live?.work?.parts ?? [], last = parts.at(-1);
+  const writing = live?.work !== undefined && live.work.now === null && last?.kind === "say" ? last : null;
+  const words = live?.done && !live.ok ? "" : (writing === null ? (live?.work === undefined ? live?.text : "") : writing.text || live?.text) ?? "";
+  const now = live?.disconnected ? "Connection lost — reloading" : live?.done ? null : live === null ? "Thinking" : live.work === undefined ? (live.status.replace(/…$/, "") || "Thinking") : live.work.now ?? "Writing";
+  return <article className="lc-msg lc-lead lc-live so-live-reply" data-live-reply data-live-lost={live?.disconnected === true ? "" : undefined} aria-label={`${leadName} is replying`}>
+    <WorkParts parts={writing === null ? parts : parts.slice(0, -1)} />
+    {words !== "" && <div className="lc-body"><LiveText text={words} writing={false} /></div>}
+    {now !== null && <LiveRow label={now} since={live?.disconnected ? undefined : live?.startedAt ?? sent} />}
+  </article>;
+}
+
+/** The reply being written. `look="lead"` (the lead chat) draws its work as rows (lead-work.tsx); the bubble look, one live
+ * status line with the tool steps behind a "Steps" disclosure, stays for the task thread. */
+export function LiveReplyBubble({ look = "bubble", ...props }: { live: LiveReply | null; leadName: string; look?: "bubble" | "lead" }) {
+  return look === "lead" ? <LeadLiveReply {...props} /> : <TaskLiveReply {...props} />;
+}
+
+function TaskLiveReply({ live, leadName }: { live: LiveReply | null; leadName: string }) {
   const steps = live?.steps ?? [];
   const active = !live?.done && !live?.disconnected;
   const start = active ? live?.stepStartedAt : undefined;
@@ -140,18 +157,6 @@ export function LiveReplyBubble({ live, leadName, look = "bubble" }: { live: Liv
     </ul>
   </KDisclose>;
   const lost = live?.disconnected === true ? "" : undefined;
-  if (look === "lead") {
-    const line = status !== "" && <span className="so-working lc-thinking" role="status" data-live-status>{active && <KIcon mark={VOCABULARY.marks.running} />}{status}{elapsed !== "" && <span aria-hidden="true">{elapsed}</span>}</span>;
-    const nothingYet = tools.length === 0 && text === "";
-    return <article className="lc-msg lc-lead lc-live so-live-reply" data-live-reply data-live-lost={lost} aria-label={`${leadName} is replying`}>
-      <header className="lc-who"><ChatMark /><b>{leadName}</b>{nothingYet && line}</header>
-      {!nothingYet && <div className="lc-body">
-        {line}
-        {text !== "" && <LiveText text={text} writing={writing} />}
-        {toolList}
-      </div>}
-    </article>;
-  }
   return <Message from="assistant" className="so-live-reply" data-live-reply data-live-lost={lost}>
     <div className="so-message-label">{leadName}</div>
     <MessageContent>

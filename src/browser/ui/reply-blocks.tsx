@@ -1,4 +1,5 @@
 /** Native React renderer for structured `BrowserReplyBlock[]` (assistant replies, fenced code with Copy, steer comments, queued state, and lead questions). */
+import { WAITING_FOR_ANSWER } from "../../lead-work-read.js";
 import { Fragment, useContext, useEffect, useRef, useState } from "react";
 import type { BrowserReplyBlock, BrowserReplyInline } from "../../browser-workspace.js";
 import { keyed } from "../mutation-key.js";
@@ -97,8 +98,8 @@ function BlockNode({ block }: { block: BrowserReplyBlock }) {
     case "queued":
       if (block.status === "queued") {
         return <div className="so-queued" data-queued={block.messageId} data-queue-state="queued">
-          {block.move ? <MoveQueued id={block.messageId} move={block.move} /> : <span className="so-queued-state">Queued</span>}
-          {block.detail && block.detail !== "Waiting for your earlier messages…" && <> · {block.detail}</>}
+          {block.move ? <MoveQueued id={block.messageId} move={block.move} /> : <span className="so-queued-state">{block.detail === WAITING_FOR_ANSWER ? WAITING_FOR_ANSWER : "Queued"}</span>}
+          {block.detail && block.detail !== WAITING_FOR_ANSWER && <> · {block.detail}</>}
           {block.removeAction !== null && <PostForm action={block.removeAction} className="inline">
             {block.returnTo !== null && <input type="hidden" name="return" value={block.returnTo} />}
             <button type="submit" className="so-queued-remove quiet">Remove</button>

@@ -13,7 +13,7 @@
       "id": 23,
       "text": "Also check the failing billing test after that.",
       "status": "queued",
-      "detail": "Waiting for your earlier messages…"
+      "detail": "Waiting for this answer to finish"
     }
   ],
   "messages": [
@@ -44,16 +44,29 @@
             "version": 1,
             "title": "Fleet status",
             "asOf": "2026-04-12T10:00:03.000Z",
-            "repos": ["/projects/shop"],
+            "repos": [
+              "/projects/shop"
+            ],
             "blocks": [
-              { "kind": "text", "text": "One build is waiting for your review." },
-              { "kind": "divider" },
+              {
+                "kind": "text",
+                "text": "One build is waiting for your review."
+              },
+              {
+                "kind": "divider"
+              },
               {
                 "kind": "facts",
                 "heading": "Summary",
                 "items": [
-                  { "label": "Needs you", "value": "1" },
-                  { "label": "Building", "value": "1" }
+                  {
+                    "label": "Needs you",
+                    "value": "1"
+                  },
+                  {
+                    "label": "Building",
+                    "value": "1"
+                  }
                 ]
               },
               {
@@ -61,11 +74,20 @@
                 "heading": "Active work",
                 "origin": "records",
                 "columns": [
-                  { "label": "Task", "numeric": false },
-                  { "label": "Files", "numeric": true }
+                  {
+                    "label": "Task",
+                    "numeric": false
+                  },
+                  {
+                    "label": "Files",
+                    "numeric": true
+                  }
                 ],
                 "rows": [
-                  ["Fix checkout total", "3"]
+                  [
+                    "Fix checkout total",
+                    "3"
+                  ]
                 ],
                 "more": 0
               },
@@ -73,7 +95,9 @@
                 "kind": "notes",
                 "heading": "Checks",
                 "origin": "records",
-                "items": ["All 14 checkout tests passed."],
+                "items": [
+                  "All 14 checkout tests passed."
+                ],
                 "more": 0
               },
               {
@@ -81,16 +105,30 @@
                 "heading": "Tasks by state",
                 "chart": "bar",
                 "points": [
-                  { "label": "Ready", "value": 1, "shown": "1" },
-                  { "label": "Building", "value": 1, "shown": "1" }
+                  {
+                    "label": "Ready",
+                    "value": 1,
+                    "shown": "1"
+                  },
+                  {
+                    "label": "Building",
+                    "value": 1,
+                    "shown": "1"
+                  }
                 ]
               }
             ],
             "buttons": [
-              { "label": "Inspect checkout diff", "path": "/t/t-review/diff" }
+              {
+                "label": "Inspect checkout diff",
+                "path": "/t/t-review/diff"
+              }
             ],
             "actions": [
-              { "proposal": 102, "label": "File follow-up task" }
+              {
+                "proposal": 102,
+                "label": "File follow-up task"
+              }
             ]
           },
           "said": null,
@@ -158,9 +196,42 @@
       "ask": {
         "turn": 9,
         "question": "Should I also check the staging branch?",
-        "options": ["Yes, check staging", "No, stay on main"],
+        "options": [
+          "Yes, check staging",
+          "No, stay on main"
+        ],
         "open": true,
         "stale": false
+      },
+      "work": {
+        "v": 1,
+        "ms": 14200,
+        "parts": [
+          {
+            "kind": "say",
+            "id": "s1",
+            "text": "I'll check what needs you across projects."
+          },
+          {
+            "kind": "work",
+            "id": "w1",
+            "summary": "Read 2 tasks",
+            "calls": [
+              {
+                "id": "c1",
+                "label": "Read “Fix login”",
+                "found": "finished",
+                "state": "succeeded"
+              },
+              {
+                "id": "c2",
+                "label": "Had trouble reading a task",
+                "state": "failed",
+                "reason": "That task isn't available in your projects."
+              }
+            ]
+          }
+        ]
       }
     }
   ]

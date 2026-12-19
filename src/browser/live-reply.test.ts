@@ -119,6 +119,33 @@ test("running, done and failed steps render together with the full long reason",
   expect(document.querySelector(".so-live-text")!.textContent).toBe("I am still checking the remaining work.");
 });
 
+test("the lead chat's running answer: its rows, the words being written, and always one live row last", async () => {
+  function Lead() { return createElement(LiveReplyBubble, { live: useLiveReply(chat, true, done), leadName: "Lead", look: "lead" }); }
+  await act(async () => root.render(createElement(Lead)));
+  const article = () => document.querySelector("[data-live-reply]")!;
+  const status = () => document.querySelector("[data-live-status]")!.textContent;
+  const oneLast = () => { expect(document.querySelectorAll("[data-live-row]")).toHaveLength(1); expect(article().lastElementChild!.hasAttribute("data-live-row")).toBe(true); };
+  expect(status()).toBe("Thinking");
+  oneLast();
+  const say = { kind: "say", id: "s1", text: "I'll look at what's open." };
+  await emit([], false, { turn: 3, startedAt: Date.now() - 65_000, work: { v: 1, parts: [say], now: "Reading “Fix login”" } });
+  expect([status(), document.querySelector(".lc-row-time")!.textContent]).toEqual(["Reading “Fix login”", "1m 5s"]);
+  expect(article().querySelector(".lc-say")!.textContent).toBe("I'll look at what's open.");
+  oneLast();
+  // The words being written travel once, as `text`; the last part only marks their place.
+  const group = { kind: "work", id: "w1", summary: "Read “Fix login”", calls: [{ id: "a", label: "Read “Fix login”", state: "succeeded" }] };
+  const parts = [say, group, { kind: "say", id: "s2", text: "" }];
+  await emit([], false, { turn: 3, status: "Writing…", text: "It is **ready**.", work: { v: 1, parts, now: null } });
+  expect(status()).toBe("Writing");
+  expect(document.querySelector("[data-live-text]")!.textContent).toBe("It is ready.");
+  oneLast();
+  // Answered: the same rows and words stay until the saved message takes their place, with nothing still running.
+  await emit([], true, { turn: 3, text: "", work: { v: 1, parts, now: null } });
+  expect(document.querySelector("[data-live-text]")!.textContent).toBe("It is ready.");
+  expect(article().querySelector(".lc-work")!.textContent).toBe("Read “Fix login”");
+  expect(document.querySelector("[data-live-row]")).toBeNull();
+});
+
 test("one status line, the steps behind a closed disclosure, and shaped partial text drawn as React text", async () => {
   await emit([step([call("one", "running")])], false, { status: "Reading the flows…", text: "" });
   expect(document.querySelectorAll("[data-live-status]")).toHaveLength(1);
