@@ -368,6 +368,15 @@ public enum ApprovalCopy {
         return ApprovalFailure(kind: .failed, message: "Something went wrong on this \(CompanionDeviceName.current). Try again.")
     }
 
+    /// A release that couldn't be read: nothing was sent, so nothing can be in doubt.
+    public static func readFailure(_ error: Error) -> String {
+        guard let rpc = error as? CompanionRPCError else { return ReleaseApprovalCopy.loadFailed }
+        switch rpc.code {
+        case notFound, standingRevoked: return failure(code: rpc.code, message: rpc.message, verb: .approve).message
+        default: return ReleaseApprovalCopy.loadFailed
+        }
+    }
+
     public static func failure(code: String, message: String, verb: PasskeyApprovalVerb) -> ApprovalFailure {
         switch code {
         case changed:

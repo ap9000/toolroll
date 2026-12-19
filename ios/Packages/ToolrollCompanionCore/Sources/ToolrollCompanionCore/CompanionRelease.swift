@@ -70,8 +70,9 @@ public struct ReleaseCardResponse: Codable, Equatable, Sendable {
 public enum ReleaseApprovalCopy {
     /// What `device.hello` lists when the Mac serves `release.card` and `release.approve`.
     public static let feature = "release.v1"
-    /// Said instead of an Approve button when the Mac can't approve a release from the phone.
-    public static let onMac = "Approve this release on your Mac"
+    /// Said when the Mac is too old to take a release approval from the phone. The Mac itself never approves one.
+    public static let updateMac = "Update Toolroll on your Mac to approve releases here"
+    public static let loadFailed = "Couldn't load this release. Nothing was approved."
     /// Said after the Mac refused a stale card (the card on screen is the one read again).
     public static let changed = "This release changed while you were reading it."
     public static let action = "Approve release"
@@ -84,6 +85,30 @@ public enum ReleaseApprovalCopy {
         }
         if card.stopped != nil { return "Release approved · start it again on your Mac" }
         return "Release approved · the release check starts"
+    }
+}
+
+/// What a release's page offers now. Every state either approves or says the next thing to do; a read that failed is
+/// tried again, and is never taken to mean this phone can't approve.
+public enum ReleaseDock: Equatable, Sendable {
+    /// The Mac hasn't said what it serves yet, or the card is on its way.
+    case loading
+    case approve(ReleaseCard)
+    /// The Mac can't be reached.
+    case paused
+    case setUpPasskey
+    case tryAgain(String)
+    case updateMac
+    /// Already approved, or refused for the reason the card shows.
+    case settled
+
+    public static func from(card: ReleaseCard?, features: [String]?, offline: Bool, needsPasskey: Bool, failure: String?) -> ReleaseDock {
+        if let card, !card.canApprove { return .settled }
+        if offline { return .paused }
+        guard let features else { return .loading }
+        guard features.contains(ReleaseApprovalCopy.feature) else { return .updateMac }
+        guard let card else { return failure.map(ReleaseDock.tryAgain) ?? .loading }
+        return needsPasskey ? .setUpPasskey : .approve(card)
     }
 }
 
@@ -117,15 +142,15 @@ public enum ReleaseApprovalRunner {
     }
 }
 
-/// A source without release cards (a test double, an older Mac) says to approve on the Mac.
+/// A source without release cards (a test double, an older Mac) says the Mac needs an update.
 public extension CompanionDataSource {
     func releaseCard(task: String) async throws -> ReleaseCard {
-        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "\(ReleaseApprovalCopy.onMac).")
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "\(ReleaseApprovalCopy.updateMac).")
     }
     func releaseChallenge(task: String, cardDigest: String) async throws -> ApprovalChallengeResponse {
-        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "\(ReleaseApprovalCopy.onMac).")
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "\(ReleaseApprovalCopy.updateMac).")
     }
     func approveRelease(task: String, cardDigest: String, challenge: String, idempotencyKey: String, assertion: WebAuthnAssertion) async throws -> TaskApproveResponse {
-        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "\(ReleaseApprovalCopy.onMac).")
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "\(ReleaseApprovalCopy.updateMac).")
     }
 }

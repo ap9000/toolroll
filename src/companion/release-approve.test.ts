@@ -3,7 +3,7 @@
  * card the web sheet shows (`release.card`), asks for a passkey challenge with that card's digest, and `release.approve`
  * goes through the sheet's one door (release-approval.ts approveReleaseCard) around the unchanged approve(). A stale card
  * is refused as `changed` with nothing sealed or consumed; the approvals window never stands in for the tap; the plain
- * approve road says "Approve this release on your Mac." instead of a changed-plan loop.
+ * approve road says how to open the release card instead of a changed-plan loop.
  */
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { EngineWire, PairingPhone, PhoneSession } from "../../test/companion-phone.js";
@@ -12,7 +12,7 @@ import { assertionPayload, enrollAndUnlock, simulatedPasskey, type SimulatedPass
 import { recordReleaseCi, releaseApprovalCard } from "../release-approval.js";
 import { approvalOf, personApprovalOf } from "../scope.js";
 import type { Store } from "../store.js";
-import { createCompanionActions, RELEASE_ON_MAC, type CompanionActionHandlers } from "./actions.js";
+import { createCompanionActions, RELEASE_NEEDS_CARD, type CompanionActionHandlers } from "./actions.js";
 import { CompanionDaemonEngine, type CompanionReadHandlers, type PairedDevicePrincipal } from "./daemon.js";
 import { createCompanionReads, type CompanionReadRuntime } from "./reads.js";
 import { activatePendingDevice, getPasskeyChallenge, savePendingDevice } from "./store.js";
@@ -173,12 +173,13 @@ describe("release.card and release.approve", () => {
     expect(approvalOf(f.store.getScope(f.taskId)!).approved).toBe(false);
   });
 
-  test("the plain approve road says Approve this release on your Mac, never that the plan changed", async () => {
+  test("the plain approve road says how to approve a release on the phone, never that the plan changed and never to use the Mac", async () => {
     const digest = f.store.getScope(f.taskId)!.digest;
-    expect(await codeOf(() => actions.approvalChallenge(phone, { verb: "approve", task: f.taskId, digest }))).toEqual({ code: "refused", message: RELEASE_ON_MAC });
+    expect(await codeOf(() => actions.approvalChallenge(phone, { verb: "approve", task: f.taskId, digest }))).toEqual({ code: "refused", message: RELEASE_NEEDS_CARD });
     expect(await codeOf(() => actions.taskApprove(phone, { task: f.taskId, digest, challenge: "c", assertion: assertionPayload(key, "c", handle()), idempotencyKey: fresh() })))
-      .toEqual({ code: "refused", message: RELEASE_ON_MAC });
-    expect(RELEASE_ON_MAC).not.toMatch(/changed/i);
+      .toEqual({ code: "refused", message: RELEASE_NEEDS_CARD });
+    expect(RELEASE_NEEDS_CARD).not.toMatch(/changed/i);
+    expect(RELEASE_NEEDS_CARD).not.toMatch(/on your Mac/i);
     expect(approvalOf(f.store.getScope(f.taskId)!).approved).toBe(false);
   });
 

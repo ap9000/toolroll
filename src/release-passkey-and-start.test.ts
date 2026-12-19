@@ -534,8 +534,26 @@ describe("Finding 1 & Finding 8: shared release boundary, auto-green exception, 
         body: new URLSearchParams({ csrf, digest: cardDigest }).toString(),
       });
       expect(pushRes.status).toBe(200);
-      expect(JSON.parse(pushRes.body)).toMatchObject({ ok: true });
+      // This phone never registered for notifications, so the page says where to find the release instead of "Sent".
+      expect(JSON.parse(pushRes.body)).toMatchObject({ ok: true, message: expect.stringContaining("isn't set up for notifications") });
       expect(store.listNotifications("all").some(n => n.kind === "release-ready")).toBe(true);
+
+      // A phone that can't approve is never sent a prompt: the page offers its setup, and the route says which step is missing.
+      const push = () => serverRequest(server, "/t/release-1.2.3/release/push-phone", { cookie, origin: ORIGIN, "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, {
+        method: "POST", body: new URLSearchParams({ csrf, digest: cardDigest }).toString() });
+      for (const [off, on, label, error] of [
+        ["UPDATE account_passkeys SET revoked_at = '2026-01-01T00:00:00.000Z'", "UPDATE account_passkeys SET revoked_at = NULL", "Turn on iPhone approvals", "Turn on iPhone approvals in Settings"],
+        ["UPDATE companion_paired_device SET activated_at = NULL", "UPDATE companion_paired_device SET activated_at = created_at", "Set up your iPhone", "Pair your iPhone in Settings"],
+      ] as const) {
+        store.handle.prepare(off).run();
+        const refused = await push();
+        expect(refused.status).toBe(409);
+        expect(JSON.parse(refused.body).error).toContain(error);
+        const page = (await serverRequest(server, "/t/release-1.2.3/release", { cookie })).body;
+        expect(page).toContain(label);
+        expect(page).not.toContain("data-release-phone-push");
+        store.handle.prepare(on).run();
+      }
 
       // 3. Mint exact-action WebAuthn challenge for the browser console (server-derived rpId).
       const chal1 = await serverRequest(server, "/t/release-1.2.3/release/passkey/challenge", { cookie, origin: ORIGIN, "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, {

@@ -1688,7 +1688,7 @@ export class CompanionDaemonEngine {
             "decide.deck": () => r.decideDeck !== undefined ? r.decideDeck(p, params) : Promise.reject(Object.assign(new Error("Swipe to decide is not available on this Mac."), { code: "unsupported" })),
             "task.steps": () => r.taskSteps(p, params), "task.diff": () => r.taskDiff(p, params),
             "task.approval.read": () => r.taskApprovalRead(p, params), "run.window.read": () => r.runWindowRead(p, params),
-            "release.card": () => r.releaseCard !== undefined ? r.releaseCard(p, params) : Promise.reject(Object.assign(new Error("Approve this release on your Mac."), { code: "unsupported" })),
+            "release.card": () => r.releaseCard !== undefined ? r.releaseCard(p, params) : Promise.reject(Object.assign(new Error("Update Toolroll on your Mac to approve releases here."), { code: "unsupported" })),
             "agents.live": () => r.agentsLive !== undefined ? r.agentsLive(p, params) : Promise.reject(Object.assign(new Error("Fleet live view is not configured."), { code: "unsupported" })),
             "run.diff": () => r.runDiff !== undefined ? r.runDiff(p, params) : Promise.reject(Object.assign(new Error("Run diff is not configured."), { code: "unsupported" })),
             "task.result": () => r.taskResult !== undefined ? r.taskResult(p, params) : Promise.reject(Object.assign(new Error("Result evidence is not configured."), { code: "unsupported" })),

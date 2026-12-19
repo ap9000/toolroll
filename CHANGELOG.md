@@ -6,6 +6,19 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## Unreleased
 
+## 0.9.205 — 2026-12-18
+
+Your iPhone no longer gives up on an approval.
+
+### Changed
+- A release page on the web offers "Set up your iPhone" when your iPhone can't approve yet, instead of sending it a
+  prompt. If your iPhone isn't set up for notifications, the page says where to find the release.
+
+### Fixed
+- iPhone: a release or plan that didn't load offers Try again. Before, one dropped connection said to approve on your Mac,
+  which can't approve a release.
+- iPhone: a task that is still loading no longer says to answer or unblock it on your Mac.
+
 ## 0.9.204 — 2026-12-18
 
 Sign in to the web console with a passkey.

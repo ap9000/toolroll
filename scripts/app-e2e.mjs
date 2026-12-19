@@ -3711,6 +3711,18 @@ await journey("pages", SCRIPTED, "One-tap release approval: the push's locator o
     for (const words of ["Ready for your approval", "hasn't been read yet", "full access to this computer", "Every later commit asks again", "What changed: 30 commits", "Every term"]) {
       if (!text.includes(words)) problems.push(`the sheet doesn't say "${words}"`);
     }
+    // No iPhone yet: the sheet offers its setup, not a prompt nobody can answer. Then a paired phone with its passkey.
+    if ((await page.locator('form[data-release-approve] a[href="/settings/phone"]', { hasText: "Set up your iPhone" }).count()) !== 1) problems.push("without an iPhone the sheet doesn't offer to set one up");
+    if ((await page.locator("[data-release-phone-push]").count()) !== 0) problems.push("without an iPhone the sheet still offers to send it a prompt");
+    await shot("release-sheet-no-phone-desktop");
+    const { id: workspace, recovery_generation: generation } = rows("SELECT workspace_id AS id, recovery_generation FROM workspace_identity")[0];
+    const paired = new Date().toISOString();
+    sql(`INSERT INTO companion_paired_device (device_id, account_name, device_name, phone_static_pub, device_relay_pub, device_psk, recovery_generation, account_generation, created_at, activated_at)
+      SELECT 'journey-release-phone', name, 'iPhone', 'journey', 'journey', 'journey', '${generation}', generation, '${paired}', '${paired}' FROM approver WHERE name = 'alex';
+      INSERT INTO account_passkeys (credential_id, workspace_id, account_name, user_handle, public_key_spki, sign_count, label, created_at, recovery_generation)
+      VALUES ('journey-release-passkey', '${workspace}', 'alex', 'journey', 'journey', 0, 'iPhone', '${paired}', '${generation}')`);
+    await page.reload();
+    await settle(page);
     if ((await page.locator('form[data-release-approve] [data-release-phone-push]').count()) !== 1) problems.push("the sheet doesn't have exactly one Approve on your iPhone button");
     if ((await page.locator('form[data-release-approve] input[name="token"]').count()) !== 0) problems.push("the release sheet still asks for a password");
     // A typed password never approves a release (only a live passkey tap on the iPhone does).
@@ -3763,6 +3775,7 @@ await journey("pages", SCRIPTED, "One-tap release approval: the push's locator o
     await phone.setViewportSize({ width: 390, height: 844 });
     await putPhoneDown();
   } finally {
+    sql("DELETE FROM account_passkeys WHERE credential_id = 'journey-release-passkey'; DELETE FROM companion_paired_device WHERE device_id = 'journey-release-phone'");
     cli(["task", "archive", id, ...auth], { ok: [0, 1, 2, 3] });
     cli(["project", "check-access", "--repo", repo, "sandboxed", ...auth], { ok: [0, 1, 2, 3] });
   }
