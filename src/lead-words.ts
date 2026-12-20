@@ -110,6 +110,15 @@ const WORDS: { [N in LeadToolName]: Words } = {
   roadmap_add: counted("Adding", "Added", "roadmap idea", "roadmap ideas"),
   roadmap_update: counted("Updating", "Updated", "roadmap idea", "roadmap ideas"),
   report_harness_problem: fixed("Reporting a problem", "Reported a problem"),
+  // Code
+  list_files: counted("Listing", "Listed", "file", "files", { count: list("files") }),
+  search_code: counted("Searching the code for", "Searched the code for", "pattern", "patterns", {
+    subject: body => body["query"],
+    found: body => typeof body["total"] === "number" ? (body["total"] === 0 ? "nothing found" : `${body["total"]} found`) : null,
+  }),
+  read_code: counted("Reading", "Read", "file", "files", {
+    subject: body => typeof body["path"] === "string" && !/(^~|^[/\\]|^[a-z]:|(?:^|[/\\])\.\.(?:[/\\]|$))/i.test(body["path"]) ? body["path"] : undefined,
+  }),
 };
 
 /** A file's own name: a full path is long, and may say more about the machine than the person needs. */

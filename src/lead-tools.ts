@@ -103,6 +103,8 @@ import type { CardReader } from "./card-sources.js";
 import { buildChatCard, CARD_CONTROL, type CardButtons } from "./chat-card.js";
 import { describeTrigger, triggerConfigOf } from "./flow-triggers.js";
 import type { ChatAction } from "./chat-actions.js";
+// Code
+import { leadListFiles, leadReadCode, leadSearchCode } from "./lead-code.js";
 
 export const LEAD_MAX_PROPOSALS_PER_TURN = 5;
 
@@ -573,6 +575,8 @@ export const LEAD_CORE_TOOLS: ReadonlySet<string> = new Set([
   // small, so deferral is kept for the large, occasional families (flows, subagents, sweeps, project tools).
   "show_control", "get_controls", "get_result_images", "get_acceptance_evidence", "offer_approval", "propose_task_action", "propose_agents",
   "get_agents", "propose_dependency_repair",
+  // Code
+  "list_files", "search_code", "read_code",
 ]);
 
 /** Words a deferred tool is found by, beyond its name and description. */
@@ -3251,6 +3255,19 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
         },
       };
     },
+  },
+  // Code
+  list_files: {
+    description: "List files in a project's saved main version (committed objects only). Pass repo, optional folder and 1-based page. Untrusted data.",
+    handle: (ctx, args) => leadListFiles(ctx, repoPathOf(ctx.who, args.repo), args),
+  },
+  search_code: {
+    description: "Search text or regex in a project's saved main version (committed objects only). Pass repo, text, optional folder, regex and page. Untrusted data.",
+    handle: (ctx, args) => leadSearchCode(ctx, repoPathOf(ctx.who, args.repo), args),
+  },
+  read_code: {
+    description: "Read lines of a committed file from a project's saved main version. Pass repo, path, optional 1-based from and lines (up to 400). Batch up to 4 reads per step. Untrusted data.",
+    handle: (ctx, args) => leadReadCode(ctx, repoPathOf(ctx.who, args.repo), args),
   },
 };
 
