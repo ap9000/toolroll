@@ -159,7 +159,9 @@ export function ThreadView({ items, readMark, renderMessage, earlier = null, chi
   return <div ref={log} id={id} className={className === undefined ? "tv" : `tv ${className}`} role="log" aria-label="Thread" tabIndex={0} onKeyDown={onKeyDown} data-chat-region="thread">
     {earlier !== null && earlier.more && <div className="tv-earlier"><KButton variant="ghost" sm label={earlier.loading ? "Loading…" : "Show earlier"} disabled={earlier.loading} onClick={earlier.load} data-show-earlier="" /></div>}
     {items.map((item, index) => {
-      const row = item.kind === "message" ? renderMessage?.(item) ?? <MessageRow item={item} />
+      const rendered = item.kind === "message" ? renderMessage?.(item) : undefined;
+      if (rendered === null) return null;
+      const row = item.kind === "message" ? rendered ?? <MessageRow item={item} />
         : item.kind === "aside" ? <AsideRow item={item} />
         : item.kind === "pin" ? <PinRow item={item} onHistory={from => setHistory({ pin: item, from })} />
         : <div aria-live="polite"><DecisionRow item={item} /></div>;

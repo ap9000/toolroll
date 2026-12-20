@@ -90,15 +90,8 @@ fn lead_chat_renders_pinned_rail_cards_and_passes_drawn_pairs_contrast() {
     let fx = app.update(Msg::Signal(LiveSignal::Turn {
         room: "chat".into(),
         turn: LiveTurn {
-            step_started_at: None,
-            turn: None,
             state: Some("idle".into()),
-            steps: vec![],
-            phase: String::new(),
-            status: String::new(),
-            text: String::new(),
-            done: false,
-            ok: false,
+            ..LiveTurn::default()
         },
     }));
     assert!(fx.is_empty());
@@ -142,9 +135,7 @@ fn live_turn_streams_status_collapsible_tools_and_partial_text() {
     answer(&mut app, fx);
 
     let turn = LiveTurn {
-        step_started_at: None,
         turn: Some(72),
-        state: None,
         steps: vec![LiveTurnStep {
             tools: vec!["read tasks".into(), "inspect diff".into()],
             tool_calls: vec![
@@ -165,8 +156,7 @@ fn live_turn_streams_status_collapsible_tools_and_partial_text() {
         phase: "writing".into(),
         status: "Writing…".into(),
         text: "Reviewing t-done now before filing a follow-up.".into(),
-        done: false,
-        ok: false,
+        ..LiveTurn::default()
     };
     let fx = app.update(Msg::Signal(LiveSignal::Turn {
         room: "chat".into(),
@@ -197,15 +187,10 @@ fn live_turn_streams_status_collapsible_tools_and_partial_text() {
     let fx = app.update(Msg::Signal(LiveSignal::Turn {
         room: "chat".into(),
         turn: LiveTurn {
-            step_started_at: None,
-            turn: None,
-            state: None,
-            steps: vec![],
             phase: "done".into(),
-            status: String::new(),
-            text: String::new(),
             done: true,
             ok: true,
+            ..LiveTurn::default()
         },
     }));
     assert!(
@@ -799,4 +784,259 @@ fn lead_chat_shows_mission_control_fleet_vitals_above_the_fold() {
         shown.contains("D dock task"),
         "expected dock hint in Lead header:\n{shown}"
     );
+}
+
+#[test]
+fn joined_messages_render_in_place_live_and_saved_without_duplication() {
+    let mut app = loaded_app();
+    app.key(key('C'));
+
+    // Busy conversation with a waiting follow-up (#24) in BOTH messages and queued.
+    let mut data = fake::scenario_lead_chat();
+    data["busy"] = json!(true);
+    data["messages"] = json!([
+        {
+            "id": 20, "role": "operator", "text": "What are the next improvements?",
+            "activity": null, "createdAt": "2026-12-20T05:59:17.000Z", "cards": [], "ask": null
+        },
+        {
+            "id": 24, "role": "operator", "text": "Search recent GitHub commits too.",
+            "activity": null, "createdAt": "2026-12-20T06:00:39.000Z", "cards": [], "ask": null
+        }
+    ]);
+    data["queued"] = json!([
+        { "id": 24, "text": "Search recent GitHub commits too.", "status": "queued", "detail": "Will be read next" }
+    ]);
+    app.update(Msg::LeadChat(Ok(parse(data.clone()))));
+
+    // Before joining: live row appears BEFORE the waiting message, which sits at the end with "Will be read next" and [Remove].
+    let pre_join: LiveTurn = parse(json!({
+        "turn": 90,
+        "status": "Working on it",
+        "text": "",
+        "done": false,
+        "ok": false,
+        "steps": [],
+        "work": {
+            "v": 1,
+            "now": "Working on it",
+            "parts": [
+                { "kind": "work", "id": "w1", "summary": "Read 2 tasks", "calls": [{ "id": "c1", "label": "Read tasks", "state": "succeeded" }] }
+            ]
+        }
+    }));
+    app.update(Msg::Signal(LiveSignal::Turn {
+        room: "chat".into(),
+        turn: pre_join,
+    }));
+    let waiting_screen = render(&mut app, 120, 36);
+    assert!(
+        !waiting_screen.contains("Working on it"),
+        "live row must never say Working on it:\n{waiting_screen}"
+    );
+    let live_pos = waiting_screen.find("Thinking").expect("live row");
+    let wait_pos = waiting_screen
+        .find("Search recent GitHub commits too.")
+        .expect("waiting message");
+    assert!(
+        live_pos < wait_pos,
+        "waiting message must appear AFTER the live row:\n{waiting_screen}"
+    );
+    assert!(
+        waiting_screen.contains("Will be read next"),
+        "waiting delivery words:\n{waiting_screen}"
+    );
+    assert!(waiting_screen.contains("[Remove]"), "{waiting_screen}");
+    assert_eq!(
+        waiting_screen
+            .matches("Search recent GitHub commits too.")
+            .count(),
+        1,
+        "waiting message must never appear twice:\n{waiting_screen}"
+    );
+
+    // Once message #24 joins the running answer, it moves between work before and work after, with no duplicate.
+    let joined_live: LiveTurn = parse(json!({
+        "turn": 90,
+        "status": "Searching GitHub",
+        "text": "",
+        "done": false,
+        "ok": false,
+        "steps": [],
+        "work": {
+            "v": 1,
+            "now": "Searching GitHub commits",
+            "parts": [
+                { "kind": "work", "id": "w1", "summary": "Read 2 tasks", "calls": [{ "id": "c1", "label": "Read tasks", "state": "succeeded" }] },
+                { "kind": "message", "id": "m24", "message": 24, "text": "Search recent GitHub commits too." },
+                { "kind": "work", "id": "w2", "summary": "Searched the web for GitHub commits", "calls": [{ "id": "c2", "label": "Searched the web for GitHub commits", "state": "succeeded" }] }
+            ]
+        }
+    }));
+    app.update(Msg::Signal(LiveSignal::Turn {
+        room: "chat".into(),
+        turn: joined_live,
+    }));
+    let live_joined_screen = render(&mut app, 120, 36);
+    assert_eq!(
+        live_joined_screen
+            .matches("Search recent GitHub commits too.")
+            .count(),
+        1,
+        "joined message must appear once during live turn:\n{live_joined_screen}"
+    );
+    let before_pos = live_joined_screen.find("Read 2 tasks").unwrap();
+    let msg_pos = live_joined_screen
+        .find("Search recent GitHub commits too.")
+        .unwrap();
+    let after_pos = live_joined_screen
+        .find("Searched the web for GitHub commits")
+        .unwrap();
+    assert!(
+        before_pos < msg_pos && msg_pos < after_pos,
+        "joined message out of order while live:\n{live_joined_screen}"
+    );
+    assert!(
+        !live_joined_screen.contains("Will be read next"),
+        "waiting copy must disappear once joined:\n{live_joined_screen}"
+    );
+    assert!(
+        !app.chat.items.contains(&ChatHit::RemoveQueued(24)),
+        "joined message must not expose RemoveQueued"
+    );
+
+    // Saved answer preserves exact same order after reload (live_turn cleared).
+    data["busy"] = json!(false);
+    data["queued"] = json!([]);
+    data["messages"] = json!([
+        {
+            "id": 20, "role": "operator", "text": "What are the next improvements?",
+            "activity": null, "createdAt": "2026-12-20T05:59:17.000Z", "cards": [], "ask": null
+        },
+        {
+            "id": 24, "role": "operator", "text": "Search recent GitHub commits too.",
+            "activity": null, "createdAt": "2026-12-20T06:00:39.000Z", "cards": [], "ask": null
+        },
+        {
+            "id": 25, "role": "assistant", "text": "Here are the improvements and latest commits.",
+            "activity": null, "createdAt": "2026-12-20T06:01:10.000Z", "cards": [], "ask": null,
+            "work": {
+                "v": 1, "ms": 34000,
+                "parts": [
+                    { "kind": "work", "id": "w1", "summary": "Read 2 tasks", "calls": [{ "id": "c1", "label": "Read tasks", "state": "succeeded" }] },
+                    { "kind": "message", "id": "m24", "message": 24, "text": "Search recent GitHub commits too." },
+                    { "kind": "work", "id": "w2", "summary": "Searched the web for GitHub commits", "calls": [{ "id": "c2", "label": "Searched the web for GitHub commits", "state": "succeeded" }] }
+                ]
+            }
+        }
+    ]);
+    app.chat.live_turn = None;
+    app.update(Msg::LeadChat(Ok(parse(data))));
+    let saved_screen = render(&mut app, 120, 36);
+    assert_eq!(
+        saved_screen
+            .matches("Search recent GitHub commits too.")
+            .count(),
+        1,
+        "joined message must appear once when saved:\n{saved_screen}"
+    );
+    let s_before = saved_screen.find("Read 2 tasks").unwrap();
+    let s_msg = saved_screen
+        .find("Search recent GitHub commits too.")
+        .unwrap();
+    let s_after = saved_screen
+        .find("Searched the web for GitHub commits")
+        .unwrap();
+    let s_ans = saved_screen
+        .find("Here are the improvements and latest commits.")
+        .unwrap();
+    assert!(
+        s_before < s_msg && s_msg < s_after && s_after < s_ans,
+        "saved order wrong:\n{saved_screen}"
+    );
+}
+
+#[test]
+fn stopped_answer_keeps_work_and_words_and_sending_while_scrolled_up_stays_put() {
+    let mut app = loaded_app();
+    app.key(key('C'));
+
+    let mut data = fake::scenario_lead_chat();
+    data["busy"] = json!(false);
+    data["problem"] = json!("This reply was stopped before it finished, from another window or by a newer message.");
+    data["queued"] = json!([
+        { "id": 31, "text": "Cancelled note", "status": "cancelled", "detail": "Removed before it ran." },
+        { "id": 32, "text": "Failed note", "status": "failed", "detail": "Not sent: this conversation ended before it ran." }
+    ]);
+    let mut msgs = Vec::new();
+    for i in 1..=20 {
+        msgs.push(json!({
+            "id": i, "role": if i % 2 == 1 { "operator" } else { "assistant" },
+            "text": format!("History line {i} with enough words to fill the scrollback."),
+            "activity": null, "createdAt": "2026-12-20T05:50:00.000Z", "cards": [], "ask": null
+        }));
+    }
+    msgs.push(json!({
+        "id": 30, "role": "assistant",
+        "text": "I checked 3 files before you stopped.\n\nYou stopped this answer.",
+        "activity": null, "createdAt": "2026-12-20T06:00:58.000Z", "cards": [], "ask": null,
+        "work": {
+            "v": 1, "ms": 18000,
+            "parts": [
+                { "kind": "say", "id": "s1", "text": "Checking the checkout files first." },
+                { "kind": "work", "id": "w1", "summary": "Read 3 files", "calls": [{ "id": "c1", "label": "Read checkout.ts", "state": "succeeded" }] }
+            ]
+        }
+    }));
+    data["messages"] = json!(msgs);
+    app.update(Msg::LeadChat(Ok(parse(data))));
+    app.chat.follow_end();
+
+    let stopped_screen = render(&mut app, 120, 36);
+    assert!(stopped_screen.contains("Checking the checkout files first."), "{stopped_screen}");
+    assert!(stopped_screen.contains("Read 3 files"), "{stopped_screen}");
+    assert!(stopped_screen.contains("I checked 3 files before you stopped."), "{stopped_screen}");
+    assert!(stopped_screen.contains("You stopped this answer."), "{stopped_screen}");
+    assert!(
+        !stopped_screen.contains("from another window or by a newer message"),
+        "duplicate old stopped failure banner must be suppressed:\n{stopped_screen}"
+    );
+    // "Not sent" only when the server says so, and never doubled.
+    assert!(stopped_screen.contains("Removed before it ran."), "{stopped_screen}");
+    assert!(
+        !stopped_screen.contains("Not sent: Removed before it ran."),
+        "must not invent Not sent:\n{stopped_screen}"
+    );
+    assert!(
+        stopped_screen.contains("Not sent: this conversation ended before it ran."),
+        "{stopped_screen}"
+    );
+    assert!(
+        !stopped_screen.contains("Not sent: Not sent:"),
+        "must not double Not sent:\n{stopped_screen}"
+    );
+
+    // Scroll up: composer top border shows "New reply (G)" without covering stream rows; sending does NOT jump scroll.
+    app.chat.scroll_up(15);
+    let scrolled_pos = app.chat.scroll;
+    assert!(!app.chat.follow);
+    let scrolled_screen = render(&mut app, 120, 20);
+    assert!(scrolled_screen.contains("New reply (G)"), "{scrolled_screen}");
+    for ch in "Follow-up while reading".chars() {
+        app.key(key(ch));
+    }
+    let fx = app.key(code(KeyCode::Enter));
+    assert!(fx.iter().any(|e| matches!(e, Effect::ChatSend { .. })));
+    assert!(!app.chat.follow, "sending while scrolled up must not force follow_end");
+    assert_eq!(app.chat.scroll, scrolled_pos, "sending while scrolled up must not move scroll");
+
+    // Passes drawn contrast pairs across themes and ASCII mode.
+    for theme_name in [ThemeName::Light, ThemeName::Dark, ThemeName::HighContrast] {
+        app.prefs.theme = Theme::build(theme_name, Depth::TrueColor, None, &[]).0;
+        app.prefs.settings.glyphs = Glyphs::Unicode;
+        let _ = pairs::check(&mut app, 120, 28);
+    }
+    app.prefs.settings.glyphs = Glyphs::Ascii;
+    let ascii = render(&mut app, 120, 28);
+    assert!(ascii.is_ascii(), "ASCII mode emitted non-ASCII:\n{ascii}");
 }

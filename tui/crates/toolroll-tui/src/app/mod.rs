@@ -561,7 +561,9 @@ impl App {
             message_id: None,
         });
         self.chat.taking_back = false;
-        self.chat.follow_end();
+        if self.chat.follow {
+            self.chat.follow_end();
+        }
         self.say(Tone::Said, "Sending to Lead…");
         vec![Effect::ChatSend {
             message: trimmed,
