@@ -100,7 +100,7 @@ describe("Direct Chat startup timing & parallelization (item 8)", () => {
       custody,
       bootId: () => "boot-1",
       locateBinary: () => "/fake/claude",
-      planLogin: async () => {
+      planLogin: (async () => {
         credStarted();
         // Only resolves once cliFence has ALSO started (proves real concurrency, deadlocks if sequential).
         await Promise.race([
@@ -108,7 +108,7 @@ describe("Direct Chat startup timing & parallelization (item 8)", () => {
           new Promise<void>((_, reject) => setTimeout(() => reject(new Error("credential and fence did not overlap")), 1_000)), // guard: bound deadlock failure if steps run sequentially
         ]);
         return refuseCred ? "unknown" : "subscription";
-      },
+      }) as never,
       cliFence: async () => {
         fenceStarted();
         await Promise.race([
@@ -188,14 +188,14 @@ describe("Direct Chat startup timing & parallelization (item 8)", () => {
       let proxyClosed = false;
       const { specPath, turnDir } = makeSpec(hex("a"), hex("b"));
       const code = await runChatTurn(specPath, () => {}, {
-        startProxy: async () => {
+        startProxy: (async () => {
           proxyStarted();
           await Promise.race([
             waitTools,
             new Promise<void>((_, reject) => setTimeout(() => reject(new Error("proxy and tools did not overlap")), 1_000)), // guard: bound deadlock failure if proxy and tools run sequentially
           ]);
           return { port: 19999, secret: "tok", close: async () => { proxyClosed = true; } };
-        },
+        }) as never,
         prepareTools: async () => {
           toolsStarted();
           await Promise.race([
