@@ -443,10 +443,10 @@ struct OperatorBubble: View {
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 48)
-        .accessibilityElement(children: .ignore)
+        // With Remove beside it, VoiceOver reads the words, how the message is doing, and the button in turn.
+        .accessibilityElement(children: onRemove == nil ? .ignore : .contain)
         .accessibilityLabel(text.isEmpty ? "You sent attachments" : "You said: \(text)")
         .accessibilityValue(status?.spoken ?? "")
-        .accessibilityActions { if let onRemove { Button("Remove", action: onRemove) } }
     }
 }
 

@@ -180,6 +180,24 @@ final class LeadTranscriptJourneyUITests: JourneyCase {
         shot("lead-stopped-live-\(mode)")
     }
 
+    func testWaitingMessageCanBeRemoved() throws {
+        launch(["--demo", "--lead-tab", "--lead-long-answer", "--scheme", "light"])
+        XCTAssertTrue(messageField().waitForExistence(timeout: 20), "Lead tab never loaded")
+        sendInComposer("Check what blocks the release.", buttonLabel: "Send")
+        let liveRow = app.descendants(matching: .any)["lead.live"].firstMatch
+        XCTAssertTrue(liveRow.waitForExistence(timeout: 15), "live row never appeared")
+        sendInComposer("Never mind this one.", buttonLabel: "Queue message")
+        let remove = app.buttons["Remove"].firstMatch
+        XCTAssertTrue(remove.waitForExistence(timeout: 10), "a waiting message must offer Remove")
+        XCTAssertGreaterThanOrEqual(remove.frame.height, 44, "Remove needs a 44 pt target")
+        shot("lead-waiting-remove-light")
+        remove.tap()
+        let words = app.staticTexts.matching(NSPredicate(format: "label == %@", "Never mind this one.")).firstMatch
+        XCTAssertTrue(words.waitForNonExistence(timeout: 10), "a removed message must leave the conversation")
+        XCTAssertFalse(element(containing: "Not sent").exists, "removing is not a failed send")
+        XCTAssertTrue(liveRow.exists, "removing a waiting message must not stop the answer")
+    }
+
     func testLeadTranscriptLight() throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone transcript journey") }
         runDemoJourney(mode: "light")

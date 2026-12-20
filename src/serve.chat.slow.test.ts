@@ -1042,6 +1042,14 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     const third = await (await sendJson(cookie, { csrf, message: 'Never mind that.', request: 'c'.repeat(32), 'request-session': '1' })).json() as { message: number };
     const removed = await w.postTo(`/chat/queued/${third.message}/remove`, { cookie, origin: base, accept: 'application/json' }, { csrf });
     expect(removed.status).toBe(200);
+    // The Mac app removes through the engine route: the same rule, one message at a time.
+    const fourth = await (await sendJson(cookie, { csrf, message: 'Nor that.', request: 'd'.repeat(32), 'request-session': '1' })).json() as { message: number };
+    const engineRemove = async (message: number | string) => (await w.postTo('/engine/chat/queued-remove', { cookie, origin: base, accept: 'application/json' }, { csrf, message: String(message) })).status;
+    expect(await engineRemove('not-a-number')).toBe(404);
+    expect(await engineRemove(fourth.message + 1000)).toBe(404);
+    expect(await engineRemove(fourth.message)).toBe(200);
+    expect(await engineRemove(fourth.message)).toBe(409);
+    expect(store.handle.prepare("SELECT status FROM lead_queue WHERE message = ?").get(fourth.message)).toEqual({ status: 'cancelled' });
     // The thread shows it waiting, with Remove; the removed one says it was not sent.
     const shown = await (await fetch(url('/chat?format=workspace'), { headers: { cookie } })).json() as { conversation: { messages: { blocks: unknown[] }[] } };
     expect(JSON.stringify(shown.conversation.messages)).toContain(`"messageId":${queued.message}`);
@@ -1058,7 +1066,7 @@ describe("the lead's thread (mate arc, slice 2): one ceremony, then a conversati
     expect(store.handle.prepare("SELECT status FROM lead_queue WHERE message = ?").get(queued.message)).toEqual({ status: 'answered' });
     expect(store.handle.prepare("SELECT pending, turn IS NOT NULL AS bound FROM lead_message WHERE id = ?").get(queued.message)).toEqual({ pending: 0, bound: 1 });
     const texts = store.listLeadMessages(store.getLeadThread(store.handle.prepare("SELECT thread FROM lead_queue WHERE message = ?").get(queued.message)!['thread'] as number)!.id, 20).map(one => one.text);
-    expect(texts).toEqual(['First question.', 'Second question.', '', 'Second answered.']);
+    expect(texts).toEqual(['First question.', 'Second question.', '', '', 'Second answered.']);
     // What it had already said stays above the message it then read.
     const saved = JSON.parse(String(store.handle.prepare("SELECT work FROM lead_message WHERE text = 'Second answered.'").get()!['work'])) as { parts: { kind: string; text?: string; message?: number }[] };
     expect(saved.parts).toEqual([expect.objectContaining({ kind: 'say', text: 'First answered.' }), expect.objectContaining({ kind: 'message', message: queued.message, text: 'Second question.' })]);
