@@ -77,7 +77,7 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
         }
       }
     }
-    progress({ kind: "tool", turn: turnId, step, id: progressId, label, words: callWords(call.name) });
+    progress({ kind: "tool", turn: turnId, step, id: progressId, label, words: callWords(call.name, projectName) });
     // A registered tool this request did not advertise is refused before it is read or run (the only production
     // caller of executeLeadTool): the model learns the road (find_tools, then the next step) and the reply goes on.
     const toolContext = (): LeadToolContext => ({ ...turn.context, now: clock(), step, readDecisions, readResults });

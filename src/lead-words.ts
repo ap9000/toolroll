@@ -131,11 +131,12 @@ export type LeadCallWords = { doing: string; did: string; one?: string; many?: s
 const UNKNOWN: Words = fixed("Looking into it", "Looked into it");
 const wordsFor = (tool: string): Words => Object.hasOwn(WORDS, tool) ? WORDS[tool as LeadToolName] : UNKNOWN;
 
-/** The words before a call has answered: never a subject, and a list says what it lists ("Looking through the tasks"). */
-export function callWords(tool: string): LeadCallWords {
-  const words = wordsFor(tool);
+/** The words before a call has answered; a list says what it lists ("Looking through the tasks"). `subject`: only a name
+ * the caller proved itself (the project's label), so two reads of one project are never "2 projects". */
+export function callWords(tool: string, subject?: string): LeadCallWords {
+  const words = wordsFor(tool), named = words.one === undefined ? null : plainSubject(subject);
   if (words.one !== undefined && words.count !== undefined) return { doing: `${words.doing} the ${words.many}`, did: `${words.did} the ${words.many}` };
-  return { doing: words.doing, did: words.did, ...(words.one === undefined ? {} : { one: words.one, many: words.many }) };
+  return { doing: words.doing, did: words.did, ...(words.one === undefined ? {} : { one: words.one, many: words.many }), ...(named === null ? {} : { subject: named }) };
 }
 
 /** The words once it succeeded, with what its own (checked and redacted) result named. `subject`: a name the caller
