@@ -8,13 +8,14 @@ import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { TextDecoder } from "node:util";
-import { directPlan, type DirectStep } from "./direct-progress.js";
+import { directPlan, WEB_SEARCH_TOOL_LABEL, webSearchSummary, type DirectStep } from "./direct-progress.js";
 import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider, type AcpProviderId } from "../acp-agents.js";
 import { plainAgentEnv } from "../agent-fence.js";
 import { resolveExecutable } from "../attest.js";
 import { currentBootId } from "../boot-identity.js";
 import { createContainer, currentContainment, type Container } from "../containment.js";
-import { cleanLiveText, HIDDEN_LINE, liveSecretHit } from "../live-records.js";
+import { isEgressRefusalText } from "../egress.js";
+import { cleanLiveText, HIDDEN_LINE, HIDDEN_TARGET, isWebSearchToolName, liveSecretHit } from "../live-records.js";
 import { currentMachineId } from "../machine-identity.js";
 import { parseAgyCatalog, readCapturedAgyCatalog, type AgyCatalogModel } from "../model-catalog.js";
 import { isOwnEnv } from "../names.js";
@@ -444,7 +445,7 @@ export type DirectChatThreadRow = {
 export type DirectChatStreamEvent =
   | { kind: "session_id"; sessionId: string } | { kind: "message_start" } | { kind: "text_delta"; delta: string }
   | { kind: "text_replace"; text: string } | { kind: "usage"; usage: Partial<DirectChatUsage>; cumulative?: boolean; sessionCost?: boolean }
-  | { kind: "tool"; id: string; name: string; detail: string; status: DirectChatToolStatus } | { kind: "tool_status"; id: string; status: DirectChatToolStatus }
+  | { kind: "tool"; id: string; name: string; detail: string; status: DirectChatToolStatus } | { kind: "tool_status"; id: string; status: DirectChatToolStatus; blocked?: boolean }
   | { kind: "plan"; steps: DirectStep[] } | { kind: "started" }
   | { kind: "completed" } | { kind: "failed"; message: string };
 export type DirectChatNotification = { threadId: string; turnId: string | null; event: "turn" | "change" };
@@ -452,8 +453,23 @@ export type DirectChatNotification = { threadId: string; turnId: string | null; 
 const MAX_LINE_BYTES = 8 * 1024 * 1024;
 export const sanitizeDisplay = (raw: string): string => raw.replace(/\r\n/g, "\n").split("\n").map(l => { const c = cleanLiveText(l); return liveSecretHit(c) ? HIDDEN_LINE : c; }).join("\n");
 export const sanitizeLine = (raw: string): string => { const c = cleanLiveText(raw).replace(/\s+/g, " ").trim(); return c === "" ? "" : liveSecretHit(c) ? HIDDEN_LINE : c; };
-const FRIENDLY_TOOLS: Record<string, string> = { view_file: "Read", read: "Read", read_file: "Read", list_dir: "Browse", find_by_name: "Browse", grep_search: "Search", search_web: "Search", replace_file_content: "Edit", multi_replace_file_content: "Edit", sed_file: "Edit", edit: "Edit", write_to_file: "Write", write: "Write", run_command: "Run", bash: "Run" };
-const friendlyToolName = (raw: string) => FRIENDLY_TOOLS[raw.toLowerCase()] ?? raw.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase());
+const FRIENDLY_TOOLS: Record<string, string> = { view_file: "Read", read: "Read", read_file: "Read", list_dir: "Browse", find_by_name: "Browse", grep_search: "Search", web_fetch: "WebFetch", read_url_content: "WebFetch", replace_file_content: "Edit", multi_replace_file_content: "Edit", sed_file: "Edit", edit: "Edit", write_to_file: "Write", write: "Write", run_command: "Run", bash: "Run" };
+const friendlyToolName = (raw: string) => isWebSearchToolName(raw) ? WEB_SEARCH_TOOL_LABEL : (FRIENDLY_TOOLS[raw.toLowerCase()] ?? raw.replace(/_/g, " ").replace(/\b\w/g, c => c.toUpperCase()));
+function webSearchDetail(rawQuery: unknown): string {
+  if (typeof rawQuery !== "string") return webSearchSummary("");
+  const cleaned = cleanLiveText(rawQuery).replace(/\s+/g, " ").trim();
+  if (cleaned === "") return webSearchSummary("");
+  return webSearchSummary(liveSecretHit(cleaned) ? HIDDEN_TARGET : cleaned);
+}
+function toolResultPlainText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content
+    .map(part => objOrNull(part))
+    .filter((part): part is Record<string, unknown> => part !== null && part["type"] === "text" && typeof part["text"] === "string")
+    .map(part => String(part["text"]))
+    .join("\n");
+}
 function summarizeToolInput(input: Record<string, unknown> | null | undefined, homeDir = homedir()): string {
   if (!input || typeof input !== "object") return "";
   for (const key of ["CommandLine", "command", "TargetFile", "AbsolutePath", "DirectoryPath", "SearchDirectory", "SearchPath", "Path", "file_path", "path", "Query", "Pattern", "pattern", "query", "Url", "url", "description"]) {
@@ -508,7 +524,14 @@ function parseClaudeJson(json: Record<string, unknown>): DirectChatStreamEvent[]
   if (type === "stream_event" && json["parent_tool_use_id"] == null) {
     const inner = objOrNull(json["event"]), it = typeof inner?.["type"] === "string" ? inner["type"] : "";
     if (it === "message_start") events.push({ kind: "message_start" });
-    else if (it === "content_block_start") { const b = objOrNull(inner?.["content_block"]); if (b?.["type"] === "tool_use") events.push({ kind: "tool", id: nonEmptyStr(b["id"]) ?? randomBytes(8).toString("hex"), name: typeof b["name"] === "string" ? b["name"] : "Tool", detail: "", status: "running" }); }
+    else if (it === "content_block_start") {
+      const b = objOrNull(inner?.["content_block"]);
+      if (b?.["type"] === "tool_use" || b?.["type"] === "server_tool_use") {
+        const rawName = typeof b["name"] === "string" ? b["name"] : "Tool";
+        const search = isWebSearchToolName(rawName);
+        events.push({ kind: "tool", id: nonEmptyStr(b["id"]) ?? randomBytes(8).toString("hex"), name: search ? WEB_SEARCH_TOOL_LABEL : rawName, detail: search ? webSearchDetail("") : "", status: "running" });
+      }
+    }
     else if (it === "content_block_delta") { const d = objOrNull(inner?.["delta"]), txt = nonEmptyStr(d?.["text"]); if (d?.["type"] === "text_delta" && txt) events.push({ kind: "text_delta", delta: txt }); }
     return events;
   }
@@ -519,7 +542,16 @@ function parseClaudeJson(json: Record<string, unknown>): DirectChatStreamEvent[]
       if (b["type"] === "text" && nonEmptyStr(b["text"])) textParts.push(b["text"] as string);
       if (b["type"] === "tool_use" && b["name"] === "TodoWrite" && json["parent_tool_use_id"] == null)
         events.push({ kind: "plan", steps: directPlan(objOrNull(b["input"])?.["todos"]) });
-      if (b["type"] === "tool_use") events.push({ kind: "tool", id: nonEmptyStr(b["id"]) ?? randomBytes(8).toString("hex"), name: typeof b["name"] === "string" ? b["name"] : "Tool", detail: summarizeToolInput(objOrNull(b["input"])), status: "running" });
+      if (b["type"] === "tool_use" || b["type"] === "server_tool_use") {
+        const rawName = typeof b["name"] === "string" ? b["name"] : "Tool";
+        const input = objOrNull(b["input"]);
+        const search = isWebSearchToolName(rawName);
+        events.push({ kind: "tool", id: nonEmptyStr(b["id"]) ?? randomBytes(8).toString("hex"), name: search ? WEB_SEARCH_TOOL_LABEL : rawName, detail: search ? webSearchDetail(input?.["query"]) : summarizeToolInput(input), status: "running" });
+      }
+      if (b["type"] === "web_search_tool_result") {
+        const id = nonEmptyStr(b["tool_use_id"]);
+        if (id) events.push({ kind: "tool_status", id, status: objOrNull(b["content"])?.["type"] === "web_search_tool_result_error" ? "error" : "done" });
+      }
     }
     if (textParts.length > 0) events.push({ kind: "text_replace", text: sanitizeDisplay(textParts.join("\n")) });
     const u = objOrNull(msg["usage"]);
@@ -530,7 +562,13 @@ function parseClaudeJson(json: Record<string, unknown>): DirectChatStreamEvent[]
   } else if (type === "user" && msg) {
     for (const rawBlock of Array.isArray(msg["content"]) ? msg["content"] : []) {
       const b = objOrNull(rawBlock), id = nonEmptyStr(b?.["tool_use_id"]);
-      if (b?.["type"] === "tool_result" && id) events.push({ kind: "tool_status", id, status: b["is_error"] === true ? "error" : "done" });
+      if (b?.["type"] === "tool_result" && id) {
+        const isError = b["is_error"] === true;
+        const blocked = isError && isEgressRefusalText(toolResultPlainText(b["content"]));
+        events.push({ kind: "tool_status", id, status: isError ? "error" : "done", ...(blocked ? { blocked: true } : {}) });
+      } else if (b?.["type"] === "web_search_tool_result" && id) {
+        events.push({ kind: "tool_status", id, status: objOrNull(b["content"])?.["type"] === "web_search_tool_result_error" ? "error" : "done" });
+      }
     }
   } else if (type === "result") {
     const rawUsage = objOrNull(json["usage"]), rawModelUsage = objOrNull(json["modelUsage"]);
@@ -559,12 +597,18 @@ function parseCodexJson(json: Record<string, unknown>): DirectChatStreamEvent[] 
   if ((type === "item.started" || type === "item.updated" || type === "item.completed") && item?.["type"] === "todo_list")
     events.push({ kind: "plan", steps: directPlan(item["items"], true) });
   if (type === "thread.started" && nonEmptyStr(json["thread_id"])) events.push({ kind: "session_id", sessionId: json["thread_id"] as string });
-  else if ((type === "item.completed" || type === "item.started") && item) {
+  else if ((type === "item.completed" || type === "item.started" || type === "item.updated") && item) {
     const it = typeof item["type"] === "string" ? item["type"] : "", id = nonEmptyStr(item["id"]) ?? randomBytes(8).toString("hex");
-    if (it === "agent_message" && nonEmptyStr(item["text"])) events.push({ kind: "text_replace", text: item["text"] as string });
-    else if (it === "command_execution") events.push({ kind: "tool", id, name: "Run", detail: sanitizeLine((typeof item["command"] === "string" ? item["command"] : "shell").slice(0, 120)), status: type === "item.completed" ? (typeof item["exit_code"] === "number" && item["exit_code"] !== 0 ? "error" : "done") : "running" });
-    else if (it === "file_change") { const paths = (Array.isArray(item["changes"]) ? item["changes"] : []).map(c => typeof objOrNull(c)?.["path"] === "string" ? String(objOrNull(c)!["path"]) : "").filter(Boolean).slice(0, 3).join(", "); events.push({ kind: "tool", id, name: "Edit", detail: paths ? sanitizeLine(paths) : "Updated files", status: "done" }); }
-    else if (it === "mcp_tool_call") events.push({ kind: "tool", id, name: typeof item["tool"] === "string" ? item["tool"] : "Tool", detail: sanitizeLine(typeof item["server"] === "string" ? item["server"] : ""), status: type === "item.completed" ? "done" : "running" });
+    if (it === "web_search") {
+      const query = item["query"] ?? objOrNull(item["action"])?.["query"];
+      const status: DirectChatToolStatus = type === "item.completed" ? (item["status"] === "failed" ? "error" : "done") : "running";
+      events.push({ kind: "tool", id, name: WEB_SEARCH_TOOL_LABEL, detail: webSearchDetail(query), status });
+    } else if (type !== "item.updated") {
+      if (it === "agent_message" && nonEmptyStr(item["text"])) events.push({ kind: "text_replace", text: item["text"] as string });
+      else if (it === "command_execution") events.push({ kind: "tool", id, name: "Run", detail: sanitizeLine((typeof item["command"] === "string" ? item["command"] : "shell").slice(0, 120)), status: type === "item.completed" ? (typeof item["exit_code"] === "number" && item["exit_code"] !== 0 ? "error" : "done") : "running" });
+      else if (it === "file_change") { const paths = (Array.isArray(item["changes"]) ? item["changes"] : []).map(c => typeof objOrNull(c)?.["path"] === "string" ? String(objOrNull(c)!["path"]) : "").filter(Boolean).slice(0, 3).join(", "); events.push({ kind: "tool", id, name: "Edit", detail: paths ? sanitizeLine(paths) : "Updated files", status: "done" }); }
+      else if (it === "mcp_tool_call") events.push({ kind: "tool", id, name: typeof item["tool"] === "string" ? item["tool"] : "Tool", detail: sanitizeLine(typeof item["server"] === "string" ? item["server"] : ""), status: type === "item.completed" ? "done" : "running" });
+    }
   }
   // Both harnesses normally report cumulative usage with turn.completed. Keep earlier totals when supplied too.
   const payload = type === "event_msg" ? objOrNull(json["payload"]) : json;
@@ -590,7 +634,9 @@ function parseGeminiJson(json: Record<string, unknown>): DirectChatStreamEvent[]
     if (st === "agent_response" && nonEmptyStr(step["text_delta"])) events.push({ kind: "text_delta", delta: step["text_delta"] as string });
     else if (st === "tool") {
       const ti = objOrNull(step["tool_info"]), rawName = nonEmptyStr(step["tool_name"]) ?? nonEmptyStr(ti?.["name"]) ?? "Tool";
-      events.push({ kind: "tool", id: `agy-${typeof step["step_index"] === "number" ? step["step_index"] : 0}`, name: friendlyToolName(rawName), detail: summarizeToolInput(objOrNull(ti?.["parameters"])), status: state === "DONE" ? "done" : state === "ERROR" ? "error" : "running" });
+      const params = objOrNull(ti?.["parameters"]);
+      const search = isWebSearchToolName(rawName);
+      events.push({ kind: "tool", id: `agy-${typeof step["step_index"] === "number" ? step["step_index"] : 0}`, name: search ? WEB_SEARCH_TOOL_LABEL : friendlyToolName(rawName), detail: search ? webSearchDetail(params?.["Query"] ?? params?.["query"] ?? params?.["search_query"] ?? params?.["q"]) : summarizeToolInput(params), status: state === "DONE" ? "done" : state === "ERROR" ? "error" : "running" });
     }
   } else if (event === "result" && result) {
     const stats = objOrNull(result["usage"]) ?? objOrNull(result["stats"]);
@@ -650,15 +696,17 @@ function parsePiJson(line: string): DirectChatStreamEvent[] {
       case "text_delta":
         events.push({ kind: "text_delta", delta: ev.delta });
         break;
-      case "tool_execution_start":
+      case "tool_execution_start": {
+        const search = isWebSearchToolName(ev.toolName);
         events.push({
           kind: "tool",
           id: ev.toolCallId,
-          name: friendlyToolName(ev.toolName),
-          detail: ev.detail,
+          name: search ? WEB_SEARCH_TOOL_LABEL : friendlyToolName(ev.toolName),
+          detail: search ? webSearchDetail(ev.detail) : ev.detail,
           status: "running",
         });
         break;
+      }
       case "tool_execution_end":
         if (ev.toolCallId !== "") {
           events.push({ kind: "tool_status", id: ev.toolCallId, status: ev.isError ? "error" : "done" });
@@ -708,7 +756,7 @@ export function buildProviderCommand(input: { store?: Store; provider: DirectCha
   // their shell_environment_policy stays the last word, as in a build. Its key rides the environment, never this line.
   if (provider === "codex" || provider === "openrouter") {
     const sandbox = input.fenced === true ? ["--dangerously-bypass-approvals-and-sandbox"] : sessionId ? ["-c", 'sandbox_mode="workspace-write"', "-c", 'approval_policy="never"'] : ["--sandbox", "workspace-write", "-c", 'approval_policy="never"'];
-    return ["exec", ...(sessionId ? ["resume", sessionId] : []), ...sandbox, "--json", "--skip-git-repo-check", ...(modelId ? ["-m", modelId] : []), ...(effort ? ["-c", `model_reasoning_effort="${effort}"`] : []), ...(provider === "openrouter" ? openRouterCodexArgs() : []), ...tools, "--", prompt];
+    return ["exec", ...(sessionId ? ["resume", sessionId] : []), ...sandbox, "--json", "--skip-git-repo-check", ...(modelId ? ["-m", modelId] : []), ...(effort ? ["-c", `model_reasoning_effort="${effort}"`] : []), ...(provider === "codex" ? ["-c", 'web_search="live"'] : openRouterCodexArgs()), ...tools, "--", prompt];
   }
   if (provider === "pi") {
     return ["--mode", "json", ...PI_CHAT_ISOLATION_ARGV, ...tools, "-p", prompt, ...(modelId && modelId !== "default" ? ["--model", modelId] : []), ...(effort ? ["--thinking", effort] : []), ...(sessionId ? ["--session", sessionId] : [])];

@@ -28,7 +28,9 @@ import { admitDirectChatTurn, directChatBillingOf, directChatCapArgs, directChat
 import { acpChatDefaultModel, admitAcpChat, removeAcpTurnOwned, type AcpTurnSpec } from "./acp-chat.js";
 import { admitOpenRouterChat, openRouterChatDefaultModel } from "./openrouter-chat.js";
 import { readOpenRouterKey } from "../openrouter-key.js";
-import { toolActivity, type DirectProgress } from "./direct-progress.js";
+import { egressFetchRefusalNote } from "../egress.js";
+import { isWebFetchToolName } from "../live-records.js";
+import { toolActivity, WEB_SEARCH_TOOL_LABEL, type DirectProgress } from "./direct-progress.js";
 import { livePlanLogin } from "../plan-login.js";
 import { directChatCredentialHolds, directChatCredentialOf, type DirectChatCredential, type PlanLoginProof } from "./chat-credential.js";
 import { OPENROUTER_ENV_KEY } from "../provider.js";
@@ -1316,7 +1318,7 @@ export class DirectChatHost {
             // A host notice is not a signal from the agent.
             if (ev.kind !== "tool" || ev.name !== "Note") {
               const activity = ev.kind === "usage" && progress ? progress.activity
-                : ev.kind === "tool" && ev.status === "running" ? toolActivity(ev.name)
+                : ev.kind === "tool" && (ev.status === "running" || ev.name === WEB_SEARCH_TOOL_LABEL) ? toolActivity(ev.name, sanitizeLine(ev.detail))
                 : ev.kind === "plan" ? "Updated the plan" : ev.kind.startsWith("text") ? "Wrote an update" : "Working";
               progress = { at: stamp, activity, plan: ev.kind === "plan" ? ev.steps : progress?.plan ?? [] };
             }
@@ -1347,7 +1349,22 @@ export class DirectChatHost {
             break;
           }
           case "tool": { const ex = this.qGet("SELECT ordinal FROM direct_chat_tool WHERE turn_id = ? AND id = ?", turn.id, ev.id); this.qRun("INSERT INTO direct_chat_tool (id, turn_id, ordinal, name, detail, status, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(turn_id, id) DO UPDATE SET name = excluded.name, detail = excluded.detail, status = excluded.status, updated_at = excluded.updated_at", ev.id, turn.id, typeof ex?.["ordinal"] === "number" ? ex["ordinal"] : ++ordCounter, sanitizeLine(ev.name), sanitizeLine(ev.detail), ev.status, stamp); break; }
-          case "tool_status": this.qRun("UPDATE direct_chat_tool SET status = ?, updated_at = ? WHERE turn_id = ? AND id = ?", ev.status, stamp, turn.id, ev.id); break;
+          case "tool_status": {
+            if (ev.blocked === true) {
+              const row = this.qGet("SELECT name, detail FROM direct_chat_tool WHERE turn_id = ? AND id = ?", turn.id, ev.id);
+              const name = typeof row?.["name"] === "string" ? row["name"] : "";
+              if (isWebFetchToolName(name) || name === "Fetch") {
+                const prior = typeof row?.["detail"] === "string" ? row["detail"] : "";
+                let host: string | null = null;
+                try { host = new URL(prior).hostname; } catch { host = null; }
+                const detail = sanitizeLine(prior ? `${prior} — ${egressFetchRefusalNote(host)}` : egressFetchRefusalNote(host));
+                this.qRun("UPDATE direct_chat_tool SET status = ?, detail = ?, updated_at = ? WHERE turn_id = ? AND id = ?", ev.status, detail, stamp, turn.id, ev.id);
+                break;
+              }
+            }
+            this.qRun("UPDATE direct_chat_tool SET status = ?, updated_at = ? WHERE turn_id = ? AND id = ?", ev.status, stamp, turn.id, ev.id);
+            break;
+          }
           case "completed": this.sawTerminalByTurn.add(turn.id); terminalNow = true; nextStatus = "completed"; finishedAt = stamp; this.qRun("UPDATE direct_chat_tool SET status = 'done', updated_at = ? WHERE turn_id = ? AND status = 'running'", stamp, turn.id); break;
           case "failed": this.sawTerminalByTurn.add(turn.id); terminalNow = true; nextStatus = "failed"; errorText = sanitizeDisplay(ev.message); finishedAt = stamp; break;
         }

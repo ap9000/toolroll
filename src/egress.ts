@@ -398,6 +398,35 @@ export function proxyEnv(proxy: EgressProxy, loopback: LoopbackMode): Record<str
 }
 
 /**
+ * Plain-English refusal returned by the egress proxy (HTTP and HTTPS CONNECT 403) so an agent attempting to fetch an
+ * unapproved host (such as WebFetch inside a fenced build or Direct Chat) learns why it was blocked and which project
+ * setting controls it, without widening the network allowlist.
+ */
+export function egressRefusalMessage(host: string, why: string): string {
+  const safeHost = normalizeHost(host);
+  if (why === "not an approved host") {
+    return safeHost === null
+      ? "Toolroll blocked this request because this host is not in the project's allowed network hosts. Add it in this project's Network settings to allow fetching pages from it."
+      : `Toolroll blocked this request because ${safeHost} is not in this project's allowed network hosts. To let builds or chats fetch pages from ${safeHost}, add it in the project's Network settings (or run \`toolroll project network --allow ${safeHost}\`).`;
+  }
+  const named = safeHost ?? "that host";
+  return `Toolroll blocked this request to ${named} (${why}). Check this project's Network settings if this host should be reachable.`;
+}
+
+/** Short plain-English refusal shown to a person in live/saved steps when a fenced WebFetch is blocked. */
+export function egressFetchRefusalNote(host?: string | null): string {
+  const safeHost = host == null ? null : normalizeHost(host);
+  return safeHost === null
+    ? "Blocked by this project's network settings. Allow the host in the project's Network settings to let builds fetch pages from it."
+    : `Blocked by this project's network settings (${safeHost} is not allowed). Add ${safeHost} in the project's Network settings to fetch pages from it.`;
+}
+
+/** Whether a failed WebFetch tool error text indicates a fenced egress proxy refusal (never used to echo raw text). */
+export function isEgressRefusalText(text: string): boolean {
+  return /Toolroll blocked this request|not in this project's allowed network hosts|not one of this build's approved hosts|tunneling socket could not be established.*403|ERR_PROXY_CONNECTION_FAILED|Proxy connection rejected|\b403\b.*(?:Forbidden|proxy|tunnel)|(?:proxy|tunnel).*\b403\b/i.test(text);
+}
+
+/**
  * Start one run's proxy on loopback. Only a client presenting this run's credentials is served (another run's agent
  * on the same machine can't borrow it). CONNECT goes only to port 443 and plain HTTP only to port 80, only to a host
  * the run's list admits (matched by name before it is resolved), only to public addresses (the proxy resolves the
@@ -473,14 +502,16 @@ export async function startEgressProxy(options: {
       const sameHost = hostHeader === url.host.toLowerCase() || hostHeader === url.hostname.toLowerCase() || (url.port === "" && hostHeader === `${url.hostname.toLowerCase()}:80`);
       if (url.protocol !== "http:" || url.username !== "" || url.password !== "" || !sameHost) {
         count(url.hostname, false, "not a plain web request for its own host");
-        outgoing.writeHead(403, { "content-type": "text/plain" }).end("Toolroll: this build may reach only its approved hosts.");
+        const refusal = egressRefusalMessage(url.hostname, "not a plain web request for its own host");
+        outgoing.writeHead(403, { "content-type": "text/plain; charset=utf-8", "x-toolroll-refusal": refusal.replace(/[\r\n]+/g, " ") }).end(refusal);
         return;
       }
       const reached = await admit(url.hostname, Number(url.port || 80), 80);
       if (isClosed()) { incoming.socket.destroy(); return; }
       if (!reached.ok) {
         count(url.hostname, false, reached.why);
-        outgoing.writeHead(403, { "content-type": "text/plain" }).end(`Toolroll: ${url.hostname} is not one of this build's approved hosts.`);
+        const refusal = egressRefusalMessage(url.hostname, reached.why);
+        outgoing.writeHead(403, { "content-type": "text/plain; charset=utf-8", "x-toolroll-refusal": refusal.replace(/[\r\n]+/g, " ") }).end(refusal);
         return;
       }
       const upstream = await connectUpstream(reached.addresses, upstreamPort(80), closing.signal);
@@ -512,7 +543,10 @@ export async function startEgressProxy(options: {
       if (isClosed()) { client.destroy(); return; }
       if (!reached.ok) {
         count(match?.[1] ?? String(incoming.url ?? ""), false, reached.why);
-        client.end("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n");
+        const refusal = egressRefusalMessage(match?.[1] ?? "", reached.why);
+        const body = Buffer.from(refusal, "utf8");
+        const header = refusal.replace(/[\r\n]+/g, " ");
+        client.end(`HTTP/1.1 403 Forbidden\r\nContent-Type: text/plain; charset=utf-8\r\nX-Toolroll-Refusal: ${header}\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${refusal}`);
         return;
       }
       const upstream = await connectUpstream(reached.addresses, upstreamPort(443), closing.signal);
