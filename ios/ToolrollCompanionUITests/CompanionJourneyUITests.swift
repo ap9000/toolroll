@@ -1079,8 +1079,15 @@ final class CompanionJourneyUITests: JourneyCase {
         XCTAssertTrue(field.waitForExistence(timeout: 20), "no composer")
         field.tap()
         field.typeText(text)
-        let queue = app.buttons["Queue message"].firstMatch
-        if queue.waitForExistence(timeout: 1.5) { queue.tap() } else { tap("Send") }
+        // While an answer runs the button is Queue message; it turns back into Send the moment the answer ends.
+        let queue = app.buttons["Queue message"].firstMatch, send = app.buttons["Send"].firstMatch
+        let deadline = Date().addingTimeInterval(10)
+        while Date() < deadline {
+            if queue.exists && queue.isHittable { queue.tap(); return }
+            if send.exists && send.isHittable && send.isEnabled { send.tap(); return }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        XCTFail("neither Send nor Queue message could be tapped")
     }
 
     func test90RealAgentDay() throws {
