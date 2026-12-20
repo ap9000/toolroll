@@ -374,6 +374,21 @@ export const LEAD_TOOL_INPUTS = {
     task: z.string().max(64).optional(),
     repo: repoId.optional(),
   }),
+  // Web
+  search_web: z.strictObject({
+    question: z.string().min(1).max(600),
+  }),
+  read_web_page: z.strictObject({
+    url: z.string().min(8).max(2_000),
+  }),
+  read_github: z.strictObject({
+    repo: z.string().min(3).max(201),
+    what: z.enum(["commits", "releases", "pulls", "issues", "readme", "file", "search"]),
+    query: z.string().min(1).max(256).optional(),
+    path: z.string().min(1).max(500).optional(),
+    ref: z.string().min(1).max(120).optional(),
+    page: z.int().min(1).max(10).optional(),
+  }),
 } as const;
 
 export type LeadToolName = keyof typeof LEAD_TOOL_INPUTS;
@@ -551,6 +566,10 @@ export const LEAD_TOOL_OUTPUTS = {
   ]),
   propose_roadmap_task: cardDrafted,
   report_harness_problem: z.looseObject({ recorded: z.boolean(), deduplicated: z.boolean(), hint: str, key: str }),
+  // Web
+  search_web: z.looseObject({ enabled: z.boolean(), notice: str }),
+  read_web_page: z.looseObject({ enabled: z.boolean(), notice: str }),
+  read_github: z.looseObject({ enabled: z.boolean(), notice: str }),
 } as const satisfies Record<LeadToolName, z.ZodType>;
 
 /**

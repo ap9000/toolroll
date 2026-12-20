@@ -18756,6 +18756,66 @@ export function setLeadQuickAnswers(store: Store, enabled: boolean, by: string, 
   dbRun(store.handle, `INSERT INTO lead_quick_setting (id, enabled, updated_by, updated_at) VALUES (1, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled, updated_by = excluded.updated_by, updated_at = excluded.updated_at`, enabled ? 1 : 0, by, now.toISOString());
 }
 
+/** Settings → Lead's "Search the web": stored in installation_fact, audited in action_ledger; absent or unreadable reads off. */
+export const LEAD_WEB_SEARCH_FACT = "lead-web-search";
+export const LEAD_WEB_SEARCH_ACTION = "lead web search changed";
+export type LeadWebSearchSetting = { readonly enabled: boolean; readonly updatedBy: string | null; readonly updatedAt: string | null };
+
+export function leadWebSearchSetting(store: Pick<Store, "handle">): LeadWebSearchSetting {
+  try {
+    const row = dbOne(store.handle, "SELECT value FROM installation_fact WHERE key = ?", LEAD_WEB_SEARCH_FACT);
+    if (row === undefined || typeof row["value"] !== "string") return { enabled: false, updatedBy: null, updatedAt: null };
+    const parsed: unknown = JSON.parse(row["value"]);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return { enabled: false, updatedBy: null, updatedAt: null };
+    const rec = parsed as Record<string, unknown>;
+    if (typeof rec["enabled"] !== "boolean" || typeof rec["updatedBy"] !== "string" || typeof rec["updatedAt"] !== "string") {
+      return { enabled: false, updatedBy: null, updatedAt: null };
+    }
+    return { enabled: rec["enabled"] === true, updatedBy: rec["updatedBy"], updatedAt: rec["updatedAt"] };
+  } catch {
+    return { enabled: false, updatedBy: null, updatedAt: null };
+  }
+}
+
+export function leadWebSearchOn(store: Pick<Store, "handle">): boolean {
+  return leadWebSearchSetting(store).enabled;
+}
+
+/** Turn "Search the web" on or off inside one transaction that re-checks operator standing and appends to action_ledger. */
+export function setLeadWebSearch(
+  store: Store,
+  enabled: boolean,
+  by: string,
+  now: Date,
+): { ok: true; changed: boolean; enabled: boolean } | { ok: false; reason: "not-allowed" } {
+  return store.transact(() => {
+    if (!store.isInstanceOperator(by)) return { ok: false as const, reason: "not-allowed" as const };
+    const current = leadWebSearchSetting(store);
+    const before = current.enabled;
+    if (current.updatedAt !== null && before === enabled) return { ok: true as const, changed: false, enabled };
+    const stamp = now.toISOString();
+    dbRun(
+      store.handle,
+      "INSERT OR REPLACE INTO installation_fact (key, value, created_at) VALUES (?, ?, ?)",
+      LEAD_WEB_SEARCH_FACT,
+      JSON.stringify({ enabled, updatedBy: by, updatedAt: stamp }),
+      stamp,
+    );
+    store.recordAction({
+      at: stamp,
+      actor: by,
+      repo: null,
+      taskId: null,
+      runId: null,
+      action: LEAD_WEB_SEARCH_ACTION,
+      outcome: enabled ? "on" : "off",
+      source: "policy",
+      detail: `Search the web: ${before ? "on" : "off"} → ${enabled ? "on" : "off"}`,
+    });
+    return { ok: true as const, changed: before !== enabled, enabled };
+  });
+}
+
 /** Which model answers a running reply (v158): written at admission and when a quick step hands over to the main model.
  * Only the turn's own running generation may write it. */
 export function setLeadTurnRoute(store: Store, turn: number, generation: number, route: LeadRoute): boolean {
