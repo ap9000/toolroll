@@ -1021,7 +1021,23 @@ export const CHAT_ACTION_PARITY: Record<
     support: "direct",
     how: "Batch-drafts standard Task confirmation cards from a verified Scout Report's follow-up recommendations through the shared door.",
     gap: null,
-  },  shared_browser: {
+  },
+  search_web: {
+    support: "direct",
+    how: "Searches the web through the signed-in Claude or Codex on this computer when Search the web is on in Lead settings, and answers with its sources.",
+    gap: "Live channel delivery is unverified.",
+  },
+  read_web_page: {
+    support: "direct",
+    how: "Reads one public https page as plain text when Search the web is on in Lead settings.",
+    gap: "Live channel delivery is unverified.",
+  },
+  read_github: {
+    support: "direct",
+    how: "Reads a public GitHub repository (commits, releases, issues, pull requests, files, search) when Search the web is on in Lead settings.",
+    gap: "Live channel delivery is unverified.",
+  },
+  shared_browser: {
     support: "missing",
     how: "Refused on the phone by design: the Shared Browser is driven only from the person's own conversation in the console on this computer; a phone turn has no browser to drive, so the tool answers in words and nothing opens.",
     gap: "No phone path by design: open the Shared Browser from the Mac app (⌘⇧B) or the console on this computer, and sign in there when it asks for a takeover.",

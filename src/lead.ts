@@ -944,6 +944,8 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
           ? { project: thread.scope.key }
           : null;
   let activeController: AbortController | null = null;
+  /** Stop also ends a tool still running for this turn (a web search, a page read). */
+  const turnStop = new AbortController();
   const joinMeta: RunningTurnJoinMeta = {
     turnId,
     generation: started.generation,
@@ -959,8 +961,10 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     channel: input.channel ?? "console",
     automatic: input.automatic === true,
     context: effectiveQueueContext,
-    abort: () => { activeController?.abort(); },
+    abort: () => { activeController?.abort(); turnStop.abort(); },
   };
+  /** Waiting messages this turn took and has not yet put to the model. */
+  const pendingJoinedToSend: JoinedQueueMessage[] = [];
   if (!sharedThread) registerRunningLeadTurn(joinMeta);
   // Defer telemetry until the reply promise and its callers have settled, including quick-to-main handoffs.
   const pendingLedger: LeadStepInput[] = [];
@@ -1064,7 +1068,6 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   };
   let hasJoinedMessage = false;
   const joinedPhoneMessages: number[] = [];
-  const pendingJoinedToSend: JoinedQueueMessage[] = [];
   // The channel lookup can await external state. Re-read all local authority
   // AFTER it resolves, immediately before sending context or using a tool.
   const guard = (channel: { ok: true } | { ok: false; reason: LeadChannelProblem } | typeof LATE): LeadTurnOutcome | null => {
@@ -1088,7 +1091,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   const operatorMessages: string[] = message === LEAD_FOLLOW_MESSAGE ? [] : [message];
   const dispatchTurn: Parameters<typeof createLeadDispatcher<LeadTurnOutcome>>[0] = {
     turn: turnId, thread: thread.id, view, clock, progress, watched: input.onProgress !== undefined,
-    recheck: async () => guard(await revalidated()),
+    recheck: async () => guard(await revalidated()), signal: turnStop.signal,
     context: {
       store, who, draft, selectEvidence, ask, findTools, thread: thread.id, turn: turnId,
       ...(input.replyImage === undefined ? {} : { replyImage: input.replyImage }),
@@ -1720,7 +1723,8 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   return { ok: true, turn: turnId, reply, activity, proposals, steps, stoppedAtCap, settledMicrousd: settled };
   } finally {
     if (!sharedThread) unregisterRunningLeadTurn(turnId, started.generation);
-    requeueUnsentJoinedMessages(store, turnId);
+    // Only a message taken and never sent needs a write here: an ordinary answer never waits on a busy database to end.
+    if (pendingJoinedToSend.length > 0) requeueUnsentJoinedMessages(store, turnId);
     await closeLiveSubSession();
     flushStepLedger();
   }

@@ -16,6 +16,7 @@ import { executeLocalInstantProposal } from "./lead-doors.js";
 import { teamRoomOf } from "./lead-people.js";
 import { leadToolFailureReason, leadToolLabel, type LeadLiveTool, type LeadProgress, type LeadToolOutcome } from "./lead-progress.js";
 import { executeLeadTool, projectLabelForLead, repoPathOf, sharedBrowserInputOf, startInputOf, toolResultBytes, type LeadToolContext, type LeadToolResult, type LeadViewContext } from "./lead-tools.js";
+import { isLeadWebTool, runLeadWebTool } from "./lead-web.js";
 import { answeredWords, callWords } from "./lead-words.js";
 import { envValue } from "./names.js";
 
@@ -38,8 +39,10 @@ type LeadDispatchTurn<Ended> = {
   /** Someone is watching: the labels of finished calls are kept for the saved activity. */
   watched: boolean;
   recheck: () => Promise<Ended | null>;
+  /** Ends with the turn when its person stops it. */
+  signal?: AbortSignal;
   /** Everything a tool may use that holds for the whole turn. */
-  context: Omit<LeadToolContext, "now" | "step" | "readDecisions" | "readResults" | "startPrepared" | "sharedBrowserResult" | "pluginInstallAction" | "pluginInstallError">;
+  context: Omit<LeadToolContext, "now" | "step" | "readDecisions" | "readResults" | "startPrepared" | "sharedBrowserResult" | "webResult" | "pluginInstallAction" | "pluginInstallError">;
   instantLocal?: { authority: Authority; evidenceRoot?: string; chatProvider?: TeamChatProviderResolver };
 };
 
@@ -131,9 +134,16 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
         if (changed !== null) return { ended: changed };
       }
     }
+    // The web and public GitHub: read outside the engine's own database, then the person's standing is proved again.
+    let webResult: LeadToolResult | undefined;
+    if (advertised.has(call.name) && isLeadWebTool(call.name)) {
+      webResult = await runLeadWebTool(toolContext(), call.name, call.args, turn.signal === undefined ? {} : { signal: turn.signal });
+      const changed = await turn.recheck();
+      if (changed !== null) return { ended: changed };
+    }
     const outcome = !advertised.has(call.name)
       ? { ok: false as const, message: `${call.name} isn't available in this step. Call find_tools with what you want to do; tools it finds can be called from your next step.` }
-      : executeLeadTool({ ...toolContext(), ...(pluginInstallAction ? { pluginInstallAction } : {}), ...(pluginInstallError ? { pluginInstallError } : {}), ...(startPrepared === undefined ? {} : { startPrepared }), ...(sharedBrowserResult === undefined ? {} : { sharedBrowserResult }) }, call.name, call.args, view);
+      : executeLeadTool({ ...toolContext(), ...(pluginInstallAction ? { pluginInstallAction } : {}), ...(pluginInstallError ? { pluginInstallError } : {}), ...(startPrepared === undefined ? {} : { startPrepared }), ...(sharedBrowserResult === undefined ? {} : { sharedBrowserResult }), ...(webResult === undefined ? {} : { webResult }) }, call.name, call.args, view);
     let toolPayload: unknown = outcome.ok ? outcome.body : { ok: false, message: outcome.message };
     if (
       outcome.ok
