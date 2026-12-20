@@ -960,6 +960,24 @@ export type BrowserDirectChatModelItem = {
   defaultEffort: string | null;
 };
 
+export type BrowserSessionViewPendingPrompt = {
+  kind: "permission" | "question" | "trust" | "menu";
+  answerIn: "terminal" | "either";
+  message: string;
+  toolUseId?: string;
+};
+
+export type BrowserSessionViewState = {
+  views: ("chat" | "terminal")[];
+  driver: "chat" | "terminal";
+  open: boolean;
+  terminalId: string | null;
+  terminalUnavailableReason: string | null;
+  switchingToTerminal?: boolean;
+  switchingReason?: string | null;
+  pendingPrompt?: BrowserSessionViewPendingPrompt | null;
+};
+
 export type BrowserDirectChatsListView = {
   kind: "direct-chats-list";
   problem: string | null;
@@ -968,7 +986,7 @@ export type BrowserDirectChatsListView = {
   agents?: BrowserDirectChatAgent[];
   requestId?: string;
   /** `providerLabel`: the server's name for the chat's agent (a Gemini chat is Gemini whichever way it runs). */
-  threads: { id: string; title: string; project: string; provider: string; providerLabel?: string; running: boolean; statusLabel: string | null; changedFilesCount: number }[];
+  threads: { id: string; title: string; project: string; provider: string; providerLabel?: string; running: boolean; statusLabel: string | null; changedFilesCount: number; sessionView?: BrowserSessionViewState | null }[];
 };
 
 export type BrowserDirectChatArtifact = {
@@ -1012,6 +1030,7 @@ export type BrowserDirectChatDetailView = {
   attachments?: BrowserDirectChatArtifact[];
   queuedSwitch?: { provider: string; pickerProvider?: string; providerLabel: string; modelId: string; effort: string | null; held?: string | null } | null;
   queuedFollowUp?: { requestId?: string; prompt: string; queuedAt: string; held?: string | null; removeAction?: string | null } | null;
+  sessionView?: BrowserSessionViewState | null;
   running: boolean;
   isLegacy: boolean;
   turns: {

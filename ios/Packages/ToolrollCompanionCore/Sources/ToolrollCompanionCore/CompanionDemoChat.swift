@@ -567,3 +567,289 @@ extension DemoCompanionSource {
         return stream
     }
 }
+
+/// Built-in demo Direct Chats supporting Chat ⇄ Terminal switching on the same session (zero network).
+public actor DemoDirectChatBook {
+    public static let shared = DemoDirectChatBook()
+
+    public static let claudeThreadID = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4"
+    public static let codexThreadID = "c1d2e3f4a5b6c1d2e3f4a5b6c1d2e3f4"
+    public static let claudeTerminalID = "b1b2c3d4e5f6b1b2c3d4e5f6b1b2c3d4"
+
+    private struct ThreadState {
+        var id: String
+        var agent: String
+        var title: String
+        var project: String
+        var changed: Int
+        var turns: [DirectTurn]
+        var running: Bool = false
+        var waiting: String? = nil
+        var sessionView: SessionView
+        var revision: Int = 1
+        var terminalTurnSeq: Int = 0
+    }
+
+    private var threads: [String: ThreadState]
+    private var order: [String]
+
+    public init() {
+        let claude = ThreadState(
+            id: Self.claudeThreadID,
+            agent: "Claude",
+            title: "Check the discount helper",
+            project: "Shop",
+            changed: 1,
+            turns: [
+                DirectTurn(
+                    id: 1,
+                    agent: "Claude",
+                    prompt: "Check the discount helper",
+                    reply: "Chat answer: priceWithDiscount lives in src/price.js.",
+                    status: "completed"
+                )
+            ],
+            sessionView: SessionView(
+                views: ["chat", "terminal"],
+                driver: "chat",
+                open: false,
+                terminalId: nil,
+                terminalUnavailableReason: nil
+            )
+        )
+        let codex = ThreadState(
+            id: Self.codexThreadID,
+            agent: "Codex",
+            title: "Summarize the readme",
+            project: "Shop",
+            changed: 0,
+            turns: [
+                DirectTurn(
+                    id: 1,
+                    agent: "Codex",
+                    prompt: "Summarize the readme",
+                    reply: "README describes the Shop pricing helpers.",
+                    status: "completed"
+                )
+            ],
+            sessionView: SessionView(
+                views: ["chat"],
+                driver: "chat",
+                open: false,
+                terminalId: nil,
+                terminalUnavailableReason: "Live terminal view isn't available for Codex chats yet."
+            )
+        )
+        self.threads = [claude.id: claude, codex.id: codex]
+        self.order = [claude.id, codex.id]
+    }
+
+    public func list() -> [DirectChatSummary] {
+        order.compactMap { id in threads[id].map(summary(for:)) }
+    }
+
+    public func read(_ id: String, version: String?) throws -> DirectRead {
+        guard let st = threads[id] else {
+            throw CompanionRPCError(code: CompanionRPCError.notFound, message: "That chat isn't available.")
+        }
+        let tag = "demo-v\(st.revision)"
+        if let version, version == tag { return .unchanged }
+        let snap = DirectSnapshot(
+            chat: summary(for: st),
+            version: tag,
+            running: st.running,
+            stopping: false,
+            activity: st.sessionView.pendingPrompt?.chatHeadline(agentName: st.agent),
+            waitingOrigin: st.waiting == nil ? nil : "This iPhone",
+            waiting: st.waiting,
+            held: false,
+            holdReason: nil,
+            earlier: false,
+            turns: st.turns,
+            sessionView: st.sessionView
+        )
+        return .changed(snap)
+    }
+
+    public func send(_ id: String, message: String) throws -> String {
+        guard var st = threads[id] else {
+            throw CompanionRPCError(code: CompanionRPCError.notFound, message: "That chat isn't available.")
+        }
+        let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw CompanionRPCError(code: ChatErrorCode.emptyMessage, message: "Write a message first.")
+        }
+        if st.running || st.sessionView.pendingPrompt != nil {
+            st.waiting = trimmed
+            st.revision += 1
+            threads[id] = st
+            return id
+        }
+        let nextId = (st.turns.last?.id ?? 0) + 1
+        st.turns.append(DirectTurn(
+            id: nextId,
+            agent: st.agent,
+            prompt: trimmed,
+            reply: "Chat reply: \(trimmed)",
+            status: "completed"
+        ))
+        st.revision += 1
+        threads[id] = st
+        return id
+    }
+
+    public func openTerminal(_ id: String) throws -> DirectTerminalStartResult {
+        guard var st = threads[id] else {
+            throw CompanionRPCError(code: CompanionRPCError.notFound, message: "That chat isn't available.")
+        }
+        guard st.sessionView.offersTerminal else {
+            throw CompanionRPCError(code: "not_found", message: st.sessionView.unavailableHelpText ?? SessionViewWords.defaultUnavailableReason)
+        }
+        if st.running {
+            return DirectTerminalStartResult(
+                ok: false,
+                waiting: true,
+                error: SessionViewWords.waitingToSwitchLabel,
+                sessionView: st.sessionView
+            )
+        }
+        let alreadyOpen = st.sessionView.open
+        st.sessionView = SessionView(
+            views: ["chat", "terminal"],
+            driver: "terminal",
+            open: true,
+            terminalId: Self.claudeTerminalID,
+            terminalUnavailableReason: nil,
+            pendingPrompt: st.sessionView.pendingPrompt
+        )
+        st.revision += 1
+        threads[id] = st
+        return DirectTerminalStartResult(
+            ok: true,
+            terminalId: Self.claudeTerminalID,
+            threadId: id,
+            alreadyOpen: alreadyOpen,
+            sessionView: st.sessionView
+        )
+    }
+
+    public func closeTerminal(_ id: String) throws -> DirectTerminalCloseResult {
+        guard var st = threads[id] else {
+            throw CompanionRPCError(code: CompanionRPCError.notFound, message: "That chat isn't available.")
+        }
+        let wasOpen = st.sessionView.open
+        st.waiting = nil
+        st.sessionView = SessionView(
+            views: ["chat", "terminal"],
+            driver: "chat",
+            open: false,
+            terminalId: nil,
+            terminalUnavailableReason: nil,
+            pendingPrompt: nil
+        )
+        st.revision += 1
+        threads[id] = st
+        return DirectTerminalCloseResult(ok: true, closed: wasOpen, sessionView: st.sessionView)
+    }
+
+    public func recordTerminalLine(threadId: String, line: String) -> String {
+        guard var st = threads[threadId] else { return "" }
+        let clean = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        if st.sessionView.pendingPrompt != nil {
+            if clean == "1" || clean.lowercased() == "y" {
+                st.sessionView = SessionView(
+                    views: ["chat", "terminal"],
+                    driver: "terminal",
+                    open: true,
+                    terminalId: Self.claudeTerminalID,
+                    terminalUnavailableReason: nil,
+                    pendingPrompt: nil
+                )
+                if let waitingPrompt = st.waiting {
+                    st.waiting = nil
+                    let nextId = (st.turns.last?.id ?? 0) + 1
+                    st.terminalTurnSeq += 1
+                    st.turns.append(DirectTurn(
+                        id: nextId,
+                        agent: st.agent,
+                        prompt: waitingPrompt,
+                        reply: "Echo(\(st.terminalTurnSeq)): \(waitingPrompt)",
+                        status: "completed"
+                    ))
+                }
+                st.revision += 1
+                threads[threadId] = st
+                return "\r\nAllowed once.\r\n❯ "
+            }
+            return ""
+        }
+        guard !clean.isEmpty else { return "\r\n❯ " }
+        if clean.lowercased() == "ask permission" {
+            st.sessionView = SessionView(
+                views: ["chat", "terminal"],
+                driver: "terminal",
+                open: true,
+                terminalId: Self.claudeTerminalID,
+                terminalUnavailableReason: nil,
+                pendingPrompt: SessionViewPendingPrompt(
+                    kind: "permission",
+                    answerIn: "terminal",
+                    message: "Answer this in the terminal"
+                )
+            )
+            st.revision += 1
+            threads[threadId] = st
+            return "\r\nPermission required\r\nDo you want to proceed?\r\n❯ 1. Yes, allow once\r\n  2. No, deny\r\n"
+        }
+        st.terminalTurnSeq += 1
+        let reply = "Echo(\(st.terminalTurnSeq)): \(clean)"
+        let nextId = (st.turns.last?.id ?? 0) + 1
+        st.turns.append(DirectTurn(
+            id: nextId,
+            agent: st.agent,
+            prompt: clean,
+            reply: reply,
+            status: "completed"
+        ))
+        st.revision += 1
+        threads[threadId] = st
+        return "\r\n\(reply)\r\n❯ "
+    }
+
+    public func setDemoPendingPrompt(threadId: String, active: Bool) {
+        guard var st = threads[threadId] else { return }
+        st.sessionView = SessionView(
+            views: ["chat", "terminal"],
+            driver: active ? "terminal" : (st.sessionView.open ? "terminal" : "chat"),
+            open: active ? true : st.sessionView.open,
+            terminalId: (active || st.sessionView.open) ? Self.claudeTerminalID : nil,
+            terminalUnavailableReason: nil,
+            pendingPrompt: active
+                ? SessionViewPendingPrompt(kind: "permission", answerIn: "terminal", message: "Answer this in the terminal")
+                : nil
+        )
+        st.revision += 1
+        threads[threadId] = st
+    }
+
+    private func summary(for st: ThreadState) -> DirectChatSummary {
+        let live: ThreadLive
+        if let prompt = st.sessionView.pendingPrompt {
+            live = ThreadLive(state: "asking", activity: prompt.chatHeadline(agentName: st.agent))
+        } else if st.running {
+            live = ThreadLive(state: "running", activity: "Working")
+        } else {
+            live = ThreadLive(state: "completed")
+        }
+        return DirectChatSummary(
+            id: st.id,
+            agent: st.agent,
+            title: st.title,
+            project: st.project,
+            changed: st.changed,
+            readOnly: false,
+            live: live,
+            sessionView: st.sessionView
+        )
+    }
+}

@@ -151,6 +151,9 @@ public protocol CompanionDataSource: Sendable {
     func directStart(card: Int, stamp: String, key: String) async throws -> String
     func directSend(_ id: String, message: String, key: String) async throws -> String
     func directStop(_ id: String) async throws
+    func directTerminalChallenge(_ id: String) async throws -> PhoneTerminalReview
+    func directTerminalCommit(review: PhoneTerminalReview, assertion: WebAuthnAssertion, wait: Bool) async throws -> DirectTerminalStartResult
+    func directTerminalClose(_ id: String) async throws -> DirectTerminalCloseResult
     func confirmChatCard(_ request: ChatCardActRequest) async throws -> ChatCardConfirmResult
     /// `chat.card.dismiss`: dismisses a lead card.
     func dismissChatCard(_ request: ChatCardActRequest) async throws -> ChatCardDismissResult
@@ -1640,6 +1643,24 @@ public struct DemoCompanionSource: CompanionDataSource {
     public func taskResultImage(task: String, run: Int, artifact: Int) async throws -> Data {
         try await Task.sleep(for: latency)
         return try CompanionDemoResult.image(artifact: artifact)
+    }
+
+    public func directList() async throws -> [DirectChatSummary] {
+        await DemoDirectChatBook.shared.list()
+    }
+
+    public func directRead(_ id: String, version: String?) async throws -> DirectRead {
+        try await DemoDirectChatBook.shared.read(id, version: version)
+    }
+
+    public func directSend(_ id: String, message: String, key: String) async throws -> String {
+        try await DemoDirectChatBook.shared.send(id, message: message)
+    }
+
+    public func directStop(_ id: String) async throws {}
+
+    public func directTerminalClose(_ id: String) async throws -> DirectTerminalCloseResult {
+        try await DemoDirectChatBook.shared.closeTerminal(id)
     }
 }
 

@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { fakePid } from "../../test/fake-pid.js";
-import { enrollAndUnlock, simulatedPasskey } from "../../test/webauthn-test-support.js";
+import { assertionPayload, enrollAndUnlock, simulatedPasskey } from "../../test/webauthn-test-support.js";
 import { PersonalQueue } from "../lead-queue.js";
 import { createCompanionChat } from "./chat.js";
 import { withActor } from "../actor.js";
@@ -17,7 +17,9 @@ import { addApprover } from "../scope.js";
 import { openStore, type Store } from "../store.js";
 import { createCompanionActions } from "./actions.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
-import { createCompanionDirectChat, directThreadRoom, type CompanionDirectChat } from "./direct-chat.js";
+import { createCompanionDirectChat, directThreadRoom, type CompanionDirectChat, type CompanionDirectChatSessionViews } from "./direct-chat.js";
+import { TerminalRefusal } from "./terminal-access.js";
+import type { SessionViewState } from "../contracts/session-view.js";
 import { clearPasskeyLeases, setPasskeyApprovalWindowMinutes } from "./passkey-gate.js";
 import type { CompanionReadRuntime } from "./reads.js";
 import { activatePendingDevice, getDeviceIdempotency, loadOrCreateCompanionHostKeys, revokePairedDeviceRecord, savePendingDevice } from "./store.js";
@@ -537,4 +539,217 @@ test("only an agent signal advances a receipt, and only its own turn can finish 
   revokePairedDeviceRecord(store.handle, phone.deviceId, now);
   expect(room.valid()).toBe(false);
   expect(room.fingerprint()).toBeNull();
+});
+
+test("sessionView surfaces pendingPrompt, waiting messages, grant gating, and passkey-verified terminal start/close", async () => {
+  const passkey = simulatedPasskey();
+  const userHandle = derivePasskeyUserHandle(phone.workspaceId, "alex");
+  const sign = (challenge: string) => assertionPayload(passkey, challenge, userHandle);
+  const actions = createCompanionActions({ runtime: runtime() as CompanionReadRuntime, workspaceLabel: () => "Shop" });
+  await enrollAndUnlock(actions, phone, passkey, userHandle);
+  const { threadId } = await call("start", draft("Inspect the checkout module"));
+  const tid = String(threadId);
+  const terminalId = "b".repeat(32);
+
+  let svState: SessionViewState = {
+    views: ["chat", "terminal"],
+    driver: "chat",
+    open: false,
+    terminalId: null,
+    terminalUnavailableReason: null,
+  };
+  let grantLevel: "off" | "watch" | "control" = "control";
+  let mayStart = true;
+  let openShouldWait = false;
+  let openCalls = 0;
+  let closeCalls = 0;
+
+  const sessionViews: CompanionDirectChatSessionViews = {
+    describe: (_owner, id) => (id === tid ? svState : null),
+    openTerminal: async ({ threadId: reqThread, admit, waitForTurn }) => {
+      const denied = admit();
+      if (denied) return { ok: false, status: 403, error: denied };
+      if (openShouldWait && !waitForTurn) {
+        return { ok: false, status: 409, waiting: true, error: "Waiting for the current reply to finish before opening the terminal." };
+      }
+      openCalls += 1;
+      svState = { views: ["chat", "terminal"], driver: "terminal", open: true, terminalId, terminalUnavailableReason: null };
+      return { ok: true, terminalId, threadId: reqThread, alreadyOpen: false, state: svState };
+    },
+    closeTerminal: async () => {
+      closeCalls += 1;
+      svState = { views: ["chat", "terminal"], driver: "chat", open: false, terminalId: null, terminalUnavailableReason: null };
+      return { ok: true, closed: true };
+    },
+  };
+  const fakeAccess = {
+    read: (_p: PairedDevicePrincipal, route: string | null, id: string) => {
+      if (grantLevel === "off" || route === "https://wrong.relay") throw new TerminalRefusal("not_found");
+      return {
+        repo, id, name: "shop", principal: "p".repeat(64), generation: who.generation,
+        level: grantLevel, relay: null, approvedRelay: null, inherited: false, revision: 1, mayStart,
+      };
+    },
+    policy: () => "policy-1",
+  };
+  const dual = createCompanionDirectChat({
+    runtime: runtime(), host, onMutated: () => {}, sessionViews, terminalAccess: fakeAccess, workspaceLabel: () => "Studio",
+  });
+
+  // 1. Grant gating: off hides terminal even when open; watch allows viewing when open, not starting when closed.
+  grantLevel = "off";
+  const readOff = await dual.call(phone, "chat.direct.read", { threadId: tid });
+  expect(readOff).toMatchObject({ sessionView: { views: ["chat"], open: false, terminalId: null } });
+  await expect(dual.call(phone, "chat.direct.terminal.challenge", { threadId: tid })).rejects.toMatchObject({ code: "not_found" });
+
+  grantLevel = "watch";
+  const readWatchClosed = await dual.call(phone, "chat.direct.read", { threadId: tid });
+  expect(readWatchClosed).toMatchObject({ sessionView: { views: ["chat"], open: false } });
+  await expect(dual.call(phone, "chat.direct.terminal.challenge", { threadId: tid })).rejects.toMatchObject({ code: "not_found" });
+
+  svState = { views: ["chat", "terminal"], driver: "terminal", open: true, terminalId, terminalUnavailableReason: null };
+  const readWatchOpen = await dual.call(phone, "chat.direct.read", { threadId: tid });
+  expect(readWatchOpen).toMatchObject({ sessionView: { views: ["chat", "terminal"], open: true, terminalId } });
+  await expect(dual.call(phone, "chat.direct.terminal.close", { threadId: tid })).rejects.toMatchObject({ code: "not_found" });
+
+  // 2. pendingPrompt surfaces as "asking" in both list and read and invalidates ETag immediately.
+  svState = {
+    views: ["chat", "terminal"],
+    driver: "terminal",
+    open: true,
+    terminalId,
+    terminalUnavailableReason: null,
+    pendingPrompt: { kind: "permission", answerIn: "terminal", message: "Answer this in the terminal" },
+  };
+  const listed = await dual.call(phone, "chat.direct.list", {});
+  expect(listed).toMatchObject({
+    chats: [{ id: tid, live: { state: "asking", activity: "Codex is asking for permission" }, sessionView: { pendingPrompt: { kind: "permission" } } }],
+  });
+  const readAsking = await dual.call(phone, "chat.direct.read", { threadId: tid, version: String(readWatchOpen["version"]) });
+  expect(readAsking).toMatchObject({
+    chat: { live: { state: "asking", activity: "Codex is asking for permission" } },
+    sessionView: { pendingPrompt: { kind: "permission", answerIn: "terminal" } },
+  });
+  const room = directThreadRoom(runtime(), phone, (_o, id) => (id === tid ? svState : null))!;
+  const askingFp = room.fingerprint();
+  svState = { views: ["chat", "terminal"], driver: "chat", open: false, terminalId: null, terminalUnavailableReason: null };
+  expect(room.fingerprint()).not.toBe(askingFp);
+
+  // 3. Control grant + passkey challenge/commit starts the chat's terminal; bad proofs and lock() fail closed.
+  grantLevel = "control";
+  mayStart = false;
+  await expect(dual.call(phone, "chat.direct.terminal.challenge", { threadId: tid })).rejects.toMatchObject({ code: "local_confirmation" });
+  mayStart = true;
+
+  // Wrong relay route refused.
+  await expect(dual.call(phone, "chat.direct.terminal.challenge", { threadId: tid }, "https://wrong.relay")).rejects.toMatchObject({ code: "not_found" });
+
+  // Lock invalidates pending challenge before commit.
+  const lockedChallenge = await dual.call(phone, "chat.direct.terminal.challenge", { threadId: tid }) as {
+    challenge: string; binding: { operation: string; scopeDigest: string };
+  };
+  dual.lock(phone.deviceId);
+  await expect(dual.call(phone, "chat.direct.terminal.commit", {
+    operation: lockedChallenge.binding.operation,
+    scopeDigest: lockedChallenge.binding.scopeDigest,
+    challenge: lockedChallenge.challenge,
+    assertion: sign(lockedChallenge.challenge),
+  })).rejects.toMatchObject({ code: "control_changed" });
+  expect(openCalls).toBe(0);
+
+  // Waiting-for-reply returns waiting: true without opening.
+  openShouldWait = true;
+  const waitChallenge = await dual.call(phone, "chat.direct.terminal.challenge", { threadId: tid }) as {
+    challenge: string; binding: { operation: string; scopeDigest: string };
+  };
+  const waitRes = await dual.call(phone, "chat.direct.terminal.commit", {
+    operation: waitChallenge.binding.operation,
+    scopeDigest: waitChallenge.binding.scopeDigest,
+    challenge: waitChallenge.challenge,
+    assertion: sign(waitChallenge.challenge),
+  });
+  expect(waitRes).toMatchObject({ ok: false, waiting: true });
+  expect(openCalls).toBe(0);
+
+  // Replay of consumed challenge is refused.
+  await expect(dual.call(phone, "chat.direct.terminal.commit", {
+    operation: waitChallenge.binding.operation,
+    scopeDigest: waitChallenge.binding.scopeDigest,
+    challenge: waitChallenge.challenge,
+    assertion: sign(waitChallenge.challenge),
+  })).rejects.toMatchObject({ code: "control_changed" });
+
+  // Valid passkey assertion opens the terminal; explicit close ends it.
+  openShouldWait = false;
+  const startChallenge = await dual.call(phone, "chat.direct.terminal.challenge", { threadId: tid }) as {
+    challenge: string; binding: { operation: string; scopeDigest: string };
+  };
+  // Tampered scopeDigest fails closed.
+  await expect(dual.call(phone, "chat.direct.terminal.commit", {
+    operation: startChallenge.binding.operation,
+    scopeDigest: "0".repeat(64),
+    challenge: startChallenge.challenge,
+    assertion: sign(startChallenge.challenge),
+  })).rejects.toMatchObject({ code: "control_changed" });
+  // Bad passkey signature fails closed.
+  await expect(dual.call(phone, "chat.direct.terminal.commit", {
+    operation: startChallenge.binding.operation,
+    scopeDigest: startChallenge.binding.scopeDigest,
+    challenge: startChallenge.challenge,
+    assertion: { ...sign(startChallenge.challenge), signature: "AAAA" },
+  })).rejects.toMatchObject({ code: "passkey_failed" });
+  // Fresh challenge with valid signature succeeds.
+  const okChallenge = await dual.call(phone, "chat.direct.terminal.challenge", { threadId: tid }) as {
+    challenge: string; binding: { operation: string; scopeDigest: string };
+  };
+  const started = await dual.call(phone, "chat.direct.terminal.commit", {
+    operation: okChallenge.binding.operation,
+    scopeDigest: okChallenge.binding.scopeDigest,
+    challenge: okChallenge.challenge,
+    assertion: sign(okChallenge.challenge),
+  });
+  expect(started).toMatchObject({ ok: true, terminalId, threadId: tid, sessionView: { open: true, terminalId } });
+  expect(openCalls).toBe(1);
+
+  // Explicit close ends the terminal.
+  const closed = await dual.call(phone, "chat.direct.terminal.close", { threadId: tid });
+  expect(closed).toMatchObject({ ok: true, closed: true, sessionView: { open: false, driver: "chat" } });
+  expect(closeCalls).toBe(1);
+});
+
+test("messages queued while the terminal is busy show as waiting on chat.direct.read until injected", async () => {
+  await unlock();
+  const { threadId } = await call("start", draft("Start work"));
+  const tid = String(threadId);
+  const terminalId = "c".repeat(32);
+  let svState: SessionViewState = { views: ["chat", "terminal"], driver: "terminal", open: true, terminalId, terminalUnavailableReason: null };
+  const fakeAccess = {
+    read: (_p: PairedDevicePrincipal, _route: string | null, id: string) => ({
+      repo, id, name: "shop", principal: "p".repeat(64), generation: who.generation,
+      level: "control" as const, relay: null, approvedRelay: null, inherited: false, revision: 1, mayStart: true,
+    }),
+    policy: () => "policy-1",
+  };
+  const sessionViews: CompanionDirectChatSessionViews = {
+    describe: (_o, id) => (id === tid ? svState : null),
+    openTerminal: async () => ({ ok: true, terminalId, threadId: tid, alreadyOpen: true, state: svState }),
+    closeTerminal: async () => ({ ok: true, closed: true }),
+  };
+  host.setSessionViewHook({
+    isTerminalDriving: id => id === tid,
+    sendMessage: async ({ requestId, prompt }) => ({
+      ok: true,
+      queued: true,
+      queuedFollowUp: { owner: "alex", requestId, prompt, queuedAt: now.toISOString() },
+    }),
+  });
+  const dual = createCompanionDirectChat({ runtime: runtime(), host, onMutated: () => {}, sessionViews, terminalAccess: fakeAccess });
+  await dual.call(phone, "chat.direct.send", { threadId: tid, message: "Also check rounding", idempotencyKey: key(99) });
+  const waitingRead = await dual.call(phone, "chat.direct.read", { threadId: tid });
+  expect(waitingRead).toMatchObject({ waiting: "Also check rounding", held: false, running: true });
+
+  // Once the terminal injects the message as a turn, waiting clears automatically.
+  svState = { views: ["chat", "terminal"], driver: "chat", open: false, terminalId: null, terminalUnavailableReason: null };
+  const clearedRead = await dual.call(phone, "chat.direct.read", { threadId: tid, version: String(waitingRead["version"]) });
+  expect(clearedRead).toMatchObject({ waiting: null });
 });

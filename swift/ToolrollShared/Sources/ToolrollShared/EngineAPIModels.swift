@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "430585e22a4fd65b770a021955b761017c055d2081d68579989e40f596b2d0ca"
+    public static let engineContractDigest = "ede025fd984c98c0fd0ec7528aec97bb09dd301cb642bab1357044543413706c"
     public static let engineAPIVersion = 1
 }
 
@@ -2728,8 +2728,9 @@ public struct TerminalSummary: Codable, Equatable, Sendable, Identifiable {
     public let cleanup: String?
     public let task: String?
     public let run: Int?
+    public let threadId: String?
 
-    public init(id: String, repo: String, project: String, program: String, branch: String, startedAt: String, endedAt: String? = nil, exit: TermExit? = nil, cleanup: String? = nil, task: String? = nil, run: Int? = nil) {
+    public init(id: String, repo: String, project: String, program: String, branch: String, startedAt: String, endedAt: String? = nil, exit: TermExit? = nil, cleanup: String? = nil, task: String? = nil, run: Int? = nil, threadId: String? = nil) {
         self.id = id
         self.repo = repo
         self.project = project
@@ -2741,6 +2742,43 @@ public struct TerminalSummary: Codable, Equatable, Sendable, Identifiable {
         self.cleanup = cleanup
         self.task = task
         self.run = run
+        self.threadId = threadId
+    }
+}
+
+public struct SessionViewPendingPrompt: Codable, Equatable, Sendable {
+    public let kind: String
+    public let answerIn: String
+    public let message: String
+    public let toolUseId: String?
+
+    public init(kind: String, answerIn: String, message: String, toolUseId: String? = nil) {
+        self.kind = kind
+        self.answerIn = answerIn
+        self.message = message
+        self.toolUseId = toolUseId
+    }
+}
+
+public struct SessionView: Codable, Equatable, Sendable {
+    public let views: [String]
+    public let driver: String
+    public let `open`: Bool
+    public let terminalId: String?
+    public let terminalUnavailableReason: String?
+    public let switchingToTerminal: Bool?
+    public let switchingReason: String?
+    public let pendingPrompt: SessionViewPendingPrompt?
+
+    public init(views: [String] = [], driver: String, `open`: Bool, terminalId: String? = nil, terminalUnavailableReason: String? = nil, switchingToTerminal: Bool? = nil, switchingReason: String? = nil, pendingPrompt: SessionViewPendingPrompt? = nil) {
+        self.views = views
+        self.driver = driver
+        self.`open` = `open`
+        self.terminalId = terminalId
+        self.terminalUnavailableReason = terminalUnavailableReason
+        self.switchingToTerminal = switchingToTerminal
+        self.switchingReason = switchingReason
+        self.pendingPrompt = pendingPrompt
     }
 }
 
@@ -2750,25 +2788,33 @@ public struct TermStateResponse: Codable, Equatable, Sendable {
     public let programs: [String]
     public let projects: [TermProjectSummary]
     public let sessions: [TerminalSummary]
+    public let sessionView: SessionView?
 
-    public init(available: Bool, problem: String? = nil, programs: [String] = [], projects: [TermProjectSummary] = [], sessions: [TerminalSummary] = []) {
+    public init(available: Bool, problem: String? = nil, programs: [String] = [], projects: [TermProjectSummary] = [], sessions: [TerminalSummary] = [], sessionView: SessionView? = nil) {
         self.available = available
         self.problem = problem
         self.programs = programs
         self.projects = projects
         self.sessions = sessions
+        self.sessionView = sessionView
     }
 }
 
 public struct TermStartedResponse: Codable, Equatable, Sendable {
     public let ok: Bool
     public let id: String?
+    public let threadId: String?
+    public let sessionView: SessionView?
     public let error: String?
+    public let waiting: Bool?
 
-    public init(ok: Bool, id: String? = nil, error: String? = nil) {
+    public init(ok: Bool, id: String? = nil, threadId: String? = nil, sessionView: SessionView? = nil, error: String? = nil, waiting: Bool? = nil) {
         self.ok = ok
         self.id = id
+        self.threadId = threadId
+        self.sessionView = sessionView
         self.error = error
+        self.waiting = waiting
     }
 }
 
@@ -3045,8 +3091,9 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
     public let attachments: [DirectChatArtifact]
     public let ships: [DirectChatShipSummary]
     public let diff: DirectChatDiff
+    public let sessionView: SessionView?
 
-    public init(version: Int = 1, room: String, thread: DirectChatSummary, turns: [DirectChatTurn] = [], attachments: [DirectChatArtifact] = [], ships: [DirectChatShipSummary] = [], diff: DirectChatDiff) {
+    public init(version: Int = 1, room: String, thread: DirectChatSummary, turns: [DirectChatTurn] = [], attachments: [DirectChatArtifact] = [], ships: [DirectChatShipSummary] = [], diff: DirectChatDiff, sessionView: SessionView? = nil) {
         self.version = version
         self.room = room
         self.thread = thread
@@ -3054,6 +3101,7 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
         self.attachments = attachments
         self.ships = ships
         self.diff = diff
+        self.sessionView = sessionView
     }
 }
 

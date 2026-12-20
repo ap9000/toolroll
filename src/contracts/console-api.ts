@@ -162,7 +162,8 @@ export const CONSOLE_FORMS = {
   threadSave: formContract("POST /agents/live/thread/<id>/save", []),
   threadClose: formContract("POST /agents/live/thread/<id>/stop, /agents/live/thread/<id>/end, /agents/live/thread/<id>/ship/cancel", []),
   // T4: a take-over names its task and build (task, run) instead of a project (repo).
-  term: formContract("POST /term/start, /term/<terminal>/close, /term/<terminal>/remove", ["repo", "program", "password", "task", "run"]),
+  // One session, two views: opening a Direct Chat as a terminal names `thread` (and optionally `wait`).
+  term: formContract("POST /term/start, /term/<terminal>/close, /term/<terminal>/remove", ["repo", "program", "password", "task", "run", "thread", "wait"]),
   // The Agents screen: an agent's own sign-in, or its install with the exact command the person confirmed.
   termAgent: formContract("POST /term/agent/sign-in, /term/agent/install", ["agent", "password", "confirm"]),
   agentsCheck: formContract("POST /engine/agents/check", []),

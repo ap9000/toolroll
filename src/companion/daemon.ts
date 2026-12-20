@@ -1526,7 +1526,10 @@ export class CompanionDaemonEngine {
       recordPhoneConnection(this.store.databaseFile(), peer.link.localNetwork === true);
     }
 
-    if (method === "passkey.lock") peer.terminals?.lock();
+    if (method === "passkey.lock") {
+      peer.terminals?.lock();
+      if (peer.principal) this.directChat?.lock?.(peer.principal.deviceId);
+    }
     if (peer.terminals && TERMINAL_METHODS.has(method)) {
       await this.dispatchTerminal(peer, peer.terminals, frame.streamId, method, params);
       return;
@@ -1722,7 +1725,7 @@ export class CompanionDaemonEngine {
           const call = calls[method]
             ?? (r.canvas !== undefined && PAIRED_DEVICE_CANVAS_ROUTES.has(method) ? () => r.canvas!.call(p, method, params)
               : this.roadmap !== null && (PAIRED_DEVICE_ROADMAP_READ_ROUTES.has(method) || PAIRED_DEVICE_ROADMAP_WRITE_ROUTES.has(method)) ? () => this.roadmap!.call(p, method, params)
-                : this.directChat !== null && DIRECT_ROUTES.has(method) ? () => this.directChat!.call(p, method, params)
+                : this.directChat !== null && DIRECT_ROUTES.has(method) ? () => this.directChat!.call(p, method, params, peer.link.relay ?? null)
                 : this.work !== null && PAIRED_DEVICE_WORK_ROUTES.has(method) ? () => this.work!.call(p, method, params)
                   : this.browser !== null && PAIRED_DEVICE_BROWSER_ROUTES.has(method) ? () => this.browser!.call(p, method, params)
                     : this.push !== null && method === "push.register.v1" ? () => this.push!.register(p, params)

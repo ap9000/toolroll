@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "430585e22a4fd65b770a021955b761017c055d2081d68579989e40f596b2d0ca";
+    "ede025fd984c98c0fd0ec7528aec97bb09dd301cb642bab1357044543413706c";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -1556,23 +1556,66 @@ pub struct TermSession {
     pub cleanup: Option<String>,
     pub task: Option<String>,
     pub run: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SessionViewPendingPrompt {
+    pub kind: String,
+    pub answer_in: String,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_use_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SessionView {
+    pub views: Vec<String>,
+    pub driver: String,
+    pub open: bool,
+    pub terminal_id: Option<String>,
+    pub terminal_unavailable_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switching_to_terminal: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switching_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending_prompt: Option<SessionViewPendingPrompt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct TermState {
     pub available: bool,
     pub problem: Option<String>,
     pub programs: Vec<String>,
     pub projects: Vec<TermProject>,
     pub sessions: Vec<TermSession>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_view: Option<SessionView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum TermStarted {
-    Started { ok: TrueOnly, id: String },
-    Refused { ok: FalseOnly, error: String },
+    #[serde(rename_all = "camelCase")]
+    Started {
+        ok: TrueOnly,
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        session_view: Option<SessionView>,
+    },
+    Refused {
+        ok: FalseOnly,
+        error: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        waiting: Option<bool>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1719,7 +1762,7 @@ pub struct DirectChatDiff {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DirectChatDetail {
     pub version: u32,
     pub room: String,
@@ -1728,6 +1771,8 @@ pub struct DirectChatDetail {
     pub attachments: Vec<DirectChatArtifact>,
     pub ships: Vec<DirectChatShipSummary>,
     pub diff: DirectChatDiff,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_view: Option<SessionView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
