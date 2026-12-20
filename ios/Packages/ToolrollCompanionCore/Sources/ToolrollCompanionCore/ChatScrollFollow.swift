@@ -64,8 +64,9 @@ public struct ChatScrollFollowState: Equatable, Sendable {
     /// parsing) pushed the bottom out of view while the user intends to follow the bottom.
     ///
     /// Any upward drag away from the bottom disengages bottom-following immediately — even before crossing 80 pt — so a
-    /// streaming update never interrupts an active upward drag.
-    public mutating func observe(_ metrics: ChatScrollMetrics, userScrolling: Bool) -> GeometryAction {
+    /// streaming update never interrupts an active upward drag. A row the person just opened (`rowOpened`) grows in
+    /// place: what it pushes out of view isn't followed.
+    public mutating func observe(_ metrics: ChatScrollMetrics, userScrolling: Bool, rowOpened: Bool = false) -> GeometryAction {
         let previous = lastMetrics
         lastMetrics = metrics
 
@@ -81,8 +82,19 @@ public struct ChatScrollFollowState: Equatable, Sendable {
             pinnedOffsetY = min(pinned, metrics.bottomOffsetY)
         }
 
+        if rowOpened, heightGrew, !atBottom {
+            followingBottom = false
+            pinnedOffsetY = nil
+            jumpingToBottom = false
+            return .none
+        }
+
+        // The keyboard closing makes the view taller and lowers the offset by as much: nobody scrolled up.
+        let viewportGrowth = previous.map { max(0, metrics.viewportHeight - $0.viewportHeight) } ?? 0
+        if viewportGrowth > 0 { pinnedOffsetY = pinnedOffsetY.map { max(0, $0 - viewportGrowth) } }
+
         let movedUpFromPin = pinnedOffsetY.map { metrics.contentOffsetY < $0 - Self.scrollUpTolerance } ?? false
-        let movedUpFromPrev = previous.map { metrics.contentOffsetY < $0.contentOffsetY - Self.stepUpTolerance } ?? false
+        let movedUpFromPrev = previous.map { metrics.contentOffsetY < $0.contentOffsetY - viewportGrowth - Self.stepUpTolerance } ?? false
         let movedDownFromPrev = previous.map { metrics.contentOffsetY > $0.contentOffsetY + 1 } ?? false
         let viewportUnchanged = previous.map { metrics.viewportHeight >= $0.viewportHeight - 1 } ?? true
         let scrolledUp = !atBottom && !heightShrank && (movedUpFromPin || movedUpFromPrev)
@@ -145,8 +157,8 @@ public struct ChatScrollFollowState: Equatable, Sendable {
         }
 
         if followingBottom {
-            if heightGrew {
-                // Content grew (large streaming update or async Markdown expansion) without user scrolling up.
+            if heightGrew || heightShrank {
+                // Content changed (large streaming update, async Markdown, a corrected estimate) without user scrolling up.
                 return .catchUp
             }
             if movedDownFromPrev {

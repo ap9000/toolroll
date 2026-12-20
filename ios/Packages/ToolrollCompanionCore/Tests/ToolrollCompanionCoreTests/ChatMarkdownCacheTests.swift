@@ -313,3 +313,32 @@ func streamingUpdateDoesNotInterruptUpwardDragBefore80Points() {
     #expect(follow18.followingBottom == true)
     #expect(follow18.newReply == false)
 }
+
+@Test("A row opened at the end grows in place instead of pulling the conversation to its new end")
+func openedRowDoesNotFollow() {
+    var follow = ChatScrollFollowState()
+    _ = follow.observe(ChatScrollMetrics(contentOffsetY: 1400, contentHeight: 2000, viewportHeight: 600), userScrolling: false)
+    // It fits in the room left under the answer: still at the end, still following.
+    let fits = follow.observe(ChatScrollMetrics(contentOffsetY: 1400, contentHeight: 2002, viewportHeight: 600), userScrolling: false, rowOpened: true)
+    #expect(fits == .none)
+    #expect(follow.followingBottom)
+    let taller = follow.observe(ChatScrollMetrics(contentOffsetY: 1400, contentHeight: 2120, viewportHeight: 600), userScrolling: false, rowOpened: true)
+    #expect(taller == .none)
+    #expect(!follow.followingBottom)
+    let scrolls = follow.noteReplyUpdate(userScrolling: false)
+    #expect(!scrolls)
+}
+
+@Test("Sending closes the keyboard: the offset drops by what the view gains, and the answer is still followed")
+func closingKeyboardIsNotScrollingUp() {
+    var follow = ChatScrollFollowState()
+    _ = follow.observe(ChatScrollMetrics(contentOffsetY: 1324, contentHeight: 1687, viewportHeight: 363), userScrolling: false)
+    let grown = follow.observe(ChatScrollMetrics(contentOffsetY: 1072, contentHeight: 2198, viewportHeight: 615), userScrolling: false)
+    #expect(grown == .catchUp)
+    let settled = follow.observe(ChatScrollMetrics(contentOffsetY: 1072, contentHeight: 1939, viewportHeight: 615), userScrolling: false)
+    #expect(settled == .catchUp)
+    #expect(follow.followingBottom)
+    // A real scroll up is still one.
+    _ = follow.observe(ChatScrollMetrics(contentOffsetY: 900, contentHeight: 1939, viewportHeight: 615), userScrolling: false)
+    #expect(!follow.followingBottom)
+}

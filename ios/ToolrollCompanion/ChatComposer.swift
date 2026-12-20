@@ -27,6 +27,8 @@ struct ChatComposer: View {
     var onRemoveAttachment: (UUID) -> Void = { _ in }
     var onRetryAttachment: (UUID) -> Void = { _ in }
     var onStop: (() -> Void)?
+    /// Stop stands beside Send (the Lead chat) instead of taking its place while nothing is written.
+    var stopBesideSend = false
     var stopping = false
     var canStop = true
     var focusRequest = 0
@@ -60,25 +62,8 @@ struct ChatComposer: View {
                         .padding(.vertical, 11)
                         .accessibilityLabel("Message")
                     VoiceInputButton(controller: voice, text: $text)
-                    if let onStop, count == 0, attachments.isEmpty {
-                        let stopActive = canStop || stopping
-                        Button(action: onStop) {
-                            Image(systemName: "stop.fill")
-                                .font(.system(size: min(arrowSize, 56) * 0.43))
-                                .opacity(stopping ? 0 : 1)
-                                .overlay { if stopping { ProgressView().tint(ToolrollTheme.onInk) } }
-                                .foregroundStyle(stopActive ? ToolrollTheme.onInk : ToolrollTheme.muted)
-                                .frame(width: min(arrowSize, 56), height: min(arrowSize, 56))
-                                .background(Circle().fill(stopActive ? ToolrollTheme.ink : colors.surfaceRaised))
-                                .frame(minWidth: 44, minHeight: 44)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.trailing, 2)
-                        .accessibilityLabel(stopping ? "Stopping" : "Stop")
-                        .disabled(stopping || !canStop)
-                        .keyboardShortcut(.cancelAction)
-                    } else {
+                    if let onStop, stopBesideSend || (count == 0 && attachments.isEmpty) { stopButton(onStop) }
+                    if stopBesideSend || onStop == nil || count > 0 || !attachments.isEmpty {
                         Button(action: send) {
                             Group {
                                 if uploading && canSend {
@@ -122,6 +107,29 @@ struct ChatComposer: View {
         .onDisappear {
             if voice.isListening { voice.stop() }
         }
+    }
+
+    private func stopButton(_ onStop: @escaping () -> Void) -> some View {
+        let active = canStop || stopping
+        // Beside Send it is the quieter of the two, filled like Attach.
+        let ink = stopBesideSend ? ToolrollTheme.ink : ToolrollTheme.onInk
+        let fill = stopBesideSend ? colors.surfaceWindow : ToolrollTheme.ink
+        return Button(action: onStop) {
+            Image(systemName: "stop.fill")
+                .font(.system(size: min(arrowSize, 56) * 0.43))
+                .opacity(stopping ? 0 : 1)
+                .overlay { if stopping { ProgressView().tint(ink) } }
+                .foregroundStyle(active ? ink : ToolrollTheme.muted)
+                .frame(width: min(arrowSize, 56), height: min(arrowSize, 56))
+                .background(Circle().fill(active ? fill : colors.surfaceRaised))
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.trailing, stopBesideSend ? 0 : 2)
+        .accessibilityLabel(stopping ? "Stopping" : "Stop")
+        .disabled(stopping || !canStop)
+        .keyboardShortcut(.cancelAction)
     }
 
     private var attachMenu: some View {

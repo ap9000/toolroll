@@ -3,6 +3,8 @@ import SwiftUI
 import UIKit
 import ToolrollCompanionCore
 import enum ToolrollShared.ChatReplyWords
+import struct ToolrollShared.LeadWorkCall
+import enum ToolrollShared.LeadWorkPart
 import enum ToolrollShared.RelativeTime
 import ToolrollSharedUI
 
@@ -40,6 +42,8 @@ struct ChatMessageRow: View {
     var cacheScope = ""
     /// True while this row's text is the actively streaming reply tail (renders plain text until settled).
     var streaming = false
+    /// The live row below says how this send is doing: "Sending" and "Saved" would only push it down and back.
+    var liveRowFollows = false
     @State private var selecting = false
     @State private var detailsOpen = false
 
@@ -47,7 +51,14 @@ struct ChatMessageRow: View {
     @State private var seenHere = false
 
     var body: some View {
-        if case .message(let message) = item, message.earlierUpdate == true, !seenHere {
+        if case .message(let message) = item, let fold = message.work?.fold,
+           message.cards.isEmpty, message.attachments.isEmpty, message.ask == nil {
+            WorkFold(id: "\(cacheScope):\(item.id)", label: fold, time: RelativeTime.date(message.createdAt)) {
+                ReplyText(text: message.text, messageId: "\(cacheScope):\(item.id)", font: .footnote, spacedParagraphs: true)
+            }
+            .contextMenu { textMenu(message.text) }
+            .fullScreenCover(isPresented: $selecting) { SelectTextViewer(text: plainText) }
+        } else if case .message(let message) = item, message.earlierUpdate == true, !seenHere {
             DisclosureGroup("Earlier updates") { content }
                 .font(.callout)
         } else {
@@ -66,36 +77,30 @@ struct ChatMessageRow: View {
                         ChatAttachmentGroup(attachments: message.attachments, loader: loader, alignment: .trailing, onOpen: onOpenAttachment)
                             .frame(maxWidth: .infinity, alignment: .trailing)
                     }
-                    OperatorBubble(text: message.text, status: DeliveryWords.of(message.delivery))
+                    OperatorBubble(text: message.text, status: liveRowFollows ? nil : DeliveryWords.of(message.delivery))
                         .contextMenu { if !message.text.isEmpty { textMenu(message.text) } }
                 }
             case .message(let message):
-                VStack(alignment: .leading, spacing: 10) {
-                    ReplyHeader(leadName: message.updateTitle ?? (message.automatic == true ? "Automatic update" : leadName),
-                                sentAt: message.createdAt.isEmpty ? nil : RelativeTime.date(message.createdAt),
-                                activity: message.activity, details: message.details,
-                                askedAt: (message.automatic == true || askedAt == nil) ? nil : RelativeTime.date(askedAt),
-                                detailsOpen: $detailsOpen)
-                    ReplyText(text: message.text,
-                              messageId: cacheScope.isEmpty ? item.id : "\(cacheScope):\(item.id)",
-                              streaming: streaming)
-                    if message.truncated {
-                        Text("This reply is too long to show here in full.")
-                            .font(.footnote)
-                            .foregroundStyle(ToolrollTheme.muted)
-                    }
-                    if !message.attachments.isEmpty {
-                        ChatAttachmentGroup(attachments: message.attachments, loader: loader, alignment: .leading, onOpen: onOpenAttachment)
-                    }
-                    ForEach(message.visibleCards.filter { !$0.opensTask }) { card in
-                        proposal(card)
-                    }
-                    let shortcuts = message.visibleCards.filter(\.opensTask)
-                    if !shortcuts.isEmpty {
-                        ChatTaskList(cards: shortcuts, taskLink: taskLink, onOpenTask: onOpenTask, taskCard: taskCard)
-                    }
-                    if let ask = message.ask {
-                        ChatAskCard(ask: ask, leadName: leadName, enabled: canAnswer) { onAnswer(ask, $0) }
+                Group {
+                    if let work = message.work {
+                        VStack(alignment: .leading, spacing: WorkRow.gap) {
+                            // An ordinary answer needs no name: the person's bubble and full-width words tell them apart.
+                            if message.automatic == true { header(message, counts: false) }
+                            WorkParts(parts: work.parts, messageId: textKey)
+                            VStack(alignment: .leading, spacing: 10) { answer(message) }.geometryGroup()
+                            if !work.parts.isEmpty, let ms = work.ms {
+                                Text("Worked for \(ChatWork.time(seconds: ms / 1000))")
+                                    .font(.subheadline)
+                                    .monospacedDigit()
+                                    .foregroundStyle(ToolrollTheme.muted)
+                                    .frame(minHeight: WorkRow.height)
+                            }
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: 10) {
+                            header(message, counts: true)
+                            answer(message)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -104,7 +109,11 @@ struct ChatMessageRow: View {
                     if let onOpenDiff {
                         Button("Open diff") { onOpenDiff(message.text) }
                     }
-                    textMenu(message.text)
+                    if message.work != nil, message.automatic != true, let sent = RelativeTime.date(message.createdAt) {
+                        Section(sent.formatted(date: .abbreviated, time: .shortened)) { textMenu(message.text) }
+                    } else {
+                        textMenu(message.text)
+                    }
                 }
                 .accessibilityElement(children: .contain)
                 .accessibilityLabel(message.automatic == true ? "Automatic update" : "\(leadName) said")
@@ -115,7 +124,7 @@ struct ChatMessageRow: View {
                             .frame(maxWidth: .infinity, alignment: .trailing)
                             .padding(.bottom, 4)
                     }
-                    OperatorBubble(text: entry.text, status: DeliveryWords.of(entry.state))
+                    OperatorBubble(text: entry.text, status: liveRowFollows ? nil : DeliveryWords.of(entry.state))
                         .contextMenu {
                             textMenu(entry.text)
                             if entry.isRefused {
@@ -142,6 +151,39 @@ struct ChatMessageRow: View {
         }
         .fullScreenCover(isPresented: $selecting) {
             SelectTextViewer(text: plainText)
+        }
+    }
+
+    private var textKey: String { cacheScope.isEmpty ? item.id : "\(cacheScope):\(item.id)" }
+
+    private func header(_ message: PhoneChatMessage, counts: Bool) -> some View {
+        ReplyHeader(leadName: message.updateTitle ?? (message.automatic == true ? "Automatic update" : leadName),
+                    sentAt: message.createdAt.isEmpty ? nil : RelativeTime.date(message.createdAt),
+                    activity: counts ? message.activity : nil, details: message.details,
+                    askedAt: (message.automatic == true || askedAt == nil) ? nil : RelativeTime.date(askedAt),
+                    detailsOpen: $detailsOpen)
+    }
+
+    /// The answer's words and what came with them.
+    @ViewBuilder private func answer(_ message: PhoneChatMessage) -> some View {
+        ReplyText(text: message.text, messageId: textKey, streaming: streaming, spacedParagraphs: message.work != nil)
+        if message.truncated {
+            Text("This reply is too long to show here in full.")
+                .font(.footnote)
+                .foregroundStyle(ToolrollTheme.muted)
+        }
+        if !message.attachments.isEmpty {
+            ChatAttachmentGroup(attachments: message.attachments, loader: loader, alignment: .leading, onOpen: onOpenAttachment)
+        }
+        ForEach(message.visibleCards.filter { !$0.opensTask }) { card in
+            proposal(card)
+        }
+        let shortcuts = message.visibleCards.filter(\.opensTask)
+        if !shortcuts.isEmpty {
+            ChatTaskList(cards: shortcuts, taskLink: taskLink, onOpenTask: onOpenTask, taskCard: taskCard)
+        }
+        if let ask = message.ask {
+            ChatAskCard(ask: ask, leadName: leadName, enabled: canAnswer) { onAnswer(ask, $0) }
         }
     }
 
@@ -308,7 +350,8 @@ struct DeliveryWords: Equatable {
             return DeliveryWords(shown: "Saved on your Mac", spoken: "Saved on your Mac")
         case .waiting:
             let detail = delivery.detail ?? "your earlier message is still running"
-            return DeliveryWords(shown: "Waiting", spoken: "Waiting: \(detail)", isWorking: true)
+            let words = detail.hasPrefix("Waiting") ? detail : "Waiting: \(detail)"
+            return DeliveryWords(shown: words, spoken: words, isWorking: true)
         case .replying, .answered, .other:
             return nil
         case .notSent:
@@ -382,6 +425,7 @@ struct ReplyText: View {
     let messageId: String
     let streaming: Bool
     let font: Font
+    let spacedParagraphs: Bool
     private let cache: ChatMarkdownCache
     private let cacheKey: ChatMarkdownCache.Key?
     private let initialBlocks: [ChatMarkdownCache.ParsedBlock]?
@@ -398,12 +442,14 @@ struct ReplyText: View {
         messageId: String = "",
         streaming: Bool = false,
         font: Font = .body,
+        spacedParagraphs: Bool = false,
         cache: ChatMarkdownCache = .shared
     ) {
         self.text = text
         self.messageId = messageId
         self.streaming = streaming
         self.font = font
+        self.spacedParagraphs = spacedParagraphs
         self.cache = cache
         if streaming || text.isEmpty {
             self.cacheKey = nil
@@ -420,20 +466,7 @@ struct ReplyText: View {
             if streaming {
                 plainText
             } else if let blocks = resolvedBlocks {
-                VStack(alignment: .leading, spacing: 10) {
-                    ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
-                        switch block {
-                        case .prose(let prose):
-                            Text(prose)
-                                .font(font)
-                                .foregroundStyle(ToolrollTheme.ink)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        case .code(let language, let code):
-                            CodeBlock(language: language, code: code)
-                        }
-                    }
-                }
+                ReplyBlocks(blocks: blocks, font: font, spacedParagraphs: spacedParagraphs)
             } else {
                 plainText
             }
@@ -469,6 +502,43 @@ struct ReplyText: View {
             .foregroundStyle(ToolrollTheme.ink)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Parsed prose and code. `spacedParagraphs`: paragraphs stand 12 points apart instead of an empty line.
+private struct ReplyBlocks: View {
+    let blocks: [ChatMarkdownCache.ParsedBlock]
+    var font: Font = .body
+    var spacedParagraphs = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: spacedParagraphs ? 12 : 10) {
+            ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
+                switch block {
+                case .prose(let prose):
+                    ForEach(Array((spacedParagraphs ? Self.paragraphs(prose) : [prose]).enumerated()), id: \.offset) { _, words in
+                        Text(words)
+                            .font(font)
+                            .foregroundStyle(ToolrollTheme.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                case .code(let language, let code):
+                    CodeBlock(language: language, code: code)
+                }
+            }
+        }
+    }
+
+    private static func paragraphs(_ prose: AttributedString) -> [AttributedString] {
+        var out: [AttributedString] = []
+        var rest = prose[prose.startIndex...]
+        while let gap = rest.range(of: "\n\n") {
+            out.append(AttributedString(rest[..<gap.lowerBound]))
+            rest = rest[gap.upperBound...]
+        }
+        out.append(AttributedString(rest))
+        return out.filter { !$0.characters.allSatisfy(\.isWhitespace) }
     }
 }
 
@@ -524,18 +594,302 @@ private struct CodeBlock: View {
     }
 }
 
-/// The running reply: what the lead is doing now, the tools it used in plain words, and the text so far.
+// MARK: - The work behind a lead answer
+
+/// Which folded rows are open. Kept by the conversation and keyed by the Mac's ids, so a group opened while the answer
+/// runs is still open once the answer is saved.
+@MainActor @Observable
+final class WorkFolds {
+    private(set) var open: Set<String> = []
+    /// The row that was just opened: it grows in place, so the conversation must not scroll to its end under the finger.
+    private(set) var justOpened: String?
+    @ObservationIgnored private var settle: Task<Void, Never>?
+
+    func toggle(_ id: String) {
+        guard open.remove(id) == nil else { return }
+        open.insert(id)
+        justOpened = id
+        settle?.cancel()
+        settle = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            self?.justOpened = nil
+        }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry var workFolds: WorkFolds?
+}
+
+private enum WorkRow {
+    /// Between prose and a row.
+    static let gap: CGFloat = 20
+    /// A row as drawn; what opens is 44 points tall to the finger.
+    static let height: CGFloat = 28
+}
+
+/// One quiet line that opens in place: its words, the time when it stands for a whole message, then a chevron. The words
+/// give way, never the time.
+private struct WorkFold<Detail: View>: View {
+    let id: String
+    let label: String
+    var time: Date?
+    @ViewBuilder let detail: () -> Detail
+    @Environment(\.workFolds) private var folds
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let open = folds?.open.contains(id) == true
+        VStack(alignment: .leading, spacing: 4) {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { folds?.toggle(id) }
+            } label: {
+                HStack(spacing: 8) {
+                    let words = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                        : AnyLayout(HStackLayout(spacing: 8))
+                    words {
+                        Text(label)
+                            .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                            .multilineTextAlignment(.leading)
+                        if let time { Text(time, style: .time).monospacedDigit().fixedSize() }
+                    }
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(ToolrollTheme.subtle)
+                        .rotationEffect(.degrees(open ? 90 : 0))
+                        .accessibilityHidden(true)
+                }
+                .font(.subheadline)
+                .foregroundStyle(ToolrollTheme.muted)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.vertical, (WorkRow.height - 44) / 2)
+            .accessibilityValue(open ? "Expanded" : "Collapsed")
+            if open {
+                detail()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 4)
+                    .transition(.opacity)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Everything the lead said and did before its answer, in order. `messageId` nil: the answer is still running.
+private struct WorkParts: View {
+    let parts: [LeadWorkPart]
+    var messageId: String?
+
+    var body: some View {
+        ForEach(parts, id: \.rowID) { part in
+            switch part {
+            case .say(let id, let text):
+                // Words never animate, but they move with a row that opens above them, not ahead of it.
+                Group {
+                    if let messageId {
+                        ReplyText(text: text, messageId: "\(messageId):\(id)", spacedParagraphs: true)
+                    } else {
+                        LiveProse(text: text)
+                    }
+                }
+                .geometryGroup()
+            case .work(let id, let summary, let calls):
+                WorkGroup(id: id, summary: summary, calls: calls)
+            case .other:
+                EmptyView()
+            }
+        }
+    }
+}
+
+/// A group of finished steps. One that failed stands under the line without opening anything.
+private struct WorkGroup: View {
+    let id: String
+    let summary: String
+    let calls: [LeadWorkCall]
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        let failed = calls.filter { $0.state == "failed" }
+        let worked = calls.filter { $0.state != "failed" }
+        VStack(alignment: .leading, spacing: 6) {
+            if !summary.isEmpty {
+                // One step whose words are already the line has nothing more to open.
+                if worked.count > 1 || worked.contains(where: { $0.found != nil }) {
+                    WorkFold(id: "\(id):\(calls[0].id)", label: summary) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(worked, id: \.id) { step($0) }
+                        }
+                    }
+                } else {
+                    Text(summary)
+                        .font(.subheadline)
+                        .foregroundStyle(ToolrollTheme.muted)
+                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                        .frame(minHeight: WorkRow.height)
+                }
+            }
+            ForEach(failed, id: \.id) { call in
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    StatusGlyph(.failed, animate: false)
+                        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5 }
+                        .accessibilityHidden(true)
+                    Text("\(Text("\(call.label).").foregroundStyle(ToolrollTheme.ink)) \(call.reason ?? "")")
+                        .font(.subheadline)
+                        .foregroundStyle(ToolrollTheme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func step(_ call: LeadWorkCall) -> some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 12))
+        return layout {
+            Text(call.label)
+                .foregroundStyle(ToolrollTheme.ink)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if let found = call.found {
+                Text(found)
+                    .foregroundStyle(ToolrollTheme.muted)
+                    .multilineTextAlignment(typeSize.isAccessibilitySize ? .leading : .trailing)
+            }
+        }
+        .font(.footnote)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// Words while they are written, drawn like the saved ones so the swap moves nothing. Each version is parsed off the main
+/// thread; the last one stays until the next is ready.
+private struct LiveProse: View {
+    let text: String
+    @State private var blocks: [ChatMarkdownCache.ParsedBlock]?
+
+    var body: some View {
+        Group {
+            if let blocks { ReplyBlocks(blocks: blocks, spacedParagraphs: true) }
+            else { ReplyText(text: text, streaming: true) }
+        }
+        .transaction { $0.animation = nil }
+        .discardingLinks()
+        .task(id: text) {
+            let parsed = await Task.detached(priority: .userInitiated) { [text] in ChatMarkdownCache.parseBlocks(text) }.value
+            if !Task.isCancelled { blocks = parsed }
+        }
+    }
+}
+
+/// The live mark in a view tree of its own. It loops with `withAnimation`, which takes everything else that changes in the
+/// same update along: in a conversation that just grew, the scroll position would rock back and forth with it.
+private struct LiveMark: UIViewControllerRepresentable {
+    let color: Color
+    let height: CGFloat
+
+    func makeUIViewController(context: Context) -> UIHostingController<LivePulseBars> {
+        let host = UIHostingController(rootView: LivePulseBars(color: color, height: height))
+        host.view.backgroundColor = .clear
+        host.safeAreaRegions = []
+        return host
+    }
+
+    func updateUIViewController(_ host: UIHostingController<LivePulseBars>, context: Context) {
+        if host.rootView.color != color { host.rootView.color = color }
+    }
+}
+
+/// The last row while it works: the live mark, what it is doing, and for how long.
+private struct LiveRow: View {
+    let label: String
+    let since: Date
+    @Environment(\.toolrollAppearance) private var appearance
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var shown: String
+    @State private var changed = ContinuousClock.now
+
+    init(label: String, since: Date) {
+        self.label = label
+        self.since = since
+        _shown = State(initialValue: label)
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            LiveMark(color: appearance.signal, height: 16).frame(width: 20, height: 16)
+            let words = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+                : AnyLayout(HStackLayout(alignment: .firstTextBaseline, spacing: 8))
+            words {
+                Text(shown)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
+                    .contentTransition(.opacity)
+                TimelineView(.periodic(from: since, by: 1)) { tick in
+                    Text(ChatWork.time(seconds: tick.date.timeIntervalSince(since))).monospacedDigit().fixedSize()
+                }
+            }
+            .font(.subheadline)
+            .foregroundStyle(ToolrollTheme.muted)
+        }
+        .frame(minHeight: WorkRow.height)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(shown)
+        .accessibilityIdentifier("lead.live")
+        .task(id: label) {
+            guard label != shown else { return }
+            // Quick steps would flicker: the words change at most once a second, to the newest.
+            do { try await Task.sleep(until: changed + .seconds(1), clock: .continuous) } catch { return }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { shown = label }
+            changed = .now
+            AccessibilityNotification.Announcement(label).post()
+        }
+    }
+}
+
+/// The lead's running answer: its sentences and finished rows so far, the words being written, then one live row. The row
+/// is there from the moment the message is sent (`since`), before the Mac says anything.
+struct LeadLiveReply: View {
+    let snapshot: ChatTurnSnapshot?
+    /// When it was asked from this phone; otherwise the row counts from when it came on screen.
+    let since: Date?
+    let leadName: String
+    @State private var appeared = Date()
+
+    var body: some View {
+        let done = snapshot?.done == true
+        VStack(alignment: .leading, spacing: WorkRow.gap) {
+            WorkParts(parts: snapshot?.workParts ?? [])
+            // Done: the row goes but its place stays until the saved answer's "Worked for" takes it, so nothing moves.
+            LiveRow(label: snapshot == nil ? "Thinking" : snapshot?.work?.now ?? "Writing",
+                    since: snapshot?.startedAt.map { Date(timeIntervalSince1970: $0 / 1000) } ?? since ?? appeared)
+                .opacity(done ? 0 : 1)
+                .accessibilityHidden(done)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(leadName) is replying")
+    }
+}
+
+/// The running reply as an older Mac sends it: what the lead is doing now, the tools it used, and the text so far.
 struct StreamingReply: View {
     @Environment(\.toolrollAppearance) private var appearance
-    let snapshot: ChatTurnSnapshot?
+    let snapshot: ChatTurnSnapshot
     let leadName: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                LivePulseBars(color: appearance.signal, height: 11)
+                LiveMark(color: appearance.signal, height: 11).frame(width: 14, height: 11)
                 TimelineView(.periodic(from: .now, by: 1)) { tick in
-                    Text(ChatReplyWords.timedStatus(statusWords, started: snapshot?.stepStartedAt, now: tick.date, minimumSeconds: 3))
+                    Text(ChatReplyWords.timedStatus(statusWords, started: snapshot.stepStartedAt, now: tick.date, minimumSeconds: 3))
                         .font(.subheadline)
                         .monospacedDigit()
                         .foregroundStyle(ToolrollTheme.muted)
@@ -544,7 +898,8 @@ struct StreamingReply: View {
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(leadName) is replying. \(statusWords)")
-            if let tools = snapshot?.tools.filter({ $0.state != "running" }), !tools.isEmpty {
+            let tools = snapshot.tools.filter { $0.state != "running" }
+            if !tools.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     ForEach(Array(tools.suffix(6).enumerated()), id: \.offset) { _, tool in
                         HStack(spacing: 8) {
@@ -560,15 +915,14 @@ struct StreamingReply: View {
                     }
                 }
             }
-            if let text = snapshot?.text, !text.isEmpty {
-                ReplyText(text: text, streaming: true)
+            if !snapshot.text.isEmpty {
+                ReplyText(text: snapshot.text, streaming: true)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var statusWords: String {
-        guard let snapshot else { return "Thinking…" }
         if !snapshot.status.isEmpty { return snapshot.status.replacingOccurrences(of: #" · Step [0-9]+$"#, with: "", options: .regularExpression) }
         return snapshot.phase == "writing" ? "Writing…" : "Thinking…"
     }

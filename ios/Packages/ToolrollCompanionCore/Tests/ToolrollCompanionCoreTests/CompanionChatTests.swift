@@ -154,6 +154,77 @@ func decodesWatchRecords() {
     #expect(ChatWatchRecord.decode(Data("not json".utf8)) == .other)
 }
 
+// MARK: - The work behind an answer
+
+private let savedWork = #"""
+{ "id": 4, "role": "assistant", "text": "Ready.", "createdAt": "x", "cards": [], "work": { "v": 1, "ms": 14200, "parts": [
+  { "kind": "say", "id": "s1", "text": "I'll check." },
+  { "kind": "chart", "id": "x9", "rows": [1, 2] },
+  { "kind": "work", "id": "w2", "summary": "Read 2 tasks", "calls": [
+    { "id": "7:2:0", "label": "Read “Fix login”", "found": "finished", "state": "succeeded" },
+    { "id": "7:2:1", "label": "Had trouble reading a task", "state": "failed", "reason": "It isn't in your projects." } ] }
+] } }
+"""#
+
+@Test("Saved work decodes in order with the Mac's ids and survives the saved copy; a kind this build doesn't know is skipped")
+func decodesSavedWork() throws {
+    let message = try JSONDecoder().decode(PhoneChatMessage.self, from: Data(savedWork.utf8))
+    let work = try #require(message.work)
+    #expect(work.ms == 14_200)
+    #expect(work.fold == nil)
+    #expect(work.parts.map(\.rowID) == ["s1", "w2"])
+    guard case .work(_, let summary, let calls) = work.parts[1] else { Issue.record("not a group"); return }
+    #expect(summary == "Read 2 tasks")
+    #expect(calls.map(\.found) == ["finished", nil])
+    #expect(calls[1].state == "failed" && calls[1].reason == "It isn't in your projects.")
+    #expect(try JSONDecoder().decode(PhoneChatMessage.self, from: JSONEncoder().encode(message)) == message)
+}
+
+@Test("Malformed, newer or missing work is no work, and the message still decodes", arguments: [
+    #""work": "busy""#, #""work": { "v": 2, "ms": 1, "parts": [] }"#, #""work": { "v": 1, "parts": [] }"#,
+    #""work": { "v": 1, "ms": 1, "parts": "none" }"#, #""work": null"#, #""activity": null"#,
+])
+func unreadableWorkIsAbsent(_ field: String) throws {
+    let message = try JSONDecoder().decode(PhoneChatMessage.self, from: Data(#"{"id":1,"role":"assistant","text":"Hi","createdAt":"x",\#(field)}"#.utf8))
+    #expect(message.text == "Hi")
+    #expect(message.work == nil)
+}
+
+@Test("A routine update carries the one line that stands for it")
+func routineUpdateFolds() throws {
+    let message = try JSONDecoder().decode(PhoneChatMessage.self, from: Data(#"{"id":1,"role":"assistant","text":"Hi","createdAt":"x","automatic":true,"work":{"v":1,"ms":0,"parts":[],"fold":"“Fix login” finished"}}"#.utf8))
+    #expect(message.work?.fold == "“Fix login” finished")
+}
+
+private func liveTurn(_ text: String, _ work: String) -> ChatTurnSnapshot? {
+    let json = #"{"k":"turn","thread":"lead","turn":4,"seq":2,"text":"\#(text)","startedAt":1000,"done":false,"ok":false\#(work)}"#
+    guard case .turn(let snapshot) = ChatWatchRecord.decode(Data(json.utf8)) else { return nil }
+    return snapshot
+}
+
+@Test("A running turn's empty last sentence is the record's own text; any other part is drawn as sent")
+func liveWorkWords() throws {
+    let asked = #"{"kind":"say","id":"s1","text":"I'll check."}"#
+    let writing = try #require(liveTurn("It is ready", #","work":{"v":1,"now":null,"parts":[\#(asked),{"kind":"say","id":"s2","text":""}]}"#))
+    #expect(writing.startedAt == 1_000)
+    #expect(writing.work?.now == nil)
+    #expect(writing.workParts == [.say(id: "s1", text: "I'll check."), .say(id: "s2", text: "It is ready")])
+    let reading = try #require(liveTurn("", #","work":{"v":1,"now":"Reading “Fix login”","parts":[\#(asked)]}"#))
+    #expect(reading.work?.now == "Reading “Fix login”")
+    #expect(reading.workParts.map(\.rowID) == ["s1"])
+    // Finished: the last sentence arrives whole.
+    let whole = try #require(liveTurn("", #","work":{"v":1,"now":null,"parts":[{"kind":"say","id":"s2","text":"It is ready."}]}"#))
+    #expect(whole.workParts == [.say(id: "s2", text: "It is ready.")])
+    let older = try #require(liveTurn("Hel", ""))
+    #expect(older.work == nil && older.workParts.isEmpty && older.text == "Hel")
+    #expect(try #require(liveTurn("Hel", #","work":[]"#)).work == nil)
+}
+
+@Test("Work times read as seconds, then minutes and seconds", arguments: [(0.4, "0s"), (14.2, "14s"), (59.9, "59s"), (125, "2m 5s"), (-3, "0s")])
+func workTimes(_ seconds: Double, _ words: String) {
+    #expect(ChatWork.time(seconds: seconds) == words)
+}
+
 // MARK: - Watch ordering
 
 private func turn(_ thread: String, _ turn: Int, _ seq: Int, text: String = "", done: Bool = false) -> ChatWatchRecord {
