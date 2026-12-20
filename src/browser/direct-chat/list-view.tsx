@@ -11,7 +11,7 @@ import { returnSends } from "../return-sends.js";
 import { FormToken, cn } from "../ui/index.js";
 import { KButton, KNotice, RowStatusGlyph } from "../ui/kit/index.js";
 import { composerSync, composerWatch, installKitBehavior } from "../ui/kit/behavior.js";
-import type { BrowserDirectChatsListView } from "../views/extra-types.js";
+import type { BrowserDirectChatsListView, BrowserSessionViewState } from "../views/extra-types.js";
 import { AgentFace } from "./agent-face.js";
 import { DirectChatHarnessPicker, DirectChatProviderFix } from "./harness-picker.js";
 import { agentLabel, chatAgentsOf } from "./helpers.js";
@@ -32,6 +32,9 @@ export function DirectChatsList({ view }: { view: BrowserDirectChatsListView }) 
   const [error, setError] = useState<string | null>(null);
   const [pickerProject, setPickerProject] = useState<string | null>(null);
   const [pickerVersion, setPickerVersion] = useState(0);
+  const [threads, setThreads] = useState(view.threads);
+
+  useEffect(() => { setThreads(view.threads); }, [view.threads]);
 
   const formRef = useRef<HTMLFormElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -65,6 +68,20 @@ export function DirectChatsList({ view }: { view: BrowserDirectChatsListView }) 
       setModels(list.models);
       setInventory(read.agents.flatMap(one => one.chat?.supported ? [{ id: one.id, label: view.agents?.find(agent => agent.id === one.id)?.label ?? one.name, ...one.chat }] : []));
       setModelId(current => list.models.some(m => m.provider === active && m.id === current) ? current : list.models.find(m => m.provider === active)?.id ?? "");
+      if (Array.isArray(list.threads) && list.threads.length > 0) {
+        const byId = new Map(list.threads.map(item => [item.id, item] as const));
+        setThreads(prev => prev.map(row => {
+          const fresh = byId.get(row.id);
+          if (!fresh) return row;
+          const nextSv = "sessionView" in fresh ? (fresh.sessionView as BrowserSessionViewState | null | undefined) ?? null : row.sessionView;
+          return {
+            ...row,
+            running: fresh.running,
+            changedFilesCount: fresh.changedFilesCount,
+            ...(nextSv !== undefined ? { sessionView: nextSv } : {}),
+          };
+        }));
+      }
       setPickerProject(project);
       setError(null);
     }).catch(() => {
@@ -194,16 +211,22 @@ export function DirectChatsList({ view }: { view: BrowserDirectChatsListView }) 
           )}
 
           <section className="dc-recent" aria-label="Recent Direct Chats">
-            {view.threads.length === 0 ? (
+            {threads.length === 0 ? (
               <p className="k-note">No Direct Chats yet. Start one above or ask the lead in Chat.</p>
             ) : (
               <>
                 <h2 className="dc-recent-heading">Recent</h2>
                 <ul className="dc-recent-list" data-direct-chats="">
-                  {view.threads.map(t => {
-                    const statusWord = t.running ? "Working" : t.statusLabel;
+                  {threads.map(t => {
+                    const pendingPrompt = t.sessionView?.pendingPrompt ?? null;
+                    const statusWord = pendingPrompt !== null ? "Needs you" : t.running ? "Working" : t.statusLabel;
                     return (
-                      <li key={t.id} className="dc-recent-row" data-direct-chat={t.id}>
+                      <li
+                        key={t.id}
+                        className={cn("dc-recent-row", pendingPrompt !== null && "dc-recent-row--needs")}
+                        data-direct-chat={t.id}
+                        {...(pendingPrompt !== null ? { "data-direct-chat-needs-you": pendingPrompt.kind } : {})}
+                      >
                         <a className="dc-recent-link" href={`/direct-chats/${encodeURIComponent(t.id)}`}>
                           <AgentFace provider={t.provider} />
                           <span className="dc-recent-main">
@@ -216,7 +239,9 @@ export function DirectChatsList({ view }: { view: BrowserDirectChatsListView }) 
                                 <>
                                   <span aria-hidden="true">·</span>
                                   <span className="dc-recent-status">
-                                    <RowStatusGlyph tone="" word={statusWord} small />
+                                    {pendingPrompt !== null
+                                      ? <RowStatusGlyph tone="" state="needs" small />
+                                      : <RowStatusGlyph tone="" word={statusWord} small />}
                                     {statusWord}
                                   </span>
                                 </>

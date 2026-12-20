@@ -874,6 +874,12 @@ export const directChatTurnSchema = z.object({
   artifacts: z.array(directChatArtifactSchema),
   timeline: z.array(directChatTimelineItemSchema).optional(),
 });
+export const directChatQueuedFollowUpSchema = z.object({
+  requestId: hex32,
+  prompt: z.string(),
+  queuedAt: iso,
+  held: z.string().nullable().optional(),
+});
 export const directChatSummarySchema = z.object({
   id: hex32,
   title: z.string(),
@@ -895,6 +901,8 @@ export const directChatSummarySchema = z.object({
   usage: directChatUsageSchema.nullable(),
   createdAt: iso,
   updatedAt: iso,
+  /** Chat and terminal are two views of one session: what this chat offers and who drives it. */
+  sessionView: sessionViewSchema.optional(),
 });
 export const directChatsListSchema = z.object({
   version,
@@ -921,6 +929,7 @@ export const directChatDetailSchema = z.object({
   }),
   /** Chat and terminal are two views of one session: what this chat offers and who drives it. */
   sessionView: sessionViewSchema.optional(),
+  queuedFollowUp: directChatQueuedFollowUpSchema.nullable().optional(),
 });
 export const directChatShipPreviewSchema = z.object({
   version,
@@ -956,7 +965,14 @@ export const directChatAttachedSchema = z.discriminatedUnion("ok", [
   z.object({ ok: z.literal(false), error: z.string() }),
 ]);
 export const directChatStartedSchema = z.discriminatedUnion("ok", [
-  z.object({ ok: z.literal(true), threadId: hex32, turnId: hex32, room: z.string() }),
+  z.object({
+    ok: z.literal(true),
+    threadId: hex32,
+    turnId: hex32.nullable(),
+    room: z.string(),
+    queued: z.boolean().optional(),
+    queuedFollowUp: directChatQueuedFollowUpSchema.optional(),
+  }),
   z.object({ ok: z.literal(false), error: z.string(), code: z.string().optional() }),
 ]);
 export const directChatMutatedSchema = z.discriminatedUnion("ok", [

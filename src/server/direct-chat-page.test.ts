@@ -131,5 +131,13 @@ describe("Direct Chat pageDetail SSR view data", () => {
     expect(html).toContain("<code>tax.js</code>");
     expect(html).toContain("checkout.png");
     expect(html).toContain("data-direct-chat-changes-panel");
+    expect(html).toContain("data-direct-chat-view-switch");
+    expect(html).toContain('"sessionView"');
+
+    const listRes = await fetch(`${w.base}/direct-chats`, { headers: { cookie: w.cookie } });
+    expect(listRes.status).toBe(200);
+    const listHtml = await listRes.text();
+    expect(listHtml).toContain('"sessionView"');
+    expect(listHtml).toContain(started.threadId);
   });
 });

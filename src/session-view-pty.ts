@@ -155,6 +155,7 @@ export type OutboundChatDelivery = {
   turnId: string | null;
   prompt: string;
   normalizedPrompt: string;
+  queuedAt: string;
   state: "queued" | "injecting" | "injected" | "matched";
   onInject?: () => string | null;
 };
@@ -354,7 +355,7 @@ export class TerminalPromptDriver {
    * Injects immediately if the prompt is ready and nothing else is ahead of it;
    * otherwise waits cleanly until the prompt is ready.
    */
-  enqueue(input: { requestId: string; turnId: string | null; prompt: string; onInject?: () => string | null }): OutboundChatDelivery {
+  enqueue(input: { requestId: string; turnId: string | null; prompt: string; queuedAt?: string; onInject?: () => string | null }): OutboundChatDelivery {
     const existing = this.findByRequestId(input.requestId);
     if (existing !== null) return existing;
     const item: OutboundChatDelivery = {
@@ -362,6 +363,7 @@ export class TerminalPromptDriver {
       turnId: input.turnId,
       prompt: input.prompt,
       normalizedPrompt: normalizePromptMatch(input.prompt),
+      queuedAt: input.queuedAt ?? new Date(this.now()).toISOString(),
       state: "queued",
       ...(input.onInject === undefined ? {} : { onInject: input.onInject }),
     };

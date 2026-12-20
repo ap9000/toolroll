@@ -116,7 +116,7 @@ test("every route row is marked for the local owner; an allow names one of its a
     "task.act.route=change-task-agents",
     "task.act.steer=lead-send", "task.act.stop=stop-run", "task.act.unhold=resume-run", "tasks.add=file-task", "tasks.fast=build-now",
     // Solo-workbench T4: one's own live terminal; terminals.ts admits a local owner only while the install is solo.
-    "term.agent-install=agent-install", "term.agent-sign-in=agent-sign-in", "term.close=take-over", "term.remove=take-over", "term.start=take-over", "welcome.sample=add-project", "work.move-to-roadmap.preview=read", "work.move-to-roadmap=roadmap-manage",
+    "term.agent-install=agent-install", "term.agent-sign-in=agent-sign-in", "term.cancel-switch=take-over", "term.close=take-over", "term.remove=take-over", "term.start=take-over", "welcome.sample=add-project", "work.move-to-roadmap.preview=read", "work.move-to-roadmap=roadmap-manage",
   ]);
   // The engine API's Automations read is a console GET like the others (a read), never an edge row.
   expect(ROUTES.find(row => row.id === "engine.automations")).toMatchObject({ stage: "console", method: "GET", local: "allow", localAct: "read" });

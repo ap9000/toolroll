@@ -415,6 +415,7 @@ public struct DirectChatSummaryDTO: Codable, Equatable, Identifiable, Sendable {
     public let usage: DirectChatUsage?
     public let createdAt: String
     public let updatedAt: String
+    public let sessionView: SessionView?
 
     public init(
         id: String,
@@ -433,7 +434,8 @@ public struct DirectChatSummaryDTO: Codable, Equatable, Identifiable, Sendable {
         mainDirtyFiles: [String] = [],
         usage: DirectChatUsage? = nil,
         createdAt: String,
-        updatedAt: String
+        updatedAt: String,
+        sessionView: SessionView? = nil
     ) {
         self.id = id
         self.title = title
@@ -452,6 +454,7 @@ public struct DirectChatSummaryDTO: Codable, Equatable, Identifiable, Sendable {
         self.usage = usage
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.sessionView = sessionView
     }
 }
 
@@ -498,7 +501,17 @@ public struct DirectChatsListResponse: Codable, Equatable, Sendable {
 
 public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
     public struct QueueStatus: Codable, Equatable, Sendable {
+        public let requestId: String?
+        public let prompt: String?
+        public let queuedAt: String?
         public let held: String?
+
+        public init(requestId: String? = nil, prompt: String? = nil, queuedAt: String? = nil, held: String? = nil) {
+            self.requestId = requestId
+            self.prompt = prompt
+            self.queuedAt = queuedAt
+            self.held = held
+        }
     }
     public let queuedSwitch: QueueStatus?
     public let queuedFollowUp: QueueStatus?
@@ -789,7 +802,7 @@ public struct AgentChatThread: Equatable, Identifiable, Sendable {
         self.messages = existing?.messages ?? []
         self.attachments = existing?.attachments ?? []
         self.ships = existing?.ships ?? []
-        self.sessionView = existing?.sessionView
+        self.sessionView = summary.sessionView ?? existing?.sessionView
         self.createdAt = DirectChatDateParser.parse(summary.createdAt) ?? existing?.createdAt ?? Date()
         self.updatedAt = DirectChatDateParser.parse(summary.updatedAt) ?? existing?.updatedAt ?? Date()
     }

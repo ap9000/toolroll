@@ -171,4 +171,106 @@ struct DirectChatSessionViewTests {
         store.syncSummaries([ended])
         #expect(store.terminalId(forChatThreadId: threadId) == nil)
     }
+
+    @Test("DirectChatsListResponse decodes sessionView on list items without /term/state polling")
+    func directChatsListDecodesSessionView() throws {
+        let tid = threadId
+        let termId = terminalId
+        let json = """
+        {
+          "version": 1,
+          "available": true,
+          "problem": null,
+          "backgroundOn": true,
+          "models": [],
+          "threads": [
+            {
+              "id": "\(tid)",
+              "title": "Run migrations",
+              "project": "shop",
+              "branch": "toolroll/chat-1",
+              "provider": "claude",
+              "modelId": "sonnet",
+              "effort": "high",
+              "posture": {"summary": "Runs commands without asking", "detail": "Isolated copy.", "sandboxed": true},
+              "running": true,
+              "lastStatus": "running",
+              "changedFilesCount": 0,
+              "mainDirtyFiles": [],
+              "usage": null,
+              "createdAt": "2026-12-20T12:00:00Z",
+              "updatedAt": "2026-12-20T12:00:00Z",
+              "sessionView": {
+                "views": ["chat", "terminal"],
+                "driver": "terminal",
+                "open": true,
+                "terminalId": "\(termId)",
+                "terminalUnavailableReason": null,
+                "pendingPrompt": {"kind": "permission", "answerIn": "terminal", "message": "Answer this in the terminal"}
+              }
+            }
+          ]
+        }
+        """
+        let decoded = try JSONDecoder().decode(DirectChatsListResponse.self, from: Data(json.utf8))
+        let summary = try #require(decoded.threads.first)
+        #expect(summary.sessionView?.needsAnswer == true)
+        #expect(summary.sessionView?.activeTerminalId == termId)
+        let thread = AgentChatThread(summary: summary)
+        #expect(thread.sessionView?.needsAnswer == true)
+    }
+
+    @Test("DirectChatStartedResponse decodes optional queued and queuedFollowUp fields")
+    func directChatStartedDecodesQueuedFollowUp() throws {
+        let tid = threadId
+        let reqId = String(repeating: "d", count: 32)
+        let json = """
+        {
+          "ok": true,
+          "threadId": "\(tid)",
+          "turnId": null,
+          "room": "direct-chat:\(tid)",
+          "queued": true,
+          "queuedFollowUp": {
+            "requestId": "\(reqId)",
+            "prompt": "Check edge cases",
+            "queuedAt": "2026-12-20T12:00:00Z"
+          }
+        }
+        """
+        let decoded = try JSONDecoder().decode(DirectChatStartedResponse.self, from: Data(json.utf8))
+        #expect(decoded.ok == true)
+        #expect(decoded.turnId == nil)
+        #expect(decoded.queued == true)
+        #expect(decoded.queuedFollowUp?.requestId == reqId)
+        #expect(decoded.queuedFollowUp?.prompt == "Check edge cases")
+    }
+
+    @Test("cancelDirectChatTerminalSwitch posts /term/cancel-switch and rejects invalid ids or redirects")
+    func cancelDirectChatTerminalSwitchContract() async throws {
+        let tid = threadId
+        let server = StubServer { _, index in
+            if index == 0 {
+                return .json(200, #"{"ok":true,"cancelled":true}"#)
+            }
+            return StubReply(status: 302, body: Data(), headers: ["Location": "/login"])
+        }
+        let client = localClient(server, passwordSet: false)
+
+        await #expect(throws: ToolrollClientError.self) {
+            try await client.cancelDirectChatTerminalSwitch(threadId: "../bad")
+        }
+        #expect(server.requests.isEmpty)
+
+        try await client.cancelDirectChatTerminalSwitch(threadId: tid)
+        try #require(server.requests.count == 1)
+        #expect(server.requests[0].method == "POST")
+        #expect(server.requests[0].path == "/term/cancel-switch")
+        #expect(server.requests[0].form["csrf"] == "csrf-1")
+        #expect(server.requests[0].form["thread"] == tid)
+
+        await #expect(throws: ToolrollClientError.self) {
+            try await client.cancelDirectChatTerminalSwitch(threadId: tid)
+        }
+    }
 }

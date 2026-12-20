@@ -33,6 +33,19 @@ export function isTrustedArtifactUrl(url: string | null | undefined): url is str
   return typeof url === "string" && TRUSTED_ARTIFACT_URL.test(url);
 }
 
+export const HEX32_RE = /^[0-9a-f]{32}$/;
+
+export function pendingPromptHeadline(kind: string, agent: string): string {
+  const subject = agent.trim() || "Claude";
+  switch (kind) {
+    case "permission": return `${subject} is asking for permission`;
+    case "question": return `${subject} is asking a question`;
+    case "menu": return `${subject} is asking for a choice`;
+    case "trust": return `${subject} is asking to trust this folder`;
+    default: return `${subject} needs your answer`;
+  }
+}
+
 export const directDraftKey = (threadId: string): string => "toolroll.direct-draft:" + threadId;
 export const directPrompt = (text: string): string => text.replace(/\r\n/g, "\n").trim();
 

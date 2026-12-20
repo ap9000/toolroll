@@ -315,6 +315,7 @@ function defaultSpawnTurn(custody: CustodyIO, input: { binary: string; args: str
 export type DirectChatSessionViewHook = {
   isTerminalDriving(threadId: string): boolean;
   isSwitchingToTerminal?(threadId: string): boolean;
+  queuedFollowUp?(threadId: string): DirectChatQueuedFollowUp | null;
   sendMessage?(input: {
     owner: string;
     threadId: string;
@@ -1949,9 +1950,12 @@ export class DirectChatHost {
    */
   queuedFollowUpShown(threadId: string, running?: boolean): DirectChatQueuedFollowUp | null {
     const queued = this.queuedFollowUp(threadId);
-    if (queued === null || (queued.held !== null && queued.held !== undefined)) return queued;
-    if ((running ?? this.isTurnRunning(threadId)) || this.dispatchingFollowUps.has(threadId)) return queued;
-    return { ...queued, held: "Toolroll restarted before your queued message went out. It goes out with your next message." };
+    if (queued !== null) {
+      if (queued.held !== null && queued.held !== undefined) return queued;
+      if ((running ?? this.isTurnRunning(threadId)) || this.dispatchingFollowUps.has(threadId)) return queued;
+      return { ...queued, held: "Toolroll restarted before your queued message went out. It goes out with your next message." };
+    }
+    return this.sessionViewHook?.queuedFollowUp?.(threadId) ?? null;
   }
   /** The turn a request id started, or the turn that carried it out of the queue (absorbedRequests). */
   private turnForRequest(threadId: string, requestId: string): DirectChatTurnRow | null {

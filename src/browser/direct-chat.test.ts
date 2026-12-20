@@ -4,6 +4,8 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { DirectChatDetailView, DirectChatsListView } from "./views/agent-threads-view.js";
+import { DirectChatDetail } from "./direct-chat/detail-view.js";
+import { DirectChatsList } from "./direct-chat/list-view.js";
 import { FormToken, Passwordless } from "./ui/index.js";
 import type { BrowserDirectChatDetailView } from "./views/extra-types.js";
 
@@ -121,7 +123,7 @@ test("chat-only sessionView disables Terminal with the engine's own reason and n
     turns: [], diff: { unread: false, changedFiles: [], diffText: "", truncated: false }, ships: [], reviewAgain: false, requestId: "3".repeat(32),
     sessionView: { views: ["chat"], driver: "chat", open: false, terminalId: null, terminalUnavailableReason: reason },
   };
-  await act(async () => root.render(createElement(DirectChatDetailView, { view })));
+  await act(async () => root.render(createElement(DirectChatDetail, { view })));
   const buttons = host.querySelectorAll<HTMLButtonElement>("[data-direct-chat-view-switch] button");
   expect(buttons.length).toBe(2);
   expect(buttons[0]!.textContent).toBe("Chat");
@@ -142,7 +144,7 @@ test("switching while a reply runs shows 'Waiting for the current reply to finis
     diff: { unread: false, changedFiles: [], diffText: "", truncated: false }, ships: [], reviewAgain: false, requestId: "4".repeat(32),
     sessionView: { views: ["chat", "terminal"], driver: "chat", open: false, terminalId: null, terminalUnavailableReason: null },
   };
-  await act(async () => root.render(createElement(Passwordless.Provider, { value: true }, createElement(DirectChatDetailView, { view }))));
+  await act(async () => root.render(createElement(Passwordless.Provider, { value: true }, createElement(DirectChatDetail, { view }))));
   const termBtn = host.querySelectorAll<HTMLButtonElement>("[data-direct-chat-view-switch] button")[1]!;
   expect(termBtn.disabled).toBe(false);
   await act(async () => { termBtn.click(); });
@@ -156,8 +158,8 @@ test("switching while a reply runs shows 'Waiting for the current reply to finis
   expect(fetcher).not.toHaveBeenCalled();
 });
 
-test("pendingPrompt shows one row above the composer with only 'Answer in terminal' and lists as Needs you", async () => {
-  const fetcher = vi.fn();
+test("pendingPrompt shows one row above the composer with only 'Answer in terminal' and lists as Needs you without /term/state polling", async () => {
+  const fetcher = vi.fn(async (_url: string) => ({ ok: true, json: async () => ({ models: [], threads: [], agents: [] }) }));
   vi.stubGlobal("fetch", fetcher);
   const termId = "e".repeat(32);
   const view: BrowserDirectChatDetailView = {
@@ -169,7 +171,7 @@ test("pendingPrompt shows one row above the composer with only 'Answer in termin
       pendingPrompt: { kind: "permission", answerIn: "terminal", message: "Answer this in the terminal" },
     },
   };
-  await act(async () => root.render(createElement(DirectChatDetailView, { view })));
+  await act(async () => root.render(createElement(DirectChatDetail, { view })));
   const row = host.querySelector("[data-direct-chat-pending-prompt='permission']")!;
   expect(row).not.toBeNull();
   expect(row.textContent).toContain("Claude is asking for permission");
@@ -178,18 +180,19 @@ test("pendingPrompt shows one row above the composer with only 'Answer in termin
   await act(async () => { rowButtons[0]!.click(); });
   expect(host.querySelector("[data-direct-chat-chat-pane]")?.hasAttribute("hidden")).toBe(true);
 
-  // List view shows the same state as "Needs you".
-  await act(async () => root.render(createElement(DirectChatsListView, { view: {
+  // List view shows the same state as "Needs you" directly from sessionView, with zero /term/state requests.
+  await act(async () => root.render(createElement(DirectChatsList, { view: {
     kind: "direct-chats-list", problem: null, requestId: "6".repeat(32),
     threads: [{
       id: "prompt-chat", title: "Run migrations", project: "Shop", provider: "claude", providerLabel: "Claude",
       running: true, statusLabel: "Working", changedFilesCount: 0,
-      sessionView: view.sessionView,
+      sessionView: view.sessionView ?? null,
     }],
   } })));
   const item = host.querySelector("[data-direct-chat='prompt-chat']")!;
   expect(item.getAttribute("data-direct-chat-needs-you")).toBe("permission");
   expect(item.textContent).toContain("Needs you");
+  expect(fetcher.mock.calls.some(([url]) => String(url).includes("/term/state"))).toBe(false);
 });
 
 test("starting a terminal asks for password when not passwordless and preserves draft across switches; queued sends show as waiting", async () => {
@@ -233,7 +236,7 @@ test("starting a terminal asks for password when not passwordless and preserves 
   await act(async () => root.render(
     createElement(FormToken.Provider, { value: "csrf-tok" },
       createElement(Passwordless.Provider, { value: false },
-        createElement(DirectChatDetailView, { view }))),
+        createElement(DirectChatDetail, { view }))),
   ));
   // Write a draft in Chat before switching.
   const reply = host.querySelector<HTMLTextAreaElement>("#direct-chat-reply")!;
@@ -264,7 +267,7 @@ test("starting a terminal asks for password when not passwordless and preserves 
   expect(host.querySelector<HTMLTextAreaElement>("#direct-chat-reply")!.value).toBe("Half-written note");
   expect(calls.some(c => c.url.includes("/close"))).toBe(false);
 
-  // Submitting while terminal is open queues and displays the waiting state with Chat's existing wording.
+  // Submitting while terminal is open queues and displays the waiting state with the new page's wording.
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(reply, "Check edge cases");
     reply.dispatchEvent(new Event("input", { bubbles: true }));
@@ -272,6 +275,33 @@ test("starting a terminal asks for password when not passwordless and preserves 
   });
   const queued = host.querySelector("[data-direct-chat-queued-followup]")!;
   expect(queued).not.toBeNull();
-  expect(queued.textContent).toContain("Sends when the agent finishes:");
+  expect(queued.textContent).toContain("Will be read next");
   expect(queued.textContent).toContain("Check edge cases");
+});
+
+test("cancelling a server-side switchingToTerminal state posts /term/cancel-switch with thread and csrf", async () => {
+  const threadId = "d".repeat(32);
+  const calls: Array<{ url: string; body: string }> = [];
+  const fetcher = vi.fn(async (url: string, init?: { body?: unknown }) => {
+    calls.push({ url, body: String(init?.body ?? "") });
+    return { ok: true, status: 200, json: async () => ({ ok: true, cancelled: true }) };
+  });
+  vi.stubGlobal("fetch", fetcher);
+  const view: BrowserDirectChatDetailView = {
+    kind: "direct-chat-detail", id: threadId, title: "Fix checkout", project: "Shop",
+    provider: "claude", providerLabel: "Claude", modelId: "sonnet", running: true, isLegacy: false,
+    turns: [], diff: { unread: false, changedFiles: [], diffText: "", truncated: false }, ships: [], reviewAgain: false, requestId: "8".repeat(32),
+    sessionView: { views: ["chat", "terminal"], driver: "chat", open: false, terminalId: null, terminalUnavailableReason: null, switchingToTerminal: true },
+  };
+  await act(async () => root.render(
+    createElement(FormToken.Provider, { value: "csrf-cancel" },
+      createElement(DirectChatDetail, { view })),
+  ));
+  const cancelBtn = host.querySelector<HTMLButtonElement>("[data-direct-chat-switching-terminal] button")!;
+  expect(cancelBtn.textContent).toBe("Cancel");
+  await act(async () => { cancelBtn.click(); });
+  const cancelCall = calls.find(c => c.url === "/term/cancel-switch");
+  expect(cancelCall).toBeDefined();
+  expect(cancelCall!.body).toContain(`thread=${threadId}`);
+  expect(cancelCall!.body).toContain("csrf=csrf-cancel");
 });
