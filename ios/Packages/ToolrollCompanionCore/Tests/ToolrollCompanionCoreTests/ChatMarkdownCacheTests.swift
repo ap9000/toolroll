@@ -342,3 +342,59 @@ func closingKeyboardIsNotScrollingUp() {
     _ = follow.observe(ChatScrollMetrics(contentOffsetY: 900, contentHeight: 1939, viewportHeight: 615), userScrolling: false)
     #expect(!follow.followingBottom)
 }
+
+@Test("Sending never scrolls away when reading earlier messages, and only follows when already at the end")
+func noteUserSendRespectsReadingPosition() {
+    var follow = ChatScrollFollowState()
+    _ = follow.observe(ChatScrollMetrics(contentOffsetY: 1400, contentHeight: 2000, viewportHeight: 600), userScrolling: false)
+    #expect(follow.followingBottom)
+    #expect(follow.noteUserSend() == true)
+    #expect(follow.followingBottom)
+
+    // Scroll up to read earlier messages: sending must NOT jump back to the end.
+    _ = follow.observe(ChatScrollMetrics(contentOffsetY: 900, contentHeight: 2000, viewportHeight: 600), userScrolling: true)
+    #expect(!follow.followingBottom)
+    #expect(follow.showsJumpButton)
+    #expect(follow.noteUserSend() == false)
+    #expect(!follow.followingBottom)
+    #expect(follow.showsJumpButton)
+}
+
+@Test("Jump button shows only when the end is genuinely off screen and never oscillates with a bottom inset")
+func jumpButtonShowsOnlyWhenEndOffScreen() {
+    var follow = ChatScrollFollowState()
+
+    // Short transcript that fits on screen: end is visible -> button hidden.
+    _ = follow.observe(ChatScrollMetrics(contentOffsetY: 0, contentHeight: 400, viewportHeight: 600), userScrolling: false)
+    #expect(!follow.showsJumpButton)
+
+    // Tall transcript at the bottom: end is visible -> button hidden.
+    _ = follow.observe(ChatScrollMetrics(contentOffsetY: 1400, contentHeight: 2000, viewportHeight: 600), userScrolling: false)
+    #expect(!follow.showsJumpButton)
+
+    // Slight upward drag (12 pt): stops following, but end is still on screen (<= 24 pt) -> button still hidden.
+    _ = follow.observe(ChatScrollMetrics(contentOffsetY: 1388, contentHeight: 2000, viewportHeight: 600), userScrolling: true)
+    #expect(!follow.followingBottom)
+    #expect(!follow.showsJumpButton)
+
+    // Scroll further up (40 pt off screen > 24 pt) -> button appears.
+    _ = follow.observe(ChatScrollMetrics(contentOffsetY: 1360, contentHeight: 2000, viewportHeight: 600), userScrolling: true)
+    #expect(!follow.followingBottom)
+    #expect(follow.showsJumpButton)
+
+    // Bottom inset shrinks viewport by 56 pt (600 -> 544) when the button appears: stays visible, no oscillation.
+    _ = follow.observe(ChatScrollMetrics(contentOffsetY: 1360, contentHeight: 2000, viewportHeight: 544), userScrolling: false)
+    #expect(!follow.followingBottom)
+    #expect(follow.showsJumpButton)
+
+    // New reply arrives while reading: marks newReply.
+    #expect(follow.noteReplyUpdate(userScrolling: false) == false)
+    #expect(follow.newReply)
+    #expect(follow.showsJumpButton)
+
+    // Tapping jump button clears both button and newReply.
+    follow.jumpToBottom()
+    #expect(follow.followingBottom)
+    #expect(!follow.newReply)
+    #expect(!follow.showsJumpButton)
+}

@@ -1,5 +1,6 @@
 import SwiftUI
 import ToolrollCore
+import enum ToolrollShared.ChatReplyWords
 import ToolrollSharedUI
 
 @MainActor
@@ -63,6 +64,7 @@ struct LeadWorkParts: View {
     let answer: String
     let memory: LeadThreadMemory
     let proseSize: CGFloat
+    var wide: Bool = false
 
     var body: some View {
         ForEach(parts, id: \.partId) { part in
@@ -71,7 +73,10 @@ struct LeadWorkParts: View {
                 LeadProse(text: text, size: proseSize)
             case .work(let id, let summary, let calls):
                 LeadWorkGroup(summary: summary, calls: calls, isOpen: memory.isOpen("\(answer)/\(id)"))
-            case .message, .other:
+            case .message(_, let message, let text):
+                LeadOperatorBubble(text: text, wide: wide)
+                    .accessibilityIdentifier("lead.joined.\(message)")
+            case .other:
                 EmptyView()
             }
         }
@@ -87,12 +92,13 @@ private struct LeadWorkGroup: View {
         let worked = calls.filter { $0.state != "failed" }, failed = calls.filter { $0.state == "failed" }
         VStack(alignment: .leading, spacing: 4) {
             if !summary.isEmpty {
-                if worked.count > 1 || worked.contains(where: { $0.found != nil }) {
+                if ChatReplyWords.workGroupIsExpandable(summary: summary, calls: calls) {
                     LeadFoldRow(label: summary, isOpen: $isOpen)
                     if isOpen { steps(worked) }
                 } else {
                     Text(summary)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                         .font(.system(size: LeadWorkMetrics.row))
                         .foregroundStyle(ToolrollPalette.muted)
                         .frame(minHeight: LeadWorkMetrics.height)
@@ -104,6 +110,7 @@ private struct LeadWorkGroup: View {
                     (Text("\(call.label).").foregroundStyle(ToolrollPalette.ink)
                         + Text(call.reason.map { " \($0)" } ?? "").foregroundStyle(ToolrollPalette.muted))
                         .font(.system(size: LeadWorkMetrics.row))
+                        .lineLimit(nil)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -116,14 +123,40 @@ private struct LeadWorkGroup: View {
     private func steps(_ worked: [LeadWorkCall]) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach(worked, id: \.id) { call in
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text(call.label).foregroundStyle(ToolrollPalette.ink)
-                    Spacer(minLength: 0)
-                    if let found = call.found {
-                        Text(found).foregroundStyle(ToolrollPalette.muted).multilineTextAlignment(.trailing)
+                Group {
+                    if let found = call.found, !found.isEmpty {
+                        ViewThatFits(in: .horizontal) {
+                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                Text(call.label)
+                                    .foregroundStyle(ToolrollPalette.ink)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                Spacer(minLength: 0)
+                                Text(found)
+                                    .foregroundStyle(ToolrollPalette.muted)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(call.label)
+                                    .foregroundStyle(ToolrollPalette.ink)
+                                    .lineLimit(nil)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Text(found)
+                                    .foregroundStyle(ToolrollPalette.muted)
+                                    .lineLimit(nil)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                    } else {
+                        Text(call.label)
+                            .foregroundStyle(ToolrollPalette.ink)
+                            .lineLimit(nil)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
-                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
                 .accessibilityElement(children: .combine)
             }
         }
@@ -220,7 +253,7 @@ struct LeadLiveAnswer: View {
             .padding(.horizontal, 2)
         } else {
             VStack(alignment: .leading, spacing: LeadWorkMetrics.between) {
-                LeadWorkParts(parts: turn?.settledParts ?? [], answer: answer, memory: memory, proseSize: wide ? 13.5 : 13)
+                LeadWorkParts(parts: turn?.settledParts ?? [], answer: answer, memory: memory, proseSize: wide ? 13.5 : 13, wide: wide)
                 if let words = turn?.answerWords, !words.isEmpty {
                     LeadProse(text: words, size: wide ? 13.5 : 13)
                 }
@@ -229,6 +262,7 @@ struct LeadLiveAnswer: View {
                 }
             }
             .padding(.horizontal, 2)
+            .accessibilityElement(children: .contain)
         }
     }
 }
@@ -242,17 +276,24 @@ struct LeadSavedAnswer<Extras: View>: View {
     @ViewBuilder let extras: Extras
 
     var body: some View {
+        let split = ChatReplyWords.splitStoppedNotice(text)
         VStack(alignment: .leading, spacing: LeadWorkMetrics.between) {
-            LeadWorkParts(parts: work.parts, answer: answer, memory: memory, proseSize: wide ? 13.5 : 13)
-            if !text.isEmpty { LeadProse(text: text, size: wide ? 13.5 : 13) }
+            LeadWorkParts(parts: work.parts, answer: answer, memory: memory, proseSize: wide ? 13.5 : 13, wide: wide)
+            if !split.body.isEmpty { LeadProse(text: split.body, size: wide ? 13.5 : 13) }
             extras
-            if !work.parts.isEmpty {
+            if let stopped = split.stoppedNotice {
+                Text(stopped)
+                    .font(.system(size: LeadWorkMetrics.row))
+                    .foregroundStyle(ToolrollPalette.muted)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else if !work.parts.isEmpty {
                 Text("Worked for \(LeadWorkTime.words(milliseconds: Double(work.ms)))")
                     .monospacedDigit()
                     .font(.system(size: LeadWorkMetrics.row))
                     .foregroundStyle(ToolrollPalette.muted)
             }
         }
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -280,7 +321,8 @@ struct LeadTranscript: View {
     @State private var memory = LeadThreadMemory()
     @State private var scroll = ScrollState()
     @State private var viewport: CGFloat = 0
-    @State private var reading = false
+    @State private var showsJump = false
+    @State private var hasNewReply = false
     @State private var sentHere = false
     @LeadEase private var ease
 
@@ -296,74 +338,115 @@ struct LeadTranscript: View {
     private var spacing: CGFloat { wide ? 16 : 14 }
 
     var body: some View {
-        let messages = store.leadChat.messages
-        let sending = store.unsavedLeadMessage
+        let layout = LeadTranscriptLayout.build(
+            messages: store.leadChat.messages,
+            queued: store.leadChat.queued,
+            live: store.liveLeadTurn,
+            isWorking: store.leadIsWorking,
+            sending: store.unsavedLeadMessage,
+            pendingWaiting: store.pendingWaitingLeadMessages
+        )
+        let messages = layout.beforeLive
+        let sending = layout.visibleSending
         let current = !sentHere || sending != nil ? messages.endIndex : messages.lastIndex(where: \.isOperator) ?? messages.endIndex
         let keys = LeadAnswerKey.saved(messages)
+        let replySignal = "\(messages.last?.id ?? 0):\(store.liveLeadTurn?.turnId ?? 0):\(store.liveLeadTurn?.text.count ?? 0):\(store.liveLeadTurn?.work?.parts.count ?? 0)"
         ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: spacing) {
-                    ForEach(messages[..<current]) { row($0, keys: keys) }
-                    if current < messages.endIndex || sending != nil || store.leadIsWorking {
-                        VStack(alignment: .leading, spacing: spacing) {
-                            ForEach(messages[current...]) { row($0, keys: keys) }
-                            if let sending { row(sending, keys: keys) }
-                            if store.leadIsWorking {
-                                LeadLiveAnswer(
-                                    turn: store.liveLeadTurn, sentAt: store.leadTurnStartedAt,
-                                    answer: LeadAnswerKey.live(after: messages + (sending.map { [$0] } ?? [])),
-                                    memory: memory, wide: wide
-                                )
+            VStack(spacing: 0) {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: spacing) {
+                        ForEach(messages[..<current]) { row($0, keys: keys, deliveries: layout.deliveryByMessageId) }
+                        if current < messages.endIndex || sending != nil || store.leadIsWorking || !layout.afterLive.isEmpty {
+                            VStack(alignment: .leading, spacing: spacing) {
+                                ForEach(messages[current...]) { row($0, keys: keys, deliveries: layout.deliveryByMessageId) }
+                                if let sending { row(sending, keys: keys, deliveries: layout.deliveryByMessageId) }
+                                if store.leadIsWorking {
+                                    LeadLiveAnswer(
+                                        turn: store.liveLeadTurn, sentAt: store.leadTurnStartedAt,
+                                        answer: LeadAnswerKey.live(after: messages + (sending.map { [$0] } ?? [])),
+                                        memory: memory, wide: wide
+                                    )
+                                }
+                                ForEach(layout.afterLive) { waiting in
+                                    LeadOperatorBubble(
+                                        text: waiting.message.text,
+                                        wide: wide,
+                                        delivery: waiting.delivery
+                                    )
+                                    .accessibilityIdentifier("lead.waiting.\(waiting.id)")
+                                }
                             }
+                            .frame(maxWidth: .infinity, minHeight: sentHere ? max(0, viewport - top - spacing - bottom) : nil,
+                                   alignment: .topLeading)
                         }
-                        .frame(maxWidth: .infinity, minHeight: sentHere ? max(0, viewport - top - spacing - bottom) : nil,
-                               alignment: .topLeading)
+                        Color.clear.frame(height: bottom).id(Self.end)
                     }
-                    Color.clear.frame(height: bottom).id(Self.end)
+                    .padding(.horizontal, wide ? 28 : 14)
+                    .padding(.top, top)
+                    .frame(maxWidth: wide ? 800 : nil, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { frame in
+                        scroll.content = frame
+                        follow(proxy)
+                    }
                 }
-                .padding(.horizontal, wide ? 28 : 14)
-                .padding(.top, top)
-                .frame(maxWidth: wide ? 800 : nil, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { frame in
-                    scroll.content = frame
+                .coordinateSpace(.named(Self.space))
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    viewport = height
                     follow(proxy)
                 }
-            }
-            .coordinateSpace(.named(Self.space))
-            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
-                viewport = height
-                follow(proxy)
+
+                if showsJump {
+                    Button { toEnd(proxy) } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.down")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(ToolrollPalette.ink)
+                            if hasNewReply {
+                                Text("New reply")
+                                    .font(.system(size: 12.5, weight: .semibold))
+                                    .foregroundStyle(ToolrollPalette.ink)
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                            }
+                        }
+                        .padding(.horizontal, hasNewReply ? 16 : 0)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .toolrollGlassCapsule(interactive: true)
+                    .fixedSize()
+                    .help(hasNewReply ? "New reply" : "Jump to latest")
+                    .accessibilityLabel(hasNewReply ? "New reply" : "Jump to latest")
+                    .padding(.top, 4)
+                    .padding(.bottom, 4)
+                    .frame(maxWidth: .infinity)
+                    .transition(.opacity)
+                }
             }
             .onAppear { proxy.scrollTo(Self.end, anchor: .bottom) }
             .onChange(of: sending?.id, initial: true) { _, id in
                 guard id != nil else { return }
+                guard scroll.follow.noteUserSend() else { return }
                 sentHere = true
                 toEnd(proxy)
+            }
+            .onChange(of: store.pendingWaitingLeadMessages.last?.id) { _, id in
+                guard id != nil else { return }
+                guard scroll.follow.noteUserSend() else { return }
+                toEnd(proxy)
+            }
+            .onChange(of: replySignal) { _, _ in
+                scroll.follow.noteReplyUpdate()
+                syncJumpState()
             }
             .onChange(of: store.leadChat.session) { before, _ in
                 guard before != nil else { return }
                 memory = LeadThreadMemory()
                 sentHere = false
                 scroll.follow.resume()
-                reading = false
-            }
-            .overlay(alignment: .bottom) {
-                if reading {
-                    Button { toEnd(proxy) } label: {
-                        Image(systemName: "arrow.down")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(ToolrollPalette.ink)
-                            .frame(width: 32, height: 32)
-                            .contentShape(Circle())
-                    }
-                    .buttonStyle(.plain)
-                    .toolrollGlassCapsule()
-                    .help("Jump to latest")
-                    .accessibilityLabel("Jump to latest")
-                    .padding(.bottom, 10)
-                    .transition(.opacity)
-                }
+                syncJumpState()
             }
         }
     }
@@ -374,34 +457,44 @@ struct LeadTranscript: View {
         if scroll.follow.observe(top: -content.minY, height: content.height, viewport: viewport) {
             proxy.scrollTo(Self.end, anchor: .bottom)
         }
-        if reading == scroll.follow.following {
-            withAnimation(ease) { reading = !scroll.follow.following }
+        syncJumpState()
+    }
+
+    private func syncJumpState() {
+        let nextShow = scroll.follow.showsJumpButton
+        let nextNew = scroll.follow.newReply
+        if showsJump != nextShow || hasNewReply != nextNew {
+            withAnimation(ease) {
+                showsJump = nextShow
+                hasNewReply = nextNew
+            }
         }
     }
 
     private func toEnd(_ proxy: ScrollViewProxy) {
         scroll.follow.resume()
         proxy.scrollTo(Self.end, anchor: .bottom)
-        withAnimation(ease) { reading = false }
+        syncJumpState()
     }
 
-    @ViewBuilder private func row(_ message: LeadMessage, keys: [Int: String]) -> some View {
+    @ViewBuilder private func row(_ message: LeadMessage, keys: [Int: String], deliveries: [Int: LeadDeliveryStatus]) -> some View {
         if message.id == store.newestOperatorLeadMessageId {
             TimelineView(.periodic(from: .now, by: 1)) { context in
-                messageRow(message, keys: keys, takeBack: message.takeBackRemainingSeconds(now: context.date))
+                messageRow(message, keys: keys, delivery: deliveries[message.id], takeBack: message.takeBackRemainingSeconds(now: context.date))
             }
         } else {
-            messageRow(message, keys: keys, takeBack: 0)
+            messageRow(message, keys: keys, delivery: deliveries[message.id], takeBack: 0)
         }
     }
 
-    private func messageRow(_ message: LeadMessage, keys: [Int: String], takeBack: Int) -> LeadMessageRow {
+    private func messageRow(_ message: LeadMessage, keys: [Int: String], delivery: LeadDeliveryStatus?, takeBack: Int) -> LeadMessageRow {
         LeadMessageRow(
             message: message,
             memory: memory,
             answer: keys[message.id] ?? "",
             leadName: store.leadChat.leadName,
             wide: wide,
+            delivery: delivery,
             canTakeBack: takeBack > 0,
             takeBackSecondsLeft: takeBack,
             isTakingBack: store.isTakingBackLeadMessage,

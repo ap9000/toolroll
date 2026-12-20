@@ -388,6 +388,7 @@ public final class WorkbenchStore {
     public var liveLeadTurn: LiveLeadTurn? = nil
     public var leadTurnStartedAt: Date? = nil
     var sendingLeadMessage: LeadMessage? = nil
+    var pendingWaitingLeadMessages: [LeadPendingMessage] = []
     public var lastNotifiedTaskId: String? = nil
     public var chatReplyDrafts: [String: ComposerDraft] = [:]
     public var taskSteerDrafts: [String: ComposerDraft] = [:]
@@ -6942,11 +6943,17 @@ public final class WorkbenchStore {
         guard let client else { return "Not connected to Toolroll." }
 
         let startsAnswer = !leadIsWorking
+        let pendingId = startsAnswer ? nil : UUID().uuidString
         if startsAnswer {
             leadTurnStartedAt = Date()
             sendingLeadMessage = LeadMessage(id: (leadChat.messages.map(\.id).max() ?? 0) + 1, role: "operator", text: baseMessage)
+        } else if let pendingId {
+            pendingWaitingLeadMessages.append(LeadPendingMessage(id: pendingId, text: baseMessage))
         }
-        defer { if startsAnswer { sendingLeadMessage = nil } }
+        defer {
+            if startsAnswer { sendingLeadMessage = nil }
+            if let pendingId { pendingWaitingLeadMessages.removeAll { $0.id == pendingId } }
+        }
         let problem = await deliverLeadMessage(baseMessage, to: scopedProjectPath, attachments: attachments, using: client,
                                                homeRequestID: homeRequestID, draftSession: draftSession)
         if problem != nil, startsAnswer { leadTurnStartedAt = nil }
@@ -7020,12 +7027,13 @@ public final class WorkbenchStore {
         guard leadCanStop else { return }
         do {
             let reply = try await client.stopLeadTurn(turnId: liveLeadTurn?.turnId)
-            liveLeadTurn = nil
-            leadTurnStartedAt = nil
-            notice = WorkbenchNotice(kind: .info, message: reply)
+            // Fetch the saved stopped message before clearing the live turn so kept work does not flash away.
             if let refreshed = try? await client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject)) {
                 leadChat = refreshed
             }
+            liveLeadTurn = nil
+            leadTurnStartedAt = nil
+            notice = WorkbenchNotice(kind: .info, message: reply)
         } catch {
             notice = WorkbenchNotice(kind: .refusal, message: error.localizedDescription)
         }

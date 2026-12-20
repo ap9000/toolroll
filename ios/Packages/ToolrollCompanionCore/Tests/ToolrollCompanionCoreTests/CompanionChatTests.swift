@@ -297,6 +297,117 @@ func reconcilesOptimisticBubbles() {
     #expect(ChatTimeline.merge(chat: nil, outbox: outbox, threadKeys: ["lead"]).map(\.id) == ["pA", "pB", "pC"])
 }
 
+@Test("Joined .message parts decode in order, keep rowID, and omit duplicate saved and local outbox rows without flicker")
+func joinedMessagePartsOmitDuplicateRows() throws {
+    let raw = #"""
+    { "id": 10, "role": "assistant", "text": "Done.", "createdAt": "x", "cards": [], "work": { "v": 1, "ms": 9500, "parts": [
+      { "kind": "say", "id": "s1", "text": "Checking notes." },
+      { "kind": "message", "id": "m9", "message": 9, "text": "Also check GitHub commits" },
+      { "kind": "say", "id": "s2", "text": "Checking commits too." }
+    ] } }
+    """#
+    let savedAnswer = try JSONDecoder().decode(PhoneChatMessage.self, from: Data(raw.utf8))
+    let work = try #require(savedAnswer.work)
+    #expect(work.parts.map(\.rowID) == ["s1", "m9", "s2"])
+    guard case .message(let partId, let messageNum, let text) = work.parts[1] else {
+        Issue.record("expected .message work part")
+        return
+    }
+    #expect(partId == "m9" && messageNum == 9 && text == "Also check GitHub commits")
+
+    let t0 = Date(timeIntervalSince1970: 2_000)
+    let firstPrompt = PhoneChatMessage(id: 8, role: .operatorRole, text: "Next improvements?", createdAt: "x", delivery: ChatDelivery(state: .answered))
+    let joinedPrompt = PhoneChatMessage(id: 9, role: .operatorRole, text: "Also check GitHub commits", createdAt: "x", key: "k9", delivery: ChatDelivery(state: .answered))
+    let savedOutbox = ChatOutboxEntry(key: "k9", threadKey: "lead", text: "Also check GitHub commits", createdAt: t0, state: .saved(message: 9, delivery: ChatDelivery(state: .waiting, detail: "Will be read next")))
+    let sendingRaceOutbox = ChatOutboxEntry(key: "k11", threadKey: "lead", text: "Include releases", createdAt: t0.addingTimeInterval(1), state: .sending)
+    let duplicateTextSecondSend = ChatOutboxEntry(key: "k12", threadKey: "lead", text: "Include releases", createdAt: t0.addingTimeInterval(2), state: .sending)
+
+    // While running: live turn already joined message 9 and message 11 (before chat.read or chat.send caught up).
+    let live = ChatTurnSnapshot(
+        thread: "lead", turn: 4, seq: 3, phase: "working",
+        work: ChatWork(parts: [
+            .say(id: "s1", text: "Checking notes."),
+            .message(id: "m9", message: 9, text: "Also check GitHub commits"),
+            .message(id: "m11", message: 11, text: "Include releases"),
+        ], now: "Searching GitHub")
+    )
+    let runningChat = PhoneChat(key: "lead", thread: PhoneChatThreadInfo(kind: "lead"), busy: true, messages: [firstPrompt, joinedPrompt])
+    let liveMerged = ChatTimeline.merge(chat: runningChat, outbox: [savedOutbox, sendingRaceOutbox, duplicateTextSecondSend], threadKeys: ["lead"], live: live)
+    // Message 9 omitted from saved list and outbox; sendingRaceOutbox matched 1-to-1 by live join; second same-text send stays visible!
+    #expect(liveMerged.map(\.id) == ["m8", "pk12"])
+
+    // Once saved: message 9 stays omitted with live cleared (no flicker across live -> saved transition).
+    let finishedChat = PhoneChat(key: "lead", thread: PhoneChatThreadInfo(kind: "lead"), busy: false, messages: [firstPrompt, joinedPrompt, savedAnswer])
+    let savedMerged = ChatTimeline.merge(chat: finishedChat, outbox: [savedOutbox], threadKeys: ["lead"], live: nil)
+    #expect(savedMerged.map(\.id) == ["m8", "m10"])
+    #expect(ChatTimeline.settled(chat: finishedChat, outbox: [savedOutbox]) == ["k9"])
+
+    // Guard: an assistant message is never omitted even if a malformed work part references its id.
+    let malformed = PhoneChatMessage(id: 20, role: .assistant, text: "Kept", createdAt: "x",
+                                     work: ChatWork(ms: 1000, parts: [.message(id: "bad", message: 10, text: "bad")]))
+    let guardedChat = PhoneChat(key: "lead", thread: PhoneChatThreadInfo(kind: "lead"), messages: [firstPrompt, savedAnswer, malformed])
+    #expect(ChatTimeline.merge(chat: guardedChat, outbox: [], threadKeys: ["lead"]).map(\.id) == ["m8", "m10", "m20"])
+}
+
+@Test("Waiting messages sent while Lead works partition after the live row, keeping the asked prompt before it")
+func waitingMessagesPartitionAfterLiveRow() {
+    let t0 = Date(timeIntervalSince1970: 3_000)
+    let asked = ChatTimelineItem.message(PhoneChatMessage(id: 20, role: .operatorRole, text: "What needs me?", createdAt: "x", key: "k20", delivery: ChatDelivery(state: .replying)))
+    let waitingSaved = ChatTimelineItem.message(PhoneChatMessage(id: 21, role: .operatorRole, text: "Check GitHub too", createdAt: "x", key: "k21", delivery: ChatDelivery(state: .waiting, detail: "Will be read next")))
+    let sendingNow = ChatTimelineItem.pending(ChatOutboxEntry(key: "k22", threadKey: "lead", text: "One more thing", createdAt: t0, state: .sending))
+
+    let liveLayout = ChatTimeline.partition(items: [asked, waitingSaved, sendingNow], hasLive: true, askedKey: "k20", waitingIDs: [21])
+    #expect(liveLayout.beforeLive.map(\.id) == ["m20"])
+    #expect(liveLayout.afterLive.map(\.id) == ["m21", "pk22"])
+
+    let idleLayout = ChatTimeline.partition(items: [asked, waitingSaved, sendingNow], hasLive: false, askedKey: nil, waitingIDs: [21])
+    #expect(idleLayout.beforeLive.map(\.id) == ["m20", "m21", "pk22"])
+    #expect(idleLayout.afterLive.isEmpty)
+
+    // When the initiating send is still in the outbox (askedKey matches), it stays above the live row.
+    let initialPending = ChatTimelineItem.pending(ChatOutboxEntry(key: "k30", threadKey: "lead", text: "Start turn", createdAt: t0, state: .sending))
+    let followUpPending = ChatTimelineItem.pending(ChatOutboxEntry(key: "k31", threadKey: "lead", text: "Follow up", createdAt: t0.addingTimeInterval(1), state: .sending))
+    let startLayout = ChatTimeline.partition(items: [initialPending, followUpPending], hasLive: true, askedKey: "k30", waitingIDs: [])
+    #expect(startLayout.beforeLive.map(\.id) == ["pk30"])
+    #expect(startLayout.afterLive.map(\.id) == ["pk31"])
+}
+
+@Test("Stopped delivery state decodes cleanly and is never treated as not_sent")
+func stoppedDeliveryStateDecodesCleanly() throws {
+    let delivery = try JSONDecoder().decode(ChatDelivery.self, from: Data(#"{"state":"stopped","detail":null}"#.utf8))
+    #expect(delivery.state == .stopped)
+    #expect(delivery.state != .notSent)
+}
+
+@Test("Demo chat includes joined mid-answer, stopped answer with work, waiting delivery words, and interactive stop")
+func demoChatCoversJoinedWaitingAndStopped() async throws {
+    let source = DemoCompanionSource()
+    let initial = try await source.chatRead(thread: .lead)
+    let joinedAnswers = initial.messages.filter { msg in
+        msg.work?.parts.contains(where: { if case .message = $0 { return true }; return false }) == true
+    }
+    #expect(!joinedAnswers.isEmpty)
+    let joinedIDs = ChatTimeline.joinedMessageIDs(chat: initial)
+    #expect(!joinedIDs.isEmpty)
+    // Demo seed includes the operator row in messages, and ChatTimeline.merge omits its separate row.
+    #expect(initial.messages.contains { $0.role == .operatorRole && joinedIDs.contains($0.id) })
+    let merged = ChatTimeline.merge(chat: initial, outbox: [], threadKeys: ["lead"])
+    #expect(!merged.contains { item in
+        if case .message(let m) = item { return m.role == .operatorRole && joinedIDs.contains(m.id) }
+        return false
+    })
+    let stopped = initial.messages.first { $0.role == .assistant && ChatReplyWords.splitStoppedNotice($0.text).stoppedNotice != nil }
+    #expect(stopped?.work?.parts.isEmpty == false)
+
+    // Interactive send while busy -> "Will be read next"; stop -> keeps work and never marks operator not_sent.
+    let first = try await source.chatSend(thread: .task("t-demo-join-test"), text: "First question", idempotencyKey: UUID().uuidString.lowercased())
+    #expect(first.delivery?.state == .saved)
+    let second = try await source.chatSend(thread: .task("t-demo-join-test"), text: "Follow-up question", idempotencyKey: UUID().uuidString.lowercased())
+    #expect(second.delivery == ChatDelivery(state: .waiting, detail: "Will be read next"))
+    let afterWaiting = try await source.chatRead(thread: .task("t-demo-join-test"))
+    #expect(afterWaiting.waiting?.contains(second.message) == true)
+}
+
 // MARK: - Drafts and the outbox on disk
 
 private func temporaryStore() -> CompanionChatBookStore {

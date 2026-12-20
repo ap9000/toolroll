@@ -378,7 +378,9 @@ struct DirectChatView: View {
                     }
                     Color.clear.frame(height: 1).id("end")
                 }
-                .padding(.horizontal, 16).padding(.vertical, 8)
+                .padding(.horizontal, 16)
+                .padding(.top, 18)
+                .padding(.bottom, 8)
                 .containerRelativeFrame(.horizontal, alignment: .leading)
                 .modifier(ChatScrollContentProbe(coordinateSpaceName: "directChatScroll"))
             }
@@ -396,7 +398,7 @@ struct DirectChatView: View {
             ))
             .modifier(UserScrollTracker(isScrolling: $userScrolling))
             .modifier(EndOvershootFix { proxy.scrollTo("end", anchor: .bottom) })
-            .modifier(KeepsEndInView { proxy.scrollTo("end", anchor: .bottom) })
+            .modifier(KeepsEndInView(following: scrollFollow.followingBottom) { proxy.scrollTo("end", anchor: .bottom) })
             .scrollDismissesKeyboard(.interactively)
             .simultaneousGesture(TapGesture().onEnded { dismissKeyboard() })
             .onChange(of: userScrolling) { _, scrolling in
@@ -413,16 +415,30 @@ struct DirectChatView: View {
                 }
             }
             .onChange(of: sentTick) { _, _ in
-                scrollFollow.jumpToBottom()
+                guard scrollFollow.noteUserSend() else { return }
                 scrollThrottler.reset()
                 proxy.scrollTo("end", anchor: .bottom)
             }
-            .overlay(alignment: .bottom) {
-                if !scrollFollow.followingBottom {
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if scrollFollow.showsJumpButton {
                     JumpToLatestButton(newReply: scrollFollow.newReply) {
                         scrollFollow.jumpToBottom()
                         scrollThrottler.reset()
                         proxy.scrollTo("end", anchor: .bottom)
+                    }
+                    .padding(.top, 8)
+                    .padding(.bottom, 4)
+                    .frame(maxWidth: .infinity)
+                    .background(ToolrollTheme.paper)
+                    .overlay(alignment: .top) {
+                        LinearGradient(
+                            colors: [ToolrollTheme.paper.opacity(0), ToolrollTheme.paper],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                        .frame(height: 14)
+                        .offset(y: -14)
+                        .allowsHitTesting(false)
                     }
                 }
             }

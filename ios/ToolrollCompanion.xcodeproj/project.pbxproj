@@ -85,6 +85,7 @@
 		AAUI00070000000000000001 /* PhoneTerminalJourneyUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00070000000000000001 /* PhoneTerminalJourneyUITests.swift */; };
 		AAUI00080000000000000001 /* PhoneTerminalBenchUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00080000000000000001 /* PhoneTerminalBenchUITests.swift */; };
 		AAUI00090000000000000001 /* ThemeSurfacesUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00090000000000000001 /* ThemeSurfacesUITests.swift */; };
+		AAUI00100000000000000001 /* LeadTranscriptJourneyUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = BBUI00100000000000000001 /* LeadTranscriptJourneyUITests.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -204,6 +205,7 @@
 		BBUI00070000000000000001 /* PhoneTerminalJourneyUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneTerminalJourneyUITests.swift; sourceTree = "<group>"; };
 		BBUI00080000000000000001 /* PhoneTerminalBenchUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneTerminalBenchUITests.swift; sourceTree = "<group>"; };
 		BBUI00090000000000000001 /* ThemeSurfacesUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThemeSurfacesUITests.swift; sourceTree = "<group>"; };
+		BBUI00100000000000000001 /* LeadTranscriptJourneyUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LeadTranscriptJourneyUITests.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -369,6 +371,7 @@
 				BBUI00070000000000000001 /* PhoneTerminalJourneyUITests.swift */,
 				BBUI00080000000000000001 /* PhoneTerminalBenchUITests.swift */,
 				BBUI00090000000000000001 /* ThemeSurfacesUITests.swift */,
+				BBUI00100000000000000001 /* LeadTranscriptJourneyUITests.swift */,
 				BBUI000050000000000000001 /* IPadJourneyUITests.swift */,
 				BBUI000040000000000000001 /* CompanionJourneyUITests.swift */,
 				BBUI000030000000000000001 /* JourneySupport.swift */,
@@ -630,6 +633,7 @@
 				AAUI00070000000000000001 /* PhoneTerminalJourneyUITests.swift in Sources */,
 				AAUI00080000000000000001 /* PhoneTerminalBenchUITests.swift in Sources */,
 				AAUI00090000000000000001 /* ThemeSurfacesUITests.swift in Sources */,
+				AAUI00100000000000000001 /* LeadTranscriptJourneyUITests.swift in Sources */,
 				AAUI000050000000000000001 /* IPadJourneyUITests.swift in Sources */,
 				AAUI000040000000000000001 /* CompanionJourneyUITests.swift in Sources */,
 				AAUI000030000000000000001 /* JourneySupport.swift in Sources */,
