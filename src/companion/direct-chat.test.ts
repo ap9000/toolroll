@@ -12,7 +12,12 @@ import { prepareSharedAction } from "../chat-actions.js";
 import { confirmLeadProposal, dismissLeadProposal } from "../lead-doors.js";
 import { verifyApproverStanding, type VerifiedApprover } from "../principal.js";
 import { withRemote } from "../remote-run.js";
-import { createDecisionServer, phoneReadsOf } from "../serve.js";
+import { createDecisionServer, phoneDirectChatOf, phoneReadsOf, phoneTerminalAccessOf } from "../serve.js";
+import { TerminalHost, type Pty, type PtySpawn } from "../live-terminal.js";
+import { writeFileSync, mkdirSync } from "node:fs";
+import { canvasProjectId } from "../canvas-reads.js";
+import { canvasIdKey } from "./canvas.js";
+import type { ServerRuntime } from "../server/runtime.js";
 import { addApprover } from "../scope.js";
 import { openStore, type Store } from "../store.js";
 import { createCompanionActions } from "./actions.js";
@@ -752,4 +757,158 @@ test("messages queued while the terminal is busy show as waiting on chat.direct.
   svState = { views: ["chat", "terminal"], driver: "chat", open: false, terminalId: null, terminalUnavailableReason: null };
   const clearedRead = await dual.call(phone, "chat.direct.read", { threadId: tid, version: String(waitingRead["version"]) });
   expect(clearedRead).toMatchObject({ waiting: null });
+});
+
+test("createDecisionServer wires sessionViews, terminalAccess, and workspaceLabel into phone Direct Chat and directThreadRoom", async () => {
+  const srvRoot = mkTempDir(dirs);
+  const srvDb = join(srvRoot, "state.db");
+  const srvStore = openStore(srvDb);
+  const srvRepo = makeGitRepo(join(srvRoot, "proj"));
+  const fakeBinDir = join(srvRoot, "bin");
+  mkdirSync(fakeBinDir, { recursive: true });
+  const fakeClaude = join(fakeBinDir, "claude");
+  writeFileSync(fakeClaude, `#!/bin/sh\necho '{"loggedIn":true,"authMethod":"claude.ai"}'\n`, { mode: 0o755 });
+  mkdirSync(join(srvRoot, ".claude"), { recursive: true });
+  const added = addApprover(srvStore, "alex", now);
+  if (!added.ok) throw Error("alex");
+  loadOrCreateCompanionHostKeys(srvStore.handle, now);
+  const identity = srvStore.workspaceIdentity();
+  const srvPhone: PairedDevicePrincipal = {
+    kind: "paired-device", deviceId: "iphone-srv", accountName: "alex",
+    workspaceId: identity.id, recoveryGeneration: identity.recoveryGeneration, requestFromThisComputer: false,
+  };
+  const srvAccount = srvStore.accountOf("alex")!;
+  savePendingDevice(srvStore.handle, {
+    ...srvPhone, deviceName: "iPhone", phoneStaticPub: Buffer.alloc(32, 7), deviceRelayPub: Buffer.alloc(32, 8),
+    devicePsk: Buffer.alloc(32, 9), accountGeneration: srvAccount.generation, createdAt: now.toISOString(),
+  });
+  expect(activatePendingDevice(srvStore, srvPhone.deviceId, now)).toBe("activated");
+  srvStore.handle.prepare("INSERT OR REPLACE INTO companion_access VALUES (1,1,'fixture',?,NULL,NULL)").run(now.toISOString());
+
+  let spawned = 0;
+  const exits: Array<() => void> = [];
+  const fakeProcs = new Map<number, { ppid: number; uid: number; tty: string; started: string }>();
+  const fakeSpawn: PtySpawn = () => {
+    spawned += 1;
+    const pid = fakePid(700 + spawned);
+    fakeProcs.set(pid, { ppid: process.pid, uid: process.getuid?.() ?? 501, tty: "ttys999", started: "Sun Dec 20 12:00:00 2026" });
+    const pty: Pty = {
+      pid, tty: null, pendingInput: () => 0, onData: () => undefined,
+      onExit: fn => { exits.push(() => fn({ exitCode: 0 })); }, write: () => undefined, resize: () => undefined,
+      kill: () => { fakeProcs.delete(pid); for (const end of exits.splice(0)) end(); },
+    };
+    return pty;
+  };
+  const termHost = new TerminalHost({
+    spawn: fakeSpawn, worktreeRoot: join(srvRoot, "live-worktrees"), closeGraceMs: 50,
+    processes: () => new Map(fakeProcs), programs: { claude: { file: fakeClaude, args: [] }, shell: { file: "/bin/sh", args: [] } },
+    env: () => ({ PATH: `${fakeBinDir}:/usr/bin:/bin`, HOME: srvRoot, CLAUDE_CONFIG_DIR: join(srvRoot, ".claude") }),
+  });
+  const srvCustody = new FakeCustody();
+  let turnSeq = 0;
+  const server = createDecisionServer({
+    store: srvStore, configDir: srvRoot, evidenceRoot: join(srvRoot, "evidence"), repos: [srvRepo],
+    clock: () => now, terminalHost: termHost,
+    agentCommandEnv: () => ({ PATH: `${fakeBinDir}:/usr/bin:/bin`, HOME: srvRoot, CLAUDE_CONFIG_DIR: join(srvRoot, ".claude") }),
+    directChatSeams: {
+      stateRoot: join(srvRoot, "dc-state"), custody: srvCustody, bootId: () => "boot-srv",
+      locateBinary: () => fakeClaude, planLogin: null, testOnlyInProcessLaunch: true,
+      spawnTurn: () => {
+        const pid = fakePid(800 + ++turnSeq);
+        return { pid, pgid: pid, startIdentity: `s-${pid}` };
+      },
+    },
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  try {
+    const port = (server.address() as { port: number }).port;
+    const base = `http://127.0.0.1:${port}`;
+    const loginRes = await fetch(`${base}/login`, {
+      method: "POST", body: new URLSearchParams({ name: "alex", token: added.token }), redirect: "manual",
+    });
+    const cookie = (loginRes.headers.get("set-cookie") ?? "").split(";")[0]!;
+    const pageHtml = await (await fetch(`${base}/direct-chats`, { headers: { cookie } })).text();
+    const csrf = /"csrf":"([^"]+)"/.exec(pageHtml)?.[1] ?? "";
+    const createdRes = await fetch(`${base}/engine/direct-chats`, {
+      method: "POST", headers: { cookie, origin: base, accept: "application/json" },
+      body: new URLSearchParams({ csrf, project: srvRepo, provider: "claude", model: "claude-sonnet-4-6", prompt: "Check", request: "a".repeat(32) }),
+    });
+    const created = await createdRes.json() as { ok: true; threadId: string; turnId: string };
+    expect(created.ok).toBe(true);
+    srvStore.handle.prepare("UPDATE direct_chat_turn SET status = 'completed', finished_at = ? WHERE id = ?").run(now.toISOString(), created.turnId);
+
+    const key = simulatedPasskey();
+    const srvRuntime = {
+      store: srvStore, clock: () => now, liveCeiling: () => ({ repos: [srvRepo], roots: [] }),
+      consoleProjects: () => [srvRepo], managedRepos: () => [srvRepo],
+      codingActorAllowed: () => true, codingProjectAllowed: () => true, visible: (r: string | null) => r === srvRepo,
+    } as unknown as ServerRuntime;
+    const actions = createCompanionActions({ runtime: srvRuntime as unknown as CompanionReadRuntime, workspaceLabel: () => "Studio" });
+    const userHandle = derivePasskeyUserHandle(srvPhone.workspaceId, "alex");
+    await enrollAndUnlock(actions, srvPhone, key, userHandle);
+    const access = phoneTerminalAccessOf(server)!;
+    expect(access).toBeDefined();
+    const projId = canvasProjectId(srvRepo, canvasIdKey(srvStore));
+    const proj = access.project(srvPhone, projId);
+    access.change(srvPhone, {
+      project: proj.id, principal: proj.principal, device: srvPhone.deviceId,
+      revision: proj.revision, before: proj.level, previousRelay: proj.relay, level: "control", relay: null,
+    }, () => true);
+
+    const srvDirect = phoneDirectChatOf(server)!;
+    expect(srvDirect).toBeDefined();
+
+    // Unmodified server fails closed on phone terminal start (local_confirmation, matching terminal.challenge.v1).
+    await expect(srvDirect.call(srvPhone, "chat.direct.terminal.challenge", { threadId: created.threadId }))
+      .rejects.toMatchObject({ code: "local_confirmation" });
+
+    // Exercise the wired signed challenge/commit/close flow with synthetic start authority (same pattern as phone-approvals.test.ts).
+    const origRead = access.read;
+    vi.spyOn(access, "read").mockImplementation((...args) => ({ ...origRead(...args), mayStart: true }));
+
+    // Workspace events room (`threads`) receives a change when the chat's terminal opens.
+    const events: string[] = [];
+    const srvReads = phoneReadsOf(server)!;
+    const sub = srvReads.workspaceEvents!(srvPhone, { rooms: ["threads"] }, chunk => events.push(chunk.toString("utf8")));
+    expect(sub.ok).toBe(true);
+
+    const challenged = await srvDirect.call(srvPhone, "chat.direct.terminal.challenge", { threadId: created.threadId }) as {
+      challenge: string; binding: { operation: string; scopeDigest: string }; scope: { machine: string; threadId: string };
+    };
+    expect(challenged.scope.threadId).toBe(created.threadId);
+    expect(challenged.scope.machine.length).toBeGreaterThan(0);
+
+    const waitForThreadsChange = async (since: number) => {
+      const deadline = Date.now() + 3_000;
+      while (Date.now() < deadline) {
+        const recent = events.slice(since).map(one => JSON.parse(one) as { k?: string; room?: string });
+        if (recent.some(one => one.k === "change" && one.room === "threads")) return;
+        await new Promise(resolve => setTimeout(resolve, 25)); // guard: bound poll step waiting for deviceThreadRooms settle window
+      }
+      throw new Error(`Timed out waiting for threads room change after index ${since}; saw: ${events.slice(since).join(", ")}`);
+    };
+
+    const beforeOpen = events.length;
+    const committed = await srvDirect.call(srvPhone, "chat.direct.terminal.commit", {
+      operation: challenged.binding.operation,
+      scopeDigest: challenged.binding.scopeDigest,
+      challenge: challenged.challenge,
+      assertion: assertionPayload(key, challenged.challenge, userHandle),
+    }) as { ok: boolean; terminalId: string; sessionView: { open: boolean; terminalId: string } };
+    expect(committed).toMatchObject({ ok: true, sessionView: { open: true } });
+    expect(spawned).toBe(1);
+    await waitForThreadsChange(beforeOpen);
+
+    const beforeClose = events.length;
+    const closed = await srvDirect.call(srvPhone, "chat.direct.terminal.close", { threadId: created.threadId });
+    expect(closed).toMatchObject({ ok: true, closed: true, sessionView: { open: false, driver: "chat" } });
+    await waitForThreadsChange(beforeClose);
+    if (sub.ok) sub.unsubscribe();
+  } finally {
+    fakeProcs.clear();
+    for (const end of exits.splice(0)) end();
+    await termHost.stop();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    srvStore.close();
+  }
 });

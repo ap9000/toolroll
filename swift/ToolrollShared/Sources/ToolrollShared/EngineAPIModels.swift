@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "ede025fd984c98c0fd0ec7528aec97bb09dd301cb642bab1357044543413706c"
+    public static let engineContractDigest = "659d19d044a5b01c470355c78cc19d4d623ab89c3c15f3dd89161fb424a1a7b1"
     public static let engineAPIVersion = 1
 }
 
@@ -2895,8 +2895,9 @@ public struct DirectChatSummary: Codable, Equatable, Sendable, Identifiable {
     public let usage: DirectChatUsage?
     public let createdAt: String
     public let updatedAt: String
+    public let sessionView: SessionView?
 
-    public init(id: String, title: String, project: String, branch: String, provider: DirectChatProvider, modelId: String, effort: String? = nil, providerLabel: String? = nil, pickerProvider: String? = nil, posture: DirectChatPosture, running: Bool, lastStatus: DirectChatTurnStatus? = nil, changedFilesCount: Int, mainDirtyFiles: [String] = [], usage: DirectChatUsage? = nil, createdAt: String, updatedAt: String) {
+    public init(id: String, title: String, project: String, branch: String, provider: DirectChatProvider, modelId: String, effort: String? = nil, providerLabel: String? = nil, pickerProvider: String? = nil, posture: DirectChatPosture, running: Bool, lastStatus: DirectChatTurnStatus? = nil, changedFilesCount: Int, mainDirtyFiles: [String] = [], usage: DirectChatUsage? = nil, createdAt: String, updatedAt: String, sessionView: SessionView? = nil) {
         self.id = id
         self.title = title
         self.project = project
@@ -2914,6 +2915,7 @@ public struct DirectChatSummary: Codable, Equatable, Sendable, Identifiable {
         self.usage = usage
         self.createdAt = createdAt
         self.updatedAt = updatedAt
+        self.sessionView = sessionView
     }
 }
 
@@ -3083,6 +3085,20 @@ public struct DirectChatDiff: Codable, Equatable, Sendable {
     }
 }
 
+public struct DirectChatQueuedFollowUp: Codable, Equatable, Sendable {
+    public let requestId: String
+    public let prompt: String
+    public let queuedAt: String
+    public let held: String?
+
+    public init(requestId: String, prompt: String, queuedAt: String, held: String? = nil) {
+        self.requestId = requestId
+        self.prompt = prompt
+        self.queuedAt = queuedAt
+        self.held = held
+    }
+}
+
 public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
     public let version: Int
     public let room: String
@@ -3092,8 +3108,9 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
     public let ships: [DirectChatShipSummary]
     public let diff: DirectChatDiff
     public let sessionView: SessionView?
+    public let queuedFollowUp: DirectChatQueuedFollowUp?
 
-    public init(version: Int = 1, room: String, thread: DirectChatSummary, turns: [DirectChatTurn] = [], attachments: [DirectChatArtifact] = [], ships: [DirectChatShipSummary] = [], diff: DirectChatDiff, sessionView: SessionView? = nil) {
+    public init(version: Int = 1, room: String, thread: DirectChatSummary, turns: [DirectChatTurn] = [], attachments: [DirectChatArtifact] = [], ships: [DirectChatShipSummary] = [], diff: DirectChatDiff, sessionView: SessionView? = nil, queuedFollowUp: DirectChatQueuedFollowUp? = nil) {
         self.version = version
         self.room = room
         self.thread = thread
@@ -3102,6 +3119,7 @@ public struct DirectChatDetailResponse: Codable, Equatable, Sendable {
         self.ships = ships
         self.diff = diff
         self.sessionView = sessionView
+        self.queuedFollowUp = queuedFollowUp
     }
 }
 
@@ -3110,14 +3128,18 @@ public struct DirectChatStartedResponse: Codable, Equatable, Sendable {
     public let threadId: String?
     public let turnId: String?
     public let room: String?
+    public let queued: Bool?
+    public let queuedFollowUp: DirectChatQueuedFollowUp?
     public let error: String?
     public let code: String?
 
-    public init(ok: Bool, threadId: String? = nil, turnId: String? = nil, room: String? = nil, error: String? = nil, code: String? = nil) {
+    public init(ok: Bool, threadId: String? = nil, turnId: String? = nil, room: String? = nil, queued: Bool? = nil, queuedFollowUp: DirectChatQueuedFollowUp? = nil, error: String? = nil, code: String? = nil) {
         self.ok = ok
         self.threadId = threadId
         self.turnId = turnId
         self.room = room
+        self.queued = queued
+        self.queuedFollowUp = queuedFollowUp
         self.error = error
         self.code = code
     }

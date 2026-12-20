@@ -81,6 +81,8 @@ export type OpenSessionTerminalInput = {
   waitForTurn?: boolean;
   /** Optional ceiling while waiting for a running `claude -p` turn to finish. */
   waitTimeoutMs?: number;
+  /** Optional abort signal cancelling a waiting switch or in-flight launch before spawn. */
+  signal?: AbortSignal;
 };
 
 export type OpenSessionTerminalResult =
@@ -177,6 +179,7 @@ export class SessionViewCoordinator {
     const hook: DirectChatSessionViewHook = {
       isTerminalDriving: threadId => this.isTerminalDriving(threadId),
       isSwitchingToTerminal: threadId => this.pendingSwitches.has(threadId),
+      queuedFollowUp: threadId => this.queuedFollowUpFor(threadId),
       sendMessage: input => this.sendFromChat(input),
       stopThread: (owner, threadId) => this.stopFromChat(owner, threadId),
       onTurnSettled: threadId => this.handleChatTurnSettled(threadId),
@@ -196,6 +199,23 @@ export class SessionViewCoordinator {
   terminalIdFor(threadId: string): string | null {
     const entry = this.active.get(threadId);
     return entry !== undefined && !entry.ended ? entry.terminalId : null;
+  }
+
+  /** Queued chat follow-ups waiting for the live terminal prompt, in the same shape as DirectChatHost. */
+  queuedFollowUpFor(threadId: string): DirectChatQueuedFollowUp | null {
+    const entry = this.active.get(threadId);
+    if (entry === undefined || entry.ended) return null;
+    const queued = entry.driver.queuedMessages().filter(item => item.turnId === null);
+    if (queued.length === 0) return null;
+    const first = queued[0]!;
+    return {
+      owner: entry.owner.name,
+      requestId: first.requestId,
+      requestIds: queued.map(item => item.requestId),
+      prompt: queued.map(item => item.prompt).join("\n\n"),
+      queuedAt: first.queuedAt,
+      held: null,
+    };
   }
 
   /**
@@ -231,6 +251,7 @@ export class SessionViewCoordinator {
    */
   async openTerminal(input: OpenSessionTerminalInput): Promise<OpenSessionTerminalResult> {
     if (this.closed) return { ok: false, status: 503, error: "The console is stopping." };
+    if (input.signal?.aborted) return { ok: false, status: 409, error: "Opening the terminal was cancelled." };
     if (!HEX32.test(input.threadId)) return { ok: false, status: 400, error: "Invalid chat thread id." };
     const thread = this.directHost.getThreadRecord(input.owner.name, input.threadId);
     if (thread === null) return { ok: false, status: 404, error: "Chat thread not found." };
@@ -251,7 +272,20 @@ export class SessionViewCoordinator {
       if (!sameOwnerSession(inFlight.owner, input.owner)) {
         return { ok: false, status: 404, error: "Chat thread not found." };
       }
-      return inFlight.promise;
+      if (input.signal === undefined) return inFlight.promise;
+      return new Promise<OpenSessionTerminalResult>(resolve => {
+        let done = false;
+        const finish = (result: OpenSessionTerminalResult) => {
+          if (done) return;
+          done = true;
+          input.signal?.removeEventListener("abort", onAbort);
+          resolve(result);
+        };
+        const onAbort = () => finish({ ok: false, status: 409, error: "Opening the terminal was cancelled." });
+        if (input.signal!.aborted) return onAbort();
+        input.signal!.addEventListener("abort", onAbort, { once: true });
+        void inFlight.promise.then(finish);
+      });
     }
 
     const work = this.openTerminalImpl(input, thread);
@@ -261,6 +295,22 @@ export class SessionViewCoordinator {
     } finally {
       this.inFlightOpens.delete(thread.id);
     }
+  }
+
+  /** Cancel an in-flight "wait for the reply, then open the terminal" switch for an owned thread. */
+  cancelSwitch(owner: string, threadId: string): { ok: true; cancelled: boolean } | { ok: false; status: number; error: string } {
+    if (!HEX32.test(threadId)) return { ok: false, status: 400, error: "Invalid chat thread id." };
+    const thread = this.directHost.getThreadRecord(owner, threadId);
+    if (thread === null) return { ok: false, status: 404, error: "Chat thread not found." };
+    const pending = this.pendingSwitches.get(thread.id);
+    if (pending === undefined) return { ok: true, cancelled: false };
+    if (pending.owner !== owner) return { ok: false, status: 404, error: "Chat thread not found." };
+    pending.cancelled = true;
+    this.pendingSwitches.delete(thread.id);
+    for (const wake of [...pending.waiters]) wake();
+    pending.waiters.clear();
+    this.onChanged(thread.id);
+    return { ok: true, cancelled: true };
   }
 
   /** Close an open terminal for an owned thread and return the chat to `claude -p`. */
@@ -404,7 +454,7 @@ export class SessionViewCoordinator {
         };
       }
       waited = true;
-      const waitOutcome = await this.waitForChatTurn(initialThread.id, input.owner.name, input.waitTimeoutMs);
+      const waitOutcome = await this.waitForChatTurn(initialThread.id, input.owner.name, input.waitTimeoutMs, input.signal);
       if (!waitOutcome.ok) {
         return {
           ok: false,
@@ -417,6 +467,7 @@ export class SessionViewCoordinator {
 
     // Re-read thread and re-check authority right after waiting (check at moment of use).
     if (this.closed) return { ok: false, status: 503, error: "The console is stopping." };
+    if (input.signal?.aborted) return { ok: false, status: 409, error: "Opening the terminal was cancelled." };
     const refusedNow = input.admit();
     if (refusedNow !== null) return { ok: false, status: 403, error: refusedNow };
     const thread = this.directHost.getThreadRecord(input.owner.name, input.threadId);
@@ -652,6 +703,7 @@ export class SessionViewCoordinator {
         ...(input.size === undefined ? {} : { size: input.size }),
         admit: () => {
           if (this.closed) return "The console is stopping.";
+          if (input.signal?.aborted) return "Opening the terminal was cancelled.";
           const current = this.directHost.getThreadRecord(input.owner.name, thread.id);
           if (current === null) return "This chat was removed.";
           if (current.provider !== "claude" || current.clonePath !== thread.clonePath || current.gitDir !== thread.gitDir) {
@@ -733,7 +785,10 @@ export class SessionViewCoordinator {
     return { ok: true, terminalId, threadId: thread.id, sessionId, alreadyOpen: false, waited, state };
   }
 
-  private waitForChatTurn(threadId: string, owner: string, timeoutMs?: number): Promise<{ ok: true } | { ok: false; status: number; error: string; waiting?: boolean }> {
+  private waitForChatTurn(threadId: string, owner: string, timeoutMs?: number, signal?: AbortSignal): Promise<{ ok: true } | { ok: false; status: number; error: string; waiting?: boolean }> {
+    if (signal?.aborted) {
+      return Promise.resolve({ ok: false, status: 409, error: "Opening the terminal was cancelled." });
+    }
     let pending = this.pendingSwitches.get(threadId);
     if (pending === undefined) {
       pending = { owner, reason: WAITING_FOR_TURN_WORDS, waiters: new Set(), cancelled: false };
@@ -747,6 +802,7 @@ export class SessionViewCoordinator {
         if (settled) return;
         settled = true;
         if (timer !== null) clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
         pending!.waiters.delete(onWake);
         if (pending!.waiters.size === 0 && this.pendingSwitches.get(threadId) === pending) {
           this.pendingSwitches.delete(threadId);
@@ -754,8 +810,11 @@ export class SessionViewCoordinator {
         }
         resolve(result);
       };
+      const onAbort = () => {
+        done({ ok: false, status: 409, error: "Opening the terminal was cancelled." });
+      };
       const onWake = () => {
-        if (pending!.cancelled || this.closed) {
+        if (pending!.cancelled || this.closed || signal?.aborted) {
           done({ ok: false, status: 409, error: "Opening the terminal was cancelled." });
           return;
         }
@@ -768,6 +827,7 @@ export class SessionViewCoordinator {
         }
       };
       pending!.waiters.add(onWake);
+      signal?.addEventListener("abort", onAbort, { once: true });
       if (timeoutMs !== undefined && timeoutMs > 0) {
         timer = setTimeout(() => {
           done({ ok: false, status: 409, waiting: true, error: WAITING_FOR_TURN_WORDS });
@@ -872,7 +932,7 @@ export class SessionViewCoordinator {
           owner: input.owner,
           requestId: alreadyQueued.requestId,
           prompt: alreadyQueued.prompt,
-          queuedAt: this.now().toISOString(),
+          queuedAt: alreadyQueued.queuedAt,
         },
       };
     }
@@ -893,9 +953,16 @@ export class SessionViewCoordinator {
         requestId: input.requestId,
         turnId: null,
         prompt: trimmed,
-        onInject: () => this.insertChatDrivenTurn(thread.id, input.requestId, trimmed),
+        queuedAt,
+        onInject: () => {
+          const turnId = this.insertChatDrivenTurn(thread.id, input.requestId, trimmed);
+          this.directHost.notifyThreadChanged(thread.id, turnId, "turn");
+          this.onChanged(thread.id);
+          return turnId;
+        },
       });
       this.directHost.notifyThreadChanged(thread.id, null, "change");
+      this.onChanged(thread.id);
       return {
         ok: true,
         queued: true,

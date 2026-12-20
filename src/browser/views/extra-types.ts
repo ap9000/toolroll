@@ -964,7 +964,7 @@ export type BrowserSessionViewPendingPrompt = {
   kind: "permission" | "question" | "trust" | "menu";
   answerIn: "terminal" | "either";
   message: string;
-  toolUseId?: string;
+  toolUseId?: string | undefined;
 };
 
 export type BrowserSessionViewState = {
@@ -973,9 +973,9 @@ export type BrowserSessionViewState = {
   open: boolean;
   terminalId: string | null;
   terminalUnavailableReason: string | null;
-  switchingToTerminal?: boolean;
-  switchingReason?: string | null;
-  pendingPrompt?: BrowserSessionViewPendingPrompt | null;
+  switchingToTerminal?: boolean | undefined;
+  switchingReason?: string | null | undefined;
+  pendingPrompt?: BrowserSessionViewPendingPrompt | null | undefined;
 };
 
 export type BrowserDirectChatsListView = {

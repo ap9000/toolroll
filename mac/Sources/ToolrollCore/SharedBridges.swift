@@ -60,6 +60,7 @@ public typealias DirectChatPosture = ToolrollShared.DirectChatPosture
 public typealias DirectChatArtifact = ToolrollShared.DirectChatArtifact
 public typealias DirectChatDiffDTO = ToolrollShared.DirectChatDiff
 public typealias DirectChatStartedResponse = ToolrollShared.DirectChatStartedResponse
+public typealias DirectChatQueuedFollowUp = ToolrollShared.DirectChatQueuedFollowUp
 public typealias DirectChatMutatedResponse = ToolrollShared.DirectChatMutatedResponse
 public typealias DirectChatAttachedResponse = ToolrollShared.DirectChatAttachedResponse
 

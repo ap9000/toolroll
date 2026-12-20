@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "ede025fd984c98c0fd0ec7528aec97bb09dd301cb642bab1357044543413706c";
+    "659d19d044a5b01c470355c78cc19d4d623ab89c3c15f3dd89161fb424a1a7b1";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -1672,6 +1672,8 @@ pub struct DirectChatSummary {
     pub usage: Option<DirectChatUsage>,
     pub created_at: String,
     pub updated_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_view: Option<SessionView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1763,6 +1765,16 @@ pub struct DirectChatDiff {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct DirectChatQueuedFollowUp {
+    pub request_id: String,
+    pub prompt: String,
+    pub queued_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DirectChatDetail {
     pub version: u32,
     pub room: String,
@@ -1773,6 +1785,8 @@ pub struct DirectChatDetail {
     pub diff: DirectChatDiff,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_view: Option<SessionView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queued_follow_up: Option<DirectChatQueuedFollowUp>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1782,8 +1796,12 @@ pub enum DirectChatStarted {
     Started {
         ok: TrueOnly,
         thread_id: String,
-        turn_id: String,
+        turn_id: Option<String>,
         room: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        queued: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        queued_follow_up: Option<DirectChatQueuedFollowUp>,
     },
     Refused {
         ok: FalseOnly,

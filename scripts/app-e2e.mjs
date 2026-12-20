@@ -5350,6 +5350,7 @@ await journey("direct-chat", SCRIPTED, "Direct Chat ⇄ Terminal on the same ses
     fakeConfigPath = join(bin, "fake-claude-config.json");
     const dispatcher = join(bin, "fake-claude-dispatch.mjs");
     writeFileSync(dispatcher, `#!/usr/bin/env node
+import { readSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 const argv = process.argv.slice(2);
@@ -5363,8 +5364,32 @@ if (argv[0] === "auth" && argv[1] === "status") {
 }
 if (argv.includes("-p")) {
   const argAfter = flag => { const i = argv.indexOf(flag); return i >= 0 && i + 1 < argv.length ? argv[i + 1] : null; };
-  const sep = argv.indexOf("--");
-  const rawPrompt = sep >= 0 && sep + 1 < argv.length ? argv[sep + 1] : (argv[argv.length - 1] ?? "");
+  const readPrompt = () => {
+    const sep = argv.indexOf("--");
+    if (sep >= 0 && sep + 1 < argv.length) return argv.slice(sep + 1).join(" ");
+    const pIdx = argv.indexOf("-p");
+    if (pIdx >= 0 && argv[pIdx + 1] && !argv[pIdx + 1].startsWith("-")) return argv[pIdx + 1];
+    if (argv.includes("--input-format")) {
+      let seen = "";
+      const chunk = Buffer.alloc(65536);
+      for (;;) {
+        let n = 0;
+        try { n = readSync(0, chunk, 0, chunk.length, null); } catch (e) { if (e.code === "EAGAIN") continue; return ""; }
+        if (n === 0) return "";
+        seen += chunk.toString("utf8", 0, n);
+        for (const line of seen.split("\\n").slice(0, -1)) {
+          try {
+            const frame = JSON.parse(line);
+            if (frame.type !== "user") continue;
+            const content = frame.message?.content;
+            return typeof content === "string" ? content : (content ?? []).map(b => b.text ?? "").join("");
+          } catch { /* not a frame */ }
+        }
+      }
+    }
+    try { return readFileSync(0, "utf8"); } catch { return ""; }
+  };
+  const rawPrompt = readPrompt();
   const prompt = rawPrompt.split("\\n").map(line => line.trim()).filter(Boolean).pop() ?? rawPrompt;
   const sessionId = argAfter("--resume") ?? argAfter("--session-id") ?? randomUUID();
   const reply = "Chat answer: " + prompt;
@@ -5477,6 +5502,7 @@ process.stdout.write(JSON.stringify({ type: "turn.completed", usage: { input_tok
     // Let xterm render the initial fake Claude prompt before typing.
     await until("xterm helper textarea mounted", async () => (await termPane.locator(".xterm-helper-textarea").count()) > 0, { timeoutMs: 15_000, everyMs: 150 });
     await saveDualShot(on, "web-terminal");
+    await saveDualShot(on, "web-terminal-phone", { width: 390, height: 844 });
 
     // 3. Type message 2 directly in the terminal.
     await termPane.locator("[data-direct-chat-terminal-screen]").click();
@@ -5542,6 +5568,7 @@ process.stdout.write(JSON.stringify({ type: "turn.completed", usage: { input_tok
       throw new Error(`pendingPrompt row must have only "Answer in terminal", found ${await promptRow.locator("button").count()} buttons`);
     }
     await saveDualShot(on, "web-pending-prompt");
+    await saveDualShot(on, "web-pending-prompt-phone", { width: 390, height: 844 });
 
     // Verify the chat list also shows Needs you for this chat.
     const listPage = await context.newPage();
@@ -5552,6 +5579,8 @@ process.stdout.write(JSON.stringify({ type: "turn.completed", usage: { input_tok
       if (await row.count() === 0) return false;
       return (await row.innerText()).includes("Needs you");
     }, { timeoutMs: 15_000, everyMs: 250 });
+    await saveDualShot(listPage, "web-list-needs-you");
+    await saveDualShot(listPage, "web-list-needs-you-phone", { width: 390, height: 844 });
     await listPage.close();
 
     // Click "Answer in terminal", press "1" inside terminal, switch back, and confirm pendingPrompt clears.

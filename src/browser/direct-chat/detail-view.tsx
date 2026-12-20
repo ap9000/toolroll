@@ -11,15 +11,19 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ClipboardEvent,
+  type ComponentType,
   type DragEvent,
   type FormEvent,
   type KeyboardEvent,
 } from "react";
+import { termsOf } from "../../design/kit.js";
+import type { DirectChatTerminalPaneProps } from "../direct-chat-terminal.js";
 import { recordEdit, restoreHistory, undoKey, type TextDraft } from "../draft-history.js";
 import { useLiveRoom } from "../live.js";
 import { keyed } from "../mutation-key.js";
@@ -28,14 +32,15 @@ import { returnSends } from "../return-sends.js";
 import { useTurnEscape } from "../turn-escape.js";
 import { formatAttachmentBytes } from "../chat-attachments.js";
 import { Message, MessageContent } from "../ui/conversation.js";
-import { FormToken, PostForm, cn } from "../ui/index.js";
-import { KButton, KIcon, KNotice } from "../ui/kit/index.js";
+import { FormToken, LocalStepUpContext, Passwordless, PostForm, cn } from "../ui/index.js";
+import { KActs, KButton, KIcon, KInput, KNotice, KOverlay, KSeg, RowStatusGlyph } from "../ui/kit/index.js";
 import { composerSync, composerWatch, installKitBehavior } from "../ui/kit/behavior.js";
 import type {
   BrowserDirectChatArtifact,
   BrowserDirectChatDetailView,
   BrowserDirectChatTimelineEntry,
   BrowserDirectChatTool,
+  BrowserSessionViewState,
 } from "../views/extra-types.js";
 import { AgentFace } from "./agent-face.js";
 import { ChangesPanel } from "./changes-panel.js";
@@ -43,6 +48,7 @@ import { DirectChatScroll } from "./chat-scroll.js";
 import { DirectChatHarnessPicker, DirectChatProviderFix } from "./harness-picker.js";
 import {
   DIRECT_ATTACHMENT_ACCEPT,
+  HEX32_RE,
   agentLabel,
   capacityProblem,
   chatAgentsOf,
@@ -56,6 +62,7 @@ import {
   isWebSearchTool,
   makeHex32RequestId,
   parseUserPromptAttachments,
+  pendingPromptHeadline,
   uploadDirectChatAttachment,
   validateDirectChatFile,
   type DirectChatTurnItem,
@@ -135,6 +142,7 @@ type EngineDetailPayload = {
     held?: string | null;
     removeAction?: string | null;
   } | null;
+  sessionView?: BrowserSessionViewState | null;
 };
 
 function mergeEngineDetail(
@@ -222,6 +230,7 @@ function mergeEngineDetail(
   const nextUsage = thread?.usage !== undefined ? thread.usage : prev.usage;
   const nextAttachments = data.attachments ?? prev.attachments;
   const nextQueuedFollowUp = data.queuedFollowUp !== undefined ? data.queuedFollowUp : prev.queuedFollowUp;
+  const nextSessionView = "sessionView" in data ? (data.sessionView ?? null) : prev.sessionView;
 
   return {
     ...prev,
@@ -239,6 +248,7 @@ function mergeEngineDetail(
     ships: nextShips,
     queuedSwitch: nextQueuedSwitch,
     ...(nextQueuedFollowUp !== undefined ? { queuedFollowUp: nextQueuedFollowUp } : {}),
+    ...(nextSessionView !== undefined ? { sessionView: nextSessionView } : {}),
   };
 }
 
@@ -304,12 +314,68 @@ function TurnArtifacts({ artifacts }: { artifacts: readonly BrowserDirectChatArt
   );
 }
 
+function DirectChatTerminalPasswordPopover({
+  trigger,
+  error,
+  busy,
+  onClose,
+  onSubmit,
+}: {
+  trigger: HTMLElement | null;
+  error: string | null;
+  busy: boolean;
+  onClose: () => void;
+  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+}) {
+  const passwordFieldId = useId();
+  return (
+    <KOverlay
+      kind="popover"
+      title="Confirm with your password"
+      trigger={trigger}
+      onClose={onClose}
+    >
+      <p className="k-pop-terms">Open Claude Code in this chat's isolated copy.</p>
+      <form className="k-field" onSubmit={onSubmit}>
+        <label className="k-label" htmlFor={passwordFieldId}>Your password</label>
+        <KInput
+          id={passwordFieldId}
+          type="password"
+          name="token"
+          autoComplete="current-password"
+          required
+          autoFocus
+          aria-describedby={`${passwordFieldId}-err`}
+          aria-invalid={error ? true : undefined}
+        />
+        <span className="k-err" id={`${passwordFieldId}-err`} role="alert">{error ?? ""}</span>
+        <KActs>
+          <KButton type="submit" variant="primary" label="Open terminal" busy={busy ? "Opening…" : false} />
+          <KButton variant="ghost" label="Cancel" data-k-close="" />
+        </KActs>
+      </form>
+      <p className="k-pop-foot k-note">{termsOf("step-up", { passwordless: false, remembered: false })}</p>
+    </KOverlay>
+  );
+}
+
 export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }) {
   const csrf = useContext(FormToken);
+  const passwordless = useContext(Passwordless);
+  const localStepUp = useContext(LocalStepUpContext);
   const [state, setState] = useState<BrowserDirectChatDetailView>(view);
   const [hydrated, setHydrated] = useState(false);
   const [changesOpen, setChangesOpen] = useState(view.reviewAgain);
   const [connectionNotice, setConnectionNotice] = useState<string | null>(null);
+  const [activeView, setActiveView] = useState<"chat" | "terminal">("chat");
+  const [mountedTerminalId, setMountedTerminalId] = useState<string | null>(
+    view.sessionView?.open && view.sessionView.terminalId ? view.sessionView.terminalId : null,
+  );
+  const [TerminalPane, setTerminalPane] = useState<ComponentType<DirectChatTerminalPaneProps> | null>(null);
+  const [waitingToOpenTerminal, setWaitingToOpenTerminal] = useState(false);
+  const [startingTerminal, setStartingTerminal] = useState(false);
+  const [terminalError, setTerminalError] = useState<string | null>(null);
+  const [passwordDialog, setPasswordDialog] = useState<{ trigger: HTMLElement; error: string | null } | null>(null);
 
   const models = state.models ?? [];
   const agents = useMemo(() => chatAgentsOf(state.agents, models), [state.agents, models]);
@@ -342,6 +408,10 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
   const fileInputRef = useRef<HTMLInputElement>(null);
   const diffRef = useRef<HTMLPreElement>(null);
   const usageRef = useRef<HTMLDetailsElement>(null);
+  const segWrapRef = useRef<HTMLDivElement>(null);
+  const chatScrollTopRef = useRef<number | null>(null);
+  const startAbortRef = useRef<AbortController | null>(null);
+  const prevThreadIdRef = useRef(view.id);
 
   // Draft with sessionStorage persistence and undo/redo (preserves direct-chat.test.ts and app-e2e.mjs).
   const draftKey = directDraftKey(state.id);
@@ -373,6 +443,19 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
     setSwitchStatus(null);
     setSwitchError(null);
     setSendError(null);
+    setTerminalError(null);
+    if (prevThreadIdRef.current !== view.id) {
+      prevThreadIdRef.current = view.id;
+      setActiveView("chat");
+      setWaitingToOpenTerminal(false);
+      setPasswordDialog(null);
+      setMountedTerminalId(view.sessionView?.open && view.sessionView.terminalId ? view.sessionView.terminalId : null);
+    } else if (view.sessionView?.open && view.sessionView.terminalId) {
+      setMountedTerminalId(view.sessionView.terminalId);
+    } else if (view.sessionView && !view.sessionView.open) {
+      setMountedTerminalId(null);
+      setActiveView(prev => (prev === "terminal" ? "chat" : prev));
+    }
     if (!view.running) setStopping(false);
     if (view.reviewAgain) setChangesOpen(true);
   }, [view]);
@@ -436,6 +519,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
   selectedUnreadyRef.current = selectedUnready;
 
   const refreshDetail = useCallback(async () => {
+    if (!HEX32_RE.test(state.id)) return;
     if (inFlightRef.current) {
       pendingRefreshRef.current = true;
       return;
@@ -465,6 +549,13 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
           setSelectedModel(merged.modelId);
           setSelectedEffort(merged.effort ?? "high");
         }
+        const nextSv = merged.sessionView ?? null;
+        if (nextSv?.open && nextSv.terminalId) {
+          setMountedTerminalId(nextSv.terminalId);
+        } else if (nextSv && !nextSv.open) {
+          setMountedTerminalId(null);
+          setActiveView(v => (v === "terminal" ? "chat" : v));
+        }
         return merged;
       });
     } catch {
@@ -478,7 +569,178 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
     }
   }, [state.id]);
 
-  useEffect(() => () => { refreshAbortRef.current?.abort(); }, [state.id]);
+  useEffect(() => () => {
+    refreshAbortRef.current?.abort();
+    startAbortRef.current?.abort();
+  }, [state.id]);
+
+  useEffect(() => {
+    if (mountedTerminalId === null || TerminalPane !== null) return;
+    let alive = true;
+    void import("../direct-chat-terminal.js")
+      .then(mod => { if (alive) setTerminalPane(() => mod.DirectChatTerminalPane); })
+      .catch(() => { if (alive) setTerminalError("Couldn't load the terminal view. Refresh and try again."); });
+    return () => { alive = false; };
+  }, [mountedTerminalId, TerminalPane]);
+
+  const sessionView = state.sessionView ?? null;
+  const terminalOpen = sessionView?.open === true;
+  const pendingPrompt = sessionView?.pendingPrompt ?? null;
+  const showSwitchControl = sessionView !== null && !state.isLegacy;
+  const showWaitingSwitch = waitingToOpenTerminal || sessionView?.switchingToTerminal === true;
+  const offersTerminal = sessionView?.views.includes("terminal") === true;
+  const terminalDisabled = sessionView !== null && !offersTerminal;
+  const terminalHelp = terminalDisabled
+    ? (sessionView?.terminalUnavailableReason ?? "Terminal view isn't available for this chat.")
+    : "Switch between Chat and Terminal (⌘T)";
+
+  const saveChatScroll = useCallback(() => {
+    const body = document.querySelector<HTMLElement>("[data-direct-chat-scroll-body]");
+    chatScrollTopRef.current = body ? body.scrollTop : null;
+  }, []);
+
+  const switchToChat = useCallback(() => {
+    setActiveView("chat");
+    requestAnimationFrame(() => {
+      const body = document.querySelector<HTMLElement>("[data-direct-chat-scroll-body]");
+      if (body && chatScrollTopRef.current !== null) body.scrollTop = chatScrollTopRef.current;
+    });
+    void refreshDetail();
+  }, [refreshDetail]);
+
+  const postStartTerminal = useCallback(async (password: string): Promise<{ ok: boolean; waiting?: boolean; needPassword?: boolean; error?: string }> => {
+    setStartingTerminal(true);
+    setTerminalError(null);
+    const controller = new AbortController();
+    startAbortRef.current = controller;
+    try {
+      const response = await fetch("/term/start", {
+        method: "POST",
+        headers: keyed({ accept: "application/json" }),
+        credentials: "same-origin",
+        signal: controller.signal,
+        body: new URLSearchParams({ csrf, thread: state.id, wait: "0", password }),
+      });
+      const data = await response.json().catch(() => ({})) as {
+        ok?: boolean;
+        id?: string;
+        waiting?: boolean;
+        error?: string;
+        sessionView?: BrowserSessionViewState;
+      };
+      if (response.ok && data.ok && data.id) {
+        const nextSv: BrowserSessionViewState = data.sessionView ?? {
+          views: ["chat", "terminal"],
+          driver: "terminal",
+          open: true,
+          terminalId: data.id,
+          terminalUnavailableReason: null,
+          pendingPrompt: sessionView?.pendingPrompt ?? null,
+        };
+        setState(prev => ({ ...prev, sessionView: nextSv }));
+        setMountedTerminalId(data.id);
+        setWaitingToOpenTerminal(false);
+        setPasswordDialog(null);
+        saveChatScroll();
+        setActiveView("terminal");
+        return { ok: true };
+      }
+      if (data.waiting) {
+        setWaitingToOpenTerminal(true);
+        setPasswordDialog(null);
+        return { ok: false, waiting: true, ...(data.error ? { error: data.error } : {}) };
+      }
+      const err = data.error ?? "Couldn't open the terminal. Try again.";
+      if (response.status === 403 && /password/i.test(err)) {
+        return { ok: false, needPassword: true, error: err };
+      }
+      setTerminalError(err);
+      return { ok: false, error: err };
+    } catch {
+      if (controller.signal.aborted) return { ok: false };
+      const err = "The console didn't answer. Try again.";
+      setTerminalError(err);
+      return { ok: false, error: err };
+    } finally {
+      if (startAbortRef.current === controller) startAbortRef.current = null;
+      setStartingTerminal(false);
+    }
+  }, [csrf, state.id, sessionView?.pendingPrompt, saveChatScroll]);
+
+  const requestSwitchToTerminal = useCallback(async (trigger?: HTMLElement | null) => {
+    setTerminalError(null);
+    if (sessionView !== null && !sessionView.views.includes("terminal")) return;
+    if (sessionView?.open && sessionView.terminalId) {
+      setMountedTerminalId(sessionView.terminalId);
+      saveChatScroll();
+      setActiveView("terminal");
+      return;
+    }
+    if (state.running || sessionView?.switchingToTerminal) {
+      setWaitingToOpenTerminal(true);
+      return;
+    }
+    const anchor = trigger ?? segWrapRef.current?.querySelectorAll<HTMLElement>("button")[1] ?? segWrapRef.current;
+    if (!passwordless && localStepUp === undefined) {
+      if (anchor) setPasswordDialog({ trigger: anchor, error: null });
+      return;
+    }
+    const result = await postStartTerminal("");
+    if (result.needPassword && anchor) {
+      setPasswordDialog({ trigger: anchor, error: null });
+    }
+  }, [sessionView, state.running, passwordless, localStepUp, postStartTerminal, saveChatScroll]);
+
+  const cancelSwitchToTerminal = useCallback(() => {
+    startAbortRef.current?.abort();
+    setWaitingToOpenTerminal(false);
+    setTerminalError(null);
+    if (sessionView?.switchingToTerminal && HEX32_RE.test(state.id)) {
+      void fetch("/term/cancel-switch", {
+        method: "POST",
+        headers: keyed({ accept: "application/json" }),
+        credentials: "same-origin",
+        body: new URLSearchParams({ csrf, thread: state.id }),
+      }).then(() => { void refreshDetail(); }).catch(() => {});
+    }
+  }, [sessionView?.switchingToTerminal, state.id, csrf, refreshDetail]);
+
+  useEffect(() => {
+    if (!waitingToOpenTerminal || state.running || startingTerminal) return;
+    if (sessionView?.open && sessionView.terminalId) {
+      setWaitingToOpenTerminal(false);
+      setMountedTerminalId(sessionView.terminalId);
+      saveChatScroll();
+      setActiveView("terminal");
+      return;
+    }
+    setWaitingToOpenTerminal(false);
+    void requestSwitchToTerminal();
+  }, [waitingToOpenTerminal, state.running, startingTerminal, sessionView, requestSwitchToTerminal, saveChatScroll]);
+
+  useEffect(() => {
+    if (!offersTerminal) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.isComposing || event.altKey || event.shiftKey || !event.metaKey || event.key.toLowerCase() !== "t") return;
+      if (document.querySelector("[role=dialog],dialog[open]")) return;
+      if (activeView === "terminal") return;
+      event.preventDefault();
+      void requestSwitchToTerminal();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [offersTerminal, activeView, requestSwitchToTerminal]);
+
+  async function submitTerminalPassword(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (startingTerminal || !passwordDialog) return;
+    const value = new FormData(event.currentTarget).get("token");
+    const password = typeof value === "string" ? value : "";
+    const result = await postStartTerminal(password);
+    if (!result.ok && !result.waiting) {
+      setPasswordDialog(prev => prev ? { ...prev, error: result.error ?? "Enter your Toolroll password to start a terminal." } : null);
+    }
+  }
 
   // Subscribe to the page's existing live SSE stream (direct-chat:<id>).
   useLiveRoom(`direct-chat:${state.id}`, event => {
@@ -490,14 +752,15 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
     }
   });
 
-  // Gentle fallback poll ONLY while a turn is running, so tool status transitions never stall if SSE misses one.
+  // Gentle fallback poll while a turn runs, a terminal drives, or a switch/follow-up waits.
+  const fastSessionPoll = terminalOpen || waitingToOpenTerminal || sessionView?.switchingToTerminal === true || state.queuedFollowUp != null;
   useEffect(() => {
-    if (!state.running) return;
+    if (!HEX32_RE.test(state.id) || (!state.running && !fastSessionPoll)) return;
     const timer = window.setInterval(() => {
       if (!document.hidden) void refreshDetail();
-    }, 1200);
+    }, fastSessionPoll ? 450 : 1200);
     return () => window.clearInterval(timer);
-  }, [state.running, refreshDetail]);
+  }, [state.id, state.running, fastSessionPoll, refreshDetail]);
 
   const stopTurn = useCallback(async () => {
     if (stopping) return;
@@ -512,14 +775,15 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
       });
       const data = await response.json().catch(() => null) as { ok?: boolean; error?: string } | null;
       if (!response.ok || !data?.ok) throw new Error(data?.error ?? "");
+      if (terminalOpen) setStopping(false);
       void refreshDetail();
     } catch {
       setSwitchError("Couldn’t stop this turn. Refresh and try again.");
       setStopping(false);
     }
-  }, [stopping, state.id, csrf, refreshDetail]);
+  }, [stopping, state.id, csrf, terminalOpen, refreshDetail]);
 
-  useTurnEscape(state.running && !stopping, () => { void stopTurn(); });
+  useTurnEscape(state.running && !stopping && activeView === "chat", () => { void stopTurn(); });
 
   async function applyHarnessSwitch(next: { provider: string; modelId: string; effort: string }) {
     setSelectedProvider(next.provider);
@@ -796,18 +1060,22 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
 
   function onComposerSubmit(event: FormEvent<HTMLFormElement>) {
     setSendError(null);
-    if (sendBlocked || isEmpty) {
+    const formPrompt = new FormData(event.currentTarget).get("prompt");
+    const livePrompt = hasReadyAttachments
+      ? combinedPrompt
+      : (typeof formPrompt === "string" ? formPrompt : draft.text);
+    const submitEmpty = livePrompt.trim() === "" && !hasReadyAttachments;
+    if (sendBlocked || submitEmpty) {
       event.preventDefault();
       return;
     }
-    if (state.running) {
+    if (state.running || terminalOpen) {
       event.preventDefault();
-      void queueFollowUp(combinedPrompt);
+      void queueFollowUp(livePrompt);
       return;
     }
     try {
       const saved = JSON.parse(sessionStorage.getItem(draftKey) ?? "null");
-      const formPrompt = new FormData(event.currentTarget).get("prompt");
       if (saved && typeof saved.text === "string" && (saved.text === formPrompt || saved.text === draft.text)) {
         sessionStorage.setItem(draftKey, JSON.stringify({
           ...saved,
@@ -888,6 +1156,22 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
           </div>
 
           <div className="dc-header-actions">
+            {showSwitchControl && (
+              <div className="dc-view-switch" ref={segWrapRef} data-direct-chat-view-switch="">
+                <KSeg
+                  label="View"
+                  current={activeView}
+                  items={[
+                    { key: "chat", label: "Chat" },
+                    { key: "terminal", label: "Terminal", disabled: terminalDisabled, title: terminalHelp },
+                  ]}
+                  onChange={key => {
+                    if (key === "terminal") void requestSwitchToTerminal();
+                    else switchToChat();
+                  }}
+                />
+              </div>
+            )}
             {state.usage && (
               <details ref={usageRef} className="dc-usage">
                 <summary className="k-btn k-btn-ghost k-btn-sm dc-usage-btn" aria-label="Token usage">
@@ -926,6 +1210,44 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
           </div>
         </header>
 
+        {passwordDialog !== null && (
+          <DirectChatTerminalPasswordPopover
+            trigger={passwordDialog.trigger}
+            error={passwordDialog.error}
+            busy={startingTerminal}
+            onClose={() => setPasswordDialog(null)}
+            onSubmit={event => void submitTerminalPassword(event)}
+          />
+        )}
+
+        {mountedTerminalId !== null && (
+          TerminalPane !== null ? (
+            <TerminalPane
+              terminalId={mountedTerminalId}
+              csrf={csrf}
+              visible={activeView === "terminal"}
+              onReturnToChat={switchToChat}
+              onEnded={() => {
+                setMountedTerminalId(null);
+                setState(prev => ({
+                  ...prev,
+                  queuedFollowUp: prev.sessionView?.open ? null : prev.queuedFollowUp ?? null,
+                  sessionView: prev.sessionView
+                    ? { ...prev.sessionView, driver: "chat", open: false, terminalId: null, pendingPrompt: null }
+                    : prev.sessionView ?? null,
+                }));
+                setActiveView("chat");
+                void refreshDetail();
+              }}
+            />
+          ) : activeView === "terminal" ? (
+            <div className="dc-term-loading">
+              <p className="k-note" data-direct-chat-terminal-loading="">Opening terminal…</p>
+            </div>
+          ) : null
+        )}
+
+        <div className="dc-chat-pane" hidden={activeView === "terminal"} data-direct-chat-chat-pane="">
         <DirectChatScroll className="lc-scroll dc-scroll" contentClassName="lc-thread dc-thread" resetKey={state.id}>
           {state.turns.length === 0 && queued === null ? (
             <div className="lc-empty dc-empty" data-direct-chat-empty="">
@@ -1043,6 +1365,29 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
             )}
             {switchError !== null && (
               <div className="dc-status-line"><KNotice>{switchError}</KNotice></div>
+            )}
+            {terminalError !== null && (
+              <div className="dc-status-line"><KNotice>{terminalError}</KNotice></div>
+            )}
+            {showWaitingSwitch && (
+              <div className="dc-switch-row" data-direct-chat-switching-terminal="">
+                <span className="dc-switch-row-text">Waiting for the current reply to finish</span>
+                <KButton variant="ghost" sm label="Cancel" onClick={cancelSwitchToTerminal} />
+              </div>
+            )}
+            {pendingPrompt !== null && (
+              <div className="dc-prompt-row" data-direct-chat-pending-prompt={pendingPrompt.kind}>
+                <span className="dc-prompt-row-text">
+                  <RowStatusGlyph tone="" state="needs" small />
+                  <span>{pendingPromptHeadline(pendingPrompt.kind, state.providerLabel)}</span>
+                </span>
+                <KButton
+                  variant="tinted"
+                  sm
+                  label="Answer in terminal"
+                  onClick={event => void requestSwitchToTerminal(event.currentTarget)}
+                />
+              </div>
             )}
 
             <div className="k-composer-field">
@@ -1205,6 +1550,7 @@ export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }
             </div>
           </div>
         )}
+        </div>
       </div>
 
       <ChangesPanel

@@ -59,6 +59,7 @@ import type { Who } from "./session.js";
 import { remoteAllows, reproveRemote, type Principal } from "../operate-remote.js";
 import { admitRemoteTerminalRequest, isRemoteTerminalRequest } from "../terminal-connection.js";
 import type { DirectChatHost } from "../agent-thread/direct-host.js";
+import type { PlanLoginProof } from "../agent-thread/chat-credential.js";
 import { SessionViewCoordinator } from "../session-view.js";
 
 const TERMINAL_ID = /^\/term\/([a-f0-9]{32})(?:\/(socket|close|remove))?$/;
@@ -88,6 +89,10 @@ export type TerminalDeps = {
   directChatHost?: () => DirectChatHost | null;
   /** Optional pre-wired SessionViewCoordinator (otherwise created lazily when directChatHost is supplied). */
   sessionViews?: SessionViewCoordinator;
+  /** Test seam: stand-in Claude binary locator (from directChatSeams.locateBinary). */
+  locateClaude?: () => string | null;
+  /** Test seam: plan-login proof override (from directChatSeams.planLogin). */
+  planLogin?: PlanLoginProof;
 };
 
 /** The console's terminal host: on a machine that runs agents, when this install has a pty library; else why not. */
@@ -124,6 +129,8 @@ export function createTerminalHandlers(runtime: ServerRuntime, deps: TerminalDep
       evidenceRoot: runtime.evidenceRoot ?? null,
       now: runtime.clock,
       ...(deps.agentEnv === undefined ? {} : { env: deps.agentEnv }),
+      ...(deps.locateClaude === undefined ? {} : { locateClaude: deps.locateClaude }),
+      ...(deps.planLogin === undefined ? {} : { planLogin: deps.planLogin }),
       onChanged: threadId => deps.bus.publish({ revision: `dc:${threadId}:sv:${Date.now()}` }),
     });
     return ownedSessionViews;
@@ -308,7 +315,11 @@ export function createTerminalHandlers(runtime: ServerRuntime, deps: TerminalDep
       };
       const owner = { name: who.name, generation: who.session.generation, localGeneration: who.authority === "full" ? null : who.session.localGeneration };
       const waitForTurn = body.get("wait") !== "0";
-      const opened = await views.openTerminal({ owner, threadId: threadField, admit: stillAllowed, waitForTurn });
+      const disconnect = new AbortController();
+      const onClose = () => { if (!ctx.response.writableEnded) disconnect.abort(); };
+      ctx.response.once("close", onClose);
+      const opened = await views.openTerminal({ owner, threadId: threadField, admit: stillAllowed, waitForTurn, signal: disconnect.signal })
+        .finally(() => ctx.response.off("close", onClose));
       if (!opened.ok) {
         return answer(opened.status, { ok: false, error: opened.error, ...(opened.waiting ? { waiting: true } : {}) });
       }
@@ -447,6 +458,44 @@ export function createTerminalHandlers(runtime: ServerRuntime, deps: TerminalDep
       return answer(409, { ok: false, error: error instanceof TerminalError ? error.message : "The terminal didn't start." });
     }
   };
+
+  async function cancelSwitch(ctx: HandlerContext): Promise<void> {
+    const who = operatorOf(ctx.who);
+    if (who === null) {
+      return json(ctx, 403, {
+        ok: false,
+        error: ctx.who?.via === "cookie" && ctx.who.authority === "local-owner"
+          ? LOCAL_TEAM
+          : "Terminals are for installation-wide operators signed in with a browser.",
+      });
+    }
+    const body = readForm(ctx.posted, CONSOLE_FORMS.term);
+    if ([...new Set(body.keys())].some(key => body.sent.getAll(key).length !== 1)) {
+      return json(ctx, 400, { ok: false, error: "Submit one value for each field." });
+    }
+    const threadField = body.get("thread");
+    if (
+      threadField === null
+      || body.get("repo") !== null
+      || body.get("task") !== null
+      || body.get("run") !== null
+      || body.get("program") !== null
+      || !HEX32.test(threadField)
+    ) {
+      return json(ctx, 400, { ok: false, error: "Name only the chat thread to cancel opening its terminal." });
+    }
+    const views = sessionViewsOf();
+    if (views === null) return json(ctx, 409, { ok: false, error: "Direct Chat session views aren't enabled on this console." });
+    const threadRow = store.handle
+      .prepare("SELECT repo FROM direct_chat_thread WHERE id = ? AND owner = ? AND archived_at IS NULL")
+      .get(threadField, who.name) as { repo?: string } | undefined;
+    if (threadRow?.repo === undefined || !runtime.consoleProjects().includes(threadRow.repo) || !projectAllowed(who.name, threadRow.repo)) {
+      return json(ctx, 404, { ok: false, error: "Chat thread not found." });
+    }
+    const cancelled = views.cancelSwitch(who.name, threadField);
+    if (!cancelled.ok) return json(ctx, cancelled.status, { ok: false, error: cancelled.error });
+    return json(ctx, 200, { ok: true, cancelled: cancelled.cancelled });
+  }
 
   const act = (verb: "close" | "remove") => async (ctx: HandlerContext): Promise<void> => {
     const refused = refusal(ctx);
@@ -710,12 +759,110 @@ export function createTerminalHandlers(runtime: ServerRuntime, deps: TerminalDep
     if (!upgrade(request, socket, head)) socket.destroy();
   });
 
+  async function openTerminal(
+    threadId: string,
+    opts: {
+      owner: { name: string; generation: number; localGeneration: null };
+      admit: () => string | null;
+      waitForTurn?: boolean;
+      signal?: AbortSignal;
+    },
+  ): Promise<
+    | { ok: true; terminalId: string; threadId: string; alreadyOpen: boolean; state: NonNullable<ReturnType<SessionViewCoordinator["describe"]>> }
+    | { ok: false; status: number; error: string; waiting?: boolean; state?: NonNullable<ReturnType<SessionViewCoordinator["describe"]>> }
+  > {
+    if (deps.host === null) return { ok: false, status: 409, error: deps.problem ?? "Terminals aren't available on this install." };
+    if (!HEX32.test(threadId)) return { ok: false, status: 400, error: "Invalid chat thread id." };
+    const views = sessionViewsOf();
+    if (views === null) return { ok: false, status: 409, error: "Direct Chat session views aren't enabled on this console." };
+    if (!operatorAllowed(opts.owner.name, opts.owner.generation)) {
+      return { ok: false, status: 403, error: "Your access changed. Sign in again." };
+    }
+    const threadRow = store.handle
+      .prepare("SELECT repo, provider FROM direct_chat_thread WHERE id = ? AND owner = ? AND archived_at IS NULL")
+      .get(threadId, opts.owner.name) as { repo?: string; provider?: string } | undefined;
+    if (threadRow?.repo === undefined) return { ok: false, status: 404, error: "Chat thread not found." };
+    const repo = threadRow.repo;
+    if (!runtime.consoleProjects().includes(repo) || !projectAllowed(opts.owner.name, repo)) {
+      return { ok: false, status: 403, error: "Choose a project available to your account." };
+    }
+    const stopped = store.sessionPolicyRefusal("claude", null, "live terminals");
+    if (stopped !== null) return { ok: false, status: 403, error: stopped };
+    const stillAllowed = (): string | null => {
+      if (!operatorAllowed(opts.owner.name, opts.owner.generation)) return "Your access changed. Sign in again.";
+      if (!projectAllowed(opts.owner.name, repo) || !runtime.consoleProjects().includes(repo)) return "That project is no longer available to your account.";
+      if (!chatThreadAlive(opts.owner.name, threadId)) return "This chat was removed.";
+      const policy = store.sessionPolicyRefusal("claude", null, "live terminals");
+      if (policy !== null) return policy;
+      return opts.admit();
+    };
+    const opened = await views.openTerminal({
+      owner: opts.owner,
+      threadId,
+      admit: stillAllowed,
+      ...(opts.waitForTurn === undefined ? {} : { waitForTurn: opts.waitForTurn }),
+      ...(opts.signal === undefined ? {} : { signal: opts.signal }),
+    });
+    if (!opened.ok) {
+      return {
+        ok: false,
+        status: opened.status,
+        error: opened.error,
+        ...(opened.waiting ? { waiting: true } : {}),
+        ...(opened.state === undefined ? {} : { state: opened.state }),
+      };
+    }
+    const after = stillAllowed();
+    if (after !== null) {
+      if (!opened.alreadyOpen) {
+        await deps.host.close(opened.terminalId);
+        await deps.host.remove(opened.terminalId).catch(() => {});
+      }
+      return { ok: false, status: 403, error: after };
+    }
+    if (!opened.alreadyOpen) record("start", opts.owner.name, { id: opened.terminalId, repo, program: "claude" });
+    return { ok: true, terminalId: opened.terminalId, threadId, alreadyOpen: opened.alreadyOpen, state: opened.state };
+  }
+
+  async function closeTerminal(
+    threadId: string,
+    owner: string,
+  ): Promise<{ ok: true; closed: boolean } | { ok: false; status: number; error: string }> {
+    if (deps.host === null) return { ok: false, status: 409, error: deps.problem ?? "Terminals aren't available on this install." };
+    if (!HEX32.test(threadId)) return { ok: false, status: 400, error: "Invalid chat thread id." };
+    const views = sessionViewsOf();
+    if (views === null) return { ok: false, status: 409, error: "Direct Chat session views aren't enabled on this console." };
+    const threadRow = store.handle
+      .prepare("SELECT repo FROM direct_chat_thread WHERE id = ? AND owner = ? AND archived_at IS NULL")
+      .get(threadId, owner) as { repo?: string } | undefined;
+    if (threadRow?.repo === undefined || !runtime.consoleProjects().includes(threadRow.repo) || !projectAllowed(owner, threadRow.repo)) {
+      return { ok: false, status: 404, error: "Chat thread not found." };
+    }
+    const account = store.accountOf(owner);
+    if (account === null || !operatorAllowed(owner, account.generation)) {
+      return { ok: false, status: 403, error: "Your access changed. Sign in again." };
+    }
+    const terminalId = views.terminalIdFor(threadId);
+    if (terminalId !== null) {
+      const terminal = deps.host.get(terminalId);
+      if (terminal !== null && !ownedBy(owner, account.generation, null, terminal)) {
+        return { ok: false, status: 404, error: "No such terminal." };
+      }
+    }
+    const closed = await views.closeTerminal(owner, threadId);
+    if (closed.ok && closed.closed && terminalId !== null) {
+      record("close", owner, { id: terminalId, repo: threadRow.repo, program: "claude" });
+    }
+    return closed;
+  }
+
   return {
     registrations: handlersOf("tasks", {
       "term.page": page,
       "term.session": async (ctx: HandlerContext) => page(ctx),
       "term.state": state,
       "term.start": start,
+      "term.cancel-switch": cancelSwitch,
       "term.agent-sign-in": agentStart("sign-in"),
       "term.agent-install": agentStart("install"),
       "term.close": act("close"),
@@ -725,6 +872,9 @@ export function createTerminalHandlers(runtime: ServerRuntime, deps: TerminalDep
     upgrade,
     /** What a Direct Chat offers and who drives it now (the chat's own page and the apps read it with the chat). */
     sessionViewOf: (owner: string, threadId: string) => sessionViewsOf()?.describe(owner, threadId, { terminalProblem: deps.problem }) ?? null,
+    /** Passkey-verified companion open/close for a Direct Chat's terminal, keeping /term/start's limits and fence. */
+    openTerminal,
+    closeTerminal,
     /** Once at startup: what a chat's terminal wrote before Toolroll stopped is read into the chat. A chat whose
      * transcript can't be read safely is named in the log and left alone; it never stops the console starting. */
     reconcileSessionViews(): void {

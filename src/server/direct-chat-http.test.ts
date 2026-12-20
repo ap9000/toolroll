@@ -4,7 +4,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSyn
 import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
-import { directChatDetailSchema } from "../contracts/engine-api.js";
+import { directChatDetailSchema, directChatStartedSchema, directChatsListSchema } from "../contracts/engine-api.js";
 import { createDemoSandbox } from "../demo.js";
 import type { CustodyIO, ProcessWitness, ProcRow, SignalResult } from "../agent-thread/custody.js";
 import { declareNewInstallSolo } from "../install-mode.js";
@@ -710,5 +710,51 @@ describe("Direct Chat HTTP + SSE routes", () => {
       { kind: "text", text: "Updated [README](README.md#L1) and kept /etc/hosts." },
     ]);
     expect(JSON.stringify(parsed!.turns[0]?.timeline)).not.toContain("RAW_TOOL_OUTPUT_HIDDEN");
+  });
+
+  test("GET /engine/direct-chats includes sessionView on list items and queued messages conform to directChatStartedSchema", async () => {
+    const world = await openDirectChatWorld();
+    worlds.push(world);
+
+    const created = await world.post("/engine/direct-chats", {
+      project: "payments-api",
+      prompt: "First message",
+      provider: "claude",
+      model: "claude-sonnet-4-6",
+      request: "3".repeat(32),
+    });
+    expect(created.status).toBe(200);
+    const started = directChatStartedSchema.parse(JSON.parse(created.body));
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    // List endpoint includes sessionView on each thread summary without extra /term/state calls.
+    const listRes = await world.send("/engine/direct-chats", "GET", { cookie: world.cookie });
+    expect(listRes.status).toBe(200);
+    const listed = directChatsListSchema.parse(JSON.parse(listRes.body));
+    const listedThread = listed.threads.find(t => t.id === started.threadId);
+    expect(listedThread?.sessionView).toBeDefined();
+    expect(listedThread?.sessionView?.driver).toBe("chat");
+
+    // Sending while running with queueIfRunning=1 validates against directChatStartedSchema and shows in detail.
+    const queuedRes = await world.post(`/engine/direct-chats/${started.threadId}/messages`, {
+      prompt: "Second message while busy",
+      request: "4".repeat(32),
+      queueIfRunning: "1",
+    });
+    expect(queuedRes.status).toBe(200);
+    const queuedParsed = directChatStartedSchema.parse(JSON.parse(queuedRes.body));
+    expect(queuedParsed).toMatchObject({
+      ok: true,
+      threadId: started.threadId,
+      turnId: null,
+      queued: true,
+      queuedFollowUp: { requestId: "4".repeat(32), prompt: "Second message while busy" },
+    });
+
+    const detailRes = await world.send(`/engine/direct-chats/${started.threadId}`, "GET", { cookie: world.cookie });
+    expect(detailRes.status).toBe(200);
+    const detail = directChatDetailSchema.parse(JSON.parse(detailRes.body));
+    expect(detail.queuedFollowUp).toMatchObject({ requestId: "4".repeat(32), prompt: "Second message while busy" });
   });
 });

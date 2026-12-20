@@ -233,6 +233,7 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "run.act.comment": "request-revision",
   // Solo-workbench T4: a live terminal of one's own (terminals.ts admits a local owner only while the install is solo).
   "term.start": "take-over",
+  "term.cancel-switch": "take-over",
   "term.close": "take-over",
   "term.remove": "take-over",
   "direct-chat.start": "direct-chat-start",
@@ -888,6 +889,7 @@ post("settings", "settings.advanced", "/settings/advanced", { ...free, limited: 
 const CODING_ACT = { scope: "step-up", project: "coding", limited: "self" } as const;
 post("tasks", "code.start", "/code/start", CODING_ACT);
 post("tasks", "term.start", "/term/start", { ...TERM, scope: "step-up" });
+post("tasks", "term.cancel-switch", "/term/cancel-switch", TERM);
 // An agent's own sign-in or install in a pane (the Agents screen): the same admission as a terminal, no project.
 for (const one of ["sign-in", "install"]) post("tasks", `term.agent-${one}`, `/term/agent/${one}`, { ...TERM, scope: "step-up" });
 for (const one of ["close", "remove"]) post("tasks", `term.${one}`, `^\\/term\\/${TERMINAL}\\/${one}$`, { ...TERM, sample: `/term/${"a".repeat(32)}/${one}` });

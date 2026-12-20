@@ -2875,10 +2875,13 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // The phone's room stream (workspace.events) joins GET /live's own rooms; its chat room is the phone chat's thread.
   let liveHandlersRef: ReturnType<typeof createLiveHandlers> | null = null;
   let companionChatRef: ReturnType<typeof createCompanionChat> | null = null;
+  let terminalHandlersRef: ReturnType<typeof createTerminalHandlers> | null = null;
+  const sessionViewOf = (owner: string, threadId: string) => terminalHandlersRef?.sessionViewOf(owner, threadId) ?? null;
   const companionReads = withCompanionCanvas(createCompanionReads({ runtime: handlerRuntime, readWorkRows: pagesHandlers.readWorkRows, subscribeBus: listener => liveBus.subscribe(() => listener()),
     joinLive: (principal, device, rooms, onRecord, onEnd) => liveHandlersRef === null
       ? { ok: false, code: 'unsupported', message: 'Live updates are starting. Try again.' }
       : liveHandlersRef.deviceStream({ ...device, ...(companionChatRef === null ? {} : { chat: (task: string | null) => companionChatRef!.liveRoomOf(principal, task) }) }, rooms, onRecord, onEnd),
+    sessionViewOf,
     workspaceLabel: workspaceLabelOf, toolrollVersion: PACKAGE_VERSION }), { runtime: handlerRuntime, manager: captures,
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }) });
   const engineHandlers = createEngineHandlers(handlerRuntime);
@@ -2891,14 +2894,40 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   phoneActionsByServer.set(server, companionActions);
   // Lead chat from the iPhone (ADR 0006): sends wait in the person's queue and run as the lead's own work; a watch
   // follows the console's own live reply in its thread.
-  let terminalHandlersRef: ReturnType<typeof createTerminalHandlers> | null = null;
   const directChatHandlers = createDirectChatHandlers(handlerRuntime, {
     bus: liveBus,
-    sessionViewOf: (owner, threadId) => terminalHandlersRef?.sessionViewOf(owner, threadId) ?? null,
+    sessionViewOf,
     ...(options.directChatSeams === undefined ? {} : { seams: options.directChatSeams, disableLegacyImport: true }),
   });
   settleInterruptedDirectCards(store, new Date());
-  const directChat = createCompanionDirectChat({ runtime: handlerRuntime, host: directChatHandlers.host, onMutated: phoneChanged });
+  const phoneTerminals = options.internalPhoneTerminals !== false && terminals.host !== null && !store.isDemo()
+    ? { store, host: terminals.host, access: terminalAccess(handlerRuntime, terminals.host), label: workspaceLabelOf,
+      subscribe: (check: () => void) => liveBus.subscribe(check) }
+    : undefined;
+  if (phoneTerminals !== undefined) phoneTerminalAccessByServer.set(server, phoneTerminals.access);
+  const directChat = createCompanionDirectChat({
+    runtime: handlerRuntime,
+    host: directChatHandlers.host,
+    onMutated: phoneChanged,
+    workspaceLabel: workspaceLabelOf,
+    ...(phoneTerminals === undefined ? {} : {
+      terminalAccess: phoneTerminals.access,
+      sessionViews: {
+        describe: sessionViewOf,
+        openTerminal: input => terminalHandlersRef === null
+          ? Promise.resolve({ ok: false as const, status: 503, error: "Direct Chat terminals are starting. Try again." })
+          : terminalHandlersRef.openTerminal(input.threadId, {
+              owner: input.owner,
+              admit: input.admit,
+              ...(input.waitForTurn === undefined ? {} : { waitForTurn: input.waitForTurn }),
+            }),
+        closeTerminal: (owner, threadId) => terminalHandlersRef === null
+          ? Promise.resolve({ ok: false as const, status: 503, error: "Direct Chat terminals are starting. Try again." })
+          : terminalHandlersRef.closeTerminal(threadId, owner),
+      },
+    }),
+  });
+  phoneDirectChatByServer.set(server, directChat);
   const companionChat = createCompanionChat({ directChat, runtime: handlerRuntime, queue: personalQueue, liveTurns,
     subscribeBus: listener => liveBus.subscribe(() => listener()), demoLead: demoLeadHere,
     // Attachments (Slice 2) are kept beside the database; result images are re-verified from the evidence folder.
@@ -2932,10 +2961,6 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
     runtime: handlerRuntime,
     onMutated: () => liveBus.publish({ revision: `phone:${Date.now()}` }),
   });
-  const phoneTerminals = options.internalPhoneTerminals !== false && terminals.host !== null && !store.isDemo()
-    ? { store, host: terminals.host, access: terminalAccess(handlerRuntime, terminals.host), label: workspaceLabelOf,
-      subscribe: (check: () => void) => liveBus.subscribe(check) }
-    : undefined;
   const phoneAccess = createPhoneAccess({
     ...(phoneTerminals ? { terminals: phoneTerminals } : {}),
     store,
@@ -2992,7 +3017,9 @@ function buildDecisionServer(options: ServeOptions, leaveRehearsal: (() => void)
   // The one upgrade this server takes is a terminal's socket (terminals.ts listens); anything else is dropped.
   const terminalHandlers = createTerminalHandlers(handlerRuntime, { ...terminals, bus: liveBus, allowedHost, publicOrigin, forwardedSourceOf, server,
     directChatHost: () => directChatHandlersRef?.host ?? null,
-    ...(options.agentCommandEnv === undefined ? {} : { agentEnv: options.agentCommandEnv }) });
+    ...(options.agentCommandEnv === undefined ? {} : { agentEnv: options.agentCommandEnv }),
+    ...(options.directChatSeams?.locateBinary === undefined ? {} : { locateClaude: () => options.directChatSeams!.locateBinary!("claude") }),
+    ...(options.directChatSeams?.planLogin === undefined ? {} : { planLogin: options.directChatSeams.planLogin }) });
   terminalClosing.close = terminalHandlers.close;
   directChatHandlersRef = directChatHandlers;
   // A chat whose terminal was open when Toolroll stopped: what it wrote since is read once, before any page asks.
@@ -3094,6 +3121,14 @@ export { redactedPath,SHUTDOWN_WAIT_MS,type ServeOptions } from "./server/http.j
  * this process couldn't build itself. */
 const phoneActionsByServer = new WeakMap<object, import('./companion/actions.js').CompanionActionHandlers>();
 export function phoneActionsOf(server: object) { return phoneActionsByServer.get(server); }
+const phoneDirectChatByServer = new WeakMap<object, import('./companion/direct-chat.js').CompanionDirectChat>();
+export function phoneDirectChatOf(server: object): import('./companion/direct-chat.js').CompanionDirectChat | undefined {
+  return phoneDirectChatByServer.get(server);
+}
+const phoneTerminalAccessByServer = new WeakMap<object, import('./companion/terminal-access.js').TerminalAccess>();
+export function phoneTerminalAccessOf(server: object): import('./companion/terminal-access.js').TerminalAccess | undefined {
+  return phoneTerminalAccessByServer.get(server);
+}
 const phoneReadsByServer = new WeakMap<object, import('./companion/daemon.js').CompanionReadHandlers>();
 export function phoneReadsOf(server: object): import('./companion/daemon.js').CompanionReadHandlers | undefined {
   return phoneReadsByServer.get(server);

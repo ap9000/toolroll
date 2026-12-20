@@ -219,11 +219,12 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     try { return backgroundInstalled(); } catch { return false; }
   }
 
-  const toSummary = (row: DirectChatThreadRow & { running: boolean; lastStatus: string | null; changedFilesCount: number }) => ({
+  const toSummary = (row: DirectChatThreadRow & { running: boolean; lastStatus: string | null; changedFilesCount: number }, sessionView?: SessionViewState | null) => ({
     id: row.id, title: row.title, project: row.project, branch: row.branch, provider: row.provider, modelId: row.modelId, effort: row.effort,
     providerLabel: directChatProviderLabel(row.provider), pickerProvider: directChatPickerProvider(row.provider),
     posture: directChatPostureOf(row.provider), running: row.running, lastStatus: row.lastStatus, changedFilesCount: row.changedFilesCount,
     mainDirtyFiles: row.mainDirtyFiles, usage: row.usage, createdAt: row.createdAt, updatedAt: row.updatedAt,
+    ...(sessionView === undefined || sessionView === null ? {} : { sessionView }),
   });
 
   const toArtifactView = (row: DirectChatArtifactRow) => ({
@@ -243,7 +244,9 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     return respond(ctx.response, 200, "application/json", JSON.stringify({
       version: ENGINE_API_VERSION, available: true, problem: null, backgroundOn: isBackgroundOn(),
       models: chatModels(projectFilter === null ? null : resolveAdmittedRepo(gate.who.name, projectFilter)),
-      threads: host.listThreads(gate.who.name, projectFilter).filter(t => canReachThread(gate.who.name, t)).map(toSummary),
+      threads: host.listThreads(gate.who.name, projectFilter)
+        .filter(t => canReachThread(gate.who.name, t))
+        .map(t => toSummary(t, deps.sessionViewOf?.(gate.who.name, t.id) ?? null)),
     }));
   }
 
@@ -296,14 +299,19 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
       ...(expected[0] === undefined ? {} : { expectedPredecessor: expected[0] }) });
     if (!res.ok) return checked(ctx, res.status, "directChatStarted", { ok: false, error: res.error } satisfies DirectChatStarted);
     if ("queued" in res && res.queued) {
-      return respond(ctx.response, 200, "application/json", JSON.stringify({
+      return checked(ctx, 200, "directChatStarted", {
         ok: true,
         threadId: a.threadId,
         turnId: null,
         queued: true,
-        queuedFollowUp: { requestId: res.queuedFollowUp.requestId, prompt: res.queuedFollowUp.prompt, queuedAt: res.queuedFollowUp.queuedAt },
+        queuedFollowUp: {
+          requestId: res.queuedFollowUp.requestId,
+          prompt: res.queuedFollowUp.prompt,
+          queuedAt: res.queuedFollowUp.queuedAt,
+          ...(res.queuedFollowUp.held !== undefined ? { held: res.queuedFollowUp.held } : {}),
+        },
         room: `direct-chat:${a.threadId}`,
-      }));
+      } satisfies DirectChatStarted);
     }
     return checked(ctx, 200, "directChatStarted", { ok: true, threadId: a.threadId, turnId: res.turn.id, room: `direct-chat:${a.threadId}` } satisfies DirectChatStarted);
   }
@@ -494,16 +502,20 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
           models,
           agents: directChatAgentsOf(runtime.localAgents, chatFacts(repo)),
           requestId: randomBytes(16).toString("hex"),
-          threads: threads.map(t => ({
-            id: t.id,
-            title: t.title || "Direct Chat",
-            project: t.project,
-            provider: t.provider,
-            providerLabel: directChatProviderLabel(t.provider),
-            running: t.running,
-            statusLabel: t.lastStatus === null ? null : STATUS_WORDS[t.lastStatus] ?? t.lastStatus,
-            changedFilesCount: t.changedFilesCount,
-          })),
+          threads: threads.map(t => {
+            const sessionView = deps.sessionViewOf?.(gate.who.name, t.id) ?? null;
+            return {
+              id: t.id,
+              title: t.title || "Direct Chat",
+              project: t.project,
+              provider: t.provider,
+              providerLabel: directChatProviderLabel(t.provider),
+              running: t.running,
+              statusLabel: t.lastStatus === null ? null : STATUS_WORDS[t.lastStatus] ?? t.lastStatus,
+              changedFilesCount: t.changedFilesCount,
+              ...(sessionView === null ? {} : { sessionView }),
+            };
+          }),
         },
       },
     });
@@ -576,6 +588,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
           attachments: attachments.map(toArtifactView),
           queuedSwitch: queuedSwitch ? { provider: queuedSwitch.provider, pickerProvider: directChatPickerProvider(queuedSwitch.provider), providerLabel: directChatProviderLabel(queuedSwitch.provider), modelId: queuedSwitch.modelId, effort: queuedSwitch.effort, ...(queuedSwitch.held ? { held: queuedSwitch.held } : {}) } : null,
           queuedFollowUp: queuedFollowUp ? { requestId: queuedFollowUp.requestId, prompt: queuedFollowUp.prompt, queuedAt: queuedFollowUp.queuedAt, held: queuedFollowUp.held ?? null } : null,
+          sessionView: deps.sessionViewOf?.(gate.who.name, thread.id) ?? null,
           running,
           isLegacy: thread.isLegacy,
           turns: turns.map((t, i) => {

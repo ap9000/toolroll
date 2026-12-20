@@ -40,6 +40,7 @@ export function DirectChatScroll({ className, contentClassName, resetKey, childr
     };
 
     const onScroll = () => {
+      if (node.clientHeight === 0) return;
       const top = Math.max(0, node.scrollTop);
       if (top === lastTop) return;
       const bottom = end();
@@ -56,6 +57,7 @@ export function DirectChatScroll({ className, contentClassName, resetKey, childr
     };
 
     const syncPosition = () => {
+      if (node.clientHeight === 0) return;
       const bottom = end();
       const target = readingTop.current === null ? bottom : Math.min(readingTop.current, bottom);
       if (node.scrollTop !== target) node.scrollTop = target;

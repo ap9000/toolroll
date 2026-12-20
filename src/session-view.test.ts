@@ -589,4 +589,76 @@ describe.skipIf(ptySpawn === null || process.platform === "win32")("SessionViewC
       await h.cleanup();
     }
   });
+
+  test("cancelSwitch and AbortSignal cancel a waiting terminal switch without spawning a terminal", async () => {
+    const h = makeHarness();
+    try {
+      const created = await h.directHost.createThread({
+        owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: "1".repeat(32),
+        repo: h.repo, provider: "claude", modelId: "claude-sonnet-4-6", prompt: "Long turn",
+      });
+      if (!created.ok) throw new Error(created.error);
+      // Turn is still running (fakePid(900) alive).
+      const pendingOpen = h.coordinator.openTerminal({ owner: OWNER, threadId: created.thread.id, admit: () => null, waitForTurn: true });
+      await until(() => h.coordinator.describe("alex", created.thread.id)?.switchingToTerminal === true, 3_000, "waiting for turn");
+
+      // Another owner cannot cancel Alex's switch.
+      expect(h.coordinator.cancelSwitch("sam", created.thread.id)).toMatchObject({ ok: false, status: 404 });
+      expect(h.coordinator.describe("alex", created.thread.id)?.switchingToTerminal).toBe(true);
+
+      // Owner cancels the switch -> waiting openTerminal resolves 409 and spawns nothing.
+      expect(h.coordinator.cancelSwitch("alex", created.thread.id)).toEqual({ ok: true, cancelled: true });
+      const res = await pendingOpen;
+      expect(res).toMatchObject({ ok: false, status: 409, error: "Opening the terminal was cancelled." });
+      expect(h.coordinator.isTerminalDriving(created.thread.id)).toBe(false);
+      expect(h.coordinator.describe("alex", created.thread.id)?.switchingToTerminal).toBeUndefined();
+
+      // AbortSignal also cancels a waiting openTerminal cleanly.
+      const abort = new AbortController();
+      const pendingAborted = h.coordinator.openTerminal({ owner: OWNER, threadId: created.thread.id, admit: () => null, waitForTurn: true, signal: abort.signal });
+      await until(() => h.coordinator.describe("alex", created.thread.id)?.switchingToTerminal === true, 3_000, "waiting before abort");
+      abort.abort();
+      const abortedRes = await pendingAborted;
+      expect(abortedRes).toMatchObject({ ok: false, status: 409, error: "Opening the terminal was cancelled." });
+      expect(h.coordinator.isTerminalDriving(created.thread.id)).toBe(false);
+      expect(h.coordinator.describe("alex", created.thread.id)?.switchingToTerminal).toBeUndefined();
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test("queued message while terminal is blocked exposes queuedFollowUp through DirectChatHost until injected", async () => {
+    const h = makeHarness({ mode: "permission" });
+    try {
+      const created = await h.directHost.createThread({
+        owner: "alex", localGeneration: 1, accountGeneration: 1, requestId: "1".repeat(32),
+        repo: h.repo, provider: "claude", modelId: "claude-sonnet-4-6", prompt: "Init",
+      });
+      if (!created.ok) throw new Error(created.error);
+      h.custody.kill(fakePid(900));
+      h.directHost.reconcileRunningTurns();
+
+      const opened = await h.coordinator.openTerminal({ owner: OWNER, threadId: created.thread.id, admit: () => null });
+      if (!opened.ok) throw new Error(opened.error);
+      await until(() => h.coordinator.describe("alex", created.thread.id)?.pendingPrompt?.kind === "permission", 5_000, "permission prompt detected");
+
+      // Send from Chat with queueIfRunning while terminal is blocked on a permission prompt.
+      const sent = await h.directHost.sendMessage({
+        owner: "alex", threadId: created.thread.id, requestId: "2".repeat(32),
+        prompt: "Check edge cases next", queueIfRunning: true,
+      });
+      expect(sent).toMatchObject({ ok: true, queued: true, queuedFollowUp: { requestId: "2".repeat(32), prompt: "Check edge cases next" } });
+
+      // DirectChatHost.getThread & queuedFollowUpShown expose the queued follow-up immediately.
+      const detail = h.directHost.getThread("alex", created.thread.id)!;
+      expect(detail.queuedFollowUp).toMatchObject({ requestId: "2".repeat(32), prompt: "Check edge cases next", held: null });
+
+      // Answering the permission prompt in the terminal lets the queued follow-up inject and clears queuedFollowUp.
+      h.terminalHost!.input(opened.terminalId, "1");
+      await until(() => h.directHost.getThread("alex", created.thread.id)!.queuedFollowUp === null, 5_000, "queued follow-up injected");
+      await until(() => h.directHost.getThread("alex", created.thread.id)!.turns.some(t => t.userPrompt === "Check edge cases next"), 5_000, "injected turn recorded");
+    } finally {
+      await h.cleanup();
+    }
+  });
 });

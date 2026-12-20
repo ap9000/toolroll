@@ -2472,6 +2472,48 @@ public actor ToolrollClient {
         }
     }
 
+    public func cancelDirectChatTerminalSwitch(threadId: String) async throws {
+        guard Self.isHex32ThreadId(threadId) else {
+            throw ToolrollClientError.refused("Invalid chat id.")
+        }
+        try await renewingStaleSession {
+            guard case .localSession(let current) = transport else {
+                throw ToolrollClientError.refused("Direct Chat terminals require a local Toolroll session on this Mac.")
+            }
+            let formBody = Self.formEncoded([
+                ("csrf", current.csrf),
+                ("thread", threadId),
+            ])
+            let req = try makeRequest(
+                path: "/term/cancel-switch",
+                method: "POST",
+                body: Data(formBody.utf8),
+                contentType: "application/x-www-form-urlencoded",
+                accept: "application/json",
+                includeMutationKey: true
+            )
+            let base = try Self.normalizedOrigin(transport.origin)
+            let (data, response) = try await session.data(for: req, delegate: NoRedirectSessionDelegate.shared)
+            if let http = response as? HTTPURLResponse {
+                if (300...399).contains(http.statusCode) {
+                    throw ToolrollClientError.refused("Refused unexpected redirect while cancelling terminal switch.")
+                }
+                guard LocalConsoleConnector.matchesOrigin(http.url, expected: base) else {
+                    throw ToolrollClientError.refused("Refused response from unexpected host.")
+                }
+            }
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if status == 401 {
+                throw ToolrollClientError.unauthenticated
+            }
+            struct CancelReply: Decodable { let ok: Bool; let error: String? }
+            let reply = try? JSONDecoder().decode(CancelReply.self, from: data)
+            guard (200...299).contains(status), reply?.ok == true else {
+                throw ToolrollClientError.refused(reply?.error ?? "Could not cancel opening the terminal.")
+            }
+        }
+    }
+
     public func closeTerminal(terminalId: String) async throws {
         try await renewingStaleSession {
             try await postLocalTermAction(terminalId: terminalId, verb: "close")
