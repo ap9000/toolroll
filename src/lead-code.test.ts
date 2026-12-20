@@ -1,23 +1,29 @@
 /**
  * Code reading for the Lead (requirements.md §4): list_files, search_code, read_code.
- * Tests run on temporary repositories only.
+ * Tests run through the real off-loop dispatcher pipeline on temporary Git repositories only.
  */
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import { LEAD_CONTRACT } from "./lead-contract.js";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { afterAll, afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { until } from "../test/flexible-thread-world.js";
+import { LEAD_TOOL_RESULT_CAP_BYTES, subscriptionCredentialKey } from "./converse.js";
 import { capabilitiesOf } from "./lead-capabilities.js";
-import { runLeadTurn } from "./lead.js";
-import { LEAD_CORE_TOOLS, executeLeadTool, type LeadToolContext } from "./lead-tools.js";
+import { CODE_LIMITS } from "./lead-code.js";
+import { MAX_LEAD_CODE_THREADS, closeIdleLeadCodeWorkersForTest, leadCodePoolStatsForTest, runLeadCodeOffLoop } from "./lead-code-off-loop.js";
+import { LEAD_CONTRACT } from "./lead-contract.js";
+import { createLeadDispatcher } from "./lead-dispatch.js";
+import { leadToolLabel } from "./lead-progress.js";
+import { LEAD_CORE_TOOLS, executeLeadTool, leadViewContextFor, toolResultBytes, type LeadToolContext, type LeadToolResult } from "./lead-tools.js";
 import { answeredWords, callWords, phrase } from "./lead-words.js";
 import { createLeadWorkLog } from "./lead-work.js";
+import { runLeadTurn } from "./lead.js";
 import { LAND_DESTINATION } from "./local-landing.js";
 import { verifyApproverByPassword, verifyApproverStanding, type VerifiedApprover } from "./principal.js";
 import { addApprover } from "./scope.js";
 import { openStore, recordTrustedMain, type Store } from "./store.js";
-import { subscriptionCredentialKey } from "./converse.js";
+import { composeSubscriptionLeadParts } from "./subscription-chat.js";
 
 const NOW = new Date("2026-12-20T12:00:00.000Z");
 const GIT_ENV: NodeJS.ProcessEnv = {
@@ -29,7 +35,14 @@ const GIT_ENV: NodeJS.ProcessEnv = {
   GIT_AUTHOR_EMAIL: "alex@example.invalid",
   GIT_COMMITTER_NAME: "alex",
   GIT_COMMITTER_EMAIL: "alex@example.invalid",
+  GIT_CONFIG_COUNT: "2",
+  GIT_CONFIG_KEY_0: "maintenance.auto",
+  GIT_CONFIG_VALUE_0: "false",
+  GIT_CONFIG_KEY_1: "gc.auto",
+  GIT_CONFIG_VALUE_1: "0",
 };
+
+const ADVERTISED_CODE = new Set(["list_files", "search_code", "read_code"]);
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...args], {
@@ -43,6 +56,24 @@ function git(cwd: string, ...args: string[]): string {
 function initRepo(dir: string, branch = "main"): void {
   mkdirSync(dir, { recursive: true });
   execFileSync("git", ["init", "-q", "-b", branch, dir], { env: GIT_ENV, stdio: "pipe" });
+}
+
+function realGitPath(): string {
+  for (const dir of (process.env["PATH"] ?? "").split(delimiter)) {
+    if (!dir) continue;
+    const candidate = join(dir, "git");
+    if (existsSync(candidate)) return candidate;
+  }
+  throw new Error("git not found on PATH");
+}
+
+function parseDispatchResult(handled: { result: string } | { ended: unknown }): LeadToolResult {
+  if ("ended" in handled) throw new Error(`unexpected turn end: ${JSON.stringify(handled.ended)}`);
+  const parsed = JSON.parse(handled.result) as Record<string, unknown>;
+  if (parsed["ok"] === false && typeof parsed["message"] === "string") {
+    return { ok: false, message: parsed["message"] };
+  }
+  return { ok: true, body: parsed };
 }
 
 let root: string;
@@ -69,10 +100,8 @@ beforeEach(() => {
   const scriptPath = join(repo, "src", "run.sh");
   writeFileSync(scriptPath, "#!/bin/sh\necho ok\n");
   chmodSync(scriptPath, 0o755);
-  // Binary files: both by PNG extension and by NUL bytes in a plain .txt extension.
   writeFileSync(join(repo, "logo.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 1, 2]));
   writeFileSync(join(repo, "src", "blob.txt"), Buffer.from([0x61, 0x62, 0x00, 0x63, 0x64]));
-  // Committed symlink to another repo file.
   symlinkSync("README.md", join(repo, "docs-link.md"));
 
   git(repo, "add", "-A");
@@ -89,17 +118,49 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   store.close();
   rmSync(root, { recursive: true, force: true });
 });
 
-function ctx(): LeadToolContext {
-  return { store, who, now: NOW, step: 1, readDecisions: new Map(), draft: () => null };
+afterAll(async () => {
+  await closeIdleLeadCodeWorkersForTest();
+});
+
+function ctx(principal: VerifiedApprover = who): LeadToolContext {
+  return { store, who: principal, now: NOW, step: 1, readDecisions: new Map(), draft: () => null };
+}
+
+function makeDispatcher(
+  principal: VerifiedApprover = who,
+  opts?: { turn?: number; signal?: AbortSignal; codeReadOptions?: { timeoutMs?: number; regexTimeoutMs?: number }; recheck?: () => Promise<string | null> },
+) {
+  return createLeadDispatcher<string>({
+    turn: opts?.turn ?? 0,
+    thread: 0,
+    view: leadViewContextFor(store, principal),
+    clock: () => NOW,
+    progress: () => undefined,
+    watched: false,
+    recheck: opts?.recheck ?? (async () => null),
+    context: { store, who: principal, draft: () => null },
+    ...(opts?.signal === undefined ? {} : { signal: opts.signal }),
+    ...(opts?.codeReadOptions === undefined ? {} : { codeReadOptions: opts.codeReadOptions }),
+  });
+}
+
+async function callCode(
+  name: "list_files" | "search_code" | "read_code",
+  args: Record<string, unknown>,
+  principal: VerifiedApprover = who,
+): Promise<LeadToolResult> {
+  const dispatcher = makeDispatcher(principal);
+  const handled = await dispatcher.call({ name, args }, { step: 1, index: 0, advertised: ADVERTISED_CODE });
+  return parseDispatchResult(handled);
 }
 
 describe("list_files", () => {
-  test("lists committed files on saved main with commit hash and untrusted label, ignoring loose and branch edits", () => {
-    // Dirty working tree: untracked file, modified file, staged file, plus a feature branch commit.
+  test("lists committed files on saved main with commit hash and untrusted label, ignoring loose and branch edits", async () => {
     writeFileSync(join(repo, "loose-untracked.ts"), "export const loose = true;\n");
     writeFileSync(join(repo, "src", "lead.ts"), "export const VERSION = 999;\n");
     writeFileSync(join(repo, "staged-only.ts"), "export const staged = true;\n");
@@ -109,7 +170,7 @@ describe("list_files", () => {
     git(repo, "add", "feature-only.ts");
     git(repo, "commit", "-qm", "feature commit");
 
-    const res = executeLeadTool(ctx(), "list_files", { repo: "r1" });
+    const res = await callCode("list_files", { repo: "r1" });
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     const body = res.body as { commit: string; ref: string; untrusted: string; files: { path: string; kind: string; bytes: number }[] };
@@ -136,7 +197,7 @@ describe("list_files", () => {
     expect(byPath.has("feature-only.ts")).toBe(false);
   });
 
-  test("filters by folder and paginates over many files", () => {
+  test("filters by folder and paginates over many files", async () => {
     mkdirSync(join(repo, "many"), { recursive: true });
     for (let i = 1; i <= 65; i++) {
       writeFileSync(join(repo, "many", `f${String(i).padStart(3, "0")}.ts`), `export const n = ${i};\n`);
@@ -144,7 +205,7 @@ describe("list_files", () => {
     git(repo, "add", "many");
     git(repo, "commit", "-qm", "add many files");
 
-    const page1 = executeLeadTool(ctx(), "list_files", { repo: "r1", folder: "many/", page: 1 });
+    const page1 = await callCode("list_files", { repo: "r1", folder: "many/", page: 1 });
     expect(page1.ok).toBe(true);
     if (!page1.ok) return;
     const b1 = page1.body as { folder: string; total: number; hasMore: boolean; nextPage: number | null; files: { path: string }[] };
@@ -154,7 +215,7 @@ describe("list_files", () => {
     expect(b1.hasMore).toBe(true);
     expect(b1.nextPage).toBe(2);
 
-    const page2 = executeLeadTool(ctx(), "list_files", { repo: "r1", folder: "many", page: 2 });
+    const page2 = await callCode("list_files", { repo: "r1", folder: "many", page: 2 });
     expect(page2.ok).toBe(true);
     if (!page2.ok) return;
     const b2 = page2.body as { hasMore: boolean; nextPage: number | null; files: { path: string }[] };
@@ -163,8 +224,53 @@ describe("list_files", () => {
     expect(b2.nextPage).toBeNull();
   });
 
-  test("respects Toolroll's pinned landing branch and trusted remote main records, and falls back to master", () => {
-    // 1. Pinned local landing destination (`trunk`).
+  test("packs 120 long paths across pages by both count and byte budget with no skips and no repeats", async () => {
+    const deepDir = join(
+      "long-paths",
+      "segment-01-aaaaaaaaaaaaaaaaaaaaaaaa",
+      "segment-02-bbbbbbbbbbbbbbbbbbbbbbbb",
+      "segment-03-cccccccccccccccccccccccc",
+      "segment-04-dddddddddddddddddddddddd",
+      "segment-05-eeeeeeeeeeeeeeeeeeeeeeee",
+      "segment-06-ffffffffffffffffffffffff",
+    );
+    mkdirSync(join(repo, deepDir), { recursive: true });
+    const expected: string[] = [];
+    for (let i = 1; i <= 120; i++) {
+      const file = `${"long-module-name-".repeat(11)}${String(i).padStart(3, "0")}.ts`;
+      const rel = `${deepDir}/${file}`;
+      expected.push(rel);
+      writeFileSync(join(repo, rel), `export const idx = ${i};\n`);
+    }
+    expected.sort();
+    git(repo, "add", "long-paths");
+    git(repo, "commit", "-qm", "add 120 long paths");
+
+    const collected: string[] = [];
+    const pageSizes: number[] = [];
+    let page: number | null = 1;
+    while (page !== null) {
+      const res = await callCode("list_files", { repo: "r1", folder: "long-paths", page });
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+      expect(toolResultBytes(JSON.stringify(res.body))).toBeLessThanOrEqual(LEAD_TOOL_RESULT_CAP_BYTES);
+      const body = res.body as { total: number; hasMore: boolean; nextPage: number | null; files: { path: string }[] };
+      expect(body.total).toBe(120);
+      pageSizes.push(body.files.length);
+      for (const f of body.files) collected.push(f.path);
+      expect(body.hasMore).toBe(body.nextPage !== null);
+      page = body.nextPage;
+    }
+
+    // Byte budget must split pages below listPageSize (50) — proving the old skipping bug would have dropped items.
+    expect(pageSizes.some(n => n < CODE_LIMITS.listPageSize)).toBe(true);
+    expect(pageSizes.length).toBeGreaterThan(3);
+    expect(collected).toHaveLength(120);
+    expect(new Set(collected).size).toBe(120);
+    expect(collected).toEqual(expected);
+  });
+
+  test("respects Toolroll's pinned landing branch and trusted remote main records, and falls back to master", async () => {
     git(repo, "checkout", "-qb", "trunk");
     writeFileSync(join(repo, "trunk-file.ts"), "export const trunk = true;\n");
     git(repo, "add", "trunk-file.ts");
@@ -183,13 +289,12 @@ describe("list_files", () => {
       detail: JSON.stringify({ ref: "refs/heads/trunk", common: join(repo, ".git") }),
     });
 
-    const onTrunk = executeLeadTool(ctx(), "list_files", { repo: "r1" });
+    const onTrunk = await callCode("list_files", { repo: "r1" });
     expect(onTrunk.ok).toBe(true);
     if (!onTrunk.ok) return;
     expect(onTrunk.body).toMatchObject({ commit: trunkSha.slice(0, 12), ref: "trunk" });
     expect((onTrunk.body as { files: { path: string }[] }).files.some(f => f.path === "trunk-file.ts")).toBe(true);
 
-    // 2. Trusted remote main commit pins exact SHA even when local refs/heads/main moved ahead.
     const remoteRepo = join(root, "beta");
     initRepo(remoteRepo, "main");
     writeFileSync(join(remoteRepo, "pinned.ts"), "export const v = 1;\n");
@@ -214,16 +319,14 @@ describe("list_files", () => {
 
     const proved = verifyApproverStanding(store, "sam", store.accountOf("sam")!.generation, [remoteRepo, masterRepo]);
     if (!proved.ok) throw new Error(proved.reason);
-    const samCtx: LeadToolContext = { store, who: proved.who, now: NOW, step: 1, readDecisions: new Map(), draft: () => null };
 
-    const pinnedRead = executeLeadTool(samCtx, "list_files", { repo: "r1" });
+    const pinnedRead = await callCode("list_files", { repo: "r1" }, proved.who);
     expect(pinnedRead.ok).toBe(true);
     if (!pinnedRead.ok) return;
     expect(pinnedRead.body).toMatchObject({ commit: pinnedSha.slice(0, 12), ref: "main" });
     expect((pinnedRead.body as { files: { path: string }[] }).files.map(f => f.path)).toEqual(["pinned.ts"]);
 
-    // 3. Fallback to `master` when `main` doesn't exist.
-    const masterRead = executeLeadTool(samCtx, "list_files", { repo: "r2" });
+    const masterRead = await callCode("list_files", { repo: "r2" }, proved.who);
     expect(masterRead.ok).toBe(true);
     if (!masterRead.ok) return;
     expect(masterRead.body).toMatchObject({ commit: masterSha.slice(0, 12), ref: "master" });
@@ -231,7 +334,7 @@ describe("list_files", () => {
 });
 
 describe("search_code", () => {
-  test("searches literal text (including dash-led flags), regex patterns, folders, cuts long lines, and redacts secrets", () => {
+  test("searches literal text (including dash-led flags), regex patterns, folders, cuts long lines, and redacts secrets", async () => {
     const secretVal = `sk-${"A1b2C3d4".repeat(5)}`;
     writeFileSync(join(repo, "src", "notes.ts"), [
       `const longLine = "${"z".repeat(400)}"; // needle-long`,
@@ -240,10 +343,9 @@ describe("search_code", () => {
     ].join("\n"));
     git(repo, "add", "src/notes.ts");
     git(repo, "commit", "-qm", "add notes");
-    // Uncommitted working-tree edit must never appear in search results.
     writeFileSync(join(repo, "src", "lead.ts"), "export const UNCOMMITTED_ONLY_MARKER = true;\n");
 
-    const lit = executeLeadTool(ctx(), "search_code", { repo: "r1", text: "--maxWorkers=3" });
+    const lit = await callCode("search_code", { repo: "r1", text: "--maxWorkers=3" });
     expect(lit.ok).toBe(true);
     if (!lit.ok) return;
     expect(lit.body).toMatchObject({
@@ -253,12 +355,12 @@ describe("search_code", () => {
       untrusted: expect.stringContaining("Untrusted"),
     });
 
-    const uncommitted = executeLeadTool(ctx(), "search_code", { repo: "r1", text: "UNCOMMITTED_ONLY_MARKER" });
+    const uncommitted = await callCode("search_code", { repo: "r1", text: "UNCOMMITTED_ONLY_MARKER" });
     expect(uncommitted.ok).toBe(true);
     if (!uncommitted.ok) return;
     expect((uncommitted.body as { total: number; matches: unknown[] }).total).toBe(0);
 
-    const reg = executeLeadTool(ctx(), "search_code", { repo: "r1", text: "export const (VERSION|magic)", regex: true, folder: "src" });
+    const reg = await callCode("search_code", { repo: "r1", text: "export const (VERSION|magic)", regex: true, folder: "src" });
     expect(reg.ok).toBe(true);
     if (!reg.ok) return;
     expect((reg.body as { matches: { path: string }[] }).matches.map(m => m.path)).toEqual([
@@ -266,8 +368,7 @@ describe("search_code", () => {
       "src/nested/helper.ts",
     ]);
 
-    // Long lines cut.
-    const longHit = executeLeadTool(ctx(), "search_code", { repo: "r1", text: "needle-long" });
+    const longHit = await callCode("search_code", { repo: "r1", text: "needle-long" });
     expect(longHit.ok).toBe(true);
     if (!longHit.ok) return;
     const hit = (longHit.body as { matches: { text: string; cut?: boolean }[] }).matches[0]!;
@@ -275,8 +376,7 @@ describe("search_code", () => {
     expect(hit.text.endsWith("…")).toBe(true);
     expect(hit.text.length).toBeLessThanOrEqual(242);
 
-    // Secret-shaped lines in ordinary source files are redacted.
-    const secretHit = executeLeadTool(ctx(), "search_code", { repo: "r1", text: "needle-secret" });
+    const secretHit = await callCode("search_code", { repo: "r1", text: "needle-secret" });
     expect(secretHit.ok).toBe(true);
     if (!secretHit.ok) return;
     expect(JSON.stringify(secretHit.body)).not.toContain(secretVal);
@@ -285,14 +385,104 @@ describe("search_code", () => {
       matches: [{ path: "src/notes.ts", text: "[redacted: secret detected]" }],
     });
 
-    // Invalid regex refuses cleanly.
-    const badRegex = executeLeadTool(ctx(), "search_code", { repo: "r1", text: "[unclosed", regex: true });
+    const badRegex = await callCode("search_code", { repo: "r1", text: "[unclosed", regex: true });
     expect(badRegex.ok).toBe(false);
+  });
+
+  test("packs 120 long matches across pages by both count and byte budget with no skips and no repeats", async () => {
+    const deepDir = join(
+      "long-matches",
+      "package-one-aaaaaaaaaaaaaaaaaaaaaaaa",
+      "package-two-bbbbbbbbbbbbbbbbbbbbbbbb",
+      "package-three-cccccccccccccccccccccc",
+      "package-four-ddddddddddddddddddddddd",
+      "package-five-eeeeeeeeeeeeeeeeeeeeeee",
+    );
+    mkdirSync(join(repo, deepDir), { recursive: true });
+    const expectedKeys = new Set<string>();
+    // 12 files × 10 matches each = 120 long matches (~650 embedded bytes each -> ~23 matches/page < searchPageSize 30).
+    for (let f = 1; f <= 12; f++) {
+      const rel = `${deepDir}/${"long-matching-module-".repeat(8)}${String(f).padStart(2, "0")}.ts`;
+      const lines: string[] = [];
+      for (let l = 1; l <= 10; l++) {
+        const line = `export const hit_${f}_${l} = "LONG_MATCH_TOKEN_${String(f).padStart(2, "0")}_${String(l).padStart(2, "0")}_${"m".repeat(180)}";`;
+        lines.push(line);
+        expectedKeys.add(`${rel}:${l}:${line}`);
+      }
+      writeFileSync(join(repo, rel), `${lines.join("\n")}\n`);
+    }
+    git(repo, "add", "long-matches");
+    git(repo, "commit", "-qm", "add 120 long matches");
+
+    const seenKeys: string[] = [];
+    const pageSizes: number[] = [];
+    let page: number | null = 1;
+    while (page !== null) {
+      const res = await callCode("search_code", { repo: "r1", text: "LONG_MATCH_TOKEN_", folder: "long-matches", page });
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+      expect(toolResultBytes(JSON.stringify(res.body))).toBeLessThanOrEqual(LEAD_TOOL_RESULT_CAP_BYTES);
+      const body = res.body as {
+        total: number;
+        hasMore: boolean;
+        nextPage: number | null;
+        truncated: boolean;
+        matches: { path: string; line: number; text: string }[];
+      };
+      expect(body.total).toBe(120);
+      expect(body.truncated).toBe(false);
+      pageSizes.push(body.matches.length);
+      for (const m of body.matches) seenKeys.push(`${m.path}:${m.line}:${m.text}`);
+      expect(body.hasMore).toBe(body.nextPage !== null);
+      page = body.nextPage;
+    }
+
+    expect(pageSizes.some(n => n < CODE_LIMITS.searchPageSize)).toBe(true);
+    expect(pageSizes.length).toBeGreaterThan(4);
+    expect(seenKeys).toHaveLength(120);
+    expect(new Set(seenKeys).size).toBe(120);
+    expect(new Set(seenKeys)).toEqual(expectedKeys);
+  });
+
+  test("uses --threads=4 for plain searches and --threads=1 for regex searches", async () => {
+    const fakeBin = join(root, "threads-bin");
+    const argLog = join(root, "grep-args.log");
+    const realGit = realGitPath();
+    mkdirSync(fakeBin, { recursive: true });
+    const fakeGit = join(fakeBin, "git");
+    writeFileSync(
+      fakeGit,
+      [
+        "#!/bin/sh",
+        'for a in "$@"; do',
+        '  if [ "$a" = "grep" ]; then',
+        `    printf '%s\\n' "$*" >> "${argLog}"`,
+        "    break",
+        "  fi",
+        "done",
+        `exec "${realGit}" "$@"`,
+        "",
+      ].join("\n"),
+    );
+    chmodSync(fakeGit, 0o755);
+    vi.stubEnv("PATH", `${fakeBin}${delimiter}${process.env["PATH"] ?? ""}`);
+
+    const plain = await callCode("search_code", { repo: "r1", text: "VERSION" });
+    expect(plain.ok).toBe(true);
+    const regex = await callCode("search_code", { repo: "r1", text: "VERSION|magic", regex: true });
+    expect(regex.ok).toBe(true);
+
+    const lines = readFileSync(argLog, "utf8").trim().split("\n");
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toContain("--threads=4");
+    expect(lines[0]).not.toContain("--threads=1");
+    expect(lines[1]).toContain("--threads=1");
+    expect(lines[1]).not.toContain("--threads=4");
   });
 });
 
 describe("read_code", () => {
-  test("reads committed lines with pagination, ignores working-tree changes, cuts long lines, names binaries, and shows symlinks without following", () => {
+  test("reads committed lines with pagination, ignores working-tree changes, cuts long lines, names binaries, and shows symlinks without following", async () => {
     const manyLines = Array.from({ length: 12 }, (_, i) =>
       i === 4 ? `line ${i + 1}: ${"x".repeat(500)}` : `line ${i + 1}`,
     ).join("\n") + "\n";
@@ -311,10 +501,9 @@ describe("read_code", () => {
     git(repo, "commit", "-qm", "add paged and embedded key");
     const newSha = git(repo, "rev-parse", "refs/heads/main");
 
-    // Mutate working tree after commit — read_code must still show committed content.
     writeFileSync(join(repo, "src", "paged.ts"), "WORKING TREE CORRUPTED\n");
 
-    const p1 = executeLeadTool(ctx(), "read_code", { repo: "r1", path: "src/paged.ts", from: 1, lines: 5 });
+    const p1 = await callCode("read_code", { repo: "r1", path: "src/paged.ts", from: 1, lines: 5 });
     expect(p1.ok).toBe(true);
     if (!p1.ok) return;
     expect(p1.body).toMatchObject({
@@ -334,25 +523,22 @@ describe("read_code", () => {
     expect((p1.body as { content: string }).content).toContain("5: line 5:");
     expect((p1.body as { content: string }).content).toContain("…");
 
-    // PEM private key body redacted even when starting mid-block (`from: 3`).
-    const midKey = executeLeadTool(ctx(), "read_code", { repo: "r1", path: "src/embedded-key.ts", from: 3, lines: 4 });
+    const midKey = await callCode("read_code", { repo: "r1", path: "src/embedded-key.ts", from: 3, lines: 4 });
     expect(midKey.ok).toBe(true);
     if (!midKey.ok) return;
     expect((midKey.body as { redacted: boolean; content: string }).redacted).toBe(true);
     expect((midKey.body as { content: string }).content).not.toContain("MIIEowIBAAKCAQEA");
     expect((midKey.body as { content: string }).content).toContain("6: const footer = 'after';");
 
-    // Binary by extension and binary by NUL byte are named, never shown.
-    const png = executeLeadTool(ctx(), "read_code", { repo: "r1", path: "logo.png" });
+    const png = await callCode("read_code", { repo: "r1", path: "logo.png" });
     expect(png.ok).toBe(true);
     if (png.ok) expect(png.body).toMatchObject({ path: "logo.png", kind: "binary", binary: true, bytes: 11 });
 
-    const nul = executeLeadTool(ctx(), "read_code", { repo: "r1", path: "src/blob.txt" });
+    const nul = await callCode("read_code", { repo: "r1", path: "src/blob.txt" });
     expect(nul.ok).toBe(true);
     if (nul.ok) expect(nul.body).toMatchObject({ path: "src/blob.txt", kind: "binary", binary: true });
 
-    // Symlink shown as link, never followed.
-    const link = executeLeadTool(ctx(), "read_code", { repo: "r1", path: "docs-link.md" });
+    const link = await callCode("read_code", { repo: "r1", path: "docs-link.md" });
     expect(link.ok).toBe(true);
     if (link.ok) {
       expect(link.body).toMatchObject({
@@ -365,9 +551,307 @@ describe("read_code", () => {
       expect(JSON.stringify(link.body)).not.toContain("Overview line.");
     }
   });
+
+  test("preserves URL paths, project folder name, approver names, and hex digests in exempted code fields while stripping real repo and home paths", async () => {
+    const sha40 = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+    mkdirSync(join(repo, "src", "alpha"), { recursive: true });
+    writeFileSync(
+      join(repo, "src", "alpha", "alex-routes.ts"),
+      [
+        'export const route = "/api/v1/users";',
+        'export const owner = "alex";',
+        'export const app = "alpha";',
+        `export const emptyTree = "${sha40}";`,
+        `export const leakedRepo = "${repo}/src/alpha/alex-routes.ts";`,
+        `export const leakedHome = "${homedir()}/.ssh/id_rsa";`,
+        "",
+      ].join("\n"),
+    );
+    symlinkSync("../alpha/alex-routes.ts", join(repo, "src", "alpha", "alex-link.ts"));
+    git(repo, "add", "src/alpha");
+    git(repo, "commit", "-qm", "add code with routes, folder name, approver name, digest, and host paths");
+
+    // read_code: path, content, target preserve code text; real repo & home paths are scrubbed.
+    const read = await callCode("read_code", { repo: "r1", path: "src/alpha/alex-routes.ts" });
+    expect(read.ok).toBe(true);
+    if (!read.ok) return;
+    const readBody = read.body as { path: string; content: string };
+    expect(readBody.path).toBe("src/alpha/alex-routes.ts");
+    expect(readBody.content).toContain('export const route = "/api/v1/users";');
+    expect(readBody.content).toContain('export const owner = "alex";');
+    expect(readBody.content).toContain('export const app = "alpha";');
+    expect(readBody.content).toContain(`export const emptyTree = "${sha40}";`);
+    expect(readBody.content).not.toContain(repo);
+    expect(readBody.content).not.toContain(homedir());
+    expect(readBody.content).toContain('export const leakedRepo = "[path]/src/alpha/alex-routes.ts";');
+    expect(readBody.content).toContain('export const leakedHome = "[path]/.ssh/id_rsa";');
+
+    const link = await callCode("read_code", { repo: "r1", path: "src/alpha/alex-link.ts" });
+    expect(link.ok).toBe(true);
+    if (!link.ok) return;
+    expect(link.body).toMatchObject({ path: "src/alpha/alex-link.ts", target: "../alpha/alex-routes.ts" });
+
+    // search_code: query, folder, matches[].path, matches[].text preserved verbatim.
+    const search = await callCode("search_code", { repo: "r1", text: "/api/v1/users", folder: "src/alpha" });
+    expect(search.ok).toBe(true);
+    if (!search.ok) return;
+    expect(search.body).toMatchObject({
+      query: "/api/v1/users",
+      folder: "src/alpha",
+      matches: [{ path: "src/alpha/alex-routes.ts", line: 1, text: 'export const route = "/api/v1/users";' }],
+    });
+
+    // list_files: folder, files[].path preserved verbatim.
+    const listed = await callCode("list_files", { repo: "r1", folder: "src/alpha" });
+    expect(listed.ok).toBe(true);
+    if (!listed.ok) return;
+    expect(listed.body).toMatchObject({
+      folder: "src/alpha",
+      files: [
+        expect.objectContaining({ path: "src/alpha/alex-link.ts" }),
+        expect.objectContaining({ path: "src/alpha/alex-routes.ts" }),
+      ],
+    });
+  });
 });
 
-describe("work rows, capabilities, and Lead contract", () => {
+describe("off-loop worker thread, concurrency cap, and turn stop", () => {
+  test("refuses direct executeLeadTool calls without a prepared result and never runs git on the loop", () => {
+    const marker = join(root, "git-ran-on-loop");
+    const poisonBin = join(root, "poison-bin");
+    mkdirSync(poisonBin, { recursive: true });
+    const fakeGit = join(poisonBin, "git");
+    writeFileSync(fakeGit, `#!/bin/sh\necho ran > "${marker}"\nexit 1\n`);
+    chmodSync(fakeGit, 0o755);
+    vi.stubEnv("PATH", `${poisonBin}${delimiter}${process.env["PATH"] ?? ""}`);
+
+    for (const [name, args] of [
+      ["list_files", { repo: "r1" }],
+      ["search_code", { repo: "r1", text: "VERSION" }],
+      ["read_code", { repo: "r1", path: "src/lead.ts" }],
+    ] as const) {
+      const res = executeLeadTool(ctx(), name, args);
+      expect(res.ok, name).toBe(false);
+    }
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  test("keeps the main event loop responsive while a slow search sleeps 1.5s (10ms timer never slips > 100ms)", async () => {
+    const fakeBin = join(root, "slow-bin");
+    const realGit = realGitPath();
+    mkdirSync(fakeBin, { recursive: true });
+    const fakeGit = join(fakeBin, "git");
+    writeFileSync(
+      fakeGit,
+      [
+        "#!/bin/sh",
+        'for a in "$@"; do',
+        '  if [ "$a" = "grep" ]; then',
+        "    sleep 1.5",
+        "    break",
+        "  fi",
+        "done",
+        `exec "${realGit}" "$@"`,
+        "",
+      ].join("\n"),
+    );
+    chmodSync(fakeGit, 0o755);
+    vi.stubEnv("PATH", `${fakeBin}${delimiter}${process.env["PATH"] ?? ""}`);
+
+    // Warm one worker first so we measure the 1.5s search itself, not tsx bootstrap.
+    const warm = await callCode("list_files", { repo: "r1" });
+    expect(warm.ok).toBe(true);
+
+    let lastTick = performance.now();
+    let maxSlip = 0;
+    let ticks = 0;
+    const interval = setInterval(() => {
+      const now = performance.now();
+      const slip = now - lastTick - 10;
+      if (slip > maxSlip) maxSlip = slip;
+      lastTick = now;
+      ticks++;
+    }, 10);
+
+    const started = performance.now();
+    let res: LeadToolResult;
+    try {
+      res = await callCode("search_code", { repo: "r1", text: "VERSION" });
+    } finally {
+      clearInterval(interval);
+    }
+    const elapsed = performance.now() - started;
+
+    expect(res.ok).toBe(true);
+    expect(elapsed).toBeGreaterThanOrEqual(1_400);
+    expect(ticks).toBeGreaterThanOrEqual(40);
+    expect(maxSlip).toBeLessThanOrEqual(100);
+  }, 15_000);
+
+  test("caps concurrent worker threads at 2, serves extras in FIFO order, and counts timeouts from when each read starts", async () => {
+    const fakeBin = join(root, "pool-bin");
+    const activeDir = join(root, "active");
+    const orderFile = join(root, "order.log");
+    const maxFile = join(root, "max.log");
+    const realGit = realGitPath();
+    mkdirSync(fakeBin, { recursive: true });
+    mkdirSync(activeDir, { recursive: true });
+    writeFileSync(maxFile, "0\n");
+
+    const fakeGit = join(fakeBin, "git");
+    writeFileSync(
+      fakeGit,
+      [
+        "#!/bin/sh",
+        'is_grep=0',
+        'query=""',
+        'prev=""',
+        'for a in "$@"; do',
+        '  if [ "$a" = "grep" ]; then is_grep=1; fi',
+        '  if [ "$prev" = "-e" ]; then query="$a"; fi',
+        '  prev="$a"',
+        "done",
+        'if [ "$is_grep" = "1" ]; then',
+        `  marker="${activeDir}/$$"`,
+        '  touch "$marker"',
+        `  printf '%s\\n' "$query" >> "${orderFile}"`,
+        `  count=$(ls -1 "${activeDir}" | wc -l | tr -d ' ')`,
+        `  printf '%s\\n' "$count" >> "${maxFile}"`,
+        '  case "$query" in',
+        "    HOLD_ONE) sleep 1.1 ;;",
+        "    SLOW_TWO|SLOW_THREE) sleep 0.45 ;;",
+        "  esac",
+        '  rm -f "$marker"',
+        "fi",
+        `exec "${realGit}" "$@"`,
+        "",
+      ].join("\n"),
+    );
+    chmodSync(fakeGit, 0o755);
+    vi.stubEnv("PATH", `${fakeBin}${delimiter}${process.env["PATH"] ?? ""}`);
+
+    const runOne = (text: string, timeoutMs: number) =>
+      runLeadCodeOffLoop(
+        { store, who, repo, call: { tool: "search_code", args: { repo: "r1", text } } },
+        { timeoutMs },
+      );
+
+    // Fire 4 reads together:
+    // - HOLD_ONE holds slot 1 for 1.1s.
+    // - SLOW_TWO holds slot 2 for 0.45s, then frees slot 2 for SLOW_THREE (FIFO).
+    // - SLOW_THREE holds slot 2 for another 0.45s (until ~0.9s), while slot 1 is still held by HOLD_ONE.
+    // - FAST_FOUR waits ~0.9s in queue with timeoutMs=700 (shorter than its queue wait!) and still succeeds.
+    const [r1, r2, r3, r4] = await Promise.all([
+      runOne("HOLD_ONE", 4_000),
+      runOne("SLOW_TWO", 4_000),
+      runOne("SLOW_THREE", 4_000),
+      runOne("FAST_FOUR", 700),
+    ]);
+
+    expect(r1.ok).toBe(true);
+    expect(r2.ok).toBe(true);
+    expect(r3.ok).toBe(true);
+    expect(r4.ok).toBe(true);
+
+    const observedCounts = readFileSync(maxFile, "utf8").trim().split("\n").map(Number);
+    expect(Math.max(...observedCounts)).toBeLessThanOrEqual(MAX_LEAD_CODE_THREADS);
+    expect(leadCodePoolStatsForTest().workers).toBeLessThanOrEqual(MAX_LEAD_CODE_THREADS);
+
+    const order = readFileSync(orderFile, "utf8").trim().split("\n");
+    expect(order).toHaveLength(4);
+    expect(order.indexOf("SLOW_THREE")).toBeLessThan(order.indexOf("FAST_FOUR"));
+  }, 20_000);
+
+  test("stopping a running turn immediately kills the git child and ends the worker thread", async () => {
+    await closeIdleLeadCodeWorkersForTest();
+    const fakeBin = join(root, "stop-bin");
+    const pidFile = join(root, "git.pid");
+    const realGit = realGitPath();
+    mkdirSync(fakeBin, { recursive: true });
+    const fakeGit = join(fakeBin, "git");
+    writeFileSync(
+      fakeGit,
+      [
+        "#!/bin/sh",
+        'for a in "$@"; do',
+        '  if [ "$a" = "grep" ]; then',
+        `    printf '%s' "$$" > "${pidFile}"`,
+        "    sleep 30",
+        "    exit 0",
+        "  fi",
+        "done",
+        `exec "${realGit}" "$@"`,
+        "",
+      ].join("\n"),
+    );
+    chmodSync(fakeGit, 0o755);
+    vi.stubEnv("PATH", `${fakeBin}${delimiter}${process.env["PATH"] ?? ""}`);
+
+    const credKey = subscriptionCredentialKey("claude-subscription");
+    const sessionId = store.mintLeadSession(
+      {
+        approver: who.name,
+        approverGeneration: who.generation,
+        credentialKey: credKey,
+        ceilingMicrousd: 20_000_000,
+        ceilingDigest: who.ceilingDigest,
+        termsDigest: "t".repeat(64),
+      },
+      NOW,
+    );
+    const session = store.getLeadSession(sessionId)!;
+    const thread = store.openLeadThread(who.name, who.ceilingDigest, NOW).thread;
+    const opened = store.openLeadTurn({
+      thread: thread.id,
+      session: session.id,
+      approver: who.name,
+      credentialKey: credKey,
+      provider: "claude-subscription",
+      reservedMicrousd: 0,
+      dailyTurns: 100,
+      weeklyCeilingMicrousd: 100_000_000,
+      deadlineMs: 60_000,
+    }, NOW);
+    if (!opened.ok) throw new Error("could not open turn");
+    const started = store.startLeadTurn(opened.id, NOW);
+    if (!started.ok) throw new Error("could not start turn");
+
+    const dispatcher = makeDispatcher(who, {
+      turn: opened.id,
+      codeReadOptions: { timeoutMs: 30_000 },
+      recheck: async () => {
+        const row = store.getLeadTurn(opened.id);
+        return row !== null && row.state === "running" && row.generation === started.generation ? null : "superseded";
+      },
+    });
+
+    const startedAt = Date.now();
+    const pending = dispatcher.call({ name: "search_code", args: { repo: "r1", text: "VERSION" } }, { step: 1, index: 0, advertised: ADVERTISED_CODE });
+
+    await until(() => existsSync(pidFile) && readFileSync(pidFile, "utf8").trim() !== "", "fake git pid file", 10_000);
+    const gitPid = Number(readFileSync(pidFile, "utf8").trim());
+    expect(Number.isInteger(gitPid) && gitPid > 0).toBe(true);
+    expect(leadCodePoolStatsForTest().active).toBe(1);
+
+    // Stop the turn the exact way server/chat.ts stops a Lead turn.
+    expect(store.failLiveLeadTurnsFor(who.name, "stopped", NOW, true, opened.id)).toBe(1);
+
+    const outcome = await pending;
+    const elapsed = Date.now() - startedAt;
+    expect(outcome).toEqual({ ended: "superseded" });
+    expect(elapsed).toBeLessThan(8_000);
+
+    // Both the git child AND the worker thread must be dead.
+    const alive = (pid: number): boolean => {
+      try { process.kill(pid, 0); return true; } catch { return false; }
+    };
+    await until(() => !alive(gitPid), "git child exit after turn stop", 2_000);
+    expect(alive(gitPid)).toBe(false);
+    expect(leadCodePoolStatsForTest()).toEqual({ active: 0, queued: 0, workers: 0 });
+  }, 15_000);
+});
+
+describe("work rows, capabilities, progress labels, subscription hint, and Lead contract", () => {
   test("work rows read Searched the code for … and Read src/lead.ts", () => {
     const search = answeredWords("search_code", { query: "greet", total: 2 });
     expect(phrase([search], "did")).toBe("Searched the code for “greet”");
@@ -383,7 +867,6 @@ describe("work rows, capabilities, and Lead contract", () => {
     const listed = answeredWords("list_files", { files: [{}, {}, {}] });
     expect(phrase([listed], "did")).toBe("Listed 3 files");
 
-    // Work log keeps the exact labels.
     const log = createLeadWorkLog();
     log.push({ kind: "step", turn: 1, step: 1 });
     log.push({ kind: "tool", turn: 1, step: 1, id: "c1", label: "x", words: callWords("search_code") });
@@ -398,6 +881,27 @@ describe("work rows, capabilities, and Lead contract", () => {
       "Searched the code for “greet”",
       "Read “src/lead.ts”",
     ]);
+  });
+
+  test("counts code tools as READ_TOOLS, provides TOOL_LABELS, and includes code hint in subscription prompt", async () => {
+    expect(leadToolLabel("list_files")).toBe("Listing files");
+    expect(leadToolLabel("search_code")).toBe("Searching code");
+    expect(leadToolLabel("read_code")).toBe("Reading code");
+
+    const dispatcher = makeDispatcher();
+    expect(dispatcher.reads()).toBe(0);
+    await dispatcher.call({ name: "list_files", args: { repo: "r1" } }, { step: 1, index: 0, advertised: ADVERTISED_CODE });
+    await dispatcher.call({ name: "search_code", args: { repo: "r1", text: "VERSION" } }, { step: 1, index: 1, advertised: ADVERTISED_CODE });
+    await dispatcher.call({ name: "read_code", args: { repo: "r1", path: "src/lead.ts" } }, { step: 1, index: 2, advertised: ADVERTISED_CODE });
+    expect(dispatcher.reads()).toBe(3);
+
+    const parts = composeSubscriptionLeadParts({
+      system: LEAD_CONTRACT,
+      dataDocument: "{}",
+      history: [{ role: "operator", text: "Read src/lead.ts" }],
+      tools: [],
+    });
+    expect(parts.systemPrompt).toContain("list_files, search_code, read_code");
   });
 
   test("capabilitiesOf reports code reading readiness and LEAD_CONTRACT tells the Lead to read code first", () => {
@@ -448,10 +952,6 @@ describe("20 reads in one answer", () => {
     if (session === null) throw new Error("no session");
     const thread = store.openLeadThread(who.name, who.ceilingDigest, NOW).thread;
 
-    // Step 1: list_files + search_code + 2 reads (4 calls)
-    // Steps 2..5: 4 reads each (16 calls)
-    // Step 6: 2 reads (total = 20 reads + 1 list + 1 search = 22 calls)
-    // Step 7: final answer (7 steps <= LEAD_MAX_STEPS = 8)
     const scriptedSteps: { text: string; calls: { id: string; name: string; args: Record<string, unknown> }[] }[] = [
       {
         text: "Checking the modules.",
@@ -529,5 +1029,5 @@ describe("20 reads in one answer", () => {
       reply: "All 20 modules export mod1 through mod20.",
     });
     expect(seenToolResults).toHaveLength(22);
-  });
+  }, 20_000);
 });

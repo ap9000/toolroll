@@ -15,11 +15,14 @@ import { prepareChatStart, type FastPreview } from "./fast-start.js";
 import { executeLocalInstantProposal } from "./lead-doors.js";
 import { teamRoomOf } from "./lead-people.js";
 import { leadToolFailureReason, leadToolLabel, type LeadLiveTool, type LeadProgress, type LeadToolOutcome } from "./lead-progress.js";
-import { executeLeadTool, projectLabelForLead, repoPathOf, sharedBrowserInputOf, startInputOf, toolResultBytes, type LeadToolContext, type LeadToolResult, type LeadViewContext } from "./lead-tools.js";
+import { executeLeadTool, codeReadInputOf, isLeadCodeTool, projectLabelForLead, repoPathOf, sharedBrowserInputOf, startInputOf, toolResultBytes, type LeadToolContext, type LeadToolResult, type LeadViewContext } from "./lead-tools.js";
+// Code
+import { hasCodeReadAccess } from "./lead-code.js";
+import { runLeadCodeOffLoop, type LeadCodeOffLoopOptions } from "./lead-code-off-loop.js";
 import { answeredWords, callWords } from "./lead-words.js";
 import { envValue } from "./names.js";
 
-const READ_TOOLS = new Set(["get_brief", "get_project_context", "canvas_list_screens", "canvas_read_pins", "get_code_map", "get_project_activity", "get_actions", "get_action_status", "get_skills", "get_acceptance_evidence", "recap", "list_repos", "list_tasks", "get_task", "get_result", "get_result_images", "get_controls", "get_agents", "get_project_knowledge", "get_flaky_tests", "get_task_conversation", "get_attachment", "get_diff", "get_check_log", "get_project_tools", "get_flows", "get_flow_insights", "list_decisions", "get_decision", "queue", "list_direct_chats", "get_direct_chat", "get_usage_limits", "get_recent_updates"]);
+const READ_TOOLS = new Set(["get_brief", "get_project_context", "canvas_list_screens", "canvas_read_pins", "get_code_map", "get_project_activity", "get_actions", "get_action_status", "get_skills", "get_acceptance_evidence", "recap", "list_repos", "list_tasks", "get_task", "get_result", "get_result_images", "get_controls", "get_agents", "get_project_knowledge", "get_flaky_tests", "get_task_conversation", "get_attachment", "get_diff", "get_check_log", "get_project_tools", "get_flows", "get_flow_insights", "list_decisions", "get_decision", "queue", "list_direct_chats", "get_direct_chat", "get_usage_limits", "get_recent_updates", "list_files", "search_code", "read_code"]);
 
 /** A tool result as the model sees it, measured as embedded; over the cap it becomes a typed refusal. */
 function capped(value: unknown): string {
@@ -39,8 +42,12 @@ type LeadDispatchTurn<Ended> = {
   watched: boolean;
   recheck: () => Promise<Ended | null>;
   /** Everything a tool may use that holds for the whole turn. */
-  context: Omit<LeadToolContext, "now" | "step" | "readDecisions" | "readResults" | "startPrepared" | "sharedBrowserResult" | "pluginInstallAction" | "pluginInstallError">;
+  context: Omit<LeadToolContext, "now" | "step" | "readDecisions" | "readResults" | "startPrepared" | "sharedBrowserResult" | "codeReadResult" | "pluginInstallAction" | "pluginInstallError">;
   instantLocal?: { authority: Authority; evidenceRoot?: string; chatProvider?: TeamChatProviderResolver };
+  /** Optional abort signal for callers that also drive turn cancellation out-of-band. */
+  signal?: AbortSignal;
+  /** Optional timeout overrides for off-loop code reads (tests). */
+  codeReadOptions?: Omit<LeadCodeOffLoopOptions, "signal">;
 };
 
 type LeadDispatcher<Ended> = {
@@ -131,9 +138,65 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
         if (changed !== null) return { ended: changed };
       }
     }
+    // Code reading (list_files, search_code, read_code): validate input and prove access before
+    // queueing off-loop, run on a worker thread (stopping the turn ends both the thread and its
+    // git child), re-prove the turn and project access after the wait, then hand the prepared
+    // result to executeLeadTool.
+    let codeReadResult: LeadToolResult | undefined;
+    if (isLeadCodeTool(call.name) && advertised.has(call.name)) {
+      const checked = codeReadInputOf(toolContext(), call.name, call.args);
+      if (!checked.ok) {
+        codeReadResult = { ok: false, message: checked.message };
+      } else {
+        const initialTurn = turnId > 0 ? store.getLeadTurn(turnId) : null;
+        if (turn.signal?.aborted || (initialTurn !== null && initialTurn.state !== "running")) {
+          const changed = await turn.recheck();
+          if (changed !== null) return { ended: changed };
+          codeReadResult = { ok: false, message: "That read was cancelled." };
+        } else {
+          const stopController = new AbortController();
+          const onTurnAbort = (): void => stopController.abort();
+          turn.signal?.addEventListener("abort", onTurnAbort, { once: true });
+          let watchTimer: ReturnType<typeof setInterval> | undefined;
+          if (initialTurn !== null) {
+            const expectedGen = initialTurn.generation;
+            watchTimer = setInterval(() => {
+              try {
+                const live = store.getLeadTurn(turnId);
+                if (
+                  live === null
+                  || live.state !== "running"
+                  || live.generation !== expectedGen
+                  || !hasCodeReadAccess(store, who, checked.input.repo)
+                ) {
+                  stopController.abort();
+                }
+              } catch {
+                stopController.abort();
+              }
+            }, 40);
+            watchTimer.unref?.();
+          }
+          try {
+            codeReadResult = await runLeadCodeOffLoop(
+              { store, who, repo: checked.input.repo, call: checked.input.call },
+              { ...turn.codeReadOptions, signal: stopController.signal },
+            );
+          } finally {
+            if (watchTimer !== undefined) clearInterval(watchTimer);
+            turn.signal?.removeEventListener("abort", onTurnAbort);
+          }
+          const changed = await turn.recheck();
+          if (changed !== null) return { ended: changed };
+          if (!hasCodeReadAccess(store, who, checked.input.repo)) {
+            codeReadResult = { ok: false, message: "not found" };
+          }
+        }
+      }
+    }
     const outcome = !advertised.has(call.name)
       ? { ok: false as const, message: `${call.name} isn't available in this step. Call find_tools with what you want to do; tools it finds can be called from your next step.` }
-      : executeLeadTool({ ...toolContext(), ...(pluginInstallAction ? { pluginInstallAction } : {}), ...(pluginInstallError ? { pluginInstallError } : {}), ...(startPrepared === undefined ? {} : { startPrepared }), ...(sharedBrowserResult === undefined ? {} : { sharedBrowserResult }) }, call.name, call.args, view);
+      : executeLeadTool({ ...toolContext(), ...(pluginInstallAction ? { pluginInstallAction } : {}), ...(pluginInstallError ? { pluginInstallError } : {}), ...(startPrepared === undefined ? {} : { startPrepared }), ...(sharedBrowserResult === undefined ? {} : { sharedBrowserResult }), ...(codeReadResult === undefined ? {} : { codeReadResult }) }, call.name, call.args, view);
     let toolPayload: unknown = outcome.ok ? outcome.body : { ok: false, message: outcome.message };
     if (
       outcome.ok

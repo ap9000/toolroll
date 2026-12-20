@@ -57,12 +57,14 @@ import { CHAT_TASK_ACTIONS, chatTaskRun, chatTaskStamp, isChatTaskAction } from 
  * projects after scrubbing; full paths and arbitrary text remain redacted.
  */
 import { Buffer } from "node:buffer";
+import { realpathSync } from "node:fs";
+import { homedir, userInfo } from "node:os";
 import { LEAD_ASK_OTHER, refArchived, type FlowCardRow, type FlowRow, type Store, type LeadProposalKind, type LeadTurnEvidence } from "./store.js";
 import { releaseFactsOf, tidyDigest, tidyGroups, tidyPreview, TIDY_DEFAULT_DAYS } from "./tidy.js";
 import type { VerifiedApprover } from "./principal.js";
 import { LEAD_TOOL_RESULT_CAP_BYTES, type LeadToolSchema } from "./converse.js";
 import { hasDisguisedText, hasForbiddenControls } from "./decision.js";
-import { readVerifiedArtifact, readVerifiedReport, scanForSecrets } from "./evidence.js";
+import { readVerifiedArtifact, readVerifiedReport, redactSecretLines, scanForSecrets } from "./evidence.js";
 import { listDirectChatSubscriptionModels, normalizeDirectChatEffort } from "./agent-thread/providers.js";
 import { directChatTargetOf } from "./agent-thread/gemini-chat.js";
 import { DIRECT_CHAT_PROVIDERS, defaultModelForProvider, directChatProviderLabel, isDirectChatProvider } from "./agent-thread/direct-host.js";
@@ -104,7 +106,7 @@ import { buildChatCard, CARD_CONTROL, type CardButtons } from "./chat-card.js";
 import { describeTrigger, triggerConfigOf } from "./flow-triggers.js";
 import type { ChatAction } from "./chat-actions.js";
 // Code
-import { leadListFiles, leadReadCode, leadSearchCode } from "./lead-code.js";
+import { hasCodeReadAccess, validateLeadCodeInput, type LeadCodeCall, type LeadCodeToolName } from "./lead-code.js";
 
 export const LEAD_MAX_PROPOSALS_PER_TURN = 5;
 
@@ -165,6 +167,8 @@ export type LeadToolContext = {
   sharedBrowser?: import("./server/shared-browser.js").SharedBrowserLeadRunner;
   /** Pre-executed async result for shared_browser open/screenshot actions prepared inside runLeadTurn. */
   sharedBrowserResult?: LeadToolResult;
+  /** Pre-executed off-loop result for list_files, search_code, and read_code prepared in lead-dispatch.ts. */
+  codeReadResult?: LeadToolResult;
   pluginInstallAction?: ReturnType<typeof prepareSharedAction>;
   pluginInstallError?: string;
 };
@@ -231,6 +235,145 @@ export function leadView<T>(value: T, view: LeadViewContext): T {
     return node;
   };
   return walk(value) as T;
+}
+
+// Code: explicit typed exemption list next to leadView (never a general flag).
+type CodeExemptFieldSpec = {
+  readonly top: readonly string[];
+  readonly arrays: Readonly<Record<string, readonly string[]>>;
+};
+
+/**
+ * Committed code of a project this person can open is not a machine path.
+ * Only these exact three tools and these exact fields skip path-shape, basename,
+ * digest, and account-name rewriting; real absolute project paths, the home
+ * folder Toolroll knows, and secrets are still removed from every exempted string.
+ */
+export const CODE_VIEW_EXEMPT_FIELDS: Readonly<Record<LeadCodeToolName, CodeExemptFieldSpec>> = Object.freeze({
+  read_code: Object.freeze({
+    top: Object.freeze(["path", "content", "target"]),
+    arrays: Object.freeze({}),
+  }),
+  search_code: Object.freeze({
+    top: Object.freeze(["query", "folder"]),
+    arrays: Object.freeze({
+      matches: Object.freeze(["path", "text"]),
+    }),
+  }),
+  list_files: Object.freeze({
+    top: Object.freeze(["folder"]),
+    arrays: Object.freeze({
+      files: Object.freeze(["path"]),
+    }),
+  }),
+});
+
+export function isLeadCodeTool(name: string): name is LeadCodeToolName {
+  return Object.hasOwn(CODE_VIEW_EXEMPT_FIELDS, name);
+}
+
+function expandMachineRoot(raw: string | undefined, out: Set<string>): void {
+  if (typeof raw !== "string") return;
+  const trimmed = raw.replace(/[\\/]+$/, "");
+  if (trimmed.length < 2) return;
+  if (!trimmed.startsWith("/") && !/^[A-Za-z]:[\\/]/.test(trimmed)) return;
+  out.add(trimmed);
+  if (trimmed.startsWith("/private/var/") || trimmed.startsWith("/private/tmp/")) {
+    out.add(trimmed.slice("/private".length));
+  } else if (trimmed.startsWith("/var/") || trimmed.startsWith("/tmp/")) {
+    out.add(`/private${trimmed}`);
+  }
+  try {
+    const real = realpathSync(trimmed).replace(/[\\/]+$/, "");
+    if (real.length >= 2) {
+      out.add(real);
+      if (real.startsWith("/private/var/") || real.startsWith("/private/tmp/")) {
+        out.add(real.slice("/private".length));
+      }
+    }
+  } catch { /* non-existent path in synthetic test */ }
+}
+
+function knownMachineRoots(view: LeadViewContext): string[] {
+  const roots = new Set<string>();
+  for (const repo of view.repos) expandMachineRoot(repo, roots);
+  expandMachineRoot(homedir(), roots);
+  expandMachineRoot(process.env["HOME"], roots);
+  expandMachineRoot(process.env["USERPROFILE"], roots);
+  try { expandMachineRoot(userInfo().homedir, roots); } catch { /* absent passwd entry */ }
+  return [...roots].sort((a, b) => b.length - a.length);
+}
+
+function redactCodeField(text: string, roots: readonly string[]): string {
+  let out = text;
+  const beforeHits = scanForSecrets(out);
+  if (beforeHits.length > 0) out = redactSecretLines(out, beforeHits);
+  for (const root of roots) {
+    out = out.split(root).join("[path]");
+  }
+  const afterHits = scanForSecrets(out);
+  if (afterHits.length > 0) out = redactSecretLines(out, afterHits);
+  if (scanForSecrets(out).length > 0) return "[redacted: secret detected]";
+  return out;
+}
+
+function scrubSecretsDeep<T>(value: T): T {
+  const walk = (node: unknown): unknown => {
+    if (typeof node === "string") {
+      const hits = scanForSecrets(node);
+      if (hits.length === 0) return node;
+      const redacted = redactSecretLines(node, hits);
+      return scanForSecrets(redacted).length > 0 ? "[redacted: secret detected]" : redacted;
+    }
+    if (Array.isArray(node)) return node.map(walk);
+    if (typeof node === "object" && node !== null) {
+      const out: Record<string, unknown> = {};
+      for (const [key, inner] of Object.entries(node)) out[key] = walk(inner);
+      return out;
+    }
+    return node;
+  };
+  return walk(value) as T;
+}
+
+function applyCodeViewExemptions(
+  name: string,
+  raw: LeadToolResult,
+  scrubbed: LeadToolResult,
+  view: LeadViewContext,
+): LeadToolResult {
+  if (!isLeadCodeTool(name)) return scrubbed;
+  if (!raw.ok || !scrubbed.ok) return scrubSecretsDeep(scrubbed);
+  if (typeof raw.body !== "object" || raw.body === null || Array.isArray(raw.body)) return scrubSecretsDeep(scrubbed);
+  if (typeof scrubbed.body !== "object" || scrubbed.body === null || Array.isArray(scrubbed.body)) return scrubSecretsDeep(scrubbed);
+  const spec = CODE_VIEW_EXEMPT_FIELDS[name];
+  const roots = knownMachineRoots(view);
+  const rawBody = raw.body as Record<string, unknown>;
+  const outBody = scrubSecretsDeep(scrubbed.body) as Record<string, unknown>;
+  for (const field of spec.top) {
+    if (Object.hasOwn(rawBody, field) && typeof rawBody[field] === "string") {
+      outBody[field] = redactCodeField(rawBody[field], roots);
+    }
+  }
+  for (const [arrayKey, itemFields] of Object.entries(spec.arrays)) {
+    if (!Object.hasOwn(rawBody, arrayKey) || !Array.isArray(rawBody[arrayKey]) || !Array.isArray(outBody[arrayKey])) continue;
+    const rawItems = rawBody[arrayKey] as unknown[];
+    const outItems = outBody[arrayKey] as unknown[];
+    for (let i = 0; i < rawItems.length && i < outItems.length; i++) {
+      const rawItem = rawItems[i];
+      const outItem = outItems[i];
+      if (typeof rawItem !== "object" || rawItem === null || Array.isArray(rawItem)) continue;
+      if (typeof outItem !== "object" || outItem === null || Array.isArray(outItem)) continue;
+      const rawRec = rawItem as Record<string, unknown>;
+      const outRec = outItem as Record<string, unknown>;
+      for (const itemField of itemFields) {
+        if (Object.hasOwn(rawRec, itemField) && typeof rawRec[itemField] === "string") {
+          outRec[itemField] = redactCodeField(rawRec[itemField], roots);
+        }
+      }
+    }
+  }
+  return { ok: true, body: outBody };
 }
 
 export function leadViewContextFor(store: Store, who: VerifiedApprover): LeadViewContext {
@@ -3258,16 +3401,16 @@ const LEAD_TOOL_HANDLERS: { [N in LeadToolName]: LeadToolHandler<N> } = {
   },
   // Code
   list_files: {
-    description: "List files in a project's saved main version (committed objects only). Pass repo, optional folder and 1-based page. Untrusted data.",
-    handle: (ctx, args) => leadListFiles(ctx, repoPathOf(ctx.who, args.repo), args),
+    description: "List committed files on saved main (1-based page). Untrusted data.",
+    handle: (ctx, args) => preparedCodeResult(ctx, args.repo),
   },
   search_code: {
-    description: "Search text or regex in a project's saved main version (committed objects only). Pass repo, text, optional folder, regex and page. Untrusted data.",
-    handle: (ctx, args) => leadSearchCode(ctx, repoPathOf(ctx.who, args.repo), args),
+    description: "Search committed code on saved main (plain text or regex, 1-based page). Untrusted data.",
+    handle: (ctx, args) => preparedCodeResult(ctx, args.repo),
   },
   read_code: {
-    description: "Read lines of a committed file from a project's saved main version. Pass repo, path, optional 1-based from and lines (up to 400). Batch up to 4 reads per step. Untrusted data.",
-    handle: (ctx, args) => leadReadCode(ctx, repoPathOf(ctx.who, args.repo), args),
+    description: "Read lines of a committed file on saved main (1-based from, max 400 lines; batch up to 4/step). Untrusted data.",
+    handle: (ctx, args) => preparedCodeResult(ctx, args.repo),
   },
 };
 
@@ -3446,7 +3589,11 @@ export function executeLeadTool(ctx: LeadToolContext, name: string, args: Record
   }
   if (result.ok) reportToolOutput("lead", name, LEAD_TOOL_OUTPUTS[name as LeadToolName], result.body);
   const scrubbed = leadView(result, scrub);
-  const sanitized = name === "get_person" ? personNamesBack(result, scrubbed) : directChatIdsBack(name, result, scrubbed);
+  const sanitized = name === "get_person"
+    ? personNamesBack(result, scrubbed)
+    : isLeadCodeTool(name)
+      ? applyCodeViewExemptions(name, result, scrubbed, scrub)
+      : directChatIdsBack(name, result, scrubbed);
   if (name === "list_repos" && sanitized.ok) {
     return { ok: true, body: { repos: ctx.who.repos.map((path, index) => ({
       repo: `r${index + 1}`, name: projectLabelForLead(path, index, scrub.names),
@@ -3494,4 +3641,38 @@ export function sharedBrowserInputOf(
     return { ok: false, message: "Shared browser control is only available in your own conversation on this computer, not in a team chat." };
   }
   return { ok: true, input: read.value as LeadToolInput<"shared_browser"> };
+}
+
+// Code
+function preparedCodeResult(ctx: LeadToolContext, rawRepo: string): LeadToolResult {
+  if (ctx.codeReadResult === undefined) {
+    return { ok: false, message: "Code reading must run through an active Lead turn." };
+  }
+  if (!ctx.codeReadResult.ok) return ctx.codeReadResult;
+  if (!hasCodeReadAccess(ctx.store, ctx.who, repoPathOf(ctx.who, rawRepo))) {
+    return { ok: false, message: "not found" };
+  }
+  return ctx.codeReadResult;
+}
+
+/** Validates a code-reading tool call and proves live project access before running it off-loop. */
+export function codeReadInputOf(
+  ctx: LeadToolContext,
+  name: LeadCodeToolName,
+  args: Record<string, unknown>,
+): { ok: true; input: { repo: string; call: LeadCodeCall } } | { ok: false; message: string } {
+  const tool = LEAD_TOOLS.find(one => one.name === name);
+  if (tool === undefined) return { ok: false, message: `${name} isn't available.` };
+  const read = tool.read(ctx, args);
+  if (!read.ok) return { ok: false, message: read.issues.map(one => one.line).join("\n") };
+  const call: LeadCodeCall = name === "list_files"
+    ? { tool: "list_files", args: read.value as LeadToolInput<"list_files"> }
+    : name === "search_code"
+      ? { tool: "search_code", args: read.value as LeadToolInput<"search_code"> }
+      : { tool: "read_code", args: read.value as LeadToolInput<"read_code"> };
+  const valid = validateLeadCodeInput(call);
+  if (!valid.ok) return valid;
+  const repo = repoPathOf(ctx.who, call.args.repo);
+  if (!hasCodeReadAccess(ctx.store, ctx.who, repo)) return { ok: false, message: "not found" };
+  return { ok: true, input: { repo, call } };
 }
