@@ -1066,6 +1066,9 @@ export type FailureClass =
   /** The agent came up and then stopped with an error of its own (builder.ts). Stops at once (a stall with its words
    * kept on the run), never re-run on its own; a person chooses Retry. */
   | "agent-error"
+  /** The agent's own settings refused it a tool it needed (invoke.ts softDenial). A retry meets the same block, so
+   * it stops at once like agent-error; a person changes the settings or the agent and chooses Retry. */
+  | "tool-denied"
   | "retryable-infra"
   | "no-op"
   /** Run 2085: stopped before its handoff; the work was kept and the retry resumes it. Strikes like no-op. */
@@ -1309,7 +1312,7 @@ function sealFailure(store: Store, leaseId: string, args: FailureSeal): FailureD
   // owner's rule, 2026-11-16). What the agent said is on the run; a person reads it and chooses Retry. A machine's or
   // the harness's trouble (retryable-infra and the rest) keeps its automatic retries.
   // Not when the gateway saw the provider end it (throttled, out of credits or plan): that is the provider's, and retries.
-  const agentStopped = failureClass === "agent-error" && !INFRASTRUCTURE_TERMINALS.has(run.terminalClass ?? "");
+  const agentStopped = (failureClass === "agent-error" && !INFRASTRUCTURE_TERMINALS.has(run.terminalClass ?? "")) || failureClass === "tool-denied";
 
   if (strikes >= MAX_STRIKES || agentStopped) {
     // The state first: a task a person already closed keeps its state, and then no incident, hold or page is
@@ -1322,7 +1325,8 @@ function sealFailure(store: Store, leaseId: string, args: FailureSeal): FailureD
         taskRef: run.taskRef,
         ownerKind: "incident",
         ownerId: String(incidentId),
-        reason: agentStopped ? "agent-error — the agent stopped with an error; it isn't retried on its own"
+        reason: failureClass === "tool-denied" ? "tool-denied — the agent's own settings blocked a tool it needed; it isn't retried on its own"
+          : agentStopped ? "agent-error — the agent stopped with an error; it isn't retried on its own"
           : `attempts-exhausted — ${strikes} consecutive failures, last: ${failureClass}`,
         until: null,
       },

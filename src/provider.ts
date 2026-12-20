@@ -25,7 +25,7 @@ import { claudeFenceSettings, codexFenceArgv, type FenceGrants, type FenceMethod
 import { claudeSteerHooks } from "./steer-mailbox.js";
 import { claudeBudgetHook, type AgentBudgetClock } from "./agent-limits.js";
 import { type ExecResult, type RunOptions } from "./exec.js";
-import { runStreamJsonl, runClaudeStreamJsonl, runGeminiStreamJsonl, runAcpSession, CLAUDE_COST_UNKNOWN, GEMINI_DENIED_TYPE } from "./exec.js";
+import { runStreamJsonl, runClaudeStreamJsonl, runGeminiStreamJsonl, runAcpSession, CLAUDE_COST_UNKNOWN, GEMINI_DENIED_TYPE, geminiStderrDenial } from "./exec.js";
 import { scanForSecrets } from "./evidence.js";
 import { FINDINGS_MODEL_SCHEMA, INVARIANTS_MODEL_SCHEMA, RESOLUTIONS_MODEL_SCHEMA } from "./contracts/review-findings.js";
 import { HARNESS_PROBLEMS_MODEL_SCHEMA } from "./contracts/harness-problem.js";
@@ -1114,8 +1114,6 @@ function geminiParse(stdout: string): ParsedEnvelope {
 }
 
 const DENIED_TOOLS_CAP = 8;
-/** Gemini CLI's own refusal words when it writes them to stderr: `Tool execution for "X" denied by policy.` */
-const STDERR_DENIAL = /Tool execution (?:for "([^"\n]{1,80})" )?denied by policy/g;
 
 /** A refused tool's name as a person reads it: the agent wrote it (an ACP title can be a whole command), so control and
  * direction-changing characters and quotes go, it is capped, and one that looks like it holds a secret is "a tool". */
@@ -1133,11 +1131,12 @@ function deniedToolName(raw: string): string {
  */
 export function softDenial(provider: string, envelope: Pick<ParsedEnvelope, "deniedTools">, stderr: string): string | null {
   const tools = [...(envelope.deniedTools ?? [])];
-  if (provider === "gemini") for (const match of stderr.slice(-65_536).matchAll(STDERR_DENIAL)) tools.push(match[1] ?? "a tool");
+  // The Gemini runner already reads its stderr line by line; this covers a runner that hands back stderr whole.
+  if (provider === "gemini") for (const line of stderr.split("\n")) { const tool = geminiStderrDenial(line); if (tool !== null) tools.push(tool); }
   if (tools.length === 0) return null;
   const named = [...new Set(tools.map(deniedToolName))].filter(tool => tool !== "a tool").slice(0, 4);
   const what = named.length === 0 ? "a tool it needed" : named.map(tool => `"${tool}"`).join(", ");
-  return `The agent's own settings blocked ${what}, so the work stopped short and nothing it did was kept. Allow that in the agent's settings, or give the task to an agent that can use it, then retry.`;
+  return `The agent's own settings blocked ${what}, so the build failed before the work was done. Allow that in the agent's settings, or give the task to an agent that can use it, then retry.`;
 }
 
 /** Truncate to a UTF-8 byte budget without splitting a code point. */

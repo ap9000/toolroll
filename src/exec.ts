@@ -1625,6 +1625,13 @@ export function runStreamJsonl(
 export const GEMINI_DENIED_TYPE = "toolroll.denied";
 const GEMINI_DENIED_CAP = 8;
 const GEMINI_TOOL_NAMES_CAP = 512;
+/** Gemini CLI's refusal as a whole stderr line (an optional unquoted "...:" lead, then its exact words), never the
+ * same words quoted inside other text. The tool's name is read whole; how much of it shows is the message's business. */
+const GEMINI_STDERR_DENIAL = /^(?:[^"\n]*?:\s*)?Tool execution (?:for "([^"\n]+)" )?denied by policy\.(?:\s|$)/;
+export function geminiStderrDenial(line: string): string | null {
+  const match = GEMINI_STDERR_DENIAL.exec(line.trim());
+  return match === null ? null : match[1] ?? "a tool";
+}
 
 export function runGeminiStreamJsonl(
   file: string,
@@ -1654,6 +1661,14 @@ export function runGeminiStreamJsonl(
     // Tools the CLI's own policy refused (tool_result error type "policy_violation"), named by their tool_use.
     const toolNames = new Map<string, string>();
     const denied: string[] = [];
+    const noteDenied = (tool: string): void => { if (denied.length < GEMINI_DENIED_CAP) denied.push(tool); };
+    // Its stderr refusal lines are read as they come, so the 64 KiB stderr cap can't hide one.
+    let stderrCarry = "";
+    const readStderrDenials = (text: string, final: boolean): void => {
+      const lines = (stderrCarry + text).split("\n");
+      stderrCarry = final ? "" : (lines.pop() ?? "").slice(-4096);
+      for (const one of lines) { const tool = geminiStderrDenial(one); if (tool !== null) noteDenied(tool); }
+    };
 
     const keep = (framed: BoundedJsonlLine): void => {
       if (framed.overflowed) {
@@ -1661,7 +1676,9 @@ export function runGeminiStreamJsonl(
         // Tool plumbing is never a terminal or answer. All load-bearing and
         // unknown oversized events latch a terminal protocol failure so a
         // later small success cannot hide discarded provider bytes.
-        if (type !== "tool_use" && type !== "tool_result") {
+        // An oversized tool_result that failed can't be told apart from a policy refusal: it fails closed too.
+        const failedResult = type === "tool_result" && /"status"\s*:\s*"error"/.test(framed.prefix.toString("utf8"));
+        if ((type !== "tool_use" && type !== "tool_result") || failedResult) {
           if (overflowLine === null) overflowLine = geminiOverflowLine(framed);
         }
         return;
@@ -1707,13 +1724,13 @@ export function runGeminiStreamJsonl(
         resultLine = line; // last one wins
       } else if (type === "tool_use") {
         const id = event["tool_id"], name = event["tool_name"];
-        if (typeof id === "string" && typeof name === "string" && toolNames.size < GEMINI_TOOL_NAMES_CAP) toolNames.set(id, name.slice(0, 80));
+        if (typeof id === "string" && id.length <= 256 && typeof name === "string" && toolNames.size < GEMINI_TOOL_NAMES_CAP) toolNames.set(id, name.slice(0, 256));
       } else if (type === "tool_result") {
         const error = event["error"];
-        if (error !== null && typeof error === "object" && (error as Record<string, unknown>)["type"] === "policy_violation" && denied.length < GEMINI_DENIED_CAP) {
-          const id = event["tool_id"];
-          denied.push((typeof id === "string" ? toolNames.get(id) : undefined) ?? "a tool");
-        }
+        const id = event["tool_id"];
+        const name = typeof id === "string" ? toolNames.get(id) : undefined;
+        if (typeof id === "string") toolNames.delete(id);
+        if (error !== null && typeof error === "object" && (error as Record<string, unknown>)["type"] === "policy_violation") noteDenied(name ?? "a tool");
       } else if (type === "error") {
         if (errorLine === null && String(event["severity"] ?? "") === "error") errorLine = line;
       } else if (type === "message" && String(event["role"] ?? "") === "assistant") {
@@ -1754,6 +1771,7 @@ export function runGeminiStreamJsonl(
     child.stderr?.setEncoding("utf8");
     child.stderr?.on("data", (chunk: string) => {
       watchdog.touch();
+      readStderrDenials(chunk, false);
       if (stderr.length < JSONL_STDERR_CAP) stderr += chunk.slice(0, JSONL_STDERR_CAP - stderr.length);
     });
 
@@ -1764,6 +1782,7 @@ export function runGeminiStreamJsonl(
       watchdog.stop();
       untrackLiveProvider(child);
       framing.finish();
+      readStderrDenials("", true);
       const lines: string[] = [initLine, initIdentityLine, conflictingInitLine]
         .filter((line): line is string => line !== null)
         .filter((line, index, all) => all.indexOf(line) === index);

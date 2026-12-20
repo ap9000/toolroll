@@ -22,6 +22,30 @@ describe("a refused tool is kept and named", () => {
     expect(softDenial("gemini", envelope, result.stderr)).toContain('"run_shell_command"');
   });
 
+  test("Gemini: a stderr refusal past the stderr cap still counts; a quoted lookalike doesn't; a long name is read whole", async () => {
+    const noise = "x".repeat(70 * 1024);
+    const script = [
+      `process.stderr.write(${JSON.stringify(noise)} + "\\n");`,
+      `process.stderr.write('warning: see docs, e.g. "Tool execution denied by policy." means a rule said no\\n');`,
+      `process.stderr.write('Error: Tool execution for "${"n".repeat(120)}" denied by policy.\\n');`,
+      `console.log(JSON.stringify({ type: "init", session_id: "s-2", model: "m" }));`,
+      `console.log(JSON.stringify({ type: "result", status: "success", stats: {} }));`,
+    ].join("");
+    const result = await runGeminiStreamJsonl(process.execPath, ["-e", script], { timeoutMs: 10_000 });
+    expect(result.stderr.length).toBeLessThanOrEqual(64 * 1024);
+    expect(adapterFor("gemini").parse(result.stdout).deniedTools).toEqual(["n".repeat(120)]);
+  });
+
+  test("Gemini: an oversized tool_result that failed can't pass as success", async () => {
+    const script = [
+      `console.log(JSON.stringify({ type: "init", session_id: "s-3", model: "m" }));`,
+      `console.log(JSON.stringify({ type: "tool_result", tool_id: "t1", status: "error", output: "y".repeat(600 * 1024), error: { type: "policy_violation", message: "denied" } }));`,
+      `console.log(JSON.stringify({ type: "result", status: "success", stats: {} }));`,
+    ].join("");
+    const result = await runGeminiStreamJsonl(process.execPath, ["-e", script], { timeoutMs: 10_000 });
+    expect(adapterFor("gemini").parse(result.stdout).structuralTerminal).toMatchObject({ failed: true });
+  });
+
   test("Gemini's stderr refusal line counts; no refusal anywhere is null; other agents' stderr is not read", () => {
     expect(softDenial("gemini", { deniedTools: [] }, 'Tool execution for "write_file" denied by policy.')).toContain('"write_file"');
     expect(softDenial("gemini", {}, "Tool execution denied by policy.")).toContain("a tool it needed");

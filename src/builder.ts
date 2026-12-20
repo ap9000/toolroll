@@ -4112,6 +4112,8 @@ async function resumeUnhandedWork(captured: CapturedBuild, sessionId: string | u
       reason: spoken.kind === "refused" ? spoken.reason : handedOff ? "resumed-handoff" : ran ? "no-handoff" : spoken.outcome.timedOut ? "timeout" : "agent",
       now: clock(),
     });
+    // A tool its settings blocked: whatever handoff the turn wrote is not done work.
+    if (spoken.kind === "refused" && spoken.reason === "tool-denied") return { ok: false, reason: "tool-denied", message: spoken.diagnostic ?? "the agent's own settings blocked a tool it needed" };
     // Out of plan mid-turn on an approved chain: no more turns; the attempt ends and its walk moves on.
     if (!handedOff && spoken.kind === "ran" && ranOutOnChain(store, admitted.runId)) {
       const kept = await keepForNextAgent(captured);
@@ -4376,6 +4378,8 @@ async function selfCheckBuild(
     }
   }
   store.finishRun(admitted.runId, { outcome: ranTurn && parsed?.ok === true ? "built" : "failed", reason: spoken.kind === "refused" ? spoken.reason : "self-check", now: clock() });
+  // A tool its settings blocked: the repair's handoff and changes are never committed as a fix.
+  if (spoken.kind === "refused" && spoken.reason === "tool-denied") return { ok: false, ending: { ok: false, reason: "tool-denied", message: spoken.diagnostic ?? "the agent's own settings blocked a tool it needed" } };
   if (spoken.kind === "refused" && spoken.acp?.failureKind === "resume-unsupported") recordRunAcpCapabilities(store, request.runId, { loadSession: false }, clock());
 
   // Re-prove stop, lease, branch and HEAD after the repair turn.
@@ -4857,6 +4861,8 @@ async function ingestPark(args: {
       // The gateway's typed refusal consumes one of the two repair turns
       // (Phase 3 C1): the bound is on total spend, whoever broke.
       store.finishRun(repairRun, { outcome: "failed", reason: spoken.reason, now: clock() });
+      // A tool its settings blocked meets the next correction too: stop here, saying which.
+      if (spoken.reason === "tool-denied") return { ok: false, problems: [{ reason: "tool-denied", message: spoken.diagnostic ?? "the agent's own settings blocked a tool it needed" }] };
       continue;
     }
     const turnOutcome = spoken.outcome;

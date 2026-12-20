@@ -464,6 +464,9 @@ function disposeBuildOutcomeLocked(
         // The agent's own process ran and stopped with an error of its own: said as that, never as the machine's.
         : result.reason === "agent-error"
           ? "agent-error"
+        // Its settings blocked a tool: the same block meets every retry (claim.ts stops it at once).
+        : result.reason === "tool-denied"
+          ? "tool-denied"
         : result.reason === "no-handoff"
           ? "no-handoff"
           : result.reason === "no-op" || result.reason === "moved-head" || result.reason === "moved-branch"

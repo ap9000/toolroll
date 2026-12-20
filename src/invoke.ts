@@ -571,12 +571,12 @@ export async function invokeAgent(
     if (adoptSessionProblem !== null) {
       return { kind: "refused", reason: "provider-protocol", providerVersion: adoptInv?.providerVersion ?? null, diagnostic: adoptSessionProblem, finalMessage: adoptEnvelope.finalMessage };
     }
-    if (adoptResult.code === 0 && adoptEnvelope.structuralTerminal?.failed === true) {
-      return { kind: "refused", reason: "provider-protocol", providerVersion: adoptInv?.providerVersion ?? null, diagnostic: "the provider reported a failed terminal despite exiting with code 0", finalMessage: adoptEnvelope.finalMessage };
-    }
     const adoptDenied = adoptResult.code === 0 ? softDenial(spec.provider, adoptEnvelope, adoptResult.stderr) : null;
     if (adoptDenied !== null) {
       return { kind: "refused", reason: "tool-denied", providerVersion: adoptInv?.providerVersion ?? null, diagnostic: adoptDenied, finalMessage: adoptEnvelope.finalMessage };
+    }
+    if (adoptResult.code === 0 && adoptEnvelope.structuralTerminal?.failed === true) {
+      return { kind: "refused", reason: "provider-protocol", providerVersion: adoptInv?.providerVersion ?? null, diagnostic: "the provider reported a failed terminal despite exiting with code 0", finalMessage: adoptEnvelope.finalMessage };
     }
     if (auditOf(spec.provider).terminalContract === "required" && adoptResult.code === 0 && !(adoptEnvelope.initObserved === true && adoptEnvelope.promptConsumed === true)) {
       return { kind: "refused", reason: "provider-protocol", providerVersion: adoptInv?.providerVersion ?? null, diagnostic: adoptEnvelope.diagnostic ?? (adoptEnvelope.initObserved === true ? "the harness exited 0 without its success terminal — the stream ended mid-protocol" : "the harness exited 0 without ever initializing"), finalMessage: adoptEnvelope.finalMessage };
@@ -1858,6 +1858,19 @@ export async function invokeAgent(
     };
   }
 
+  // A tool the harness's own policy refused (softDenial): exit 0 here is the agent giving up politely, never done.
+  const denied = result.code === 0 ? softDenial(spec.provider, envelope, result.stderr) : null;
+  if (denied !== null) {
+    return {
+      kind: "refused",
+      reason: "tool-denied",
+      providerVersion: attested === null ? null : attested.version,
+      diagnostic: denied,
+      finalMessage: envelope.finalMessage,
+      ...(envelope.acp === undefined ? {} : { acp: { ...envelope.acp, ...(acpIsolation === null ? {} : { isolation: acpIsolation }) } }),
+    };
+  }
+
   // A provider's explicit failure terminal always wins over its process exit
   // status. Exit 0 only proves the wrapper closed cleanly; it cannot turn a
   // failed model turn into a successful build.
@@ -1867,19 +1880,6 @@ export async function invokeAgent(
       reason: "provider-protocol",
       providerVersion: attested === null ? null : attested.version,
       diagnostic: "the provider reported a failed terminal despite exiting with code 0",
-      finalMessage: envelope.finalMessage,
-      ...(envelope.acp === undefined ? {} : { acp: { ...envelope.acp, ...(acpIsolation === null ? {} : { isolation: acpIsolation }) } }),
-    };
-  }
-
-  // A tool the harness's own policy refused (softDenial): exit 0 here is the agent giving up politely, never done.
-  const denied = result.code === 0 ? softDenial(spec.provider, envelope, result.stderr) : null;
-  if (denied !== null) {
-    return {
-      kind: "refused",
-      reason: "tool-denied",
-      providerVersion: attested === null ? null : attested.version,
-      diagnostic: denied,
       finalMessage: envelope.finalMessage,
       ...(envelope.acp === undefined ? {} : { acp: { ...envelope.acp, ...(acpIsolation === null ? {} : { isolation: acpIsolation }) } }),
     };
