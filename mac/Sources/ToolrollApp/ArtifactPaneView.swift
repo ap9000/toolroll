@@ -257,13 +257,14 @@ struct NativeMarkdownView: View {
     let markdown: String
     var compact: Bool = false
     var bodyFontSize: CGFloat = 13
+    var blockSpacing: CGFloat?
 
     private var blocks: [MarkdownBlock] {
         MarkdownBlockParser.parse(markdown)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 9 : 14) {
+        VStack(alignment: .leading, spacing: blockSpacing ?? (compact ? 9 : 14)) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 switch block {
                 case .heading(let level, let text):

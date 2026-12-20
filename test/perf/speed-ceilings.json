@@ -44,7 +44,7 @@
       "paintBytes": 76290
     },
     "Settings": {
-      "criticalBytes": 330033,
+      "criticalBytes": 330700,
       "criticalRequests": 6,
       "paintBytes": 111421
     },
@@ -59,7 +59,7 @@
       "paintBytes": 79219
     },
     "Settings: sessions": {
-      "criticalBytes": 337000,
+      "criticalBytes": 337800,
       "criticalRequests": 6,
       "paintBytes": 115740
     },

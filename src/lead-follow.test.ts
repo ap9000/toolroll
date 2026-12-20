@@ -1,4 +1,5 @@
 import { historyFor } from "./lead.js";
+import { displayLeadMessages, proposalsFor } from "./lead-display.js";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { mkdtempSync, mkdirSync, rmSync, realpathSync } from "node:fs";
 import { join } from "node:path";
@@ -48,9 +49,12 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     thread = store.openLeadThread(who.name, who.ceilingDigest, t0).thread.id;
     asked = [];
     answer = "answered";
+    leadReadsRoutine = true;
   });
   afterEach(() => { store.close(); rmSync(root, { recursive: true, force: true }); });
 
+  /** These tests drive the inbox with cancelled tasks, so the lead reads them; the folded ones turn it off. */
+  let leadReadsRoutine = true;
   const follow = (now: Date) => {
     if (!configureLeadFollow(store, who, store.getLeadSession(session)!, store.getLeadThread(thread)!, true, now)) throw Error("follow");
   };
@@ -87,7 +91,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     return { ok: true, turn: opened.id, reply: "Seen.", activity: "", proposals: 0, steps: 1, stoppedAtCap: false, settledMicrousd: 0 };
   };
   // The worker keeps beating while the lead follows (a one-minute liveness window): no update is about it going quiet.
-  const pass = (now: Date) => { store.touchRunner("builder-1", now); return runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => now,
+  const pass = (now: Date) => { store.touchRunner("builder-1", now); return runLeadFollowPass({ leadReadsRoutine, store, repos: () => [repo], evidenceRoot: root, clock: () => now,
     provider: () => ({ config: {} as ChatConfig, key: null }), runTurn }); };
   const followEvents = () => store.handle.prepare("SELECT task_id, json_extract(outcome, '$.assignment.state') AS state FROM action_ledger WHERE action = ? AND actor LIKE 'follow:%' ORDER BY id")
     .all(ASSIGNMENT_STATUS_ACTION).map(row => [row["task_id"], row["state"]]);
@@ -99,6 +103,71 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
   };
   const reopen = () => { store.close(); store = openStore(join(root, "state.db")); };
   const notifications = () => store.handle.prepare("SELECT recipient FROM notification WHERE dedupe_key LIKE 'lead-update:%'").all();
+
+  describe("routine updates", () => {
+    const said = () => store.listLeadMessages(thread, 20).filter(one => one.role === "assistant");
+    const acked = () => Number(store.handle.prepare("SELECT COUNT(*) AS n FROM action_ledger WHERE action LIKE 'assignment delivery acknowledged:%'").get()!["n"]);
+    beforeEach(() => { leadReadsRoutine = false; });
+
+    test("a page that only reports endings is one folded line, with no lead turn and one acknowledgement", async () => {
+      follow(t0);
+      cancel("one", at(1)); cancel("two", at(1));
+      await pass(at(1));
+      await pass(at(4));
+      expect(asked).toEqual([]);
+      expect(said()).toHaveLength(1);
+      expect(said()[0]).toMatchObject({ turn: null, activity: "Automatic update", text: "Fix one — cancelled\nFix two — cancelled" });
+      expect(JSON.parse(said()[0]!.work!)).toEqual({ v: 1, ms: 0, parts: [], fold: "2 tasks cancelled" });
+      expect(acked()).toBe(1);
+      reopen();
+      await pass(at(6));
+      expect(said()).toHaveLength(1);
+    });
+
+    test("one update that needs someone keeps the whole page with the lead", async () => {
+      follow(t0);
+      cancel("quiet", at(1));
+      await pass(at(1));
+      file("urgent", at(2));
+      store.setTaskState("urgent", "failed", at(2));
+      await pass(at(2));
+      await pass(at(3));
+      expect(asked).toHaveLength(1);
+      expect((JSON.parse(asked[0]!.context.split("\n")[1]!) as { task: string }[]).map(one => one.task).sort()).toEqual(["quiet", "urgent"]);
+      expect(said().some(one => one.work !== undefined && one.work.includes("fold"))).toBe(false);
+    });
+
+    test("the line and the acknowledgement are one write: a crash between them leaves neither, and the next pass says it once", async () => {
+      follow(t0);
+      cancel("one", at(1));
+      await pass(at(1));
+      const real = store.appendLeadMessage.bind(store);
+      store.appendLeadMessage = () => { throw new Error("the disk went away"); };
+      await pass(at(4)).catch(() => undefined);
+      expect(acked()).toBe(0);
+      store.appendLeadMessage = real;
+      reopen();
+      await pass(at(6));
+      expect(said().filter(one => one.work?.includes("fold"))).toHaveLength(1);
+      expect(acked()).toBe(1);
+    });
+
+    test("it never folds away an earlier update that still holds a card", async () => {
+      follow(t0);
+      const opened = store.openLeadTurn({ approver: who.name, session, thread, credentialKey: "fixture", reservedMicrousd: 0, dailyTurns: 100, weeklyCeilingMicrousd: 10_000_000, deadlineMs: 60_000 }, at(1));
+      if (!opened.ok) throw Error(opened.reason);
+      const started = store.startLeadTurn(opened.id, at(1));
+      if (!started.ok) throw Error("start");
+      store.draftLeadProposal({ thread, turn: opened.id, kind: "hold", payload: { task: "one" }, ceilingDigest: who.ceilingDigest }, at(1));
+      store.finalizeLeadTurn(opened.id, started.generation, { state: "answered", settledMicrousd: 0, tokensIn: 0, tokensOut: 0, message: { text: "This needs you.", activity: "Automatic update · 1 task" } }, at(1));
+      cancel("later", at(2));
+      await pass(at(2));
+      await pass(at(5));
+      const shown = displayLeadMessages(store.listLeadMessages(thread, 20));
+      expect(shown.map(one => [one.text, one.earlierUpdate ?? false])).toEqual([["This needs you.", false], ["Fix later — cancelled", false]]);
+      expect(proposalsFor(shown[0]!, store.listLeadProposals(thread))).toHaveLength(1);
+    });
+  });
 
   test("ten updates wait for two quiet minutes across restart, with one turn and no cancellation alert", async () => {
     follow(t0);
@@ -167,7 +236,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     follow(t0);
     cancel("in-flight", at(1));
     await pass(at(1));
-    await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(3),
+    await runLeadFollowPass({ leadReadsRoutine, store, repos: () => [repo], evidenceRoot: root, clock: () => at(3),
       provider: () => ({ config: {} as ChatConfig, key: null }), runTurn: async input => {
         const first = await runTurn(input);
         // Simulate a second pass after the answer was saved, before its caller acknowledged the page.
@@ -186,7 +255,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     follow(t0);
     cancel("early", at(1));
     await pass(at(1));
-    await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(3),
+    await runLeadFollowPass({ leadReadsRoutine, store, repos: () => [repo], evidenceRoot: root, clock: () => at(3),
       provider: () => ({ config: {} as ChatConfig, key: null }), runTurn: async input => {
         // The page is issued but its request isn't saved yet: a second pass must not stretch it.
         cancel("late", at(3));
@@ -326,7 +395,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     };
     for (const minute of [33, 36]) {
       store.touchRunner("builder-1", at(minute));
-      await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(minute), provider: () => ({ config: {} as ChatConfig, key: null }), runTurn: turn });
+      await runLeadFollowPass({ leadReadsRoutine, store, repos: () => [repo], evidenceRoot: root, clock: () => at(minute), provider: () => ({ config: {} as ChatConfig, key: null }), runTurn: turn });
     }
     expect(asked).toHaveLength(1);
     expect(asked[0]!.context).toContain("call try_stuck_again");
@@ -404,7 +473,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     try {
       let jobs = 0;
       store.touchRunner("builder-1", at(1));
-      await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(1), provider: () => ({ config: {} as ChatConfig, key: null }), runTurn,
+      await runLeadFollowPass({ leadReadsRoutine, store, repos: () => [repo], evidenceRoot: root, clock: () => at(1), provider: () => ({ config: {} as ChatConfig, key: null }), runTurn,
         observe: job => { jobs++; return reads.leadObservations(job); } });
       expect(jobs).toBeGreaterThan(0);
       const viaWorkers = followEvents();
@@ -412,7 +481,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
       store.setTaskState("w1", "cancelled", at(2));
       store.transact(() => store.bumpWake());
       store.touchRunner("builder-1", at(3));
-      await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(3), provider: () => ({ config: {} as ChatConfig, key: null }), runTurn,
+      await runLeadFollowPass({ leadReadsRoutine, store, repos: () => [repo], evidenceRoot: root, clock: () => at(3), provider: () => ({ config: {} as ChatConfig, key: null }), runTurn,
         observe: job => reads.leadObservations(job) });
       expect(followEvents().filter(([task]) => task === "w1").at(-1)).toEqual(["w1", "cancelled"]);
       expect(viaWorkers.length).toBeLessThanOrEqual(followEvents().length);
@@ -438,7 +507,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     const before = followEvents().length;
     let off = false;
     store.touchRunner("builder-1", at(3));
-    await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(3), provider: () => ({ config: {} as ChatConfig, key: null }), runTurn,
+    await runLeadFollowPass({ leadReadsRoutine, store, repos: () => [repo], evidenceRoot: root, clock: () => at(3), provider: () => ({ config: {} as ChatConfig, key: null }), runTurn,
       observe: async job => {
         // Turned off as the scan reads (once): what it then reads again and would write was read for a grant now gone.
         if (!off) { off = true; if (!configureLeadFollow(store, who, store.getLeadSession(session)!, store.getLeadThread(thread)!, false, at(3))) throw Error("off"); }
@@ -505,7 +574,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     await pass(at(3));
     await pass(at(5));
     // No provider: the page is read but not handed over, so the lead is still waiting on it.
-    await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(6), provider: () => null, runTurn });
+    await runLeadFollowPass({ leadReadsRoutine, store, repos: () => [repo], evidenceRoot: root, clock: () => at(6), provider: () => null, runTurn });
     expect(leadFollowStatus(store, who.name).detail).toContain("the last update check failed");
   });
 
@@ -628,7 +697,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     expect(asked).toHaveLength(0);
 
     // Builder stops checking in (past liveness window) -> dispatch diagnoses no-worker-online -> stalled.
-    const passOffline = (now: Date) => runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => now,
+    const passOffline = (now: Date) => runLeadFollowPass({ leadReadsRoutine, store, repos: () => [repo], evidenceRoot: root, clock: () => now,
       provider: () => ({ config: {} as ChatConfig, key: null }), runTurn });
     await passOffline(at(5));
     await passOffline(at(5.5));
@@ -723,9 +792,9 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     approve(store, "old-stall", "operator", at(-10), store.getScope("old-stall")!.digest, token);
     follow(t0);
     // The builder stops checking in before the first scan; no task record changes.
-    await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(5),
+    await runLeadFollowPass({ leadReadsRoutine, store, repos: () => [repo], evidenceRoot: root, clock: () => at(5),
       provider: () => ({ config: {} as ChatConfig, key: null }), runTurn });
-    await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(5.5), provider: () => ({ config: {} as ChatConfig, key: null }), runTurn });
+    await runLeadFollowPass({ leadReadsRoutine, store, repos: () => [repo], evidenceRoot: root, clock: () => at(5.5), provider: () => ({ config: {} as ChatConfig, key: null }), runTurn });
     expect(asked).toHaveLength(1);
     const updates = JSON.parse(asked[0]!.context.split("\n")[1]!) as { task: string; state: string; detail: string }[];
     expect(updates).toEqual([expect.objectContaining({ task: "old-stall", state: "stalled", detail: expect.stringContaining("Builder disconnected") })]);
@@ -769,7 +838,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     const made = recordCommitment(store, { owner: who.name, repo, thread, turn: null, what: "Check on the build", condition: { kind: "time", at: at(5).toISOString() } }, at(1));
     // Met at minute 6 while no provider is available: nothing can start yet.
     store.touchRunner("builder-1", at(6));
-    await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(6), provider: () => null, runTurn });
+    await runLeadFollowPass({ leadReadsRoutine, store, repos: () => [repo], evidenceRoot: root, clock: () => at(6), provider: () => null, runTurn });
     expect(asked).toHaveLength(0);
     const day = 24 * 60;
     // The first turn runs a minute before the cutoff and fails, recording the retry.
@@ -898,7 +967,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     store.handle.prepare("INSERT INTO watch_lease (runner, repo, owner, generation, started_at, expires_at, heartbeat_at) VALUES (?, ?, 'w1', 1, ?, ?, ?)")
       .run("builder-1", repo, at(0).toISOString(), at(2).toISOString(), at(1).toISOString());
     syncAssignmentStatuses(store, at(5), [repo], root);
-    await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(5), provider: () => null });
+    await runLeadFollowPass({ leadReadsRoutine, store, repos: () => [repo], evidenceRoot: root, clock: () => at(5), provider: () => null });
 
     const coordRows = store.handle.prepare("SELECT outcome FROM action_ledger WHERE task_id = ? AND action = ? AND actor = ? ORDER BY id")
       .all("shared-1", ASSIGNMENT_STATUS_ACTION, `coordinator:${coord.cid}`).map(row => parseAssignmentStatusEvent(String(row["outcome"]))!);
@@ -948,6 +1017,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     const observedBatches: string[][] = [];
     store.touchRunner("builder-1", at(4));
     await runLeadFollowPass({
+      leadReadsRoutine,
       store,
       repos: () => [repo],
       evidenceRoot: root,
@@ -965,7 +1035,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     expect(observedBatches).toEqual([["ship-1"]]);
     expect(hasUnreadWorkerDoneReceipts(store)).toBe(false);
     expect(asked).toHaveLength(0);
-    await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(6), trigger: "receipt", provider: () => ({ config: {} as ChatConfig, key: null }), runTurn });
+    await runLeadFollowPass({ leadReadsRoutine, store, repos: () => [repo], evidenceRoot: root, clock: () => at(6), trigger: "receipt", provider: () => ({ config: {} as ChatConfig, key: null }), runTurn });
     expect(asked).toHaveLength(1);
     const updates = JSON.parse(asked[0]!.context.split("\n")[1]!) as Array<Record<string, unknown>>;
     expect(notifications()).toEqual([{ recipient: who.name }]);
@@ -1013,6 +1083,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
       shouldStop: () => false,
       onReceiptWake: async () => {
         await runLeadFollowPass({
+      leadReadsRoutine,
           store,
           repos: () => [repo],
           evidenceRoot: root,
@@ -1047,7 +1118,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
 
     follow(t0);
     store.recordAction({ at: at(1).toISOString(), actor: "worker", repo, taskId: "corrupt", runId: 99, action: WORKER_DONE_ACTION, outcome: "{not-json", source: "work" });
-    await runLeadFollowPass({ store, repos: () => [repo], evidenceRoot: root, clock: () => at(2), trigger: "receipt", provider: () => ({ config: {} as ChatConfig, key: null }), runTurn });
+    await runLeadFollowPass({ leadReadsRoutine, store, repos: () => [repo], evidenceRoot: root, clock: () => at(2), trigger: "receipt", provider: () => ({ config: {} as ChatConfig, key: null }), runTurn });
     expect(asked).toEqual([]);
   });
 
@@ -1140,6 +1211,7 @@ describe("the built-in lead reads crew updates through the assignment inbox", ()
     // Assignment sweep reconstructs the missing receipt and wakes Lead with it!
     store.touchRunner("builder-1", at(5));
     await runLeadFollowPass({
+      leadReadsRoutine,
       store,
       repos: () => [repo],
       evidenceRoot: root,

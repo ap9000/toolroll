@@ -4,6 +4,7 @@
 import { DISPLAY_STATES as DISPLAY_ORDER, type DisplayState, type StateCounts } from './agent-state-words.js';
 import type { TeamSnapshot } from './team-contract.js';
 import type { RunActivity } from './activity-line.js';
+import type { LeadWork } from './lead-work-read.js';
 import type { AssignmentSnapshot } from './assignment.js';
 import { browserCrewFromIndex } from './browser-crew.js';
 export { browserCrewFromIndex, browserWorkActionHref } from './browser-crew.js';
@@ -149,6 +150,8 @@ export type BrowserMessage = {
   automatic?: boolean;
   id: number; role: 'operator' | 'assistant'; text: string; blocks: BrowserReplyBlock[];
   activity: string | null; createdAt: string;
+  /** What the lead said and did before this answer (lead-work.ts); absent on older messages. */
+  work?: LeadWork;
   /** The cards produced in this turn, rendered directly in place. */
   cards: BrowserActionCard[];
 };

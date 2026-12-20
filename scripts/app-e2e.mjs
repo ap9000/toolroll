@@ -1353,6 +1353,7 @@ async function watchLiveReply(on, message, settled) {
       const reply = document.querySelector("[data-live-reply]");
       if (reply === null) return;
       window.__live.push({ at: performance.now() - (window.__sentAt ?? 0), status: reply.querySelector("[data-live-status]")?.textContent ?? "", text: reply.querySelector("[data-live-text]")?.textContent ?? "",
+        rows: reply.querySelectorAll("[data-live-row]").length, last: reply.lastElementChild?.matches("[data-live-row]") === true, checks: reply.querySelectorAll('[data-role="status.done"]').length,
         acts: reply.querySelectorAll("button, form, [data-view=chat-card], input").length, saved: document.querySelectorAll(selector).length });
     };
     new MutationObserver(seen).observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
@@ -1366,10 +1367,10 @@ async function watchLiveReply(on, message, settled) {
   return { before, samples: await on.evaluate(() => window.__live) };
 }
 
-await journey("lead", SCRIPTED, "The lead's reply shows live as it is written: a status line at once, the steps behind a disclosure, the words growing before the saved reply replaces them, and a failed reply's words removed for its saved reason (desktop and phone)", ["Turn the lead chat on (first-run setup, with your password)"], async () => {
+await journey("lead", SCRIPTED, "The lead's reply shows live as it is written: one live row at once that names what it reads, finished work folded into a line, the words growing with your message held at the top before the saved reply replaces them, and a failed reply's words removed for its saved reason (desktop and phone)", ["Turn the lead chat on (first-run setup, with your password)"], async () => {
   // Synthetic journey copy: a scripted lead, two steps (a read, then a long answer streamed in small pieces).
   const answer = `Two tasks are **ready** to check: the payout guard and run #12's retry. ${"Both passed their checks and wait for you to look at them. ".repeat(8)}Open each one to review it.`;
-  const streamed = { delayMs: 700, steps: [{ text: "", calls: [{ name: "list_tasks", arguments: {} }] }, { text: answer, calls: [], streamMs: 90 }] };
+  const streamed = { delayMs: 700, steps: [{ text: "I'll look through the open tasks first.", calls: [{ name: "list_tasks", arguments: {} }] }, { text: answer, calls: [], streamMs: 90 }] };
   script(
     { role: "lead", when: [/^Live reply on a desk/], answer: streamed },
     { role: "lead", when: [/^Live reply on a phone/], answer: streamed },
@@ -1377,13 +1378,17 @@ await journey("lead", SCRIPTED, "The lead's reply shows live as it is written: a
   );
   const check = (samples, before, where) => {
     const live = samples.filter(one => one.saved === before);
-    // Acknowledged at once: the status line, before any word (the empty state reads "Thinking…").
+    // Acknowledged at once: the status line, before any word (the live row reads "Thinking").
     const first = live.find(one => one.status !== "");
     if (first === undefined || first.at > 1_000) throw new Error(`${where}: no live status within 1 s of sending: ${JSON.stringify(samples.slice(0, 3))}`);
     if (first.text !== "") throw new Error(`${where}: the first live state already had words: ${JSON.stringify(first)}`);
     const texts = [...new Set(live.map(one => one.text).filter(Boolean))];
     if (texts.length < 2 || !texts.every((one, index) => index === 0 || one.length >= texts[index - 1].length)) throw new Error(`${where}: the words didn't grow before the saved reply: ${JSON.stringify(texts.slice(0, 5))}`);
-    if (!live.some(one => /^Writing…( · \d+s)?$/.test(one.status))) throw new Error(`${where}: the status never read Writing…: ${JSON.stringify([...new Set(live.map(one => one.status))])}`);
+    if (!live.some(one => one.status === "Writing")) throw new Error(`${where}: the live row never read Writing: ${JSON.stringify([...new Set(live.map(one => one.status))])}`);
+    // It names what it reads, and there is never a second live row, a check mark or "Working on it".
+    if (!live.some(one => /^Looking (through (the|a|\d+)|for) tasks?$/.test(one.status))) throw new Error(`${where}: the live row never named the tasks: ${JSON.stringify([...new Set(live.map(one => one.status))])}`);
+    if (live.some(one => one.rows !== 1 || !one.last)) throw new Error(`${where}: not exactly one live row, last, while it worked: ${JSON.stringify(live.find(one => one.rows !== 1 || !one.last))}`);
+    if (live.some(one => one.checks > 0 || /Working on it/.test(one.status))) throw new Error(`${where}: an empty status or a check mark in the live reply`);
     // Shaped on the server as the final reply is, and never a card, button or form while it is written.
     const raw = texts.find(one => one.includes("**") || one.includes("#12"));
     if (raw !== undefined) throw new Error(`${where}: unshaped live words: ${raw.slice(0, 160)}`);
@@ -1394,18 +1399,26 @@ await journey("lead", SCRIPTED, "The lead's reply shows live as it is written: a
     await until("the saved reply to replace the live one", async () => (await on.locator('article.lc-lead[data-message-id]').count()) === before + 1 && (await on.locator("[data-live-reply]").count()) === 0, { timeoutMs: 60_000, everyMs: 250 });
   };
 
-  // Desktop: the Steps disclosure is closed by default and opens to the read.
-  let opened = false;
+  // Desktop: its own sentence and the folded work are there while it writes, Stop and Send both, the message held at the top.
+  let seen = null;
   const desk = await watchLiveReply(page, "Live reply on a desk: what is ready to check?", async before => {
-    const steps = page.locator("[data-live-reply] details.k-disclose");
-    await waitFor(steps, "the live reply's Steps", { timeoutMs: 20_000 });
-    if (await steps.evaluate(el => el.open)) throw new Error("Steps opened by itself");
-    await steps.locator("summary").click();
-    opened = await page.locator("[data-live-reply] .so-live-steps li", { hasText: "Listing tasks" }).count() === 1;
+    await waitFor(page.locator("[data-live-reply] [data-live-text]"), "the live words", { timeoutMs: 20_000 });
+    seen = await page.evaluate(() => {
+      const box = document.querySelector(".lc-scroll > div").getBoundingClientRect(), mine = [...document.querySelectorAll(".lc-you[data-message-id]")].at(-1).getBoundingClientRect();
+      const shown = one => one !== null && getComputedStyle(one).visibility === "visible" && one.getBoundingClientRect().width > 0;
+      const [stop, send] = [document.querySelector(".k-stop"), document.querySelector(".k-send:not(.k-stop)")];
+      return { said: document.querySelector("[data-live-reply] .lc-say")?.textContent ?? "", work: document.querySelector("[data-live-reply] [data-work-row]")?.textContent ?? "", top: Math.round(mine.top - box.top),
+        acts: shown(stop) && shown(send) && stop.getBoundingClientRect().right <= send.getBoundingClientRect().left };
+    });
     await shot("live-reply-writing");
     await answered(page)(before);
   });
-  if (!opened) throw new Error("the Steps disclosure didn't show the read");
+  if (seen.said !== "I'll look through the open tasks first." || !/^(Looked through (a|\d+)|Found no) tasks?$/.test(seen.work)) throw new Error(`the work behind the live reply: ${JSON.stringify(seen)}`);
+  if (seen.top < 0 || seen.top > 40) throw new Error(`the sent message isn't at the top: ${seen.top}px down`);
+  if (!seen.acts) throw new Error("Stop and Send don't stand side by side while it works");
+  // The saved answer keeps the same rows, and says how long it took.
+  const kept = page.locator('article.lc-lead[data-message-id]').last();
+  if (await kept.locator("[data-work-row]").innerText() !== seen.work || !/^Worked for \d+s$/.test(await kept.locator("[data-worked]").innerText())) throw new Error("the saved answer lost its work");
   const deskFacts = check(desk.samples, desk.before, "desktop");
   // No duplicate: the saved reply alone carries the words, shaped the same way.
   if (await page.locator("[data-workspace-chat]", { hasText: "Open each one to review it." }).locator("article").filter({ hasText: "Open each one to review it." }).count() !== 1) throw new Error("the reply shows twice");
@@ -4218,12 +4231,9 @@ await journey("onboarding", SCRIPTED, "The first task's timeline fills in as it 
   if (comment === undefined) throw new Error(`the lead wasn't sent the file, line and run: ${sentRows.map(one => String(one.text)).join(" | ").slice(0, 400)}`);
   // The thread itself, while the lead works (its steps) and once it has answered (its reply and a card to confirm).
   await on.goto(`${install.base}/chat?task=${encodeURIComponent(install.task.id)}`);
-  // One status line at once; the steps sit behind a closed "Steps (n)" disclosure, opened here to show them.
-  await waitFor(on.locator("[data-live-reply] [data-live-status]"), "the lead's status line while it answers", { timeoutMs: 30_000 });
-  const liveSteps = on.locator("[data-live-reply] details.k-disclose");
-  await waitFor(liveSteps, "the lead's Steps while it answers", { timeoutMs: 30_000 });
-  if (!await liveSteps.evaluate(el => el.open)) await liveSteps.locator("summary").click();
-  await waitFor(on.locator("[data-live-reply] .so-live-steps li").first(), "the lead's steps while it answers", { timeoutMs: 10_000 });
+  // One live row at once; it names the work once a read comes back.
+  await waitFor(on.locator("[data-live-reply] [data-live-row]"), "the lead's live row while it answers", { timeoutMs: 30_000 });
+  await until("the lead's live row to name its work", async () => !/^(Thinking|Writing)?$/.test((await on.locator("[data-live-reply] [data-live-status]").allInnerTexts())[0] ?? "") || await on.locator("[data-live-reply] [data-work-row]").count() > 0, { timeoutMs: 30_000, everyMs: 200 });
   await bothSizes(on, "chat-thread-live");
   // The reply is the comment's own turn, answered, recorded under that turn and shown in the thread after the comment.
   const answered = await until("the lead's answer to the comment", async () => {

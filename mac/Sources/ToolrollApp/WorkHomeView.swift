@@ -172,125 +172,7 @@ struct WorkHomeView: View {
             .padding(.horizontal, 24)
             .padding(.vertical, 10)
 
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 16) {
-                        ForEach(store.leadChat.messages) { msg in
-                            if msg.id == store.newestOperatorLeadMessageId {
-                                TimelineView(.periodic(from: .now, by: 1.0)) { context in
-                                    let secondsLeft = msg.takeBackRemainingSeconds(now: context.date)
-                                    LeadMessageRow(
-                                        message: msg,
-                                        account: store.activeProfile.account,
-                                        leadName: store.leadChat.leadName,
-                                        wide: true,
-                                        canTakeBack: secondsLeft > 0,
-                                        takeBackSecondsLeft: secondsLeft,
-                                        isTakingBack: store.isTakingBackLeadMessage,
-                                        onTakeBack: {
-                                            Task { _ = await store.takeBackLeadMessage(messageId: msg.id) }
-                                        },
-                                        onSelectAskOption: { option in
-                                            Task { _ = await store.sendLeadMessage(option) }
-                                        },
-                                        onConfirmProposal: { card in
-                                            Task { await store.confirmLeadProposal(card) }
-                                        },
-                                        onDismissProposal: { card in
-                                            Task { await store.dismissLeadProposal(card) }
-                                        },
-                                        onOpenLink: { link in
-                                            Task { await store.openLeadLink(link) }
-                                        }
-                                    )
-                                }
-                                .id(msg.id)
-                            } else {
-                                LeadMessageRow(
-                                    message: msg,
-                                    account: store.activeProfile.account,
-                                    leadName: store.leadChat.leadName,
-                                    wide: true,
-                                    onSelectAskOption: { option in
-                                        Task { _ = await store.sendLeadMessage(option) }
-                                    },
-                                    onConfirmProposal: { card in
-                                        Task { await store.confirmLeadProposal(card) }
-                                    },
-                                    onDismissProposal: { card in
-                                        Task { await store.dismissLeadProposal(card) }
-                                    },
-                                    onOpenLink: { link in
-                                        Task { await store.openLeadLink(link) }
-                                    }
-                                )
-                                .id(msg.id)
-                            }
-                        }
-
-                        if store.leadChat.busy || store.liveLeadTurn != nil {
-                            VStack(alignment: .leading, spacing: 8) {
-                                HStack(spacing: 8) {
-                                    LeadActivityLine(turn: store.liveLeadTurn)
-                                    Spacer(minLength: 6)
-                                    if store.liveLeadTurn?.turnId != nil {
-                                        Button {
-                                            guard canStopFromKeyboard() else { return }
-                                            Task { await store.stopLeadTurn() }
-                                        } label: {
-                                            HStack(spacing: 4) {
-                                                Image(systemName: "stop.fill")
-                                                    .font(.system(size: 9))
-                                                Text("Stop")
-                                                    .font(.system(size: 11, weight: .semibold))
-                                            }
-                                            .foregroundStyle(ToolrollPalette.ink)
-                                            .padding(.horizontal, 8)
-                                            .padding(.vertical, 4)
-                                        }
-                                        .buttonStyle(.plain)
-                                        .keyboardShortcut(.cancelAction)
-                                    }
-                                }
-
-                                if let tools = store.liveLeadTurn?.tools, !tools.isEmpty {
-                                    FlowChipStrip(tools: tools)
-                                }
-
-                                if let partial = store.liveLeadTurn?.text, !partial.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                    Text(partial)
-                                        .font(.system(size: 13.5))
-                                        .foregroundStyle(ToolrollPalette.ink)
-                                        .textSelection(.enabled)
-                                        .padding(10)
-                                        .frame(maxWidth: .infinity, alignment: .leading)
-                                        .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
-                                }
-                            }
-                            .padding(.horizontal, 2)
-                            .id(LeadMessageRow.thinkingId)
-                        }
-
-                        Color.clear
-                            .frame(height: 1)
-                            .id("lead-bottom-anchor")
-                    }
-                    .padding(.horizontal, 28)
-                    .padding(.top, 20)
-                    .padding(.bottom, 18)
-                    .frame(maxWidth: 800, alignment: .leading)
-                    .frame(maxWidth: .infinity, alignment: .center)
-                }
-                .onAppear {
-                    scrollLeadToBottom(proxy, animated: false)
-                }
-                .onChange(of: store.leadChat.messages.count) { _, _ in
-                    scrollLeadToBottom(proxy, animated: true)
-                }
-                .onChange(of: store.leadChat.busy) { _, _ in
-                    scrollLeadToBottom(proxy, animated: true)
-                }
-            }
+            LeadTranscript(store: store, wide: true)
 
             composerDock
         }
@@ -304,14 +186,15 @@ struct WorkHomeView: View {
                     Text(verbatim: problem).font(.callout).foregroundStyle(ToolrollPalette.danger)
                 }
                 let waiting = store.leadChat.queued.filter { $0.status == "queued" }
-                if waiting.count > 1 {
+                if waiting.count == 1 {
+                    LeadWaitingMessage(message: waiting[0])
+                } else if waiting.count > 1 {
                     let ids = waiting.map(\.id)
                     DisclosureGroup("Queued (\(waiting.count))") {
                         ScrollView {
                             ForEach(Array(waiting.enumerated()), id: \.element.id) { index, message in
                                 HStack {
-                                    Text(message.text.isEmpty ? "Attachment" : message.text)
-                                        .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                                    LeadWaitingMessage(message: message)
                                     Button("Earlier") { Task { await store.moveLeadMessage(message.id, to: index - 1, expected: ids) } }
                                         .disabled(index == 0)
                                     Button("Later") { Task { await store.moveLeadMessage(message.id, to: index + 1, expected: ids) } }
@@ -335,16 +218,6 @@ struct WorkHomeView: View {
         .padding(.vertical, 12)
         .frame(maxWidth: 848)
         .frame(maxWidth: .infinity)
-    }
-
-    private func scrollLeadToBottom(_ proxy: ScrollViewProxy, animated: Bool) {
-        if animated && !WorkspaceThemeEngine.shared.config.reducedMotion {
-            withAnimation(.easeOut(duration: 0.18)) {
-                proxy.scrollTo("lead-bottom-anchor", anchor: .bottom)
-            }
-        } else {
-            proxy.scrollTo("lead-bottom-anchor", anchor: .bottom)
-        }
     }
 
     private var homeCanvas: some View {
@@ -616,6 +489,23 @@ struct WorkHomeView: View {
                 if store.workDraft.isSending { working }
 
                 VoiceMicButton(controller: VoiceDictationController.shared, compact: true)
+
+                if store.showLeadConversation, store.leadIsWorking {
+                    Button {
+                        guard canStopFromKeyboard() else { return }
+                        Task { await store.stopLeadTurn() }
+                    } label: {
+                        Image(systemName: "stop.fill").font(.callout)
+                            .frame(width: 32, height: 32)
+                            .foregroundStyle(ToolrollPalette.ink)
+                            .background(ToolrollPalette.raised, in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityLabel("Stop")
+                    .help("Stop (⎋)")
+                    .disabled(!store.leadCanStop)
+                }
 
                 Button { submitQuickPrompt() } label: {
                     Image(systemName: "arrow.up").font(.body.bold())

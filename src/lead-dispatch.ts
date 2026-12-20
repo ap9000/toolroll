@@ -1,0 +1,189 @@
+/**
+ * The lead's one way to its tools, for whichever loop asks: the advertised set, the waits a call needs and the person's
+ * standing proved again after each one, the bounds and redaction on what comes back, and what a watcher may see of it.
+ * It belongs to one admitted turn (lead.ts) and holds what that turn's calls have read.
+ */
+import type { Authority } from "./local-owner.js";
+import type { ReviewSnapshot } from "./chat-review.js";
+import type { TeamChatProviderResolver } from "./team-chat-authorization.js";
+import { redactSecretAssignments } from "./builder.js";
+import { deterministicJson } from "./canonical-json.js";
+import { preparePluginInstallAction } from "./chat-actions.js";
+import { LEAD_TOOL_RESULT_CAP_BYTES } from "./converse.js";
+import { redactSecretLines, scanForSecrets } from "./evidence.js";
+import { prepareChatStart, type FastPreview } from "./fast-start.js";
+import { executeLocalInstantProposal } from "./lead-doors.js";
+import { teamRoomOf } from "./lead-people.js";
+import { leadToolFailureReason, leadToolLabel, type LeadLiveTool, type LeadProgress, type LeadToolOutcome } from "./lead-progress.js";
+import { executeLeadTool, projectLabelForLead, repoPathOf, sharedBrowserInputOf, startInputOf, toolResultBytes, type LeadToolContext, type LeadToolResult, type LeadViewContext } from "./lead-tools.js";
+import { answeredWords, callWords } from "./lead-words.js";
+import { envValue } from "./names.js";
+
+const READ_TOOLS = new Set(["get_brief", "get_project_context", "canvas_list_screens", "canvas_read_pins", "get_code_map", "get_project_activity", "get_actions", "get_action_status", "get_skills", "get_acceptance_evidence", "recap", "list_repos", "list_tasks", "get_task", "get_result", "get_result_images", "get_controls", "get_agents", "get_project_knowledge", "get_flaky_tests", "get_task_conversation", "get_attachment", "get_diff", "get_check_log", "get_project_tools", "get_flows", "get_flow_insights", "list_decisions", "get_decision", "queue", "list_direct_chats", "get_direct_chat", "get_usage_limits", "get_recent_updates"]);
+
+/** A tool result as the model sees it, measured as embedded; over the cap it becomes a typed refusal. */
+function capped(value: unknown): string {
+  const text = deterministicJson(value);
+  if (toolResultBytes(text) <= LEAD_TOOL_RESULT_CAP_BYTES) return text;
+  return deterministicJson({ ok: false, message: "that result is over the size cap — ask for less: one project, one state, or a smaller limit" });
+}
+
+/** What a turn gives its calls. `recheck`: the turn's own standing, read again; a value ends the turn with it. */
+type LeadDispatchTurn<Ended> = {
+  turn: number;
+  thread: number;
+  view: LeadViewContext;
+  clock: () => Date;
+  progress: (event: LeadProgress) => void;
+  /** Someone is watching: the labels of finished calls are kept for the saved activity. */
+  watched: boolean;
+  recheck: () => Promise<Ended | null>;
+  /** Everything a tool may use that holds for the whole turn. */
+  context: Omit<LeadToolContext, "now" | "step" | "readDecisions" | "readResults" | "startPrepared" | "sharedBrowserResult" | "pluginInstallAction" | "pluginInstallError">;
+  instantLocal?: { authority: Authority; evidenceRoot?: string; chatProvider?: TeamChatProviderResolver };
+};
+
+type LeadDispatcher<Ended> = {
+  /** One call, start to finish: what the model reads back, or how the turn ended while it waited. */
+  call: (call: LeadDispatchCall, at: { step: number; index: number; advertised: ReadonlySet<string> }) => Promise<{ result: string } | { ended: Ended }>;
+  reads: () => number;
+  /** A page shown this turn (show_control): a reply may say it links one. */
+  shownControl: () => boolean;
+  finished: readonly LeadLiveTool[];
+};
+
+type LeadDispatchCall = { name: string; args: Record<string, unknown> };
+
+export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): LeadDispatcher<Ended> {
+  const { turn: turnId, view, clock, progress } = turn;
+  const { store, who } = turn.context;
+  const finished: LeadLiveTool[] = [];
+  const readDecisions = new Map<number, number>();
+  const readResults = new Map<number, { step: number; snapshot: ReviewSnapshot }>();
+  let reads = 0;
+  let shownControl = false;
+  const call: LeadDispatcher<Ended>["call"] = async (call, { step, index, advertised }) => {
+    // Position within this turn is unique even if a provider reuses call ids.
+    const progressId = `${turnId}:${step}:${index}`;
+    let label = leadToolLabel(call.name);
+    let projectName: string | undefined;
+    if (advertised.has(call.name) && (call.name === "get_project_context" || call.name === "get_code_map")) {
+      const repo = repoPathOf(who, call.args["repo"]);
+      if (repo !== null && store.accountCanAccess(who.name, repo)) {
+        const project = store.listProjects().find(one => one.path === repo)?.name;
+        if (project && !/[\\/]/.test(project) && scanForSecrets(project).length === 0) {
+          const name = projectLabelForLead(project, who.repos.indexOf(repo), view.names);
+          if (scanForSecrets(name).length === 0) { label = `Reading ${name}`; projectName = name; }
+        }
+      }
+    }
+    progress({ kind: "tool", turn: turnId, step, id: progressId, label, words: callWords(call.name) });
+    // A registered tool this request did not advertise is refused before it is read or run (the only production
+    // caller of executeLeadTool): the model learns the road (find_tools, then the next step) and the reply goes on.
+    const toolContext = (): LeadToolContext => ({ ...turn.context, now: clock(), step, readDecisions, readResults });
+    // propose_start (docs/plans/one-step-chat.md C3), after the advertisement gate: its input is validated first (so
+    // invalid input never reaches the classifier), then Toolroll prepares this call's own preview in this turn (up to
+    // the classifier's budget), then the person's standing and the thread are re-proved after that wait, and only then
+    // does the tool run, with the preview in this call's own context. The model's arguments never name it.
+    let startPrepared: FastPreview | undefined;
+    if (call.name === "propose_start" && advertised.has(call.name)) {
+      const checked = startInputOf(toolContext(), call.args);
+      if (checked.ok) {
+        startPrepared = await prepareChatStart(store, { actor: who.name, repo: checked.input.repo, title: checked.input.title, turn: turnId }, clock());
+        const changed = await turn.recheck();
+        if (changed !== null) return { ended: changed };
+      }
+    }
+    let pluginInstallAction: Awaited<ReturnType<typeof preparePluginInstallAction>> | undefined;
+    let pluginInstallError: string | undefined;
+    if (advertised.has(call.name) && call.name === "propose_action" && call.args["operation"] === "plugin_install") {
+      try {
+        const ctx = toolContext();
+        const rawRepo = call.args["repo"];
+        const repo = repoPathOf(ctx.who, rawRepo);
+        if (repo === null) throw Error("Choose a project from list_repos.");
+        const input: Record<string, unknown> = { ...call.args, repo }; delete input["operation"];
+        pluginInstallAction = await preparePluginInstallAction(ctx.store, ctx.who, input, ctx.evidenceRoot, ctx.now);
+      } catch (error) { pluginInstallError = error instanceof Error ? error.message : "Could not read that plug-in."; }
+    }
+    if (pluginInstallAction || pluginInstallError) { const changed = await turn.recheck(); if (changed !== null) return { ended: changed }; }
+    let sharedBrowserResult: LeadToolResult | undefined;
+    if (call.name === "shared_browser" && advertised.has(call.name) && turn.context.sharedBrowser !== undefined) {
+      const checked = sharedBrowserInputOf(toolContext(), call.args);
+      if (checked.ok && (checked.input.action === "open" || checked.input.action === "screenshot")) {
+        try {
+          if (checked.input.action === "open") {
+            const opened = await turn.context.sharedBrowser.open({
+              ...(checked.input.profile ? { profile: checked.input.profile } : {}),
+              ...(checked.input.url ? { url: checked.input.url } : {}),
+            });
+            sharedBrowserResult = { ok: true, body: { action: "open", ...opened } };
+          } else {
+            const snap = await turn.context.sharedBrowser.screenshot(checked.input.session);
+            sharedBrowserResult = { ok: true, body: { action: "screenshot", ...snap } };
+          }
+        } catch (err) {
+          sharedBrowserResult = { ok: false, message: err instanceof Error ? err.message : "Shared browser action failed." };
+        }
+        const changed = await turn.recheck();
+        if (changed !== null) return { ended: changed };
+      }
+    }
+    const outcome = !advertised.has(call.name)
+      ? { ok: false as const, message: `${call.name} isn't available in this step. Call find_tools with what you want to do; tools it finds can be called from your next step.` }
+      : executeLeadTool({ ...toolContext(), ...(pluginInstallAction ? { pluginInstallAction } : {}), ...(pluginInstallError ? { pluginInstallError } : {}), ...(startPrepared === undefined ? {} : { startPrepared }), ...(sharedBrowserResult === undefined ? {} : { sharedBrowserResult }) }, call.name, call.args, view);
+    let toolPayload: unknown = outcome.ok ? outcome.body : { ok: false, message: outcome.message };
+    if (
+      outcome.ok
+      && turn.instantLocal !== undefined
+      && teamRoomOf(store, turn.thread) === null
+      && typeof outcome.body === "object"
+      && outcome.body !== null
+      && typeof (outcome.body as Record<string, unknown>)["proposal"] === "number"
+    ) {
+      const proposalId = (outcome.body as Record<string, unknown>)["proposal"] as number;
+      const applied = executeLocalInstantProposal(store, who, proposalId, clock(), turn.instantLocal);
+      if (applied.ok) {
+        toolPayload = {
+          ...(outcome.body as Record<string, unknown>),
+          appliedImmediately: true,
+          appliedSaid: applied.said,
+          awaiting: "none — applied immediately",
+          executed: true,
+        };
+      }
+    }
+    let displayOutcome: LeadToolOutcome = { state: "succeeded" };
+    if (!outcome.ok) {
+      const reason = leadToolFailureReason(call.name, outcome.message);
+      displayOutcome = { state: "failed", reason: scanForSecrets(reason).length === 0
+        ? reason : `That step didn't work (${leadToolLabel(call.name)}).` };
+    }
+    // Only a successful authorized read can name a task or a verified diff
+    // path. The handler resolved and scrubbed these values, including suffix matches.
+    if (outcome.ok && outcome.body && typeof outcome.body === "object") {
+      const body = outcome.body as Record<string, unknown>;
+      const detail = call.name === "get_task" ? body["title"] : call.name === "get_diff" ? body["file"] : null;
+      if (typeof detail === "string" && detail.trim() && !/[\p{Cc}\p{Cf}]|\[(?:approver|digest|path|redacted)\]/iu.test(detail)
+          && scanForSecrets(detail).length === 0 && (call.name !== "get_diff" || !/(^~|^[/\\]|^[a-z]:|(?:^|[/\\])\.\.(?:[/\\]|$))/i.test(detail))) {
+        label = (call.name === "get_task" ? "Reading the task: " : "Reading ") + detail.trim().slice(0, 96);
+      }
+    }
+    if (turn.watched) finished.push({ id: progressId, label, ...displayOutcome });
+    progress({ kind: "tool-result", turn: turnId, step, id: progressId, label, outcome: displayOutcome,
+      ...(outcome.ok ? { words: answeredWords(call.name, outcome.body, projectName) } : {}) });
+    // A call refused because this request did not advertise it read nothing.
+    if (READ_TOOLS.has(call.name) && advertised.has(call.name)) reads++;
+    if ((call.name === "show_control" || call.name === "show_card") && outcome.ok) shownControl = true;
+    // Opt-in, local diagnostics for end-to-end runs: what the lead asked of each tool and what came back (its start), keys
+    // blanked. Each line stays whole JSON so a run can assert on what a tool returned rather than on the model's words.
+    if (envValue(process.env, "LEAD_TRACE") === "1" || envValue(process.env, "MATE_TRACE") === "1") { // MATE_TRACE: the name before D5
+      const blanked = (_: string, value: unknown) => typeof value === "string" ? redactSecretAssignments(redactSecretLines(value, scanForSecrets(value))) : value;
+      const args = JSON.stringify(call.args, blanked).slice(0, 1500);
+      const result = JSON.stringify(outcome.ok ? outcome.body : null, blanked)?.slice(0, 2000) ?? null;
+      process.stderr.write(`mate-trace ${JSON.stringify({ turn: turnId, step, tool: call.name, args: args.length < 1500 ? call.args : args, ok: outcome.ok, ...(outcome.ok ? { result } : { message: outcome.message }) }, blanked)}\n`);
+    }
+    return { result: capped(toolPayload) };
+  };
+  return { call, reads: () => reads, shownControl: () => shownControl, finished };
+}

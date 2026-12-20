@@ -36,6 +36,7 @@ import { PROPOSAL_WAIT_REASON, proposalActGate } from "../lead-doors.js";
 import type { LeadLiveStep } from "../lead-progress.js";
 import type { LeadQueueRow } from "../lead-queue.js";
 import type { LiveReply } from "../live-reply.js";
+import { shownWork, WAITING_FOR_ANSWER, type LeadWorkLog } from "../lead-work.js";
 import type { FailureExplanation } from "../needs-you.js";
 import { oneLineOf } from "../plain-words.js";
 import { replyPieces, shapeReply } from "../reply-shape.js";
@@ -126,6 +127,8 @@ export type LiveTurn = {
   stepAt?: number[];
   confirmed?: boolean[];
   reply?: LiveReply;
+  /** The rows every surface draws (lead-work.ts). */
+  work?: LeadWorkLog;
 };
 
 export type ChatEnablement =
@@ -762,7 +765,7 @@ export type LeadThreadRows = {
 
 function queuedStateBlock(row: LeadQueueRow, back: string | null): BrowserReplyBlock | null {
   if (row.status === "queued") {
-    const waiting = row.error?.startsWith("Waiting: ") === true ? row.error.slice("Waiting: ".length) : "Waiting for your earlier messages…";
+    const waiting = row.error?.startsWith("Waiting: ") === true ? row.error.slice("Waiting: ".length) : WAITING_FOR_ANSWER;
     return { kind: "queued", messageId: row.message, status: "queued", detail: waiting, removeAction: `/chat/queued/${row.message}/remove`, returnTo: back };
   }
   if (row.status === "running" && row.turnId === null) {
@@ -830,6 +833,7 @@ export function leadBrowserMessages(
       ...(message.updateTitle ? { updateTitle: message.updateTitle } : {}),
       ...(message.earlierUpdate ? { earlierUpdate: true } : {}),
       activity: message.activity, createdAt: message.createdAt,
+      ...shownWork(message.work, cards.length > 0 || message.role === "operator"),
       cards,
     };
   });

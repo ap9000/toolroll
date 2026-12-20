@@ -143,13 +143,15 @@ test("the composer is one object: the chip says All projects and the lead, and C
   expect(document.activeElement).toBe(plus);
 });
 
-test("yours on the right with Edit; the lead's with its name, code Copy, Copy and Retry; Retry asks the same question as a new message", async () => {
+test("yours on the right with Edit; the lead's as plain words under no header, code Copy, Copy and Retry; Retry asks the same question as a new message", async () => {
   const code = message(2, "assistant", "Run it", { blocks: [{ kind: "paragraph", lines: [[{ kind: "text", text: "Run it:" }]] }, { kind: "code", lang: "", code: "toolroll tasks --needs" }] });
   await mount(workspace({ conversation: conversation({ messages: [message(1, "operator", "What needs me?"), code] }) }));
   const yours = document.querySelector('[data-message-id="1"]')!;
   expect(yours.classList.contains("lc-you")).toBe(true);
   const lead = document.querySelector('[data-message-id="2"]')!;
-  expect(lead.querySelector(".lc-who")!.textContent).toContain("Ada");
+  expect(lead.getAttribute("aria-label")).toBe("Ada");
+  expect(lead.querySelector(".lc-who")).toBeNull();
+  expect(lead.querySelector(".lc-meta time")).not.toBeNull();
   // The server's code block gets its Copy beside it.
   expect(lead.querySelector(".lc-code [data-code-copy] + pre code")!.textContent).toBe("toolroll tasks --needs");
   expect(button("Copy Ada's answer", lead)).toBeDefined();
@@ -162,6 +164,33 @@ test("yours on the right with Edit; the lead's with its name, code Copy, Copy an
   await act(async () => button("Retry: ask the same question again", lead)!.click());
   await settle();
   expect(posts.map(one => [one.url, one.body.get("message")])).toEqual([["/chat", "What needs me?"]]);
+});
+
+test("the work behind a saved answer: its sentences and folded rows before the words, a failure in plain sight, no check marks", async () => {
+  const work = { v: 1 as const, ms: 14_200, parts: [
+    { kind: "say" as const, id: "s1", text: "I'll check the open tasks." },
+    { kind: "work" as const, id: "w1", summary: "Read 2 tasks", calls: [
+      { id: "a", label: "Read “Fix login”", found: "finished", state: "succeeded" as const }, { id: "b", label: "Read “Payouts”", state: "succeeded" as const },
+      { id: "c", label: "Had trouble reading a task", state: "failed" as const, reason: "It isn't available in your projects." }] },
+  ] };
+  await mount(workspace({ conversation: conversation({ messages: [message(1, "operator", "What's open?"), message(2, "assistant", "Two tasks.", { work, activity: "2 steps\nReading the task" })] }) }));
+  const lead = document.querySelector('[data-message-id="2"]')!;
+  expect([...lead.children].map(one => one.className.split(" ")[0])).toEqual(["lc-say", "lc-work", "lc-body", "lc-row", "lc-meta"]);
+  const fold = lead.querySelector<HTMLDetailsElement>(".lc-fold")!;
+  expect([fold.open, fold.querySelector("summary")!.textContent]).toEqual([false, "Read 2 tasks"]);
+  expect([...fold.querySelectorAll("li")].map(one => one.textContent)).toEqual(["Read “Fix login”finished", "Read “Payouts”"]);
+  expect(lead.querySelector("[data-work-failed]")!.closest("details")).toBeNull();
+  expect(lead.querySelector("[data-work-failed]")!.textContent).toBe("Had trouble reading a task. It isn't available in your projects.");
+  expect(lead.querySelector("[data-worked]")!.textContent).toBe("Worked for 14s");
+  expect(lead.querySelector('[data-role="status.done"], .so-live-steps, .lc-activity')).toBeNull();
+});
+
+test("a routine update is one line; its words open under it", async () => {
+  await mount(workspace({ conversation: conversation({ messages: [message(1, "assistant", "Fix one — cancelled", { automatic: true, work: { v: 1, ms: 0, parts: [], fold: "1 task cancelled" } })] }) }));
+  const line = document.querySelector("[data-routine-update]")!;
+  expect(line.querySelector(".lc-row-label")!.textContent).toBe("1 task cancelled");
+  expect(line.querySelector("details")!.open).toBe(false);
+  expect(line.querySelector(".lc-fold-body")!.textContent).toContain("Fix one — cancelled");
 });
 
 test("Retry never sends over words still being written: it says so in place and nothing goes", async () => {
@@ -192,16 +221,20 @@ test("what the lead proposed: slim rows with kit chips; one waiting on you opens
   expect(document.querySelector("[data-sonner-toast]")).toBeNull();
 });
 
-test("while the lead answers: Thinking…, Stop posts the conversation's own stop door, and words typed meanwhile queue", async () => {
+test("while the lead answers: one live row at once, Stop and Send side by side, Stop posts the conversation's own stop door, and words typed meanwhile queue", async () => {
   await mount(workspace({ conversation: conversation({ pendingTurnId: 42, messages: [message(1, "operator", "What is blocking settlement?")] }) }));
-  expect(document.querySelector("[data-live-reply] .lc-thinking")!.textContent).toBe("Thinking…");
+  expect(document.querySelectorAll("[data-live-row]")).toHaveLength(1);
+  expect(document.querySelector("[data-live-status]")!.textContent).toBe("Thinking");
+  expect(document.querySelector("[data-live-row] .lc-row-time")!.textContent).toBe("0s");
   const box = document.querySelector(".k-composer")!;
   expect(box.classList.contains("working")).toBe(true);
   await act(async () => document.querySelector<HTMLButtonElement>(".k-stop")!.click());
   await settle();
   expect(posts.map(one => [one.url, one.body.get("turn"), one.body.get("csrf")])).toEqual([["/chat/mate/stop", "42", "csrf"]]);
   await type("And the refunds?");
-  expect(box.classList.contains("working")).toBe(false);
+  // Stop stays beside Send while a message is written: neither hides the other.
+  expect(box.classList.contains("working")).toBe(true);
+  expect(document.querySelector(".k-stop")).not.toBeNull();
   expect(document.querySelector('[data-workspace-composer] button[type="submit"]')!.getAttribute("aria-label")).toBe("Queue message");
 });
 

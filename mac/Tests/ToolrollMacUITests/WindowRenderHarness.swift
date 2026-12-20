@@ -55,6 +55,38 @@ func renderWindowsForReview() async throws {
         ("home", CGSize(width: 1000, height: 820), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("lead", CGSize(width: 1000, height: 820), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, { $0.openLeadCanvas() }),
         ("lead-past", CGSize(width: 1000, height: 640), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, { s in s.openLeadCanvas(); s.pastLeadChat = DemoFixtures.pastLeadChat }),
+        ("lead-working", CGSize(width: 1000, height: 820), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, {
+            LeadWorkFixtures.open($0, [LeadWorkFixtures.question], live: LeadWorkFixtures.turn(now: "Reading “Fix checkout totals”"),
+                                  queued: [LeadQueuedMessage(id: 30, text: "Also check the failing billing test after that.", status: "queued", detail: "Waiting for this answer to finish")])
+            $0.workDraftText = "And when can we ship?"
+        }),
+        ("lead-writing", CGSize(width: 1000, height: 820), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, {
+            LeadWorkFixtures.open($0, [LeadWorkFixtures.question], live: LeadWorkFixtures.turn(
+                now: nil, parts: LeadWorkFixtures.checks + [.say(id: "s2", text: "")], text: "**Fix checkout totals** is the only thing waiting", seconds: 125))
+        }),
+        ("lead-finished", CGSize(width: 1000, height: 820), { AnyView(WorkHomeView(store: $0).background(ToolrollPalette.ground)) }, {
+            LeadWorkFixtures.open($0, [LeadWorkFixtures.question, LeadWorkFixtures.answer, LeadWorkFixtures.routine, LeadWorkFixtures.update])
+        }),
+        ("lead-narrow", CGSize(width: 340, height: 720), { AnyView(InspectorView(store: $0)) }, {
+            LeadWorkFixtures.open($0, [LeadWorkFixtures.question, LeadWorkFixtures.answer, LeadWorkFixtures.routine, LeadMessage(id: 20, role: "operator", text: "Can we ship it today?")],
+                                  live: LeadWorkFixtures.turn(now: "Reading “Retry failed payments after the bank turns a card down”", parts: [], seconds: 65),
+                                  queued: [LeadQueuedMessage(id: 30, text: "Also check the failing billing test after that.", status: "queued", detail: "Waiting for this answer to finish")])
+            $0.toggleInspector(tab: .lead)
+        }),
+        ("lead-overlay", CGSize(width: 560, height: 820), { AnyView(CardOverlayView(store: $0, controller: .shared).background(ToolrollPalette.ground)) }, {
+            LeadWorkFixtures.open($0, [LeadWorkFixtures.question], live: LeadWorkFixtures.turn(now: "Reading “Fix checkout totals”"))
+        }),
+        ("lead-rows", CGSize(width: 760, height: 640), { _ in
+            let memory = LeadThreadMemory()
+            memory.isOpen("after:10/w1").wrappedValue = true
+            memory.isOpen("12/fold").wrappedValue = true
+            return AnyView(VStack(alignment: .leading, spacing: 16) {
+                LeadMessageRow(message: LeadWorkFixtures.question, memory: memory, wide: true)
+                LeadMessageRow(message: LeadWorkFixtures.answer, memory: memory, answer: "after:10", wide: true)
+                LeadMessageRow(message: LeadWorkFixtures.routine, memory: memory, wide: true)
+                Spacer()
+            }.padding(20).background(ToolrollPalette.ground))
+        }, { _ in }),
         ("sidebar", CGSize(width: 300, height: 820), { AnyView(InboxSidebarView(store: $0).background(ToolrollPalette.ground)) }, { _ in }),
         ("settings-general", CGSize(width: 820, height: 600), { AnyView(WorkbenchSettings(store: $0)) }, { $0.settingsPane = .general }),
         ("settings-agents", CGSize(width: 820, height: 600), { AnyView(WorkbenchSettings(store: $0)) }, { $0.settingsPane = .agents }),

@@ -11,6 +11,7 @@ import { ActionCards, CHAT_COMMANDS } from "./chat-cards.js";
 import { returnSends } from "./return-sends.js";
 import { FirstRequest, FirstRun, withSuggestion } from "./first-run.js";
 import { ChatMark, LiveReplyBubble, useLiveReply } from "./live-reply.js";
+import { WorkFold, WorkParts, workTime } from "./lead-work.js";
 import { KButton, KComposer, KDisclose, KLinkButton, KOverlay, KPageHeader, useKMenu, type KComposerAttachment } from "./ui/kit/index.js";
 import { fullWhen, shortWhen } from "../when.js";
 import type { useWorkspace } from "./app.js";
@@ -118,16 +119,23 @@ function LeadMessage({ message, workspace, onChanged, took, retry, readOnly = tr
   const [retryError, setRetryError] = useState<string | null>(null);
   const name = workspace.leadName ?? "Toolroll";
   const reply = <article className={arrived ? "lc-msg lc-lead lc-new" : "lc-msg lc-lead"} data-message-id={message.id} aria-label={name}>
-    <header className="lc-who"><ChatMark /><b>{message.updateTitle ?? (message.automatic ? "Automatic update" : name)}</b><When at={message.createdAt} /></header>
-    {message.activity && <div className="lc-activity" data-activity><span>{took === null ? "Worked" : `Worked ${took}`}</span>
+    {message.automatic && <header className="lc-who"><ChatMark /><b>{message.updateTitle ?? "Automatic update"}</b><When at={message.createdAt} /></header>}
+    {message.work && <WorkParts parts={message.work.parts} />}
+    {!message.work && message.activity && <div className="lc-activity" data-activity><span>{took === null ? "Worked" : `Worked ${took}`}</span>
       <KDisclose summary="Details"><span className="lc-activity-counts">{message.activity.replace(/ · \d+% cached\b/, "").split("\n").map((line, index) => <span key={index} className="block break-words">{line}</span>)}</span></KDisclose></div>}
     <div className="lc-body"><ReplyBlocks blocks={message.blocks} wrapCopy /></div>
     {message.cards.length > 0 && <ActionCards look="row" cards={message.cards} csrf={workspace.csrf} onChanged={onChanged} readOnly={readOnly} />}
-    {!readOnly && <div className="lc-meta">
-      <FaceButton label="Copy" ariaLabel={`Copy ${name}'s answer`} act={async () => (await copyText(message.text)) ? "Copied" : "Couldn't copy"} />
-      {retry && <FaceButton label="Retry" ariaLabel="Retry: ask the same question again" act={async () => { const said = await retry(); setRetryError(said); return said === null ? "Sent" : null; }} />}
+    {message.work && message.work.parts.length > 0 && <p className="lc-row lc-took" data-worked>Worked for {workTime(message.work.ms)}</p>}
+    {(!readOnly || !message.automatic) && <div className="lc-meta">
+      {!message.automatic && <When at={message.createdAt} />}
+      {!readOnly && <><FaceButton label="Copy" ariaLabel={`Copy ${name}'s answer`} act={async () => (await copyText(message.text)) ? "Copied" : "Couldn't copy"} />
+      {retry && <FaceButton label="Retry" ariaLabel="Retry: ask the same question again" act={async () => { const said = await retry(); setRetryError(said); return said === null ? "Sent" : null; }} />}</>}
     </div>}
     {retryError !== null && <p className="lc-said k-err" role="alert">{retryError}</p>}
+  </article>;
+  // A routine update is one line; its words open under it.
+  if (message.work?.fold) return <article className={arrived ? "lc-msg lc-lead lc-new" : "lc-msg lc-lead"} data-message-id={message.id} data-routine-update aria-label="Automatic update">
+    <WorkFold label={message.work.fold} after={<When at={message.createdAt} />}><ReplyBlocks blocks={message.blocks} /></WorkFold>
   </article>;
   return message.earlierUpdate ? <KDisclose summary="Earlier updates">{reply}</KDisclose> : reply;
 }
@@ -451,6 +459,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   const byId = new Map(chat.messages.map(message => [message.id, message] as const));
   // The messages the page opened with: only ones arriving later fade in.
   const opened = useRef<ReadonlySet<number>>(new Set(chat.messages.map(message => message.id)));
+  const sentHere = chat.messages.filter(message => message.role === "operator" && !opened.current.has(message.id)).at(-1);
   const empty = chat.messages.length === 0 && previous.length === 0;
   const projectName = chat.project ? workspace.projects.find(one => one.path === chat.project)?.name ?? chat.project.split("/").filter(Boolean).at(-1) ?? chat.project : null;
   // New conversation (/chat/mate/new): this place's conversation moves to Earlier with its words kept. An earlier
@@ -483,7 +492,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
           <KButton type="submit" variant="ghost" sm lead="plus" label="New conversation" disabled={busy} title={busy ? "Wait for the reply to finish, or stop it, first" : undefined} /></PostForm>)}
       {workspace.canConfigureLead && !chat.blocked && <KLinkButton variant="ghost" sm href="/settings/lead" label="Chat settings" />}
     </>} />}
-    <Conversation className="so-conversation lc-scroll" contentClassName="lc-thread">
+    <Conversation className="so-conversation lc-scroll" contentClassName="lc-thread" turnAt={sentHere === undefined ? null : `[data-message-id="${sentHere.id}"]`}>
       {!dock && workspace.firstRun && <FirstRun firstRun={workspace.firstRun} />}
       {/* The landing's Home lives in the Work panel; other conversations keep their brief here. */}
       {!dock && workspace.catchUp != null && <CatchUpBrief catchUp={workspace.catchUp} />}
@@ -555,7 +564,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
           placeholder={dock?.placeholder ?? "Message…"} value={draft.text}
           onChange={value => { setCommandsClosed(false); edit(value); }} onSend={() => form.current?.requestSubmit()} submit
           sendDisabled={sendBlocked} sendLabel={busy ? "Queue message" : "Send message"}
-          working={busy && draft.text.trim() === "" && readyAttachments.length === 0} onStop={() => { void stop(); }} stopLabel={stopping === "busy" ? "Stopping…" : "Stop"}
+          working={busy} onStop={() => { void stop(); }} stopLabel={stopping === "busy" ? "Stopping…" : "Stop"}
           attach={file => attachFile(file)} onLongPaste={handleLongPaste} accept={ATTACHMENT_ACCEPT} attachments={attachmentChips} onRemoveAttachment={removeAttachment}
           {...(!dock && !chat.taskId ? { project: { current: projectName ?? ALL_PROJECTS, sub: leadName, items: [ALL_PROJECTS, ...workspace.projects.map(one => one.name)] }, onProject: (name: string) => {
             if (name === ALL_PROJECTS) { if (chat.project) window.location.assign("/chat"); return; }

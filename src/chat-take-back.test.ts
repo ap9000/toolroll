@@ -16,7 +16,7 @@ import { credentialKeyOf } from "./converse.js";
 import { verifyApproverStanding } from "./principal.js";
 import { addApprover } from "./scope.js";
 import { createDecisionServer } from "./serve.js";
-import { openStore, type Store } from "./store.js";
+import { LEAD_STOPPED_NOTICE, openStore, type Store } from "./store.js";
 
 const T0 = new Date("2026-12-01T12:00:00.000Z");
 
@@ -51,6 +51,23 @@ describe("chat-take-back unit rules", () => {
   afterEach(() => {
     store.close();
     rmSync(dir, { recursive: true, force: true });
+  });
+
+  test("Stop keeps the work already shown, with a short notice; a revocation or a Stop before any work keeps nothing", () => {
+    const shown = JSON.stringify({ v: 1, ms: 900, parts: [{ kind: "say", id: "s1", text: "I'll check the payout task." }] });
+    const ended = (reason: string, work: string | null) => {
+      const turn = store.openLeadTurn({ approver: "alex", session: sessionId, thread: threadId, credentialKey: "cred-1", provider: "anthropic-api",
+        reservedMicrousd: 500, dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, deadlineMs: 60_000 }, T0);
+      if (!turn.ok) throw new Error("turn open failed");
+      store.handle.prepare("UPDATE mate_turn SET work = ? WHERE id = ?").run(work, turn.id);
+      expect(store.failLiveLeadTurnsFor("alex", reason, T0, true, turn.id)).toBe(1);
+      expect(store.handle.prepare("SELECT work FROM mate_turn WHERE id = ?").get(turn.id)).toEqual({ work: null });
+      return store.listLeadMessages(threadId, 20).filter(one => one.turn === turn.id);
+    };
+    expect(ended("revoked", shown)).toEqual([]);
+    expect(ended("stopped", null)).toEqual([]);
+    expect(ended("stopped", JSON.stringify({ v: 1, ms: 5, parts: [] }))).toEqual([]);
+    expect(ended("stopped", shown)).toMatchObject([{ role: "assistant", text: LEAD_STOPPED_NOTICE, work: shown }]);
   });
 
   test("takes back newest operator message within 60s, stops active turn, removes partial reply, and restores attachments", () => {
@@ -93,11 +110,13 @@ describe("chat-take-back unit rules", () => {
     store.handle.prepare("INSERT INTO thread_aside (thread_key, account, text, reply_to_key, origin, created_at) VALUES (?, 'alex', 'between us', ?, 'console', ?)").run(key, `lm:${newestMsgId}`, at);
     store.handle.prepare("INSERT INTO thread_pin (thread_key, pin_kind, lead, message_key, text, created_at, refreshed_at) VALUES (?, 'status', NULL, ?, 'Working', ?, ?)").run(key, `lm:${newestMsgId}`, at, at);
 
+    store.handle.prepare("UPDATE mate_turn SET work = '{}' WHERE id = ?").run(opened.id);
     const res = takeBackLeadMessage(store, { approver: "alex", threadId, messageId: newestMsgId, now: T0 });
     expect(res.ok).toBe(true);
     if (!res.ok) return;
 
     expect(res.messageId).toBe(newestMsgId);
+    expect(store.handle.prepare("SELECT work FROM mate_turn WHERE id = ?").get(opened.id)).toEqual({ work: null });
     expect(res.stoppedTurnId).toBe(opened.id);
     expect(res.restoredText).toBe("Actually wait, fix the retry policy");
     expect(res.attachmentIds).toEqual([saved.id]);

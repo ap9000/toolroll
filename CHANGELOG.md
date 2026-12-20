@@ -6,6 +6,23 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## Unreleased
 
+## 0.9.206 — 2026-12-19
+
+Your Lead says what it's checking, on the web and the Mac app. The iPhone app follows in its own update.
+
+### Changed
+- Lead chat shows one live row that names what it's reading and how long it has taken. Finished work folds into one
+  sentence you can open, and a step that failed stays in plain sight. The list of checkmarks is gone.
+- Your message moves to the top when you send it, and the answer grows below it. Scroll up and it stops following.
+- Stop and Send sit side by side while the Lead works. Stop keeps the steps already shown.
+- Routine updates, such as tasks that finished or were cancelled, share one folded line. Approvals and questions still
+  stand on their own.
+- The Lead starts each answer about two seconds sooner when you have many projects.
+
+### Fixed
+- The Lead knows about up to 48 of your projects. Before, it was told about the first eight and could say another one
+  didn't exist.
+
 ## 0.9.205 — 2026-12-18
 
 Your iPhone no longer gives up on an approval.

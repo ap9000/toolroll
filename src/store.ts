@@ -55,6 +55,7 @@ import { readStamps, stampDigest, stampRefusal, type CheckStamp, type StampReadi
 import { LEAD_FAILURE_DETAILS, LEAD_ROUTES, type LeadFailureDetail, type LeadRoute } from "./lead-latency-schema.js";
 import { V231_LEDGER_RUN_INDEX_DDL, V190_DROPPED_INDEXES, V190_INDEXES, V190_STEPS } from "./query-index-schema.js";
 import { adoptLeadThreadSummary, leadThreadSummaryShapeProblem, V232_STEPS } from "./lead-thread-summary-schema.js";
+import { adoptLeadWork, leadWorkShapeProblem, V234_STEPS } from "./lead-work-schema.js";
 import { adoptWebLoginPasskeys, V233_STEPS, webLoginPasskeyShapeProblem } from "./web-login-passkey-schema.js";
 import { V177_SCHEMA, V177_OBJECTS, WORKSPACE_ID_PATTERN, RECOVERY_GENERATION_PATTERN, type WorkspaceIdentity } from "./workspace-identity-schema.js";
 import { adoptChatAttachments, adoptCompanionPushTokens, adoptPhoneVia, chatAttachmentShapeProblem, companionChatShapeProblem, companionPasskeyShapeProblem, companionPushTokensShapeProblem, companionShapeProblem, phoneViaShapeProblem, V191_STEPS, V192_STEPS, V194_STEPS } from "./companion/schema.js";
@@ -242,6 +243,9 @@ export function leadTimeoutNotice(keptProposals: boolean): string {
   return "The reply took too long and was stopped. " + (keptProposals ? "Review the proposals below." : "Send your message again.");
 }
 
+/** What stands in the thread for an answer its person stopped after it had shown some work. */
+export const LEAD_STOPPED_NOTICE = "You stopped this answer.";
+
 /** Whether a turn's proposals stand: it answered, or it stopped at its deadline after its completed tool calls proposed them. */
 export function leadTurnKeepsProposals(turn: { state: string; failureReason: string | null } | null): boolean {
   return turn !== null && (turn.state === "answered" || turn.state === "failed" && (turn.failureReason === "timeout" || turn.failureReason === "crashed"));
@@ -317,7 +321,7 @@ export type CheckProgress = CheckProgressSnapshot & { run: number; updatedAt: st
 const REGISTERED_AT_FILING = "again, as it was filed";
 /** A ledger entry with its seal (v103); null until the next pass seals it. */
 export type SealedLedgerEntry = LedgerEntry & { seal: { prev: string; hash: string } | null };
-export const SCHEMA_VERSION = 233;
+export const SCHEMA_VERSION = 234;
 export const V230_STEPS = Object.freeze(["agent-now"] as const);
 export const V231_STEPS = Object.freeze(["ledger-run-index"] as const);
 
@@ -344,10 +348,10 @@ export const MIN_COMPAT_SCHEMA_VERSION = 190;
 const LIMIT_SAMPLE_SAME_MS = 5 * 60_000;
 const LIMIT_SAMPLE_KEEP_MS = 90 * 86_400_000;
 const LEDGER_WALK_MS = 10 * 60_000;
-export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233]);
+export const UPDATE_SAFE_MIGRATIONS: readonly number[] = Object.freeze([191, 192, 193, 194, 195, 196, 197, 198, 199, 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216, 217, 218, 219, 220, 221, 222, 223, 224, 225, 226, 227, 228, 229, 230, 231, 232, 233, 234]);
 /** v201, v202, v204, v207, v208, v211 and v222 are claimed by other open branches (scripts/schema-claims.mjs); this build has no step for them. */
-export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V218_STEPS, V219_STEPS, V220_STEPS, V221_STEPS, V223_STEPS, V224_STEPS, V225_STEPS, V226_STEPS, V227_STEPS, V228_STEPS, V229_STEPS, V232_STEPS, V233_STEPS };
-export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number] | (typeof V218_STEPS)[number] | (typeof V219_STEPS)[number] | (typeof V220_STEPS)[number] | (typeof V221_STEPS)[number] | (typeof V223_STEPS)[number] | (typeof V224_STEPS)[number] | (typeof V225_STEPS)[number] | (typeof V226_STEPS)[number] | (typeof V227_STEPS)[number] | (typeof V228_STEPS)[number] | (typeof V229_STEPS)[number] | (typeof V230_STEPS)[number] | (typeof V231_STEPS)[number] | (typeof V232_STEPS)[number] | (typeof V233_STEPS)[number];
+export { V190_STEPS, V191_STEPS, V192_STEPS, V193_STEPS, V194_STEPS, V195_STEPS, V196_STEPS, V197_STEPS, V198_STEPS, V199_STEPS, V200_STEPS, V203_STEPS, V205_STEPS, V206_STEPS, V209_STEPS, V210_STEPS, V212_STEPS, V213_STEPS, V214_STEPS, V215_STEPS, V216_STEPS, V217_STEPS, V218_STEPS, V219_STEPS, V220_STEPS, V221_STEPS, V223_STEPS, V224_STEPS, V225_STEPS, V226_STEPS, V227_STEPS, V228_STEPS, V229_STEPS, V232_STEPS, V233_STEPS, V234_STEPS };
+export type MigrationStep = "epoch" | (typeof V191_STEPS)[number] | (typeof V192_STEPS)[number] | (typeof V193_STEPS)[number] | (typeof V194_STEPS)[number] | (typeof V195_STEPS)[number] | (typeof V196_STEPS)[number] | (typeof V197_STEPS)[number] | (typeof V198_STEPS)[number] | (typeof V199_STEPS)[number] | (typeof V200_STEPS)[number] | (typeof V203_STEPS)[number] | (typeof V205_STEPS)[number] | (typeof V206_STEPS)[number] | (typeof V209_STEPS)[number] | (typeof V210_STEPS)[number] | (typeof V212_STEPS)[number] | (typeof V213_STEPS)[number] | (typeof V214_STEPS)[number] | (typeof V215_STEPS)[number] | (typeof V216_STEPS)[number] | (typeof V217_STEPS)[number] | (typeof V218_STEPS)[number] | (typeof V219_STEPS)[number] | (typeof V220_STEPS)[number] | (typeof V221_STEPS)[number] | (typeof V223_STEPS)[number] | (typeof V224_STEPS)[number] | (typeof V225_STEPS)[number] | (typeof V226_STEPS)[number] | (typeof V227_STEPS)[number] | (typeof V228_STEPS)[number] | (typeof V229_STEPS)[number] | (typeof V230_STEPS)[number] | (typeof V231_STEPS)[number] | (typeof V232_STEPS)[number] | (typeof V233_STEPS)[number] | (typeof V234_STEPS)[number];
 
 /** The tables learning-loops architecture pins (test/attacks/learning-loops-architecture.test.ts) and project delete clears. */
 export const V149_TABLES = Object.freeze(["check_result", "check_fact", "local_observation", "ci_flaky_observation", "ci_pairing_rejected", "learning_watch",
@@ -586,13 +590,16 @@ export type LeadThreadSummary = LeadThread & { lastMessageAt: string | null; las
 
 export type LeadMessage = { id: number; thread: number; turn: number | null; role: "operator" | "assistant"; text: string; activity: string | null; createdAt: string;
   /** v128: still waiting for its turn (a queued message); absent when admitted or never queued. */
-  pending?: true };
+  pending?: true;
+  /** v234: the work behind this answer (lead-work.ts), as saved; absent on older messages. */
+  work?: string };
 
 /** A lead_message row as a LeadMessage. */
 function readLeadMessageRow(row: Record<string, unknown>): LeadMessage {
   return {
            id: Number(row["id"]), thread: Number(row["thread"]), turn: optNum(row["turn"]), role: String(row["role"]) as LeadMessage["role"], text: String(row["text"]),
            activity: optStr(row["activity"]), createdAt: String(row["created_at"]), ...(Number(row["pending"] ?? 0) === 1 ? { pending: true as const } : {}),
+           ...(typeof row["work"] === "string" ? { work: row["work"] } : {}),
          };
 }
 
@@ -1760,7 +1767,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   const proposalDdl = dbOne(db, "SELECT sql FROM sqlite_master WHERE type='table' AND name='lead_proposal'")?.["sql"];
   if (typeof proposalDdl !== "string" || canonicalDdl(proposalDdl) !== canonicalDdl(LEAD_PROPOSAL_DDL("lead_proposal"))) throw new Error(`${file}: shared action history has an unknown shape; refusing to recreate it`);
   if (read === SCHEMA_VERSION) {
-    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db) ?? passkeyUpdateVerbShapeProblem(db) ?? passkeyFlowVerbShapeProblem(db) ?? waitUntilLandedShapeProblem(db) ?? dispatchSkipShapeProblem(db) ?? projectReviewCheckShapeProblem(db) ?? grokCredentialShapeProblem(db) ?? moveToRoadmapShapeProblem(db) ?? planCommitteeShapeProblem(db) ?? libraryShapeProblem(db) ?? appearanceShapeProblem(db) ?? computerUseShapeProblem(db) ?? chatTimelineShapeProblem(db) ?? listPreferenceShapeProblem(db) ?? terminalShapeProblem(db) ?? agentNowShapeProblem(db) ?? ledgerRunIndexProblem(db) ?? leadThreadSummaryShapeProblem(db) ?? webLoginPasskeyShapeProblem(db);
+    const missing = companionShapeProblem(db) ?? companionPasskeyShapeProblem(db) ?? companionChatShapeProblem(db) ?? queryIndexShapeProblem(db) ?? chatAttachmentShapeProblem(db) ?? phoneViaShapeProblem(db) ?? phoneApprovalsShapeProblem(db) ?? companionPushTokensShapeProblem(db) ?? everyAgentShapeProblem(db) ?? directChatSpendShapeProblem(db) ?? pluginBundlesShapeProblem(db) ?? acpCheckRepoShapeProblem(db) ?? fastOwnerShapeProblem(db) ?? limitSampleShapeProblem(db) ?? runHostShapeProblem(db) ?? engineBaseShapeProblem(db) ?? engineTriggersShapeProblem(db) ?? taskAgentsShapeProblem(db) ?? leadStepShapeProblem(db) ?? reviewLoopV1ShapeProblem(db) ?? roadmapShapeProblem(db) ?? storagePolicyShapeProblem(db) ?? passkeyUpdateVerbShapeProblem(db) ?? passkeyFlowVerbShapeProblem(db) ?? waitUntilLandedShapeProblem(db) ?? dispatchSkipShapeProblem(db) ?? projectReviewCheckShapeProblem(db) ?? grokCredentialShapeProblem(db) ?? moveToRoadmapShapeProblem(db) ?? planCommitteeShapeProblem(db) ?? libraryShapeProblem(db) ?? appearanceShapeProblem(db) ?? computerUseShapeProblem(db) ?? chatTimelineShapeProblem(db) ?? listPreferenceShapeProblem(db) ?? terminalShapeProblem(db) ?? agentNowShapeProblem(db) ?? ledgerRunIndexProblem(db) ?? leadThreadSummaryShapeProblem(db) ?? webLoginPasskeyShapeProblem(db) ?? leadWorkShapeProblem(db);
     if (missing !== null) throw new Error(`${file}: refusing to open — ${missing}, though the schema says v${SCHEMA_VERSION}`);
     db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
     removeImportedPiSidecar(db, file);
@@ -1833,6 +1840,7 @@ function initializeStore(db: Database, file: string, options: OpenOptions = {}):
   runStep("ledger-run-index", db => { if (!dbExists(db, "SELECT 1 FROM sqlite_master WHERE name = 'action_ledger_run'")) db.exec(V231_LEDGER_RUN_INDEX_DDL); }, ledgerRunIndexProblem);
   runStep("lead-thread-summary", adoptLeadThreadSummary, leadThreadSummaryShapeProblem);
   runStep("web-login-passkeys", adoptWebLoginPasskeys, webLoginPasskeyShapeProblem);
+  runStep("lead-work", adoptLeadWork, leadWorkShapeProblem);
   reclaimDatabase(db, "migration");
   const expectedMarker = read < 0 ? read : -read;
   if (Number(dbRun(db, "UPDATE schema_version SET version = ? WHERE version = ?", SCHEMA_VERSION, expectedMarker).changes) !== 1) {
@@ -13718,7 +13726,7 @@ export class Store {
 
   /** `pending`: a queued message (personal or team) that waits for its turn — out of the model's history until the
    * admission that binds it clears the flag in the same statement (v128). */
-  appendLeadMessage(message: { thread: number; turn: number | null; role: "operator" | "assistant"; text: string; activity?: string | null; pending?: boolean }, now: Date): number {
+  appendLeadMessage(message: { thread: number; turn: number | null; role: "operator" | "assistant"; text: string; activity?: string | null; pending?: boolean; work?: string | null }, now: Date): number {
     // Freeze the unread relationship when the answer arrives. Reading the
     // combined update later must not expand all its predecessors again.
     let activity = message.activity;
@@ -13740,7 +13748,7 @@ export class Store {
         activity = activity.replace(/^([^\n]+)/, `$1\nearlier=${link}`);
       }
     }
-    const inserted = this.runSql("INSERT INTO lead_message (thread, turn, role, text, activity, created_at, pending) VALUES (?, ?, ?, ?, ?, ?, ?)", message.thread, message.turn, message.role, message.text, activity ?? null, now.toISOString(), message.pending === true ? 1 : 0);
+    const inserted = this.runSql("INSERT INTO lead_message (thread, turn, role, text, activity, created_at, pending, work) VALUES (?, ?, ?, ?, ?, ?, ?, ?)", message.thread, message.turn, message.role, message.text, activity ?? null, now.toISOString(), message.pending === true ? 1 : 0, message.work ?? null);
     this.runSql("UPDATE lead_thread SET last_turn_at = ? WHERE id = ?", now.toISOString(), message.thread);
     return Number(inserted.lastInsertRowid);
   }
@@ -14060,7 +14068,7 @@ export class Store {
       /** v158: why it failed, more exactly than failureReason (the words a later reader shows); absent: unknown. */
       failureDetail?: LeadFailureDetail | null;
       /** Answered turns: the assistant row, written in the same transaction as the promotion. A timed-out turn's notice. */
-      message?: { text: string; activity: string };
+      message?: { text: string; activity: string; work?: string | null };
       /** A timed-out turn keeps what its completed, validated tool calls proposed (its drafts go pending with its notice). */
       keepProposals?: boolean;
     },
@@ -14071,24 +14079,29 @@ export class Store {
       const before = this.getOne("SELECT reserved_microusd AS reserved, session, thread FROM mate_turn WHERE id = ? AND generation = ? AND state IN ('queued','running')", id, generation);
       if (before === undefined) return false;
       const settled = outcome.unknownSpend === true ? Math.max(Number(before["reserved"]), outcome.settledMicrousd) : outcome.settledMicrousd;
-      const changed = this.runSql(`UPDATE mate_turn SET state = ?, settled_microusd = ?, tokens_in = ?, tokens_out = ?, failure_reason = ?, failure_detail = ?, finished_at = ? WHERE id = ? AND generation = ? AND state IN ('queued','running')`, outcome.state, settled, outcome.tokensIn, outcome.tokensOut, outcome.failureReason ?? null, outcome.failureDetail != null && (LEAD_FAILURE_DETAILS as readonly string[]).includes(outcome.failureDetail) ? outcome.failureDetail : null, now.toISOString(), id, generation);
+      const changed = this.runSql(`UPDATE mate_turn SET state = ?, settled_microusd = ?, tokens_in = ?, tokens_out = ?, failure_reason = ?, failure_detail = ?, finished_at = ?, work = NULL WHERE id = ? AND generation = ? AND state IN ('queued','running')`, outcome.state, settled, outcome.tokensIn, outcome.tokensOut, outcome.failureReason ?? null, outcome.failureDetail != null && (LEAD_FAILURE_DETAILS as readonly string[]).includes(outcome.failureDetail) ? outcome.failureDetail : null, now.toISOString(), id, generation);
       if (Number(changed.changes) !== 1) return false;
       this.runSql("UPDATE lead_session SET spent_microusd = spent_microusd + ? WHERE id = ?", settled, Number(before["session"]));
       if (outcome.state === "answered") {
         this.promoteLeadProposals(id);
         if (outcome.message !== undefined) {
-          this.appendLeadMessage({ thread: Number(before["thread"]), turn: id, role: "assistant", text: outcome.message.text, activity: outcome.message.activity }, now);
+          this.appendLeadMessage({ thread: Number(before["thread"]), turn: id, role: "assistant", text: outcome.message.text, activity: outcome.message.activity, work: outcome.message.work ?? null }, now);
         }
       } else {
         if (outcome.keepProposals === true) this.keepTimedOutLeadProposals(id);
         else this.discardLeadProposals(id);
         this.discardLeadTurnEvidence(id);
         if (outcome.message !== undefined) {
-          this.appendLeadMessage({ thread: Number(before["thread"]), turn: id, role: "assistant", text: outcome.message.text, activity: outcome.message.activity }, now);
+          this.appendLeadMessage({ thread: Number(before["thread"]), turn: id, role: "assistant", text: outcome.message.text, activity: outcome.message.activity, work: outcome.message.work ?? null }, now);
         }
       }
       return true;
     });
+  }
+
+  /** v234: the rows a running turn has finished so far, so a restart doesn't lose them; only its own generation writes. */
+  saveLeadTurnWork(id: number, generation: number, work: string): void {
+    this.runSql("UPDATE mate_turn SET work = ? WHERE id = ? AND generation = ? AND state = 'running'", work, id, generation);
   }
 
   /** A turn stopped at its deadline: the proposals its completed tool calls drafted (each validated when drafted) go pending, as an
@@ -14100,13 +14113,16 @@ export class Store {
    * generation moved so the returning loop's terminal CAS loses. */
   failLiveLeadTurnsFor(approver: string, reason: string, now: Date, privateOnly = false, onlyTurn?: number): number {
     return this.transact(() => {
-      const rows = this.getAll("SELECT id, session, reserved_microusd AS reserved FROM mate_turn WHERE approver = ? AND state IN ('queued','running') AND (?=0 OR NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread=mate_turn.thread)) AND (? IS NULL OR id=?)", approver, privateOnly ? 1 : 0, onlyTurn ?? null, onlyTurn ?? null);
+      const rows = this.getAll("SELECT id, session, thread, work, reserved_microusd AS reserved FROM mate_turn WHERE approver = ? AND state IN ('queued','running') AND (?=0 OR NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread=mate_turn.thread)) AND (? IS NULL OR id=?)", approver, privateOnly ? 1 : 0, onlyTurn ?? null, onlyTurn ?? null);
       for (const row of rows) {
         const id = Number(row["id"]);
-        this.runSql("UPDATE mate_turn SET state = 'failed', failure_reason = ?, generation = generation + 1, settled_microusd = ?, finished_at = ? WHERE id = ?", reason, Number(row["reserved"]), now.toISOString(), id);
+        this.runSql("UPDATE mate_turn SET state = 'failed', failure_reason = ?, generation = generation + 1, settled_microusd = ?, finished_at = ?, work = NULL WHERE id = ?", reason, Number(row["reserved"]), now.toISOString(), id);
         this.runSql("UPDATE lead_session SET spent_microusd = spent_microusd + ? WHERE id = ?", Number(row["reserved"]), Number(row["session"]));
         this.discardLeadProposals(id);
         this.discardLeadTurnEvidence(id);
+        // Their own Stop keeps what they were already shown. A revocation or a newer conversation keeps nothing.
+        const shown = reason === "stopped" ? optStr(row["work"]) : null;
+        if (shown?.includes('"parts":[{') === true) this.appendLeadMessage({ thread: Number(row["thread"]), turn: id, role: "assistant", text: LEAD_STOPPED_NOTICE, activity: null, work: shown }, now);
       }
       return rows.length;
     });
@@ -14121,14 +14137,14 @@ export class Store {
   sweepStaleLeadTurns(now: Date): number {
     return this.transact(() => {
       this.sweepStaleChatTurns(now);
-      const rows = this.getAll("SELECT id, session, thread, reserved_microusd AS reserved FROM mate_turn WHERE state IN ('queued','running') AND deadline_at < ?", now.toISOString());
+      const rows = this.getAll("SELECT id, session, thread, work, reserved_microusd AS reserved FROM mate_turn WHERE state IN ('queued','running') AND deadline_at < ?", now.toISOString());
       for (const row of rows) {
         const id = Number(row["id"]);
         this.spendCache = null;
         const settled = this.getOne("SELECT COALESCE(SUM(settled_microusd), 0) AS n FROM chat_turn WHERE mate_turn = ? AND settled_microusd IS NOT NULL", id);
         const unproven = this.getOne("SELECT 1 AS hit FROM chat_turn WHERE mate_turn = ? AND (state IN ('queued','running') OR unknown_spend = 1 OR settled_microusd IS NULL) LIMIT 1", id);
         const spent = unproven === undefined ? Number(settled?.["n"] ?? 0) : Math.max(Number(row["reserved"]), Number(settled?.["n"] ?? 0));
-        this.runSql("UPDATE mate_turn SET state = 'failed', failure_reason = 'crashed', generation = generation + 1, settled_microusd = ?, finished_at = ? WHERE id = ?", spent, now.toISOString(), id);
+        this.runSql("UPDATE mate_turn SET state = 'failed', failure_reason = 'crashed', generation = generation + 1, settled_microusd = ?, finished_at = ?, work = NULL WHERE id = ?", spent, now.toISOString(), id);
         this.runSql("UPDATE lead_session SET spent_microusd = spent_microusd + ? WHERE id = ?", spent, Number(row["session"]));
         const kept = this.keepTimedOutLeadProposals(id);
         this.discardLeadTurnEvidence(id);
@@ -14136,7 +14152,7 @@ export class Store {
         if (open) {
           const automatic = this.exists("SELECT 1 FROM lead_message WHERE turn=? AND role='operator' AND activity='Automatic update'", id);
           if (!automatic || kept) this.appendLeadMessage({ thread: Number(row["thread"]), turn: id, role: "assistant",
-            text: leadTimeoutNotice(kept > 0), activity: automatic ? "Automatic update" : null }, now);
+            text: leadTimeoutNotice(kept > 0), activity: automatic ? "Automatic update" : null, work: automatic ? null : optStr(row["work"]) }, now);
         }
       }
       return rows.length;

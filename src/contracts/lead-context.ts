@@ -8,7 +8,7 @@ import { z } from "zod";
 import { limited } from "./contract.js";
 
 /** How many tasks the bundle reads, projects it names, and open promises, corrections, proposals and memory hits it shows. */
-export const LEAD_CONTEXT_COUNTS = { tasks: 8, projects: 8, promises: 10, corrections: 5, proposals: 5, memoryHits: 5 } as const;
+export const LEAD_CONTEXT_COUNTS = { tasks: 8, projects: 8, moreProjects: 40, promises: 10, corrections: 5, proposals: 5, memoryHits: 5 } as const;
 
 const LEAD_CHANNELS = ["console", "terminal", "telegram", "slack", "discord", "teams"] as const;
 
@@ -84,6 +84,8 @@ export const leadContextSchema = z.strictObject({
     name: z.string(),
     decisions: z.array(z.strictObject({ id: z.int(), title: z.string(), why: z.string() })),
   })).max(LEAD_CONTEXT_COUNTS.projects),
+  /** The projects past those, as "id name", so one the person names is never taken for missing. */
+  moreProjects: z.array(z.string()).max(LEAD_CONTEXT_COUNTS.moreProjects).optional(),
   rest: z.strictObject({
     tasks: z.array(leadTaskSchema),
     knowledge: z.array(z.strictObject({

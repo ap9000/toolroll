@@ -61,6 +61,7 @@ import { leadBriefData } from '../lead-context.js';
 import { configureLeadFollow,leadFollowStartDefault,leadFollowStatus } from '../lead-follow.js';
 import { confirmCoordinatorProposal,confirmLeadProposal,dismissCoordinatorProposal,dismissLeadProposal } from "../lead-doors.js";
 import type { LeadProgress } from "../lead-progress.js";
+import { createLeadWorkLog } from "../lead-work.js";
 import { createLiveReply } from "../live-reply.js";
 import type { ShapeOptions } from "../reply-shape.js";
 import { chatEstimates } from "../spend.js";
@@ -1547,7 +1548,7 @@ export function createChatHandlers(
   function beginLiveTurn(thread: number, shape: ShapeOptions = {}, automatic = false): (event: LeadProgress) => void {
     const previous = liveTurns.get(thread);
     if (previous?.expiry) clearTimeout(previous.expiry);
-    const live: LiveTurn = { automatic, steps: [], done: false, ok: false, listeners: previous?.listeners ?? new Set(), startedAt: clock().getTime(), stepAt: [], reply: createLiveReply(shape) };
+    const live: LiveTurn = { automatic, steps: [], done: false, ok: false, listeners: previous?.listeners ?? new Set(), startedAt: clock().getTime(), stepAt: [], reply: createLiveReply(shape), work: createLeadWorkLog(shape) };
     liveTurns.set(thread, live);
     // A page that has this conversation open follows the reply (GET /live, its chat room).
     runtime.liveTurnStarted(thread);
@@ -1557,6 +1558,7 @@ export function createChatHandlers(
       if (live.done) return;
       live.turn ??= event.turn;
       live.reply?.push(event);
+      live.work?.push(event);
       if (event.kind === "step") newStep();
       else if (event.kind === "tool") {
         current().tools.push(event.label);

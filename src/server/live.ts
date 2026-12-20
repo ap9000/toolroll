@@ -31,6 +31,7 @@ import { admitRemoteTerminalRequest, isRemoteTerminalRequest } from "../terminal
 import { rowVisible } from "../project.js";
 import { BUILT_IN, type LeadThreadScope } from "../store.js";
 import { groupedCalls, type LeadLiveTool } from "../lead-progress.js";
+import { liveWork, type LeadWorkNow } from "../lead-work.js";
 import { createLiveSender, LIVE_STATUS, type LiveView } from "../live-reply.js";
 import type { LiveTurn } from "./chat-projection.js";
 import { TEAM_PASSWORD_REVERIFY_MS } from "../team-http.js";
@@ -116,7 +117,9 @@ function summaryFrame(fingerprint: string | null): Record<string, unknown> {
 /** What the chat room says about a running reply (docs/plans/responsive-chat.md §3.4): the tools per step (fixed
  * copy), one status line, the phase, and the partial text already settled, checked and shaped on the server. Raw
  * model text never leaves the server. */
-export type ChatSnapshot = { turn?: number; stepStartedAt?: number; automatic?: true; steps: { tools: string[]; toolCalls: LeadLiveTool[] }[]; phase: LiveView["phase"]; status: string; text: string; done: boolean; ok: boolean };
+export type ChatSnapshot = { turn?: number; stepStartedAt?: number; automatic?: true; steps: { tools: string[]; toolCalls: LeadLiveTool[] }[]; phase: LiveView["phase"]; status: string; text: string; done: boolean; ok: boolean;
+  /** The same rows every surface draws (lead-work.ts), and when the turn began. Older apps read `steps` and `status`. */
+  work?: LeadWorkNow; startedAt?: number };
 export function chatSnapshot(turn: LiveTurn): ChatSnapshot {
   const view: LiveView = turn.reply?.view() ?? { phase: "working", status: LIVE_STATUS.thinking };
   const steps = groupedCalls(turn.reply?.tools() ?? []).map(calls => ({ tools: calls.map(call => call.label), toolCalls: calls }));
@@ -131,7 +134,9 @@ export function chatSnapshot(turn: LiveTurn): ChatSnapshot {
   }
   if (turn.automatic) status = `Automatic update · ${status}`;
   return { ...(turn.turn === undefined ? {} : { turn: turn.turn }), ...(stepStartedAt === undefined ? {} : { stepStartedAt }),
-    ...(turn.automatic ? { automatic: true as const } : {}), steps, phase: view.phase, status: turn.done ? "" : status, text: view.phase === "writing" ? view.text : "", done: turn.done, ok: turn.ok };
+    ...(turn.automatic ? { automatic: true as const } : {}), steps, phase: view.phase, status: turn.done ? "" : status, text: view.phase === "writing" ? view.text : "", done: turn.done, ok: turn.ok,
+    ...(turn.work === undefined ? {} : { work: liveWork(turn.work, view.phase === "writing" ? view.text : "", turn.done) }),
+    ...(turn.startedAt === undefined ? {} : { startedAt: turn.startedAt }) };
 }
 
 export type LiveRoom =

@@ -1,0 +1,124 @@
+import Foundation
+import Testing
+@testable import ToolrollCore
+
+@Suite("The work behind a Lead answer")
+struct LeadWorkTests {
+    private func message(work: String?) throws -> LeadMessage {
+        let body = #"{"id":21,"role":"assistant","text":"Two things need you."\#(work.map { #","work":\#($0)"# } ?? "")}"#
+        return try JSONDecoder().decode(LeadMessage.self, from: Data(body.utf8))
+    }
+
+    private func turn(_ fields: String) throws -> LiveLeadTurn {
+        let signal = SSEParser.parseFrame(event: "turn", data: #"{"room":"chat","turn":9,"steps":[],"status":"Thinking…",\#(fields)}"#)
+        guard case .leadTurn(_, let turn) = try #require(signal) else { throw CocoaError(.coderInvalidValue) }
+        return turn
+    }
+
+    @Test("The server's sample chat keeps its work, words and cards")
+    func savedFixture() throws {
+        let fixture = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("test/fixtures/engine-api/lead-chat.json")
+        let chat = try JSONDecoder().decode(LeadChatResponse.self, from: Data(contentsOf: fixture))
+        let answer = try #require(chat.messages.last)
+        #expect(answer.work == LeadWork(v: 1, ms: 14_200, parts: [
+            .say(id: "s1", text: "I'll check what needs you across projects."),
+            .work(id: "w1", summary: "Read 2 tasks", calls: [
+                LeadWorkCall(id: "c1", label: "Read “Fix login”", found: "finished", state: "succeeded"),
+                LeadWorkCall(id: "c2", label: "Had trouble reading a task", state: "failed", reason: "That task isn't available in your projects."),
+            ]),
+        ]))
+        #expect(answer.text.hasPrefix("One task is ready") && answer.cards.count == 3 && answer.ask != nil)
+        #expect(chat.messages.first?.work == nil)
+        #expect(chat.queued.first?.detail == "Waiting for this answer to finish")
+        #expect(try JSONDecoder().decode(LeadMessage.self, from: JSONEncoder().encode(answer)) == answer)
+    }
+
+    @Test("Work this app can't read never loses the message", arguments: [
+        (nil, nil),
+        ("null", nil),
+        (#""later""#, nil),
+        (#"{"v":2,"ms":1,"parts":[]}"#, nil),
+        (#"{"v":1,"parts":[]}"#, nil),
+        (#"{"v":1,"ms":1,"parts":[{"kind":"work","id":"w1"}]}"#, nil),
+        (#"{"v":1,"ms":1,"fold":"","parts":[{"kind":"chart","id":"x"},{"kind":"say","id":"s1","text":"Hi"}]}"#,
+         LeadWork(v: 1, ms: 1, parts: [.say(id: "s1", text: "Hi")])),
+        (#"{"v":1,"ms":0,"fold":"“Fix login” finished","parts":[]}"#, LeadWork(v: 1, ms: 0, fold: "“Fix login” finished")),
+    ] as [(String?, LeadWork?)])
+    func savedLeniently(raw: String?, expected: LeadWork?) throws {
+        let read = try message(work: raw)
+        #expect(read.work == expected)
+        #expect(read.text == "Two things need you.")
+    }
+
+    @Test("A running turn names what it is doing and when it began")
+    func liveWorking() throws {
+        let live = try turn(#""text":"","startedAt":1700000000000,"done":false,"work":{"v":1,"now":"Reading “Fix login”","parts":[{"kind":"say","id":"s1","text":"Checking."},{"kind":"chart","id":"x"}]}"#)
+        #expect(live.startedAt == 1_700_000_000_000)
+        #expect(live.work == LeadWorkNow(parts: [.say(id: "s1", text: "Checking.")], now: "Reading “Fix login”"))
+        #expect(live.settledParts.count == 1 && live.answerWords.isEmpty)
+        #expect(live.liveLabel == "Reading “Fix login”")
+    }
+
+    @Test("The words being written travel once, as the turn's own text")
+    func liveWriting() throws {
+        let work = #""work":{"v":1,"now":null,"parts":[{"kind":"say","id":"s1","text":"Checking."},{"kind":"say","id":"s2","text":""}]}"#
+        let live = try turn(#""text":"One task needs","done":false,\#(work)"#)
+        #expect(live.settledParts == [.say(id: "s1", text: "Checking.")])
+        #expect(live.answerWords == "One task needs" && live.liveLabel == "Writing")
+
+        let done = try turn(#""text":"","done":true,"ok":true,"work":{"v":1,"now":null,"parts":[]}"#).keepingWords(of: live)
+        #expect(done.answerWords == "One task needs" && done.liveLabel == nil)
+
+        let whole = try turn(#""text":"","done":true,"ok":true,"work":{"v":1,"now":null,"parts":[{"kind":"say","id":"s2","text":"One task needs you."}]}"#)
+        #expect(whole.keepingWords(of: live).answerWords == "One task needs you.")
+
+        let failed = try turn(#""text":"One task needs","done":true,"ok":false,\#(work)"#)
+        #expect(failed.answerWords.isEmpty && failed.liveLabel == nil)
+    }
+
+    @Test("A turn without readable work keeps its steps and status", arguments: ["", #","work":7"#, #","work":{"v":1,"parts":"none"}"#])
+    func liveWithoutWork(extra: String) throws {
+        let live = try turn(#""text":"Looking","done":false\#(extra)"#)
+        #expect(live.work == nil && live.startedAt == nil)
+        #expect(live.status == "Thinking…" && live.text == "Looking")
+    }
+
+    @Test("An answer keeps its name from running to saved")
+    func answerKeys() {
+        let asked = LeadMessage(id: 5, role: "operator", text: "Status?")
+        let update = LeadMessage(id: 6, role: "assistant", text: "Finished", automatic: true)
+        let answer = LeadMessage(id: 7, role: "assistant", text: "All good")
+        let running = LeadAnswerKey.live(after: [asked, update])
+        #expect(LeadAnswerKey.saved([asked, update, answer]) == [6: "message:6", 7: running])
+        #expect(LeadAnswerKey.live(after: [asked, answer]) == "live")
+    }
+
+    @Test("Times read as seconds, then minutes", arguments: [(-5.0, "0s"), (14_200, "14s"), (59_999, "59s"), (125_000, "2m 5s"), (.nan, "0s")])
+    func times(milliseconds: Double, words: String) {
+        #expect(LeadWorkTime.words(milliseconds: milliseconds) == words)
+    }
+
+    @Test("The thread follows its end until the reader scrolls up, and layout never changes that")
+    func follow() {
+        var follow = LeadScrollFollow()
+        func step(_ top: Double, _ height: Double, _ viewport: Double = 400) -> Bool { follow.observe(top: top, height: height, viewport: viewport) }
+        #expect(step(0, 1000))
+        #expect(step(500, 1000))
+        #expect(!step(500, 1000))
+        #expect(!step(600, 1000))
+        #expect(step(600, 1050))
+        #expect(!step(650, 1050))
+        #expect(!step(580, 1000, 420))
+        #expect(follow.following)
+        #expect(!step(500, 1000, 420))
+        #expect(!follow.following)
+        #expect(!step(500, 1200, 420))
+        #expect(!step(700, 1200, 420))
+        #expect(!follow.following)
+        #expect(!step(780, 1200, 420))
+        #expect(follow.following)
+        #expect(step(780, 1300, 420))
+    }
+}

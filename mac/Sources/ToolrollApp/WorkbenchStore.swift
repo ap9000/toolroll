@@ -387,6 +387,7 @@ public final class WorkbenchStore {
     public private(set) var isTakingBackLeadMessage: Bool = false
     public var liveLeadTurn: LiveLeadTurn? = nil
     public var leadTurnStartedAt: Date? = nil
+    var sendingLeadMessage: LeadMessage? = nil
     public var lastNotifiedTaskId: String? = nil
     public var chatReplyDrafts: [String: ComposerDraft] = [:]
     public var taskSteerDrafts: [String: ComposerDraft] = [:]
@@ -554,7 +555,7 @@ public final class WorkbenchStore {
             }
         }
     }
-    public private(set) var leadChat: LeadChatResponse = LeadChatResponse()
+    public internal(set) var leadChat: LeadChatResponse = LeadChatResponse()
 
     public private(set) var openArtifacts: [WorkbenchArtifact] = []
     public var activeArtifactId: String? = nil
@@ -6940,6 +6941,20 @@ public final class WorkbenchStore {
         }
         guard let client else { return "Not connected to Toolroll." }
 
+        let startsAnswer = !leadIsWorking
+        if startsAnswer {
+            leadTurnStartedAt = Date()
+            sendingLeadMessage = LeadMessage(id: (leadChat.messages.map(\.id).max() ?? 0) + 1, role: "operator", text: baseMessage)
+        }
+        defer { if startsAnswer { sendingLeadMessage = nil } }
+        let problem = await deliverLeadMessage(baseMessage, to: scopedProjectPath, attachments: attachments, using: client,
+                                               homeRequestID: homeRequestID, draftSession: draftSession)
+        if problem != nil, startsAnswer { leadTurnStartedAt = nil }
+        return problem
+    }
+
+    private func deliverLeadMessage(_ baseMessage: String, to scopedProjectPath: String?, attachments: [ComposerAttachment],
+                                    using client: ToolrollClient, homeRequestID: String?, draftSession: Int?) async -> String? {
         var attachmentIds: [String] = []
         var fallbackAttachments = attachments
         if !attachments.isEmpty {
@@ -6971,7 +6986,6 @@ public final class WorkbenchStore {
         }
 
         do {
-            leadTurnStartedAt = Date()
             _ = try await client.sendLeadMessage(
                 message: finalMessage,
                 project: scopedProjectPath,
@@ -6990,7 +7004,6 @@ public final class WorkbenchStore {
             startLeadBusyPollingIfNeeded()
             return nil
         } catch {
-            leadTurnStartedAt = nil
             let words = error.localizedDescription
             if homeRequestID == nil { notice = WorkbenchNotice(kind: .refusal, message: words) }
             return words
@@ -7004,7 +7017,7 @@ public final class WorkbenchStore {
             return
         }
         guard let client else { return }
-        guard leadChat.busy || liveLeadTurn != nil else { return }
+        guard leadCanStop else { return }
         do {
             let reply = try await client.stopLeadTurn(turnId: liveLeadTurn?.turnId)
             liveLeadTurn = nil
@@ -7019,8 +7032,16 @@ public final class WorkbenchStore {
     }
 
     public var newestOperatorLeadMessageId: Int? {
-        leadChat.messages.last(where: { $0.role == "operator" || $0.role == "user" })?.id
+        leadChat.messages.last(where: \.isOperator)?.id
     }
+
+    var unsavedLeadMessage: LeadMessage? {
+        sendingLeadMessage.flatMap { $0.id > newestOperatorLeadMessageId ?? 0 ? $0 : nil }
+    }
+
+    var leadCanStop: Bool { leadChat.busy || liveLeadTurn != nil }
+
+    var leadIsWorking: Bool { leadCanStop || sendingLeadMessage != nil }
 
     @discardableResult
     func moveLeadMessage(_ id: Int, to index: Int, expected: [Int]) async {
@@ -7041,7 +7062,7 @@ public final class WorkbenchStore {
 
         if activeProfile.isDemo {
             var msgs = leadChat.messages
-            guard let idx = msgs.lastIndex(where: { $0.role == "operator" || $0.role == "user" }) else {
+            guard let idx = msgs.lastIndex(where: \.isOperator) else {
                 return false
             }
             if let targetId = messageId, msgs[idx].id != targetId {
@@ -7076,6 +7097,11 @@ public final class WorkbenchStore {
         }
     }
 
+    private func clearLeadTurn() {
+        liveLeadTurn = nil
+        if sendingLeadMessage == nil { leadTurnStartedAt = nil }
+    }
+
     private var leadBusyPollTask: Task<Void, Never>?
 
     private func startLeadBusyPollingIfNeeded() {
@@ -7090,7 +7116,7 @@ public final class WorkbenchStore {
                 if self.sseConnected { continue }
                 if let refreshed = try? await client.fetchLeadChat(project: project) {
                     self.leadChat = refreshed
-                    if !refreshed.busy { return }
+                    if !refreshed.busy { self.clearLeadTurn(); return }
                 }
             }
         }
@@ -7930,15 +7956,17 @@ public final class WorkbenchStore {
             leadTurnStartedAt = nil
         } else {
             if leadTurnStartedAt == nil { leadTurnStartedAt = Date() }
-            liveLeadTurn = turn
+            liveLeadTurn = turn.keepingWords(of: liveLeadTurn)
         }
         if turn.done, let client {
             if let chat = try? await client.fetchLeadChat(project: resolvedProjectPath(for: selectedProject)) {
                 leadChat = chat
                 if !chat.busy {
                     leadBusyPollTask?.cancel()
+                    clearLeadTurn()
+                } else if liveLeadTurn?.done == true {
                     liveLeadTurn = nil
-                    leadTurnStartedAt = nil
+                    leadTurnStartedAt = Date()
                 }
             }
         }
@@ -7961,7 +7989,7 @@ public final class WorkbenchStore {
                 leadChat = chat
                 if !chat.busy {
                     leadBusyPollTask?.cancel()
-                    liveLeadTurn = nil
+                    clearLeadTurn()
                 }
             }
         case .directChat(let chatId):

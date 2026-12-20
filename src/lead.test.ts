@@ -12,6 +12,7 @@ import { retentionPlan, sweepRetention } from "./retention.js";
 import { searchMemory } from "./project-memory.js";
 import { LEAD_QUEUE_EXPIRY_MS, LEAD_QUEUE_MAX_MESSAGES, PersonalQueue, type LeadQueueContext } from "./lead-queue.js";
 import { leadFailureText } from "./lead.js";
+import { readLeadWork } from "./lead-work.js";
 import { activitySummary, runLeadTurn, historyFor, LEAD_ABORT_GRACE_MS, LEAD_CHANNEL_COPY, LEAD_FAILURE_COPY, LEAD_REFUSAL_COPY } from "./lead.js";
 import { NOTHING_ATTACHED, deliverableClaim } from "./reply-shape.js";
 import { LEAD_CORE_TOOLS, LEAD_MAX_PROPOSALS_PER_TURN, LEAD_TOOLS, LEAD_TOOL_SCHEMAS, executeLeadTool, findLeadTools, redactForLead } from "./lead-tools.js";
@@ -255,7 +256,13 @@ describe("the lead's turn", () => {
     const messages = store.listLeadMessages(thread().id, 10);
     expect(messages.map(one => one.role)).toEqual(["operator", "assistant"]);
     expect(messages[1]?.activity).toBe("read 3 · proposed 0 · 3 steps");
-    expect(JSON.stringify(messages)).not.toContain("tighten the payout guard");
+    expect(JSON.stringify(messages.map(({ work: _work, ...said }) => said))).not.toContain("tighten the payout guard");
+    // The work behind it keeps the lead's sentence, fixed words and the names of what it was allowed to read: no arguments,
+    // no results, and none of it goes back to the model.
+    const work = readLeadWork(messages[1]?.work)!;
+    expect(work.parts.map(part => part.kind === "say" ? part.text : part.calls.flatMap(one => Object.keys(one).filter(key => !["id", "label", "found", "state"].includes(key))))).toEqual(["Let me look.", []]);
+    expect(messages[1]!.work).not.toMatch(/in-1|list_tasks|get_task|recap|"repo"/);
+    expect(JSON.stringify(historyFor(store, thread().id))).not.toContain("Let me look.");
     expect(script.bodies[1]).toContain("tool_result");
     expect(script.bodies[1]).toContain("\"queued\"");
     // The key rides in the header, never the body.

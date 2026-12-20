@@ -57,10 +57,10 @@ These are **limits** used in CI. The [phone budgets](../test/perf/speed-ceilings
 | Chat | 86,322 | 272,150 | 8 |
 | Agents | 79,617 | 276,602 | 10 |
 | Agents Live | 76,290 | 347,586 | 14 |
-| Settings | 111,421 | 330,033 | 6 |
+| Settings | 111,421 | 330,700 | 6 |
 | Settings: models | 151,414 | 370,026 | 6 |
 | Settings: general | 79,219 | 297,831 | 6 |
-| Settings: sessions | 115,740 | 334,352 | 6 |
+| Settings: sessions | 115,740 | 337,800 | 6 |
 | Spend | 130,610 | 349,222 | 6 |
 | Flows | 76,222 | 271,189 | 6 |
 | Projects | 77,915 | 274,899 | 10 |

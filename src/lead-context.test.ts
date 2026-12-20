@@ -206,6 +206,20 @@ describe("the lead's bundle", () => {
     expect(parsed.projects[0].decisions.map((one: { id: number }) => one.id)).toEqual([1, 2]);
   });
 
+  test("every project past the first eight is still named, and a later change to them is sent on its own", () => {
+    const store = openStore(":memory:");
+    try {
+      const repos = Array.from({ length: 11 }, (_, index) => `/repo/p${index + 1}`), now = new Date("2026-12-19T12:00:00.000Z");
+      const at = (list: string[]) => leadContextData(store, list, now, { projectName: path => path.slice("/repo/".length) });
+      const all = at(repos);
+      expect(all.data.projects).toHaveLength(8);
+      expect(all.data.moreProjects).toEqual(["r9 p9", "r10 p10", "r11 p11"]);
+      expect(JSON.parse(all.document)).toMatchObject({ moreProjects: ["r9 p9", "r10 p10", "r11 p11"] });
+      expect(at(repos.slice(0, 8)).data.moreProjects).toBeUndefined();
+      expect(leadContextDelta(at(repos.slice(0, 10)).data, all.data)?.delta.moreProjects).toEqual({ added: ["r11 p11"] });
+    } finally { store.close(); }
+  });
+
   test("leadContextDelta returns null when unchanged and emits only changed rows/sections in deterministic order", () => {
     file("task-a", WEB, "First task");
     file("task-b", WEB, "Second task");

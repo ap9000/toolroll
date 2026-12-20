@@ -1498,11 +1498,12 @@ public struct LeadMessage: Codable, Sendable, Equatable, Identifiable {
     public let text: String
     public let at: String?
     public let activity: String?
+    public let work: LeadWork?
     public let cards: [LeadChatCard]
     public let ask: LeadChatAsk?
 
     enum CodingKeys: String, CodingKey {
-        case id, role, text, at, createdAt, activity, cards, ask, automatic, updateTitle, earlierUpdate
+        case id, role, text, at, createdAt, activity, work, cards, ask, automatic, updateTitle, earlierUpdate
     }
 
     public init(
@@ -1511,6 +1512,7 @@ public struct LeadMessage: Codable, Sendable, Equatable, Identifiable {
         text: String,
         at: String? = nil,
         activity: String? = nil,
+        work: LeadWork? = nil,
         automatic: Bool? = nil, updateTitle: String? = nil, earlierUpdate: Bool? = nil,
         cards: [LeadChatCard] = [],
         ask: LeadChatAsk? = nil
@@ -1520,6 +1522,7 @@ public struct LeadMessage: Codable, Sendable, Equatable, Identifiable {
         self.text = text
         self.at = at
         self.activity = activity
+        self.work = work
         self.automatic = automatic
         self.updateTitle = updateTitle
         self.earlierUpdate = earlierUpdate
@@ -1535,6 +1538,7 @@ public struct LeadMessage: Codable, Sendable, Equatable, Identifiable {
         at = (try? c.decodeIfPresent(String.self, forKey: .at))
             ?? (try? c.decodeIfPresent(String.self, forKey: .createdAt))
         activity = try? c.decodeIfPresent(String.self, forKey: .activity)
+        work = (try? c.decodeIfPresent(LeadWork.self, forKey: .work))?.readable
         updateTitle = try? c.decodeIfPresent(String.self, forKey: .updateTitle)
         earlierUpdate = try? c.decodeIfPresent(Bool.self, forKey: .earlierUpdate)
         automatic = try? c.decodeIfPresent(Bool.self, forKey: .automatic)
@@ -1549,12 +1553,15 @@ public struct LeadMessage: Codable, Sendable, Equatable, Identifiable {
         try c.encode(text, forKey: .text)
         try c.encodeIfPresent(at, forKey: .at)
         try c.encodeIfPresent(activity, forKey: .activity)
+        try c.encodeIfPresent(work, forKey: .work)
         try c.encodeIfPresent(automatic, forKey: .automatic)
         try c.encodeIfPresent(updateTitle, forKey: .updateTitle)
         try c.encodeIfPresent(earlierUpdate, forKey: .earlierUpdate)
         if !cards.isEmpty { try c.encode(cards, forKey: .cards) }
         try c.encodeIfPresent(ask, forKey: .ask)
     }
+
+    public var isOperator: Bool { role == "operator" || role == "user" }
 
     public static let takeBackWindowSeconds: TimeInterval = 60
 
@@ -2143,11 +2150,13 @@ public struct LiveLeadToolCall: Sendable, Equatable, Identifiable {
 
 public struct LiveLeadTurn: Sendable, Equatable {
     public let stepStartedAt: Double?
+    public let startedAt: Double?
     public let room: String
     public let turnId: Int?
     public let status: String
     public let text: String
     public let tools: [LiveLeadToolCall]
+    public let work: LeadWorkNow?
     public let done: Bool
     public let ok: Bool
 
@@ -2155,18 +2164,22 @@ public struct LiveLeadTurn: Sendable, Equatable {
         room: String,
         turnId: Int? = nil,
         stepStartedAt: Double? = nil,
+        startedAt: Double? = nil,
         status: String = "",
         text: String = "",
         tools: [LiveLeadToolCall] = [],
+        work: LeadWorkNow? = nil,
         done: Bool = false,
         ok: Bool = false
     ) {
         self.room = room
         self.turnId = turnId
         self.stepStartedAt = stepStartedAt
+        self.startedAt = startedAt
         self.status = status
         self.text = text
         self.tools = tools
+        self.work = work
         self.done = done
         self.ok = ok
     }

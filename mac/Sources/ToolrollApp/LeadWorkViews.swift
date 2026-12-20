@@ -1,0 +1,421 @@
+import SwiftUI
+import ToolrollCore
+import ToolrollSharedUI
+
+@MainActor
+@Observable
+final class LeadThreadMemory {
+    private var open: Set<String> = []
+    var seen: Set<Int> = []
+
+    func isOpen(_ key: String) -> Binding<Bool> {
+        Binding(get: { self.open.contains(key) }, set: { if $0 { self.open.insert(key) } else { self.open.remove(key) } })
+    }
+}
+
+private enum LeadWorkMetrics {
+    static let row: CGFloat = 12
+    static let detail: CGFloat = 11.5
+    static let height: CGFloat = 28
+    static let between: CGFloat = 14
+}
+
+@MainActor
+@propertyWrapper
+private struct LeadEase: DynamicProperty {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var wrappedValue: Animation? {
+        reduceMotion || WorkspaceThemeEngine.shared.config.reducedMotion ? nil : .easeInOut(duration: DesignTokens.motionQuick)
+    }
+}
+
+struct LeadFoldRow: View {
+    let label: String
+    var time: String?
+    @Binding var isOpen: Bool
+    @LeadEase private var ease
+
+    var body: some View {
+        Button {
+            withAnimation(ease) { isOpen.toggle() }
+        } label: {
+            HStack(spacing: 8) {
+                Text(label).lineLimit(1).truncationMode(.tail)
+                if let time { Text(time).monospacedDigit().fixedSize() }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(ToolrollPalette.secondary(0.6))
+                    .rotationEffect(.degrees(isOpen ? 90 : 0))
+                    .accessibilityHidden(true)
+            }
+            .font(.system(size: LeadWorkMetrics.row))
+            .foregroundStyle(ToolrollPalette.muted)
+            .frame(maxWidth: .infinity, minHeight: LeadWorkMetrics.height, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(isOpen ? "Expanded" : "Collapsed")
+    }
+}
+
+struct LeadWorkParts: View {
+    let parts: [LeadWorkPart]
+    let answer: String
+    let memory: LeadThreadMemory
+    let proseSize: CGFloat
+
+    var body: some View {
+        ForEach(parts, id: \.partId) { part in
+            switch part {
+            case .say(_, let text):
+                LeadProse(text: text, size: proseSize)
+            case .work(let id, let summary, let calls):
+                LeadWorkGroup(summary: summary, calls: calls, isOpen: memory.isOpen("\(answer)/\(id)"))
+            case .other:
+                EmptyView()
+            }
+        }
+    }
+}
+
+private struct LeadWorkGroup: View {
+    let summary: String
+    let calls: [LeadWorkCall]
+    @Binding var isOpen: Bool
+
+    var body: some View {
+        let worked = calls.filter { $0.state != "failed" }, failed = calls.filter { $0.state == "failed" }
+        VStack(alignment: .leading, spacing: 4) {
+            if !summary.isEmpty {
+                if worked.count > 1 || worked.contains(where: { $0.found != nil }) {
+                    LeadFoldRow(label: summary, isOpen: $isOpen)
+                    if isOpen { steps(worked) }
+                } else {
+                    Text(summary)
+                        .lineLimit(1)
+                        .font(.system(size: LeadWorkMetrics.row))
+                        .foregroundStyle(ToolrollPalette.muted)
+                        .frame(minHeight: LeadWorkMetrics.height)
+                }
+            }
+            ForEach(failed, id: \.id) { call in
+                HStack(alignment: .top, spacing: 8) {
+                    StatusGlyph(tone: .failed, size: 14)
+                    (Text("\(call.label).").foregroundStyle(ToolrollPalette.ink)
+                        + Text(call.reason.map { " \($0)" } ?? "").foregroundStyle(ToolrollPalette.muted))
+                        .font(.system(size: LeadWorkMetrics.row))
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .padding(.bottom, failed.isEmpty ? 0 : 6)
+    }
+
+    private func steps(_ worked: [LeadWorkCall]) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(worked, id: \.id) { call in
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    Text(call.label).foregroundStyle(ToolrollPalette.ink)
+                    Spacer(minLength: 0)
+                    if let found = call.found {
+                        Text(found).foregroundStyle(ToolrollPalette.muted).multilineTextAlignment(.trailing)
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .font(.system(size: LeadWorkMetrics.detail))
+        .padding(.bottom, 4)
+        .transition(.opacity)
+    }
+}
+
+struct LeadProse: View {
+    let text: String
+    let size: CGFloat
+
+    var body: some View {
+        NativeMarkdownView(markdown: text, compact: true, bodyFontSize: size, blockSpacing: 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+struct LeadLiveRow: View {
+    let label: String
+    let since: Date?
+    @State private var shown: (words: String, at: Date)
+    @LeadEase private var ease
+
+    init(label: String, since: Date?) {
+        self.label = label
+        self.since = since
+        _shown = State(initialValue: (label, .now))
+    }
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ToolrollKineticLoader(height: 16, color: ToolrollPalette.signal, still: ease == nil)
+                .frame(width: 20)
+            HStack(spacing: 8) {
+                Text(shown.words)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .id(shown.words)
+                    .transition(.opacity)
+                if let since {
+                    TimelineView(.periodic(from: since, by: 1)) { tick in
+                        Text(LeadWorkTime.words(milliseconds: tick.date.timeIntervalSince(since) * 1000))
+                            .monospacedDigit()
+                    }
+                    .fixedSize()
+                }
+            }
+        }
+        .font(.system(size: LeadWorkMetrics.row))
+        .foregroundStyle(ToolrollPalette.muted)
+        .frame(maxWidth: .infinity, minHeight: LeadWorkMetrics.height, alignment: .leading)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(shown.words)
+        .accessibilityAddTraits(.updatesFrequently)
+        .task(id: label) {
+            guard label != shown.words else { return }
+            let wait = 1 - Date.now.timeIntervalSince(shown.at)
+            if wait > 0 { try? await Task.sleep(for: .seconds(wait)) }
+            guard !Task.isCancelled else { return }
+            withAnimation(ease) { shown = (label, .now) }
+            AccessibilityNotification.Announcement(label).post()
+        }
+    }
+}
+
+struct LeadLiveAnswer: View {
+    let turn: LiveLeadTurn?
+    let sentAt: Date?
+    let answer: String
+    let memory: LeadThreadMemory
+    var wide = false
+
+    var body: some View {
+        if let turn, turn.work == nil {
+            VStack(alignment: .leading, spacing: 8) {
+                LeadActivityLine(turn: turn)
+                if wide, !turn.tools.isEmpty { FlowChipStrip(tools: turn.tools) }
+                if !turn.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if wide {
+                        Text(turn.text)
+                            .font(.system(size: 13.5))
+                            .foregroundStyle(ToolrollPalette.ink)
+                            .textSelection(.enabled)
+                            .padding(10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(ToolrollPalette.raised, in: RoundedRectangle(cornerRadius: DesignTokens.radiusCard, style: .continuous))
+                    } else {
+                        Text(turn.text).textSelection(.enabled)
+                    }
+                }
+            }
+            .padding(.horizontal, 2)
+        } else {
+            VStack(alignment: .leading, spacing: LeadWorkMetrics.between) {
+                LeadWorkParts(parts: turn?.settledParts ?? [], answer: answer, memory: memory, proseSize: wide ? 13.5 : 13)
+                if let words = turn?.answerWords, !words.isEmpty {
+                    LeadProse(text: words, size: wide ? 13.5 : 13)
+                }
+                if let label = turn == nil ? "Thinking" : turn?.liveLabel {
+                    LeadLiveRow(label: label, since: turn?.startedAt.map { Date(timeIntervalSince1970: $0 / 1000) } ?? sentAt)
+                }
+            }
+            .padding(.horizontal, 2)
+        }
+    }
+}
+
+struct LeadSavedAnswer<Extras: View>: View {
+    let text: String
+    let work: LeadWork
+    let answer: String
+    let memory: LeadThreadMemory
+    let wide: Bool
+    @ViewBuilder let extras: Extras
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: LeadWorkMetrics.between) {
+            LeadWorkParts(parts: work.parts, answer: answer, memory: memory, proseSize: wide ? 13.5 : 13)
+            if !text.isEmpty { LeadProse(text: text, size: wide ? 13.5 : 13) }
+            extras
+            if !work.parts.isEmpty {
+                Text("Worked for \(LeadWorkTime.words(milliseconds: Double(work.ms)))")
+                    .monospacedDigit()
+                    .font(.system(size: LeadWorkMetrics.row))
+                    .foregroundStyle(ToolrollPalette.muted)
+            }
+        }
+    }
+}
+
+struct LeadWaitingMessage: View {
+    let message: LeadQueuedMessage
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(message.text.isEmpty ? "Attachment" : message.text)
+                .lineLimit(1)
+                .foregroundStyle(ToolrollPalette.ink)
+            if let detail = message.detail, !detail.isEmpty {
+                Text(detail).foregroundStyle(ToolrollPalette.muted)
+            }
+        }
+        .font(.callout)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+struct LeadTranscript: View {
+    let store: WorkbenchStore
+    let wide: Bool
+    @State private var memory = LeadThreadMemory()
+    @State private var scroll = ScrollState()
+    @State private var viewport: CGFloat = 0
+    @State private var reading = false
+    @State private var sentHere = false
+    @LeadEase private var ease
+
+    private final class ScrollState {
+        var follow = LeadScrollFollow()
+        var content = CGRect.zero
+    }
+
+    private static let end = "lead-end"
+    private static let space = "lead-thread"
+    private var top: CGFloat { wide ? 20 : 12 }
+    private var bottom: CGFloat { wide ? 18 : 12 }
+    private var spacing: CGFloat { wide ? 16 : 14 }
+
+    var body: some View {
+        let messages = store.leadChat.messages
+        let sending = store.unsavedLeadMessage
+        let current = !sentHere || sending != nil ? messages.endIndex : messages.lastIndex(where: \.isOperator) ?? messages.endIndex
+        let keys = LeadAnswerKey.saved(messages)
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: spacing) {
+                    ForEach(messages[..<current]) { row($0, keys: keys) }
+                    if current < messages.endIndex || sending != nil || store.leadIsWorking {
+                        VStack(alignment: .leading, spacing: spacing) {
+                            ForEach(messages[current...]) { row($0, keys: keys) }
+                            if let sending { row(sending, keys: keys) }
+                            if store.leadIsWorking {
+                                LeadLiveAnswer(
+                                    turn: store.liveLeadTurn, sentAt: store.leadTurnStartedAt,
+                                    answer: LeadAnswerKey.live(after: messages + (sending.map { [$0] } ?? [])),
+                                    memory: memory, wide: wide
+                                )
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: sentHere ? max(0, viewport - top - spacing - bottom) : nil,
+                               alignment: .topLeading)
+                    }
+                    Color.clear.frame(height: bottom).id(Self.end)
+                }
+                .padding(.horizontal, wide ? 28 : 14)
+                .padding(.top, top)
+                .frame(maxWidth: wide ? 800 : nil, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: { frame in
+                    scroll.content = frame
+                    follow(proxy)
+                }
+            }
+            .coordinateSpace(.named(Self.space))
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                viewport = height
+                follow(proxy)
+            }
+            .onAppear { proxy.scrollTo(Self.end, anchor: .bottom) }
+            .onChange(of: sending?.id, initial: true) { _, id in
+                guard id != nil else { return }
+                sentHere = true
+                toEnd(proxy)
+            }
+            .onChange(of: store.leadChat.session) { before, _ in
+                guard before != nil else { return }
+                memory = LeadThreadMemory()
+                sentHere = false
+                scroll.follow.resume()
+                reading = false
+            }
+            .overlay(alignment: .bottom) {
+                if reading {
+                    Button { toEnd(proxy) } label: {
+                        Image(systemName: "arrow.down")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(ToolrollPalette.ink)
+                            .frame(width: 32, height: 32)
+                            .contentShape(Circle())
+                    }
+                    .buttonStyle(.plain)
+                    .toolrollGlassCapsule()
+                    .help("Jump to latest")
+                    .accessibilityLabel("Jump to latest")
+                    .padding(.bottom, 10)
+                    .transition(.opacity)
+                }
+            }
+        }
+    }
+
+    private func follow(_ proxy: ScrollViewProxy) {
+        guard viewport > 0 else { return }
+        let content = scroll.content
+        if scroll.follow.observe(top: -content.minY, height: content.height, viewport: viewport) {
+            proxy.scrollTo(Self.end, anchor: .bottom)
+        }
+        if reading == scroll.follow.following {
+            withAnimation(ease) { reading = !scroll.follow.following }
+        }
+    }
+
+    private func toEnd(_ proxy: ScrollViewProxy) {
+        scroll.follow.resume()
+        proxy.scrollTo(Self.end, anchor: .bottom)
+        withAnimation(ease) { reading = false }
+    }
+
+    @ViewBuilder private func row(_ message: LeadMessage, keys: [Int: String]) -> some View {
+        if message.id == store.newestOperatorLeadMessageId {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                messageRow(message, keys: keys, takeBack: message.takeBackRemainingSeconds(now: context.date))
+            }
+        } else {
+            messageRow(message, keys: keys, takeBack: 0)
+        }
+    }
+
+    private func messageRow(_ message: LeadMessage, keys: [Int: String], takeBack: Int) -> LeadMessageRow {
+        LeadMessageRow(
+            message: message,
+            memory: memory,
+            answer: keys[message.id] ?? "",
+            leadName: store.leadChat.leadName,
+            wide: wide,
+            canTakeBack: takeBack > 0,
+            takeBackSecondsLeft: takeBack,
+            isTakingBack: store.isTakingBackLeadMessage,
+            onTakeBack: { Task { _ = await store.takeBackLeadMessage(messageId: message.id) } },
+            onSelectAskOption: { option in Task { _ = await store.sendLeadMessage(option) } },
+            onConfirmProposal: { card in Task { await store.confirmLeadProposal(card) } },
+            onDismissProposal: { card in Task { await store.dismissLeadProposal(card) } },
+            onOpenLink: { link in Task { await store.openLeadLink(link) } },
+            askedAt: wide ? nil : askedAt(message)
+        )
+    }
+
+    private func askedAt(_ message: LeadMessage) -> String? {
+        guard message.work == nil, !message.isOperator else { return nil }
+        return store.leadChat.messages.last { $0.isOperator && $0.id < message.id }?.at
+    }
+}

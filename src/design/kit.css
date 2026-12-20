@@ -442,7 +442,10 @@ html:not(.k-js) .k-composer:focus-within, html.k-kbd .k-composer:focus-within { 
 .k-send:not([aria-disabled="true"]):active { transform: scale(.94); }
 .k-stop { visibility: hidden; }
 .k-stop .k-i { fill: currentColor; width: 12px; height: 12px; }
-.k-composer.working .k-send:not(.k-stop) { visibility: hidden; }
+/* While it works both acts stand side by side: Stop, then Send, which a message written meanwhile needs. */
+.k-composer.working .k-send-slot:has(.k-stop) { width: auto; grid-auto-flow: column; gap: var(--so-space-sm); }
+.k-composer.working .k-send-slot:has(.k-stop) .k-send { grid-area: auto; }
+.k-composer.working .k-stop { order: -1; }
 .k-composer.working .k-stop { visibility: visible; }
 .k-composer.working .k-stop .k-i, .k-composer.was-working:not(.working) .k-send:not(.k-stop) .k-i { animation: k-morph var(--m-base) var(--m-ease); }
 @keyframes k-morph { from { opacity: 0; transform: scale(.82); } }

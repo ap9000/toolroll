@@ -1044,7 +1044,7 @@ details.result-request-open > summary::marker { content: ""; }
 
 /* Opaque work surfaces take the theme's content color. The window, cards, text and borders take its derived colors
    through the --tr and --so tokens (themes.css); controls keep their system tint rules. */
-:root:not([data-theme="system"])[data-theme] :is(.so-conversation,.so-thread,.approval-editor textarea,textarea[name="plan-document"],.recipe-editor textarea,.fl-canvas .fl-vp,.so-ba-lightbox-canvas,.so-workspace pre) {
+:root:not([data-theme="system"])[data-theme] :is(.so-conversation,.lc .so-composer-area,.so-thread,.approval-editor textarea,textarea[name="plan-document"],.recipe-editor textarea,.fl-canvas .fl-vp,.so-ba-lightbox-canvas,.so-workspace pre) {
   background-color: var(--tr-surface-content);
 }
 @media (min-width: 761px) {

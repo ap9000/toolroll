@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "ef3f2e29906c6788d705ea4a2ec6898adde191f12b5fa7a0d79e8ddbff10ce5c"
+    public static let engineContractDigest = "22adf364dfd721dbe3e2a94f09c6445860a05a4dd56327116bb8d0f59c25b0d4"
     public static let engineAPIVersion = 1
 }
 
@@ -2205,6 +2205,73 @@ public struct LeadQueuedMessage: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+public struct LeadWorkCall: Codable, Equatable, Sendable {
+    public let id: String
+    public let label: String
+    public let found: String?
+    public let state: String
+    public let reason: String?
+
+    public init(id: String, label: String, found: String? = nil, state: String, reason: String? = nil) {
+        self.id = id
+        self.label = label
+        self.found = found
+        self.state = state
+        self.reason = reason
+    }
+}
+
+public enum LeadWorkPart: Codable, Equatable, Sendable {
+    case say(id: String, text: String)
+    case work(id: String, summary: String, calls: [LeadWorkCall])
+    case other(String)
+
+    private enum CodingKeys: String, CodingKey { case kind, id, text, summary, calls }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try c.decode(String.self, forKey: .kind)
+        switch kind {
+        case "say":
+            self = .say(id: try c.decode(String.self, forKey: .id), text: try c.decode(String.self, forKey: .text))
+        case "work":
+            self = .work(id: try c.decode(String.self, forKey: .id), summary: try c.decode(String.self, forKey: .summary), calls: try c.decode([LeadWorkCall].self, forKey: .calls))
+        default: self = .other(kind)
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .say(let id, let text):
+            try c.encode("say", forKey: .kind)
+            try c.encode(id, forKey: .id)
+            try c.encode(text, forKey: .text)
+        case .work(let id, let summary, let calls):
+            try c.encode("work", forKey: .kind)
+            try c.encode(id, forKey: .id)
+            try c.encode(summary, forKey: .summary)
+            try c.encode(calls, forKey: .calls)
+        case .other(let kind):
+            try c.encode(kind, forKey: .kind)
+        }
+    }
+}
+
+public struct LeadWork: Codable, Equatable, Sendable {
+    public let v: Int
+    public let ms: Int
+    public let parts: [LeadWorkPart]
+    public let fold: String?
+
+    public init(v: Int, ms: Int, parts: [LeadWorkPart] = [], fold: String? = nil) {
+        self.v = v
+        self.ms = ms
+        self.parts = parts
+        self.fold = fold
+    }
+}
+
 public struct ChatCardFact: Codable, Equatable, Sendable {
     public let label: String
     public let value: String
@@ -2446,11 +2513,12 @@ public struct LeadMessage: Codable, Equatable, Sendable, Identifiable {
     public let role: String
     public let text: String
     public let activity: String?
+    public let work: LeadWork?
     public let createdAt: String
     public let cards: [LeadChatCard]
     public let ask: LeadChatAsk?
 
-    public init(updateTitle: String? = nil, earlierUpdate: Bool? = nil, automatic: Bool? = nil, id: Int, role: String, text: String, activity: String? = nil, createdAt: String, cards: [LeadChatCard] = [], ask: LeadChatAsk? = nil) {
+    public init(updateTitle: String? = nil, earlierUpdate: Bool? = nil, automatic: Bool? = nil, id: Int, role: String, text: String, activity: String? = nil, work: LeadWork? = nil, createdAt: String, cards: [LeadChatCard] = [], ask: LeadChatAsk? = nil) {
         self.updateTitle = updateTitle
         self.earlierUpdate = earlierUpdate
         self.automatic = automatic
@@ -2458,6 +2526,7 @@ public struct LeadMessage: Codable, Equatable, Sendable, Identifiable {
         self.role = role
         self.text = text
         self.activity = activity
+        self.work = work
         self.createdAt = createdAt
         self.cards = cards
         self.ask = ask

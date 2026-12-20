@@ -20,10 +20,11 @@ func leadThreadRowsRender() throws {
         cards: [LeadChatCard(id: 8, kind: "task", label: "Fix the two failing checks", state: "pending", data: false, lines: ["Fix the two failing checks", "In shop · retries and the CSV test"],
                              primary: LeadCardPrimary(kind: "confirm", label: "File the task"), dismissable: true)]
     )
+    let memory = LeadThreadMemory()
     let thread = VStack(alignment: .leading, spacing: 14) {
-        LeadMessageRow(message: asked, account: "alex", leadName: "Lead", canTakeBack: true, takeBackSecondsLeft: 42, onTakeBack: {})
-        LeadMessageRow(message: reply, account: "alex", leadName: "Lead", askedAt: asked.at)
-        LeadMessageRow(message: pending, account: "alex", leadName: "Lead", askedAt: asked.at)
+        LeadMessageRow(message: asked, memory: memory, account: "alex", leadName: "Lead", canTakeBack: true, takeBackSecondsLeft: 42, onTakeBack: {})
+        LeadMessageRow(message: reply, memory: memory, account: "alex", leadName: "Lead", askedAt: asked.at)
+        LeadMessageRow(message: pending, memory: memory, account: "alex", leadName: "Lead", askedAt: asked.at)
     }
     .padding(20)
     .frame(width: 640)

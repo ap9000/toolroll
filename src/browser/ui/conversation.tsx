@@ -8,12 +8,20 @@ import { cn } from "./utils.js";
 
 export type ConversationProps = ComponentProps<"div"> & { contentClassName?: string };
 
-/** Follow the latest message until the reader scrolls up. Only scrolling back to
- * the end or choosing Jump resumes following, never a change in layout. */
-export function Conversation({ className, contentClassName, children, ...props }: ConversationProps) {
+/** The space kept above the sent message, in pixels. */
+const TURN_TOP = 16;
+
+/** Follow the latest message until the reader scrolls up. Only scrolling back to the end, choosing Jump or sending
+ * resumes following, never a change in layout. `turnAt`: a selector for the message just sent from this page. It moves to
+ * the top and the answer grows below it: the room left under a short answer shrinks as the answer grows, so nothing
+ * already on screen moves. */
+export function Conversation({ className, contentClassName, children, turnAt = null, ...props }: ConversationProps & { turnAt?: string | null }) {
   const box = useRef<HTMLDivElement>(null);
   const thread = useRef<HTMLDivElement>(null);
+  const room = useRef<HTMLDivElement>(null);
   const readingTop = useRef<number | null>(null);
+  const turn = useRef(turnAt);
+  const place = useRef<() => void>(() => undefined);
   const [reading, setReading] = useState(false);
 
   function jump() {
@@ -43,11 +51,16 @@ export function Conversation({ className, contentClassName, children, ...props }
       lastTop = top;
     };
     const resize = () => {
+      const sent = turn.current === null ? null : thread.current!.querySelector(turn.current);
+      const content = thread.current!.getBoundingClientRect();
+      const left = sent === null ? 0 : Math.max(0, Math.floor(node.clientHeight - (content.bottom - sent.getBoundingClientRect().top) - TURN_TOP));
+      if (room.current!.style.height !== `${left}px`) room.current!.style.height = `${left}px`;
       const bottom = end();
       const target = Math.min(readingTop.current ?? bottom, bottom);
       if (node.scrollTop !== target) node.scrollTop = target;
       lastTop = node.scrollTop;
     };
+    place.current = resize;
     resize();
     node.addEventListener("scroll", scroll, { passive: true });
     const observer = new ResizeObserver(resize);
@@ -59,10 +72,20 @@ export function Conversation({ className, contentClassName, children, ...props }
     };
   }, []);
 
+  // Sending is asking to see the answer: follow it again, even from further up.
+  useLayoutEffect(() => {
+    turn.current = turnAt;
+    if (turnAt === null) return;
+    readingTop.current = null;
+    setReading(false);
+    place.current();
+  }, [turnAt]);
+
   return <div className={cn("ui-conversation", className)} role="log" aria-label="Conversation" {...props}>
     {/* Native scroll anchoring can otherwise move the reader when the New divider disappears. */}
     <div ref={box} style={{ scrollbarGutter: "stable both-edges", overflowAnchor: "none" }}>
       <div ref={thread} className={cn("ui-conversation-content", contentClassName)}>{children}</div>
+      <div ref={room} aria-hidden="true" />
     </div>
     {reading && <KButton iconOnly="chevron" label="Jump to the latest message" className="lc-jump" onClick={jump} />}
   </div>;
