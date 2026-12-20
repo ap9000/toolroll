@@ -23,6 +23,20 @@
 .lc .lc-bubble :where(p, ul, ol, pre, blockquote) { margin: 0 0 var(--so-space-sm); }
 .lc .lc-bubble :where(p, ul, ol, pre, blockquote):last-child { margin-bottom: 0; }
 .lc .lc-bubble :where(ul, ol) { padding-left: var(--so-space-xl); }
+/* Joined message drawn in place between the work before and after it. */
+.lc .lc-joined { margin-block: var(--so-space-xs); }
+.lc .lc-joined-text { margin: 0; white-space: pre-wrap; }
+/* Waiting message at the end while the lead works: a normal quiet bubble, never a box, with delivery words under it. */
+.lc .lc-waiting .lc-bubble { background: color-mix(in srgb, var(--so-raised) 60%, var(--so-paper)); color: var(--so-ink); }
+.lc .lc-delivery { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 4px 10px; max-width: min(85%, 560px); font-size: 12px; line-height: 1.4; color: var(--so-muted); }
+.lc .lc-delivery-not-sent { color: var(--so-fail-ink); }
+.lc .lc-delivery form { display: contents; }
+.lc .lc-delivery-move { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.lc .lc-delivery-act { display: inline-flex; align-items: center; min-height: 28px; padding: 0 6px; border: 0; border-radius: var(--so-radius-md); background: transparent; color: var(--so-muted); font: 500 12px/1 var(--so-font-sans); cursor: pointer; }
+.lc .lc-delivery-act:focus-visible { outline: 2px solid var(--so-ring); outline-offset: 2px; }
+.lc .lc-delivery-act:disabled { opacity: .45; cursor: default; }
+/* Stopped answer notice: quiet secondary text right after kept work and words, never red. */
+.lc .lc-stopped { margin: 0; font-size: 13px; line-height: 1.5; color: var(--so-muted); }
 
 /* The lead's: plain words, full width. Only an automatic update names itself. */
 .lc .lc-who { display: flex; align-items: center; gap: var(--so-space-sm); min-height: 22px; font-size: 13px; color: var(--so-ink); }
@@ -105,6 +119,10 @@ a.lc-card-row:focus-visible { outline: 2px solid var(--so-ring); outline-offset:
 .lc .lc-found li { display: flex; justify-content: space-between; gap: var(--so-space-md); }
 .lc .lc-found li > span:first-child { min-width: 0; color: var(--so-ink); }
 .lc .lc-found li > span + span { flex: none; max-width: 45%; text-align: right; }
+.lc .lc-found li.lc-found-sources { flex-wrap: wrap; align-items: baseline; }
+.lc .lc-found li > span.lc-found-links { flex: 1 1 180px; max-width: 100%; text-align: left; overflow-wrap: anywhere; }
+.lc .lc-source-link { color: var(--so-accent); text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
+.lc .lc-source-link:focus-visible { outline: 2px solid var(--so-ring); outline-offset: 2px; border-radius: 3px; }
 .lc .lc-failed { display: flex; align-items: flex-start; gap: var(--so-space-sm); margin: var(--so-space-xs) 0 0; font-size: 13.5px; line-height: 1.45; color: var(--so-muted); overflow-wrap: anywhere; }
 .lc .lc-failed .k-i { flex: none; margin-top: 2px; }
 .lc .lc-failed > span > span { color: var(--so-ink); }
@@ -134,8 +152,11 @@ a.lc-card-row:focus-visible { outline: 2px solid var(--so-ring); outline-offset:
 .lc .lc-sug, .lc-docked .lc-sugs .k-btn { white-space: normal; height: auto; padding-block: var(--so-space-sm); }
 .lc .lc-brief { font-size: 13px; }
 
-/* ↓ Jump to the latest message: over the thread's bottom edge, only when scrolled up. */
-.lc .k-btn.lc-jump { position: absolute; left: 50%; translate: -50%; bottom: 12px; z-index: 3; border-radius: 50%; }
+/* ↓ New reply: sits in its own bar below the scroll viewport, only when the end is off screen — never covers words. */
+.lc .lc-scroll { display: flex; flex-direction: column; }
+.lc .lc-scroll > .lc-scroll-body { flex: 1 1 0; min-height: 0; height: auto; overflow-y: auto; overscroll-behavior: contain; }
+.lc .lc-scroll > .lc-jump-bar { flex: none; height: auto; overflow: visible; display: flex; justify-content: center; padding: var(--so-space-xs) var(--so-space-md) var(--so-space-xs); background: transparent; }
+.lc .k-btn.lc-jump { position: static; left: auto; bottom: auto; translate: none; border-radius: var(--so-radius-full); }
 
 /* ---- the composer, docked at the bottom of the column ---- */
 .lc .so-composer-area { max-width: 760px; padding: var(--so-space-sm) var(--so-space-3xl) var(--so-space-lg); }
@@ -168,6 +189,7 @@ a.lc-card-row:focus-visible { outline: 2px solid var(--so-ring); outline-offset:
   .lc .lc-card:has(a.lc-card-row:hover) { border-color: var(--so-field-line); }
   .lc .lc-codecopy:hover { color: var(--so-ink); border-color: var(--so-field-line); }
   .lc .lc-slash li:hover { background: var(--so-soft); }
+  .lc .lc-delivery-act:hover:not(:disabled) { color: var(--so-ink); }
 }
 @media (hover: none) { .lc .lc-meta { opacity: 1; } }
 
@@ -185,6 +207,10 @@ a.lc-card-row:focus-visible { outline: 2px solid var(--so-ring); outline-offset:
   .lc .lc-code pre { min-height: 56px; }
   .so-workspace-notices .so-phone-notice, .so-workspace-notices:has(> .so-phone-notice:only-child) { display: none; }
   .lc .lc-slash li { min-height: 44px; }
+  .lc .lc-delivery-act { min-height: 44px; padding: 0 10px; font-size: 13px; }
+  .lc .k-btn.lc-jump { min-height: 44px; padding-inline: var(--so-space-lg); }
+  .lc .lc-found li.lc-found-sources { flex-direction: column; gap: 2px; }
+  .lc .lc-found li > span.lc-found-links { flex: 0 1 auto; }
   .lc .so-composer-area { padding: var(--so-phone-row) var(--so-phone-gutter) max(var(--so-phone-card), var(--safe-bottom, 0px)); }
   html[data-mobile-keyboard] .lc .so-composer-area { padding-top: 6px; padding-bottom: var(--so-phone-row); }
   .lc-settings summary { min-height: 44px; }

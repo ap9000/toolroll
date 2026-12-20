@@ -3,15 +3,17 @@
  * time and Edit below it. The lead's: plain text under its mark and name, code blocks with Copy, what it proposed as
  * slim rows, then Copy and Retry. Sending, the receipt and the queue are useWorkspace's (app.tsx), unchanged. */
 import { stopLeadTurn, useTurnEscape } from "./turn-escape.js";
-import { Fragment, useEffect, useId, useRef, useState } from "react";
+import { Fragment, useContext, useEffect, useId, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
-import type { BrowserCatchUpBrief, BrowserChatControls, BrowserMessage, BrowserWorkspace } from "../browser-workspace.js";
-import { CardBody, Conversation, PostForm, ReplyBlocks } from "./ui/index.js";
+import type { BrowserCatchUpBrief, BrowserChatControls, BrowserMessage, BrowserReplyBlock, BrowserReplyInline, BrowserWorkspace } from "../browser-workspace.js";
+import { WAITING_FOR_ANSWER } from "../lead-work-read.js";
+import { CardBody, FormToken, PostForm, ReplyBlocks } from "./ui/index.js";
 import { ActionCards, CHAT_COMMANDS } from "./chat-cards.js";
 import { returnSends } from "./return-sends.js";
 import { FirstRequest, FirstRun, withSuggestion } from "./first-run.js";
 import { ChatMark, LiveReplyBubble, useLiveReply } from "./live-reply.js";
-import { WorkFold, WorkParts, workTime } from "./lead-work.js";
+import { joinedMessageIds, WorkFold, WorkParts, workTime } from "./lead-work.js";
+import { LeadScroll } from "./lead-scroll.js";
 import { KButton, KComposer, KDisclose, KLinkButton, KOverlay, KPageHeader, useKMenu, type KComposerAttachment } from "./ui/kit/index.js";
 import { fullWhen, shortWhen } from "../when.js";
 import type { useWorkspace } from "./app.js";
@@ -37,6 +39,75 @@ const DOCKED_SUGGESTIONS: Record<string, { title: string; hint: string; placehol
 
 /** The words a thread replaced by a change in reachable projects (mate arc ruling 9) sit above this line. */
 export const REPLACED_THREAD_DIVIDER = "New conversation — the projects I can reach changed";
+
+const STOPPED_ANSWER = "You stopped this answer.";
+const OLD_QUEUED_NOTICE = "Queued: it goes to the lead when it finishes.";
+
+/** Delivery wording under a waiting message: "Will be read next" unless the server gave a specific reason it must wait. */
+export function queuedDeliveryWords(detail: string): string {
+  const trimmed = detail.trim();
+  if (trimmed === "" || trimmed === WAITING_FOR_ANSWER || /^the lead is still answering\b/i.test(trimmed)) return "Will be read next";
+  return trimmed;
+}
+
+/** Delivery wording for a cancelled or failed queue row: say "Not sent" only when the server says so, without doubling it. */
+export function deliveryFailureWords(detail: string): { notSent: boolean; text: string } {
+  const trimmed = detail.trim();
+  if (trimmed === "") return { notSent: true, text: "Not sent." };
+  const stripped = trimmed.replace(/^not sent(?:\s*[:·—-]\s*)?/i, "");
+  if (stripped !== trimmed) {
+    return { notSent: true, text: stripped === "" ? "Not sent." : `Not sent: ${stripped}` };
+  }
+  if (/\bnot sent\b/i.test(trimmed)) return { notSent: true, text: trimmed };
+  return { notSent: false, text: trimmed };
+}
+
+function inlineText(pieces: readonly BrowserReplyInline[]): string {
+  return pieces.map(piece => piece.kind === "link" ? piece.label : piece.text).join("");
+}
+
+function isStoppedText(text: string): boolean {
+  const clean = text.trim();
+  return clean === STOPPED_ANSWER || clean === "You stopped this answer";
+}
+
+/** Separate trailing "You stopped this answer." from a stopped answer's body blocks so it draws in quiet text. */
+export function splitStoppedNotice(blocks: readonly BrowserReplyBlock[], text: string): { blocks: BrowserReplyBlock[]; stopped: boolean } {
+  if (isStoppedText(text)) {
+    return { blocks: blocks.filter(block => block.kind !== "paragraph"), stopped: true };
+  }
+  if (blocks.length === 0) return { blocks: [], stopped: false };
+  const last = blocks[blocks.length - 1]!;
+  if (last.kind === "paragraph" && last.lines.length > 0) {
+    const whole = last.lines.map(inlineText).join("\n").trim();
+    if (isStoppedText(whole)) {
+      return { blocks: blocks.slice(0, -1), stopped: true };
+    }
+    const tail = inlineText(last.lines[last.lines.length - 1]!).trim();
+    if (last.lines.length > 1 && isStoppedText(tail)) {
+      return {
+        blocks: [...blocks.slice(0, -1), { ...last, lines: last.lines.slice(0, -1) }],
+        stopped: true,
+      };
+    }
+  }
+  return { blocks: [...blocks], stopped: false };
+}
+
+type QueuedBlock = Extract<BrowserReplyBlock, { kind: "queued" }>;
+
+function queuedBlockOf(message: BrowserMessage): QueuedBlock | null {
+  for (const block of message.blocks) {
+    if (block.kind === "queued") return block;
+  }
+  return null;
+}
+
+function isWaitingMessage(message: BrowserMessage): boolean {
+  if (message.role !== "operator") return false;
+  const queued = queuedBlockOf(message);
+  return queued !== null && (queued.status === "queued" || queued.status === "starting");
+}
 
 /** How long a reply took after the message it answers ("40 s", "2 min"), or null when it doesn't answer the message
  * just before it, or took an hour or more (it waited, so the time says nothing about the work). */
@@ -87,6 +158,75 @@ type TakeBackAction = {
   onTakeBack: () => void;
 };
 
+function MoveQueuedQuiet({ id, move, words }: { id: number; move: NonNullable<QueuedBlock["move"]>; words: string }) {
+  const csrf = useContext(FormToken);
+  const [status, setStatus] = useState("");
+  const { order, task, project } = move;
+  const index = order.indexOf(id);
+  const kind = "application/x-toolroll-queued";
+  async function reorder(from: number, to: number) {
+    if (from < 0 || to < 0 || from === to || to >= order.length || status === "Moving…") return;
+    const next = [...order];
+    next.splice(to, 0, ...next.splice(from, 1));
+    const failed = "Couldn’t move this message. Try again.";
+    setStatus("Moving…");
+    try {
+      const result = await fetch("/engine/chat/reorder", {
+        method: "POST",
+        headers: keyed({ "content-type": "application/json", accept: "application/json", "x-csrf-token": csrf }),
+        body: JSON.stringify({ csrf, expected: order.join(","), order: next.join(","), ...(task ? { task } : project ? { project } : {}) }),
+      });
+      const reply = await result.json().catch(() => null);
+      if (result.status === 409 && reply?.ok === false) setStatus("Queue changed. Check the order.");
+      else if (result.redirected || [401, 403, 409].includes(result.status)) {
+        return setStatus("Access denied. Reconnect to Toolroll and try again.");
+      } else if (!result.ok || reply?.ok !== true) return setStatus(failed);
+      else setStatus("");
+      window.dispatchEvent(new Event("toolroll-queue-changed"));
+    } catch { setStatus(failed); }
+  }
+  return <span className="lc-delivery-move" draggable onDragStart={event => event.dataTransfer.setData(kind, String(id))}
+    onDragOver={event => { if (event.dataTransfer.types.includes(kind)) event.preventDefault(); }}
+    onDrop={event => {
+      event.preventDefault();
+      void reorder(order.indexOf(Number(event.dataTransfer.getData(kind))), index);
+    }}>
+    <span className="lc-delivery-words">{words}</span>
+    <button type="button" className="lc-delivery-act" disabled={index === 0} onClick={() => void reorder(index, index - 1)}>Earlier</button>
+    <button type="button" className="lc-delivery-act" disabled={index === order.length - 1} onClick={() => void reorder(index, index + 1)}>Later</button>
+    {status && <span role="status">{status}</span>}
+  </span>;
+}
+
+function QueuedDelivery({ block }: { block: QueuedBlock }) {
+  if (block.status === "queued") {
+    const words = queuedDeliveryWords(block.detail);
+    return <div className="lc-delivery" data-queued={block.messageId} data-queue-state="queued">
+      {block.move
+        ? <MoveQueuedQuiet id={block.messageId} move={block.move} words={words} />
+        : <span className="lc-delivery-words">{words}</span>}
+      {block.removeAction !== null && <PostForm action={block.removeAction} className="inline">
+        {block.returnTo !== null && <input type="hidden" name="return" value={block.returnTo} />}
+        <button type="submit" className="so-queued-remove lc-delivery-act">Remove</button>
+      </PostForm>}
+    </div>;
+  }
+  if (block.status === "starting") {
+    return <div className="lc-delivery" data-queued={block.messageId} data-queue-state="starting">
+      <span className="lc-delivery-words">Starting</span>
+    </div>;
+  }
+  if (block.status === "cancelled" || block.status === "failed") {
+    const outcome = deliveryFailureWords(block.detail);
+    return <div className={outcome.notSent ? "lc-delivery lc-delivery-not-sent" : "lc-delivery"} data-queued={block.messageId} data-queue-state={block.status}>
+      <span className="lc-delivery-words">{outcome.text}</span>
+    </div>;
+  }
+  return <div className="lc-delivery" data-queued={block.messageId} data-queue-state="uncertain">
+    <span className="lc-delivery-words">Not confirmed{block.detail ? ` · ${block.detail}` : ""}</span>
+  </div>;
+}
+
 function YourMessage({ message, onEdit, takeBack = null, arrived = false }: {
   message: BrowserMessage;
   onEdit: (() => void) | null;
@@ -94,15 +234,20 @@ function YourMessage({ message, onEdit, takeBack = null, arrived = false }: {
   arrived?: boolean;
 }) {
   const attachments = (message as BrowserMessage & { attachments?: readonly ChatAttachment[] }).attachments ?? [];
-  return <article className={arrived ? "lc-msg lc-you lc-new" : "lc-msg lc-you"} data-message-id={message.id} aria-label="You">
+  const queued = queuedBlockOf(message);
+  const waiting = queued !== null && (queued.status === "queued" || queued.status === "starting");
+  const contentBlocks = queued === null ? message.blocks : message.blocks.filter(block => block.kind !== "queued");
+  const classes = `lc-msg lc-you${waiting ? " lc-waiting" : ""}${arrived ? " lc-new" : ""}`;
+  return <article className={classes} data-message-id={message.id} data-waiting-message={waiting ? "" : undefined} aria-label="You">
     {attachments.length > 0 && <ul className="lc-msg-files" aria-label="Attachments" data-message-attachments>
       {attachments.map(one => <li key={one.id} className="lc-msg-file">
         <span className="lc-msg-file-name" title={one.filename}>{one.filename}</span>
         <span className="lc-msg-file-size">{formatAttachmentBytes(one.bytes)}</span>
       </li>)}
     </ul>}
-    <div className="lc-bubble"><ReplyBlocks blocks={message.blocks} /></div>
-    <div className={takeBack ? "lc-meta lc-meta-undo" : "lc-meta"}><When at={message.createdAt} />
+    {contentBlocks.length > 0 && <div className="lc-bubble"><ReplyBlocks blocks={contentBlocks} /></div>}
+    {queued !== null && <QueuedDelivery block={queued} />}
+    {!waiting && <div className={takeBack ? "lc-meta lc-meta-undo" : "lc-meta"}><When at={message.createdAt} />
       {takeBack && <KButton variant="ghost" sm className="lc-act lc-take-back" data-take-back=""
         disabled={takeBack.busy}
         label={takeBack.busy ? "Taking back…" : `Take back`}
@@ -110,7 +255,7 @@ function YourMessage({ message, onEdit, takeBack = null, arrived = false }: {
         aria-label={`Take back message (${takeBack.remainingSeconds} seconds left)`}
         onClick={takeBack.onTakeBack} />}
       {onEdit && <KButton variant="ghost" sm className="lc-act" label="Edit" aria-label="Edit: put these words back in the message box" onClick={onEdit} />}
-    </div>
+    </div>}
     {takeBack?.error && <p className="lc-said k-err" role="alert">{takeBack.error}</p>}
   </article>;
 }
@@ -118,14 +263,16 @@ function YourMessage({ message, onEdit, takeBack = null, arrived = false }: {
 function LeadMessage({ message, workspace, onChanged, took, retry, readOnly = true, arrived = false }: { readOnly?: boolean; message: BrowserMessage; workspace: BrowserWorkspace; onChanged: () => void; took: string | null; retry: (() => Promise<string | null>) | null; arrived?: boolean }) {
   const [retryError, setRetryError] = useState<string | null>(null);
   const name = workspace.leadName ?? "Toolroll";
+  const { blocks: bodyBlocks, stopped } = splitStoppedNotice(message.blocks, message.text);
   const reply = <article className={arrived ? "lc-msg lc-lead lc-new" : "lc-msg lc-lead"} data-message-id={message.id} aria-label={name}>
     {message.automatic && <header className="lc-who"><ChatMark /><b>{message.updateTitle ?? "Automatic update"}</b><When at={message.createdAt} /></header>}
     {message.work && <WorkParts parts={message.work.parts} />}
     {!message.work && message.activity && <div className="lc-activity" data-activity><span>{took === null ? "Worked" : `Worked ${took}`}</span>
       <KDisclose summary="Details"><span className="lc-activity-counts">{message.activity.replace(/ · \d+% cached\b/, "").split("\n").map((line, index) => <span key={index} className="block break-words">{line}</span>)}</span></KDisclose></div>}
-    <div className="lc-body"><ReplyBlocks blocks={message.blocks} wrapCopy /></div>
+    {bodyBlocks.length > 0 && <div className="lc-body"><ReplyBlocks blocks={bodyBlocks} wrapCopy /></div>}
+    {stopped && <p className="lc-stopped" data-stopped-answer>{STOPPED_ANSWER}</p>}
     {message.cards.length > 0 && <ActionCards look="row" cards={message.cards} csrf={workspace.csrf} onChanged={onChanged} readOnly={readOnly} />}
-    {message.work && message.work.parts.length > 0 && <p className="lc-row lc-took" data-worked>Worked for {workTime(message.work.ms)}</p>}
+    {message.work && message.work.parts.length > 0 && !stopped && <p className="lc-row lc-took" data-worked>Worked for {workTime(message.work.ms)}</p>}
     {(!readOnly || !message.automatic) && <div className="lc-meta">
       {!message.automatic && <When at={message.createdAt} />}
       {!readOnly && <><FaceButton label="Copy" ariaLabel={`Copy ${name}'s answer`} act={async () => (await copyText(message.text)) ? "Copied" : "Couldn't copy"} />
@@ -361,27 +508,36 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
     focusBox();
     void controller.check();
   };
-  // A reply in progress doesn't block sending: the next message waits in the lead queue.
+  // A reply in progress doesn't block sending: the next message joins or waits in the lead queue.
   const sendBlocked = sending || stale || offline || draft.pending !== null || uploading.length > 0;
-  const delivery = offline ? "Offline. Your draft stays in this tab." : sending ? "Sending…" : stale ? notice || "Conversation changed." : draft.pending ? notice || "Checking delivery…" : refused ? "" : notice;
+  const activeTurnId = chat.pendingTurnId ?? (live !== null && !live.done && live.turn !== undefined ? live.turn : null);
+  const working = activeTurnId !== null;
+  const showingLive = busy || live !== null;
   // A desk opens ready to type; a phone waits for a tap (no keyboard over the thread), and nothing steals focus later.
   useEffect(() => {
     if (dock || window.location.hash !== "" || !matchMedia("(pointer: fine) and (min-width: 761px)").matches) return;
     if (document.activeElement !== null && document.activeElement !== document.body) return;
     box.current?.focus({ preventScroll: true });
   }, []);
-  useEffect(() => { if (!busy) setStopping("idle"); }, [busy]);
+  useEffect(() => { if (!working) setStopping("idle"); }, [working]);
   const [settingsFrom, setSettingsFrom] = useState<HTMLElement | null>(null);
   // Stop the lead's running turn through the conversation's own door (/chat/mate/stop, the one the page without script
   // posts): the conversation stays open and what was written so far is kept.
   const stop = async () => {
-    if (chat.pendingTurnId === null || stopping === "busy") return;
+    if (activeTurnId === null || stopping === "busy") return;
     setStopping("busy");
-    setStopping(await stopLeadTurn(workspace.csrf, chat.pendingTurnId));
+    setStopping(await stopLeadTurn(workspace.csrf, activeTurnId));
     void controller.check();
   };
-  useTurnEscape(busy && commandMatches.length === 0, () => { void stop(); });
+  useTurnEscape(working && commandMatches.length === 0, () => { void stop(); });
   const previous = !dock ? chat.previous?.messages ?? [] : [];
+  const previousJoinedIds = joinedMessageIds(previous, null);
+  const joinedIds = joinedMessageIds(chat.messages, live);
+  const waitingMessages = showingLive ? chat.messages.filter(message => !joinedIds.has(message.id) && isWaitingMessage(message)) : [];
+  const waitingIds = new Set(waitingMessages.map(message => message.id));
+  const threadMessages = chat.messages.filter(message => !joinedIds.has(message.id) && !waitingIds.has(message.id));
+  const normalizedNotice = notice === OLD_QUEUED_NOTICE ? (waitingMessages.length > 0 ? "" : "Will be read next") : notice;
+  const delivery = offline ? "Offline. Your draft stays in this tab." : sending ? "Sending…" : stale ? notice || "Conversation changed." : draft.pending ? notice || "Checking delivery…" : refused ? "" : normalizedNotice;
   // Chat v2: the thread's non-message items (asides, the pin, decisions), earlier cursor and read mark arrive with the
   // page (SSR and live chat-message deltas). Only clicking "Show earlier" fetches GET /engine/chat/thread/<key>.
   const threadKey = chat.threadKey ?? null;
@@ -441,7 +597,12 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
         setEarlier(previous => previous.threadKey === targetKey ? { ...previous, loading: false } : previous);
       });
   };
-  const threadItems = mergeThreadItems([...earlierItems, ...threadItemsOf(chat.messages, chat.user, leadName)], extras);
+  const threadItems = mergeThreadItems([...earlierItems, ...threadItemsOf(threadMessages, chat.user, leadName)], extras)
+    .filter(item => {
+      if (item.kind !== "message" || !item.key.startsWith("lm:")) return true;
+      const id = Number(item.key.slice(3));
+      return !joinedIds.has(id) && !waitingIds.has(id);
+    });
   // The newest item this person has seen: marked once it has been on screen a moment, never while the tab is hidden.
   const newest = threadItems.at(-1);
   useEffect(() => {
@@ -459,7 +620,11 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
   const byId = new Map(chat.messages.map(message => [message.id, message] as const));
   // The messages the page opened with: only ones arriving later fade in.
   const opened = useRef<ReadonlySet<number>>(new Set(chat.messages.map(message => message.id)));
-  const sentHere = chat.messages.filter(message => message.role === "operator" && !opened.current.has(message.id)).at(-1);
+  const sentHere = chat.messages.filter(message => message.role === "operator" && !opened.current.has(message.id) && !joinedIds.has(message.id) && !waitingIds.has(message.id)).at(-1);
+  const lastThreadMsg = threadMessages.at(-1);
+  const lastStopped = lastThreadMsg?.role === "assistant" && splitStoppedNotice(lastThreadMsg.blocks, lastThreadMsg.text).stopped;
+  const failureIsStoppedCopy = chat.failure != null && (/was stopped before it finished/i.test(chat.failure) || isStoppedText(chat.failure));
+  const showFailure = !showingLive && chat.failure != null && chat.failure !== "" && !(lastStopped && failureIsStoppedCopy);
   const empty = chat.messages.length === 0 && previous.length === 0;
   const projectName = chat.project ? workspace.projects.find(one => one.path === chat.project)?.name ?? chat.project.split("/").filter(Boolean).at(-1) ?? chat.project : null;
   // New conversation (/chat/mate/new): this place's conversation moves to Earlier with its words kept. An earlier
@@ -492,13 +657,13 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
           <KButton type="submit" variant="ghost" sm lead="plus" label="New conversation" disabled={busy} title={busy ? "Wait for the reply to finish, or stop it, first" : undefined} /></PostForm>)}
       {workspace.canConfigureLead && !chat.blocked && <KLinkButton variant="ghost" sm href="/settings/lead" label="Chat settings" />}
     </>} />}
-    <Conversation className="so-conversation lc-scroll" contentClassName="lc-thread" turnAt={sentHere === undefined ? null : `[data-message-id="${sentHere.id}"]`}>
+    <LeadScroll className="so-conversation lc-scroll" contentClassName="lc-thread" turnAt={sentHere === undefined ? null : `[data-message-id="${sentHere.id}"]`}>
       {!dock && workspace.firstRun && <FirstRun firstRun={workspace.firstRun} />}
       {/* The landing's Home lives in the Work panel; other conversations keep their brief here. */}
       {!dock && workspace.catchUp != null && <CatchUpBrief catchUp={workspace.catchUp} />}
       {previous.length > 0 && <>
         <section className="lc-previous" aria-label="Earlier conversation" data-previous-thread>
-          {previous.map(message => message.role === "operator"
+          {previous.filter(message => !previousJoinedIds.has(message.id)).map(message => message.role === "operator"
             ? <YourMessage key={message.id} message={message} onEdit={null} />
             : <LeadMessage key={message.id} message={message} workspace={workspace} took={null} retry={null} onChanged={() => { void controller.check(); }} />)}
         </section>
@@ -516,6 +681,7 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
       <ThreadView id="chat-thread" className="lc-messages" items={threadItems} readMark={dividerMark} earlier={threadKey === null || dock ? null : { more: earlierCursor !== null, loading: earlierLoading, load: loadEarlier }} renderMessage={item => {
         const message = item.key.startsWith("lm:") ? byId.get(Number(item.key.slice(3))) : undefined;
         if (message === undefined) return undefined;
+        if (joinedIds.has(message.id) || waitingIds.has(message.id)) return null;
         const index = chat.messages.indexOf(message);
         if (message.role === "operator") {
           const canUndo = message.id === newestYouId && newestRemainingMs > 0;
@@ -533,10 +699,13 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
         return <LeadMessage readOnly={readOnly || (!message.automatic && asked === null)} message={message} workspace={workspace} arrived={!opened.current.has(message.id)} took={message.automatic ? null : replyTook(message, chat.messages[index - 1])} onChanged={() => { void controller.check(); }}
           retry={message.automatic || asked === null || readOnly ? null : () => controller.steer(asked)} />;
       }}>
-        {(busy || live !== null) && <LiveReplyBubble look="lead" live={live} leadName={leadName} />}
-        {!busy && live === null && chat.failure && <p className="so-live-failed" role="alert" data-lead-failed>{chat.failure}</p>}
+        {showingLive && <LiveReplyBubble look="lead" live={live} leadName={leadName} />}
+        {waitingMessages.map(message => <YourMessage key={message.id} message={message} arrived={!opened.current.has(message.id)} takeBack={null} onEdit={null} />)}
+        {showFailure && (isStoppedText(chat.failure!)
+          ? <p className="lc-stopped" data-stopped-answer>{STOPPED_ANSWER}</p>
+          : <p className="so-live-failed" role="alert" data-lead-failed>{chat.failure}</p>)}
       </ThreadView>
-    </Conversation>
+    </LeadScroll>
     {past !== null ? <div className="so-composer-area lc-dock lc-past" data-past-conversation>
       <p className="meta">Ended {shortWhen(past.endedAt, renderNow(), renderZone())}</p>
       <KLinkButton sm href={past.current} label="Back to current conversation" />
@@ -563,8 +732,8 @@ export function LeadChat({ controller, docked = null }: { controller: Controller
         <KComposer id="lead-chat" textareaId="lead-message" name="message" maxLength={chat.maxChars} label="Message" textareaRef={box}
           placeholder={dock?.placeholder ?? "Message…"} value={draft.text}
           onChange={value => { setCommandsClosed(false); edit(value); }} onSend={() => form.current?.requestSubmit()} submit
-          sendDisabled={sendBlocked} sendLabel={busy ? "Queue message" : "Send message"}
-          working={busy} onStop={() => { void stop(); }} stopLabel={stopping === "busy" ? "Stopping…" : "Stop"}
+          sendDisabled={sendBlocked} sendLabel={working ? "Queue message" : "Send message"}
+          working={working} onStop={() => { void stop(); }} stopLabel={stopping === "busy" ? "Stopping…" : "Stop"}
           attach={file => attachFile(file)} onLongPaste={handleLongPaste} accept={ATTACHMENT_ACCEPT} attachments={attachmentChips} onRemoveAttachment={removeAttachment}
           {...(!dock && !chat.taskId ? { project: { current: projectName ?? ALL_PROJECTS, sub: leadName, items: [ALL_PROJECTS, ...workspace.projects.map(one => one.name)] }, onProject: (name: string) => {
             if (name === ALL_PROJECTS) { if (chat.project) window.location.assign("/chat"); return; }
