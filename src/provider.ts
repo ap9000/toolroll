@@ -1117,6 +1117,15 @@ const DENIED_TOOLS_CAP = 8;
 /** Gemini CLI's own refusal words when it writes them to stderr: `Tool execution for "X" denied by policy.` */
 const STDERR_DENIAL = /Tool execution (?:for "([^"\n]{1,80})" )?denied by policy/g;
 
+/** A refused tool's name as a person reads it: the agent wrote it (an ACP title can be a whole command), so control and
+ * direction-changing characters and quotes go, it is capped, and one that looks like it holds a secret is "a tool". */
+const CREDENTIAL_WORDS = /bearer|authorization|passw(?:or)?d|secret|token|api[_-]?key|private[_-]?key/i;
+function deniedToolName(raw: string): string {
+  const plain = raw.replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029\u200E\u200F\u202A-\u202E\u2066-\u2069"]+/g, " ").replace(/\s+/g, " ").trim();
+  if (plain === "" || scanForSecrets(plain).length > 0 || CREDENTIAL_WORDS.test(plain)) return "a tool";
+  return plain.length > 80 ? `${plain.slice(0, 79).trimEnd()}…` : plain;
+}
+
 /**
  * What a turn's harness refused it, as the words a failed build shows: the structural record (Gemini's
  * policy_violation, a refused ACP permission request) and, for Gemini, its stderr refusal line. Null when nothing was
@@ -1126,7 +1135,7 @@ export function softDenial(provider: string, envelope: Pick<ParsedEnvelope, "den
   const tools = [...(envelope.deniedTools ?? [])];
   if (provider === "gemini") for (const match of stderr.slice(-65_536).matchAll(STDERR_DENIAL)) tools.push(match[1] ?? "a tool");
   if (tools.length === 0) return null;
-  const named = [...new Set(tools)].filter(tool => tool !== "a tool").slice(0, 4);
+  const named = [...new Set(tools.map(deniedToolName))].filter(tool => tool !== "a tool").slice(0, 4);
   const what = named.length === 0 ? "a tool it needed" : named.map(tool => `"${tool}"`).join(", ");
   return `The agent's own settings blocked ${what}, so the work stopped short and nothing it did was kept. Allow that in the agent's settings, or give the task to an agent that can use it, then retry.`;
 }

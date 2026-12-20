@@ -28,4 +28,14 @@ describe("a refused tool is kept and named", () => {
     expect(softDenial("gemini", { deniedTools: [] }, "warning: slow network")).toBeNull();
     expect(softDenial("codex", {}, 'Tool execution for "x" denied by policy.')).toBeNull();
   });
+
+  test("a name the agent wrote is cleaned: no secret, control or direction characters reach the message", () => {
+    const secret = `git push https://x-access:ghp_${"a1".repeat(18)}@github.com/o/r`;
+    const words = softDenial("opencode", { deniedTools: [secret, "rm\u202E -rf\n build"] }, "")!;
+    expect(words).not.toContain("ghp_");
+    expect(words).toContain('"rm -rf build"');
+    expect(words).not.toMatch(/[\u0000-\u001F\u202A-\u202E]/);
+    expect(softDenial("opencode", { deniedTools: [secret] }, "")).toContain("a tool it needed");
+    expect(softDenial("opencode", { deniedTools: ["curl -H 'Authorization: Bearer abc123def456' https://x"] }, "")).toContain("a tool it needed");
+  });
 });
