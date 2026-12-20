@@ -247,7 +247,7 @@ struct LeadSavedAnswer<Extras: View>: View {
             if !text.isEmpty { LeadProse(text: text, size: wide ? 13.5 : 13) }
             extras
             if !work.parts.isEmpty {
-                Text("Worked for \(LeadWorkTime.words(milliseconds: work.ms))")
+                Text("Worked for \(LeadWorkTime.words(milliseconds: Double(work.ms)))")
                     .monospacedDigit()
                     .font(.system(size: LeadWorkMetrics.row))
                     .foregroundStyle(ToolrollPalette.muted)

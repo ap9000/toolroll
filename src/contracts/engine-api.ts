@@ -681,7 +681,7 @@ const leadAskSchema = z.object({
 /** What the lead said and did before an answer (lead-work.ts), for a surface that draws it: additive, absent on older messages. */
 const leadWorkSchema = z.object({
   v: z.literal(1),
-  ms: z.number(),
+  ms: z.int(),
   parts: z.array(z.discriminatedUnion("kind", [
     z.object({ kind: z.literal("say"), id: z.string(), text: z.string() }),
     z.object({ kind: z.literal("work"), id: z.string(), summary: z.string(), calls: z.array(z.object({

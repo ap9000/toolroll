@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "9c6960af77f7bc6c5cdf620d3505eb8c96589f13b0e54143ce2a39a1f90fb376";
+    "22adf364dfd721dbe3e2a94f09c6445860a05a4dd56327116bb8d0f59c25b0d4";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -1265,7 +1265,7 @@ pub enum LeadWorkPart {
 #[serde(deny_unknown_fields)]
 pub struct LeadWork {
     pub v: i64,
-    pub ms: f64,
+    pub ms: i64,
     pub parts: Vec<LeadWorkPart>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fold: Option<String>,

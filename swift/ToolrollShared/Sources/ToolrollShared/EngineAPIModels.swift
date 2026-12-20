@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "9c6960af77f7bc6c5cdf620d3505eb8c96589f13b0e54143ce2a39a1f90fb376"
+    public static let engineContractDigest = "22adf364dfd721dbe3e2a94f09c6445860a05a4dd56327116bb8d0f59c25b0d4"
     public static let engineAPIVersion = 1
 }
 
@@ -2260,11 +2260,11 @@ public enum LeadWorkPart: Codable, Equatable, Sendable {
 
 public struct LeadWork: Codable, Equatable, Sendable {
     public let v: Int
-    public let ms: Double
+    public let ms: Int
     public let parts: [LeadWorkPart]
     public let fold: String?
 
-    public init(v: Int, ms: Double, parts: [LeadWorkPart] = [], fold: String? = nil) {
+    public init(v: Int, ms: Int, parts: [LeadWorkPart] = [], fold: String? = nil) {
         self.v = v
         self.ms = ms
         self.parts = parts
