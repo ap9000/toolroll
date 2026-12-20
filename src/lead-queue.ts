@@ -1,5 +1,6 @@
 import { reproveApprover, type VerifiedApprover } from "./principal.js";
 import { leadFailureText } from "./lead.js";
+import { initialWaitingError, readQueueContextJson } from "./lead-join.js";
 import { queueSlot } from "./lead-queue-order.js";
 /**
  * The personal lead queue (docs/plans/lead-message-queue.md): a message sent while one of its author's personal lead
@@ -12,7 +13,7 @@ import { queueSlot } from "./lead-queue-order.js";
  */
 import { createHash } from "node:crypto";
 import type { LeadFailureDetail } from "./lead-latency-schema.js";
-import type { Store } from "./store.js";
+import { LEAD_JOIN_PENDING_PREFIX, LEAD_JOIN_SENT_PREFIX, type Store } from "./store.js";
 import { chatReceiptOf, insertChatOrigin, type ChatOrigin } from "./companion/chat-origin.js";
 import { attachConsoleImages, attachConsoleReady, consoleImagesFit, imageHashes, readyConsoleAttachments, type AttachmentFiles } from "./companion/attachments.js";
 import type { LeadImageAttachment } from "./converse.js";
@@ -23,7 +24,7 @@ const LEAD_QUEUE_MAX_CHARS = 20_000;
 export const LEAD_QUEUE_EXPIRY_MS = 7 * 86_400_000;
 
 /** What a queued message was sent with: resolved and validated at send, re-validated before its turn. */
-export type LeadQueueContext = { task?: string; result?: number; mode?: string; project?: string };
+export type LeadQueueContext = { task?: string; result?: number; mode?: string; project?: string; model?: string; provider?: string; channel?: string };
 type LeadQueueStatus = "queued" | "running" | "answered" | "failed" | "cancelled" | "uncertain";
 export type LeadQueueRow = {
   message: number; thread: number; approver: string; approverGeneration: number; session: number; ceilingDigest: string;
@@ -44,9 +45,7 @@ const canonical = (context: LeadQueueContext): LeadQueueContext => Object.fromEn
 
 // Keep scheduling metadata out of the original send context and its idempotency hash.
 function readContext(json: unknown): LeadQueueContext | null {
-  if (json === null) return null;
-  const { queueSlot: slot, context, ...original } = JSON.parse(String(json));
-  return slot === undefined ? original : context;
+  return readQueueContextJson(json);
 }
 
 const readRow = (row: Record<string, unknown>): LeadQueueRow => ({
@@ -136,10 +135,23 @@ export class PersonalQueue {
         return { kind: "full" as const, message: "Your attachments use all the space Toolroll keeps for them. Send this without images, or wait for older conversations to end." };
       }
       if (attachmentIds.length > 0) readyConsoleAttachments(this.store, input.approver, attachmentIds, now);
+      const priorInThread = waiting.filter(one => one.thread === input.thread);
+      const hasAttachments = attachmentIds.length > 0 || (files !== null && images.length > 0);
+      const waitingErr = initialWaitingError(this.store, {
+        thread: input.thread,
+        approver: input.approver,
+        approverGeneration: input.approverGeneration,
+        session: input.session,
+        ceilingDigest: input.ceilingDigest,
+        text: input.text,
+        context: input.context,
+        origin: "console",
+        hasAttachments,
+      }, priorInThread);
       const message = this.store.appendLeadMessage({ thread: input.thread, turn: null, role: "operator", text: input.text, pending: true }, now);
-      this.db.prepare(`INSERT INTO lead_queue (message, thread, approver, approver_generation, session, ceiling_digest, request_id, payload_hash, context_json, status, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)`).run(message, input.thread, input.approver, input.approverGeneration, input.session, input.ceilingDigest,
-        input.requestId, hash, input.context === null ? null : JSON.stringify(canonical(input.context)), now.toISOString());
+      this.db.prepare(`INSERT INTO lead_queue (message, thread, approver, approver_generation, session, ceiling_digest, request_id, payload_hash, context_json, status, error, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)`).run(message, input.thread, input.approver, input.approverGeneration, input.session, input.ceilingDigest,
+        input.requestId, hash, input.context === null ? null : JSON.stringify(canonical(input.context)), waitingErr, now.toISOString());
       // The images and uploaded attachments it was sent with wait with it.
       if (attachmentIds.length > 0) attachConsoleReady(this.store, input.approver, attachmentIds, message, input.thread, now);
       if (files !== null && images.length > 0) attachConsoleImages(this.store, files, { account: input.approver, message, thread: input.thread, images }, now);
@@ -227,7 +239,7 @@ export class PersonalQueue {
    * console sends.
    */
   queueFromPhone(input: { approver: string; approverGeneration: number; session: number; ceilingDigest: string; thread: number; text: string;
-    requestId: string; context: LeadQueueContext | null; origin: Omit<ChatOrigin, "message" | "createdAt"> }, now: Date):
+    requestId: string; context: LeadQueueContext | null; hasAttachments?: boolean; origin: Omit<ChatOrigin, "message" | "createdAt"> }, now: Date):
     | { kind: "queued"; row: LeadQueueRow; already: boolean } | { kind: "conflict" } | { kind: "full"; message: string } {
     return this.store.transact(() => {
       const receipt = chatReceiptOf(this.db, input.origin.deviceId, input.origin.idempotencyKey);
@@ -240,11 +252,23 @@ export class PersonalQueue {
       if (waiting.reduce((sum, one) => sum + one.text.length, 0) + input.text.length > LEAD_QUEUE_MAX_CHARS) {
         return { kind: "full" as const, message: "The messages waiting are already long. Wait for a reply, then send again." };
       }
+      const priorInThread = waiting.filter(one => one.thread === input.thread);
+      const waitingErr = initialWaitingError(this.store, {
+        thread: input.thread,
+        approver: input.approver,
+        approverGeneration: input.approverGeneration,
+        session: input.session,
+        ceilingDigest: input.ceilingDigest,
+        text: input.text,
+        context: input.context,
+        origin: "phone",
+        ...(input.hasAttachments === true ? { hasAttachments: true } : {}),
+      }, priorInThread);
       const hash = leadQueuePayloadHash(input.thread, input.text, input.context);
       const message = this.store.appendLeadMessage({ thread: input.thread, turn: null, role: "operator", text: input.text, pending: true }, now);
-      this.db.prepare(`INSERT INTO lead_queue (message, thread, approver, approver_generation, session, ceiling_digest, request_id, payload_hash, context_json, status, created_at, origin)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, 'phone')`).run(message, input.thread, input.approver, input.approverGeneration, input.session, input.ceilingDigest,
-        input.requestId, hash, input.context === null ? null : JSON.stringify(canonical(input.context)), now.toISOString());
+      this.db.prepare(`INSERT INTO lead_queue (message, thread, approver, approver_generation, session, ceiling_digest, request_id, payload_hash, context_json, status, error, created_at, origin)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, 'phone')`).run(message, input.thread, input.approver, input.approverGeneration, input.session, input.ceilingDigest,
+        input.requestId, hash, input.context === null ? null : JSON.stringify(canonical(input.context)), waitingErr, now.toISOString());
       insertChatOrigin(this.db, { ...input.origin, message, createdAt: now.toISOString() });
       this.store.recordAction({ at: now.toISOString(), actor: input.approver, repo: null, taskId: input.context?.task ?? null, runId: null,
         action: "phone chat message", outcome: "queued", source: "request", detail: `device ${input.origin.deviceId} · message ${message}` });
@@ -273,15 +297,30 @@ export class PersonalQueue {
   /** Settle rows whose bound turn ended (by its recorded state), expire week-old waiting rows, and mark a claim that
    * never bound by its turn deadline uncertain (the binding is the proof; elapsed time never resends). */
   reconcile(now: Date, turnDeadlineMs: number): number {
-    if (this.db.prepare("SELECT 1 FROM lead_queue WHERE status IN ('running','queued') LIMIT 1").get() === undefined) return 0;
+    if (this.db.prepare(`SELECT 1 FROM lead_queue WHERE status IN ('running','queued') OR runner LIKE '${LEAD_JOIN_PENDING_PREFIX}%' LIMIT 1`).get() === undefined) return 0;
     return this.store.transact(() => {
       let changed = 0;
-      for (const row of this.db.prepare(`SELECT q.message, q.origin, t.state, t.failure_reason, t.failure_detail FROM lead_queue q JOIN mate_turn t ON t.id = q.turn_id
-        WHERE q.status = 'running' AND t.state IN ('answered','failed')`).all()) {
-        const status = row["state"] === "answered" ? "answered" : "failed";
+      for (const row of this.db.prepare(`SELECT q.message, q.origin, q.runner, q.turn_id, t.state, t.failure_reason, t.failure_detail FROM lead_queue q JOIN mate_turn t ON t.id = q.turn_id
+        WHERE (q.status = 'running' OR q.runner LIKE '${LEAD_JOIN_PENDING_PREFIX}%') AND t.state IN ('answered','failed')`).all()) {
+        const messageId = Number(row["message"]);
+        const runner = row["runner"] === null ? "" : String(row["runner"]);
+        if (runner.startsWith(LEAD_JOIN_PENDING_PREFIX)) {
+          const back = this.db.prepare(
+            `UPDATE lead_queue SET status = 'queued', turn_id = NULL, runner = NULL, claimed_at = NULL, settled_at = NULL, generation = generation + 1, revision = revision + 1, error = NULL
+             WHERE message = ? AND runner LIKE '${LEAD_JOIN_PENDING_PREFIX}%'`,
+          ).run(messageId);
+          if (Number(back.changes) === 1) {
+            this.db.prepare("UPDATE lead_message SET turn = NULL, pending = 1 WHERE id = ? AND turn = ? AND role = 'operator'").run(messageId, Number(row["turn_id"]));
+            changed += 1;
+          }
+          continue;
+        }
+        const stopped = row["state"] === "failed" && row["failure_reason"] === "stopped";
+        const sentJoined = runner.startsWith(LEAD_JOIN_SENT_PREFIX);
+        const status = row["state"] === "answered" || stopped || sentJoined ? "answered" : "failed";
         changed += Number(this.db.prepare("UPDATE lead_queue SET status = ?, error = ?, revision = revision + 1, settled_at = ? WHERE message = ? AND status = 'running'")
-          .run(status, status === "answered" ? null : leadFailureText(String(row["failure_reason"] ?? "failed"), row["failure_detail"] as LeadFailureDetail | null), now.toISOString(), Number(row["message"])).changes);
-        if (status === "answered" && row["origin"] === "phone") this.notifyPhoneAnswer(Number(row["message"]), now);
+          .run(status, status === "answered" ? null : leadFailureText(String(row["failure_reason"] ?? "failed"), row["failure_detail"] as LeadFailureDetail | null), now.toISOString(), messageId).changes);
+        if (row["state"] === "answered" && status === "answered" && row["origin"] === "phone") this.notifyPhoneAnswer(messageId, now);
       }
       const stale = new Date(now.getTime() - turnDeadlineMs).toISOString();
       changed += Number(this.db.prepare("UPDATE lead_queue SET status = 'uncertain', error = 'Delivery could not be confirmed. Nothing was sent again.', revision = revision + 1, settled_at = ? WHERE status = 'running' AND turn_id IS NULL AND claimed_at < ?")

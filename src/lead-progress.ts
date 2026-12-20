@@ -14,6 +14,8 @@ export type LeadProgress =
   | { kind: "tool-result"; turn: number; step: number; id: string; label?: string; words?: LeadCallWords; outcome: LeadToolOutcome }
   /** `final`: the provider's finished answer for this step, sent once and secret-checked whole. */
   | { kind: "text"; turn: number; step: number; text: string; final?: true }
+  /** A waiting operator message from the same person and thread joined the running turn at this step boundary. */
+  | { kind: "message"; turn: number; message: number; text: string }
   /** Text was held back because it looked like a password or key (mid-stream, or the finished reply refused): every
    * live preview of this turn closes and clears at once (docs/plans/responsive-chat.md §2.1). */
   | { kind: "blocked"; turn: number };

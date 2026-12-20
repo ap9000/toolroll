@@ -1483,7 +1483,7 @@ describe("the lead's turn", () => {
       const queue = new PersonalQueue(store), live = session(), where = thread();
       const first = busy(live, where);
       const edited = send(queue, live, where, "originalcanary wording", "a".repeat(32));
-      const dropped = send(queue, live, where, "droppedcanary aside", "b".repeat(32));
+      const dropped = send(queue, live, where, "droppedcanary aside", "b".repeat(32), { mode: "review" });
       if (edited.kind !== "queued" || dropped.kind !== "queued") throw new Error("unreachable");
       const found = (word: string) => searchMemory(store, { actor: "alex", repos: [INSIDE], query: word }).length;
       expect(found("originalcanary")).toBe(0);
