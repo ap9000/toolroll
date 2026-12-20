@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "c350add0b9259e028877f7f81d7029c7a60af13cacfec53dfc874c57548a4000"
+    public static let engineContractDigest = "dd7417293df2733c05ba503423aa24f01b967a1f6536a6166826df5d09867c60"
     public static let engineAPIVersion = 1
 }
 
@@ -2928,6 +2928,40 @@ public struct DirectChatArtifact: Codable, Equatable, Sendable, Identifiable {
     }
 }
 
+public enum DirectChatTimelineItem: Codable, Equatable, Sendable {
+    case text(text: String)
+    case tool(id: String)
+    case other(String)
+
+    private enum CodingKeys: String, CodingKey { case kind, text, id }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let kind = try c.decode(String.self, forKey: .kind)
+        switch kind {
+        case "text":
+            self = .text(text: try c.decode(String.self, forKey: .text))
+        case "tool":
+            self = .tool(id: try c.decode(String.self, forKey: .id))
+        default: self = .other(kind)
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .text(let text):
+            try c.encode("text", forKey: .kind)
+            try c.encode(text, forKey: .text)
+        case .tool(let id):
+            try c.encode("tool", forKey: .kind)
+            try c.encode(id, forKey: .id)
+        case .other(let kind):
+            try c.encode(kind, forKey: .kind)
+        }
+    }
+}
+
 public struct DirectChatTurn: Codable, Equatable, Sendable, Identifiable {
     public let id: String
     public let seq: Int
@@ -2941,8 +2975,9 @@ public struct DirectChatTurn: Codable, Equatable, Sendable, Identifiable {
     public let usage: DirectChatUsage?
     public let tools: [DirectChatTool]
     public let artifacts: [DirectChatArtifact]
+    public let timeline: [DirectChatTimelineItem]?
 
-    public init(id: String, seq: Int, userPrompt: String, switchedFromProvider: DirectChatProvider? = nil, status: DirectChatTurnStatus, assistantText: String, errorText: String? = nil, createdAt: String, finishedAt: String? = nil, usage: DirectChatUsage? = nil, tools: [DirectChatTool] = [], artifacts: [DirectChatArtifact] = []) {
+    public init(id: String, seq: Int, userPrompt: String, switchedFromProvider: DirectChatProvider? = nil, status: DirectChatTurnStatus, assistantText: String, errorText: String? = nil, createdAt: String, finishedAt: String? = nil, usage: DirectChatUsage? = nil, tools: [DirectChatTool] = [], artifacts: [DirectChatArtifact] = [], timeline: [DirectChatTimelineItem]? = nil) {
         self.id = id
         self.seq = seq
         self.userPrompt = userPrompt
@@ -2955,6 +2990,7 @@ public struct DirectChatTurn: Codable, Equatable, Sendable, Identifiable {
         self.usage = usage
         self.tools = tools
         self.artifacts = artifacts
+        self.timeline = timeline
     }
 }
 

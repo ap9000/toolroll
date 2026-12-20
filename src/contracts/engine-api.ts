@@ -850,6 +850,10 @@ export const directChatModelOptionSchema = z.object({
   defaultEffort: z.string().nullable(),
   contextWindow: z.number().int().nullable(),
 });
+export const directChatTimelineItemSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("text"), text: z.string() }),
+  z.object({ kind: z.literal("tool"), id: z.string() }),
+]);
 export const directChatTurnSchema = z.object({
   id: hex32,
   seq: z.number().int(),
@@ -863,6 +867,7 @@ export const directChatTurnSchema = z.object({
   usage: directChatUsageSchema.nullable(),
   tools: z.array(directChatToolSchema),
   artifacts: z.array(directChatArtifactSchema),
+  timeline: z.array(directChatTimelineItemSchema).optional(),
 });
 export const directChatSummarySchema = z.object({
   id: hex32,
