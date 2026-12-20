@@ -16,11 +16,26 @@ export function directPlan(raw: unknown, checkboxes = false): DirectStep[] {
   return plan;
 }
 
-export function toolActivity(name: string): string {
+/** Canonical Direct Chat tool label for every agent's own web search. */
+export const WEB_SEARCH_TOOL_LABEL = "Web search";
+
+/** Plain-English live/saved summary for a Direct Chat web search step. */
+export function webSearchSummary(query?: string | null): string {
+  const clean = typeof query === "string" ? query.replace(/\s+/g, " ").trim().slice(0, 100) : "";
+  return clean === "" ? "Searched the web" : `Searched the web for ${clean}`;
+}
+
+export function toolActivity(name: string, detail?: string): string {
   switch (name) {
     case "Read": return "Reading a file";
     case "Edit": case "Write": case "MultiEdit": return "Editing files";
     case "Search": case "Grep": case "Glob": return "Searching";
+    case WEB_SEARCH_TOOL_LABEL:
+    case "WebSearch": case "web_search": case "google_web_search": case "search_web": {
+      const clean = typeof detail === "string" ? detail.replace(/\s+/g, " ").trim() : "";
+      return /^Searched the web\b/.test(clean) ? clean.slice(0, 140) : webSearchSummary(clean);
+    }
+    case "WebFetch": case "Fetch": case "web_fetch": return "Looking up a page";
     case "Run": case "Bash": return "Running a command";
     case "TodoWrite": return "Updating the plan";
     default: return "Using a tool";

@@ -186,14 +186,120 @@ function jsonShapeProblem(text: string): string | null {
   return null;
 }
 
-function serverFetchIn(body: Record<string, unknown>, allowed: Readonly<Record<string, readonly string[]>>): string | null {
-  const blocks = (value: unknown, where: string, depth: number): string | null => {
+const isPlainObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+const WEB_SEARCH_TOOL_KEYS = new Set(["type", "name", "max_uses", "allowed_domains", "blocked_domains", "user_location", "cache_control"]);
+const USER_LOCATION_KEYS = new Set(["type", "city", "region", "country", "timezone"]);
+const CACHE_CONTROL_KEYS = new Set(["type", "ttl"]);
+const SERVER_TOOL_USE_KEYS = new Set(["type", "id", "name", "input", "cache_control"]);
+const WEB_SEARCH_RESULT_BLOCK_KEYS = new Set(["type", "tool_use_id", "content", "cache_control"]);
+const WEB_SEARCH_RESULT_ITEM_KEYS = new Set(["type", "url", "title", "encrypted_content", "page_age"]);
+const WEB_SEARCH_ERROR_KEYS = new Set(["type", "error_code"]);
+const FORBIDDEN_TOOL_KEYS = new Set(["container", "mcp_server_name", "server_name", "allowed_callers"]);
+
+function validCacheControl(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (!isPlainObject(value) || value["type"] !== "ephemeral") return false;
+  if (!Object.keys(value).every(k => CACHE_CONTROL_KEYS.has(k))) return false;
+  return value["ttl"] === undefined || (typeof value["ttl"] === "string" && value["ttl"].length <= 32);
+}
+
+function validDomainList(value: unknown): boolean {
+  if (value === undefined) return true;
+  return Array.isArray(value) && value.length <= 200 && value.every(d => typeof d === "string" && d.length > 0 && d.length <= 253);
+}
+
+function validUserLocation(value: unknown): boolean {
+  if (value === undefined) return true;
+  if (!isPlainObject(value) || value["type"] !== "approximate") return false;
+  if (!Object.keys(value).every(k => USER_LOCATION_KEYS.has(k))) return false;
+  for (const key of ["city", "region", "country", "timezone"] as const) {
+    const v = value[key];
+    if (v !== undefined && v !== null && (typeof v !== "string" || v.length > 200)) return false;
+  }
+  return true;
+}
+
+function validAllowedServerTool(tool: Record<string, unknown>, expectedName: string): boolean {
+  if (tool["name"] !== expectedName) return false;
+  if (!Object.keys(tool).every(k => WEB_SEARCH_TOOL_KEYS.has(k))) return false;
+  const maxUses = tool["max_uses"];
+  if (maxUses !== undefined && (typeof maxUses !== "number" || !Number.isSafeInteger(maxUses) || maxUses < 1 || maxUses > 100)) return false;
+  if (!validDomainList(tool["allowed_domains"]) || !validDomainList(tool["blocked_domains"])) return false;
+  if (!validUserLocation(tool["user_location"]) || !validCacheControl(tool["cache_control"])) return false;
+  return true;
+}
+
+/** A vendor's search is charged per search, which the relay's token meter doesn't count: on an API key it stays refused. */
+function refusedToolIn(parsed: Record<string, unknown>, upstream: RelayUpstream, billing: "api-key" | "subscription"): string | null {
+  const top = upstream.refusedFields.find(f => parsed[f] !== undefined);
+  if (top !== undefined) return top;
+  if (parsed["tools"] === undefined) return null;
+  if (!Array.isArray(parsed["tools"])) return "tools";
+  for (const entry of parsed["tools"] as unknown[]) {
+    if (!isPlainObject(entry)) return "tools";
+    if (Object.keys(entry).some(k => FORBIDDEN_TOOL_KEYS.has(k))) return "tools";
+    const type = entry["type"];
+    if (type === undefined) continue;
+    if (typeof type !== "string") return "tools";
+    if (upstream.clientToolTypes.includes(type)) continue;
+    if (billing === "subscription" && Object.hasOwn(upstream.serverToolTypes, type) && validAllowedServerTool(entry, upstream.serverToolTypes[type]!)) continue;
+    return "tools";
+  }
+  return null;
+}
+
+function validServerToolUse(block: Record<string, unknown>, allowedNames: readonly string[], where: string): string | null {
+  if (!Object.keys(block).every(k => SERVER_TOOL_USE_KEYS.has(k))) return `${where} has a server_tool_use with disallowed fields`;
+  if (typeof block["id"] !== "string" || block["id"].length === 0 || block["id"].length > 200) return `${where} has a server_tool_use without an id`;
+  if (typeof block["name"] !== "string" || !allowedNames.includes(block["name"])) return `${where} has a server_tool_use for a refused tool`;
+  const input = block["input"];
+  if (!isPlainObject(input) || !Object.keys(input).every(k => k === "query")) return `${where} has a server_tool_use with disallowed input`;
+  if (input["query"] !== undefined && typeof input["query"] !== "string") return `${where} has a server_tool_use with non-text query`;
+  if (!validCacheControl(block["cache_control"])) return `${where} has a server_tool_use with invalid cache_control`;
+  return null;
+}
+
+function validWebSearchToolResult(block: Record<string, unknown>, where: string): string | null {
+  if (!Object.keys(block).every(k => WEB_SEARCH_RESULT_BLOCK_KEYS.has(k))) return `${where} has a web_search_tool_result with disallowed fields`;
+  if (typeof block["tool_use_id"] !== "string" || block["tool_use_id"].length === 0 || block["tool_use_id"].length > 200) return `${where} has a web_search_tool_result without a tool_use_id`;
+  if (!validCacheControl(block["cache_control"])) return `${where} has a web_search_tool_result with invalid cache_control`;
+  const content = block["content"];
+  if (Array.isArray(content)) {
+    for (const item of content as unknown[]) {
+      if (!isPlainObject(item) || item["type"] !== "web_search_result") return `${where} has a web_search_tool_result with a disallowed item`;
+      if (!Object.keys(item).every(k => WEB_SEARCH_RESULT_ITEM_KEYS.has(k))) return `${where} has a web_search_result with disallowed fields`;
+      if (typeof item["url"] !== "string" || typeof item["title"] !== "string" || typeof item["encrypted_content"] !== "string") return `${where} has a malformed web_search_result`;
+      if (item["page_age"] !== undefined && item["page_age"] !== null && typeof item["page_age"] !== "string") return `${where} has a malformed web_search_result page_age`;
+    }
+    return null;
+  }
+  if (isPlainObject(content) && content["type"] === "web_search_tool_result_error" && Object.keys(content).every(k => WEB_SEARCH_ERROR_KEYS.has(k)) && typeof content["error_code"] === "string") {
+    return null;
+  }
+  return `${where} has a malformed web_search_tool_result`;
+}
+
+function serverFetchIn(body: Record<string, unknown>, upstream: RelayUpstream): string | null {
+  const allowed = upstream.contentBlocks;
+  const serverNames = Object.values(upstream.serverToolTypes);
+  const blocks = (value: unknown, where: string, depth: number, allowServerSearch: boolean): string | null => {
     if (typeof value === "string" || value === undefined) return null;
     if (!Array.isArray(value)) return `${where} isn't text or a list of blocks`;
     if (depth > 8) return `${where} is nested too deeply`;
     for (const one of value) {
       if (one === null || typeof one !== "object" || Array.isArray(one)) return `${where} has a block that isn't one`;
-      const block = one as Record<string, unknown>, type = typeof block["type"] === "string" ? block["type"] : "", sources = Object.hasOwn(allowed, type) ? allowed[type]! : null;
+      const block = one as Record<string, unknown>, type = typeof block["type"] === "string" ? block["type"] : "";
+      if (allowServerSearch && depth === 0 && type === "server_tool_use") {
+        const problem = validServerToolUse(block, serverNames, where);
+        if (problem !== null) return problem;
+        continue;
+      }
+      if (allowServerSearch && depth === 0 && upstream.serverResultBlocks.includes(type)) {
+        const problem = validWebSearchToolResult(block, where);
+        if (problem !== null) return problem;
+        continue;
+      }
+      const sources = Object.hasOwn(allowed, type) ? allowed[type]! : null;
       if (sources === null) return `${where} has a ${type.slice(0, 40) || "nameless"} block`;
       if (block["file_id"] !== undefined) return `${where} names a stored file`;
       if (block["source"] !== undefined) {
@@ -201,19 +307,20 @@ function serverFetchIn(body: Record<string, unknown>, allowed: Readonly<Record<s
         if (source === null || typeof source !== "object" || Array.isArray(source)) return `${where} has a ${type} source that isn't one`;
         const kind = typeof (source as Record<string, unknown>)["type"] === "string" ? (source as Record<string, unknown>)["type"] as string : "";
         if (!sources.includes(kind)) return `${where} has a ${type} from a ${kind.slice(0, 40) || "nameless"} source`;
-        if (kind === "content") { const inner = blocks((source as Record<string, unknown>)["content"], `${where} ${type}`, depth + 1); if (inner !== null) return inner; }
+        if (kind === "content") { const inner = blocks((source as Record<string, unknown>)["content"], `${where} ${type}`, depth + 1, false); if (inner !== null) return inner; }
       }
-      if (type === "tool_result") { const inner = blocks(block["content"], `${where} tool result`, depth + 1); if (inner !== null) return inner; }
+      if (type === "tool_result") { const inner = blocks(block["content"], `${where} tool result`, depth + 1, false); if (inner !== null) return inner; }
     }
     return null;
   };
-  const system = blocks(body["system"], "system", 0);
+  const system = blocks(body["system"], "system", 0, false);
   if (system !== null) return system;
   const messages = body["messages"];
   if (messages !== undefined && !Array.isArray(messages)) return "messages isn't a list";
   for (const m of (messages ?? []) as unknown[]) {
     if (m === null || typeof m !== "object" || Array.isArray(m)) return "a message isn't one";
-    const inner = blocks((m as Record<string, unknown>)["content"], "a message", 0);
+    const msg = m as Record<string, unknown>;
+    const inner = blocks(msg["content"], "a message", 0, msg["role"] === "assistant");
     if (inner !== null) return inner;
   }
   return null;
@@ -420,10 +527,9 @@ export async function startFlexibleRelay(store: Store, input: { thread: string; 
       streamed = parsed["stream"] === true;
       if (parsed["stream"] !== undefined && typeof parsed["stream"] !== "boolean") { refused("body", "stream isn't true or false"); return; }
       if (route.kind === "messages") { const max = parsed["max_tokens"]; if (typeof max !== "number" || !Number.isSafeInteger(max) || max < 1 || max > upstream.limits.maxTokens) { refused("max-tokens"); return; } }
-      const tools = Array.isArray(parsed["tools"]) ? parsed["tools"] as unknown[] : [];
-      const serverTool = upstream.refusedFields.find(f => parsed[f] !== undefined) ?? (tools.some(t => t !== null && typeof t === "object" && (t as Record<string, unknown>)["type"] !== undefined && !upstream.clientToolTypes.includes(String((t as Record<string, unknown>)["type"]))) ? "tools" : undefined);
-      if (serverTool !== undefined) { refused("server-tool", `field ${serverTool}`); return; }
-      const fetched = serverFetchIn(parsed, upstream.contentBlocks);
+      const serverTool = refusedToolIn(parsed, upstream, turn.billing);
+      if (serverTool !== null) { refused("server-tool", `field ${serverTool}`); return; }
+      const fetched = serverFetchIn(parsed, upstream);
       if (fetched !== null) { refused("server-fetch", fetched); return; }
       const found = signInForTurn(store, state, turn);
       if (!found.ok) { refused(found.reason); return; }

@@ -138,8 +138,9 @@ export type Invocation = {
   /** Claude: the launch-private file holding exactly `claudeSettingsJson` of this invocation (launch-settings.ts),
    * passed as `--settings <file>` in place of the JSON. Set by the gateway only, for a fence too long for argv. */
   settingsFile?: string;
-  /** Claude tools allowed without asking, for a `dontAsk` launch: the scout's
-   * research and screenshot tools, and nothing that edits or runs commands. */
+  /** Tools allowed without asking, for a `dontAsk` launch (e.g. a scout's
+   * research and screenshot tools): Claude passes `--allowedTools`; Codex maps
+   * `"WebSearch"` presence to `-c web_search="live"` and absence to `"disabled"`. */
   allowedTools?: readonly string[];
   /** More MCP servers for this launch only, beside the project's own (the
    * scout's headless browser). Claude-only; ignored for a review. */
@@ -799,6 +800,23 @@ const CODEX_REVIEW_ISOLATION_ARGV = (resuming: boolean): readonly string[] => [
 ];
 
 /**
+ * Codex's own server-side search setting for non-review launches: explicit so
+ * `--ignore-user-config` and sandbox defaults never silently suppress search.
+ * When `allowedTools` is given (research tasks / shorten turns), `"WebSearch"`
+ * decides `"live"` vs `"disabled"`. OpenRouter never receives OpenAI's `"live"`
+ * tool, and is explicitly disabled when `allowedTools` excludes web search.
+ */
+function codexWebSearchArgv(provider: "codex" | "openrouter", invocation: Invocation): string[] {
+  if (invocation.allowedTools !== undefined) {
+    if (invocation.allowedTools.includes("WebSearch")) {
+      return provider === "codex" ? ["-c", 'web_search="live"'] : [];
+    }
+    return ["-c", 'web_search="disabled"'];
+  }
+  return provider === "codex" ? ["-c", 'web_search="live"'] : [];
+}
+
+/**
  * Codex argv. The brief is the positional prompt; resume is a subcommand.
  * Auto uses `workspace-write` because the protocol REQUIRES workspace
  * writes (the mailbox, the handoff). Full access uses Codex's one explicit
@@ -829,6 +847,7 @@ const codexArgv = (extra: readonly string[], provider: "codex" | "openrouter" = 
             : codexSandboxArgv("workspace-write", resuming)),
     ...modelArgv("-m", invocation),
     ...(effort === null ? [] : ["-c", `model_reasoning_effort=${toml(effort)}`]),
+    ...(invocation.phase === "review" ? [] : codexWebSearchArgv(provider, invocation)),
     ...extra,
     // After `extra`: the tools' shell_environment_policy must be the last word (it keeps OpenRouter's key out too).
     // Review passes carry only the dedicated read-only review broker's toolArgv (never project tools).
@@ -946,38 +965,43 @@ const CODEX_TIMEOUT_CAP_MS: Record<Phase, number> = {
  * (`--resume`) — never both. No turn bound and no dollar cap exist to
  * render (the audit and money capabilities say so instead).
  */
-const geminiArgv = (invocation: Invocation): string[] => [
-  "-p",
-  invocation.brief,
-  // S2 (live spike, v0.57.0): headless REFUSES untrusted directories, and
-  // a freshly leased worktree is always untrusted. --skip-trust grants
-  // this run's trust — and honestly (Codex gemini verify, finding 1): the
-  // CLI implements the flag by setting GEMINI_CLI_TRUST_WORKSPACE in its
-  // OWN process, which descendants inherit, and trusted mode is what lets
-  // gemini load a worktree's .gemini/ config (hooks, MCP). We accept that
-  // because gemini is dispatched ONLY on EXPLICIT operator selection (a
-  // phase-config row, a task pin, or a flag — never a default or fallback;
-  // the resolver's default is always claude), so trusting the workspace is
-  // the operator's own deliberate choice, not an ambient grant. A per-run
-  // config-isolation boundary (isolated GEMINI_DIR) is the tracked
-  // follow-up if gemini ever becomes a default. Until that lands, gemini
-  // has no fail-closed equivalent of the claude/codex review isolation
-  // above — `resolvePhaseAgent` (agentconfig.ts) refuses gemini for the
-  // review phase outright rather than let a documented, untracked leak
-  // pose as a confined reviewer.
-  "--skip-trust",
-  "--output-format",
-  "stream-json",
-  "--approval-mode",
-  invocation.readOnly === true ? "plan" : invocation.skipPermissions ? "yolo" : "auto_edit",
-  ...(invocation.resumeSession !== null
-    ? ["--resume", invocation.resumeSession]
-    : invocation.startSessionId !== undefined
-      ? ["--session-id", invocation.startSessionId]
-      : []),
-  ...(invocation.model === null ? [] : ["-m", invocation.model]),
-  ...(invocation.toolArgv ?? []),
-];
+const geminiArgv = (invocation: Invocation): string[] => {
+  if (invocation.phase === "review") {
+    throw new Error("gemini cannot run the review phase (no offline review isolation)");
+  }
+  return [
+    "-p",
+    invocation.brief,
+    // S2 (live spike, v0.57.0): headless REFUSES untrusted directories, and
+    // a freshly leased worktree is always untrusted. --skip-trust grants
+    // this run's trust — and honestly (Codex gemini verify, finding 1): the
+    // CLI implements the flag by setting GEMINI_CLI_TRUST_WORKSPACE in its
+    // OWN process, which descendants inherit, and trusted mode is what lets
+    // gemini load a worktree's .gemini/ config (hooks, MCP). We accept that
+    // because gemini is dispatched ONLY on EXPLICIT operator selection (a
+    // phase-config row, a task pin, or a flag — never a default or fallback;
+    // the resolver's default is always claude), so trusting the workspace is
+    // the operator's own deliberate choice, not an ambient grant. A per-run
+    // config-isolation boundary (isolated GEMINI_DIR) is the tracked
+    // follow-up if gemini ever becomes a default. Until that lands, gemini
+    // has no fail-closed equivalent of the claude/codex review isolation
+    // above — `resolvePhaseAgent` (agentconfig.ts) refuses gemini for the
+    // review phase outright rather than let a documented, untracked leak
+    // pose as a confined reviewer.
+    "--skip-trust",
+    "--output-format",
+    "stream-json",
+    "--approval-mode",
+    invocation.readOnly === true ? "plan" : invocation.skipPermissions ? "yolo" : "auto_edit",
+    ...(invocation.resumeSession !== null
+      ? ["--resume", invocation.resumeSession]
+      : invocation.startSessionId !== undefined
+        ? ["--session-id", invocation.startSessionId]
+        : []),
+    ...(invocation.model === null ? [] : ["-m", invocation.model]),
+    ...(invocation.toolArgv ?? []),
+  ];
+};
 
 /** Gemini interval caps: inactivity for current profiles, wall clock for
  * repair and legacy profiles. */
@@ -1152,7 +1176,12 @@ function acpEnvelope(stdout: string): ParsedEnvelope {
 function acpAdapter(provider: AcpProviderId): Adapter {
   return {
     binary: ACP_AGENTS[provider].binary,
-    argv: () => [...ACP_AGENTS[provider].argv],
+    argv: invocation => {
+      if (invocation.phase === "review") {
+        throw new Error(`${provider} cannot run the review phase (no offline review isolation)`);
+      }
+      return [...ACP_AGENTS[provider].argv];
+    },
     parse: acpEnvelope,
     defaultRunner: runAcpSession,
     // Every key Toolroll knows, and whatever would make the pinned interpreter load code beside the checked script.
@@ -1231,6 +1260,9 @@ const ADAPTERS: Record<ProviderId, Adapter> = withAcp<NativeProviderId, Adapter>
   pi: {
     binary: PI_AGENT.binary,
     argv: invocation => {
+      if (invocation.phase === "review") {
+        throw new Error("pi cannot run the review phase (no offline review isolation)");
+      }
       const effort = resolvedEffort(invocation, "pi");
       return piBuildArgv({ brief: invocation.brief, model: invocation.model, ...(effort === null ? {} : { effort }), resumeSession: invocation.resumeSession, ...(invocation.toolArgv === undefined ? {} : { toolArgv: invocation.toolArgv }) });
     },
