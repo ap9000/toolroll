@@ -33,7 +33,7 @@ extension LeadWork {
 public extension LeadWorkPart {
     var partId: String? {
         switch self {
-        case .say(let id, _), .work(let id, _, _), .message(let id, _, _): id
+        case .say(let id, _, _), .work(let id, _, _), .message(let id, _, _): id
         case .other: nil
         }
     }
@@ -41,7 +41,7 @@ public extension LeadWorkPart {
 
 public extension LiveLeadTurn {
     private var writing: String? {
-        guard let work, work.now == nil, case .say(_, let words)? = work.parts.last else { return nil }
+        guard let work, work.now == nil, case .say(_, let words, _)? = work.parts.last else { return nil }
         return words.isEmpty ? text : words
     }
 

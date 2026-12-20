@@ -1625,7 +1625,7 @@ function generateSwift(contract, schemas, ir) {
         if (v.fields.length === 0) {
           out.push(`    case ${v.tagValue}`);
         } else {
-          const params = v.fields.map(f => `${f.name}: ${f.swiftType}${(!f.isRequired || f.nullable) ? "?" : ""}`);
+          const params = v.fields.map(f => `${f.name}: ${f.swiftType}${(!f.isRequired || f.nullable) ? (f.isRequired ? "?" : "? = nil") : ""}`);
           out.push(`    case ${v.tagValue}(${params.join(", ")})`);
         }
       }

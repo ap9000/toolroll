@@ -583,7 +583,7 @@ final class LeadChatModel {
         guard message.role != .operatorRole else { return [] }
         let key = "\(scope):m\(message.id)"
         let said = (message.work?.parts ?? []).compactMap { part -> (messageId: String, text: String)? in
-            if case .say(let id, let text) = part { return ("\(key):\(id)", text) }
+            if case .say(let id, let text, _) = part { return ("\(key):\(id)", text) }
             return nil
         }
         let body = ChatReplyWords.splitStoppedNotice(message.text).body

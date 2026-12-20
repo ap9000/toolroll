@@ -69,7 +69,7 @@ struct LeadWorkParts: View {
     var body: some View {
         ForEach(parts, id: \.partId) { part in
             switch part {
-            case .say(_, let text):
+            case .say(_, let text, _):
                 LeadProse(text: text, size: proseSize)
             case .work(let id, let summary, let calls):
                 LeadWorkGroup(summary: summary, calls: calls, isOpen: memory.isOpen("\(answer)/\(id)"))

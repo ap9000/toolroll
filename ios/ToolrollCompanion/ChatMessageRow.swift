@@ -723,7 +723,7 @@ private struct WorkParts: View {
     var body: some View {
         ForEach(parts, id: \.rowID) { part in
             switch part {
-            case .say(let id, let text):
+            case .say(let id, let text, _):
                 // Words never animate, but they move with a row that opens above them, not ahead of it.
                 Group {
                     if let messageId {

@@ -464,7 +464,7 @@ extension LeadWorkPart {
     /// The part's id, the same while it runs and once saved; nil for a kind this build doesn't know, which is skipped.
     public var rowID: String? {
         switch self {
-        case .say(let id, _), .work(let id, _, _), .message(let id, _, _): return id
+        case .say(let id, _, _), .work(let id, _, _), .message(let id, _, _): return id
         case .other: return nil
         }
     }
@@ -811,8 +811,8 @@ public struct ChatTurnSnapshot: Codable, Equatable, Sendable {
     /// The rows as drawn. Words being written travel once, as the record's own `text`: the last sentence then comes empty.
     public var workParts: [LeadWorkPart] {
         guard let work else { return [] }
-        guard work.now == nil, case .say(let id, "")? = work.parts.last else { return work.parts }
-        return work.parts.dropLast() + (text.isEmpty ? [] : [.say(id: id, text: text)])
+        guard work.now == nil, case .say(let id, "", let answer)? = work.parts.last else { return work.parts }
+        return work.parts.dropLast() + (text.isEmpty ? [] : [.say(id: id, text: text, answer: answer)])
     }
 
     /// Tool rows across steps, newest last.

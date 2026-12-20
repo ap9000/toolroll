@@ -2222,7 +2222,7 @@ public struct LeadWorkCall: Codable, Equatable, Sendable {
 }
 
 public enum LeadWorkPart: Codable, Equatable, Sendable {
-    case say(id: String, text: String, answer: Bool?)
+    case say(id: String, text: String, answer: Bool? = nil)
     case message(id: String, message: Int, text: String)
     case work(id: String, summary: String, calls: [LeadWorkCall])
     case other(String)
@@ -4418,7 +4418,7 @@ public struct ThreadAttachment: Codable, Equatable, Sendable {
 }
 
 public enum ThreadItem: Codable, Equatable, Sendable {
-    case message(key: String, sender: ThreadSender, text: String, at: String, origin: String, pending: Bool?, blocks: [ThreadBlock], cards: [LeadChatCard], attachments: [ThreadAttachment])
+    case message(key: String, sender: ThreadSender, text: String, at: String, origin: String, pending: Bool? = nil, blocks: [ThreadBlock], cards: [LeadChatCard], attachments: [ThreadAttachment])
     case aside(key: String, sender: ThreadSender, text: String, at: String, replyTo: String?)
     case pin(key: String, pinKind: String, sender: ThreadSender, text: String, at: String, editedAt: String, revision: Int)
     case decision(key: String, anchorId: Int, decisionKind: String, refId: String, underMessageKey: String?, question: String, options: [String], state: String, answeredBy: String?, at: String, href: String?)
