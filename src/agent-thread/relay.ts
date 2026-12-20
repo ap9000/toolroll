@@ -229,7 +229,8 @@ function validAllowedServerTool(tool: Record<string, unknown>, expectedName: str
   return true;
 }
 
-function refusedToolIn(parsed: Record<string, unknown>, upstream: RelayUpstream): string | null {
+/** A vendor's search is charged per search, which the relay's token meter doesn't count: on an API key it stays refused. */
+function refusedToolIn(parsed: Record<string, unknown>, upstream: RelayUpstream, billing: "api-key" | "subscription"): string | null {
   const top = upstream.refusedFields.find(f => parsed[f] !== undefined);
   if (top !== undefined) return top;
   if (parsed["tools"] === undefined) return null;
@@ -241,7 +242,7 @@ function refusedToolIn(parsed: Record<string, unknown>, upstream: RelayUpstream)
     if (type === undefined) continue;
     if (typeof type !== "string") return "tools";
     if (upstream.clientToolTypes.includes(type)) continue;
-    if (Object.hasOwn(upstream.serverToolTypes, type) && validAllowedServerTool(entry, upstream.serverToolTypes[type]!)) continue;
+    if (billing === "subscription" && Object.hasOwn(upstream.serverToolTypes, type) && validAllowedServerTool(entry, upstream.serverToolTypes[type]!)) continue;
     return "tools";
   }
   return null;
@@ -526,7 +527,7 @@ export async function startFlexibleRelay(store: Store, input: { thread: string; 
       streamed = parsed["stream"] === true;
       if (parsed["stream"] !== undefined && typeof parsed["stream"] !== "boolean") { refused("body", "stream isn't true or false"); return; }
       if (route.kind === "messages") { const max = parsed["max_tokens"]; if (typeof max !== "number" || !Number.isSafeInteger(max) || max < 1 || max > upstream.limits.maxTokens) { refused("max-tokens"); return; } }
-      const serverTool = refusedToolIn(parsed, upstream);
+      const serverTool = refusedToolIn(parsed, upstream, turn.billing);
       if (serverTool !== null) { refused("server-tool", `field ${serverTool}`); return; }
       const fetched = serverFetchIn(parsed, upstream);
       if (fetched !== null) { refused("server-fetch", fetched); return; }

@@ -257,7 +257,10 @@ describe("sign-in relay forwarding, usage, guards, and redaction", () => {
     try { expect((await call({ bearer: otherR.issue({ thread: otherTh.thread.id, turn: t2, launch: otherL }).token })).status).toBe(401); } finally { await otherR.close(); }
 
     const keyed = admitAndBegin("api-key"), l3 = liveLaunch(id, fakePid(3), "t3");
-    token = relay.issue({ thread: id, turn: keyed, launch: l3 }).token; expect((await call()).status).toBe(403);
+    token = relay.issue({ thread: id, turn: keyed, launch: l3 }).token;
+    // A search on an API key is charged per search, which nothing here counts: refused before any sign-in is read.
+    expect((await call({ body: JSON.stringify({ ...BODY, tools: [{ type: "web_search_20250305", name: "web_search" }] }) })).status).toBe(400);
+    expect((await call()).status).toBe(403);
     expect(flexibleTurn(world.store, keyed)).toMatchObject({ status: "interrupted" });
     token = relay.issue({ thread: id, turn: admitAndBegin(), launch: l3 }).token;
     removeStandInSignIn(world.store, "alex"); expect((await call()).status).toBe(403);

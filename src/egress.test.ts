@@ -3,7 +3,7 @@ import { createServer, request, type Server } from "node:http";
 import { connect, createServer as createTcpServer, type Server as TcpServer, type Socket } from "node:net";
 import { connectFirst } from "./scout-net.js";
 import { getEventListeners } from "node:events";
-import { untilClosed } from "./egress.js";
+import { egressRefusalMessage, isEgressRefusalText, untilClosed } from "./egress.js";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -321,6 +321,15 @@ describe("the run's own proxy", () => {
     expect(counts.hosts).toHaveLength(50);
     expect(counts.otherHosts).toBe(5);
     expect(counts.refused).toBe(55);
+  });
+
+  test("only Toolroll's own refusal reads as one: a site's own 403 is never blamed on the project's settings", () => {
+    for (const ours of [egressRefusalMessage("docs.example.com", "not an approved host"), "tunneling socket could not be established, statusCode=403", "CONNECT tunnel failed, response 403"]) {
+      expect(isEgressRefusalText(ours), ours).toBe(true);
+    }
+    for (const theirs of ["403 Forbidden", "Request failed with status code 403", "HTTP 403 Forbidden from example.com's proxy", "The page explains tunnels. Error 404"]) {
+      expect(isEgressRefusalText(theirs), theirs).toBe(false);
+    }
   });
 
   test("refused WebFetch / unapproved hosts explain why and point to project Network settings on HTTP and HTTPS CONNECT without widening access", async () => {

@@ -423,7 +423,8 @@ export function egressFetchRefusalNote(host?: string | null): string {
 
 /** Whether a failed WebFetch tool error text indicates a fenced egress proxy refusal (never used to echo raw text). */
 export function isEgressRefusalText(text: string): boolean {
-  return /Toolroll blocked this request|not in this project's allowed network hosts|not one of this build's approved hosts|tunneling socket could not be established.*403|ERR_PROXY_CONNECTION_FAILED|Proxy connection rejected|\b403\b.*(?:Forbidden|proxy|tunnel)|(?:proxy|tunnel).*\b403\b/i.test(text);
+  // Toolroll's own words, or a tunnel the proxy refused before any site was reached. A site's own 403 is never ours.
+  return /Toolroll blocked this request|tunnel(?:l?ing)?\b[^\n]{0,80}\b(?:status(?: ?code)?|response|HTTP\/1\.[01])\s*[=:]?\s*403\b/i.test(text);
 }
 
 /**
