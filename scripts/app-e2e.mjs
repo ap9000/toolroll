@@ -2086,7 +2086,16 @@ await journey("lead", REAL_MODEL, "The lead draws a follow-up flow from plain wo
   const before = rows("SELECT COALESCE(MAX(id), 0) AS id FROM flow")[0].id;
   const { reply } = await askLead("Make a flow called Quote follow-up in this project: email the customer our quote, wait 3 days for them to reply, and if they don't, send them a short reminder. Replies go to a holding step called Replied. Just draft it, no need to ask.");
   const card = await pendingCard(reply, "the flow card to confirm in the lead's reply");
-  await card.locator("[data-card-confirm]").click();
+  // A flow whose steps don't all fit on the card opens its review page: read there, then confirmed there.
+  const review = card.locator('a[href^="/chat/action/"]');
+  if (await review.count() > 0) {
+    await Promise.all([page.waitForNavigation(), review.first().click()]);
+    const form = page.locator("section.shared-action form");
+    await form.locator('input[name="confirm"]').check();
+    const password = form.locator('input[type="password"]');
+    if (await password.count() > 0) await password.fill(w.passwords.alex);
+    await Promise.all([page.waitForNavigation(), form.locator('button[type="submit"]').click()]);
+  } else await card.locator("[data-card-confirm]").click();
   const flow = await until("the flow", async () => rows(`SELECT id, definition_json FROM flow WHERE id > ${before} ORDER BY id DESC LIMIT 1`)[0], { timeoutMs: 30_000 });
   const stages = JSON.parse(flow.definition_json).stages;
   const wait = stages.find(one => one.kind === "wait");

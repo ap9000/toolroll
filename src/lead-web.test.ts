@@ -228,7 +228,7 @@ describe("Lead web search tools, capabilities, standing checks, contract, and wo
     for (const toolName of ["search_web", "read_web_page", "read_github"] as const) {
       const def = LEAD_TOOLS.find(one => one.name === toolName)!;
       expect(def.description, toolName).not.toMatch(/is off|If off|show_control lead|turn.*on/i);
-      const parity = CHAT_ACTION_PARITY[toolName];
+      const parity = CHAT_ACTION_PARITY[toolName]!;
       expect(parity.how, toolName).not.toMatch(/when Search the web is on|Lead settings/i);
     }
   });

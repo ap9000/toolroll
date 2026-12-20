@@ -61,7 +61,13 @@ function trimPartsToBytes(parts: readonly LeadWorkPart[], bytes: number): LeadWo
   return kept;
 }
 
-type Call = { id: string; words: LeadCallWords; state: "running" | "succeeded" | "failed"; reason?: string };
+type Call = { id: string; label: string; words: LeadCallWords; state: "running" | "succeeded" | "failed"; reason?: string;
+  /** It failed, then the same thing worked: the lead put it right itself, so the failure is no longer news. */
+  putRight?: true };
+/** A step tried again: the same tool, for a card or for nothing named. A refused read never says which thing it was about,
+ * so a later read of another thing can't be told from a second try: its trouble stays. */
+const sameStep = (failed: Call, worked: Call) => failed.label === worked.label && failedPhrase(failed.words) === failedPhrase(worked.words)
+  && [failed.words, worked.words].every(one => (one.one === undefined || one.one === "card") && one.subject === undefined && one.thing === undefined);
 type StepEntry = { kind: "step"; stepNo: number; raw: string; final: boolean; answer: boolean; calls: Call[]; reason?: "repair" | "shorten" };
 type MessageEntry = { kind: "message"; id: string; message: number; text: string };
 type Entry = StepEntry | MessageEntry;
@@ -141,7 +147,7 @@ export function createLeadWorkLog(shape: ShapeOptions = {}, seed?: LeadWorkSeed)
         continue;
       }
       const next = slice[idx + 1];
-      const visibleCalls = finishedCallsOnly ? entry.calls.filter(call => call.state !== "running") : entry.calls;
+      const visibleCalls = finishedCallsOnly ? entry.calls.filter(call => call.state !== "running" && !call.putRight) : entry.calls.filter(call => !call.putRight);
       const followedByMessage = next?.kind === "message";
       const isLast = idx === slice.length - 1;
       if (visibleCalls.length === 0) {
@@ -152,7 +158,7 @@ export function createLeadWorkLog(shape: ShapeOptions = {}, seed?: LeadWorkSeed)
           }
           continue;
         }
-        if (followedByMessage || (includeFinalSay && (isLast || entry.calls.length > 0))) {
+        if (followedByMessage || entry.calls.some(call => call.putRight) || (includeFinalSay && (isLast || entry.calls.length > 0))) {
           const said = sayOf(entry, entry.calls.length > 0, false);
           if (said !== "") { fold(); parts.push({ kind: "say", id: `s${entry.stepNo}`, text: said }); }
         }
@@ -199,7 +205,7 @@ export function createLeadWorkLog(shape: ShapeOptions = {}, seed?: LeadWorkSeed)
           entries.push({ kind: "step", stepNo: ++stepCount, raw: "", final: false, answer: false, calls: [], ...(event.reason === undefined ? {} : { reason: event.reason }) });
           break;
         case "tool":
-          currentStep().calls.push({ id: event.id, words: event.words ?? callWords(""), state: "running" });
+          currentStep().calls.push({ id: event.id, label: event.label, words: event.words ?? callWords(""), state: "running" });
           break;
         case "tool-result":
           for (const entry of entries) {
@@ -208,7 +214,15 @@ export function createLeadWorkLog(shape: ShapeOptions = {}, seed?: LeadWorkSeed)
             if (call === undefined) continue;
             call.state = event.outcome.state;
             if (event.outcome.state === "failed") call.reason = event.outcome.reason;
-            else if (event.words !== undefined) call.words = event.words;
+            else {
+              // One second try answers for one first try in each earlier step; two cards refused are still one short.
+              for (const earlier of entries) {
+                if (earlier.kind !== "step" || earlier === entry) continue;
+                const first = earlier.calls.find(one => one.state === "failed" && !one.putRight && sameStep(one, call));
+                if (first !== undefined) first.putRight = true;
+              }
+              if (event.words !== undefined) call.words = event.words;
+            }
             break;
           }
           break;

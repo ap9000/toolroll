@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "c350add0b9259e028877f7f81d7029c7a60af13cacfec53dfc874c57548a4000";
+    "abec0534ceef07c1c6b3e71040894d5296073b82495bd1302ee6b23191a54cfb";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -1256,6 +1256,8 @@ pub enum LeadWorkPart {
     Say {
         id: String,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answer: Option<bool>,
     },
     Message {
         id: String,

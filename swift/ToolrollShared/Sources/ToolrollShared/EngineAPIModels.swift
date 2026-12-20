@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "c350add0b9259e028877f7f81d7029c7a60af13cacfec53dfc874c57548a4000"
+    public static let engineContractDigest = "abec0534ceef07c1c6b3e71040894d5296073b82495bd1302ee6b23191a54cfb"
     public static let engineAPIVersion = 1
 }
 
@@ -2222,19 +2222,19 @@ public struct LeadWorkCall: Codable, Equatable, Sendable {
 }
 
 public enum LeadWorkPart: Codable, Equatable, Sendable {
-    case say(id: String, text: String)
+    case say(id: String, text: String, answer: Bool?)
     case message(id: String, message: Int, text: String)
     case work(id: String, summary: String, calls: [LeadWorkCall])
     case other(String)
 
-    private enum CodingKeys: String, CodingKey { case kind, id, text, message, summary, calls }
+    private enum CodingKeys: String, CodingKey { case kind, id, text, answer, message, summary, calls }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         let kind = try c.decode(String.self, forKey: .kind)
         switch kind {
         case "say":
-            self = .say(id: try c.decode(String.self, forKey: .id), text: try c.decode(String.self, forKey: .text))
+            self = .say(id: try c.decode(String.self, forKey: .id), text: try c.decode(String.self, forKey: .text), answer: try c.decodeIfPresent(Bool.self, forKey: .answer))
         case "message":
             self = .message(id: try c.decode(String.self, forKey: .id), message: try c.decode(Int.self, forKey: .message), text: try c.decode(String.self, forKey: .text))
         case "work":
@@ -2246,10 +2246,11 @@ public enum LeadWorkPart: Codable, Equatable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         switch self {
-        case .say(let id, let text):
+        case .say(let id, let text, let answer):
             try c.encode("say", forKey: .kind)
             try c.encode(id, forKey: .id)
             try c.encode(text, forKey: .text)
+            try c.encodeIfPresent(answer, forKey: .answer)
         case .message(let id, let message, let text):
             try c.encode("message", forKey: .kind)
             try c.encode(id, forKey: .id)

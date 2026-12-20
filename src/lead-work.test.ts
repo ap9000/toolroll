@@ -115,6 +115,19 @@ describe("the work behind an answer", () => {
     go.step(); go.say("One of them isn't yours to see.");
     expect(log.saved(1).parts).toMatchObject([{ summary: "Read “Public”", calls: [{ state: "succeeded" }, { state: "failed" }] }]);
   });
+  test("a step the lead put right itself leaves no trouble behind; one it didn't, or another thing, still shows", () => {
+    const log = createLeadWorkLog(), go = drive(log);
+    go.step(); go.say("Email isn't connected yet."); go.refuse("propose_flow", "Use a template or steps, not both.");
+    expect(JSON.stringify(log.live())).toContain("Had trouble");
+    go.step(); go.call("propose_flow", {}); go.step(); go.say("Drafted.");
+    expect(JSON.stringify(log.saved(1))).not.toContain("Had trouble");
+    // What it said beside the refused step stays.
+    expect(JSON.stringify(log.saved(1))).toContain("Email isn't connected yet.");
+    const other = createLeadWorkLog(), two = drive(other);
+    two.step(); two.call("get_task", { title: "Public" }); two.refuse("get_task", "That task isn't available in your projects.");
+    two.step(); two.call("get_task", { title: "Mine" }); two.step(); two.say("Done.");
+    expect(JSON.stringify(other.saved(1))).toContain("Had trouble reading a task");
+  });
   test("narration that looks like a secret is never shown, whole or split across two sentences", () => {
     const secret = `sk-${"a1B2".repeat(12)}`;
     const whole = createLeadWorkLog(), one = drive(whole);
