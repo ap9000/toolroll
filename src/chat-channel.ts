@@ -1037,6 +1037,21 @@ export const CHAT_ACTION_PARITY: Record<
     how: "Reads a public GitHub repository (commits, releases, issues, pull requests, files, search) when Search the web is on in Lead settings.",
     gap: "Live channel delivery is unverified.",
   },
+  list_files: {
+    support: "direct",
+    how: "Lists committed files on the saved main version of an accessible project, one bounded page at a time.",
+    gap: "Live channel delivery is unverified.",
+  },
+  search_code: {
+    support: "direct",
+    how: "Searches committed code on the saved main version of an accessible project and answers with file and line.",
+    gap: "Live channel delivery is unverified.",
+  },
+  read_code: {
+    support: "direct",
+    how: "Reads bounded lines of one committed file on the saved main version of an accessible project.",
+    gap: "Live channel delivery is unverified.",
+  },
   shared_browser: {
     support: "missing",
     how: "Refused on the phone by design: the Shared Browser is driven only from the person's own conversation in the console on this computer; a phone turn has no browser to drive, so the tool answers in words and nothing opens.",

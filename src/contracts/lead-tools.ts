@@ -389,6 +389,10 @@ export const LEAD_TOOL_INPUTS = {
     ref: z.string().min(1).max(120).optional(),
     page: z.int().min(1).max(10).optional(),
   }),
+  // Code
+  list_files: z.strictObject({ repo: repoId, folder: z.string().max(512).optional(), page: z.int().min(1).max(10_000).optional() }),
+  search_code: z.strictObject({ repo: repoId, text: z.string().min(1).max(200), folder: z.string().max(512).optional(), regex: z.boolean().optional(), page: z.int().min(1).max(10_000).optional() }),
+  read_code: z.strictObject({ repo: repoId, path: z.string().min(1).max(512), from: z.int().min(1).max(1_000_000).optional(), lines: z.int().min(1).max(400).optional() }),
 } as const;
 
 export type LeadToolName = keyof typeof LEAD_TOOL_INPUTS;
@@ -570,6 +574,10 @@ export const LEAD_TOOL_OUTPUTS = {
   search_web: z.looseObject({ enabled: z.boolean(), notice: str }),
   read_web_page: z.looseObject({ enabled: z.boolean(), notice: str }),
   read_github: z.looseObject({ enabled: z.boolean(), notice: str }),
+  // Code
+  list_files: z.looseObject({ repo: str, commit: str, ref: str, folder: str, page: int, total: int, hasMore: z.boolean(), nextPage: nullable(int), files: rows({ path: str, kind: str, bytes: int }), omitted: int, untrusted: str }),
+  search_code: z.looseObject({ repo: str, commit: str, ref: str, query: str, folder: str, regex: z.boolean(), page: int, total: int, hasMore: z.boolean(), nextPage: nullable(int), truncated: z.boolean(), redacted: z.boolean(), matches: rows({ path: str, line: int, text: str }), untrusted: str }),
+  read_code: z.looseObject({ repo: str, commit: str, ref: str, path: str, kind: z.enum(["file", "binary", "symlink"]), binary: z.boolean(), untrusted: str }),
 } as const satisfies Record<LeadToolName, z.ZodType>;
 
 /**

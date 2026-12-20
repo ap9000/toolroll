@@ -81,6 +81,10 @@ const TOOL_LABELS: Record<string, string> = {
   propose_direct_chat: "Preparing Direct Chat card",
   propose_report_followups: "Drafting tasks from Scout Report follow-ups",
   shared_browser: "Checking the shared browser",
+  // Code
+  list_files: "Listing files",
+  search_code: "Searching code",
+  read_code: "Reading code",
 };
 
 export function leadToolLabel(name: string): string {
@@ -108,6 +112,15 @@ const TOOL_FAILURE_REASONS = new Map<string, string>([
   ["There is no finished result for that version yet.", "There is no finished result for that version yet."],
   ["Task text cannot contain credentials.", "The task text contains a password or secret key."],
   ["that tool refused — the plane could not answer it right now", "Toolroll couldn't finish that step right now."],
+  // Code
+  ["File not found.", "That file wasn't found on saved main."],
+  ["Folder not found.", "That folder wasn't found on saved main."],
+  ["Refused: files that usually hold secrets cannot be read.", "Files that usually hold secrets can't be read."],
+  ["Refused: folders that usually hold secrets cannot be read.", "Folders that usually hold secrets can't be read."],
+  ["Refused: folders that usually hold secrets cannot be searched.", "Folders that usually hold secrets can't be searched."],
+  ["Search timed out. Try a simpler pattern or narrow it to a folder.", "That code search timed out."],
+  ["That read timed out.", "That code read timed out."],
+  ["This project has no saved main version yet.", "This project has no saved main version yet."],
 ]);
 
 export function leadToolFailureReason(name: string, message: string): string {

@@ -21,6 +21,8 @@ import { conversationSkills } from "./project-skills.js";
 import { asReadOnlyRequest } from "./read-only-request.js";
 import { CHECK_LEVEL_WORDS, liveQuickCommand, projectCheckLevel } from "./check-levels.js";
 import { STATE_WORDS, type Integration } from "./integrations.js";
+// Code
+import { codeCapabilityOf } from "./lead-code.js";
 
 /** One thing the lead may depend on: its state in a few words, what it lets the lead do, and when it can't, the next step. */
 export type Capability = { name: string; state: string; ok: boolean; lets: string; next: string | null; link: ChatControl | null };
@@ -32,6 +34,8 @@ type ProjectCapabilities = {
   tools: Capability[];
   skills: Capability[];
   checks: Capability & { level: string; quickCheck: boolean; releaseCheck: boolean };
+  // Code
+  code: Capability;
 };
 
 export type Capabilities = {
@@ -216,7 +220,11 @@ function webSearchCapability(store: Store): Capability {
 export function capabilitiesOf(store: Store, input: { repos: readonly string[]; admitted: readonly string[]; actor: string; integrations: readonly Integration[]; authMode?: (provider: ProviderId) => AuthMode; now: Date }): Capabilities {
   const authMode = input.authMode ?? (provider => readAuthMode(provider));
   return {
-    projects: input.repos.map(repo => ({ repo, ...agentsOf(store, repo, input.now, authMode), tools: toolsOf(store, repo), skills: skillsOf(store, repo, input.actor), checks: checksOf(store, repo) })),
+    projects: input.repos.map(repo => ({
+      repo, ...agentsOf(store, repo, input.now, authMode), tools: toolsOf(store, repo), skills: skillsOf(store, repo, input.actor), checks: checksOf(store, repo),
+      // Code
+      code: codeCapabilityOf(store, repo),
+    })),
     workers: workersOf(store, input.admitted, input.now),
     integrations: integrationCapabilities(input.integrations),
     // Web

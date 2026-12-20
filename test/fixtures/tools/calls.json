@@ -167,7 +167,19 @@
     ],
     "search_web": [{ "question": "What is the current Node.js LTS release?" }],
     "read_web_page": [{ "url": "https://nodejs.org/en/about" }],
-    "read_github": [{ "repo": "nodejs/node", "what": "commits" }, { "repo": "nodejs/node", "what": "file", "path": "README.md", "ref": "main" }, { "repo": "nodejs/node", "what": "search", "query": "http2", "page": 1 }]
+    "read_github": [{ "repo": "nodejs/node", "what": "commits" }, { "repo": "nodejs/node", "what": "file", "path": "README.md", "ref": "main" }, { "repo": "nodejs/node", "what": "search", "query": "http2", "page": 1 }],
+    "list_files": [
+      { "repo": "r1" },
+      { "repo": "r1", "folder": "src", "page": 2 }
+    ],
+    "search_code": [
+      { "repo": "r1", "text": "export function" },
+      { "repo": "r1", "text": "greet\\(", "folder": "src", "regex": true, "page": 1 }
+    ],
+    "read_code": [
+      { "repo": "r1", "path": "src/lead.ts" },
+      { "repo": "r1", "path": "src/lead.ts", "from": 1, "lines": 200 }
+    ]
   },
   "gateway": {
     "get_project_context": [{ "repo": "/repo/demo", "query": "footer" }, { "repo": "/repo/demo", "query": "src/serve.ts", "mode": "impact" }],
