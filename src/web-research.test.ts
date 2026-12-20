@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
@@ -247,6 +247,78 @@ describe("web-research validation and public page reading", () => {
     );
     expect(urls).toEqual(["https://nodejs.org/en/about", "https://example.com/docs"]);
   });
+
+  test("readWebPage bounds stalled DNS lookups (initial and redirect) by Stop signal and timeout", async () => {
+    let transportCalls = 0;
+    const transport: PublicHttpsTransport = async () => {
+      transportCalls += 1;
+      return { statusCode: 200, headers: { "content-type": "text/plain" }, body: readableFrom("ok"), destroy: () => {} };
+    };
+
+    // 1. Stop signal settles stalled initial DNS lookup immediately.
+    const stop = new AbortController();
+    let lookupEntered = () => {};
+    const entered = new Promise<void>(resolve => { lookupEntered = resolve; });
+    const stoppedPage = readWebPage("https://stalled.example/doc", {
+      lookup: () => { lookupEntered(); return new Promise<readonly string[]>(() => {}); },
+      transport,
+      signal: stop.signal,
+      timeoutMs: 10_000,
+    });
+    await entered;
+    stop.abort();
+    const stopOut = await Promise.race([
+      stoppedPage,
+      new Promise<"hung">(resolve => { setTimeout(() => resolve("hung"), 500).unref(); }), // guard: bound cancellation wait
+    ]);
+    expect(stopOut).not.toBe("hung");
+    expect(stopOut).toMatchObject({ ok: false });
+    expect(transportCalls).toBe(0);
+
+    // 2. Timeout settles stalled initial DNS lookup without calling transport.
+    const timedOutPage = readWebPage("https://stalled-timeout.example/doc", {
+      lookup: () => new Promise<readonly string[]>(() => {}),
+      transport,
+      timeoutMs: 500,
+    });
+    const timeoutOut = await Promise.race([
+      timedOutPage,
+      new Promise<"hung">(resolve => { setTimeout(() => resolve("hung"), 1500).unref(); }), // guard: bound DNS timeout ceiling
+    ]);
+    expect(timeoutOut).not.toBe("hung");
+    expect(timeoutOut).toMatchObject({ ok: false, message: expect.stringMatching(/timed out/i) });
+    expect(transportCalls).toBe(0);
+
+    // 3. Stalled DNS on a redirect hop settles on Stop signal without hitting the second host.
+    const redirStop = new AbortController();
+    let secondHopLookup = () => {};
+    const secondEntered = new Promise<void>(resolve => { secondHopLookup = resolve; });
+    const redirRead = readWebPage("https://hop0.example/start", {
+      lookup: host => {
+        if (host === "hop0.example") return Promise.resolve(["93.184.216.34"]);
+        secondHopLookup();
+        return new Promise<readonly string[]>(() => {});
+      },
+      transport: async req => {
+        if (req.url.hostname === "hop0.example") {
+          return { statusCode: 302, headers: { location: "https://hop1.example/next" }, body: readableFrom(""), destroy: () => {} };
+        }
+        transportCalls += 1;
+        return { statusCode: 200, headers: { "content-type": "text/plain" }, body: readableFrom("nope"), destroy: () => {} };
+      },
+      signal: redirStop.signal,
+      timeoutMs: 10_000,
+    });
+    await secondEntered;
+    redirStop.abort();
+    const redirOut = await Promise.race([
+      redirRead,
+      new Promise<"hung">(resolve => { setTimeout(() => resolve("hung"), 500).unref(); }), // guard: bound redirect DNS cancellation wait
+    ]);
+    expect(redirOut).not.toBe("hung");
+    expect(redirOut).toMatchObject({ ok: false });
+    expect(transportCalls).toBe(0);
+  });
 });
 
 describe("isolated searchWeb searcher selection, flags, isolation, timeout, and usage accounting", () => {
@@ -462,13 +534,178 @@ describe("isolated searchWeb searcher selection, flags, isolation, timeout, and 
     expect(seen[0]!.env).not.toHaveProperty("CLAUDE_CODE_OAUTH_TOKEN");
   });
 
-  test("claudeAccessToken gives the current access token only, never one that has run out or the refresh token", () => {
+  test("claudeAccessToken gives the current access token only, never one that has run out or the refresh token", async () => {
     const saved = (expiresAt: number) => () => JSON.stringify({ claudeAiOauth: { accessToken: "access-value-123", refreshToken: "refresh-value-123", expiresAt } });
-    expect(claudeAccessToken(T0, { read: saved(T0.getTime() + 3_600_000) })).toBe("access-value-123");
-    expect(claudeAccessToken(T0, { read: saved(T0.getTime() + 30_000) })).toBeNull();
-    expect(claudeAccessToken(T0, { read: saved(T0.getTime() - 1) })).toBeNull();
-    expect(claudeAccessToken(T0, { read: () => null })).toBeNull();
-    expect(claudeAccessToken(T0, { read: () => "not json" })).toBeNull();
+    const pending = claudeAccessToken(T0, { read: saved(T0.getTime() + 3_600_000) });
+    expect(pending).toBeInstanceOf(Promise);
+    expect(await pending).toBe("access-value-123");
+    expect(await claudeAccessToken(T0, { read: saved(T0.getTime() + 30_000) })).toBeNull();
+    expect(await claudeAccessToken(T0, { read: saved(T0.getTime() - 1) })).toBeNull();
+    expect(await claudeAccessToken(T0, { read: () => null })).toBeNull();
+    expect(await claudeAccessToken(T0, { read: () => "not json" })).toBeNull();
+  });
+
+  test("keychain token lookup runs asynchronously under the overall search deadline and Stop signal", async () => {
+    // 1. Slow async token lookup keeps the event loop ticking and its elapsed time comes out of runner's timeoutMs.
+    let runnerTimeoutMs = -1;
+    let ticksDuringLookup = 0;
+    const res = await searchWeb(
+      store,
+      { question: "Current Node LTS", approver: "alex", now: T0 },
+      {
+        timeoutMs: 1_200,
+        locate: bin => (bin === "claude" ? "/bin/claude" : null),
+        home: fakeHome,
+        lookup: PUBLIC_LOOKUP,
+        claudeToken: async () => {
+          const ticker = setInterval(() => { ticksDuringLookup += 1; }, 20);
+          ticker.unref?.();
+          await new Promise<void>(resolve => { setTimeout(resolve, 250).unref(); }); // guard: bound simulated slow keychain lookup
+          clearInterval(ticker);
+          return "async-access-token";
+        },
+        runner: async (_cmd, _args, opts) => {
+          runnerTimeoutMs = opts?.timeoutMs ?? -1;
+          expect(opts?.env?.["CLAUDE_CODE_OAUTH_TOKEN"]).toBe("async-access-token");
+          return okResult(claudeStreamOk("Node 22. https://nodejs.org"));
+        },
+      },
+    );
+    expect(res.ok).toBe(true);
+    expect(ticksDuringLookup).toBeGreaterThanOrEqual(2);
+    expect(runnerTimeoutMs).toBeGreaterThan(0);
+    expect(runnerTimeoutMs).toBeLessThan(1_050);
+
+    // 2. Stop signal cancels a stalled token lookup promptly and never spawns the searcher.
+    let spawns = 0;
+    const stop = new AbortController();
+    let tokenEntered = () => {};
+    const entered = new Promise<void>(resolve => { tokenEntered = resolve; });
+    const stoppedSearch = searchWeb(
+      store,
+      { question: "Current Node LTS", approver: "alex", now: T0, signal: stop.signal },
+      {
+        timeoutMs: 10_000,
+        locate: bin => (bin === "claude" ? "/bin/claude" : null),
+        home: fakeHome,
+        lookup: PUBLIC_LOOKUP,
+        claudeToken: () => {
+          tokenEntered();
+          return new Promise<string | null>(() => {});
+        },
+        runner: async () => {
+          spawns += 1;
+          return okResult(claudeStreamOk("should not run"));
+        },
+      },
+    );
+    await entered;
+    stop.abort();
+    const stopRace = await Promise.race([
+      stoppedSearch,
+      new Promise<"hung">(resolve => { setTimeout(() => resolve("hung"), 500).unref(); }), // guard: bound stop cancellation wait
+    ]);
+    expect(stopRace).not.toBe("hung");
+    expect(stopRace).toMatchObject({ ok: false });
+    expect(spawns).toBe(0);
+
+    // 3. Overall search deadline cancels a stalled token lookup without spawning the searcher.
+    const timedOutSearch = searchWeb(
+      store,
+      { question: "Current Node LTS", approver: "alex", now: T0 },
+      {
+        timeoutMs: 500,
+        locate: bin => (bin === "claude" ? "/bin/claude" : null),
+        home: fakeHome,
+        lookup: PUBLIC_LOOKUP,
+        claudeToken: () => new Promise<string | null>(() => {}),
+        runner: async () => {
+          spawns += 1;
+          return okResult(claudeStreamOk("should not run"));
+        },
+      },
+    );
+    const timeoutRace = await Promise.race([
+      timedOutSearch,
+      new Promise<"hung">(resolve => { setTimeout(() => resolve("hung"), 1500).unref(); }), // guard: bound search timeout ceiling
+    ]);
+    expect(timeoutRace).not.toBe("hung");
+    expect(timeoutRace).toMatchObject({ ok: false });
+    expect(spawns).toBe(0);
+
+    // 4. stillAllowed refusal wording names access/reply, never "turned off".
+    const revokedSearch = await searchWeb(
+      store,
+      { question: "Current Node LTS", approver: "alex", now: T0 },
+      { stillAllowed: () => false, locate: bin => `/bin/${bin}`, claudeToken: () => "tok" },
+    );
+    expect(revokedSearch).toMatchObject({ ok: false, revoked: true });
+    if (!revokedSearch.ok) {
+      expect(revokedSearch.message.toLowerCase()).not.toContain("turned off");
+      expect(revokedSearch.message).toMatch(/access|ended/i);
+    }
+    const revokedFetch = await fetchPublicHttps("https://example.com/", {
+      lookup: PUBLIC_LOOKUP,
+      stillAllowed: () => false,
+    });
+    expect(revokedFetch).toMatchObject({ ok: false, revoked: true });
+    if (!revokedFetch.ok) {
+      expect(revokedFetch.message.toLowerCase()).not.toContain("turned off");
+      expect(revokedFetch.message).toMatch(/access|ended/i);
+    }
+
+    // 5. Real spawned keychain helper (fake `security` binary) never freezes the event loop and honors timeout & Stop.
+    const slowSecurity = join(dir, "fake-security-ok");
+    const payload = JSON.stringify({
+      claudeAiOauth: { accessToken: "spawned-access-token-123", expiresAt: T0.getTime() + 3_600_000 },
+    });
+    writeFileSync(
+      slowSecurity,
+      `#!/bin/sh\n${JSON.stringify(process.execPath)} -e 'setTimeout(() => { process.stdout.write(${JSON.stringify(payload)} + "\\n"); }, 150)'\n`,
+    );
+    chmodSync(slowSecurity, 0o755);
+    let subTicks = 0;
+    const subTicker = setInterval(() => { subTicks += 1; }, 20);
+    subTicker.unref?.();
+    const spawnedTok = await claudeAccessToken(T0, { platform: "darwin", binary: slowSecurity, timeoutMs: 2_000 });
+    clearInterval(subTicker);
+    expect(spawnedTok).toBe("spawned-access-token-123");
+    expect(subTicks).toBeGreaterThanOrEqual(2);
+
+    const hangSecurity = join(dir, "fake-security-hang");
+    const startedFile = join(dir, "security-started");
+    writeFileSync(
+      hangSecurity,
+      `#!/bin/sh\n: > ${JSON.stringify(startedFile)}\nexec ${JSON.stringify(process.execPath)} -e 'setTimeout(() => {}, 30000)'\n`,
+    );
+    chmodSync(hangSecurity, 0o755);
+
+    const stopKeychain = new AbortController();
+    const pendingStop = claudeAccessToken(T0, {
+      platform: "darwin",
+      binary: hangSecurity,
+      timeoutMs: 10_000,
+      signal: stopKeychain.signal,
+    });
+    // Wait until the fake binary has actually spawned before triggering Stop.
+    const waitStarted = async (): Promise<void> => {
+      for (let i = 0; i < 100 && !existsSync(startedFile); i++) {
+        await new Promise<void>(resolve => { setTimeout(resolve, 10).unref(); }); // guard: bound poll for child startup marker
+      }
+    };
+    await waitStarted();
+    stopKeychain.abort();
+    const abortedTok = await Promise.race([
+      pendingStop,
+      new Promise<"hung">(resolve => { setTimeout(() => resolve("hung"), 500).unref(); }), // guard: bound child abort wait
+    ]);
+    expect(abortedTok).toBeNull();
+
+    const timedOutTok = await Promise.race([
+      claudeAccessToken(T0, { platform: "darwin", binary: hangSecurity, timeoutMs: 120 }),
+      new Promise<"hung">(resolve => { setTimeout(() => resolve("hung"), 1000).unref(); }), // guard: bound child timeout wait
+    ]);
+    expect(timedOutTok).toBeNull();
   });
 
   test("a program installed under the home folder gives its own package and nothing around it", () => {

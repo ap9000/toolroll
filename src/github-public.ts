@@ -15,7 +15,7 @@ import { LEAD_TOOL_RESULT_CAP_BYTES } from "./converse.js";
 import { hasDisguisedText, hasForbiddenControls } from "./decision.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import type { Lookup } from "./scout-net.js";
-import { fetchPublicHttps, wrapUntrustedText, type PublicHttpsTransport } from "./web-research.js";
+import { fetchPublicHttps, WEB_ACCESS_REVOKED_MESSAGE, wrapUntrustedText, type PublicHttpsTransport } from "./web-research.js";
 
 export const GITHUB_PUBLIC_WHAT = ["commits", "releases", "pulls", "issues", "readme", "file", "search"] as const;
 export type GitHubPublicWhat = (typeof GITHUB_PUBLIC_WHAT)[number];
@@ -508,7 +508,10 @@ export async function readPublicGitHub(rawArgs: GitHubReadArgs, options: ReadPub
   const checked = validateGitHubReadInput(rawArgs);
   if (!checked.ok) return checked;
   if (options.stillAllowed?.() === false) {
-    return { ok: false, message: "Search the web was turned off.", revoked: true };
+    return { ok: false, message: WEB_ACCESS_REVOKED_MESSAGE, revoked: true };
+  }
+  if (options.signal?.aborted) {
+    return { ok: false, message: "Reading GitHub was stopped." };
   }
 
   const clock = options.clock ?? (() => new Date());
@@ -558,7 +561,10 @@ export async function readPublicGitHub(rawArgs: GitHubReadArgs, options: ReadPub
   const formatted = formatGitHubResponse(checked.input, parsed);
   if (!formatted.ok) return formatted;
   if (options.stillAllowed?.() === false) {
-    return { ok: false, message: "Search the web was turned off.", revoked: true };
+    return { ok: false, message: WEB_ACCESS_REVOKED_MESSAGE, revoked: true };
+  }
+  if (options.signal?.aborted) {
+    return { ok: false, message: "Reading GitHub was stopped." };
   }
   putCached(key, formatted.data, clock().getTime(), ttlMs);
   return formatted;

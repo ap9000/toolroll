@@ -112,16 +112,13 @@ const WORDS: { [N in LeadToolName]: Words } = {
   report_harness_problem: fixed("Reporting a problem", "Reported a problem"),
   // Web
   search_web: counted("Searching the web for", "Searched the web for", "answer", "answers", {
-    subject: body => body["enabled"] === false ? undefined : body["question"],
-    found: body => body["enabled"] === false ? "off in Settings" : null,
+    subject: body => body["question"],
   }),
   read_web_page: counted("Reading", "Read", "web page", "web pages", {
-    subject: body => body["enabled"] === false ? undefined : webPageHost(body["finalUrl"] ?? body["url"]),
-    found: body => body["enabled"] === false ? "off in Settings" : null,
+    subject: body => webPageHost(body["finalUrl"] ?? body["url"]),
   }),
   read_github: counted("Reading", "Read", "GitHub page", "GitHub pages", {
-    subject: body => body["enabled"] === false ? undefined : githubWorkSubject(body),
-    found: body => body["enabled"] === false ? "off in Settings" : null,
+    subject: body => githubWorkSubject(body),
   }),
   // Code
   list_files: counted("Listing", "Listed", "file", "files", { count: list("files") }),

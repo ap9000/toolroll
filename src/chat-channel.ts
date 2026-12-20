@@ -1024,17 +1024,17 @@ export const CHAT_ACTION_PARITY: Record<
   },
   search_web: {
     support: "direct",
-    how: "Searches the web through the signed-in Claude or Codex on this computer when Search the web is on in Lead settings, and answers with its sources.",
+    how: "Searches the web through the signed-in Claude or Codex on this computer, and answers with its sources.",
     gap: "Live channel delivery is unverified.",
   },
   read_web_page: {
     support: "direct",
-    how: "Reads one public https page as plain text when Search the web is on in Lead settings.",
+    how: "Reads one public https page as plain text.",
     gap: "Live channel delivery is unverified.",
   },
   read_github: {
     support: "direct",
-    how: "Reads a public GitHub repository (commits, releases, issues, pull requests, files, search) when Search the web is on in Lead settings.",
+    how: "Reads a public GitHub repository (commits, releases, issues, pull requests, files, search).",
     gap: "Live channel delivery is unverified.",
   },
   list_files: {

@@ -750,8 +750,6 @@ export type LeadViewData = {
   about?: readonly string[];
   /** Quick answers: on, the faster model's name, and whether this person may change it (an instance operator). */
   quick?: { on: boolean; model: string; canChange: boolean };
-  /** Search the web: off until turned on by an installation approver. */
-  webSearch?: { on: boolean; canChange: boolean; updatedBy: string | null; updatedAt: string | null };
   /** Latest saved head-to-head Lead vs single-model comparison eval (rm-87, read-only). */
   compareEval?: LeadCompareViewData | null;
 };

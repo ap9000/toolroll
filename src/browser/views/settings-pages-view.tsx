@@ -3349,34 +3349,6 @@ export function LeadPageView({ data, said, problem }: { data: LeadViewData; said
         </KSettingsSection>
       ) : null}
 
-      {!data.subagentMode && data.webSearch !== undefined ? (
-        <KSettingsSection
-          id="lead-web"
-          title="Search the web"
-          state={data.webSearch.on ? " · On" : " · Off"}
-          lead={
-            data.webSearch.on
-              ? "Your lead can search the public web, read public pages, and read public GitHub repositories."
-              : "Let your lead search the public web, read public pages, and read public GitHub repositories."
-          }
-        >
-          {data.webSearch.canChange ? (
-            <HiddenPostForm
-              action="/settings/lead/quick"
-              hiddenFields={{ setting: "web", enabled: data.webSearch.on ? "off" : "on" }}
-              data-lead-web=""
-            >
-              <div className="k-ssave">
-                {savedLine("web")}
-                <KButton sm type="submit" label={data.webSearch.on ? "Turn off" : "Turn on"} />
-              </div>
-            </HiddenPostForm>
-          ) : (
-            <KNote>An installation approver can change this.</KNote>
-          )}
-        </KSettingsSection>
-      ) : null}
-
       {(data.promises?.length ?? 0) > 0 ? (
         <KSettingsSection id="lead-promises" title="Promises" lead="What the lead said it would follow up on. Each is reported once, then dropped after 7 days.">
           {data.promises!.map((p) => (
