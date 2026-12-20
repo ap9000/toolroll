@@ -971,6 +971,30 @@ export type BrowserDirectChatsListView = {
   threads: { id: string; title: string; project: string; provider: string; providerLabel?: string; running: boolean; statusLabel: string | null; changedFilesCount: number }[];
 };
 
+export type BrowserDirectChatArtifact = {
+  id: string;
+  kind: "output" | "attachment";
+  filename: string;
+  mimeType: string;
+  byteSize: number;
+  url: string;
+  sourcePath: string | null;
+  createdAt: string;
+};
+
+export type BrowserDirectChatTool = {
+  id: string;
+  ordinal: number;
+  name: string;
+  detail: string;
+  status: "running" | "done" | "error";
+  updatedAt: string;
+};
+
+export type BrowserDirectChatTimelineEntry =
+  | { kind: "text"; text: string }
+  | { kind: "tool"; id: string };
+
 export type BrowserDirectChatDetailView = {
   usage?: import("../../agent-thread/providers.js").DirectChatUsage | null;
   kind: "direct-chat-detail";
@@ -985,19 +1009,28 @@ export type BrowserDirectChatDetailView = {
   effort?: string | null;
   models?: BrowserDirectChatModelItem[];
   agents?: BrowserDirectChatAgent[];
+  attachments?: BrowserDirectChatArtifact[];
   queuedSwitch?: { provider: string; pickerProvider?: string; providerLabel: string; modelId: string; effort: string | null; held?: string | null } | null;
-  queuedFollowUp?: { prompt: string; queuedAt: string; held?: string | null } | null;
+  queuedFollowUp?: { requestId?: string; prompt: string; queuedAt: string; held?: string | null; removeAction?: string | null } | null;
   running: boolean;
   isLegacy: boolean;
   turns: {
     id: string;
+    status?: "running" | "completed" | "stopped" | "failed" | "interrupted";
     statusLabel: string;
     requestId?: string | null;
     userPrompt: string;
     /** What its agent searched the web for, one line each. */
     searches?: readonly string[];
+    tools?: readonly BrowserDirectChatTool[];
+    timeline?: readonly BrowserDirectChatTimelineEntry[];
+    artifacts?: readonly BrowserDirectChatArtifact[];
+    liveActivity?: string | null;
+    createdAt?: string;
+    finishedAt?: string | null;
     assistantText: string;
     errorText: string | null;
+    provider?: string;
     providerLabel?: string;
     switchedFromProvider?: string | null;
     switchedFromLabel?: string | null;

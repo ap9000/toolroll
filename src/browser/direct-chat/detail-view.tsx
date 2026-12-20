@@ -1,0 +1,1224 @@
+/**
+ * Direct Chat detail view (/direct-chats/<id>), built on the Lead chat's visual language and shared components:
+ * - Message / MessageContent (ui/conversation.tsx), ReplyBlocks (via markdown.tsx), WorkFold / LiveRow (lead-work.tsx)
+ * - Live updates over the existing direct-chat:<id> SSE room (live.ts) without full reloads
+ * - Auto-scrolling transcript that opens at the latest message and shows "Jump to latest" when scrolled up
+ * - Lead-style rounded composer with auto-grow, Return-to-send / Shift-Return newline, Send <-> Stop, follow-up queueing,
+ *   paste/drop/file upload to POST /engine/direct-chats/<id>/attachments, and a quiet inline Agent · Model · Effort pill
+ * - Quiet header with Usage popover, Changes side panel toggle, and Ship / Keep branch review actions
+ */
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type DragEvent,
+  type FormEvent,
+  type KeyboardEvent,
+} from "react";
+import { recordEdit, restoreHistory, undoKey, type TextDraft } from "../draft-history.js";
+import { useLiveRoom } from "../live.js";
+import { keyed } from "../mutation-key.js";
+import { patchIndex } from "../reply-diff.js";
+import { returnSends } from "../return-sends.js";
+import { useTurnEscape } from "../turn-escape.js";
+import { formatAttachmentBytes } from "../chat-attachments.js";
+import { Message, MessageContent } from "../ui/conversation.js";
+import { FormToken, PostForm, cn } from "../ui/index.js";
+import { KButton, KIcon, KNotice } from "../ui/kit/index.js";
+import { composerSync, composerWatch, installKitBehavior } from "../ui/kit/behavior.js";
+import type {
+  BrowserDirectChatArtifact,
+  BrowserDirectChatDetailView,
+  BrowserDirectChatTimelineEntry,
+  BrowserDirectChatTool,
+} from "../views/extra-types.js";
+import { AgentFace } from "./agent-face.js";
+import { ChangesPanel } from "./changes-panel.js";
+import { DirectChatScroll } from "./chat-scroll.js";
+import { DirectChatHarnessPicker, DirectChatProviderFix } from "./harness-picker.js";
+import {
+  DIRECT_ATTACHMENT_ACCEPT,
+  agentLabel,
+  capacityProblem,
+  chatAgentsOf,
+  composeDirectChatPrompt,
+  directDraftKey,
+  directPrompt,
+  formatTokenCount,
+  formatToolStep,
+  isImageAttachment,
+  isTrustedArtifactUrl,
+  isWebSearchTool,
+  makeHex32RequestId,
+  parseUserPromptAttachments,
+  uploadDirectChatAttachment,
+  validateDirectChatFile,
+  type DirectChatTurnItem,
+  type UploadedDirectAttachment,
+} from "./helpers.js";
+import { TurnWork } from "./turn-work.js";
+
+const STATUS_WORDS: Record<string, string> = {
+  completed: "Finished",
+  failed: "Failed",
+  interrupted: "Stopped",
+  stopped: "Stopped",
+  running: "Working",
+  queued: "Waiting",
+};
+const STOPPED_ANSWER = "You stopped this answer.";
+const DIFF_SHOWN = 200_000;
+
+type PendingUpload = {
+  tempId: string;
+  filename: string;
+  mimeType: string;
+  byteSize: number;
+  previewUrl?: string;
+};
+
+type EngineDetailPayload = {
+  thread?: {
+    title?: string;
+    provider?: string;
+    pickerProvider?: string;
+    providerLabel?: string;
+    modelId?: string;
+    effort?: string | null;
+    running?: boolean;
+    usage?: BrowserDirectChatDetailView["usage"];
+  };
+  turns?: Array<{
+    id: string;
+    requestId?: string | null;
+    userPrompt: string;
+    switchedFromProvider?: string | null;
+    status: "running" | "completed" | "stopped" | "failed" | "interrupted";
+    assistantText: string;
+    errorText: string | null;
+    createdAt?: string;
+    finishedAt?: string | null;
+    tools?: BrowserDirectChatTool[];
+    timeline?: BrowserDirectChatTimelineEntry[];
+    artifacts?: BrowserDirectChatArtifact[];
+    liveActivity?: string | null;
+  }>;
+  attachments?: BrowserDirectChatArtifact[];
+  ships?: Array<{
+    mode: "ship" | "keep-branch";
+    branch: string;
+    state: string;
+    taskId: string | null;
+  }>;
+  diff?: {
+    changedFiles?: string[];
+    diffText?: string;
+    unread?: boolean;
+  };
+  queuedSwitch?: {
+    provider: string;
+    pickerProvider?: string;
+    providerLabel?: string;
+    modelId: string;
+    effort: string | null;
+    held?: string | null;
+  } | null;
+  queuedFollowUp?: {
+    requestId?: string;
+    prompt: string;
+    queuedAt: string;
+    held?: string | null;
+    removeAction?: string | null;
+  } | null;
+};
+
+function mergeEngineDetail(
+  prev: BrowserDirectChatDetailView,
+  data: EngineDetailPayload,
+): BrowserDirectChatDetailView {
+  const agents = chatAgentsOf(prev.agents, prev.models ?? []);
+  const thread = data.thread;
+  const nextProvider = thread?.provider ?? prev.provider ?? "claude";
+  const nextProviderLabel = thread?.providerLabel ?? agentLabel(agents, nextProvider);
+
+  const rawTurns = data.turns ?? [];
+  const turnProviders: string[] = Array.from({ length: rawTurns.length }, () => nextProvider);
+  let cursor = nextProvider;
+  for (let i = rawTurns.length - 1; i >= 0; i -= 1) {
+    turnProviders[i] = cursor;
+    const from = rawTurns[i]?.switchedFromProvider ?? null;
+    if (from) cursor = from;
+  }
+
+  const prevTurnById = new Map(prev.turns.map(t => [t.id, t] as const));
+  const nextTurns: DirectChatTurnItem[] = data.turns === undefined ? prev.turns : rawTurns.map((t, idx) => {
+    const old = prevTurnById.get(t.id);
+    const provider = turnProviders[idx] ?? nextProvider;
+    const tools = t.tools ?? [];
+    const searches = tools.filter(one => isWebSearchTool(one.name)).map(one => formatToolStep(one, false)).slice(0, 20);
+    return {
+      id: t.id,
+      status: t.status,
+      statusLabel: STATUS_WORDS[t.status] ?? t.status,
+      requestId: t.requestId ?? old?.requestId ?? null,
+      userPrompt: t.userPrompt,
+      assistantText: t.assistantText,
+      errorText: t.errorText,
+      tools,
+      searches,
+      ...(t.timeline !== undefined ? { timeline: t.timeline } : old?.timeline !== undefined ? { timeline: old.timeline } : {}),
+      artifacts: t.artifacts ?? old?.artifacts ?? [],
+      liveActivity: t.liveActivity ?? (t.status === "running" ? old?.liveActivity ?? null : null),
+      ...(t.createdAt !== undefined ? { createdAt: t.createdAt } : old?.createdAt !== undefined ? { createdAt: old.createdAt } : {}),
+      finishedAt: t.finishedAt ?? null,
+      provider,
+      providerLabel: agentLabel(agents, provider),
+      switchedFromProvider: t.switchedFromProvider ?? null,
+      switchedFromLabel: t.switchedFromProvider ? agentLabel(agents, t.switchedFromProvider) : null,
+    };
+  });
+
+  const rawDiffText = data.diff?.diffText ?? prev.diff.diffText;
+  const truncated = rawDiffText.length > DIFF_SHOWN;
+  const nextDiff = data.diff === undefined ? prev.diff : {
+    unread: data.diff.unread === true,
+    changedFiles: data.diff.changedFiles ?? [],
+    diffText: truncated ? rawDiffText.slice(0, DIFF_SHOWN) : rawDiffText,
+    truncated,
+  };
+
+  const nextShips = data.ships === undefined ? prev.ships : data.ships.map(s => {
+    const existing = prev.ships.find(one => one.branch === s.branch && one.mode === s.mode && one.state === s.state);
+    return {
+      mode: s.mode,
+      branch: s.branch,
+      state: s.state,
+      taskId: s.taskId,
+      mergeCommand: existing?.mergeCommand ?? null,
+      unsafeFolderNote: existing?.unsafeFolderNote ?? null,
+    };
+  });
+
+  const nextQueuedSwitch = data.queuedSwitch === undefined
+    ? prev.queuedSwitch ?? null
+    : data.queuedSwitch === null
+      ? null
+      : {
+          provider: data.queuedSwitch.provider,
+          ...(data.queuedSwitch.pickerProvider ? { pickerProvider: data.queuedSwitch.pickerProvider } : {}),
+          providerLabel: data.queuedSwitch.providerLabel ?? agentLabel(agents, data.queuedSwitch.provider),
+          modelId: data.queuedSwitch.modelId,
+          effort: data.queuedSwitch.effort,
+          ...(data.queuedSwitch.held ? { held: data.queuedSwitch.held } : {}),
+        };
+
+  const nextPickerProvider = thread?.pickerProvider ?? prev.pickerProvider;
+  const nextEffort = thread?.effort !== undefined ? thread.effort : prev.effort;
+  const nextUsage = thread?.usage !== undefined ? thread.usage : prev.usage;
+  const nextAttachments = data.attachments ?? prev.attachments;
+  const nextQueuedFollowUp = data.queuedFollowUp !== undefined ? data.queuedFollowUp : prev.queuedFollowUp;
+
+  return {
+    ...prev,
+    title: thread?.title || prev.title,
+    provider: nextProvider,
+    ...(nextPickerProvider !== undefined ? { pickerProvider: nextPickerProvider } : {}),
+    providerLabel: nextProviderLabel,
+    modelId: thread?.modelId ?? prev.modelId,
+    ...(nextEffort !== undefined ? { effort: nextEffort } : {}),
+    running: thread?.running ?? prev.running,
+    ...(nextUsage !== undefined ? { usage: nextUsage } : {}),
+    ...(nextAttachments !== undefined ? { attachments: nextAttachments } : {}),
+    turns: nextTurns,
+    diff: nextDiff,
+    ships: nextShips,
+    queuedSwitch: nextQueuedSwitch,
+    ...(nextQueuedFollowUp !== undefined ? { queuedFollowUp: nextQueuedFollowUp } : {}),
+  };
+}
+
+function UserMessageBubble({
+  prompt,
+  attachments,
+  waiting = false,
+  dataAttrs,
+  delivery,
+}: {
+  prompt: string;
+  attachments: readonly BrowserDirectChatArtifact[];
+  waiting?: boolean;
+  dataAttrs?: Record<string, string | undefined>;
+  delivery?: React.ReactNode;
+}) {
+  const parsed = useMemo(() => parseUserPromptAttachments(prompt, attachments), [prompt, attachments]);
+  const images = parsed.attachments.filter(a => a.isImage && a.url !== null);
+  const files = parsed.attachments.filter(a => !a.isImage || a.url === null);
+
+  return (
+    <Message from="user" className={cn("lc-msg lc-you dc-user-msg", waiting && "lc-waiting")} aria-label="You" {...dataAttrs}>
+      {files.length > 0 && (
+        <ul className="lc-msg-files" aria-label="Attachments" data-direct-chat-message-files="">
+          {files.map(file => (
+            <li key={file.id} className="lc-msg-file">
+              <span className="lc-msg-file-name" title={file.filename}>{file.filename}</span>
+              {file.byteSize !== null && <span className="lc-msg-file-size">{formatAttachmentBytes(file.byteSize)}</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {(images.length > 0 || parsed.text !== "") && (
+        <MessageContent className="lc-bubble dc-bubble">
+          {images.length > 0 && (
+            <div className={cn("dc-sent-images", images.length > 1 && "dc-sent-images--grid")} data-direct-chat-sent-images="">
+              {images.map(img => (
+                <a key={img.id} href={img.url!} target="_blank" rel="noopener noreferrer" className="dc-sent-img-link" title={img.filename}>
+                  <img src={img.url!} alt={img.filename} className="dc-sent-img" loading="lazy" />
+                </a>
+              ))}
+            </div>
+          )}
+          {parsed.text !== "" && <p className="dc-user-text">{parsed.text}</p>}
+        </MessageContent>
+      )}
+      {delivery}
+    </Message>
+  );
+}
+
+function TurnArtifacts({ artifacts }: { artifacts: readonly BrowserDirectChatArtifact[] }) {
+  const images = artifacts.filter(a => a.kind === "output" && isTrustedArtifactUrl(a.url) && isImageAttachment(a.mimeType, a.filename));
+  if (images.length === 0) return null;
+  return (
+    <div className="dc-turn-artifacts" data-direct-chat-artifacts="">
+      {images.map(img => (
+        <a key={img.id} href={img.url} target="_blank" rel="noopener noreferrer" className="dc-artifact-link" title={img.filename}>
+          <img src={img.url} alt={img.filename} className="dc-artifact-img" loading="lazy" />
+        </a>
+      ))}
+    </div>
+  );
+}
+
+export function DirectChatDetail({ view }: { view: BrowserDirectChatDetailView }) {
+  const csrf = useContext(FormToken);
+  const [state, setState] = useState<BrowserDirectChatDetailView>(view);
+  const [hydrated, setHydrated] = useState(false);
+  const [changesOpen, setChangesOpen] = useState(view.reviewAgain);
+  const [connectionNotice, setConnectionNotice] = useState<string | null>(null);
+
+  const models = state.models ?? [];
+  const agents = useMemo(() => chatAgentsOf(state.agents, models), [state.agents, models]);
+  const paths = useMemo(() => patchIndex(state.diff.diffText), [state.diff.diffText]);
+
+  const activeProvider = state.pickerProvider ?? state.provider ?? "claude";
+  const initialQueued = state.queuedSwitch ?? null;
+  const [selectedProvider, setSelectedProvider] = useState<string>(initialQueued?.pickerProvider ?? initialQueued?.provider ?? activeProvider);
+  const [selectedModel, setSelectedModel] = useState(initialQueued?.modelId ?? state.modelId);
+  const [selectedEffort, setSelectedEffort] = useState(initialQueued?.effort ?? state.effort ?? "high");
+  const [queuedSwitch, setQueuedSwitch] = useState(initialQueued);
+  const [switchStatus, setSwitchStatus] = useState<string | null>(null);
+  const [switchError, setSwitchError] = useState<string | null>(null);
+  const [switching, setSwitching] = useState(false);
+  const [stopping, setStopping] = useState(false);
+  const [queuing, setQueuing] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [attachError, setAttachError] = useState<string | null>(null);
+  const [uploadedFiles, setUploadedFiles] = useState<UploadedDirectAttachment[]>([]);
+  const [pendingUploads, setPendingUploads] = useState<PendingUpload[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const [removingQueue, setRemovingQueue] = useState(false);
+
+  const dragDepthRef = useRef(0);
+  const uploadSeqRef = useRef(0);
+  const cancelledUploadsRef = useRef<Set<string>>(new Set());
+  const previewUrlsRef = useRef<Set<string>>(new Set());
+  const formRef = useRef<HTMLFormElement>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const diffRef = useRef<HTMLPreElement>(null);
+  const usageRef = useRef<HTMLDetailsElement>(null);
+
+  // Draft with sessionStorage persistence and undo/redo (preserves direct-chat.test.ts and app-e2e.mjs).
+  const draftKey = directDraftKey(state.id);
+  const [draft, setDraft] = useState<TextDraft>({ text: "" });
+  const sizedRef = useRef(false);
+
+  useEffect(() => {
+    setHydrated(true);
+    installKitBehavior();
+  }, []);
+
+  // Revoke any object URLs created for image previews on unmount.
+  useEffect(() => () => {
+    for (const url of previewUrlsRef.current) {
+      try { URL.revokeObjectURL(url); } catch { /* ignore */ }
+    }
+    previewUrlsRef.current.clear();
+  }, []);
+
+  // Sync local state when server view prop changes (navigation or prop update in tests).
+  useEffect(() => {
+    setState(view);
+    const nextActive = view.pickerProvider ?? view.provider ?? "claude";
+    const nextQueued = view.queuedSwitch ?? null;
+    setSelectedProvider(nextQueued?.pickerProvider ?? nextQueued?.provider ?? nextActive);
+    setSelectedModel(nextQueued?.modelId ?? view.modelId);
+    setSelectedEffort(nextQueued?.effort ?? view.effort ?? "high");
+    setQueuedSwitch(nextQueued);
+    setSwitchStatus(null);
+    setSwitchError(null);
+    setSendError(null);
+    if (!view.running) setStopping(false);
+    if (view.reviewAgain) setChangesOpen(true);
+  }, [view]);
+
+  // Close the usage disclosure when clicking outside or pressing Escape.
+  useEffect(() => {
+    const onPointer = (e: MouseEvent) => {
+      const el = usageRef.current;
+      if (el?.open && e.target instanceof Node && !el.contains(e.target)) el.open = false;
+    };
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape" && usageRef.current?.open) usageRef.current.open = false;
+    };
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, []);
+
+  // Restore draft from sessionStorage and clear once the submitted request appears in turns.
+  useEffect(() => {
+    try {
+      const row = JSON.parse(sessionStorage.getItem(draftKey) ?? "null");
+      if (typeof row?.text !== "string" || row.text.length > 20000) return;
+      if (row.submitted && state.turns.some(t => t.requestId === row.submitted && (
+        directPrompt(t.userPrompt) === directPrompt(row.text)
+        || (typeof row.submittedPrompt === "string" && directPrompt(t.userPrompt) === directPrompt(row.submittedPrompt))
+      ))) {
+        sessionStorage.removeItem(draftKey);
+        setDraft({ text: "" });
+      } else {
+        setDraft({ text: row.text, ...restoreHistory(row, 20000) });
+      }
+    } catch { /* Keep the in-memory draft. */ }
+  }, [draftKey, state.turns]);
+
+  const saveDraft = useCallback((next: TextDraft) => {
+    setDraft(next);
+    try { sessionStorage.setItem(draftKey, JSON.stringify(next)); } catch { /* Keep the in-memory draft. */ }
+  }, [draftKey]);
+
+  // Auto-grow composer textarea matching KComposer.
+  useLayoutEffect(() => {
+    const node = textareaRef.current;
+    if (!node) return;
+    if (sizedRef.current) composerSync(node);
+    else composerWatch(node);
+    sizedRef.current = true;
+  }, [draft.text, uploadedFiles.length, pendingUploads.length]);
+
+  // Live refresh against GET /engine/direct-chats/<id>, coalesced so SSE bursts stay crisp.
+  const refreshSeqRef = useRef(0);
+  const inFlightRef = useRef(false);
+  const pendingRefreshRef = useRef(false);
+  const refreshAbortRef = useRef<AbortController | null>(null);
+  const selectedUnreadyRef = useRef(false);
+
+  const selectedUnready = agents.find(a => a.id === selectedProvider)?.ready === false;
+  selectedUnreadyRef.current = selectedUnready;
+
+  const refreshDetail = useCallback(async () => {
+    if (inFlightRef.current) {
+      pendingRefreshRef.current = true;
+      return;
+    }
+    inFlightRef.current = true;
+    const seq = ++refreshSeqRef.current;
+    const controller = new AbortController();
+    refreshAbortRef.current = controller;
+    try {
+      const res = await fetch(`/engine/direct-chats/${encodeURIComponent(state.id)}`, {
+        credentials: "same-origin",
+        cache: "no-store",
+        headers: { accept: "application/json" },
+        signal: controller.signal,
+      });
+      if (!res.ok) return;
+      const payload = await res.json() as EngineDetailPayload;
+      if (controller.signal.aborted || seq !== refreshSeqRef.current) return;
+      setConnectionNotice(null);
+      setState(prev => {
+        const merged = mergeEngineDetail(prev, payload);
+        if (!merged.running) setStopping(false);
+        setQueuedSwitch(merged.queuedSwitch ?? null);
+        if (!selectedUnreadyRef.current && merged.queuedSwitch == null) {
+          const p = merged.pickerProvider ?? merged.provider ?? "claude";
+          setSelectedProvider(p);
+          setSelectedModel(merged.modelId);
+          setSelectedEffort(merged.effort ?? "high");
+        }
+        return merged;
+      });
+    } catch {
+      // Keep current view; the next live event or fallback poll retries.
+    } finally {
+      inFlightRef.current = false;
+      if (pendingRefreshRef.current) {
+        pendingRefreshRef.current = false;
+        void refreshDetail();
+      }
+    }
+  }, [state.id]);
+
+  useEffect(() => () => { refreshAbortRef.current?.abort(); }, [state.id]);
+
+  // Subscribe to the page's existing live SSE stream (direct-chat:<id>).
+  useLiveRoom(`direct-chat:${state.id}`, event => {
+    if (event === "change" || event === "turn" || event === "reload") {
+      void refreshDetail();
+    } else if (event === "lost") {
+      setConnectionNotice("Connection lost. Reconnecting…");
+      void refreshDetail();
+    }
+  });
+
+  // Gentle fallback poll ONLY while a turn is running, so tool status transitions never stall if SSE misses one.
+  useEffect(() => {
+    if (!state.running) return;
+    const timer = window.setInterval(() => {
+      if (!document.hidden) void refreshDetail();
+    }, 1200);
+    return () => window.clearInterval(timer);
+  }, [state.running, refreshDetail]);
+
+  const stopTurn = useCallback(async () => {
+    if (stopping) return;
+    setStopping(true);
+    setSwitchError(null);
+    try {
+      const response = await fetch(`/engine/direct-chats/${encodeURIComponent(state.id)}/stop`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: keyed({ "content-type": "application/x-www-form-urlencoded", accept: "application/json" }),
+        body: new URLSearchParams({ csrf }).toString(),
+      });
+      const data = await response.json().catch(() => null) as { ok?: boolean; error?: string } | null;
+      if (!response.ok || !data?.ok) throw new Error(data?.error ?? "");
+      void refreshDetail();
+    } catch {
+      setSwitchError("Couldn’t stop this turn. Refresh and try again.");
+      setStopping(false);
+    }
+  }, [stopping, state.id, csrf, refreshDetail]);
+
+  useTurnEscape(state.running && !stopping, () => { void stopTurn(); });
+
+  async function applyHarnessSwitch(next: { provider: string; modelId: string; effort: string }) {
+    setSelectedProvider(next.provider);
+    setSelectedModel(next.modelId);
+    setSelectedEffort(next.effort);
+    if (agents.find(a => a.id === next.provider)?.ready === false) {
+      setSwitchError(null);
+      setSwitchStatus(null);
+      return;
+    }
+    setSwitching(true);
+    setSwitchError(null);
+    setSwitchStatus(null);
+    try {
+      const body = new URLSearchParams({
+        csrf,
+        provider: next.provider,
+        model: next.modelId,
+        effort: next.effort,
+      });
+      const res = await fetch(`/engine/direct-chats/${encodeURIComponent(state.id)}/model`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: keyed({ "content-type": "application/x-www-form-urlencoded", accept: "application/json" }),
+        body: body.toString(),
+      });
+      const data = await res.json().catch(() => ({})) as {
+        ok?: boolean;
+        said?: string;
+        error?: string;
+        queued?: boolean;
+        queuedSwitch?: { provider: string; pickerProvider?: string; providerLabel?: string; modelId: string; effort: string | null; held?: string | null } | null;
+      };
+      if (!res.ok || !data.ok) {
+        setSwitchError(data.error ?? "Couldn’t switch models. Try again.");
+        return;
+      }
+      if (data.queued && data.queuedSwitch) {
+        setQueuedSwitch({
+          provider: data.queuedSwitch.provider,
+          ...(data.queuedSwitch.pickerProvider ? { pickerProvider: data.queuedSwitch.pickerProvider } : {}),
+          providerLabel: data.queuedSwitch.providerLabel ?? agentLabel(agents, data.queuedSwitch.provider),
+          modelId: data.queuedSwitch.modelId,
+          effort: data.queuedSwitch.effort,
+          ...(data.queuedSwitch.held ? { held: data.queuedSwitch.held } : {}),
+        });
+      } else {
+        setQueuedSwitch(null);
+        setSwitchStatus(data.said ?? "Model updated.");
+        setState(prev => ({
+          ...prev,
+          provider: next.provider,
+          pickerProvider: next.provider,
+          providerLabel: agentLabel(agents, next.provider),
+          modelId: next.modelId,
+          effort: next.effort,
+        }));
+      }
+    } catch {
+      setSwitchError("Could not reach the Toolroll console.");
+    } finally {
+      setSwitching(false);
+    }
+  }
+
+  // ---- File / picture attachment upload ----
+  const attachFile = useCallback((file: File) => {
+    setAttachError(null);
+    const problem = validateDirectChatFile(file);
+    if (problem !== null) {
+      setAttachError(problem);
+      return;
+    }
+    const tempId = `up-${++uploadSeqRef.current}`;
+    let previewUrl: string | undefined;
+    if (isImageAttachment(file.type, file.name) && typeof URL.createObjectURL === "function") {
+      try {
+        previewUrl = URL.createObjectURL(file);
+        previewUrlsRef.current.add(previewUrl);
+      } catch { /* fallback to artifact URL after upload */ }
+    }
+    setPendingUploads(prev => [...prev, {
+      tempId,
+      filename: file.name || "attachment",
+      mimeType: file.type,
+      byteSize: file.size,
+      ...(previewUrl ? { previewUrl } : {}),
+    }]);
+    void uploadDirectChatAttachment(state.id, file, csrf).then(result => {
+      setPendingUploads(prev => prev.filter(one => one.tempId !== tempId));
+      if (cancelledUploadsRef.current.delete(tempId)) {
+        if (previewUrl) {
+          try { URL.revokeObjectURL(previewUrl); } catch { /* ignore */ }
+          previewUrlsRef.current.delete(previewUrl);
+        }
+        return;
+      }
+      if (!result.ok) {
+        if (previewUrl) {
+          try { URL.revokeObjectURL(previewUrl); } catch { /* ignore */ }
+          previewUrlsRef.current.delete(previewUrl);
+        }
+        setAttachError(result.error);
+        return;
+      }
+      const nextAttachment: UploadedDirectAttachment = {
+        ...result.attachment,
+        ...(previewUrl ? { previewUrl } : {}),
+      };
+      setUploadedFiles(prev => [...prev, nextAttachment]);
+      setState(prev => ({
+        ...prev,
+        attachments: [
+          ...(prev.attachments ?? []),
+          {
+            id: result.attachment.id,
+            kind: "attachment",
+            filename: result.attachment.filename,
+            mimeType: result.attachment.mimeType,
+            byteSize: result.attachment.byteSize,
+            url: result.attachment.url,
+            sourcePath: result.attachment.cloneRelativePath,
+            createdAt: new Date().toISOString(),
+          },
+        ],
+      }));
+    });
+  }, [state.id, csrf]);
+
+  const removeAttachment = useCallback((id: string) => {
+    setAttachError(null);
+    if (id.startsWith("up-")) {
+      cancelledUploadsRef.current.add(id);
+      setPendingUploads(prev => {
+        const hit = prev.find(one => one.tempId === id);
+        if (hit?.previewUrl) {
+          try { URL.revokeObjectURL(hit.previewUrl); } catch { /* ignore */ }
+          previewUrlsRef.current.delete(hit.previewUrl);
+        }
+        return prev.filter(one => one.tempId !== id);
+      });
+      return;
+    }
+    setUploadedFiles(prev => {
+      const hit = prev.find(one => one.id === id);
+      if (hit?.previewUrl) {
+        try { URL.revokeObjectURL(hit.previewUrl); } catch { /* ignore */ }
+        previewUrlsRef.current.delete(hit.previewUrl);
+      }
+      return prev.filter(one => one.id !== id);
+    });
+  }, []);
+
+  const hasFilesTransfer = (transfer: DataTransfer | null): boolean => {
+    if (transfer === null) return false;
+    if (transfer.files && transfer.files.length > 0) return true;
+    return Array.from(transfer.types ?? []).includes("Files");
+  };
+
+  const onDragEnter = (event: DragEvent<HTMLDivElement>) => {
+    if (!hasFilesTransfer(event.dataTransfer)) return;
+    event.preventDefault();
+    dragDepthRef.current += 1;
+    setDragging(true);
+  };
+  const onDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (!hasFilesTransfer(event.dataTransfer)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "copy";
+    if (!dragging) setDragging(true);
+  };
+  const onDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setDragging(false);
+  };
+  const onDrop = (event: DragEvent<HTMLDivElement>) => {
+    const dropped = Array.from(event.dataTransfer?.files ?? []);
+    dragDepthRef.current = 0;
+    setDragging(false);
+    if (dropped.length === 0) return;
+    event.preventDefault();
+    for (const file of dropped) attachFile(file);
+  };
+
+  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const data = event.clipboardData;
+    if (!data) return;
+    const pastedImages: File[] = [];
+    for (const item of Array.from(data.items ?? [])) {
+      if (item.kind === "file" && item.type.startsWith("image/")) {
+        const img = item.getAsFile();
+        if (img !== null) pastedImages.push(img);
+      }
+    }
+    if (pastedImages.length === 0) {
+      for (const file of Array.from(data.files ?? [])) {
+        if (file.type.startsWith("image/")) pastedImages.push(file);
+      }
+    }
+    if (pastedImages.length > 0) {
+      const plain = data.getData("text/plain");
+      if (plain === "") event.preventDefault();
+      for (const img of pastedImages) attachFile(img);
+    }
+  };
+
+  // ---- Diff jump when clicking a changed file link in an answer or the Changes panel ----
+  const jumpToDiffOffset = useCallback((_path: string, offset: number) => {
+    setChangesOpen(true);
+    requestAnimationFrame(() => {
+      const pre = diffRef.current ?? document.querySelector<HTMLPreElement>("pre[data-direct-chat-diff]");
+      if (!pre) return;
+      const details = pre.closest("details");
+      if (details) details.open = true;
+      pre.focus({ preventScroll: true });
+      if (pre.firstChild && pre.firstChild.nodeType === Node.TEXT_NODE && offset < (pre.firstChild.textContent?.length ?? 0)) {
+        try {
+          const range = document.createRange();
+          range.setStart(pre.firstChild, offset);
+          range.setEnd(pre.firstChild, offset + 1);
+          pre.scrollTop += range.getBoundingClientRect().top - pre.getBoundingClientRect().top;
+        } catch { /* keep focused at top */ }
+      }
+    });
+  }, []);
+
+  // ---- Submit handler (native POST when idle; live follow-up queue POST while running) ----
+  const hasReadyAttachments = uploadedFiles.length > 0;
+  const combinedPrompt = hasReadyAttachments ? composeDirectChatPrompt(draft.text, uploadedFiles) : draft.text;
+  const isEmpty = draft.text.trim() === "" && !hasReadyAttachments;
+  const sendBlocked = selectedUnready || switching || switchError !== null || pendingUploads.length > 0 || queuing;
+  const showStopOnly = state.running && isEmpty && pendingUploads.length === 0;
+
+  async function queueFollowUp(promptToSend: string) {
+    setQueuing(true);
+    setSendError(null);
+    try {
+      const body = new URLSearchParams({
+        csrf,
+        request: makeHex32RequestId(),
+        prompt: promptToSend,
+        queueIfRunning: "1",
+      });
+      const res = await fetch(`/engine/direct-chats/${encodeURIComponent(state.id)}/messages`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: keyed({ "content-type": "application/x-www-form-urlencoded", accept: "application/json" }),
+        body: body.toString(),
+      });
+      const data = await res.json().catch(() => null) as {
+        ok?: boolean;
+        error?: string;
+        queued?: boolean;
+        queuedFollowUp?: { requestId?: string; prompt: string; queuedAt: string; held?: string | null; removeAction?: string | null };
+      } | null;
+      if (!res.ok || !data?.ok) {
+        setSendError(data?.error ?? "Couldn’t send that follow-up. Try again.");
+        return;
+      }
+      setDraft({ text: "" });
+      try { sessionStorage.removeItem(draftKey); } catch { /* ignore */ }
+      setUploadedFiles([]);
+      if (data.queued && data.queuedFollowUp) {
+        setState(prev => ({ ...prev, queuedFollowUp: data.queuedFollowUp! }));
+      }
+      void refreshDetail();
+    } catch {
+      setSendError("Could not reach the Toolroll console.");
+    } finally {
+      setQueuing(false);
+    }
+  }
+
+  function onComposerSubmit(event: FormEvent<HTMLFormElement>) {
+    setSendError(null);
+    if (sendBlocked || isEmpty) {
+      event.preventDefault();
+      return;
+    }
+    if (state.running) {
+      event.preventDefault();
+      void queueFollowUp(combinedPrompt);
+      return;
+    }
+    try {
+      const saved = JSON.parse(sessionStorage.getItem(draftKey) ?? "null");
+      const formPrompt = new FormData(event.currentTarget).get("prompt");
+      if (saved && typeof saved.text === "string" && (saved.text === formPrompt || saved.text === draft.text)) {
+        sessionStorage.setItem(draftKey, JSON.stringify({
+          ...saved,
+          submitted: state.requestId,
+          ...(typeof formPrompt === "string" && formPrompt !== saved.text ? { submittedPrompt: formPrompt } : {}),
+        }));
+      }
+    } catch { /* A failed submission still leaves the original draft. */ }
+  }
+
+  function onComposerKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
+    undoKey(event, draft, saveDraft);
+    if (event.defaultPrevented) return;
+    if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && (returnSends() || event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      if (!sendBlocked && !isEmpty) formRef.current?.requestSubmit();
+    }
+  }
+
+  async function removeQueuedFollowUp(action: string) {
+    if (removingQueue) return;
+    setRemovingQueue(true);
+    try {
+      const res = await fetch(action, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: keyed({ "content-type": "application/x-www-form-urlencoded", accept: "application/json" }),
+        body: new URLSearchParams({ csrf, ...(state.queuedFollowUp?.requestId ? { request: state.queuedFollowUp.requestId } : {}) }).toString(),
+      });
+      if (res.ok) {
+        setState(prev => ({ ...prev, queuedFollowUp: null }));
+        void refreshDetail();
+      }
+    } catch { /* ignore */ } finally {
+      setRemovingQueue(false);
+    }
+  }
+
+  const lastTurn = state.turns.at(-1);
+  const canRestoreLast = Boolean(
+    !state.running
+    && lastTurn?.errorText
+    && !draft.text
+    && !state.queuedFollowUp
+    && lastTurn.userPrompt
+    && lastTurn.userPrompt.length <= 20000,
+  );
+  const totalTokens = state.usage
+    ? state.usage.inputTokens + state.usage.outputTokens + state.usage.cacheReadTokens + state.usage.cacheCreationTokens
+    : 0;
+  const activeModelLabel = models.find(m => m.provider === (state.pickerProvider ?? state.provider) && m.id === state.modelId)?.label ?? state.modelId;
+  const queued = state.queuedFollowUp ?? null;
+  const queuedHeld = queued !== null && queued.held !== null && queued.held !== undefined && queued.held !== "";
+
+  return (
+    <div className={cn("lc dc", changesOpen && "dc--panel-open")} data-direct-chat-page="" data-direct-chat-id={state.id}>
+      <div className="dc-main">
+        <header className="dc-header">
+          <div className="dc-header-left">
+            <a className="k-btn k-btn-ghost k-btn-sm dc-back-link" href="/direct-chats" aria-label="All Direct Chats">
+              <KIcon name="back" small />
+              <span className="dc-back-text">Chats</span>
+            </a>
+            <div className="dc-header-title">
+              <h1 className="k-same">{state.title || "Direct Chat"}</h1>
+              <p className="dc-header-meta">
+                <span>{state.project}</span>
+                <span aria-hidden="true">·</span>
+                <span>{state.providerLabel}</span>
+                {activeModelLabel && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="dc-header-model">{activeModelLabel}</span>
+                  </>
+                )}
+              </p>
+            </div>
+          </div>
+
+          <div className="dc-header-actions">
+            {state.usage && (
+              <details ref={usageRef} className="dc-usage">
+                <summary className="k-btn k-btn-ghost k-btn-sm dc-usage-btn" aria-label="Token usage">
+                  <span className="tabular-nums">{formatTokenCount(totalTokens)} tokens</span>
+                </summary>
+                <div className="dc-usage-pop" role="region" aria-label="Token usage details">
+                  <p className="dc-usage-title">Token usage</p>
+                  <dl className="tabular-nums dc-usage-dl">
+                    <div><dt>Input</dt><dd>{state.usage.inputTokens.toLocaleString("en-US")}</dd></div>
+                    <div><dt>Cached</dt><dd>{state.usage.cacheReadTokens.toLocaleString("en-US")}</dd></div>
+                    {state.usage.cacheCreationTokens > 0 && (
+                      <div><dt>Cache writes</dt><dd>{state.usage.cacheCreationTokens.toLocaleString("en-US")}</dd></div>
+                    )}
+                    <div><dt>Output</dt><dd>{state.usage.outputTokens.toLocaleString("en-US")}</dd></div>
+                    {state.usage.costUsd !== null && (
+                      <div><dt>Estimated cost</dt><dd>${state.usage.costUsd.toFixed(4)}</dd></div>
+                    )}
+                  </dl>
+                </div>
+              </details>
+            )}
+            <KButton
+              variant={changesOpen ? "tinted" : "ghost"}
+              sm
+              className="dc-changes-btn"
+              data-direct-chat-changes-toggle=""
+              aria-expanded={changesOpen}
+              label={state.diff.changedFiles.length > 0 ? `Changes · ${state.diff.changedFiles.length}` : "Changes"}
+              onClick={() => setChangesOpen(prev => !prev)}
+            />
+            {!state.running && state.diff.changedFiles.length > 0 && (
+              <PostForm action={`/direct-chats/${encodeURIComponent(state.id)}/ship-review`} className="lc-tb-form">
+                <KButton variant="tinted" sm type="submit" label="Ship" />
+              </PostForm>
+            )}
+          </div>
+        </header>
+
+        <DirectChatScroll className="lc-scroll dc-scroll" contentClassName="lc-thread dc-thread" resetKey={state.id}>
+          {state.turns.length === 0 && queued === null ? (
+            <div className="lc-empty dc-empty" data-direct-chat-empty="">
+              <AgentFace provider={state.pickerProvider ?? state.provider} size="lg" />
+              <h2>Chat with {state.providerLabel}</h2>
+              <p>{state.project}{activeModelLabel ? ` · ${activeModelLabel}` : ""}</p>
+            </div>
+          ) : (
+            <div className="lc-messages dc-messages">
+              {state.turns.map((turn, index) => {
+                const isRunningTurn = turn.status === "running" || (turn.status === undefined && state.running && index === state.turns.length - 1);
+                const isStoppedTurn = turn.status === "stopped" || (turn.status === "interrupted" && !turn.errorText);
+                const turnProvider = turn.provider ?? state.pickerProvider ?? state.provider;
+                const turnProviderLabel = turn.providerLabel ?? state.providerLabel;
+                const friendlyErr = turn.errorText ? (capacityProblem(turnProviderLabel, turn.errorText) ?? turn.errorText) : null;
+                const hasAgentContent = isRunningTurn
+                  || turn.assistantText.trim() !== ""
+                  || (turn.tools?.length ?? 0) > 0
+                  || (turn.searches?.length ?? 0) > 0
+                  || (turn.timeline?.length ?? 0) > 0
+                  || (turn.artifacts?.length ?? 0) > 0
+                  || isStoppedTurn
+                  || friendlyErr !== null;
+
+                return (
+                  <div key={turn.id} className="dc-turn" data-turn={turn.id}>
+                    {turn.switchedFromProvider !== null && turn.switchedFromProvider !== undefined && (
+                      <p className="lc-divider" role="separator" data-direct-chat-switch-divider="">
+                        <span>Switched from {turn.switchedFromLabel ?? agentLabel(agents, turn.switchedFromProvider)} → {turnProviderLabel}</span>
+                      </p>
+                    )}
+
+                    <UserMessageBubble prompt={turn.userPrompt} attachments={state.attachments ?? []} />
+
+                    {hasAgentContent && (
+                      <Message from="assistant" className="lc-msg lc-lead dc-agent-msg" aria-label={turnProviderLabel}>
+                        <header className="lc-who">
+                          <AgentFace provider={turnProvider} />
+                          <b>{turnProviderLabel}</b>
+                        </header>
+
+                        <TurnWork
+                          turn={turn}
+                          running={isRunningTurn}
+                          hydrated={hydrated}
+                          paths={paths}
+                          onOpenFile={jumpToDiffOffset}
+                        />
+
+                        {(turn.artifacts?.length ?? 0) > 0 && <TurnArtifacts artifacts={turn.artifacts!} />}
+
+                        {isStoppedTurn && <p className="lc-stopped" data-stopped-answer="">{STOPPED_ANSWER}</p>}
+
+                        {friendlyErr !== null && <KNotice>{friendlyErr}</KNotice>}
+                      </Message>
+                    )}
+                  </div>
+                );
+              })}
+
+              {queued !== null && (
+                <UserMessageBubble
+                  prompt={queued.prompt}
+                  attachments={state.attachments ?? []}
+                  waiting
+                  dataAttrs={{ "data-direct-chat-queued-followup": "", "data-held": queuedHeld ? "" : undefined }}
+                  delivery={(
+                    <div className="lc-delivery">
+                      <span className="lc-delivery-words">{queuedHeld ? queued.held : "Will be read next"}</span>
+                      {queued.removeAction && !queuedHeld && (
+                        <PostForm
+                          action={queued.removeAction}
+                          className="inline"
+                          onSubmit={event => {
+                            event.preventDefault();
+                            void removeQueuedFollowUp(queued.removeAction!);
+                          }}
+                        >
+                          <button type="submit" className="lc-delivery-act" disabled={removingQueue} data-direct-chat-remove-followup="">
+                            {removingQueue ? "Removing…" : "Remove"}
+                          </button>
+                        </PostForm>
+                      )}
+                    </div>
+                  )}
+                />
+              )}
+            </div>
+          )}
+        </DirectChatScroll>
+
+        {state.isLegacy ? (
+          <div className="so-composer-area lc-dock lc-past">
+            <p className="k-note" data-direct-chat-read-only="">Imported from an earlier version: read only. Start a new Direct Chat to go on.</p>
+            <a className="k-link" href="/direct-chats">All Direct Chats</a>
+          </div>
+        ) : (
+          <div className="so-composer-area lc-dock dc-composer-area" data-direct-chat-composer="">
+            {connectionNotice !== null && (
+              <p className="k-note dc-status-line" role="status">{connectionNotice}</p>
+            )}
+            {queuedSwitch !== null && (
+              queuedSwitch.held ? (
+                <div className="dc-status-line" data-direct-chat-queued-switch-held="">
+                  <KNotice>Switch to {queuedSwitch.providerLabel} held: {queuedSwitch.held}</KNotice>
+                </div>
+              ) : (
+                <p className="k-note dc-status-line" data-direct-chat-queued-switch="">
+                  Switching to {queuedSwitch.providerLabel} after this turn…
+                </p>
+              )
+            )}
+            {switchStatus !== null && queuedSwitch === null && (
+              <p className="k-note dc-status-line" role="status">{switchStatus}</p>
+            )}
+            {switchError !== null && (
+              <div className="dc-status-line"><KNotice>{switchError}</KNotice></div>
+            )}
+
+            <div className="k-composer-field">
+              <div
+                className={cn(
+                  "k-composer dc-composer",
+                  !isEmpty && "has-text",
+                  state.running && "working",
+                  showStopOnly && "dc-composer--stop-only",
+                  dragging && "is-dragging",
+                )}
+                data-k-composer="direct-chat"
+                data-has-files={hasReadyAttachments ? "1" : undefined}
+                data-send-disabled={sendBlocked ? "1" : undefined}
+                data-dragging={dragging ? "1" : undefined}
+                onDragEnter={onDragEnter}
+                onDragOver={onDragOver}
+                onDragLeave={onDragLeave}
+                onDrop={onDrop}
+              >
+                {(uploadedFiles.length > 0 || pendingUploads.length > 0) && (
+                  <div className="k-composer-files dc-composer-files" data-direct-chat-attachment-previews="">
+                    {uploadedFiles.map(item => {
+                      const img = isImageAttachment(item.mimeType, item.filename);
+                      const src = item.previewUrl ?? item.url;
+                      return (
+                        <span key={item.id} className={cn("k-composer-file", img && "dc-composer-file--img")} data-composer-attachment={item.id}>
+                          {img && <img src={src} alt={item.filename} className="dc-composer-thumb" />}
+                          <span className="k-composer-file-name" title={item.filename}>{item.filename}</span>
+                          <span className="k-composer-file-size">{formatAttachmentBytes(item.byteSize)}</span>
+                          <button type="button" aria-label={`Remove ${item.filename}`} data-remove-attachment={item.id} onClick={() => removeAttachment(item.id)}>×</button>
+                        </span>
+                      );
+                    })}
+                    {pendingUploads.map(item => {
+                      const img = isImageAttachment(item.mimeType, item.filename);
+                      return (
+                        <span key={item.tempId} className={cn("k-composer-file is-uploading", img && "dc-composer-file--img")} data-composer-attachment={item.tempId}>
+                          {img && item.previewUrl && <img src={item.previewUrl} alt={item.filename} className="dc-composer-thumb" />}
+                          <span className="k-composer-file-name" title={item.filename}>{item.filename}</span>
+                          <span className="k-composer-file-size">Uploading…</span>
+                          <button type="button" aria-label={`Remove ${item.filename}`} data-remove-attachment={item.tempId} onClick={() => removeAttachment(item.tempId)}>×</button>
+                        </span>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <PostForm
+                  ref={formRef}
+                  action={`/direct-chats/${encodeURIComponent(state.id)}/reply`}
+                  className="dc-composer-form"
+                  onSubmit={onComposerSubmit}
+                >
+                  <input type="hidden" name="request" value={state.requestId} />
+                  {hasReadyAttachments && <input type="hidden" name="prompt" value={combinedPrompt} />}
+                  {canRestoreLast && (
+                    <div className="dc-restore-row">
+                      <KButton
+                        sm
+                        label="Use last message"
+                        onClick={() => {
+                          saveDraft(recordEdit(draft, lastTurn!.userPrompt));
+                          textareaRef.current?.focus();
+                        }}
+                      />
+                    </div>
+                  )}
+                  <label className="k-sr" htmlFor="direct-chat-reply">Message</label>
+                  <textarea
+                    ref={textareaRef}
+                    id="direct-chat-reply"
+                    className="k-composer-ta dc-composer-ta"
+                    name={hasReadyAttachments ? undefined : "prompt"}
+                    rows={1}
+                    data-min="1"
+                    data-max="8"
+                    required={!hasReadyAttachments}
+                    maxLength={20000}
+                    placeholder={state.running ? "Send a follow-up…" : `Message ${state.providerLabel}…`}
+                    value={draft.text}
+                    onChange={event => {
+                      setSendError(null);
+                      saveDraft(recordEdit(draft, event.target.value));
+                    }}
+                    onKeyDown={onComposerKeyDown}
+                    onPaste={onPaste}
+                  />
+                  <span className="dc-composer-submit">
+                    <button
+                      type="submit"
+                      className={cn("k-send dc-send-btn", showStopOnly && "dc-send-hidden")}
+                      aria-label={state.running ? "Queue follow-up" : "Send"}
+                      title={state.running ? "Queue follow-up" : "Send"}
+                      data-gate="1"
+                      disabled={sendBlocked}
+                      aria-disabled={sendBlocked || isEmpty ? true : undefined}
+                      onClick={event => { if (sendBlocked || isEmpty) event.preventDefault(); }}
+                    >
+                      <KIcon name="send" />
+                    </button>
+                  </span>
+                </PostForm>
+
+                <div className="k-composer-bar dc-composer-bar">
+                  <button
+                    type="button"
+                    className="k-composer-plus"
+                    aria-label="Attach a file"
+                    title="Attach a file"
+                    disabled={switching}
+                    onClick={() => fileInputRef.current?.click()}
+                  >
+                    <KIcon name="plus" />
+                  </button>
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    multiple
+                    accept={DIRECT_ATTACHMENT_ACCEPT}
+                    className="k-sr"
+                    tabIndex={-1}
+                    aria-hidden="true"
+                    data-direct-chat-file-input=""
+                    onChange={event => {
+                      for (const file of Array.from(event.target.files ?? [])) attachFile(file);
+                      event.target.value = "";
+                    }}
+                  />
+                  <DirectChatHarnessPicker
+                    agents={agents}
+                    models={models}
+                    provider={selectedProvider}
+                    modelId={selectedModel}
+                    effort={selectedEffort}
+                    disabled={switching}
+                    onSelect={next => void applyHarnessSwitch(next)}
+                  />
+                  <span className="k-grow" />
+                  {state.running && (
+                    <button
+                      type="button"
+                      className="k-send k-stop dc-stop-btn"
+                      aria-label={stopping ? "Stopping…" : "Stop"}
+                      title={stopping ? "Stopping…" : "Stop"}
+                      disabled={stopping}
+                      data-direct-chat-stop=""
+                      onClick={() => { void stopTurn(); }}
+                    >
+                      <KIcon name="stop" />
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <DirectChatProviderFix agents={agents} provider={selectedProvider} />
+              {(attachError !== null || sendError !== null) && (
+                <div className="k-composer-err k-err" role="alert">{attachError ?? sendError}</div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      <ChangesPanel
+        threadId={state.id}
+        open={changesOpen}
+        running={state.running}
+        diff={state.diff}
+        ships={state.ships}
+        reviewAgain={state.reviewAgain}
+        paths={paths}
+        diffRef={diffRef}
+        onClose={() => setChangesOpen(false)}
+        onJumpToFile={jumpToDiffOffset}
+      />
+    </div>
+  );
+}
