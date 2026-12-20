@@ -815,6 +815,11 @@ describe("the attested gateway (Phase 3): gemini refusals are values", () => {
       runner: async () => ({ ...OK, stdout: [JSON.stringify({ type: "init", session_id: "s-d2", model: "m" }), success].join("\n"), stderr: 'Tool execution for "write_file" denied by policy.' }),
     });
     expect(fromStderr).toMatchObject({ kind: "refused", reason: "tool-denied", diagnostic: expect.stringContaining('"write_file"') });
+    // Exiting 1 instead changes nothing: the blocked tool is still what ended it.
+    const exitedOne = await invokeAgent(store, geminiRun("g-d3"), GEMINI, ASK, {
+      runner: async () => ({ ...OK, code: 1, stdout: [JSON.stringify({ type: "init", session_id: "s-d3", model: "m" }), JSON.stringify({ type: "toolroll.denied", tools: ["run_shell_command"] })].join("\n") }),
+    });
+    expect(exitedOne).toMatchObject({ kind: "refused", reason: "tool-denied" });
   });
 
   test("out of range: refused as a VALUE, version stamped, provider_started_at honestly NULL", async () => {

@@ -41,7 +41,7 @@ const MESSAGE_CAP = 64 * 1024;
 const TEXT_CAP = 2048;
 /** Refused tools kept per conversation, and each one's name: enough to say what was blocked. */
 const ACP_DENIED_CAP = 8;
-const DENIED_NAME_CAP = 80;
+const DENIED_NAME_CAP = 1024;
 const USAGE_CAP = 8 * 1024;
 const PROTOCOL_VERSION = 1;
 
@@ -500,6 +500,7 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
   const keepDenied = (tool: string | null) => {
     if (deniedKept >= ACP_DENIED_CAP) return;
     deniedKept += 1;
+    // Kept long enough for the reader to see a credential whole (provider.ts deniedToolName cleans and shortens it).
     keep({ type: "acp.denied", tool: tool === null ? null : bounded(tool, DENIED_NAME_CAP) });
   };
   const fail = (kind: AcpFailureKind, text: string): AcpReaction => {

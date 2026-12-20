@@ -1853,7 +1853,7 @@ function sealPlanFailure(store: Store, leaseId: string, args: PlanFailureSeal): 
   const malformedKind = args.malformed === "decision" ? "malformed-decision" : "malformed-plan";
   // A known way a planning turn fails is kept as its reason code (needs-you.ts says each in plain words); anything else
   // keeps the attempt's own one line, as before.
-  const code = args.code === "agent" ? "agent-error" : args.code === "timeout" || args.code === "provider-init" ? args.code : null;
+  const code = args.code === "agent" ? "agent-error" : args.code === "timeout" || args.code === "provider-init" || args.code === "tool-denied" ? args.code : null;
   store.finishRun(runId, { outcome: "failed", reason: kind === "malformed" ? malformedKind : code ?? oneLine(message, 120), now });
   // Why it was refused and what the agent said, kept on the run for the person who opens the task (cleaned at the
   // store; read only through planProblemsOf and agentSaidOf). Every notification below says it in Toolroll's own words.
@@ -1892,14 +1892,16 @@ function sealPlanFailure(store: Store, leaseId: string, args: PlanFailureSeal): 
   }
 
   const strikes = store.addPlanStrike(run.taskRef);
-  if (strikes >= MAX_PLAN_STRIKES) {
+  // A tool the agent's settings blocked meets every retry: held for a person at once (claim.ts sealFailure).
+  const planDenied = code === "tool-denied";
+  if (strikes >= MAX_PLAN_STRIKES || planDenied) {
     const incidentId = store.createIncident({ run: runId, kind: "plan-attempts-exhausted" }, now);
     store.holdOwned(
       {
         taskRef: run.taskRef,
         ownerKind: "incident",
         ownerId: String(incidentId),
-        reason: `plan-attempts-exhausted — ${strikes} straight planning failures`,
+        reason: planDenied ? "tool-denied — the agent's own settings blocked a tool it needed; it isn't retried on its own" : `plan-attempts-exhausted — ${strikes} straight planning failures`,
         until: null,
       },
       now,
@@ -2045,7 +2047,8 @@ function sealScoutFailure(store: Store, leaseId: string, args: ScoutFailureSeal)
   const used = kind === "failure" ? sealPlanUsedUp(store, run, taskId, now) : null;
   if (used !== null) return { ok: true as const, ...used };
   const malformedKind = args.malformed === "decision" ? "malformed-decision" : "malformed-report";
-  store.finishRun(runId, { outcome: "failed", reason: kind === "malformed" ? malformedKind : oneLine(message, 120), now });
+  const scoutDenied = kind !== "malformed" && args.code === "tool-denied";
+  store.finishRun(runId, { outcome: "failed", reason: kind === "malformed" ? malformedKind : scoutDenied ? "tool-denied" : oneLine(message, 120), now });
 
   if (kind === "malformed") {
     // What failed its checks, field by field, kept on the run for the person who opens the task: the notification below
@@ -2079,7 +2082,7 @@ function sealScoutFailure(store: Store, leaseId: string, args: ScoutFailureSeal)
   }
 
   const strikes = store.addStrike(run.taskRef);
-  if (strikes >= MAX_STRIKES) {
+  if (strikes >= MAX_STRIKES || scoutDenied) {
     // Same as the build: a task a person already closed keeps its state, with no incident, hold or page.
     const closedState = exhaustUnlessClosed(store, run, taskId, now);
     if (closedState !== null) return { ok: true as const, disposition: "closed" as const, strikes, state: closedState };
@@ -2089,7 +2092,7 @@ function sealScoutFailure(store: Store, leaseId: string, args: ScoutFailureSeal)
         taskRef: run.taskRef,
         ownerKind: "incident",
         ownerId: String(incidentId),
-        reason: `attempts-exhausted — ${strikes} consecutive scouting failures`,
+        reason: scoutDenied ? "tool-denied — the agent's own settings blocked a tool it needed; it isn't retried on its own" : `attempts-exhausted — ${strikes} consecutive scouting failures`,
         until: null,
       },
       now,
@@ -2143,6 +2146,8 @@ export type ScoutFailureSeal = {
    * `malformed-report` one — the taxonomy says what actually broke. */
   malformed?: "decision" | "report";
   message: string;
+  /** The scout outcome's own reason, when it is one kept as the run's reason ("tool-denied"). */
+  code?: string;
   now: Date;
 };
 

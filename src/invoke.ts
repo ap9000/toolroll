@@ -571,7 +571,8 @@ export async function invokeAgent(
     if (adoptSessionProblem !== null) {
       return { kind: "refused", reason: "provider-protocol", providerVersion: adoptInv?.providerVersion ?? null, diagnostic: adoptSessionProblem, finalMessage: adoptEnvelope.finalMessage };
     }
-    const adoptDenied = adoptResult.code === 0 ? softDenial(spec.provider, adoptEnvelope, adoptResult.stderr) : null;
+    // On any exit: a blocked tool is what ended it, whatever code the harness chose to exit with.
+    const adoptDenied = softDenial(spec.provider, adoptEnvelope, adoptResult.stderr);
     if (adoptDenied !== null) {
       return { kind: "refused", reason: "tool-denied", providerVersion: adoptInv?.providerVersion ?? null, diagnostic: adoptDenied, finalMessage: adoptEnvelope.finalMessage };
     }
@@ -1858,8 +1859,9 @@ export async function invokeAgent(
     };
   }
 
-  // A tool the harness's own policy refused (softDenial): exit 0 here is the agent giving up politely, never done.
-  const denied = result.code === 0 ? softDenial(spec.provider, envelope, result.stderr) : null;
+  // A tool the harness's own policy refused (softDenial): exit 0 is the agent giving up politely, never done; on any
+  // other exit the blocked tool is still what ended it, and is said as that.
+  const denied = softDenial(spec.provider, envelope, result.stderr);
   if (denied !== null) {
     return {
       kind: "refused",

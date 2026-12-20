@@ -2770,6 +2770,9 @@ async function settleProviderOutcome(captured: CapturedBuild, result: AgentOutco
       if (modified !== null) return modified;
       return { ok: true, parked: parked.park, branch };
     }
+    // A correction turn its settings refused a tool: said as that, never as a malformed decision.
+    const deniedRepair = parked.problems.find(problem => problem.reason === "tool-denied");
+    if (deniedRepair !== undefined) return { ok: false, reason: "tool-denied", message: deniedRepair.message };
     return {
       ok: false,
       reason: "malformed-decision",
@@ -4112,8 +4115,8 @@ async function resumeUnhandedWork(captured: CapturedBuild, sessionId: string | u
       reason: spoken.kind === "refused" ? spoken.reason : handedOff ? "resumed-handoff" : ran ? "no-handoff" : spoken.outcome.timedOut ? "timeout" : "agent",
       now: clock(),
     });
-    // A tool its settings blocked: whatever handoff the turn wrote is not done work.
-    if (spoken.kind === "refused" && spoken.reason === "tool-denied") return { ok: false, reason: "tool-denied", message: spoken.diagnostic ?? "the agent's own settings blocked a tool it needed" };
+    // A turn the gateway refused (a blocked tool, a broken protocol): whatever handoff it wrote is not done work.
+    if (spoken.kind === "refused" && spoken.acp?.failureKind !== "resume-unsupported") return { ok: false, reason: spoken.reason, message: spoken.diagnostic ?? (spoken.reason === "tool-denied" ? "the agent's own settings blocked a tool it needed" : "the provider broke its own protocol") };
     // Out of plan mid-turn on an approved chain: no more turns; the attempt ends and its walk moves on.
     if (!handedOff && spoken.kind === "ran" && ranOutOnChain(store, admitted.runId)) {
       const kept = await keepForNextAgent(captured);
@@ -4388,7 +4391,8 @@ async function selfCheckBuild(
   { const lapsed = proveLeaseNow(captured); if (lapsed !== null) return { ok: false, ending: lapsed }; }
   { const moved = await standsAt(captured, head); if (moved !== null) return { ok: false, ending: moved }; }
 
-  const second = parsed !== null && parsed.ok ? parsed.handoff : null;
+  // Only a repair turn that ran cleanly hands off a fix; otherwise its changes are saved, never committed.
+  const second = ranTurn && parsed !== null && parsed.ok ? parsed.handoff : null;
   if (second === null || second.status !== "completed") {
     const left = await unhandedChanges(git, worktree);
     if (left !== null && left.length > 0) {

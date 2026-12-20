@@ -27,6 +27,7 @@ describe("a refused tool is kept and named", () => {
     const script = [
       `process.stderr.write(${JSON.stringify(noise)} + "\\n");`,
       `process.stderr.write('warning: see docs, e.g. "Tool execution denied by policy." means a rule said no\\n');`,
+      `process.stderr.write('Example: Tool execution denied by policy. This message indicates a missing permission.\\n');`,
       `process.stderr.write('Error: Tool execution for "${"n".repeat(120)}" denied by policy.\\n');`,
       `console.log(JSON.stringify({ type: "init", session_id: "s-2", model: "m" }));`,
       `console.log(JSON.stringify({ type: "result", status: "success", stats: {} }));`,
@@ -36,14 +37,27 @@ describe("a refused tool is kept and named", () => {
     expect(adapterFor("gemini").parse(result.stdout).deniedTools).toEqual(["n".repeat(120)]);
   });
 
-  test("Gemini: an oversized tool_result that failed can't pass as success", async () => {
+  test.each([
+    ["status before its output", `{ type: "tool_result", tool_id: "t1", status: "error", output: "y".repeat(600 * 1024), error: { type: "policy_violation", message: "denied" } }`],
+    ["status after its output", `{ type: "tool_result", tool_id: "t1", output: "y".repeat(600 * 1024), status: "error", error: { type: "policy_violation", message: "denied" } }`],
+  ])("Gemini: an oversized tool_result that isn't shown to have succeeded can't pass as success (%s)", async (_, event) => {
     const script = [
       `console.log(JSON.stringify({ type: "init", session_id: "s-3", model: "m" }));`,
-      `console.log(JSON.stringify({ type: "tool_result", tool_id: "t1", status: "error", output: "y".repeat(600 * 1024), error: { type: "policy_violation", message: "denied" } }));`,
+      `console.log(JSON.stringify(${event}));`,
       `console.log(JSON.stringify({ type: "result", status: "success", stats: {} }));`,
     ].join("");
     const result = await runGeminiStreamJsonl(process.execPath, ["-e", script], { timeoutMs: 10_000 });
     expect(adapterFor("gemini").parse(result.stdout).structuralTerminal).toMatchObject({ failed: true });
+  });
+
+  test("Gemini: an oversized tool_result that succeeded is passed over, as before", async () => {
+    const script = [
+      `console.log(JSON.stringify({ type: "init", session_id: "s-4", model: "m" }));`,
+      `console.log(JSON.stringify({ type: "tool_result", tool_id: "t1", status: "success", output: "y".repeat(600 * 1024) }));`,
+      `console.log(JSON.stringify({ type: "result", status: "success", stats: {} }));`,
+    ].join("");
+    const result = await runGeminiStreamJsonl(process.execPath, ["-e", script], { timeoutMs: 10_000 });
+    expect(adapterFor("gemini").parse(result.stdout)).toMatchObject({ structuralTerminal: null, promptConsumed: true });
   });
 
   test("Gemini's stderr refusal line counts; no refusal anywhere is null; other agents' stderr is not read", () => {
@@ -57,9 +71,13 @@ describe("a refused tool is kept and named", () => {
     const secret = `git push https://x-access:ghp_${"a1".repeat(18)}@github.com/o/r`;
     const words = softDenial("opencode", { deniedTools: [secret, "rm\u202E -rf\n build"] }, "")!;
     expect(words).not.toContain("ghp_");
-    expect(words).toContain('"rm -rf build"');
+    expect(words).toContain('"rm"');
     expect(words).not.toMatch(/[\u0000-\u001F\u202A-\u202E]/);
     expect(softDenial("opencode", { deniedTools: [secret] }, "")).toContain("a tool it needed");
     expect(softDenial("opencode", { deniedTools: ["curl -H 'Authorization: Bearer abc123def456' https://x"] }, "")).toContain("a tool it needed");
+    // Only a command's first word shows, so credentials in its arguments never do.
+    const curl = softDenial("opencode", { deniedTools: ["curl -u alice:demo-pass https://x"] }, "")!;
+    expect(curl).toContain('"curl"');
+    expect(curl).not.toContain("demo-pass");
   });
 });

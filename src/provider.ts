@@ -1115,13 +1115,17 @@ function geminiParse(stdout: string): ParsedEnvelope {
 
 const DENIED_TOOLS_CAP = 8;
 
-/** A refused tool's name as a person reads it: the agent wrote it (an ACP title can be a whole command), so control and
- * direction-changing characters and quotes go, it is capped, and one that looks like it holds a secret is "a tool". */
+/** A refused tool's name as a person reads it. The agent wrote it, and an ACP title can be a whole command whose
+ * arguments carry credentials, so only its first word (the tool or program) shows: control, direction-changing
+ * characters and quotes go first, the whole title is scanned before anything is cut, and a title that looks like it
+ * holds a secret, or a first word that could, is "a tool". */
 const CREDENTIAL_WORDS = /bearer|authorization|passw(?:or)?d|secret|token|api[_-]?key|private[_-]?key/i;
 function deniedToolName(raw: string): string {
   const plain = raw.replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029\u200E\u200F\u202A-\u202E\u2066-\u2069"]+/g, " ").replace(/\s+/g, " ").trim();
   if (plain === "" || scanForSecrets(plain).length > 0 || CREDENTIAL_WORDS.test(plain)) return "a tool";
-  return plain.length > 80 ? `${plain.slice(0, 79).trimEnd()}…` : plain;
+  const word = plain.split(" ")[0]!;
+  if (/[:@=]/.test(word)) return "a tool";
+  return word.length > 60 ? `${word.slice(0, 59)}…` : word;
 }
 
 /**
@@ -1134,7 +1138,7 @@ export function softDenial(provider: string, envelope: Pick<ParsedEnvelope, "den
   // The Gemini runner already reads its stderr line by line; this covers a runner that hands back stderr whole.
   if (provider === "gemini") for (const line of stderr.split("\n")) { const tool = geminiStderrDenial(line); if (tool !== null) tools.push(tool); }
   if (tools.length === 0) return null;
-  const named = [...new Set(tools.map(deniedToolName))].filter(tool => tool !== "a tool").slice(0, 4);
+  const named = [...new Set(tools.filter(tool => tool !== "a tool").map(deniedToolName))].filter(tool => tool !== "a tool").slice(0, 4);
   const what = named.length === 0 ? "a tool it needed" : named.map(tool => `"${tool}"`).join(", ");
   return `The agent's own settings blocked ${what}, so the build failed before the work was done. Allow that in the agent's settings, or give the task to an agent that can use it, then retry.`;
 }

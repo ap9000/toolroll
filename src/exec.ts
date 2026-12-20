@@ -1625,9 +1625,11 @@ export function runStreamJsonl(
 export const GEMINI_DENIED_TYPE = "toolroll.denied";
 const GEMINI_DENIED_CAP = 8;
 const GEMINI_TOOL_NAMES_CAP = 512;
-/** Gemini CLI's refusal as a whole stderr line (an optional unquoted "...:" lead, then its exact words), never the
- * same words quoted inside other text. The tool's name is read whole; how much of it shows is the message's business. */
-const GEMINI_STDERR_DENIAL = /^(?:[^"\n]*?:\s*)?Tool execution (?:for "([^"\n]+)" )?denied by policy\.(?:\s|$)/;
+/** Gemini CLI's refusal as a whole stderr line and nothing else: its exact words (packages/core policy.ts), with at most
+ * an "Error:" lead. The same words quoted or explained inside other text never count; its tool_result is the main
+ * signal. The tool's name is read whole; how much of it shows is the message's business. */
+const GEMINI_STDERR_DENIAL = /^(?:Error:\s*)?Tool execution (?:for "([^"\n]+)" )?denied by policy\.$/;
+const STDERR_LINE_CAP = 64 * 1024;
 export function geminiStderrDenial(line: string): string | null {
   const match = GEMINI_STDERR_DENIAL.exec(line.trim());
   return match === null ? null : match[1] ?? "a tool";
@@ -1666,8 +1668,10 @@ export function runGeminiStreamJsonl(
     let stderrCarry = "";
     const readStderrDenials = (text: string, final: boolean): void => {
       const lines = (stderrCarry + text).split("\n");
-      stderrCarry = final ? "" : (lines.pop() ?? "").slice(-4096);
-      for (const one of lines) { const tool = geminiStderrDenial(one); if (tool !== null) noteDenied(tool); }
+      stderrCarry = final ? "" : lines.pop() ?? "";
+      // A line still open past the cap is read as it stands (so a long tool name isn't lost), then dropped.
+      if (stderrCarry.length > STDERR_LINE_CAP) { lines.push(stderrCarry); stderrCarry = ""; }
+      for (const one of lines) { const tool = geminiStderrDenial(one); if (tool !== null) noteDenied(tool.slice(0, 256)); }
     };
 
     const keep = (framed: BoundedJsonlLine): void => {
@@ -1676,9 +1680,12 @@ export function runGeminiStreamJsonl(
         // Tool plumbing is never a terminal or answer. All load-bearing and
         // unknown oversized events latch a terminal protocol failure so a
         // later small success cannot hide discarded provider bytes.
-        // An oversized tool_result that failed can't be told apart from a policy refusal: it fails closed too.
-        const failedResult = type === "tool_result" && /"status"\s*:\s*"error"/.test(framed.prefix.toString("utf8"));
-        if ((type !== "tool_use" && type !== "tool_result") || failedResult) {
+        // An oversized tool_result is passed over only when its prefix shows it succeeded; one that may have been a
+        // refusal (an error, or status not yet seen) fails closed. Its call's name is retired either way.
+        const head = framed.prefix.toString("utf8");
+        const unreadResult = type === "tool_result" && !/^\{[^{}]*"status"\s*:\s*"success"/.test(head);
+        if (type === "tool_result") { const id = /"tool_id"\s*:\s*"([^"\\]{1,256})"/.exec(head)?.[1]; if (id !== undefined) toolNames.delete(id); }
+        if ((type !== "tool_use" && type !== "tool_result") || unreadResult) {
           if (overflowLine === null) overflowLine = geminiOverflowLine(framed);
         }
         return;

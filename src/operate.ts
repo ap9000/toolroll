@@ -3934,6 +3934,7 @@ async function tickCommand(
         failure: scouted.kind,
         ...(scouted.kind === "malformed" ? { malformed: scouted.reason === "malformed-decision" ? ("decision" as const) : ("report" as const) } : {}),
         message: scouted.message,
+        ...(scouted.reason === "tool-denied" ? { code: "tool-denied" } : {}),
         now: clock(),
       });
       if (!sealedFailure.ok && sealedFailure.reason === "stopped") {
