@@ -12,8 +12,9 @@ export type LeadProgress =
   /** `words`: what the call says about itself, before and once it answered (lead-words.ts); never the tool's own name. */
   | { kind: "tool"; turn: number; step: number; id: string; label: string; words?: LeadCallWords }
   | { kind: "tool-result"; turn: number; step: number; id: string; label?: string; words?: LeadCallWords; outcome: LeadToolOutcome }
-  /** `final`: the provider's finished answer for this step, sent once and secret-checked whole. */
-  | { kind: "text"; turn: number; step: number; text: string; final?: true }
+  /** `final`: the provider's finished answer for this step, sent once and secret-checked whole.
+   * `answer`: this step completed a full reply segment (no tool calls) before a joined message or turn end. */
+  | { kind: "text"; turn: number; step: number; text: string; final?: true; answer?: true }
   /** A waiting operator message from the same person and thread joined the running turn at this step boundary. */
   | { kind: "message"; turn: number; message: number; text: string }
   /** Text was held back because it looked like a password or key (mid-stream, or the finished reply refused): every

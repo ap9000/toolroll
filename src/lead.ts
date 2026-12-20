@@ -28,6 +28,7 @@ import {
   readQueuedMessageContext,
   registerRunningLeadTurn,
   requeueUnsentJoinedMessages,
+  stoppedPartsHistoryText,
   stoppedTurnHistoryText,
   takeJoinableMessages,
   unregisterRunningLeadTurn,
@@ -35,11 +36,13 @@ import {
   type JoinedQueueMessage,
   type RunningTurnJoinMeta,
 } from "./lead-join.js";
-import { createLeadWorkLog } from "./lead-work.js";
-import { groupedCalls, type LeadProgress } from "./lead-progress.js";
+import { LEAD_FAILURE_COPY, leadFailureText } from "./lead-failure-copy.js";
+import { createLeadWorkLog, type LeadWorkSeed } from "./lead-work.js";
+import { readLeadWork, type LeadWorkPart } from "./lead-work-read.js";
+import { groupedCalls, type LeadLiveTool, type LeadProgress } from "./lead-progress.js";
 import { createHash } from "node:crypto";
 import type { ChatConfig, DirectChatProviderId, LeadProposalKind, LeadSession, LeadThread, LeadTurnEvidence, Store, SubscriptionChatProviderId } from "./store.js";
-import { briefly, LEAD_FOLLOW_MESSAGE, LEAD_STOPPED_NOTICE, leadAskAwaitsAnswer, leadQuickAnswersOn, leadTimeoutNotice, resolveChatDailyTurns, setLeadTurnRoute } from "./store.js";
+import { briefly, LEAD_FOLLOW_MESSAGE, LEAD_JOIN_SENT_PREFIX, leadAskAwaitsAnswer, leadQuickAnswersOn, leadTimeoutNotice, resolveChatDailyTurns, setLeadTurnRoute } from "./store.js";
 import type { LeadFailureDetail } from "./lead-latency-schema.js";
 import { leadReplyPlan, quickAdvertises, quickLeadModel, quickStepEscalates, routeWords } from "./lead-route.js";
 import { leadPrefixSha, recordLeadStepBestEffort, type LeadCacheTtl, type LeadStepInput } from "./lead-cache.js";
@@ -306,55 +309,7 @@ export const LEAD_CHANNEL_COPY: Record<LeadChannelProblem, string> = {
   "access-changed": "This chat's access changed while the lead was answering, so the reply was stopped. Nothing it proposed was kept. Reconnect the chat, then send your message again.",
 };
 
-/** Why a reply did not finish, in the same three parts: what happened, what it means, one next step. */
-export const LEAD_FAILURE_COPY = {
-  stopped: LEAD_STOPPED_NOTICE,
-  superseded: "A newer conversation replaced this reply before it finished. Nothing it proposed was kept. Send your message again if you still need an answer.",
-  conversationEnded: "This conversation ended before the reply finished. Nothing it proposed was kept. Start a new chat if you still need an answer.",
-  rotated: "Your sign-in changed while the lead was answering, so the reply stopped. Nothing it proposed was kept. Sign in again, then send your message again.",
-  crashed: "Toolroll restarted before this reply finished. Send your message again if you still need an answer.",
-  takenBack: "You took this message back.",
-  ended: "Your access changed while the lead was answering, so the reply stopped. Nothing it proposed was kept. Sign in again or restore access, then send your message again.",
-  tooLong: leadTimeoutNotice(false),
-  secretRead: "Something the lead read looked like a password or key, so it stopped before sending it anywhere. Nothing was kept. Remove the password or key from that task or note, then ask again.",
-  secretReply: "The lead's reply contained something that looked like a password or key, so it was thrown away. Nothing was kept. Ask again, without asking for a password or key.",
-  notStarted: "The reply couldn't be started. Nothing was kept or charged. Send your message again.",
-  notInstalled: "The chat app the lead uses isn't installed on this computer, so it couldn't answer. Nothing was kept. Install it, or choose another provider in Settings → Lead.",
-  unreadable: "The chat provider sent an unreadable reply. Send your message again.",
-  signIn: "The chat provider couldn't answer; its sign-in may have expired. Nothing was kept. Sign in to it again on this computer, then send your message again.",
-  refused: "The chat provider turned the request down. Try again in a minute.",
-  lost: "The chat provider stopped responding. Send your message again.",
-  overReserved: "The reply exceeded its spending limit. Try a smaller request.",
-  empty: "The lead sent back an empty answer. Nothing was kept. Send your message again.",
-  unusable: "The lead's answer couldn't be used, so it was thrown away. Nothing was kept. Send your message again.",
-  cutOff: "The reply was cut off before it finished (output limit reached). Nothing it proposed was kept. Ask me to continue or retry with a narrower request.",
-  declined: "The chat provider declined to answer that request. Nothing was kept. Rephrase your message and try again.",
-} as const;
-
-/** A failed turn's saved reason as plain words, for a surface that reads the turn back later (a restart, a delivery retry).
- * Its saved detail (v158), when known, names the exact cause the person saw live ("not installed", "sign-in expired"). */
-export function leadFailureText(reason: string | null, detail: LeadFailureDetail | null = null): string {
-  if (reason === "provider-error" && detail === "lost") return LEAD_FAILURE_COPY.lost;
-  if (reason === "provider-error" && detail === "not-installed") return LEAD_FAILURE_COPY.notInstalled;
-  if (reason === "provider-error" && detail === "sign-in") return LEAD_FAILURE_COPY.signIn;
-  switch (reason) {
-    case "over-reservation": case "over-budget": return LEAD_FAILURE_COPY.overReserved;
-    case "timeout": return LEAD_FAILURE_COPY.tooLong;
-    case "crashed": return LEAD_FAILURE_COPY.crashed;
-    case "malformed-reply": return LEAD_FAILURE_COPY.unreadable;
-    case "secret-refused": return LEAD_FAILURE_COPY.secretReply;
-    case "revoked": return LEAD_FAILURE_COPY.ended;
-    case "rotated": return LEAD_FAILURE_COPY.rotated;
-    case "ended": return LEAD_FAILURE_COPY.conversationEnded;
-    case "taken-back": return LEAD_FAILURE_COPY.takenBack;
-    case "stopped": return LEAD_FAILURE_COPY.stopped;
-    case "superseded": return LEAD_FAILURE_COPY.superseded;
-    case "provider-error": return LEAD_FAILURE_COPY.refused;
-    case "max-tokens": case "over-cap": return LEAD_FAILURE_COPY.cutOff;
-    case "refusal": return LEAD_FAILURE_COPY.declined;
-    default: return "The lead's reply didn't finish. Nothing it proposed was kept. Send your message again.";
-  }
-}
+export { LEAD_FAILURE_COPY, leadFailureText } from "./lead-failure-copy.js";
 
 /** How long a provider that ignored its abort at the turn's deadline is waited for before the turn ends without it.
  * Its process group was already killed at the deadline; this only bounds the wait for the transport to say so. */
@@ -396,35 +351,117 @@ export function historyFor(store: Store, thread: number, queuedMessageId?: numbe
   // Admitted messages only (v128): a queued message — this one, a teammate's, or one removed while waiting — never
   // reaches the model before its own turn takes it.
   const rows = store.listLeadHistory(thread, LEAD_HISTORY_MAX_MESSAGES);
-  const kept: LeadHistoryMessage[] = [];
-  let bytes = 0;
-  for (let index = rows.length - 1; index >= 0; index--) {
-    const row = rows[index]!;
-    // The current message appears once (it is added after the history). Messages still waiting — a teammate's or this
-    // person's — are already left out by listLeadHistory (pending); a mirrored channel question is history like any other.
-    if (row.id === queuedMessageId) continue;
-    // The plain list Toolroll posts when the lead couldn't summarize is task text, never the lead's own words.
-    if (row.role === "assistant" && row.turn === null && row.activity?.startsWith(automaticTitle())) continue;
-    let text = row.text;
-    if (row.role === "assistant" && row.turn !== null && row.work !== undefined) {
-      const turn = store.getLeadTurn(row.turn);
-      if (turn?.state === "failed" && turn.failureReason === "stopped") {
-        text = stoppedTurnHistoryText(row.work, row.text);
-      }
-    }
-    bytes += Buffer.byteLength(text, "utf8");
-    if (bytes > LEAD_HISTORY_CAP_BYTES) break;
-    const author = named && row.role === 'operator' && row.turn !== null ? store.getLeadTurn(row.turn)?.approver : undefined;
-    kept.unshift(row.role === "operator" ? { role: "operator", text: author ? `From ${author}:\n${text}` : text } : { role: "assistant", text, calls: [] });
-  }
   // Earlier messages' attachments (history carries no images or files): a short line naming each, so the lead knows.
   const notes = attachmentNotes(store, rows.filter(row => row.role === "operator").map(row => row.id));
-  if (notes.size > 0) {
-    const ids = rows.filter(row => row.id !== queuedMessageId).slice(-kept.length);
-    kept.forEach((one, index) => {
-      const note = one.role === "operator" ? notes.get(ids[index]?.id ?? -1) : undefined;
-      if (note !== undefined && one.role === "operator") kept[index] = { role: "operator", text: one.text === "" ? note : `${one.text}\n${note}` };
-    });
+  const turnCache = new Map<number, ReturnType<Store["getLeadTurn"]>>();
+  const turnOf = (id: number) => {
+    if (!turnCache.has(id)) turnCache.set(id, store.getLeadTurn(id));
+    return turnCache.get(id) ?? null;
+  };
+  const formatOperator = (text: string, messageId: number, turnId: number | null): string => {
+    const author = named && turnId !== null ? turnOf(turnId)?.approver : undefined;
+    const authored = author ? `From ${author}:\n${text}` : text;
+    const note = notes.get(messageId);
+    if (note === undefined) return authored;
+    return authored === "" ? note : `${authored}\n${note}`;
+  };
+
+  // Expand each turn from its authoritative ordered work record when present so completed answers stay whole
+  // and joined follow-ups stay in the exact order the model saw them.
+  const expanded: LeadHistoryMessage[] = [];
+  let i = 0;
+  while (i < rows.length) {
+    const start = rows[i]!;
+    if (start.turn === null) {
+      i++;
+      if (start.id === queuedMessageId) continue;
+      // The plain list Toolroll posts when the lead couldn't summarize is task text, never the lead's own words.
+      if (start.role === "assistant" && start.activity?.startsWith(automaticTitle())) continue;
+      expanded.push(
+        start.role === "operator"
+          ? { role: "operator", text: formatOperator(start.text, start.id, null) }
+          : { role: "assistant", text: start.text, calls: [] },
+      );
+      continue;
+    }
+    const turnId = start.turn;
+    const group: typeof rows = [];
+    while (i < rows.length && rows[i]!.turn === turnId) {
+      group.push(rows[i]!);
+      i++;
+    }
+    const turn = turnOf(turnId);
+    const isStopped = turn?.state === "failed" && turn.failureReason === "stopped";
+    const assistantRows = group.filter(row => row.role === "assistant");
+    const finalAsst = assistantRows.at(-1);
+    const parsedWork = finalAsst?.work !== undefined ? readLeadWork(finalAsst.work) : null;
+    const hasStructuredTranscript = parsedWork !== null
+      && parsedWork.parts.some(part => part.kind === "message" || (part.kind === "say" && part.answer === true));
+
+    if (!hasStructuredTranscript || finalAsst === undefined || parsedWork === null) {
+      for (const row of group) {
+        if (row.id === queuedMessageId) continue;
+        if (row.role === "operator") {
+          expanded.push({ role: "operator", text: formatOperator(row.text, row.id, turnId) });
+        } else {
+          const text = isStopped && row.work !== undefined ? stoppedTurnHistoryText(row.work, row.text) : row.text;
+          expanded.push({ role: "assistant", text, calls: [] });
+        }
+      }
+      continue;
+    }
+
+    const rowById = new Map(group.map(row => [row.id, row]));
+    const joinedIds = new Set(
+      parsedWork.parts.filter((part): part is Extract<LeadWorkPart, { kind: "message" }> => part.kind === "message").map(part => part.message),
+    );
+    for (const row of group) {
+      if (row.role !== "operator" || row.id === queuedMessageId || joinedIds.has(row.id)) continue;
+      expanded.push({ role: "operator", text: formatOperator(row.text, row.id, turnId) });
+    }
+    let trailingStoppedParts: LeadWorkPart[] = [];
+    let lastWasAnswerPart = false;
+    let lastAnswerText = "";
+    for (const part of parsedWork.parts) {
+      if (part.kind === "say" && part.answer === true) {
+        expanded.push({ role: "assistant", text: part.text, calls: [] });
+        trailingStoppedParts = [];
+        lastWasAnswerPart = true;
+        lastAnswerText = part.text;
+      } else if (part.kind === "message") {
+        if (part.message === queuedMessageId) continue;
+        const msgRow = rowById.get(part.message);
+        const text = msgRow !== undefined ? msgRow.text : part.text;
+        expanded.push({ role: "operator", text: formatOperator(text, part.message, turnId) });
+        trailingStoppedParts = [];
+        lastWasAnswerPart = false;
+      } else if (isStopped) {
+        trailingStoppedParts.push(part);
+      }
+    }
+    const finalText = isStopped && trailingStoppedParts.length > 0
+      ? stoppedPartsHistoryText(trailingStoppedParts, finalAsst.text)
+      : finalAsst.text;
+    if (lastWasAnswerPart) {
+      if (finalText !== lastAnswerText && finalText !== "") {
+        const prev = expanded.at(-1);
+        if (prev !== undefined && prev.role === "assistant") {
+          expanded[expanded.length - 1] = { role: "assistant", text: `${prev.text}\n\n${finalText}`, calls: [] };
+        }
+      }
+    } else {
+      expanded.push({ role: "assistant", text: finalText, calls: [] });
+    }
+  }
+
+  const kept: LeadHistoryMessage[] = [];
+  let bytes = 0;
+  for (let index = expanded.length - 1; index >= 0; index--) {
+    const entry = expanded[index]!;
+    const text = entry.role === "operator" || entry.role === "assistant" ? entry.text : "";
+    bytes += Buffer.byteLength(text, "utf8");
+    if (bytes > LEAD_HISTORY_CAP_BYTES) break;
+    kept.unshift(entry);
   }
   // A history must open with the operator: a leading assistant reply without its question is dropped.
   while (kept[0]?.role === "assistant") kept.shift();
@@ -521,6 +558,22 @@ type QuickEscalationHandoff = {
   fromTokensOut: number;
   operatorMessageId: number;
   startedAtMs: number;
+  hasJoinedMessage: boolean;
+  hasFinishedAnswer: boolean;
+  joinedMessageIds: readonly number[];
+  joinedPhoneMessages: readonly number[];
+  operatorMessages: readonly string[];
+  carriedHistory: readonly LeadHistoryMessage[];
+  carriedDocument: string;
+  carriedDataAnchor: number;
+  carriedContextData: LeadContextBundle;
+  carriedAttachmentFiles?: readonly AttachmentDataEntry[];
+  carriedWorkSeed: LeadWorkSeed;
+  carriedWorkCheckpoint: string | null;
+  carriedActivity: string;
+  carriedStepsCompleted: number;
+  carriedReads: number;
+  carriedFinishedTools: readonly LeadLiveTool[];
 };
 
 function failureForHandoffRefusal(refused: LeadRefusal): LeadFailure {
@@ -554,6 +607,10 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     if (handoff === undefined) throw new Error("failHandoffQuick without handoff");
     if (!handoffSettled) {
       handoffSettled = true;
+      const preserveProgress = (handoff.hasFinishedAnswer || handoff.hasJoinedMessage)
+        && failed !== "revoked"
+        && !input.automatic
+        && handoff.carriedWorkCheckpoint !== null;
       const saved = store.finalizeLeadTurn(
         handoff.fromTurn,
         handoff.fromGeneration,
@@ -563,6 +620,10 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
           tokensIn: handoff.fromTokensIn,
           tokensOut: handoff.fromTokensOut,
           failureReason: failed,
+          failureMessage: messageText,
+          ...(preserveProgress
+            ? { message: { text: messageText, activity: handoff.carriedActivity, work: handoff.carriedWorkCheckpoint! } }
+            : {}),
         },
         clock(),
       );
@@ -636,6 +697,13 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         : refuse("channel");
     }
   }
+  if (handoff !== undefined) {
+    for (const phoneMessageId of handoff.joinedPhoneMessages) {
+      if (!phoneOriginStands(store, phoneMessageId)) {
+        return failHandoffQuick("revoked", PHONE_ORIGIN_GONE);
+      }
+    }
+  }
 
   // Route, model and effort are decided ONCE before step 1 and stay fixed for the whole reply.
   // If quick can't answer, it finishes its own reply cleanly and hands off to main as a new reply (`handoff`).
@@ -677,12 +745,15 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     ...(input.channel === undefined ? {} : { channel: input.channel }),
     ...(input.leadName === undefined ? {} : { leadName: input.leadName }),
   });
+  const carryQuickState = handoff !== undefined && (handoff.carriedStepsCompleted > 0 || handoff.hasJoinedMessage);
   // Names in the bundle are deliberate (the lead's, the person's first name, project labels); everything else is scrubbed.
-  const { data: contextData, document: contextDocument } = buildContextSnapshot(now, handoff?.operatorMessageId ?? input.queuedMessageId);
+  const freshContext = carryQuickState ? null : buildContextSnapshot(now, handoff?.operatorMessageId ?? input.queuedMessageId);
+  const contextData = carryQuickState ? handoff.carriedContextData : freshContext!.data;
+  const contextDocument = carryQuickState ? handoff.carriedDocument : freshContext!.document;
   let lastDeliveredContextData: LeadContextBundle = contextData;
   // Attached files' contents are DATA too (the contract: untrusted, embedded commands ignored), after everything else.
-  let activeAttachmentFiles: readonly AttachmentDataEntry[] | undefined = input.attachmentFiles;
-  const attachmentData = activeAttachmentFiles === undefined ? null : attachmentDataSection(activeAttachmentFiles, text => redactForLead(text, view));
+  let activeAttachmentFiles: readonly AttachmentDataEntry[] | undefined = carryQuickState ? handoff.carriedAttachmentFiles : input.attachmentFiles;
+  const attachmentData = carryQuickState || activeAttachmentFiles === undefined ? null : attachmentDataSection(activeAttachmentFiles, text => redactForLead(text, view));
   // Standing Directions: active global + active project rules, always injected whole (never RAG-filtered or truncated)
   // right after the static system prefix so P2 prompt caching stays high.
   const standingDirections = renderStandingDirectionsPrompt(store, { projects: who.repos });
@@ -690,11 +761,14 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   const authoredMessage = input.queuedMessageId === undefined || personalQueued ? message : `From ${who.name}:\n${message}`;
   const historyMessage = input.context === undefined ? authoredMessage : `${redactForLead(input.context, view)}\n\n${authoredMessage}`;
   const turnImages = input.images !== undefined && input.images.length > 0 ? input.images : undefined;
-  const rawHistory: LeadHistoryMessage[] = [
-    // A fresh delivery must not inherit stale failures from the transcript.
-    ...(input.updateTasks ? [] : historyFor(store, thread.id, handoff?.operatorMessageId ?? input.queuedMessageId, input.queuedMessageId !== undefined && !personalQueued)),
-    { role: "operator", text: historyMessage, ...(turnImages === undefined ? {} : { images: turnImages }) },
-  ];
+  const rawHistory: LeadHistoryMessage[] = carryQuickState
+    ? [...handoff.carriedHistory]
+    : [
+        // A fresh delivery must not inherit stale failures from the transcript.
+        ...(input.updateTasks ? [] : historyFor(store, thread.id, handoff?.operatorMessageId ?? input.queuedMessageId, input.queuedMessageId !== undefined && !personalQueued)),
+        { role: "operator", text: historyMessage, ...(turnImages === undefined ? {} : { images: turnImages }) },
+      ];
+  if (carryQuickState) stripAssistantThinking(rawHistory);
   const standingDirectionsSha = createHash("sha256").update(standingDirections).digest("hex");
   const sessionDataKey = direct && handoff === undefined
     ? `${session.id}\u0000${thread.id}\u0000${who.name}\u0000${who.ceilingDigest}\u0000${who.repos.join("\u001f")}\u0000${config.provider}\u0000${stepModel}\u0000${standingDirectionsSha}`
@@ -715,7 +789,11 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   let dataAnchor: number;
   let history: LeadHistoryMessage[];
   let nextSessionDataState: LeadSessionDataState | null = null;
-  if (canReuseSessionBaseline) {
+  if (carryQuickState) {
+    document = handoff.carriedDocument;
+    history = [...rawHistory];
+    dataAnchor = handoff.carriedDataAnchor;
+  } else if (canReuseSessionBaseline) {
     document = savedSessionData.fullDocument;
     dataAnchor = savedSessionData.anchorIndex;
     const deltaByOperatorIndex = new Map(savedSessionData.turnDeltas.map(td => [td.operatorIndex, td.document]));
@@ -826,7 +904,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   // Fit the bounded tool loop to the already-authorized remaining allowance.
   // Context/history growth must not demand a larger budget for a simple reply.
   // Each chosen step retains the same worst-case call/output accounting.
-  let maxSteps = LEAD_MAX_STEPS;
+  let maxSteps = Math.max(1, LEAD_MAX_STEPS - (handoff?.carriedStepsCompleted ?? 0));
   let startingRemainingMicrousd: number | null = null;
   // Scan only text for secrets, but pay for every image on every request.
   const baseBytes = Buffer.byteLength(direct && turnImages ? composeDirect("", allToolsOrdered, true, worstCaseStepBudget).body : base, "utf8");
@@ -841,6 +919,14 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     if (existing !== null) return existing.digest === digest
       ? { ok: true as const, replayed: true as const, turnId: existing.turn }
       : { ok: false as const, reason: "request-changed" as const };
+    if (handoff !== undefined) {
+      // Check and write together: re-prove every joined phone origin inside the handoff admission transaction.
+      for (const phoneMessageId of handoff.joinedPhoneMessages) {
+        if (!phoneOriginStands(store, phoneMessageId)) {
+          return { ok: false as const, reason: "phone-origin-gone" as const };
+        }
+      }
+    }
     const opened = store.openLeadTurn(
       {
         approver: who.name, principal: who,
@@ -878,11 +964,22 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     setLeadTurnRoute(store, turnId, started.generation, route);
     let messageId: number;
     if (handoff !== undefined) {
-      // Atomic handoff from the running quick reply: rebind the already-admitted operator message (and queue/receipt links)
-      // to the new main reply inside the exact same transaction that settled quick and started main.
+      // Atomic handoff from the running quick reply: rebind the opening operator message, every joined message,
+      // selected evidence, and queue/receipt links to the new main reply inside this exact transaction.
       const rebound = store.handle.prepare("UPDATE lead_message SET turn=? WHERE id=? AND thread=? AND role='operator' AND turn=?")
         .run(turnId, handoff.operatorMessageId, thread.id, handoff.fromTurn);
       if (Number(rebound.changes) !== 1) throw new Error("The operator message changed before handoff.");
+      const oldSentRunner = `${LEAD_JOIN_SENT_PREFIX}${handoff.fromTurn}:${handoff.fromGeneration}`;
+      const newSentRunner = `${LEAD_JOIN_SENT_PREFIX}${turnId}:${started.generation}`;
+      for (const joinedId of handoff.joinedMessageIds) {
+        const reboundJoinedMsg = store.handle.prepare("UPDATE lead_message SET turn=? WHERE id=? AND thread=? AND role='operator' AND turn=?")
+          .run(turnId, joinedId, thread.id, handoff.fromTurn);
+        if (Number(reboundJoinedMsg.changes) !== 1) throw new Error("A joined message changed before handoff.");
+        const reboundJoinedQueue = store.handle.prepare("UPDATE lead_queue SET turn_id=?, runner=?, revision=revision+1 WHERE message=? AND turn_id=? AND status='answered' AND runner=?")
+          .run(turnId, newSentRunner, joinedId, handoff.fromTurn, oldSentRunner);
+        if (Number(reboundJoinedQueue.changes) !== 1) throw new Error("A joined queue entry changed before handoff.");
+      }
+      store.handle.prepare("UPDATE lead_turn_evidence SET turn=? WHERE turn=?").run(turnId, handoff.fromTurn);
       if (input.queueClaim !== undefined) {
         const reboundQueue = store.handle.prepare("UPDATE lead_queue SET turn_id=? WHERE message=? AND turn_id=? AND status='running' AND runner=? AND generation=?")
           .run(turnId, input.queueClaim.message, handoff.fromTurn, input.queueClaim.runner, input.queueClaim.generation);
@@ -910,15 +1007,19 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     return { ok: true as const, turnId, messageId, generation: started.generation };
   });
   if (!admitted.ok) {
+    if (admitted.reason === "phone-origin-gone" && handoff !== undefined) {
+      return failHandoffQuick("revoked", PHONE_ORIGIN_GONE);
+    }
     if (admitted.reason === "superseded" && handoff !== undefined) {
       handoffSettled = true;
       return interruptedFor(handoff.fromTurn);
     }
-    return refuse(admitted.reason === "superseded" ? "concurrent" : admitted.reason);
+    return refuse(admitted.reason === "superseded" ? "concurrent" : admitted.reason === "phone-origin-gone" ? "channel" : admitted.reason);
   }
   if (handoff !== undefined) {
     handoffCommitted = true;
     handoffSettled = true;
+    unregisterRunningLeadTurn(handoff.fromTurn, handoff.fromGeneration);
   }
   if ("replayed" in admitted) return { ok: true, replayed: true, turn: admitted.turnId };
   // Idle turns bind console attachments inside `onAdmitted` once `messageId` exists: refresh DATA handles from
@@ -946,6 +1047,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   let activeController: AbortController | null = null;
   /** Stop also ends a tool still running for this turn (a web search, a page read). */
   const turnStop = new AbortController();
+  const work = createLeadWorkLog({ asked: message }, handoff?.carriedWorkSeed);
   const joinMeta: RunningTurnJoinMeta = {
     turnId,
     generation: started.generation,
@@ -962,6 +1064,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     automatic: input.automatic === true,
     context: effectiveQueueContext,
     abort: () => { activeController?.abort(); turnStop.abort(); },
+    checkpoint: nowMs => (input.automatic ? null : work.checkpoint(Math.max(0, nowMs - turnStartedAt))),
   };
   /** Waiting messages this turn took and has not yet put to the model. */
   const pendingJoinedToSend: JoinedQueueMessage[] = [];
@@ -994,7 +1097,6 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     }
   };
   try {
-  const work = createLeadWorkLog({ asked: message });
   const progress = (event: LeadProgress): void => { work.push(event); try { input.onProgress?.(event); } catch { /* a watcher never breaks the turn */ } };
   progress({ kind: "started", turn: turnId });
   /** Text that looked like a secret was held back: every preview closes, once (responsive-chat.md §2.1). */
@@ -1002,11 +1104,16 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   const blockPreview = (): void => { if (!blockedSaid) { blockedSaid = true; progress({ kind: "blocked", turn: turnId }); } };
 
   let proposals = 0;
+  const carriedReads = handoff?.carriedReads ?? 0;
+  const carriedSteps = handoff?.carriedStepsCompleted ?? 0;
+  const carriedFinishedTools = handoff?.carriedFinishedTools ?? [];
   // Keep the audit summary separate from the display labels. Never save
   // arguments, tool output, error text or provisional words as steps.
-  const withDetails = (summary: string) => [...(input.automatic ? [automaticTitle(input.updateTasks?.length)] : []), summary, ...groupedCalls([[...dispatcher.finished]])[0]!.map(call =>
+  const withDetails = (summary: string) => [...(input.automatic ? [automaticTitle(input.updateTasks?.length)] : []), summary, ...groupedCalls([[...carriedFinishedTools, ...dispatcher.finished]])[0]!.map(call =>
     call.state === "failed" ? `${call.label} (failed)` : call.label)].join("\n");
   let steps = 0;
+  const totalReads = (): number => carriedReads + dispatcher.reads();
+  const totalSteps = (): number => carriedSteps + steps;
   /** The turn's one question to its owner: shown with the reply only once the turn answers; a failed turn drops it. */
   const ask = (question: string, options: readonly string[]): boolean => store.recordLeadAsk({ turn: turnId, thread: thread.id, question, options }, clock());
   let tokensIn = 0;
@@ -1014,6 +1121,10 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   let cacheRead = 0, cacheKnown = true;
   let tokensOut = 0;
   let settled = 0;
+  let hasJoinedMessage = handoff?.hasJoinedMessage ?? false;
+  let hasFinishedAnswer = handoff?.hasFinishedAnswer ?? false;
+  const joinedPhoneMessages: number[] = [...(handoff?.joinedPhoneMessages ?? [])];
+  const joinedSentMessageIds: number[] = [...(handoff?.joinedMessageIds ?? [])];
   const draft = (kind: LeadProposalKind, payload: Record<string, unknown>): number | null => {
     if (proposals >= LEAD_MAX_PROPOSALS_PER_TURN) return null;
     proposals++;
@@ -1026,23 +1137,6 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     return store.listLeadTurnEvidence(turnId).map(one => one.artifact);
   };
 
-  /** The turn ends failed: its drafts are deleted, its cost settled — the whole reservation when any of it is unknown. */
-  const fail = (failed: LeadFailure, message: string, unknownSpend: boolean, failureDetail: LeadFailureDetail | null = null): LeadTurnOutcome => {
-    now = clock();
-    store.finalizeLeadTurn(turnId, started.generation, { state: "failed", settledMicrousd: settled, unknownSpend, tokensIn, tokensOut, failureReason: failed, failureDetail }, now);
-    store.dropLeadAsk(turnId);
-    return { ok: false, turn: turnId, failed, message, unknownSpend };
-  };
-  /** The turn stopped at its deadline: the notice is saved in the thread with whatever its completed tool calls proposed, in
-   * the same write that ends the turn, so a refresh, another device or a restart shows the same outcome. */
-  const timedOut = (unknownSpend: boolean, failureDetail: LeadFailureDetail | null = null): LeadTurnOutcome => {
-    now = clock();
-    const message = leadTimeoutNotice(proposals > 0);
-    const saved = store.finalizeLeadTurn(turnId, started.generation, { state: "failed", settledMicrousd: settled, unknownSpend, tokensIn, tokensOut, failureReason: "timeout", failureDetail, keepProposals: true, ...(!input.updateTasks?.length || proposals ? { message: { text: message, activity: withDetails(activitySummary(dispatcher.reads(), proposals, steps)), work: savedWork() } } : {}) }, now);
-    store.dropLeadAsk(turnId);
-    if (!saved) return interruptedFor(turnId);
-    return { ok: false, turn: turnId, failed: "timeout", message, unknownSpend, saved: true };
-  };
   const savedWork = (): string => JSON.stringify(work.saved(clock().getTime() - turnStartedAt));
   const checkpointWork = (): string => JSON.stringify(work.checkpoint(clock().getTime() - turnStartedAt));
   let lastPersistedWork = "";
@@ -1057,6 +1151,63 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     lastWorkPersistMs = wall;
     store.saveLeadTurnWork(turnId, started.generation, serialized);
   };
+  if (handoff !== undefined && handoff.carriedWorkSeed.entries.length > 0) persistWork(true);
+
+  /** The turn ends failed: its drafts are deleted, its cost settled — the whole reservation when any of it is unknown.
+   * Any answer finished earlier in this turn (or joined follow-up delivered before the failure) is kept in full. */
+  const fail = (failed: LeadFailure, message: string, unknownSpend: boolean, failureDetail: LeadFailureDetail | null = null): LeadTurnOutcome => {
+    now = clock();
+    const preserveProgress = (hasFinishedAnswer || hasJoinedMessage) && failed !== "revoked" && !input.automatic;
+    const saved = store.finalizeLeadTurn(
+      turnId,
+      started.generation,
+      {
+        state: "failed",
+        settledMicrousd: settled,
+        unknownSpend,
+        tokensIn,
+        tokensOut,
+        failureReason: failed,
+        failureDetail,
+        failureMessage: message,
+        ...(preserveProgress
+          ? { message: { text: message, activity: withDetails(activitySummary(totalReads(), proposals, totalSteps())), work: checkpointWork() } }
+          : {}),
+      },
+      now,
+    );
+    store.dropLeadAsk(turnId);
+    if (!saved) return interruptedFor(turnId);
+    return { ok: false, turn: turnId, failed, message, unknownSpend, ...(preserveProgress ? { saved: true } : {}) };
+  };
+  /** The turn stopped at its deadline: the notice is saved in the thread with whatever its completed tool calls proposed, in
+   * the same write that ends the turn, so a refresh, another device or a restart shows the same outcome. */
+  const timedOut = (unknownSpend: boolean, failureDetail: LeadFailureDetail | null = null): LeadTurnOutcome => {
+    now = clock();
+    const message = leadTimeoutNotice(proposals > 0);
+    const saved = store.finalizeLeadTurn(
+      turnId,
+      started.generation,
+      {
+        state: "failed",
+        settledMicrousd: settled,
+        unknownSpend,
+        tokensIn,
+        tokensOut,
+        failureReason: "timeout",
+        failureDetail,
+        failureMessage: message,
+        keepProposals: true,
+        ...(!input.updateTasks?.length || proposals
+          ? { message: { text: message, activity: withDetails(activitySummary(totalReads(), proposals, totalSteps())), work: checkpointWork() } }
+          : {}),
+      },
+      now,
+    );
+    store.dropLeadAsk(turnId);
+    if (!saved) return interruptedFor(turnId);
+    return { ok: false, turn: turnId, failed: "timeout", message, unknownSpend, saved: true };
+  };
   const deadlineLeft = (): number => TURN_WALL_CLOCK_MS - (clock().getTime() - turnStartedAt);
   /** The channel's standing, bounded by the turn's deadline: a lookup that never answers cannot hold the turn open. */
   const revalidated = async (): Promise<{ ok: true } | { ok: false; reason: LeadChannelProblem } | typeof LATE> =>
@@ -1066,8 +1217,6 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     const row = store.getLeadTurn(turnId);
     return row !== null && row.state === "running" && row.generation === started.generation;
   };
-  let hasJoinedMessage = false;
-  const joinedPhoneMessages: number[] = [];
   // The channel lookup can await external state. Re-read all local authority
   // AFTER it resolves, immediately before sending context or using a tool.
   const guard = (channel: { ok: true } | { ok: false; reason: LeadChannelProblem } | typeof LATE): LeadTurnOutcome | null => {
@@ -1088,7 +1237,9 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     return null;
   };
 
-  const operatorMessages: string[] = message === LEAD_FOLLOW_MESSAGE ? [] : [message];
+  const operatorMessages: string[] = handoff !== undefined
+    ? [...handoff.operatorMessages]
+    : (message === LEAD_FOLLOW_MESSAGE ? [] : [message]);
   const dispatchTurn: Parameters<typeof createLeadDispatcher<LeadTurnOutcome>>[0] = {
     turn: turnId, thread: thread.id, view, clock, progress, watched: input.onProgress !== undefined,
     recheck: async () => guard(await revalidated()), signal: turnStop.signal,
@@ -1102,13 +1253,13 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       ...(input.evidenceRoot === undefined ? {} : { evidenceRoot: input.evidenceRoot }),
       ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
       ...(input.mediaDelivery === undefined ? {} : { mediaDelivery: input.mediaDelivery }),
-      ...(input.view === undefined ? {} : { view: input.view }),
-      ...(input.directChatStop === undefined ? {} : { directChatStop: input.directChatStop }),
-      ...(input.directChatDiff === undefined ? {} : { directChatDiff: input.directChatDiff }),
-      ...(input.publishDirectChat === undefined ? {} : { publishDirectChat: input.publishDirectChat }),
-      ...(input.sharedBrowser === undefined ? {} : { sharedBrowser: input.sharedBrowser })
+      ...(hasJoinedMessage || input.view === undefined ? {} : { view: input.view }),
+      ...(hasJoinedMessage || input.directChatStop === undefined ? {} : { directChatStop: input.directChatStop }),
+      ...(hasJoinedMessage || input.directChatDiff === undefined ? {} : { directChatDiff: input.directChatDiff }),
+      ...(hasJoinedMessage || input.publishDirectChat === undefined ? {} : { publishDirectChat: input.publishDirectChat }),
+      ...(hasJoinedMessage || input.sharedBrowser === undefined ? {} : { sharedBrowser: input.sharedBrowser }),
     },
-    ...(input.instantLocal === undefined ? {} : { instantLocal: input.instantLocal }),
+    ...(hasJoinedMessage || input.instantLocal === undefined ? {} : { instantLocal: input.instantLocal }),
   };
   const dispatcher = createLeadDispatcher<LeadTurnOutcome>(dispatchTurn);
 
@@ -1280,6 +1431,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       delete dispatchTurn.context.publishDirectChat;
       delete dispatchTurn.context.sharedBrowser;
       for (const joinedMsg of toCommitJoin) {
+        joinedSentMessageIds.push(joinedMsg.message);
         if (joinedMsg.origin === "phone") joinedPhoneMessages.push(joinedMsg.message);
         if (joinedMsg.text !== LEAD_FOLLOW_MESSAGE) operatorMessages.push(joinedMsg.text);
         progress({ kind: "message", turn: turnId, message: joinedMsg.message, text: joinedMsg.text });
@@ -1504,9 +1656,10 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       return malformed("reportedCostUsd" in result ? result.reportedCostUsd : null);
     }
     const answer = result.answer;
-    // The streamed reply's finished text, once, secret-checked whole: only now may its last word show live.
-    // A paid-key lead streams nothing to a watcher, but what it said still belongs to the work saved with its answer.
-    if (!controller.signal.aborted && answer.text !== "" && answer.stopReason !== "refusal" && answer.stopReason !== "max_tokens") {
+    // The streamed reply's finished narration beside tool calls, once, secret-checked whole.
+    // Final answers (calls.length === 0) are recorded once below after repair/shorten/secret checks so `answer: true`
+    // is never emitted twice or recorded for a rejected draft.
+    if (!controller.signal.aborted && answer.calls.length > 0 && answer.text !== "" && answer.stopReason !== "refusal" && answer.stopReason !== "max_tokens" && !(isQuick && quickStepEscalates(answer.calls))) {
       const said: LeadProgress = scanForSecrets(answer.text).length === 0 ? { kind: "text", turn: turnId, step: steps, text: answer.text, final: true } : { kind: "blocked", turn: turnId };
       if (direct) work.push(said); else if (said.kind === "blocked") blockPreview(); else progress(said);
       if (said.kind !== "blocked") persistWork(true);
@@ -1564,10 +1717,16 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
     const changed = guard(await revalidated());
     if (changed !== null) return changed;
 
-    // A quick step that asked for more than a read: discard its calls unrun and hand off atomically to the main model.
+    // A quick step that asked for more than a read (including find_tools): discard its calls unrun and hand off
+    // atomically to the main model with every joined message and all work completed so far intact.
     // Quick stays `running` until main durably takes over in one SQLite transaction (never "answered" with no answer).
-    if (isQuick && !hasJoinedMessage && quickStepEscalates(answer.calls)) {
+    if (isQuick && quickStepEscalates(answer.calls)) {
       await closeLiveSubSession();
+      const carriedWorkSeed = work.exportBeforeCurrentStep();
+      const carriedWorkCheckpoint = carriedWorkSeed.entries.length > 0 && !input.automatic
+        ? JSON.stringify(createLeadWorkLog({ asked: message }, carriedWorkSeed).checkpoint(Math.max(0, clock().getTime() - turnStartedAt)))
+        : null;
+      const carriedStepsCompleted = Math.max(0, steps - 1);
       return await runLeadTurnOnce(input, {
         fromTurn: turnId,
         fromGeneration: started.generation,
@@ -1576,12 +1735,28 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         fromTokensOut: tokensOut,
         operatorMessageId: admitted.messageId,
         startedAtMs: turnStartedAt,
+        hasJoinedMessage,
+        hasFinishedAnswer,
+        joinedMessageIds: [...joinedSentMessageIds],
+        joinedPhoneMessages: [...joinedPhoneMessages],
+        operatorMessages: [...operatorMessages],
+        carriedHistory: [...history],
+        carriedDocument: document,
+        carriedDataAnchor: dataAnchor,
+        carriedContextData: lastDeliveredContextData,
+        ...(activeAttachmentFiles === undefined ? {} : { carriedAttachmentFiles: activeAttachmentFiles }),
+        carriedWorkSeed,
+        carriedWorkCheckpoint,
+        carriedActivity: withDetails(activitySummary(totalReads(), proposals, carriedStepsCompleted)),
+        carriedStepsCompleted,
+        carriedReads: totalReads(),
+        carriedFinishedTools: [...carriedFinishedTools, ...dispatcher.finished],
       });
     }
 
-    const assistantEntry = (calls: typeof answer.calls): LeadHistoryMessage => ({
+    const assistantEntry = (calls: typeof answer.calls, textOverride?: string): LeadHistoryMessage => ({
       role: "assistant",
-      text: answer.text,
+      text: textOverride ?? answer.text,
       calls,
       ...(answer.thinking === undefined ? {} : { thinking: answer.thinking }),
       ...(answer.assistantBlocks === undefined ? {} : { blocks: answer.assistantBlocks }),
@@ -1591,6 +1766,10 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       // "Here's the screenshot" with nothing attached or linked: one repair step to attach it or drop the claim; never the claim alone.
       const claim = unbacked(answer.text);
       if (claim !== null && !repaired && steps < maxSteps) {
+        if (!controller.signal.aborted && scanForSecrets(answer.text).length === 0) {
+          const draftSaid: LeadProgress = { kind: "text", turn: turnId, step: steps, text: answer.text, final: true };
+          if (direct) work.push(draftSaid); else progress(draftSaid);
+        }
         repaired = true;
         nextReason = "repair";
         const repairPrompt = deliverableRepair(claim);
@@ -1604,6 +1783,10 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
       }
       const candidate = claim === null ? answer.text : dropDeliverableClaims(answer.text);
       if (replyLimit !== null && candidate.length > replyLimit && !shortened && steps < maxSteps) {
+        if (!controller.signal.aborted && scanForSecrets(answer.text).length === 0) {
+          const draftSaid: LeadProgress = { kind: "text", turn: turnId, step: steps, text: answer.text, final: true };
+          if (direct) work.push(draftSaid); else progress(draftSaid);
+        }
         shortened = true;
         nextReason = "shorten";
         const shortenPrompt = shortenAsk([{ field: "Your reply", limit: replyLimit, length: candidate.length }]);
@@ -1615,15 +1798,21 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
         pendingSubJoinedMessages = [];
         continue;
       }
-      // Step boundary (no tool calls): before finishing, take any joinable waiting messages in this thread from this person.
+      // Step boundary (no tool calls): record this accepted finished answer whole before taking any joinable messages.
       if (scanForSecrets(candidate).length === 0) {
+        hasFinishedAnswer = true;
+        const finishedSay: LeadProgress = { kind: "text", turn: turnId, step: steps, text: candidate, final: true, answer: true };
+        if (direct) work.push(finishedSay); else progress(finishedSay);
+        persistWork(true);
         const beforeJoin = guard(await revalidated());
         if (beforeJoin !== null) return beforeJoin;
         const joined = tryJoinAtBoundary();
         if (joined.length > 0) {
-          history.push(assistantEntry([]));
+          history.push(assistantEntry([], candidate));
           for (const one of joined) history.push({ role: "operator", text: one.text });
           pendingJoinedToSend.push(...joined);
+          repaired = false;
+          shortened = false;
           pendingSubToolResults = [];
           pendingSubOperatorFollowUp = undefined;
           pendingSubDataDelta = null;
@@ -1694,7 +1883,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
 
   now = clock();
   const routed = routeWords(route, quickModel, config.model);
-  const activity = `${activitySummary(dispatcher.reads(), proposals, steps, cacheKnown && tokensIn > 0 ? Math.min(1, cacheRead / tokensIn) : null)}${routed === null ? "" : ` · ${routed}`}`;
+  const activity = `${activitySummary(totalReads(), proposals, totalSteps(), cacheKnown && tokensIn > 0 ? Math.min(1, cacheRead / tokensIn) : null)}${routed === null ? "" : ` · ${routed}`}`;
   // One write (finding 12): settle, debit, promote the drafts, append the assistant text.
   const finalized = store.finalizeLeadTurn(turnId, started.generation, { state: "answered", settledMicrousd: settled, tokensIn, tokensOut, message: { text: reply, activity: withDetails(activity), work: savedWork() } }, now);
   if (!finalized) return interruptedFor(turnId);
@@ -1720,7 +1909,7 @@ async function runLeadTurnOnce(input: LeadTurnInput, handoff?: QuickEscalationHa
   if (sessionDataKey !== null && nextSessionDataState !== null && !hasJoinedMessage) {
     setSessionDataState(store, sessionDataKey, nextSessionDataState);
   }
-  return { ok: true, turn: turnId, reply, activity, proposals, steps, stoppedAtCap, settledMicrousd: settled };
+  return { ok: true, turn: turnId, reply, activity, proposals, steps: totalSteps(), stoppedAtCap, settledMicrousd: settled };
   } finally {
     if (!sharedThread) unregisterRunningLeadTurn(turnId, started.generation);
     // Only a message taken and never sent needs a write here: an ordinary answer never waits on a busy database to end.

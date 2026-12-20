@@ -9,7 +9,7 @@ import { phoneOriginStands } from "./companion/chat-origin.js";
 import { scanForSecrets } from "./evidence.js";
 import { queueSlot } from "./lead-queue-order.js";
 import { quickQuestion } from "./lead-route.js";
-import { readLeadWork, WAITING_FOR_ANSWER } from "./lead-work-read.js";
+import { answeredMessagesInWork, isStrictlyFullerWork, readLeadWork, WAITING_FOR_ANSWER, type LeadWork, type LeadWorkPart } from "./lead-work-read.js";
 import { reproveApprover, type VerifiedApprover } from "./principal.js";
 import { leadConfigFor } from "./project-lead.js";
 import {
@@ -59,6 +59,8 @@ export type RunningTurnJoinMeta = {
   automatic: boolean;
   context: JoinableContext | null;
   abort?: () => void;
+  /** Flush the engine's own authoritative work checkpoint (never a presentation-only live view). */
+  checkpoint?: (nowMs: number) => LeadWork | null;
 };
 
 export type JoinedQueueMessage = {
@@ -69,6 +71,28 @@ export type JoinedQueueMessage = {
 };
 
 const runningTurns = new Map<number, RunningTurnJoinMeta>();
+const queueLeaveListeners = new WeakMap<Store, Set<(messages: readonly number[]) => void>>();
+
+/** Subscribe to message ids leaving `lead_queue`'s waiting state (joined, removed, taken back, or cancelled). */
+export function onLeadQueueMessagesLeft(store: Store, listener: (messages: readonly number[]) => void): () => void {
+  let listeners = queueLeaveListeners.get(store);
+  if (listeners === undefined) {
+    listeners = new Set();
+    queueLeaveListeners.set(store, listeners);
+  }
+  listeners.add(listener);
+  return () => { listeners?.delete(listener); };
+}
+
+/** Notify subscribers (such as `lead-queue-runtime`'s `waiting` map) that these messages are no longer waiting. */
+export function notifyLeadQueueMessagesLeft(store: Store, messages: readonly number[]): void {
+  if (messages.length === 0) return;
+  const listeners = queueLeaveListeners.get(store);
+  if (listeners === undefined || listeners.size === 0) return;
+  for (const listener of [...listeners]) {
+    try { listener(messages); } catch { /* listener errors never affect queue writes */ }
+  }
+}
 
 /** Register a running turn so queueing, delivery wording, and Stop can inspect or abort it immediately. */
 export function registerRunningLeadTurn(meta: RunningTurnJoinMeta): void {
@@ -86,6 +110,59 @@ export function abortRunningLeadTurn(turnId: number): void {
   const current = runningTurns.get(turnId);
   if (current === undefined) return;
   try { current.abort?.(); } catch { /* abort never throws */ }
+}
+
+/**
+ * Flush the running turn's authoritative work log right before Stop fails the turn. Prefers the engine's own
+ * registered work log; a screen's presentation checkpoint is only used as a fallback and can never replace a
+ * fuller saved record on `mate_turn.work`.
+ */
+export function flushRunningTurnWorkForStop(
+  store: Store,
+  turn: LeadTurn,
+  now: Date,
+  screenCheckpoint: LeadWork | null = null,
+): void {
+  const row = store.handle
+    .prepare("SELECT work FROM mate_turn WHERE id = ? AND generation = ? AND state IN ('queued','running')")
+    .get(turn.id, turn.generation) as { work?: unknown } | undefined;
+  if (row === undefined) return;
+  const saved = typeof row.work === "string" ? readLeadWork(row.work) : null;
+  const live = runningTurns.get(turn.id);
+  const engineCheckpoint = live !== undefined && live.generation === turn.generation
+    ? (live.checkpoint?.(now.getTime()) ?? null)
+    : null;
+  const candidate = engineCheckpoint !== null && engineCheckpoint.parts.length > 0
+    ? engineCheckpoint
+    : screenCheckpoint;
+  if (candidate === null || candidate.parts.length === 0) return;
+  if (!isStrictlyFullerWork(candidate, saved)) return;
+  store.saveLeadTurnWork(turn.id, turn.generation, JSON.stringify(candidate));
+}
+
+/** Whether `messageId` received a finished answer during `turnId` (either the turn answered, or a finished answer
+ * completed after `messageId` before a later joined step failed/stopped/timed out). */
+export function turnAnsweredMessage(store: Store, turnId: number, messageId: number): boolean {
+  const turn = store.getLeadTurn(turnId);
+  if (turn === null) return false;
+  if (turn.state === "answered") return true;
+  if (turn.state !== "failed") return false;
+  const asst = store.handle
+    .prepare("SELECT work FROM lead_message WHERE turn = ? AND role = 'assistant' ORDER BY id DESC LIMIT 1")
+    .get(turnId) as { work?: unknown } | undefined;
+  const work = typeof asst?.work === "string" ? readLeadWork(asst.work) : null;
+  const { openingAnswered, answeredJoined } = answeredMessagesInWork(work);
+  if (work !== null && work.parts.some(part => part.kind === "message" && part.message === messageId)) {
+    return answeredJoined.has(messageId);
+  }
+  const queueRow = store.handle
+    .prepare("SELECT runner FROM lead_queue WHERE message = ? AND turn_id = ?")
+    .get(messageId, turnId) as { runner?: unknown } | undefined;
+  const runner = typeof queueRow?.runner === "string" ? queueRow.runner : "";
+  if (runner.startsWith(LEAD_JOIN_SENT_PREFIX) || runner.startsWith(LEAD_JOIN_PENDING_PREFIX)) {
+    return answeredJoined.has(messageId);
+  }
+  return openingAnswered;
 }
 
 /** Read the saved `context_json` of a queued row without scheduling metadata (`queueSlot`). */
@@ -344,7 +421,7 @@ export function takeJoinableMessages(
 ): JoinedQueueMessage[] {
   const { who, meta, now } = args;
   if (meta.automatic) return [];
-  return store.transact(() => {
+  const taken = store.transact(() => {
     const db = store.handle;
     // 1. Fresh turn check: still running at this exact generation, same approver/session/thread, not a team thread.
     const turnRow = db.prepare(`SELECT id, approver, session, thread, state, generation FROM mate_turn
@@ -430,6 +507,8 @@ export function takeJoinableMessages(
     }
     return taken;
   });
+  if (taken.length > 0) notifyLeadQueueMessagesLeft(store, taken.map(one => one.message));
+  return taken;
 }
 
 /**
@@ -499,18 +578,13 @@ export function cancelFallenJoinedPhoneWork(store: Store, now: Date): number {
   return ended;
 }
 
-/**
- * Format a stopped turn's saved work (`lead_message.work`) as bounded, secret-checked DATA for the next turn's history,
- * including everything the stopped turn said (`say`) and the short results of its finished steps (`work.calls`).
- */
-export function stoppedTurnHistoryText(workJson: string | undefined, fallbackText = LEAD_STOPPED_NOTICE): string {
-  if (workJson === undefined) return fallbackText;
-  const parsed = readLeadWork(workJson);
-  if (parsed === null || parsed.parts.length === 0) return fallbackText;
+/** Format trailing unfinished stopped-turn work parts as bounded, secret-checked DATA for the next turn's history. */
+export function stoppedPartsHistoryText(parts: readonly LeadWorkPart[], fallbackText = LEAD_STOPPED_NOTICE): string {
+  if (parts.length === 0) return fallbackText;
 
   const lines: string[] = [];
   const rawTexts: string[] = [];
-  for (const part of parsed.parts) {
+  for (const part of parts) {
     if (part.kind === "say") {
       const text = part.text.trim();
       if (text === "" || scanForSecrets(text).length > 0) continue;
@@ -568,6 +642,17 @@ export function stoppedTurnHistoryText(workJson: string | undefined, fallbackTex
   if (kept.length === 0) return fallbackText;
   const assembled = `${header}\n${kept.join("\n")}\n${footer}`;
   return scanForSecrets(assembled).length > 0 ? fallbackText : assembled;
+}
+
+/**
+ * Format a stopped turn's saved work (`lead_message.work`) as bounded, secret-checked DATA for the next turn's history,
+ * including everything the stopped turn said (`say`) and the short results of its finished steps (`work.calls`).
+ */
+export function stoppedTurnHistoryText(workJson: string | undefined, fallbackText = LEAD_STOPPED_NOTICE): string {
+  if (workJson === undefined) return fallbackText;
+  const parsed = readLeadWork(workJson);
+  if (parsed === null || parsed.parts.length === 0) return fallbackText;
+  return stoppedPartsHistoryText(parsed.parts, fallbackText);
 }
 
 /** Notify paired iPhones when an answered turn resolved any phone-originated message (opening or joined). */

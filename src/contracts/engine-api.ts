@@ -683,7 +683,7 @@ const leadWorkSchema = z.object({
   v: z.literal(1),
   ms: z.int(),
   parts: z.array(z.discriminatedUnion("kind", [
-    z.object({ kind: z.literal("say"), id: z.string(), text: z.string() }),
+    z.object({ kind: z.literal("say"), id: z.string(), text: z.string(), answer: z.literal(true).optional() }),
     z.object({ kind: z.literal("message"), id: z.string(), message: z.number().int(), text: z.string() }),
     z.object({ kind: z.literal("work"), id: z.string(), summary: z.string(), calls: z.array(z.object({
       id: z.string(), label: z.string(), found: z.string().optional(), state: z.enum(["running", "succeeded", "failed"]), reason: z.string().optional() })) }),
@@ -708,7 +708,7 @@ const leadMessageSchema = z.object({
 const leadQueuedSchema = z.object({
   id: z.number().int(),
   text: z.string(),
-  status: z.enum(["queued", "starting", "cancelled", "failed", "uncertain"]),
+  status: z.enum(["queued", "starting", "cancelled", "failed", "uncertain", "no_answer", "stopped"]),
   detail: z.string().nullable(),
 });
 

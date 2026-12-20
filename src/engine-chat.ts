@@ -18,6 +18,7 @@ import { ENGINE_API_VERSION, type LeadChat, type LeadChatCard, type LeadChatLink
 import { closedQuestionReason } from "./decision.js";
 import { FLOW_HREF } from "./flow-engine.js";
 import { shownWork, WAITING_FOR_ANSWER } from "./lead-work.js";
+import { LEAD_STOPPED_NOTICE } from "./lead-failure-copy.js";
 import { WILL_BE_READ_NEXT } from "./lead-join.js";
 import { PROPOSAL_WAIT_REASON } from "./lead-doors.js";
 import type { LeadQueueRow } from "./lead-queue.js";
@@ -546,7 +547,13 @@ export function leadChatOf(input: LeadChatReadInput): LeadChat {
       ...(m.updateTitle ? { updateTitle: m.updateTitle } : {}),
       ...(m.earlierUpdate ? { earlierUpdate: true } : {}),
       activity: m.activity,
-      ...shownWork(m.work, cards.length > 0 || ask?.open === true || m.role === "operator"),
+      ...shownWork(
+        m.work,
+        cards.length > 0 || ask?.open === true || m.role === "operator",
+        m.role === "assistant"
+          ? (askedBy.has(m.id) ? { asked: askedBy.get(m.id)! } : {})
+          : undefined,
+      ),
       createdAt: m.createdAt,
       cards,
       ask,
@@ -561,7 +568,8 @@ export function leadChatOf(input: LeadChatReadInput): LeadChat {
         row.status === "queued" ? "queued"
         : row.status === "running" && row.turnId === null ? "starting"
         : row.status === "cancelled" ? "cancelled"
-        : row.status === "failed" ? "failed"
+        : row.status === "failed"
+          ? (row.turnId === null ? "failed" : row.error === LEAD_STOPPED_NOTICE ? "stopped" : "no_answer")
         : row.status === "uncertain" ? "uncertain"
         : null;
       if (status === null || (status === "cancelled" && textById.get(row.message) === "")) continue;
@@ -569,7 +577,15 @@ export function leadChatOf(input: LeadChatReadInput): LeadChat {
         ? (row.error?.startsWith("Waiting: ") ? row.error.slice("Waiting: ".length) : input.pending !== null ? WILL_BE_READ_NEXT : WAITING_FOR_ANSWER)
         : status === "starting"
           ? null
-          : row.error ?? (status === "uncertain" ? "Delivery could not be confirmed. Nothing was sent again." : "It was not sent.");
+          : row.error ?? (
+              status === "uncertain"
+                ? "Delivery could not be confirmed. Nothing was sent again."
+                : status === "stopped"
+                  ? LEAD_STOPPED_NOTICE
+                  : status === "no_answer"
+                    ? "Delivered with no answer. Send your message again."
+                    : "It was not sent."
+            );
       queued.push({ id: row.message, text: textById.get(row.message) ?? "", status, detail });
     }
   }

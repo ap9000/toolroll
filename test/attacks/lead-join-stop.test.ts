@@ -5,16 +5,17 @@
  * or exercise authority after Stop or iPhone revocation.
  */
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { takeBackLeadMessage } from "../../src/chat-take-back.js";
 import { activatePendingDevice, loadOrCreateCompanionHostKeys, revokePairedDeviceRecord, savePendingDevice } from "../../src/companion/store.js";
 import { cacheWorstPrice, credentialKeyOf, leadWorstCaseForPrice, maxOutputTokensForModel, subscriptionCredentialKey, LEAD_THINKING_CAP_BYTES } from "../../src/converse.js";
 import { runLeadTurn } from "../../src/lead.js";
-import { STOPPED_HISTORY_CAP_BYTES, stoppedTurnHistoryText, takeJoinableMessages, type RunningTurnJoinMeta } from "../../src/lead-join.js";
+import { flushRunningTurnWorkForStop, STOPPED_HISTORY_CAP_BYTES, stoppedTurnHistoryText, takeJoinableMessages, type RunningTurnJoinMeta } from "../../src/lead-join.js";
 import { PersonalQueue } from "../../src/lead-queue.js";
-import { createLeadWorkLog } from "../../src/lead-work.js";
+import { createLeadWorkLog, readLeadWork } from "../../src/lead-work.js";
 import { verifyApproverStanding, type VerifiedApprover } from "../../src/principal.js";
 import { fileTaskProposal } from "../../src/proposal.js";
 import { addApprover, machineActing } from "../../src/scope.js";
-import { LEAD_STOPPED_NOTICE, openStore, type ChatConfig, type Store } from "../../src/store.js";
+import { LEAD_STOPPED_NOTICE, openStore, setLeadQuickAnswers, type ChatConfig, type Store } from "../../src/store.js";
 import type { SubscriptionLeadRunner } from "../../src/subscription-chat.js";
 
 const T0 = new Date("2026-12-20T12:00:00.000Z");
@@ -444,5 +445,190 @@ describe("attack guards: joining waiting messages and Stop", () => {
     });
     expect(outcome).toMatchObject({ ok: false, failed: "revoked" });
     expect(ranForbiddenTool).toBe(false);
+  });
+
+  test("attack: quick-to-main handoff after joining cannot regain local console capabilities or survive fallen iPhone revocation", async () => {
+    const opusCfg = { ...SUB_CFG, model: "opus" };
+    store.setChatConfig(opusCfg, "alex", T0);
+    setLeadQuickAnswers(store, true, "alex", T0);
+    const queue = new PersonalQueue(store);
+    const alex = principalOf("alex", [REPO_A]);
+    const cred = subscriptionCredentialKey("claude-subscription");
+    const identity = store.workspaceIdentity();
+    savePendingDevice(store.handle, {
+      deviceId: "dev-qh", accountName: "alex", deviceName: "iPhone",
+      phoneStaticPub: Buffer.alloc(32, 11), deviceRelayPub: Buffer.alloc(32, 12), devicePsk: Buffer.alloc(32, 13),
+      recoveryGeneration: identity.recoveryGeneration, accountGeneration: alex.generation, createdAt: T0.toISOString(),
+    });
+    expect(activatePendingDevice(store, "dev-qh", T0)).toBe("activated");
+
+    const session = store.getLeadSession(store.mintLeadSession({
+      approver: "alex", approverGeneration: alex.generation, credentialKey: cred,
+      ceilingMicrousd: 10_000_000, ceilingDigest: alex.ceilingDigest, termsDigest: TERMS,
+    }, T0))!;
+    const thread = store.openLeadThread("alex", alex, T0).thread;
+
+    // Case A: quick-to-main handoff keeps narrowed authority (no local view/directChatStop, machineActing === true).
+    let viewCalled = false;
+    let directStopCalled = false;
+    let joinedAId = 0;
+    const actorFlags: boolean[] = [];
+    let stepA = 0;
+    const resA = await runLeadTurn({
+      store, who: alex, session, thread, config: opusCfg, key: null,
+      message: "What is running?", clock,
+      view: () => { viewCalled = true; return { ok: true, body: {} }; },
+      directChatStop: () => { directStopCalled = true; return { ok: true, stopped: true, stopping: false }; },
+      onProgress: event => {
+        if (event.kind === "tool") actorFlags.push(machineActing());
+      },
+      subscriptionRunner: async () => {
+        stepA++;
+        if (stepA === 1) {
+          const q = queue.sendOrQueue({
+            approver: "alex", approverGeneration: alex.generation, session: session.id, ceilingDigest: alex.ceilingDigest,
+            thread: thread.id, text: "What are the latest commits?", requestId: REQ(70), context: null,
+          }, T0);
+          if (q.kind !== "queued") throw new Error("expected queued");
+          joinedAId = q.row.message;
+          return { ok: true, answer: { text: "", calls: [{ id: "q1", name: "list_tasks", args: {} }], tokensIn: 5, tokensOut: 5, reportedCostMicrousd: null } };
+        }
+        if (stepA === 2) {
+          return { ok: true, answer: { text: "", calls: [{ id: "q2", name: "find_tools", args: { query: "workbench view" } }], tokensIn: 5, tokensOut: 5, reportedCostMicrousd: null } };
+        }
+        if (stepA === 3) {
+          // On main after handoff, discover toolroll_view_read via find_tools.
+          return { ok: true, answer: { text: "", calls: [{ id: "m1", name: "find_tools", args: { query: "workbench view" } }], tokensIn: 5, tokensOut: 5, reportedCostMicrousd: null } };
+        }
+        if (stepA === 4) {
+          // Even once advertised on main, local-only workbench view MUST remain stripped!
+          return { ok: true, answer: { text: "", calls: [{ id: "m2", name: "toolroll_view_read", args: {} }], tokensIn: 5, tokensOut: 5, reportedCostMicrousd: null } };
+        }
+        return { ok: true, answer: { text: "View refused on main.", calls: [], tokensIn: 5, tokensOut: 5, reportedCostMicrousd: null } };
+      },
+    });
+    expect(resA).toMatchObject({ ok: true });
+    expect(queue.get(joinedAId)).toMatchObject({ status: "answered", turnId: (resA as { turn: number }).turn });
+    expect(viewCalled).toBe(false);
+    expect(directStopCalled).toBe(false);
+    // Step 1 ran before joining (false); steps 3 & 4 on main ran after joining under machine actor (true).
+    expect(actorFlags).toEqual([false, true, true]);
+
+    // Case B: if a joined iPhone is revoked right before quick-to-main handoff admits main, handoff fails closed.
+    const threadB = store.openLeadThread("alex", alex, T0, { kind: "project", key: REPO_A }).thread;
+    let stepB = 0;
+    let mainRan = false;
+    const resB = await runLeadTurn({
+      store, who: alex, session, thread: threadB, config: opusCfg, key: null,
+      message: "What is running?", clock,
+      revalidate: async () => {
+        // Revoke the phone during main's pre-admit revalidation right before main commits handoff.
+        if (stepB === 2) revokePairedDeviceRecord(store.handle, "dev-qh", T0, "removed");
+        return { ok: true };
+      },
+      subscriptionRunner: async () => {
+        stepB++;
+        if (stepB === 1) {
+          const queued = queue.queueFromPhone({
+            approver: "alex", approverGeneration: alex.generation, session: session.id, ceilingDigest: alex.ceilingDigest,
+            thread: threadB.id, text: "What are the latest GitHub commits?", requestId: REQ(71), context: { project: REPO_A },
+            origin: {
+              deviceId: "dev-qh", account: "alex", accountGeneration: alex.generation,
+              workspaceId: identity.id, recoveryGeneration: identity.recoveryGeneration,
+              idempotencyKey: "00000000-0000-4000-8000-000000000071", requestHash: "q".repeat(64),
+              session: session.id, thread: threadB.id, threadKey: `project:${REPO_A}`,
+            },
+          }, T0);
+          expect(queued.kind).toBe("queued");
+          return { ok: true, answer: { text: "", calls: [{ id: "q1", name: "list_tasks", args: {} }], tokensIn: 5, tokensOut: 5, reportedCostMicrousd: null } };
+        }
+        if (stepB === 2) {
+          return { ok: true, answer: { text: "", calls: [{ id: "q2", name: "find_tools", args: { query: "github" } }], tokensIn: 5, tokensOut: 5, reportedCostMicrousd: null } };
+        }
+        mainRan = true;
+        return { ok: true, answer: { text: "Should never run after phone revoke.", calls: [], tokensIn: 5, tokensOut: 5, reportedCostMicrousd: null } };
+      },
+    });
+    expect(resB).toMatchObject({ ok: false, failed: "revoked" });
+    expect(mainRan).toBe(false);
+  });
+
+  test("attack: Take Back on a shared turn cannot erase an earlier message's answer, proposals, or evidence", () => {
+    const alex = principalOf("alex", [REPO_A]);
+    const cred = subscriptionCredentialKey("claude-subscription");
+    const session = store.getLeadSession(store.mintLeadSession({
+      approver: "alex", approverGeneration: alex.generation, credentialKey: cred,
+      ceilingMicrousd: 10_000_000, ceilingDigest: alex.ceilingDigest, termsDigest: TERMS,
+    }, T0))!;
+    const thread = store.openLeadThread("alex", alex, T0).thread;
+
+    const opened = store.openLeadTurn({
+      approver: "alex", principal: alex, session: session.id, thread: thread.id, credentialKey: cred,
+      provider: "claude-subscription", reservedMicrousd: 0, dailyTurns: 50, weeklyCeilingMicrousd: 0, deadlineMs: 60_000,
+    }, T0);
+    if (!opened.ok) throw new Error("open");
+    const started = store.startLeadTurn(opened.id, T0);
+    if (!started.ok) throw new Error("start");
+
+    const msgA = store.appendLeadMessage({ thread: thread.id, turn: opened.id, role: "operator", text: "Original A" }, T0);
+    const msgB = store.appendLeadMessage({ thread: thread.id, turn: opened.id, role: "operator", text: "Joined B" }, T0);
+    store.draftLeadProposal({ thread: thread.id, turn: opened.id, kind: "hold", payload: { task: "t-a", reason: "Check" }, ceilingDigest: alex.ceilingDigest }, T0);
+    store.finalizeLeadTurn(opened.id, started.generation, {
+      state: "answered", settledMicrousd: 0, tokensIn: 10, tokensOut: 10,
+      message: { text: "Full answer for A and B", activity: "read 0 · proposed 1 · 1 step" },
+    }, T0);
+
+    const attack = takeBackLeadMessage(store, { approver: "alex", threadId: thread.id, messageId: msgB, now: new Date(T0.getTime() + 2_000) });
+    expect(attack.ok).toBe(false);
+    if (!attack.ok) expect(attack.status).toBe(409);
+    expect(store.listLeadMessages(thread.id, 10).map(m => m.id)).toContain(msgA);
+    expect(store.listLeadMessages(thread.id, 10).some(m => m.role === "assistant" && m.text === "Full answer for A and B")).toBe(true);
+    expect(store.listLeadProposals(thread.id)).toHaveLength(1);
+  });
+
+  test("attack: presentation-only Stop checkpoint cannot overwrite a fuller saved engine record, and split secret across full finished answer + joined message is dropped", () => {
+    const alex = principalOf("alex", [REPO_A]);
+    const cred = credentialKeyOf("anthropic-api", API_KEY);
+    const session = store.getLeadSession(store.mintLeadSession({
+      approver: "alex", approverGeneration: alex.generation, credentialKey: cred,
+      ceilingMicrousd: 10_000_000, ceilingDigest: alex.ceilingDigest, termsDigest: TERMS,
+    }, T0))!;
+    const thread = store.openLeadThread("alex", alex, T0).thread;
+
+    const opened = store.openLeadTurn({
+      approver: "alex", principal: alex, session: session.id, thread: thread.id, credentialKey: cred,
+      provider: "anthropic-api", reservedMicrousd: 0, dailyTurns: 50, weeklyCeilingMicrousd: 25_000_000, deadlineMs: 60_000,
+    }, T0);
+    if (!opened.ok) throw new Error("open");
+    const started = store.startLeadTurn(opened.id, T0);
+    if (!started.ok) throw new Error("start");
+
+    const fullerWork = {
+      v: 1 as const,
+      ms: 500,
+      parts: [
+        { kind: "say" as const, id: "s1", text: "A".repeat(2_806), answer: true as const },
+        { kind: "message" as const, id: "m2", message: 2, text: "Joined follow-up" },
+      ],
+    };
+    store.saveLeadTurnWork(opened.id, started.generation, JSON.stringify(fullerWork));
+
+    // A screen's incomplete presentation checkpoint (missing the finished answer) tries to overwrite on Stop.
+    const live = store.getLeadTurn(opened.id)!;
+    flushRunningTurnWorkForStop(store, live, T0, {
+      v: 1, ms: 600, parts: [{ kind: "message", id: "m2", message: 2, text: "Joined follow-up" }],
+    });
+    expect(store.failLiveLeadTurnsFor("alex", "stopped", T0, true, opened.id)).toBe(1);
+
+    const saved = readLeadWork(store.listLeadMessages(thread.id, 10).find(m => m.role === "assistant")?.work)!;
+    expect(saved.parts).toEqual(fullerWork.parts);
+
+    // Split secret across a full >2,000-char finished answer and a joined message is still dropped.
+    const log = createLeadWorkLog();
+    log.push({ kind: "step", turn: 1, step: 1 });
+    log.push({ kind: "text", turn: 1, step: 1, text: `${"P".repeat(2_400)} ghp_AAAAAAAAAAAAAAAAAA`, final: true, answer: true });
+    log.push({ kind: "message", turn: 1, message: 99, text: "AAAAAAAAAAAAAAAAAA" });
+    expect(log.saved(100).parts).toEqual([]);
+    expect(log.checkpoint(100).parts).toEqual([]);
   });
 });

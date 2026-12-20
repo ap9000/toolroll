@@ -598,8 +598,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       }) as typeof fetch,
     });
     expect(outcomeB).toMatchObject({ ok: false, failed: "superseded", message: LEAD_STOPPED_NOTICE });
-    // Already sent to the model -> counts as answered by turnB (never answered twice) and appears in saved work!
-    expect(queue.get(sentMsgId)).toMatchObject({ status: "answered", turnId: turnB, error: null });
+    // Already sent to the model but stopped before its answer came -> delivered with no answer (never answered, never auto-resent), and appears in saved work!
+    expect(queue.get(sentMsgId)).toMatchObject({ status: "failed", turnId: turnB, runner: null, error: LEAD_STOPPED_NOTICE });
     const stoppedB = store.listLeadMessages(thread.id, 10).find(m => m.turn === turnB && m.role === "assistant")!;
     expect(stoppedB.text).toBe(LEAD_STOPPED_NOTICE);
     expect(readLeadWork(stoppedB.work)!.parts.map(p => p.kind)).toEqual(["say", "work", "message"]);
@@ -659,7 +659,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     expect(store.sweepStaleLeadTurns(clock())).toBe(1);
     queue.reconcile(clock(), 60_000);
 
-    expect(queue.get(msgSent.message)).toMatchObject({ status: "answered", turnId: opened.id });
+    expect(queue.get(msgSent.message)).toMatchObject({ status: "failed", turnId: opened.id, runner: null, error: LEAD_FAILURE_COPY.crashed });
     expect(queue.get(msgPending.message)).toMatchObject({ status: "queued", turnId: null, runner: null });
     expect(store.handle.prepare("SELECT pending, turn FROM lead_message WHERE id = ?").get(msgPending.message)).toEqual({ pending: 1, turn: null });
   });
@@ -924,13 +924,13 @@ for await (const line of createInterface({ input: process.stdin })) {
     expect(kicked).toBeGreaterThanOrEqual(1);
     // Proposals dropped immediately; no pending card survives Stop.
     expect(store.listLeadProposals(thread.id)).toEqual([]);
-    // Queue row is answered, NEVER failed/not_sent!
-    expect(queue.get(sent.message)).toMatchObject({ status: "answered", error: null });
+    // Queue row records stopped delivery with no answer (NEVER falsely "answered" and NEVER "not_sent")!
+    expect(queue.get(sent.message)).toMatchObject({ status: "failed", turnId: activeTurnId, error: LEAD_STOPPED_NOTICE });
     const phoneRead = chat.chatRead(phone, { thread: { kind: "lead" } }) as {
       messages: { id: number; role: string; text: string; delivery?: { state: string; detail: string | null }; work?: { parts: { kind: string; text?: string }[] } }[];
     };
     const opRow = phoneRead.messages.find(m => m.id === sent.message)!;
-    expect(opRow.delivery).toEqual({ state: "answered", detail: null });
+    expect(opRow.delivery).toEqual({ state: "stopped", detail: LEAD_STOPPED_NOTICE });
     const stoppedRow = phoneRead.messages.find(m => m.role === "assistant")!;
     expect(stoppedRow.text).toBe(LEAD_STOPPED_NOTICE);
     expect(stoppedRow.work?.parts.map(p => p.kind)).toEqual(["say", "work", "say"]);

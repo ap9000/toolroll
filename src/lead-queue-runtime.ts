@@ -8,7 +8,7 @@
 import { AsyncResource } from "node:async_hooks";
 import { createHash, randomUUID } from "node:crypto";
 import { runLeadTurn, type LeadTurnInput, type LeadTurnOutcome } from "./lead.js";
-import { cancelFallenJoinedPhoneWork, livePersonalTurnFor, waitingDetailForRow, WILL_BE_READ_NEXT } from "./lead-join.js";
+import { cancelFallenJoinedPhoneWork, livePersonalTurnFor, onLeadQueueMessagesLeft, turnAnsweredMessage, waitingDetailForRow, WILL_BE_READ_NEXT } from "./lead-join.js";
 import { PersonalQueue, type LeadQueueClaim, type LeadQueueContext, type LeadQueueRow } from "./lead-queue.js";
 import type { LeadProgress } from "./lead-progress.js";
 import { verifyApproverStanding } from "./principal.js";
@@ -79,6 +79,21 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
   const runner = `personal:${process.pid}:${randomUUID()}`;
   /** A deferred message's admission stamp: it is not tried again until something that refused it changes. */
   const waiting = new Map<number, string>();
+  const unsubQueueLeave = onLeadQueueMessagesLeft(store, messages => {
+    for (const id of messages) waiting.delete(id);
+  });
+  const pruneWaiting = (): void => {
+    if (waiting.size === 0) return;
+    const ids = [...waiting.keys()];
+    const placeholders = ids.map(() => "?").join(",");
+    const stillQueued = new Set(
+      (store.handle.prepare(`SELECT message FROM lead_queue WHERE status = 'queued' AND message IN (${placeholders})`).all(...ids) as { message: unknown }[])
+        .map(row => Number(row.message)),
+    );
+    for (const id of ids) {
+      if (!stillQueued.has(id)) waiting.delete(id);
+    }
+  };
   let timer: ReturnType<typeof setInterval> | null = null, closed = false, passing = false;
   /** The server's own async context, captured at start (no request in it). A wake from inside a browser request runs
    * its pass from here, so no request's session facts (its actor, form token or Passwordless session) ever reach a
@@ -174,9 +189,11 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
         else queue.finish(claim, { status: "failed", error: `Not sent: ${outcome.message}` }, clock());
         return;
       }
-      // After admission: settled from the turn's record; a stopped turn's operator message was sent (never "Not sent").
-      const stoppedTurn = "turn" in outcome && store.getLeadTurn(outcome.turn)?.failureReason === "stopped";
-      if (stoppedTurn) { queue.finish(claim, { status: "answered", turnId: outcome.turn }, clock()); return; }
+      // After admission: settled from the turn's record; only a message that received a finished answer is "answered".
+      if ("turn" in outcome && turnAnsweredMessage(store, outcome.turn, claim.message)) {
+        queue.finish(claim, { status: "answered", turnId: outcome.turn }, clock());
+        return;
+      }
       queue.finish(claim, { status: "failed", error: outcome.message, ...("turn" in outcome ? { turnId: outcome.turn } : {}) }, clock());
     } catch {
       queue.finish(claim, { status: "uncertain", error: "Delivery could not be confirmed. Nothing was sent again." }, clock());
@@ -197,6 +214,7 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
         // Phone messages whose iPhone no longer stands end now, waiting or running (every road it lost standing by).
         cancelFallenPhoneWork(store, clock());
         cancelFallenJoinedPhoneWork(store, clock());
+        pruneWaiting();
       }, 25);
       for (;;) {
         if (writerRecentlyBusy(store)) break;
@@ -236,6 +254,8 @@ export function createPersonalQueueRuntime(options: PersonalQueueRuntimeOptions)
       // A pass that fails (a busy database) is tried again on the next beat: a rejection from a timer would end the process.
       detached.runInAsyncScope(() => { timer = setInterval(() => { void pass().catch(() => undefined); }, options.everyMs ?? 2_000); timer.unref(); });
     },
-    async close(): Promise<void> { closed = true; if (timer !== null) clearInterval(timer); timer = null; await Promise.allSettled(active); },
+    /** Current number of deferred message stamps held in memory (for diagnostics and tests). */
+    waitingSize: (): number => waiting.size,
+    async close(): Promise<void> { closed = true; unsubQueueLeave(); waiting.clear(); if (timer !== null) clearInterval(timer); timer = null; await Promise.allSettled(active); },
   };
 }
