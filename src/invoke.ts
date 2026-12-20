@@ -55,7 +55,7 @@ import { childDatabaseEnv, isolatedChildDatabase, removeChildDatabase as removeA
 import { checkoutResourceEnv, readVerifiedCheckoutResources, trustedCheckoutDbDir } from "./checkout-resources.js";
 import { RunSignInError, noToolsArgs, prepareRunTools, relayToolAddresses, type ToolContainment, type ToolLaunchArgs } from "./project-tools.js";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import type { Runner } from "./worktree.js";
 import { basename, dirname, join } from "node:path";
@@ -2556,6 +2556,28 @@ export function readKeychainSecret(service: string, keychain?: string): string |
   const read = spawnSync("/usr/bin/security", ["find-generic-password", "-s", service, "-w", ...keychain === undefined ? [] : [keychain]],
     { encoding: "utf8", timeout: 10_000, env: { PATH: "/usr/bin:/bin", HOME: homedir() }, stdio: ["ignore", "pipe", "ignore"] });
   return read.status === 0 && typeof read.stdout === "string" ? read.stdout.replace(/\n$/, "") : null;
+}
+
+/**
+ * Claude Code's current access token for a sandboxed launch that reaches neither the keychain nor the home folder (the
+ * Lead's web search): read here, outside the sandbox, from where Claude keeps it (the keychain on a Mac, its
+ * credentials file elsewhere). The launch gets no refresh token, so it can never renew the sign-in and lose it.
+ * Null when there is none, or when it has expired or is about to.
+ */
+export function claudeAccessToken(now: Date, options: { platform?: NodeJS.Platform; home?: string; read?: (service: string) => string | null } = {}): string | null {
+  const keychain = (options.platform ?? process.platform) === "darwin";
+  if (options.read === undefined && process.env["TOOLROLL_SECRET_STORE"] === "files") return null;
+  const entry = KEYCHAIN_SIGN_INS.find(one => one.env === "CLAUDE_CODE_OAUTH_TOKEN")!;
+  let secret: string | null = null;
+  try {
+    secret = keychain || options.read !== undefined ? (options.read ?? (service => readKeychainSecret(service)))(entry.service)
+      : readFileSync(join(options.home ?? homedir(), ".claude", ".credentials.json"), "utf8");
+    if (secret === null) return null;
+    const expires = (JSON.parse(secret) as { claudeAiOauth?: { expiresAt?: unknown } }).claudeAiOauth?.expiresAt;
+    if (typeof expires === "number" && expires <= now.getTime() + 90_000) return null;
+  } catch { return null; }
+  const token = entry.token(secret);
+  return token !== null && PLAIN_TOKEN.test(token) ? token : null;
 }
 
 /** GitHub and git-push credential env vars passed to builds in fast mode (owner decision 7). */
