@@ -67,9 +67,11 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
     const progressId = `${turnId}:${step}:${index}`;
     let label = leadToolLabel(call.name);
     let projectName: string | undefined;
+    let thing: { thing?: string } = {};
     if (advertised.has(call.name) && (call.name === "get_project_context" || call.name === "get_code_map")) {
       const repo = repoPathOf(who, call.args["repo"]);
       if (repo !== null && store.accountCanAccess(who.name, repo)) {
+        thing = { thing: `project ${who.repos.indexOf(repo)}` };
         const project = store.listProjects().find(one => one.path === repo)?.name;
         if (project && !/[\\/]/.test(project) && scanForSecrets(project).length === 0) {
           const name = projectLabelForLead(project, who.repos.indexOf(repo), view.names);
@@ -77,7 +79,7 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
         }
       }
     }
-    progress({ kind: "tool", turn: turnId, step, id: progressId, label, words: callWords(call.name, projectName) });
+    progress({ kind: "tool", turn: turnId, step, id: progressId, label, words: { ...callWords(call.name, projectName), ...thing } });
     // A registered tool this request did not advertise is refused before it is read or run (the only production
     // caller of executeLeadTool): the model learns the road (find_tools, then the next step) and the reply goes on.
     const toolContext = (): LeadToolContext => ({ ...turn.context, now: clock(), step, readDecisions, readResults });
@@ -171,7 +173,7 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
     }
     if (turn.watched) finished.push({ id: progressId, label, ...displayOutcome });
     progress({ kind: "tool-result", turn: turnId, step, id: progressId, label, outcome: displayOutcome,
-      ...(outcome.ok ? { words: answeredWords(call.name, outcome.body, projectName) } : {}) });
+      ...(outcome.ok ? { words: { ...answeredWords(call.name, outcome.body, projectName), ...thing } } : {}) });
     // A call refused because this request did not advertise it read nothing.
     if (READ_TOOLS.has(call.name) && advertised.has(call.name)) reads++;
     if ((call.name === "show_control" || call.name === "show_card") && outcome.ok) shownControl = true;
