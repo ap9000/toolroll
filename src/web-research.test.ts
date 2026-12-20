@@ -33,6 +33,7 @@ import {
   WEB_SEARCH_UNTRUSTED_NOTICE,
   WEB_SEARCHER_ORDER,
   type PublicHttpsTransport,
+  wrapUntrustedText,
 } from "./web-research.js";
 
 const T0 = new Date("2026-12-20T12:00:00Z");
@@ -119,6 +120,18 @@ describe("web-research validation and public page reading", () => {
     });
   });
 
+  test("a minified JSON answer is read one field per line, so one odd field doesn't black out the rest", () => {
+    const raw = JSON.stringify({ name: "vitest", version: "5.1.2", homepage: "https://vitest.dev", author: "Vitest team <team@vitest.dev>", bugs: { url: "https://github.com/vitest-dev/vitest/issues" } });
+    const { text } = extractReadableText(raw, "application/json");
+    expect(text.split("\n").length).toBeGreaterThan(3);
+    const wrapped = wrapUntrustedText(text);
+    expect(wrapped.text).toContain("5.1.2");
+    expect(wrapped.redacted).toBe(false);
+    const secret = JSON.stringify({ version: "1.0.0", token: `ghp_${"aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5"}` });
+    const checked = wrapUntrustedText(extractReadableText(secret, "application/json").text);
+    expect(checked.text).toContain("1.0.0");
+    expect(checked.text).not.toContain("ghp_");
+  });
   test("readWebPage converts HTML to fenced readable text, strips scripts, redacts secrets, and strips auth/cookie headers", async () => {
     const seenHeaders: Record<string, string>[] = [];
     const secret = `sk-ant-api03-${"X9y8".repeat(12)}`;

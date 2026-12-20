@@ -620,6 +620,11 @@ function decodeHtmlEntities(text: string): string {
 
 /** Turn HTML (or plain text / JSON / Markdown) into clean readable text and optional page title. */
 export function extractReadableText(rawText: string, mime: string): { title: string | null; text: string } {
+  // JSON one field per line: one line per field is checked for secrets, so a minified answer (npm's registry) isn't
+  // blacked out whole when the check reads across two of its fields.
+  if (mime === "application/json" || mime.endsWith("+json")) {
+    try { return { title: null, text: JSON.stringify(JSON.parse(rawText), null, 1) }; } catch { /* not JSON after all: read as text */ }
+  }
   if (mime === "text/html" || mime === "application/xhtml+xml") {
     const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(rawText);
     const title = titleMatch?.[1] === undefined
