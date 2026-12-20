@@ -8,7 +8,8 @@ import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { TextDecoder } from "node:util";
-import { directPlan, WEB_SEARCH_TOOL_LABEL, webSearchSummary, type DirectStep } from "./direct-progress.js";
+import { directPlan, sanitizeBackgroundDescription, WEB_SEARCH_TOOL_LABEL, webSearchSummary, type DirectStep } from "./direct-progress.js";
+import type { DirectChatTimelineItem } from "./direct-timeline.js";
 import { ACP_AGENTS, ACP_PROVIDER_IDS, isAcpProvider, type AcpProviderId } from "../acp-agents.js";
 import { plainAgentEnv } from "../agent-fence.js";
 import { resolveExecutable } from "../attest.js";
@@ -433,6 +434,7 @@ export type DirectChatTurnRow = {
   logPath: string; stderrPath: string; byteOffset: number; pid: number | null; startIdentity: string | null; pgid: number | null; bootId: string | null;
   status: DirectChatTurnStatus; stopRequestedAt: string | null; assistantText: string; errorText: string | null; createdAt: string; finishedAt: string | null;
   usage: DirectChatUsage | null; tools: DirectChatToolRow[]; artifacts: DirectChatArtifactRow[];
+  timeline?: DirectChatTimelineItem[];
 };
 export type DirectChatDiffSummary = { changedFiles: string[]; diffText: string; dirty: boolean; unread?: boolean };
 export type DirectChatThreadRow = {
@@ -442,11 +444,13 @@ export type DirectChatThreadRow = {
   providerSessionId: string | null; mainDirtyFiles: string[]; diffCache: DirectChatDiffSummary; usage: DirectChatUsage | null;
   isLegacy: boolean; archivedAt: string | null; createdAt: string; updatedAt: string;
 };
+export type DirectChatBackgroundTask = { id: string; type: string; description: string };
 export type DirectChatStreamEvent =
   | { kind: "session_id"; sessionId: string } | { kind: "message_start" } | { kind: "text_delta"; delta: string }
-  | { kind: "text_replace"; text: string } | { kind: "usage"; usage: Partial<DirectChatUsage>; cumulative?: boolean; sessionCost?: boolean }
+  | { kind: "text_replace"; text: string; fromResult?: true } | { kind: "usage"; usage: Partial<DirectChatUsage>; cumulative?: boolean; sessionCost?: boolean }
   | { kind: "tool"; id: string; name: string; detail: string; status: DirectChatToolStatus } | { kind: "tool_status"; id: string; status: DirectChatToolStatus; blocked?: boolean }
   | { kind: "plan"; steps: DirectStep[] } | { kind: "started" }
+  | { kind: "background_tasks"; tasks: DirectChatBackgroundTask[] }
   | { kind: "completed" } | { kind: "failed"; message: string };
 export type DirectChatNotification = { threadId: string; turnId: string | null; event: "turn" | "change" };
 
@@ -521,6 +525,20 @@ const objOrNull = (v: unknown): Record<string, unknown> | null => (v && typeof v
 function parseClaudeJson(json: Record<string, unknown>): DirectChatStreamEvent[] {
   const events: DirectChatStreamEvent[] = [], sid = nonEmptyStr(json["session_id"]), type = typeof json["type"] === "string" ? json["type"] : "", msg = objOrNull(json["message"]);
   if (sid) events.push({ kind: "session_id", sessionId: sid });
+  if (type === "system" && json["subtype"] === "background_tasks_changed") {
+    const rawTasks = Array.isArray(json["tasks"]) ? json["tasks"].slice(0, 32) : [];
+    const tasks: DirectChatBackgroundTask[] = [];
+    for (const raw of rawTasks) {
+      const t = objOrNull(raw);
+      if (!t) continue;
+      const id = sanitizeBackgroundDescription(typeof t["task_id"] === "string" ? t["task_id"] : typeof t["id"] === "string" ? t["id"] : "", 120);
+      const taskType = sanitizeBackgroundDescription(typeof t["task_type"] === "string" ? t["task_type"] : typeof t["type"] === "string" ? t["type"] : "", 60);
+      const description = sanitizeBackgroundDescription(typeof t["description"] === "string" ? t["description"] : "", 200);
+      tasks.push({ id, type: taskType, description });
+    }
+    events.push({ kind: "background_tasks", tasks });
+    return events;
+  }
   if (type === "stream_event" && json["parent_tool_use_id"] == null) {
     const inner = objOrNull(json["event"]), it = typeof inner?.["type"] === "string" ? inner["type"] : "";
     if (it === "message_start") events.push({ kind: "message_start" });
@@ -537,23 +555,33 @@ function parseClaudeJson(json: Record<string, unknown>): DirectChatStreamEvent[]
   }
   if (type === "assistant" && msg) {
     const textParts: string[] = [];
+    let textBeforeTool = false;
+    let sawTool = false;
+    const toolEvents: DirectChatStreamEvent[] = [];
     for (const rawBlock of Array.isArray(msg["content"]) ? msg["content"] : []) {
       const b = objOrNull(rawBlock); if (!b) continue;
-      if (b["type"] === "text" && nonEmptyStr(b["text"])) textParts.push(b["text"] as string);
+      if (b["type"] === "text" && nonEmptyStr(b["text"])) {
+        if (!sawTool) textBeforeTool = true;
+        textParts.push(b["text"] as string);
+      }
       if (b["type"] === "tool_use" && b["name"] === "TodoWrite" && json["parent_tool_use_id"] == null)
-        events.push({ kind: "plan", steps: directPlan(objOrNull(b["input"])?.["todos"]) });
+        toolEvents.push({ kind: "plan", steps: directPlan(objOrNull(b["input"])?.["todos"]) });
       if (b["type"] === "tool_use" || b["type"] === "server_tool_use") {
+        sawTool = true;
         const rawName = typeof b["name"] === "string" ? b["name"] : "Tool";
         const input = objOrNull(b["input"]);
         const search = isWebSearchToolName(rawName);
-        events.push({ kind: "tool", id: nonEmptyStr(b["id"]) ?? randomBytes(8).toString("hex"), name: search ? WEB_SEARCH_TOOL_LABEL : rawName, detail: search ? webSearchDetail(input?.["query"]) : summarizeToolInput(input), status: "running" });
+        toolEvents.push({ kind: "tool", id: nonEmptyStr(b["id"]) ?? randomBytes(8).toString("hex"), name: search ? WEB_SEARCH_TOOL_LABEL : rawName, detail: search ? webSearchDetail(input?.["query"]) : summarizeToolInput(input), status: "running" });
       }
       if (b["type"] === "web_search_tool_result") {
         const id = nonEmptyStr(b["tool_use_id"]);
-        if (id) events.push({ kind: "tool_status", id, status: objOrNull(b["content"])?.["type"] === "web_search_tool_result_error" ? "error" : "done" });
+        if (id) toolEvents.push({ kind: "tool_status", id, status: objOrNull(b["content"])?.["type"] === "web_search_tool_result_error" ? "error" : "done" });
       }
     }
-    if (textParts.length > 0) events.push({ kind: "text_replace", text: sanitizeDisplay(textParts.join("\n")) });
+    const textEv: DirectChatStreamEvent | null = textParts.length > 0 ? { kind: "text_replace", text: sanitizeDisplay(textParts.join("\n")) } : null;
+    if (textEv !== null && textBeforeTool) events.push(textEv);
+    events.push(...toolEvents);
+    if (textEv !== null && !textBeforeTool) events.push(textEv);
     const u = objOrNull(msg["usage"]);
     if (u) {
       const inputTokens = finiteNonNeg(u["input_tokens"]), cacheReadTokens = finiteNonNeg(u["cache_read_input_tokens"]), cacheCreationTokens = finiteNonNeg(u["cache_creation_input_tokens"]), outputTokens = finiteNonNeg(u["output_tokens"]);
@@ -585,7 +613,7 @@ function parseClaudeJson(json: Record<string, unknown>): DirectChatStreamEvent[]
     } else if (contextWindow !== null || costUsd !== null) events.push({ kind: "usage", usage: { ...(contextWindow !== null ? { contextWindow } : {}), ...(costUsd !== null ? { costUsd } : {}) }, cumulative: true });
     const resultText = typeof json["result"] === "string" ? json["result"] : "", denials = Array.isArray(json["permission_denials"]) ? json["permission_denials"] : [];
     if (json["is_error"] === true) events.push({ kind: "failed", message: resultText || "Claude returned an error." });
-    else if (resultText !== "") events.push({ kind: "text_replace", text: resultText }, { kind: "completed" });
+    else if (resultText !== "") events.push({ kind: "text_replace", text: resultText, fromResult: true }, { kind: "completed" });
     else if (denials.length > 0) events.push({ kind: "failed", message: `Blocked by permission policy (${denials.map(d => nonEmptyStr(objOrNull(d)?.["tool_name"]) ?? "tool").join(", ")}).` });
     else events.push({ kind: "completed" });
   }
@@ -648,7 +676,7 @@ function parseGeminiJson(json: Record<string, unknown>): DirectChatStreamEvent[]
     const rcid = nonEmptyStr(result["conversation_id"]); if (rcid) events.push({ kind: "session_id", sessionId: rcid });
     const status = (typeof result["status"] === "string" ? result["status"] : "").toUpperCase(), rawResponse = typeof result["response"] === "string" ? result["response"] : "", trimmed = rawResponse.trim();
     if (status === "SUCCESS" || status === "") {
-      if (trimmed !== "") events.push({ kind: "text_replace", text: rawResponse }, { kind: "completed" });
+      if (trimmed !== "") events.push({ kind: "text_replace", text: rawResponse, fromResult: true }, { kind: "completed" });
       else if (Array.isArray(result["denied_actions"]) && result["denied_actions"].length > 0) events.push({ kind: "failed", message: `Blocked by permission policy (${result["denied_actions"].map(d => { const o = objOrNull(d); return o ? String(o["display_name"] ?? o["action"] ?? "tool") : "tool"; }).join(", ")}).` });
       else events.push({ kind: "completed" });
     } else events.push({ kind: "failed", message: (typeof result["error"] === "string" ? result["error"] : null) ?? (trimmed !== "" ? rawResponse : null) ?? "Gemini run failed." });
@@ -718,7 +746,7 @@ function parsePiJson(line: string): DirectChatStreamEvent[] {
           events.push({ kind: "failed", message: ev.errorMessage ?? "Pi turn failed." });
         } else if (!ev.hasToolResults && ev.stopReason !== "toolUse") {
           if (ev.assistantText !== null && ev.assistantText !== "") {
-            events.push({ kind: "text_replace", text: ev.assistantText });
+            events.push({ kind: "text_replace", text: ev.assistantText, fromResult: true });
           }
           events.push({ kind: "completed" });
         }
@@ -745,12 +773,21 @@ function parsePiJson(line: string): DirectChatStreamEvent[] {
  * `--mcp-config`, Codex's `-c mcp_servers.<tool>`, and Pi's `--extension` (its tools file is named in the turn's env).
  * `fenced`: the turn runs inside Toolroll's OS fence (chat-turn.ts), so Codex's own sandbox is off, as a Mac build's is
  * (macOS can't run one sandbox inside another); unfenced, Codex keeps its workspace-write sandbox. */
-export function buildProviderCommand(input: { store?: Store; provider: DirectChatProvider; modelId: string; effort?: string | null; prompt: string; sessionId: string | null; toolArgv?: readonly string[]; fenced?: boolean }): string[] {
+export function buildProviderCommand(input: { store?: Store; provider: DirectChatProvider; modelId: string; effort?: string | null; prompt: string; sessionId: string | null; toolArgv?: readonly string[]; fenced?: boolean; stdinPrompt?: boolean }): string[] {
   const { provider, modelId, prompt, sessionId } = input, effort = normalizeDirectChatEffort(input.effort, provider), tools = input.toolArgv ?? [];
   // An ACP agent's turn is `toolroll internal acp-turn` from its checked launch (direct-host.ts), never a command built here.
   if (isAcpProvider(provider)) throw new Error(`${ACP_AGENTS[provider].name} chats through its checked ACP launch, not a command line.`);
   if (provider === "claude") {
-    return ["-p", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", "auto", ...(modelId ? ["--model", modelId] : []), ...(effort ? ["--effort", effort] : []), ...(sessionId ? ["--resume", sessionId] : []), ...tools, "--", prompt];
+    return [
+      "-p",
+      ...(input.stdinPrompt === true ? ["--input-format", "stream-json"] : []),
+      "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", "auto",
+      ...(modelId ? ["--model", modelId] : []),
+      ...(effort ? ["--effort", effort] : []),
+      ...(sessionId ? ["--resume", sessionId] : []),
+      ...tools,
+      ...(input.stdinPrompt === true ? [] : ["--", prompt]),
+    ];
   }
   // OpenRouter is Codex with the builders' own OpenRouter settings (provider.ts openRouterCodexArgs), before the tools so
   // their shell_environment_policy stays the last word, as in a build. Its key rides the environment, never this line.

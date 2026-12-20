@@ -1,9 +1,10 @@
 import { execFileSync } from "node:child_process";
 import { request as httpRequest, type IncomingHttpHeaders, type Server } from "node:http";
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { hostname, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
+import { directChatDetailSchema } from "../contracts/engine-api.js";
 import { createDemoSandbox } from "../demo.js";
 import type { CustodyIO, ProcessWitness, ProcRow, SignalResult } from "../agent-thread/custody.js";
 import { declareNewInstallSolo } from "../install-mode.js";
@@ -589,5 +590,125 @@ describe("Direct Chat HTTP + SSE routes", () => {
 
     const listAfter = JSON.parse((await world.send("/engine/direct-chats", "GET", { cookie: world.cookie })).body) as { threads: unknown[] };
     expect(listAfter.threads).toHaveLength(0);
+  });
+
+  test("item 3: handoff, switchModel, applyMainEdits, and repair wait for settling custody after answer finishes, but still refuse a truly running turn", async () => {
+    const world = await openDirectChatWorld();
+    worlds.push(world);
+
+    const created = await world.post("/engine/direct-chats", {
+      project: "payments-api",
+      prompt: "Answer then linger in custody",
+      provider: "claude",
+      model: "claude-sonnet-4-6",
+      request: "1".repeat(32),
+    });
+    expect(created.status).toBe(200);
+    const { threadId, turnId } = JSON.parse(created.body) as { threadId: string; turnId: string };
+
+    // While the turn is TRULY running (status = 'running'), handoff/applyMain/repair refuse immediately with 409, and switchModel queues.
+    const handoffRunning = await world.post(`/engine/direct-chats/${threadId}/handoff`, { toAgent: "codex", toModel: "gpt-5.4" });
+    expect(handoffRunning.status).toBe(409);
+    expect(JSON.parse(handoffRunning.body)).toMatchObject({ ok: false, error: expect.stringMatching(/Stop the running turn/i) });
+
+    const applyRunning = await world.post(`/engine/direct-chats/${threadId}/apply-main-edits`, {});
+    expect(applyRunning.status).toBe(409);
+
+    const repairRunning = await world.post(`/engine/direct-chats/${threadId}/repair`, {});
+    expect(repairRunning.status).toBe(409);
+
+    // Helper: put the turn into the post-answer settling window (status='completed', open direct_chat_custody, process exits after 2 table reads).
+    const enterSettlingWindow = (pid: number) => {
+      world.custody.add(pid, pid, `start-${pid}`);
+      world.store.handle.prepare("UPDATE direct_chat_turn SET status = 'completed', finished_at = ?, pid = ?, pgid = ?, start_identity = ? WHERE id = ?")
+        .run(T0.toISOString(), pid, pid, `start-${pid}`, turnId);
+      world.store.handle.prepare("DELETE FROM direct_chat_custody WHERE turn_id = ?").run(turnId);
+      world.store.handle.prepare("INSERT INTO direct_chat_custody (turn_id) VALUES (?)").run(turnId);
+      let reads = 0;
+      const baseTable = world.custody.table.bind(world.custody);
+      world.custody.table = () => {
+        reads += 1;
+        if (reads >= 2) world.custody.rows.delete(pid);
+        return baseTable();
+      };
+    };
+
+    // 1. handoff waits for custody to settle and succeeds (200).
+    enterSettlingWindow(8901);
+    const handoffOk = await world.post(`/engine/direct-chats/${threadId}/handoff`, { toAgent: "codex", toModel: "gpt-5.4", note: "Continue" });
+    expect(handoffOk.status).toBe(200);
+    expect(JSON.parse(handoffOk.body)).toMatchObject({ ok: true, fromAgent: "claude", toAgent: "codex", toModel: "gpt-5.4" });
+
+    // 2. switchModel waits for custody to settle and applies immediately (queued: false).
+    enterSettlingWindow(8902);
+    const modelOk = await world.post(`/engine/direct-chats/${threadId}/model`, { provider: "codex", model: "gpt-6-astra" });
+    expect(modelOk.status).toBe(200);
+    expect(JSON.parse(modelOk.body)).toMatchObject({ ok: true, queued: false, thread: { modelId: "gpt-6-astra" } });
+
+    // 3. apply-main-edits waits for custody to settle and succeeds.
+    writeFileSync(join(world.repo, "README.md"), "# Payments\nUpdated after answer\n");
+    enterSettlingWindow(8903);
+    const applyOk = await world.post(`/engine/direct-chats/${threadId}/apply-main-edits`, {});
+    expect(applyOk.status).toBe(200);
+    expect(JSON.parse(applyOk.body)).toMatchObject({ ok: true });
+
+    // 4. repair waits for custody to settle and succeeds.
+    enterSettlingWindow(8904);
+    const repairOk = await world.post(`/engine/direct-chats/${threadId}/repair`, {});
+    expect(repairOk.status).toBe(200);
+    expect(JSON.parse(repairOk.body)).toMatchObject({ ok: true });
+  });
+
+  test("items 6 & 7: GET /engine/direct-chats/:id returns timeline with intermediate words and rewritten clone paths matching contract", async () => {
+    const world = await openDirectChatWorld();
+    worlds.push(world);
+
+    const created = await world.post("/engine/direct-chats", {
+      project: "payments-api",
+      prompt: "Inspect README",
+      provider: "claude",
+      model: "claude-sonnet-4-6",
+      request: "2".repeat(32),
+    });
+    expect(created.status).toBe(200);
+    const { threadId, turnId } = JSON.parse(created.body) as { threadId: string; turnId: string };
+    const row = world.store.handle.prepare("SELECT log_path FROM direct_chat_turn WHERE id = ?").get(turnId) as { log_path: string };
+    const thRow = world.store.handle.prepare("SELECT clone_path FROM direct_chat_thread WHERE id = ?").get(threadId) as { clone_path: string };
+    const clonePath = thRow.clone_path;
+
+    // Append intermediate text -> tool -> final answer containing clone file:// link & bare path
+    // after spawnTurn's initial "Working on it." message (never rewind a live log behind the host's back).
+    appendFileSync(row.log_path, [
+      JSON.stringify({ type: "stream_event", parent_tool_use_id: null, event: { type: "message_start" } }),
+      JSON.stringify({ type: "stream_event", parent_tool_use_id: null, event: { type: "content_block_delta", delta: { type: "text_delta", text: `Reading ${clonePath}/README.md first.` } } }),
+      JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: `Reading ${clonePath}/README.md first.` }, { type: "tool_use", id: "toolu_http_1", name: "Read", input: { file_path: "README.md" } }] } }),
+      JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: "toolu_http_1", is_error: false, content: "RAW_TOOL_OUTPUT_HIDDEN" }] } }),
+      JSON.stringify({ type: "stream_event", parent_tool_use_id: null, event: { type: "message_start" } }),
+      JSON.stringify({ type: "stream_event", parent_tool_use_id: null, event: { type: "content_block_delta", delta: { type: "text_delta", text: `Updated [README](file://${clonePath}/README.md#L1) and kept /etc/hosts.` } } }),
+      JSON.stringify({ type: "result", is_error: false, result: `Updated [README](file://${clonePath}/README.md#L1) and kept /etc/hosts.` }),
+    ].join("\n") + "\n");
+    world.custody.rows.clear();
+
+    // Poll detail until the host's poll loop drains and settles.
+    let parsed: ReturnType<typeof directChatDetailSchema.parse> | null = null;
+    for (let i = 0; i < 40; i++) {
+      const res = await world.send(`/engine/direct-chats/${threadId}`, "GET", { cookie: world.cookie });
+      expect(res.status).toBe(200);
+      const body = directChatDetailSchema.parse(JSON.parse(res.body));
+      if (body.turns[0]?.status === "completed") {
+        parsed = body;
+        break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 50)); // guard: bound poll step while waiting for server host to settle exited turn
+    }
+    expect(parsed).not.toBeNull();
+    expect(parsed!.turns[0]?.assistantText).toBe("Updated [README](README.md#L1) and kept /etc/hosts.");
+    expect(parsed!.turns[0]?.timeline).toEqual([
+      { kind: "text", text: "Working on it." },
+      { kind: "text", text: "Reading README.md first." },
+      { kind: "tool", id: "toolu_http_1" },
+      { kind: "text", text: "Updated [README](README.md#L1) and kept /etc/hosts." },
+    ]);
+    expect(JSON.stringify(parsed!.turns[0]?.timeline)).not.toContain("RAW_TOOL_OUTPUT_HIDDEN");
   });
 });

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "abec0534ceef07c1c6b3e71040894d5296073b82495bd1302ee6b23191a54cfb";
+    "430585e22a4fd65b770a021955b761017c055d2081d68579989e40f596b2d0ca";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -1667,6 +1667,13 @@ pub struct DirectChatArtifact {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum DirectChatTimelineItem {
+    Text { text: String },
+    Tool { id: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DirectChatTurn {
     pub id: String,
@@ -1681,6 +1688,8 @@ pub struct DirectChatTurn {
     pub usage: Option<DirectChatUsage>,
     pub tools: Vec<DirectChatTool>,
     pub artifacts: Vec<DirectChatArtifact>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeline: Option<Vec<DirectChatTimelineItem>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

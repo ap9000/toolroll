@@ -196,7 +196,7 @@ describe("DirectChatHost, workspace isolation, artifacts & Direct Chat Ship", ()
     expect(env["CLAUDE_CONFIG_DIR"]).toBe("/home/someone/.claude-alt"); expect(env["GIT_TERMINAL_PROMPT"]).toBe("0");
     expect(directChatPostureOf("claude").summary).toBe("Runs commands without asking"); expect(directChatPostureOf("codex").sandboxed).toBe(true);
     const prompt = buildTurnPrompt({ userPrompt: "Do next", branch: "toolroll/chat-12345678", isFirstTurnForProvider: true, priorTurns: [{ userPrompt: "Hello", assistantText: "Hi there" }] });
-    expect(prompt).toContain("isolated local clone on branch toolroll/chat-12345678"); expect(prompt).toContain("do not run git commit or git push"); expect(prompt).toContain("Hello");
+    expect(prompt).toContain("isolated local clone on branch toolroll/chat-12345678"); expect(prompt).toContain("may commit on this branch"); expect(prompt).toContain("never push or open a pull request"); expect(prompt).toContain("Ship in Toolroll"); expect(prompt).toContain("Hello");
     expect(prompt).not.toContain("ended early");
     // A turn Toolroll cut (no Stop from the person) is named on the next turn; a person's own Stop is not.
     const cut = cutShortBy({ status: "failed", stopRequestedAt: null, errorText: "Claude made no progress for 30 minutes and was stopped." });

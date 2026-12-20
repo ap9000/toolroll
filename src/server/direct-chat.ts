@@ -25,7 +25,7 @@ import { handlersOf } from "./handler-registry.js";
 import { redirect, respond } from "./http.js";
 import { rereadBrowser } from "./live.js";
 import type { ServerRuntime } from "./runtime.js";
-import type { Who } from "./session.js";
+import { sessionWithinLifetime, type Who } from "./session.js";
 
 const THREAD_PATH = /^\/engine\/direct-chats\/([a-f0-9]{32})(?:\/(messages|stop|model|delete|attachments|apply-main-edits|repair|ship-preview|ship|ship-cancel|handoff))?$/;
 const DIRECT_CHAT_HANDOFF_PATH = /^\/(?:api|engine)\/direct-chats\/([a-f0-9]{32})\/handoff$/;
@@ -157,6 +157,52 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     return { who: gate.who, threadId, thread };
   }
 
+  /** Re-checks durable session/account/repo standing after an async wait or queued-follow-up dispatch (no live socket needed). */
+  function makeStillAllowed(ctx: HandlerContext, who: CookieWho, act: LocalOwnerAct, target: { threadId?: string; repo?: string }): () => boolean {
+    const hash = runtime.sessions.hashOf(who.session);
+    const fromHere = runtime.fromThisComputer(ctx.request);
+    const fastPrincipal = runtime.fastPrincipalOf(who, ctx.request);
+    return () => {
+      if (store.isDemo() || hash === null) return false;
+      const saved = store.webSession(hash);
+      const account = store.accountOf(who.name);
+      if (saved === null || !sessionWithinLifetime(saved, Date.now()) || saved.account !== who.name || saved.csrf !== who.session.csrf
+        || saved.authority !== who.authority || saved.localGeneration !== who.session.localGeneration
+        || account === null || account.revokedAt !== null || account.generation !== who.session.generation
+        || saved.generation !== account.generation || saved.role !== account.role || account.role !== "approver") return false;
+      const fastOk = fastOwnerMay("direct-chat", fastPrincipal, runtime.clock());
+      if (!fromHere && !(fastOk && who.authority === "full")) return false;
+      if (!fastOk && !liveInstallOwner(store, runtime.clock()).ok) return false;
+      if (who.authority === "local-owner") {
+        if (who.session.localGeneration === null || !localOwnerStandsNow(store, {
+          account: who.name, localGeneration: who.session.localGeneration, accountGeneration: who.session.generation,
+          transport: "browser", act, sessionHash: hash, request: null,
+        })) return false;
+      }
+      if (target.threadId !== undefined) {
+        const fresh = host.getThreadRecord(who.name, target.threadId);
+        return fresh !== null && canReachThread(who.name, fresh);
+      }
+      if (target.repo !== undefined) return rowVisible(liveCeiling(), target.repo) && store.accountCanAccess(who.name, target.repo);
+      return true;
+    };
+  }
+
+  async function mutateJsonThreadAfterCustodyWait(ctx: HandlerContext, act: LocalOwnerAct, runAction: (admitted: { who: CookieWho; threadId: string; thread: DirectChatThreadRow }) => { ok: true; said: string } | { ok: false; status: number; error: string; code?: string }): Promise<void> {
+    const first = admitJsonThread(ctx, act, "directChatMutated");
+    if (!first) return;
+    let admitted = first;
+    if (host.isOnlyCustodyOpen(first.threadId)) {
+      await host.waitForSettlingCustody(first.threadId);
+      const rechecked = admitJsonThread(ctx, act, "directChatMutated");
+      if (!rechecked) return;
+      admitted = rechecked;
+    }
+    const res = runAction(admitted);
+    if (!res.ok) { checked(ctx, res.status, "directChatMutated", { ok: false, error: res.error, ...(res.code ? { code: res.code } : {}) } satisfies DirectChatMutated); return; }
+    checked(ctx, 200, "directChatMutated", { ok: true, said: res.said } satisfies DirectChatMutated);
+  }
+
   function mutateJsonThread(ctx: HandlerContext, act: LocalOwnerAct, runAction: (admitted: { who: CookieWho; threadId: string; thread: DirectChatThreadRow }) => { ok: true; said: string } | { ok: false; status: number; error: string; code?: string }): void {
     const a = admitJsonThread(ctx, act, "directChatMutated");
     if (!a) return;
@@ -210,7 +256,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     return respond(ctx.response, 200, "application/json", JSON.stringify({
       version: ENGINE_API_VERSION, room: `direct-chat:${found.thread.id}`,
       thread: toSummary({ ...found.thread, running: found.running, lastStatus: found.turns.at(-1)?.status ?? null, changedFilesCount: found.diff.changedFiles.length }),
-      turns: found.turns.map(t => ({ id: t.id, seq: t.seq, userPrompt: t.userPrompt, switchedFromProvider: t.switchedFromProvider, status: t.status, assistantText: t.assistantText, errorText: t.errorText, createdAt: t.createdAt, finishedAt: t.finishedAt, usage: t.usage, tools: t.tools, artifacts: t.artifacts.map(toArtifactView) })),
+      turns: found.turns.map(t => ({ id: t.id, seq: t.seq, userPrompt: t.userPrompt, switchedFromProvider: t.switchedFromProvider, status: t.status, assistantText: t.assistantText, errorText: t.errorText, createdAt: t.createdAt, finishedAt: t.finishedAt, usage: t.usage, tools: t.tools, artifacts: t.artifacts.map(toArtifactView), ...(t.timeline !== undefined ? { timeline: t.timeline } : {}) })),
       attachments: found.attachments.map(toArtifactView),
       ships: listDirectChatShips(store, found.thread.id).map(toShipSummary),
       diff: { changedFiles: responseDiff.changedFiles, diffText: responseDiff.diffText, dirty: responseDiff.dirty, ...(responseDiff.unread === true ? { unread: true as const } : {}) },
@@ -228,7 +274,8 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     const repo = resolveAdmittedRepo(gate.who.name, ctx.posted.get("project") ?? "");
     if (repo === null) return checked(ctx, 404, "directChatStarted", { ok: false, error: "Choose a connected project first." } satisfies DirectChatStarted);
     const res = await host.createThread({ owner: gate.who.name, localGeneration: gate.who.authority === "local-owner" ? gate.who.session.localGeneration : null,
-      accountGeneration: gate.who.session.generation, requestId, repo, provider: providerRaw as DirectChatProvider, modelId: ctx.posted.get("model") ?? "", ...(effort !== "" ? { effort } : {}), prompt: ctx.posted.get("prompt") ?? "" });
+      accountGeneration: gate.who.session.generation, requestId, repo, provider: providerRaw as DirectChatProvider, modelId: ctx.posted.get("model") ?? "", ...(effort !== "" ? { effort } : {}), prompt: ctx.posted.get("prompt") ?? "",
+      stillAllowed: makeStillAllowed(ctx, gate.who, "direct-chat-start", { repo }) });
     if (!res.ok) return checked(ctx, res.status, "directChatStarted", { ok: false, error: res.error } satisfies DirectChatStarted);
     return checked(ctx, 200, "directChatStarted", { ok: true, threadId: res.thread.id, turnId: res.turn.id, room: `direct-chat:${res.thread.id}` } satisfies DirectChatStarted);
   }
@@ -240,6 +287,7 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     const expected = ctx.posted.getAll("expectedPredecessor");
     if (expected.length > 1) return checked(ctx, 400, "directChatStarted", { ok: false, error: "Check the latest reply before sending your message." } satisfies DirectChatStarted);
     const res = await host.sendMessage({ owner: a.who.name, threadId: a.threadId, requestId: ctx.posted.get("request") ?? "", prompt: ctx.posted.get("prompt") ?? "", queueIfRunning,
+      stillAllowed: makeStillAllowed(ctx, a.who, "direct-chat-send", { threadId: a.threadId }),
       ...(expected[0] === undefined ? {} : { expectedPredecessor: expected[0] }) });
     if (!res.ok) return checked(ctx, res.status, "directChatStarted", { ok: false, error: res.error } satisfies DirectChatStarted);
     if ("queued" in res && res.queued) {
@@ -263,11 +311,18 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
   }
 
   async function switchModel(ctx: HandlerContext): Promise<void> {
-    const a = admitJsonThread(ctx, "direct-chat-manage", "directChatMutated");
-    if (!a) return;
+    const first = admitJsonThread(ctx, "direct-chat-manage", "directChatMutated");
+    if (!first) return;
     const providerRaw = ctx.posted.get("provider") ?? "", effortParam = ctx.posted.has("effort") ? (ctx.posted.get("effort") ?? "") : undefined;
     if (!isDirectChatProvider(providerRaw)) {
-      return checked(ctx, 400, "directChatMutated", { ok: false, error: directChatChoiceWords(runtime.localAgents, providerRaw, chatFacts(a.thread.repo)) } satisfies DirectChatMutated);
+      return checked(ctx, 400, "directChatMutated", { ok: false, error: directChatChoiceWords(runtime.localAgents, providerRaw, chatFacts(first.thread.repo)) } satisfies DirectChatMutated);
+    }
+    let a = first;
+    if (host.isOnlyCustodyOpen(first.threadId)) {
+      await host.waitForSettlingCustody(first.threadId);
+      const rechecked = admitJsonThread(ctx, "direct-chat-manage", "directChatMutated");
+      if (!rechecked) return;
+      a = rechecked;
     }
     const res = host.switchModel({ owner: a.who.name, threadId: a.threadId, provider: providerRaw, modelId: ctx.posted.get("model") ?? "", ...(effortParam !== undefined ? { effort: effortParam } : {}) });
     if (!res.ok) return checked(ctx, res.status, "directChatMutated", { ok: false, error: res.error } satisfies DirectChatMutated);
@@ -289,16 +344,25 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
   }
 
   async function handoff(ctx: HandlerContext): Promise<void> {
-    const gate = admit(ctx, "direct-chat-manage");
+    let gate = admit(ctx, "direct-chat-manage");
     if (!gate.ok) return respond(ctx.response, gate.status, "application/json", JSON.stringify({ ok: false, error: gate.error }));
     const threadId = DIRECT_CHAT_HANDOFF_PATH.exec(ctx.url.pathname)?.[1] ?? "";
-    const thread = host.getThreadRecord(gate.who.name, threadId);
+    let thread = host.getThreadRecord(gate.who.name, threadId);
     if (thread === null || !canReachThread(gate.who.name, thread)) {
       return respond(ctx.response, 404, "application/json", JSON.stringify({ ok: false, error: "Chat thread not found." }));
     }
     const toAgentRaw = (ctx.posted.get("toAgent") ?? ctx.posted.get("provider") ?? "").trim().toLowerCase();
     if (!isDirectChatProvider(toAgentRaw)) {
       return respond(ctx.response, 400, "application/json", JSON.stringify({ ok: false, error: directChatChoiceWords(runtime.localAgents, toAgentRaw, chatFacts(thread.repo)) }));
+    }
+    if (host.isOnlyCustodyOpen(threadId)) {
+      await host.waitForSettlingCustody(threadId);
+      gate = admit(ctx, "direct-chat-manage");
+      if (!gate.ok) return respond(ctx.response, gate.status, "application/json", JSON.stringify({ ok: false, error: gate.error }));
+      thread = host.getThreadRecord(gate.who.name, threadId);
+      if (thread === null || !canReachThread(gate.who.name, thread)) {
+        return respond(ctx.response, 404, "application/json", JSON.stringify({ ok: false, error: "Chat thread not found." }));
+      }
     }
     const toModel = ctx.posted.get("toModel") ?? ctx.posted.get("model") ?? undefined;
     const effort = ctx.posted.has("effort") ? (ctx.posted.get("effort") ?? "") : undefined;
@@ -353,8 +417,8 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     return checked(ctx, 200, "directChatAttached", { ok: true, artifact: toArtifactView(saved.artifact), cloneRelativePath: saved.cloneRelativePath } satisfies DirectChatAttached);
   }
 
-  async function applyMain(ctx: HandlerContext): Promise<void> { mutateJsonThread(ctx, "direct-chat-manage", a => host.applyMainEdits(a.who.name, a.threadId)); }
-  async function repair(ctx: HandlerContext): Promise<void> { mutateJsonThread(ctx, "direct-chat-manage", a => host.repairCloneGit(a.who.name, a.threadId)); }
+  async function applyMain(ctx: HandlerContext): Promise<void> { await mutateJsonThreadAfterCustodyWait(ctx, "direct-chat-manage", a => host.applyMainEdits(a.who.name, a.threadId)); }
+  async function repair(ctx: HandlerContext): Promise<void> { await mutateJsonThreadAfterCustodyWait(ctx, "direct-chat-manage", a => host.repairCloneGit(a.who.name, a.threadId)); }
 
   async function shipPreview(ctx: HandlerContext): Promise<void> {
     const a = admitJsonThread(ctx, "read", "refusal");

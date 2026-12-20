@@ -268,6 +268,7 @@ const PATH_TYPE_NAMES = {
   "responses.directChatDetail.turns[].usage": { rust: "DirectChatUsage", swift: "DirectChatUsage" },
   "responses.directChatDetail.turns[].tools[]": { rust: "DirectChatTool", swift: "DirectChatTool" },
   "responses.directChatDetail.turns[].artifacts[]": { rust: "DirectChatArtifact", swift: "DirectChatArtifact" },
+  "responses.directChatDetail.turns[].timeline[]": { rust: "DirectChatTimelineItem", swift: "DirectChatTimelineItem", kind: "tagged_union", tag: "kind" },
   "responses.directChatDetail.attachments[]": { rust: "DirectChatArtifact", swift: "DirectChatArtifact" },
   "responses.directChatDetail.ships[]": { rust: "DirectChatShipSummary", swift: "DirectChatShipSummary" },
   "responses.directChatDetail.diff": { rust: "DirectChatDiff", swift: "DirectChatDiff" },
