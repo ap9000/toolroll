@@ -5137,6 +5137,25 @@ function readPrompt() {
   if (dash >= 0 && args[dash + 1] !== undefined) return args.slice(dash + 1).join(" ");
   const pIdx = args.indexOf("-p");
   if (pIdx >= 0 && args[pIdx + 1] && !args[pIdx + 1].startsWith("-")) return args[pIdx + 1];
+  // Live input (what Direct Chat sends): the message is the first user frame on stdin, which stays open until the answer.
+  if (args.includes("--input-format")) {
+    let seen = "";
+    const chunk = Buffer.alloc(65536);
+    for (;;) {
+      let read = 0;
+      try { read = fs.readSync(0, chunk, 0, chunk.length, null); } catch (error) { if (error.code === "EAGAIN") continue; return ""; }
+      if (read === 0) return "";
+      seen += chunk.toString("utf8", 0, read);
+      for (const line of seen.split("\\n").slice(0, -1)) {
+        try {
+          const frame = JSON.parse(line);
+          if (frame.type !== "user") continue;
+          const content = frame.message?.content;
+          return typeof content === "string" ? content : (content ?? []).map(block => block.text ?? "").join("");
+        } catch { /* not a frame */ }
+      }
+    }
+  }
   try { return fs.readFileSync(0, "utf8"); } catch { return ""; }
 }
 

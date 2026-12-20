@@ -285,6 +285,9 @@ export function roleOf(call, prompt) {
   if (DONE_FILE.test(prompt)) return "builder";
   if (/You are the automatic REVIEWER/.test(prompt)) return "reviewer";
   if (call.provider === "claude" && call.schema === null && call.format === "json" && call.tools === "") return "draft";
+  // A Direct Chat turn: the one Claude run in auto permission mode (providers.ts buildProviderCommand). Its message comes
+  // on live input, so Claude can report back from background work.
+  if (call.provider === "claude" && call.permission === "auto" && call.schema === null) return "chat";
   // A Claude session with live input that is no build (no handoff file): an interactive thread's turn.
   if (call.provider === "claude" && call.input === "stream-json" && call.schema === null) return "thread";
   // A Claude turn that streams its words with nothing to write but its reply: a Direct Chat message.
