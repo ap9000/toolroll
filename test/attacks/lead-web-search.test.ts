@@ -487,7 +487,7 @@ describe("attack: searcher trying to read a host file or bypass the proxy", () =
     expect(JSON.stringify(spec.fenceGrants)).not.toContain(claudeFile);
     expect(spec.fenceGrants.keychain).toBeUndefined();
     expect(spec.fenceGrants.readable).not.toContain(home);
-    expect(spec.fenceGrants.network?.loopback).toBe("proxy-only");
+    expect(spec.fenceGrants.network).toMatchObject({ loopback: "proxy-only" });
     // Direct fetch to a private address still blocked at fetchPublicHttps too.
     expect(fetchPublicHttps).toBeTypeOf("function");
   });

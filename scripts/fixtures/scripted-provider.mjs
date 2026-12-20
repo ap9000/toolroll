@@ -31,7 +31,7 @@
  *             stream can interleave say, tool, helper, status, silence and journey hold events before handoff.
  *   chat      { text }: a Direct Chat turn (`claude -p --output-format stream-json … -- <message>`, no schema, no
  *             handoff file: agent-thread/providers.ts buildProviderCommand) answers in those words.
- *   lead step { fail } fails that step alone; { streamMs } streams its structured answer as input_json_delta frames that far apart (Claude stream-json
+ *   lead step { hold } waits for the journey to write release-<hold>; { fail } fails that step alone; { streamMs } streams its structured answer as input_json_delta frames that far apart (Claude stream-json
  *             with --include-partial-messages, as the live chat preview reads it); 0 by default.
  *   any role  { delayMs } waits first; { mcp: [{ server, tool, arguments }] } calls tools of the MCP servers the run
  *             was given (--mcp-config); { fail: "why" } fails the turn the way the CLI does.
@@ -432,7 +432,7 @@ function reviewInvariantsFor(prompt, answer, findings) {
  * and the final message. Throws (a failed turn) when the answer can't be carried out.
  */
 async function perform(role, answer, context) {
-  const { prompt, call, cwd, step, signal } = context;
+  const { prompt, call, cwd, step, signal, dir } = context;
   if (answer.delayMs) await new Promise((done, fail) => {
     // An interrupt (live input) ends the wait: the turn stops before it does anything.
     if (signal?.aborted) { fail(new Error("interrupted")); return; }
@@ -447,6 +447,8 @@ async function perform(role, answer, context) {
     case "lead": {
       const steps = answer.steps ?? [{ text: answer.text ?? "", calls: answer.calls ?? [] }];
       const one = steps[Math.min(step, steps.length - 1)];
+      // A step can wait for its journey, so a page is seen between two steps of one answer.
+      if (step < steps.length && one.hold !== undefined) await waitRelease(dir, one.hold, signal);
       // A step may fail on its own (after earlier steps streamed their words), the way the CLI fails a turn.
       if (step < steps.length && one.fail !== undefined) throw new Error(String(one.fail));
       const calls = step >= steps.length ? [] : (one.calls ?? []).map((each, at) => ({ id: `call-${step + 1}-${at + 1}`, name: each.name, argumentsJson: JSON.stringify(each.arguments ?? {}) }));

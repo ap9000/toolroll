@@ -29,7 +29,7 @@ import {
   type WebSearchDeps,
 } from "./web-research.js";
 
-export const LEAD_WEB_TOOLS = ["search_web", "read_web_page", "read_github"] as const;
+const LEAD_WEB_TOOLS = ["search_web", "read_web_page", "read_github"] as const;
 export type LeadWebToolName = (typeof LEAD_WEB_TOOLS)[number];
 
 export function isLeadWebTool(name: string): name is LeadWebToolName {
@@ -54,7 +54,7 @@ export type LeadWebToolDeps = {
 };
 
 /** Structured tool result when "Search the web" is off: instructs the Lead to offer Settings → Lead via show_control. */
-export function webSearchOffBody() {
+function webSearchOffBody() {
   return {
     enabled: false as const,
     setting: "Search the web",
@@ -83,7 +83,7 @@ type SyncCheckResult =
     };
 
 /** Validate and secret-check input first, then check whether "Search the web" is currently on. */
-export function checkLeadWebToolSync(
+function checkLeadWebToolSync(
   store: Pick<Store, "handle">,
   name: LeadWebToolName,
   args: Record<string, unknown>,

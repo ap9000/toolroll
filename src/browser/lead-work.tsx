@@ -15,7 +15,7 @@ export function workTime(ms: number): string {
 }
 
 /** Allow only safe http(s) links without embedded credentials or control characters. */
-export function safeExternalUrl(raw: string): string | null {
+function safeExternalUrl(raw: string): string | null {
   const trimmed = raw.trim();
   if (trimmed === "" || /[\u0000-\u001f\u007f\s]/.test(trimmed)) return null;
   let parsed: URL;
@@ -69,7 +69,7 @@ function splitBareUrl(raw: string): { url: string; tail: string } {
 const WORK_LINK_PATTERN = /\[([^\]\n]{1,120})\]\(([^)\s]+)\)|(https?:\/\/[^\s<>"'`]+)/g;
 
 /** Work row text (search summaries and sources) rendered with safe external links opening in a new tab. */
-export function workPieces(text: string): ReactNode[] {
+function workPieces(text: string): ReactNode[] {
   const out: ReactNode[] = [];
   let at = 0;
   let key = 0;
@@ -95,7 +95,7 @@ export function workPieces(text: string): ReactNode[] {
 }
 
 /** Whether a work string contains at least one safe external source link. */
-export function hasWorkLink(text: string): boolean {
+function hasWorkLink(text: string): boolean {
   for (const match of text.matchAll(WORK_LINK_PATTERN)) {
     const raw = match[2] ?? (match[3] !== undefined ? splitBareUrl(match[3]).url : "");
     if (safeExternalUrl(raw) !== null) return true;

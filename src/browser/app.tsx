@@ -327,7 +327,7 @@ export function useWorkspace(initial: BrowserWorkspace) {
         return "refused";
       } else if (result.queued === true) {
         updateDraft(queuedDraft(state.current.draft, next.pending.request));
-        setNotice("Queued: it goes to the lead when it finishes.");
+        setNotice(""); // The waiting message itself says when it is read, or why it waits.
         void check();
         return "queued";
       } else {

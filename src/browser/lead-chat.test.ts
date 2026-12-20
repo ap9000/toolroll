@@ -547,7 +547,7 @@ test("Return while the lead works sends the message and never stops; empty Retur
   expect(posts).toEqual([]);
 
   // Typing and pressing Return sends to /chat and never calls /chat/mate/stop.
-  await type("Join this in");
+  type("Join this in");
   await act(async () => { box.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
   await settle();
   expect(posts.map(one => [one.url, one.body.get("message")])).toEqual([["/chat", "Join this in"]]);
@@ -615,7 +615,8 @@ test("New reply bar sits outside the scroll container only when off screen, and 
   await mount(initial);
   const thread = document.querySelector<HTMLElement>(".lc-thread")!;
   const box = thread.parentElement!;
-  let height = 400, total = 1600, top = 0;
+  const height = 400;
+  let total = 1600, top = 0;
   Object.defineProperties(box, {
     scrollHeight: { get: () => total }, clientHeight: { get: () => height },
     scrollTop: { get: () => top, set: (value: number) => { top = Math.max(0, Math.min(value, total - height)); } },
@@ -637,7 +638,7 @@ test("New reply bar sits outside the scroll container only when off screen, and 
 
   // Sending a message while scrolled up keeps scrollTop pinned at 700.
   answer = (_url, body) => new Response(JSON.stringify({ ok: true, queued: true, request: body.get("request") }), { status: 202, headers: { "content-type": "application/json" } });
-  await type("Follow up while reading");
+  type("Follow up while reading");
   await act(async () => { document.querySelector<HTMLFormElement>("form[data-workspace-composer]")!.requestSubmit(); });
   await settle();
   resize(thread, total += 120);

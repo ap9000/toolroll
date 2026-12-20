@@ -260,7 +260,7 @@ describe("the lead's turn", () => {
     // The work behind it keeps the lead's sentence, fixed words and the names of what it was allowed to read: no arguments,
     // no results, and none of it goes back to the model.
     const work = readLeadWork(messages[1]?.work)!;
-    expect(work.parts.map(part => part.kind === "say" ? part.text : part.calls.flatMap(one => Object.keys(one).filter(key => !["id", "label", "found", "state"].includes(key))))).toEqual(["Let me look.", []]);
+    expect(work.parts.map(part => part.kind !== "work" ? part.text : part.calls.flatMap(one => Object.keys(one).filter(key => !["id", "label", "found", "state"].includes(key))))).toEqual(["Let me look.", []]);
     expect(messages[1]!.work).not.toMatch(/in-1|list_tasks|get_task|recap|"repo"/);
     expect(JSON.stringify(historyFor(store, thread().id))).not.toContain("Let me look.");
     expect(script.bodies[1]).toContain("tool_result");

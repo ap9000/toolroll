@@ -1844,10 +1844,7 @@ await journey("lead", SCRIPTED, "Chat first open: Frame-1 bottom scroll, SSR pin
   }
 });
 
-await journey("lead", SCRIPTED, "Mid-answer messages join in place, stay ordered across reload, and Stop keeps the work (scripted work parts, desktop and phone, light and dark)", ["Turn the lead chat on (first-run setup, with your password)"], async () => {
-  // Scripted work parts stand in for the joining engine being built in parallel; once merged,
-  // remove the __emitScriptedTurn hook and SQLite work-part write below and let the live turn emit them directly.
-  const { openStore } = await import("../dist/store.js");
+await journey("lead", SCRIPTED, "Mid-answer messages join in place, stay ordered across reload, and Stop keeps the work (desktop and phone, light and dark)", ["Turn the lead chat on (first-run setup, with your password)"], async () => {
   const shotDir = process.env.TOOLROLL_WEBUI_SHOT_DIR || null;
   if (shotDir) mkdirSync(shotDir, { recursive: true });
   const saveShot = async (on, name) => {
@@ -1858,58 +1855,20 @@ await journey("lead", SCRIPTED, "Mid-answer messages join in place, stay ordered
   const firstPrompt = "What are the next key improvements we should focus on?";
   const secondPrompt = "Can you also search the latest GitHub commits for the web UI?";
   const thirdPrompt = "Audit the retry handler for timeout edge cases.";
-  const [holdFirst, holdStop] = script(
-    { role: "lead", when: [/What are the next key improvements/], hold: true, answer: { steps: [{ text: "I combined both requests: prioritized the checkout fix and reviewed the latest web UI commits.", calls: [] }] } },
-    { role: "lead", when: [/Audit the retry handler/], hold: true, answer: { steps: [{ text: "Completed full retry audit.", calls: [] }] } },
+  script(
+    { role: "lead", when: [/What are the next key improvements/], answer: { steps: [
+      { hold: "join-first", text: "I'll check the open tasks and recent release notes first.", calls: [{ name: "list_tasks", arguments: {} }] },
+      { hold: "join-second", text: "", calls: [{ name: "list_repos", arguments: {} }] },
+      { text: "I combined both requests: prioritized the checkout fix and reviewed the latest web UI commits.", calls: [] },
+    ] } },
+    { role: "lead", when: [/Audit the retry handler/], answer: { steps: [
+      { text: "Checking the retry handler and timeout bounds.", calls: [{ name: "list_tasks", arguments: {} }] },
+      { hold: "stop-turn", text: "Completed full retry audit.", calls: [] },
+    ] } },
   );
+  const release = name => writeFileSync(join(w.provider.dir, "release-" + name), "");
   const desk = await signIn("alex", { width: 1440, height: 900 }, "light");
   try {
-    // Tee the real /live fetch stream so real frames pass through untouched and this journey can inject scripted work parts.
-    await desk.addInitScript(() => {
-      const nativeFetch = window.fetch.bind(window);
-      const enc = new TextEncoder();
-      window.__liveControllers = [];
-      window.fetch = async (input, init) => {
-        const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
-        const response = await nativeFetch(input, init);
-        if (!url.includes("/live?") || !url.includes("room=chat") || !response.body) return response;
-        const reader = response.body.getReader();
-        let ctrl = null;
-        const stream = new ReadableStream({
-          start(controller) {
-            ctrl = controller;
-            window.__liveControllers.push(controller);
-            (async () => {
-              try {
-                while (true) {
-                  const { value, done } = await reader.read();
-                  if (done) { try { controller.close(); } catch {} break; }
-                  controller.enqueue(value);
-                }
-              } catch {
-                try { controller.close(); } catch {}
-              } finally {
-                window.__liveControllers = window.__liveControllers.filter(c => c !== controller);
-              }
-            })();
-          },
-          cancel() {
-            window.__liveControllers = window.__liveControllers.filter(c => c !== ctrl);
-            return reader.cancel();
-          },
-        });
-        return new Response(stream, { status: response.status, statusText: response.statusText, headers: response.headers });
-      };
-      window.__emitScriptedTurn = payload => {
-        const chunk = enc.encode(`event: turn\ndata: ${JSON.stringify(payload)}\n\n`);
-        let count = 0;
-        for (const c of [...window.__liveControllers]) {
-          try { c.enqueue(chunk); count++; } catch {}
-        }
-        return count;
-      };
-    });
-
     await watchHydration(desk);
     await desk.goto(`${base}/chat`);
     await untilHydrated(desk);
@@ -1955,53 +1914,8 @@ await journey("lead", SCRIPTED, "Mid-answer messages join in place, stay ordered
     }
     await saveShot(desk, "waiting-desktop-light");
 
-    // 3. Drive scripted live work parts so message #2 joins in place between work before and after (including search sources).
-    const joinedWork = {
-      v: 1,
-      ms: 18_400,
-      parts: [
-        { kind: "say", id: "s1", text: "I'll check the open tasks and recent release notes first." },
-        {
-          kind: "work",
-          id: "w1",
-          summary: "Searched the web for Node 24 and Toolroll web UI notes",
-          calls: [
-            {
-              id: "c1",
-              label: "Searched the web for Node 24 release notes",
-              found: "2 sources: [nodejs.org](https://nodejs.org/en/blog/release/v24.0.0), [github.com](https://github.com/nodejs/node/releases)",
-              state: "succeeded",
-            },
-          ],
-        },
-        { kind: "message", id: `m${msg2Id}`, message: msg2Id, text: secondPrompt },
-        {
-          kind: "work",
-          id: "w2",
-          summary: "Read commits in toolroll/toolroll",
-          calls: [
-            {
-              id: "c2",
-              label: "Read commits in toolroll/toolroll",
-              found: "https://github.com/ap9000/toolroll/commits/main",
-              state: "succeeded",
-            },
-          ],
-        },
-      ],
-    };
-    const emitted = await desk.evaluate(([turnId, parts]) => window.__emitScriptedTurn({
-      room: "chat",
-      turn: turnId,
-      startedAt: Date.now() - 14_000,
-      done: false,
-      ok: false,
-      steps: [],
-      status: "Reading commits in toolroll/toolroll",
-      text: "",
-      work: { v: 1, parts, now: "Reading commits in toolroll/toolroll" },
-    }), [firstTurnId, joinedWork.parts]);
-    if (emitted < 1) throw new Error("no active /live?room=chat EventSource to receive scripted work parts");
+    // 3. The first step ends: the same answer reads message #2 and goes on, the message between the work before and after it.
+    release("join-first");
     await waitFor(desk.locator(`[data-live-reply] [data-joined-message="${msg2Id}"]`), "joined message inside live reply", { timeoutMs: 10_000 });
     const liveJoinFacts = await desk.evaluate(id => {
       const live = document.querySelector("[data-live-reply]");
@@ -2012,83 +1926,46 @@ await journey("lead", SCRIPTED, "Mid-answer messages join in place, stay ordered
         waitingCount: document.querySelectorAll("[data-waiting-message]").length,
       };
     }, msg2Id);
-    if (liveJoinFacts.count !== 1 || liveJoinFacts.waitingCount !== 0 || JSON.stringify(liveJoinFacts.order) !== JSON.stringify(["lc-say", "w1", String(msg2Id), "w2", "live"])) {
+    if (liveJoinFacts.count !== 1 || liveJoinFacts.waitingCount !== 0 || JSON.stringify(liveJoinFacts.order) !== JSON.stringify(["lc-say", "w1", String(msg2Id), "live"])) {
       throw new Error(`live join order failed: ${JSON.stringify(liveJoinFacts)}`);
     }
 
-    // 4. Mark msg #2 settled into turn #1, let turn #1 finish, attach the scripted work parts to its saved message, and reload.
-    {
-      const store = openStore(w.db);
-      try {
-        store.handle.prepare("UPDATE lead_queue SET status = 'answered', turn_id = ?, revision = revision + 1, settled_at = ? WHERE message = ?")
-          .run(firstTurnId, new Date().toISOString(), msg2Id);
-      } finally { store.close(); }
-    }
-    writeFileSync(join(w.provider.dir, "release-" + holdFirst), "");
+    // 4. The answer finishes: one turn answered both messages, and a reload shows the same order.
+    release("join-second");
     await until("first turn to finish and save its answer", async () => {
       const row = rows(`SELECT state FROM mate_turn WHERE id = ${firstTurnId}`)[0];
       return row?.state === "answered" && rows(`SELECT id FROM lead_message WHERE turn = ${firstTurnId} AND role = 'assistant'`).length === 1;
     }, { timeoutMs: 30_000, everyMs: 250 });
     const savedReplyId = rows(`SELECT id FROM lead_message WHERE turn = ${firstTurnId} AND role = 'assistant' ORDER BY id DESC LIMIT 1`)[0].id;
-    {
-      const store = openStore(w.db);
-      try {
-        store.handle.prepare("UPDATE lead_message SET work = ? WHERE id = ?").run(JSON.stringify(joinedWork), savedReplyId);
-      } finally { store.close(); }
-    }
+    if (rows("SELECT COUNT(*) AS n FROM mate_turn WHERE id > " + firstTurnId)[0].n !== 0) throw new Error("the joined message was answered by a second turn");
     await watchHydration(desk);
     await desk.reload();
     await untilHydrated(desk);
     await waitFor(desk.locator(`[data-message-id="${savedReplyId}"] [data-joined-message="${msg2Id}"]`), "joined message after reload", { timeoutMs: 15_000 });
-    // Expand the search work row to verify safe external source links.
-    await desk.locator(`[data-message-id="${savedReplyId}"] [data-work-row="w1"] summary`).click();
     const reloadFacts = await desk.evaluate(([replyId, joinedId]) => {
       const reply = document.querySelector(`[data-message-id="${replyId}"]`);
       const order = [...reply.children].map(el => el.getAttribute("data-work-row") ?? el.getAttribute("data-joined-message") ?? el.className.split(" ")[0]);
-      const links = [...reply.querySelectorAll('[data-work-row="w1"] a')].map(a => ({
-        text: a.textContent,
-        href: a.getAttribute("href"),
-        target: a.getAttribute("target"),
-        rel: a.getAttribute("rel"),
-      }));
-      return { order, count: document.querySelectorAll(`[data-message-id="${joinedId}"]`).length, links };
+      return { order, count: document.querySelectorAll(`[data-message-id="${joinedId}"]`).length };
     }, [savedReplyId, msg2Id]);
     if (reloadFacts.count !== 1 || JSON.stringify(reloadFacts.order.slice(0, 5)) !== JSON.stringify(["lc-say", "w1", String(msg2Id), "w2", "lc-body"])) {
       throw new Error(`reload order failed: ${JSON.stringify(reloadFacts)}`);
     }
-    if (reloadFacts.links.length !== 2 || reloadFacts.links.some(l => l.target !== "_blank" || l.rel !== "noopener noreferrer" || !/^https:\/\//.test(l.href ?? ""))) {
-      throw new Error(`search source links check failed: ${JSON.stringify(reloadFacts.links)}`);
-    }
 
-    // 5. Start another turn, seed saved work on the running turn, click Stop, and verify work + quiet stopped text are kept.
+    // 5. Another answer: its first step ends, then Stop. What it had done stays, with quiet words for the stop.
     await box.fill(thirdPrompt);
     await waitFor(desk.locator('[data-workspace-composer] button[type="submit"].k-send:not(.k-stop):not([aria-disabled="true"])'), "Send ready for third prompt", { timeoutMs: 15_000 });
     await box.press("Enter");
     await until("third turn to be running", async () => rows("SELECT id FROM mate_turn WHERE state = 'running'").length === 1, { timeoutMs: 15_000 });
     const stopTurnId = rows("SELECT id FROM mate_turn WHERE state = 'running' ORDER BY id DESC LIMIT 1")[0].id;
-    const stopWork = {
-      v: 1,
-      ms: 9_200,
-      parts: [
-        { kind: "say", id: "ss1", text: "Checking the retry handler and timeout bounds." },
-        { kind: "work", id: "sw1", summary: "Read 2 files", calls: [{ id: "sc1", label: "Read src/retry.ts", state: "succeeded" }, { id: "sc2", label: "Read src/timeout.ts", state: "succeeded" }] },
-      ],
-    };
-    {
-      const store = openStore(w.db);
-      try {
-        store.handle.prepare("UPDATE mate_turn SET work = ? WHERE id = ?").run(JSON.stringify(stopWork), stopTurnId);
-      } finally { store.close(); }
-    }
+    await waitFor(desk.locator('[data-live-reply] .lc-say'), "the first step's words", { timeoutMs: 15_000 });
+    await until("the first step's work to be saved", async () => /"kind":"work"/.test(String(rows(`SELECT work FROM mate_turn WHERE id = ${stopTurnId}`)[0]?.work ?? "")), { timeoutMs: 15_000, everyMs: 200 });
     await desk.locator(".k-stop").click();
     await waitFor(desk.locator("[data-stopped-answer]"), "kept stopped answer in thread", { timeoutMs: 20_000 });
-    writeFileSync(join(w.provider.dir, "release-" + holdStop), "");
+    release("stop-turn");
     await watchHydration(desk);
     await desk.reload();
     await untilHydrated(desk);
     await waitFor(desk.locator("[data-stopped-answer]"), "kept stopped answer after reload", { timeoutMs: 15_000 });
-    // Re-open search work row so desktop & phone screenshots show search sources, joined message, and stopped kept work.
-    await desk.locator(`[data-message-id="${savedReplyId}"] [data-work-row="w1"] summary`).click();
     const stopFacts = await desk.evaluate(() => {
       const stopped = document.querySelector("[data-stopped-answer]");
       const card = stopped?.closest("article");
@@ -2096,13 +1973,13 @@ await journey("lead", SCRIPTED, "Mid-answer messages join in place, stay ordered
       return {
         notice: stopped?.textContent ?? "",
         quietClass: stopped?.className ?? "",
-        work: card?.querySelector('[data-work-row="sw1"] summary')?.textContent ?? "",
+        work: card?.querySelector('[data-work-row="w1"]')?.textContent ?? "",
         say: card?.querySelector(".lc-say")?.textContent ?? "",
         failedBanner: document.querySelector("[data-lead-failed]") !== null,
         falseNotSent: /Not sent/i.test(allText),
       };
     });
-    if (stopFacts.notice !== "You stopped this answer." || stopFacts.quietClass !== "lc-stopped" || stopFacts.work !== "Read 2 files" || !stopFacts.say.includes("retry handler") || stopFacts.failedBanner || stopFacts.falseNotSent) {
+    if (stopFacts.notice !== "You stopped this answer." || stopFacts.quietClass !== "lc-stopped" || stopFacts.work === "" || !stopFacts.say.includes("retry handler") || stopFacts.failedBanner || stopFacts.falseNotSent) {
       throw new Error(`stopped answer check failed: ${JSON.stringify(stopFacts)}`);
     }
 
@@ -2146,7 +2023,6 @@ await journey("lead", SCRIPTED, "Mid-answer messages join in place, stay ordered
       await phone.goto(`${base}/chat`);
       await untilHydrated(phone);
       await waitFor(phone.locator("[data-stopped-answer]"), "stopped answer on phone", { timeoutMs: 15_000 });
-      await phone.locator(`[data-message-id="${savedReplyId}"] [data-work-row="w1"] summary`).click();
       const phoneFacts = await phone.evaluate(() => ({
         overflow: document.scrollingElement.scrollWidth > innerWidth + 1,
         scrollerHeight: Math.round(document.querySelector(".lc-scroll-body").getBoundingClientRect().height),

@@ -20,7 +20,7 @@ import { fetchPublicHttps, wrapUntrustedText, type PublicHttpsTransport } from "
 export const GITHUB_PUBLIC_WHAT = ["commits", "releases", "pulls", "issues", "readme", "file", "search"] as const;
 export type GitHubPublicWhat = (typeof GITHUB_PUBLIC_WHAT)[number];
 
-export const GITHUB_PUBLIC_ORIGIN = "https://api.github.com";
+const GITHUB_PUBLIC_ORIGIN = "https://api.github.com";
 export const GITHUB_CACHE_TTL_MS = 60_000;
 const GITHUB_CACHE_MAX_ENTRIES = 64;
 const GITHUB_TIMEOUT_MS = 15_000;
@@ -240,7 +240,7 @@ function buildApiPath(input: ValidatedGitHubRead): string {
   }
 }
 
-export type GitHubPublicData = {
+type GitHubPublicData = {
   repo: string;
   what: GitHubPublicWhat;
   page: number;

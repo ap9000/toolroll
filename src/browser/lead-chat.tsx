@@ -51,7 +51,7 @@ export function queuedDeliveryWords(detail: string): string {
 }
 
 /** Delivery wording for a cancelled or failed queue row: say "Not sent" only when the server says so, without doubling it. */
-export function deliveryFailureWords(detail: string): { notSent: boolean; text: string } {
+function deliveryFailureWords(detail: string): { notSent: boolean; text: string } {
   const trimmed = detail.trim();
   if (trimmed === "") return { notSent: true, text: "Not sent." };
   const stripped = trimmed.replace(/^not sent(?:\s*[:·—-]\s*)?/i, "");
@@ -72,7 +72,7 @@ function isStoppedText(text: string): boolean {
 }
 
 /** Separate trailing "You stopped this answer." from a stopped answer's body blocks so it draws in quiet text. */
-export function splitStoppedNotice(blocks: readonly BrowserReplyBlock[], text: string): { blocks: BrowserReplyBlock[]; stopped: boolean } {
+function splitStoppedNotice(blocks: readonly BrowserReplyBlock[], text: string): { blocks: BrowserReplyBlock[]; stopped: boolean } {
   if (isStoppedText(text)) {
     return { blocks: blocks.filter(block => block.kind !== "paragraph"), stopped: true };
   }

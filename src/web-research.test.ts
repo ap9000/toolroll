@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
-import type { CommandResult, CommandRunner } from "./claude-print.js";
+import type { CommandRunner } from "./claude-print.js";
 import { LEAD_TOOL_RESULT_CAP_BYTES } from "./converse.js";
 import { claudeAccessToken } from "./invoke.js";
 import { ALL_CREDENTIAL_ENV } from "./provider.js";
@@ -67,6 +67,7 @@ function codexJsonOk(text: string, tokensIn = 80, tokensOut = 35): string {
   ].join("\n");
 }
 
+type CommandResult = Awaited<ReturnType<CommandRunner>>;
 function okResult(stdout: string, overrides: Partial<CommandResult> = {}): CommandResult {
   return {
     code: 0,
@@ -315,7 +316,7 @@ describe("isolated searchWeb searcher selection, flags, isolation, timeout, and 
     }
     expect(call.opts?.processGroup).toBe(true);
     expect(call.opts?.confinement).toBe("required");
-    expect(call.opts?.fenceGrants?.network?.loopback).toBe("proxy-only");
+    expect(call.opts?.fenceGrants?.network).toMatchObject({ loopback: "proxy-only" });
     expect(call.opts?.fence).toContain(fakeHome);
     expect(call.opts?.fence).toContain(join(dir, "my-repo"));
     expect(call.opts?.env?.["HTTPS_PROXY"]).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
@@ -498,7 +499,7 @@ describe("isolated searchWeb searcher selection, flags, isolation, timeout, and 
       store,
       { question: "Long research query", approver: "alex", now: T0 },
       {
-        runner: async () => okResult(partialStdout, { code: null, signal: "SIGTERM", timedOut: true }),
+        runner: async () => okResult(partialStdout, { code: 1, signal: "SIGTERM", timedOut: true }),
         locate: bin => (bin === "claude" ? "/bin/claude" : null),
         claudeToken: () => "test-access-token",
         home: fakeHome,

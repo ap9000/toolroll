@@ -459,7 +459,7 @@ export function isWebFetchToolName(name: unknown): boolean {
 }
 
 /** One plain-English phrase for a web search step, with its query when known. */
-export function formatWebSearchLabel(query?: string | null): string {
+function formatWebSearchLabel(query?: string | null): string {
   const clean = typeof query === "string" ? query.replace(/\s+/g, " ").trim() : "";
   return clean === "" ? "Searched the web" : `Searched the web for ${clean}`;
 }
@@ -488,7 +488,7 @@ export function acpWebSearchQuery(update: Record<string, unknown>): string | nul
     }
   }
   const title = typeof update["title"] === "string" ? update["title"].trim() : "";
-  const match = /^(?:search(?:ed|ing)?\s+the\s+web\s+for|web\s*search\s*[:\-]|(?:search_web|web_search|google_web_search)\s*[:\-])\s*(.+)$/i.exec(title);
+  const match = /^(?:search(?:ed|ing)?\s+the\s+web\s+for|web\s*search\s*[:-]|(?:search_web|web_search|google_web_search)\s*[:-])\s*(.+)$/i.exec(title);
   return match !== null && match[1]!.trim() !== "" ? match[1]!.trim() : null;
 }
 

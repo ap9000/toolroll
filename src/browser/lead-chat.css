@@ -160,7 +160,7 @@ a.lc-card-row:focus-visible { outline: 2px solid var(--so-ring); outline-offset:
 
 /* ---- the composer, docked at the bottom of the column ---- */
 .lc .so-composer-area { max-width: 760px; padding: var(--so-space-sm) var(--so-space-3xl) var(--so-space-lg); }
-.lc .so-composer-area form.lc-form[data-workspace-composer] { padding: 0; border: 0; box-shadow: none; }
+.lc .so-composer-area form.lc-form[data-workspace-composer] { padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; } /* The composer inside draws the one fill and its corners. */
 .lc .lc-connection { display: flex; align-items: center; justify-content: space-between; gap: var(--so-space-sm); min-height: 32px; margin: 0 var(--so-space-xs) 6px; font-size: 12.5px; line-height: 1.45; color: var(--so-muted); }
 .lc .lc-connection > span { min-width: 0; overflow-wrap: anywhere; }
 .lc .so-composer-area > .lc-said { margin: 0 var(--so-space-xs) 6px; padding: 0; }

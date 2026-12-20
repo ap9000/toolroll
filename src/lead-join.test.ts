@@ -13,7 +13,6 @@ import {
   leadFailureText,
   historyFor,
   runLeadTurn,
-  type LeadTurnInput,
 } from "./lead.js";
 import {
   STOPPED_HISTORY_CAP_BYTES,
@@ -51,7 +50,9 @@ const OR_KEY = "sk-or-test-key-0000000000000000";
 const TERMS = "a".repeat(64);
 const REQUEST_ID = (n: number) => n.toString(16).padStart(32, "0");
 
-const ANTHROPIC_CONFIG: ChatConfig = {
+/** A config as it is saved: its prices are always known. */
+type SavedConfig = ChatConfig & { priceInMicrousd: number; priceOutMicrousd: number };
+const ANTHROPIC_CONFIG: SavedConfig = {
   provider: "anthropic-api",
   model: "claude-sonnet-4-6",
   dailyTurns: 50,
@@ -62,7 +63,7 @@ const ANTHROPIC_CONFIG: ChatConfig = {
   updatedBy: "alex",
 };
 
-const OPENROUTER_CONFIG: ChatConfig = {
+const OPENROUTER_CONFIG: SavedConfig = {
   provider: "openrouter-api",
   model: "openai/gpt-4o-mini",
   dailyTurns: 50,
@@ -73,7 +74,7 @@ const OPENROUTER_CONFIG: ChatConfig = {
   updatedBy: "alex",
 };
 
-const SUB_CONFIG = (provider: "claude-subscription" | "codex-subscription" | "gemini-subscription"): ChatConfig => ({
+const SUB_CONFIG = (provider: "claude-subscription" | "codex-subscription" | "gemini-subscription"): SavedConfig => ({
   provider,
   model: "default",
   dailyTurns: 50,
@@ -824,10 +825,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     const outcome = await runLeadTurn({
       store, who: alex, session, thread, config: cfg, key: null,
       message: "Check what projects we have",
-      view: {
-        read: () => { viewCalled = true; return { ok: true, state: {} as never }; },
-        set: () => { viewCalled = true; return { ok: true, state: {} as never }; },
-      },
+      view: () => { viewCalled = true; return { ok: true, body: {} }; },
       subscriptionRunner, clock,
       onProgress: event => {
         if (event.kind === "tool" && event.step === 2) sawMachineActorOnStep2 = machineActing();

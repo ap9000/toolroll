@@ -120,7 +120,7 @@ export function livePersonalTurnFor(store: Store, approver: string): LeadTurn | 
 }
 
 /** Best available metadata for a live turn: in-memory registration when present, else reconstructed from SQLite. */
-export function runningTurnMetaOf(store: Store, turn: LeadTurn): RunningTurnJoinMeta {
+function runningTurnMetaOf(store: Store, turn: LeadTurn): RunningTurnJoinMeta {
   const live = runningTurns.get(turn.id);
   if (live !== undefined && live.generation === turn.generation) return live;
   const session = store.getLeadSession(turn.session);
@@ -164,7 +164,7 @@ export function runningTurnMetaOf(store: Store, turn: LeadTurn): RunningTurnJoin
 }
 
 /** Whether a message has any attached files or images in `chat_attachment`. */
-export function messageHasAttachments(store: Store, messageId: number): boolean {
+function messageHasAttachments(store: Store, messageId: number): boolean {
   return store.handle.prepare("SELECT 1 FROM chat_attachment WHERE message = ? AND state = 'attached' LIMIT 1").get(messageId) !== undefined;
 }
 
@@ -181,7 +181,7 @@ export type JoinCandidate = {
   hasAttachments?: boolean;
 };
 
-export type JoinEligibility =
+type JoinEligibility =
   | { joinable: true }
   | { joinable: false; reason: string; detail: string };
 
@@ -190,7 +190,7 @@ export type JoinEligibility =
  * Checks automatic updates, thread/person/session/ceiling match, files/images, and context (model, task, project,
  * result, mode, channel).
  */
-export function checkJoinEligibility(
+function checkJoinEligibility(
   store: Store,
   candidate: JoinCandidate,
   running: RunningTurnJoinMeta,

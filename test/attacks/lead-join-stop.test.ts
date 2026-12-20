@@ -24,7 +24,7 @@ const API_KEY = "sk-ant-attack-test-000000000000";
 const TERMS = "f".repeat(64);
 const REQ = (n: number) => n.toString(16).padStart(32, "0");
 
-const DIRECT_CFG: ChatConfig = {
+const DIRECT_CFG: ChatConfig & { priceInMicrousd: number; priceOutMicrousd: number } = {
   provider: "anthropic-api",
   model: "claude-sonnet-4-6",
   dailyTurns: 50,
@@ -35,7 +35,7 @@ const DIRECT_CFG: ChatConfig = {
   updatedBy: "alex",
 };
 
-const SUB_CFG: ChatConfig = {
+const SUB_CFG: ChatConfig & { priceInMicrousd: number; priceOutMicrousd: number } = {
   provider: "claude-subscription",
   model: "default",
   dailyTurns: 50,
@@ -197,10 +197,7 @@ describe("attack guards: joining waiting messages and Stop", () => {
     const outcome = await runLeadTurn({
       store, who: alex, session, thread, config: SUB_CFG, key: null,
       message: "Check appearance",
-      view: {
-        read: () => ({ ok: true, state: { theme: "light", compact: false } as never }),
-        set: () => { viewSetCalled = true; return { ok: true, state: { theme: "dark", compact: false } as never }; },
-      },
+      view: verb => { if (verb !== "read") viewSetCalled = true; return { ok: true, body: { theme: "light", compact: false } }; },
       directChatStop: () => { directChatStopCalled = true; return { ok: true, stopped: true, stopping: false }; },
       subscriptionRunner, clock,
       onProgress: event => {
@@ -264,7 +261,7 @@ describe("attack guards: joining waiting messages and Stop", () => {
 
     // Also prove mid-turn canAfford refusal when maxSteps > 1: step 1 consumes nearly the whole reservation
     // (via OpenRouter reported usage.cost), leaving too little headroom for a waiting message at the step 1 boundary.
-    const OR_CFG: ChatConfig = {
+    const OR_CFG: ChatConfig & { priceInMicrousd: number; priceOutMicrousd: number } = {
       provider: "openrouter-api",
       model: "openai/gpt-4o-mini",
       dailyTurns: 50,
