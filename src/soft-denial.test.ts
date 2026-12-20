@@ -61,8 +61,10 @@ describe("a refused tool is kept and named", () => {
   });
 
   test("Gemini's stderr refusal line counts; no refusal anywhere is null; other agents' stderr is not read", () => {
-    expect(softDenial("gemini", { deniedTools: [] }, 'Tool execution for "write_file" denied by policy.')).toContain('"write_file"');
-    expect(softDenial("gemini", {}, "Tool execution denied by policy.")).toContain("a tool it needed");
+    expect(softDenial("gemini", { deniedTools: [] }, 'Tool execution for "write_file" denied by policy.\n')).toContain('"write_file"');
+    expect(softDenial("gemini", {}, "Tool execution denied by policy.\n")).toContain("a tool it needed");
+    // The last line with no end may be the stderr cap cutting a longer sentence: never read.
+    expect(softDenial("gemini", {}, "Example: Tool execution denied by policy.")).toBeNull();
     expect(softDenial("gemini", { deniedTools: [] }, "warning: slow network")).toBeNull();
     expect(softDenial("codex", {}, 'Tool execution for "x" denied by policy.')).toBeNull();
   });

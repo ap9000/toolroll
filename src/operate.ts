@@ -20041,7 +20041,7 @@ export async function adoptStartupRunsForRepo(
           finalize(store, row.lease_id, {
             kind: "plan-failure", runId, taskId: row.task_id,
             failure: outcome.kind === "malformed" ? "malformed" : "failure",
-            message: outcome.message, now: args.clock(),
+            message: outcome.message, code: outcome.reason, now: args.clock(),
           });
         }
       } else if (row.role === "reviewer") {

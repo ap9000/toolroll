@@ -41,7 +41,13 @@ const MESSAGE_CAP = 64 * 1024;
 const TEXT_CAP = 2048;
 /** Refused tools kept per conversation, and each one's name: enough to say what was blocked. */
 const ACP_DENIED_CAP = 8;
-const DENIED_NAME_CAP = 1024;
+const DENIED_NAME_CAP = 60;
+/** What is kept of a refused call's title: its first word (the tool or program), never its arguments, which can carry
+ * credentials and are written to the run's events. A word that could hold one (":", "@", "=") is kept as unnamed. */
+function deniedProgram(title: string | null): string | null {
+  const word = (title ?? "").replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029\u200E\u200F\u202A-\u202E\u2066-\u2069"]+/g, " ").trim().split(/\s+/)[0] ?? "";
+  return word === "" || /[:@=]/.test(word) ? null : word.slice(0, DENIED_NAME_CAP);
+}
 const USAGE_CAP = 8 * 1024;
 const PROTOCOL_VERSION = 1;
 
@@ -500,8 +506,7 @@ export function createAcpConversation(options: AcpConversationOptions): AcpConve
   const keepDenied = (tool: string | null) => {
     if (deniedKept >= ACP_DENIED_CAP) return;
     deniedKept += 1;
-    // Kept long enough for the reader to see a credential whole (provider.ts deniedToolName cleans and shortens it).
-    keep({ type: "acp.denied", tool: tool === null ? null : bounded(tool, DENIED_NAME_CAP) });
+    keep({ type: "acp.denied", tool: deniedProgram(tool) });
   };
   const fail = (kind: AcpFailureKind, text: string): AcpReaction => {
     if (failure === null) {

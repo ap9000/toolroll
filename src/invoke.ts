@@ -34,7 +34,7 @@ import { chainCustodyProblem, closeWalkSignedOut, pinnedEntryOf } from "./fallba
 import { claudeSettingsSignIn, codexLoginBilling, livePlanLogin, PLAN_LOGIN_PROVABLE } from "./plan-login.js";
 import { liftAuthPause } from "./provider-auth.js";
 import { attestProvider, reportedVersion, type VersionProbe } from "./attest.js";
-import { resolveChildEnv, run as runCommand, runAcpSession, runClaudeStreamJsonl, runGeminiStreamJsonl, runOwnerTag, runStreamJsonl, streamsInput, type ExecResult } from "./exec.js";
+import { resolveChildEnv, STREAM_OVERFLOW_CODE, run as runCommand, runAcpSession, runClaudeStreamJsonl, runGeminiStreamJsonl, runOwnerTag, runStreamJsonl, streamsInput, type ExecResult } from "./exec.js";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { currentContainment } from "./containment.js";
@@ -575,6 +575,9 @@ export async function invokeAgent(
     const adoptDenied = softDenial(spec.provider, adoptEnvelope, adoptResult.stderr);
     if (adoptDenied !== null) {
       return { kind: "refused", reason: "tool-denied", providerVersion: adoptInv?.providerVersion ?? null, diagnostic: adoptDenied, finalMessage: adoptEnvelope.finalMessage };
+    }
+    if (spec.provider === "gemini" && adoptResult.code !== 0 && adoptEnvelope.structuralTerminal?.code === STREAM_OVERFLOW_CODE) {
+      return { kind: "refused", reason: "provider-protocol", providerVersion: adoptInv?.providerVersion ?? null, diagnostic: "the provider wrote an event too large to read", finalMessage: adoptEnvelope.finalMessage };
     }
     if (adoptResult.code === 0 && adoptEnvelope.structuralTerminal?.failed === true) {
       return { kind: "refused", reason: "provider-protocol", providerVersion: adoptInv?.providerVersion ?? null, diagnostic: "the provider reported a failed terminal despite exiting with code 0", finalMessage: adoptEnvelope.finalMessage };
@@ -1868,6 +1871,19 @@ export async function invokeAgent(
       reason: "tool-denied",
       providerVersion: attested === null ? null : attested.version,
       diagnostic: denied,
+      finalMessage: envelope.finalMessage,
+      ...(envelope.acp === undefined ? {} : { acp: { ...envelope.acp, ...(acpIsolation === null ? {} : { isolation: acpIsolation }) } }),
+    };
+  }
+
+  // A Gemini event too large to read (exec.ts overflow) may have been a refused tool. Exit 0 is refused just below;
+  // on any other exit the turn is unreadable too, so a repair road never takes its handoff.
+  if (spec.provider === "gemini" && result.code !== 0 && envelope.structuralTerminal?.code === STREAM_OVERFLOW_CODE) {
+    return {
+      kind: "refused",
+      reason: "provider-protocol",
+      providerVersion: attested === null ? null : attested.version,
+      diagnostic: "the provider wrote an event too large to read",
       finalMessage: envelope.finalMessage,
       ...(envelope.acp === undefined ? {} : { acp: { ...envelope.acp, ...(acpIsolation === null ? {} : { isolation: acpIsolation }) } }),
     };

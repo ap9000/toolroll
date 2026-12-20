@@ -1358,10 +1358,12 @@ function claudeOverflowLine(line: BoundedJsonlLine): string {
   });
 }
 
+/** The status of the line that stands for an event too large to read (invoke.ts refuses the turn on any exit). */
+export const STREAM_OVERFLOW_CODE = "standing-orders-stream-event-overflow";
 function geminiOverflowLine(line: BoundedJsonlLine): string {
   return JSON.stringify({
     type: "result",
-    status: "standing-orders-stream-event-overflow",
+    status: STREAM_OVERFLOW_CODE,
     error: { message: overflowReceiptText("gemini", line) },
   });
 }

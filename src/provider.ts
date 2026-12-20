@@ -1136,7 +1136,8 @@ function deniedToolName(raw: string): string {
 export function softDenial(provider: string, envelope: Pick<ParsedEnvelope, "deniedTools">, stderr: string): string | null {
   const tools = [...(envelope.deniedTools ?? [])];
   // The Gemini runner already reads its stderr line by line; this covers a runner that hands back stderr whole.
-  if (provider === "gemini") for (const line of stderr.split("\n")) { const tool = geminiStderrDenial(line); if (tool !== null) tools.push(tool); }
+  // An unfinished last line (the cap may have cut it) is never read: only whole lines count.
+  if (provider === "gemini") for (const line of stderr.split("\n").slice(0, -1)) { const tool = geminiStderrDenial(line); if (tool !== null) tools.push(tool); }
   if (tools.length === 0) return null;
   const named = [...new Set(tools.filter(tool => tool !== "a tool").map(deniedToolName))].filter(tool => tool !== "a tool").slice(0, 4);
   const what = named.length === 0 ? "a tool it needed" : named.map(tool => `"${tool}"`).join(", ");

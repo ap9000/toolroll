@@ -237,6 +237,10 @@ describe("what the plane answers the agent", () => {
     conversation.receive(ask(6, [{ optionId: "no", kind: "reject_once", name: "No" }]));
     expect(acpParse(conversation.retained()).denied).toEqual(["rm"]);
     expect(adapterFor("opencode").parse(conversation.retained()).deniedTools).toEqual(["rm"]);
+    // Only a title's first word is kept: arguments that may carry credentials never reach the run's events.
+    conversation.receive(JSON.stringify({ jsonrpc: "2.0", id: 7, method: "session/request_permission", params: { sessionId: sid, toolCall: { toolCallId: "t2", title: "curl -u alice:demo-pass https://x", kind: "execute" }, options: [{ optionId: "no", kind: "reject_once", name: "No" }] } }));
+    expect(conversation.retained()).not.toContain("demo-pass");
+    expect(acpParse(conversation.retained()).denied).toEqual(["rm", "curl"]);
   });
 
   test("a permission request is granted once — never always — and refused when only refusal is offered", () => {

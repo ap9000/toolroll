@@ -812,7 +812,7 @@ describe("the attested gateway (Phase 3): gemini refusals are values", () => {
     });
     expect(structural).toMatchObject({ kind: "refused", reason: "tool-denied", diagnostic: expect.stringContaining('"run_shell_command"') });
     const fromStderr = await invokeAgent(store, geminiRun("g-d2"), GEMINI, ASK, {
-      runner: async () => ({ ...OK, stdout: [JSON.stringify({ type: "init", session_id: "s-d2", model: "m" }), success].join("\n"), stderr: 'Tool execution for "write_file" denied by policy.' }),
+      runner: async () => ({ ...OK, stdout: [JSON.stringify({ type: "init", session_id: "s-d2", model: "m" }), success].join("\n"), stderr: 'Tool execution for "write_file" denied by policy.\n' }),
     });
     expect(fromStderr).toMatchObject({ kind: "refused", reason: "tool-denied", diagnostic: expect.stringContaining('"write_file"') });
     // Exiting 1 instead changes nothing: the blocked tool is still what ended it.
@@ -820,6 +820,11 @@ describe("the attested gateway (Phase 3): gemini refusals are values", () => {
       runner: async () => ({ ...OK, code: 1, stdout: [JSON.stringify({ type: "init", session_id: "s-d3", model: "m" }), JSON.stringify({ type: "toolroll.denied", tools: ["run_shell_command"] })].join("\n") }),
     });
     expect(exitedOne).toMatchObject({ kind: "refused", reason: "tool-denied" });
+    // An event too large to read (it may have been a refusal) on exit 1 is refused too: no repair takes its handoff.
+    const unread = await invokeAgent(store, geminiRun("g-d4"), GEMINI, ASK, {
+      runner: async () => ({ ...OK, code: 1, stdout: [JSON.stringify({ type: "init", session_id: "s-d4", model: "m" }), JSON.stringify({ type: "result", status: "standing-orders-stream-event-overflow", error: { message: "too large" } })].join("\n") }),
+    });
+    expect(unread).toMatchObject({ kind: "refused", reason: "provider-protocol" });
   });
 
   test("out of range: refused as a VALUE, version stamped, provider_started_at honestly NULL", async () => {
