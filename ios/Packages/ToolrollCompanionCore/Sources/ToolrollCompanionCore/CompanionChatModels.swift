@@ -1,4 +1,5 @@
 import Foundation
+import ToolrollShared
 
 // MARK: - Threads
 
@@ -409,6 +410,65 @@ public struct ChatAsk: Codable, Equatable, Sendable {
     }
 }
 
+// MARK: - The work behind an answer
+
+/// The rows behind a lead answer, worded and grouped on the Mac (src/lead-work-read.ts): saved with a message, or so far
+/// for the running turn. Anything unreadable is no work at all, and the message draws as it does without it.
+public struct ChatWork: Codable, Equatable, Sendable {
+    /// How long the answer took; only a saved one knows.
+    public let ms: Double?
+    public let parts: [LeadWorkPart]
+    /// A routine update: this one line stands for the message, whose words open under it.
+    public let fold: String?
+    /// The live row's words; nil while the answer itself is being written, and once it is done.
+    public let now: String?
+
+    public init(ms: Double? = nil, parts: [LeadWorkPart] = [], fold: String? = nil, now: String? = nil) {
+        self.ms = ms
+        self.parts = parts
+        self.fold = fold
+        self.now = now
+    }
+
+    private enum CodingKeys: String, CodingKey { case v, ms, parts, fold, now }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        guard try c.decode(Int.self, forKey: .v) == 1 else {
+            throw DecodingError.dataCorruptedError(forKey: .v, in: c, debugDescription: "A newer format.")
+        }
+        ms = try c.decodeIfPresent(Double.self, forKey: .ms)
+        parts = try c.decode([Lenient<LeadWorkPart>].self, forKey: .parts).compactMap(\.value).filter { $0.rowID != nil }
+        fold = (try? c.decodeIfPresent(String.self, forKey: .fold)).flatMap { $0.isEmpty ? nil : $0 }
+        now = try? c.decodeIfPresent(String.self, forKey: .now)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(1, forKey: .v)
+        try c.encodeIfPresent(ms, forKey: .ms)
+        try c.encode(parts, forKey: .parts)
+        try c.encodeIfPresent(fold, forKey: .fold)
+        try c.encodeIfPresent(now, forKey: .now)
+    }
+
+    /// "14s", "2m 5s": how long an answer took, or has taken so far.
+    public static func time(seconds: Double) -> String {
+        let whole = seconds.isFinite ? Int(min(max(0, seconds), 1e9)) : 0
+        return whole < 60 ? "\(whole)s" : "\(whole / 60)m \(whole % 60)s"
+    }
+}
+
+extension LeadWorkPart {
+    /// The part's id, the same while it runs and once saved; nil for a kind this build doesn't know, which is skipped.
+    public var rowID: String? {
+        switch self {
+        case .say(let id, _), .work(let id, _, _): return id
+        case .other: return nil
+        }
+    }
+}
+
 public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
     public let updateTitle: String?
     public let earlierUpdate: Bool?
@@ -440,10 +500,12 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
     /// The person's attachments (an operator message) or the lead's result images (an assistant message).
     public let attachments: [PhoneChatAttachment]
     public let ask: ChatAsk?
+    public let work: ChatWork?
 
-    public init(id: Int, role: ChatRole, text: String, truncated: Bool = false, createdAt: String, activity: String? = nil,
+    public init(id: Int, role: ChatRole, text: String, truncated: Bool = false, createdAt: String, activity: String? = nil, work: ChatWork? = nil,
                 automatic: Bool? = nil, updateTitle: String? = nil, earlierUpdate: Bool? = nil, details: [String]? = nil, key: String? = nil, delivery: ChatDelivery? = nil, cards: [PhoneChatCard] = [], attachments: [PhoneChatAttachment] = [], ask: ChatAsk? = nil) {
         self.ask = ask
+        self.work = work
         self.id = id
         self.role = role
         self.text = text
@@ -460,7 +522,7 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
         self.attachments = attachments
     }
 
-    private enum CodingKeys: String, CodingKey { case id, role, text, truncated, createdAt, activity, automatic, updateTitle, earlierUpdate, details, key, delivery, cards, attachments, ask }
+    private enum CodingKeys: String, CodingKey { case id, role, text, truncated, createdAt, activity, automatic, updateTitle, earlierUpdate, details, key, delivery, cards, attachments, ask, work }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -477,6 +539,7 @@ public struct PhoneChatMessage: Codable, Equatable, Sendable, Identifiable {
         key = try? c.decodeIfPresent(String.self, forKey: .key)
         delivery = try? c.decodeIfPresent(ChatDelivery.self, forKey: .delivery)
         ask = try? c.decodeIfPresent(ChatAsk.self, forKey: .ask)
+        work = (try? c.decodeIfPresent(ChatWork.self, forKey: .work)).flatMap { $0.ms == nil ? nil : $0 }
         // A card this build can't read is dropped, never fatal for the message.
         cards = ((try? c.decodeIfPresent([Lenient<PhoneChatCard>].self, forKey: .cards)) ?? nil)?.compactMap(\.value) ?? []
         attachments = ((try? c.decodeIfPresent([Lenient<PhoneChatAttachment>].self, forKey: .attachments)) ?? nil)?.compactMap(\.value) ?? []
@@ -702,9 +765,12 @@ public struct ChatTurnSnapshot: Codable, Equatable, Sendable {
     public let done: Bool
     public let ok: Bool
     public let truncated: Bool
+    /// The rows so far, and when the turn began (epoch ms). An older Mac sends neither.
+    public let work: ChatWork?
+    public let startedAt: Double?
 
     public init(thread: String, turn: Int, seq: Int, phase: String, status: String = "", text: String = "",
-                stepStartedAt: Double? = nil, automatic: Bool? = nil, steps: [ChatStep] = [], done: Bool = false, ok: Bool = false, truncated: Bool = false) {
+                work: ChatWork? = nil, startedAt: Double? = nil, stepStartedAt: Double? = nil, automatic: Bool? = nil, steps: [ChatStep] = [], done: Bool = false, ok: Bool = false, truncated: Bool = false) {
         self.thread = thread
         self.turn = turn
         self.stepStartedAt = stepStartedAt
@@ -717,9 +783,11 @@ public struct ChatTurnSnapshot: Codable, Equatable, Sendable {
         self.done = done
         self.ok = ok
         self.truncated = truncated
+        self.work = work
+        self.startedAt = startedAt
     }
 
-    private enum CodingKeys: String, CodingKey { case thread, turn, seq, phase, status, text, stepStartedAt, automatic, steps, done, ok, truncated }
+    private enum CodingKeys: String, CodingKey { case thread, turn, seq, phase, status, text, stepStartedAt, automatic, steps, done, ok, truncated, work, startedAt }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -735,6 +803,15 @@ public struct ChatTurnSnapshot: Codable, Equatable, Sendable {
         done = (try? c.decodeIfPresent(Bool.self, forKey: .done)) ?? false
         ok = (try? c.decodeIfPresent(Bool.self, forKey: .ok)) ?? false
         truncated = (try? c.decodeIfPresent(Bool.self, forKey: .truncated)) ?? false
+        work = try? c.decodeIfPresent(ChatWork.self, forKey: .work)
+        startedAt = try? c.decodeIfPresent(Double.self, forKey: .startedAt)
+    }
+
+    /// The rows as drawn. Words being written travel once, as the record's own `text`: the last sentence then comes empty.
+    public var workParts: [LeadWorkPart] {
+        guard let work else { return [] }
+        guard work.now == nil, case .say(let id, "")? = work.parts.last else { return work.parts }
+        return work.parts.dropLast() + (text.isEmpty ? [] : [.say(id: id, text: text)])
     }
 
     /// Tool rows across steps, newest last.
@@ -1109,7 +1186,8 @@ public struct ChatWatchFreshness: Sendable {
     public mutating func needsRecovery(busy: Bool, live: ChatTurnSnapshot?, now: ContinuousClock.Instant) -> Bool {
         guard busy || live != nil else { self = Self(); return false }
         if since == nil || last?.turn != live?.turn || last?.text != live?.text || last?.steps != live?.steps
-            || last?.stepStartedAt != live?.stepStartedAt || last?.status != live?.status || last?.done != live?.done {
+            || last?.stepStartedAt != live?.stepStartedAt || last?.status != live?.status || last?.done != live?.done
+            || last?.work != live?.work {
             last = live
             since = now
             recovered = false

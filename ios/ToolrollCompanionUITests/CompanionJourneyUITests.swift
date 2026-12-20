@@ -352,9 +352,11 @@ final class CompanionJourneyUITests: JourneyCase {
         let label = { (text: String) in self.app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch }
         XCTAssertTrue(label("is replying").waitForExistence(timeout: 5))
         shot("40-slow-thinking")
-        XCTAssertTrue(label("×2").waitForExistence(timeout: 25), "two reads of one project are one row")
+        let read = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Read a project")).firstMatch
+        XCTAssertTrue(read.waitForExistence(timeout: 25), "two reads of one project are one project, on one line")
         shot("41-slow-steps")
-        XCTAssertTrue(label("Reading the task: Tidy the footer links").waitForExistence(timeout: 15))
+        XCTAssertTrue(label("“Tidy the footer links”").waitForExistence(timeout: 15), "the step names its task")
+        XCTAssertEqual(app.descendants(matching: .any).matching(identifier: "lead.live").count, 1, "one live row while it works")
         XCTAssertTrue(label("Take your time and check the footer.").exists)
         shot("42-slow-task")
         // Leave the app in the middle of the reply and come back.

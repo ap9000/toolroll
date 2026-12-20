@@ -1,4 +1,5 @@
 import Foundation
+import ToolrollShared
 
 /// The built-in demo's lead: a sample conversation, and a scripted reply that streams in word by word after a send.
 /// Zero network; one book per process.
@@ -6,7 +7,8 @@ actor DemoChatBook {
     static let shared = DemoChatBook()
 
     private var threads: [String: [PhoneChatMessage]] = [:]
-    private var replies: [String: (turn: Int, text: String, asked: Int)] = [:]
+    /// The answers still to write, oldest first: the first one runs, the others wait for it.
+    private var replies: [String: [(turn: Int, text: String, asked: Int, startedAt: Double)]] = [:]
     private var keys: [String: Int] = [:]
     private var nextId = 100
     private var nextTurn = 1
@@ -85,31 +87,63 @@ actor DemoChatBook {
         let id = nextId
         nextId += 1
         keys[idempotencyKey] = id
+        let delivery = replies[key] == nil ? ChatDelivery(state: .saved)
+            : ChatDelivery(state: .waiting, detail: "Waiting for this answer to finish")
         list.append(PhoneChatMessage(id: id, role: .operatorRole, text: trimmed, createdAt: Self.now(), key: idempotencyKey,
-                                     delivery: ChatDelivery(state: .saved), attachments: attached.filter { $0.kind != "page" }))
+                                     delivery: delivery, attachments: attached.filter { $0.kind != "page" }))
         threads[key] = list
-        replies[key] = (nextTurn, Self.reply(to: trimmed, thread: thread, attachments: attached.filter { $0.kind != "page" }), id)
+        replies[key, default: []].append((nextTurn, Self.reply(to: trimmed, thread: thread, attachments: attached.filter { $0.kind != "page" }),
+                                          id, Date().timeIntervalSince1970 * 1000))
         nextTurn += 1
-        return ChatSendResult(message: id, key: idempotencyKey, delivery: ChatDelivery(state: .saved))
+        return ChatSendResult(message: id, key: idempotencyKey, delivery: delivery)
     }
 
     /// The reply waiting to stream on this thread, if any.
-    func pendingReply(_ key: String) -> (turn: Int, text: String)? {
-        replies[key].map { ($0.turn, $0.text) }
+    func pendingReply(_ key: String) -> (turn: Int, text: String, startedAt: Double)? {
+        replies[key]?.first.map { ($0.turn, $0.text, $0.startedAt) }
     }
 
-    /// The scripted reply finished: it joins the conversation and the asking message reads as answered.
+    /// The scripted reply finished: it joins the conversation, the asking message reads as answered, and the next one
+    /// waiting starts.
     func finishReply(_ key: String) {
-        guard let reply = replies.removeValue(forKey: key) else { return }
+        guard var queue = replies[key], let reply = queue.first else { return }
+        let now = Date().timeIntervalSince1970 * 1000
+        queue.removeFirst()
+        if !queue.isEmpty { queue[0].startedAt = now }
+        replies[key] = queue.isEmpty ? nil : queue
         var list = messages(for: key)
         list = list.map { message in
-            guard message.id == reply.asked else { return message }
-            return PhoneChatMessage(id: message.id, role: message.role, text: message.text, createdAt: message.createdAt,
-                                    key: message.key, delivery: ChatDelivery(state: .answered), attachments: message.attachments)
+            guard message.id == reply.asked || message.id == queue.first?.asked else { return message }
+            return PhoneChatMessage(id: message.id, role: message.role, text: message.text, createdAt: message.createdAt, key: message.key,
+                                    delivery: ChatDelivery(state: message.id == reply.asked ? .answered : .saved), attachments: message.attachments)
         }
-        list.append(PhoneChatMessage(id: nextId, role: .assistant, text: reply.text, createdAt: Self.now(), activity: "Read 2 tasks"))
+        list.append(PhoneChatMessage(id: nextId, role: .assistant, text: reply.text, createdAt: Self.now(),
+                                     work: ChatWork(ms: now - reply.startedAt, parts: Self.workScript(reply.turn).last ?? [])))
         nextId += 1
         threads[key] = list
+    }
+
+    #if DEBUG
+    /// `--lead-long-answer`, for screenshots and journeys: slower steps, and one that doesn't work.
+    static let longAnswer = ProcessInfo.processInfo.arguments.contains("--lead-long-answer")
+    #else
+    static let longAnswer = false
+    #endif
+
+    /// The rows of a scripted answer after each of its steps, as the Mac would word them.
+    static func workScript(_ turn: Int) -> [[LeadWorkPart]] {
+        let said = LeadWorkPart.say(id: "s1", text: "I'll check what's open against what has shipped since.")
+        let read = LeadWorkPart.work(id: "w1", summary: "Read 2 tasks", calls: [
+            LeadWorkCall(id: "\(turn):1:0", label: "Read “Make the refresh cookie strict”", found: "plan waiting", state: "succeeded"),
+            LeadWorkCall(id: "\(turn):1:1", label: "Read “Fix flaky checkout test”", found: "ready to check", state: "succeeded"),
+        ])
+        let next = LeadWorkPart.say(id: "s2", text: "Both are current. Next I'm catching up on what changed since.")
+        var checks = [LeadWorkCall(id: "\(turn):2:0", label: "Caught up on what changed", state: "succeeded")]
+        if longAnswer {
+            checks.append(LeadWorkCall(id: "\(turn):2:1", label: "Had trouble reading a task", state: "failed",
+                                       reason: "That task isn't available in your projects."))
+        }
+        return [[], [said], [said, read, next], [said, read, next, .work(id: "w2", summary: "Caught up on what changed", calls: checks)]]
     }
 
     private static func title(of task: String) -> String {
@@ -211,6 +245,14 @@ actor DemoChatBook {
                 id: 2, role: .assistant,
                 text: "Two things need you:\n\n- **Make the refresh cookie strict** has a plan waiting for your approval.\n- **Fix flaky checkout test** is ready for review.\n\nI drafted a follow-up task for the retry budget:",
                 createdAt: later, activity: "Read 4 tasks",
+                work: ChatWork(ms: 14_200, parts: [
+                    .say(id: "s1", text: "I'll look at what finished overnight and what's waiting."),
+                    .work(id: "w1", summary: "Read 2 tasks, checked the queue", calls: [
+                        LeadWorkCall(id: "seed-1:0", label: "Read “Make the refresh cookie strict”", found: "plan waiting", state: "succeeded"),
+                        LeadWorkCall(id: "seed-1:1", label: "Read “Fix flaky checkout test”", found: "ready to check", state: "succeeded"),
+                        LeadWorkCall(id: "seed-1:2", label: "Checked the queue", found: "1 running", state: "succeeded"),
+                    ]),
+                ]),
                 cards: [
                     PhoneChatCard(id: 10, kind: "action", label: "Approve work: Make the refresh cookie strict", state: "pending",
                                   lines: ["Set SameSite=Strict and Secure on the refresh cookie, and rotate it on every refresh.",
@@ -227,12 +269,19 @@ actor DemoChatBook {
                 id: 4, role: .assistant,
                 text: "**Show live output for a running build** is still running attempt #812. I can stop it, and resume it later from its saved work:",
                 createdAt: later, activity: "Read 1 task",
+                work: ChatWork(ms: 4_100, parts: [
+                    .work(id: "w1", summary: "Read “Show live output for a running build”", calls: [
+                        LeadWorkCall(id: "seed-2:0", label: "Read “Show live output for a running build”", state: "succeeded"),
+                    ]),
+                ]),
                 cards: [
                     PhoneChatCard(id: 11, kind: "task_action", label: "Stop task", state: "pending",
                                   lines: ["Show live output for a running build", "Stops when the agent confirms. Its work is kept, and other tasks keep running."],
                                   task: "t-live-watch", canConfirm: true, actionLabel: "Stop task"),
                 ]
             ),
+            PhoneChatMessage(id: 5, role: .assistant, text: "**Tidy the footer links** finished. Its checks passed, and nothing else was waiting on it.",
+                             createdAt: later, work: ChatWork(ms: 0, fold: "“Tidy the footer links” finished"), automatic: true),
         ]
     }
 }
@@ -302,25 +351,29 @@ extension DemoCompanionSource {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(200))
                 guard let reply = await DemoChatBook.shared.pendingReply(key) else { continue }
-                let tools = [ChatTool(label: "Reading your tasks", state: "succeeded")]
-                seq += 1
-                continuation.yield(.turn(ChatTurnSnapshot(thread: key, turn: reply.turn, seq: seq, phase: "working",
-                                                          status: "Thinking…", steps: [ChatStep(tools: tools)])))
-                try? await Task.sleep(for: .milliseconds(700))
+                let script = DemoChatBook.workScript(reply.turn)
+                func turn(_ phase: String, text: String = "", parts: [LeadWorkPart], now: String?, done: Bool = false) -> ChatWatchRecord {
+                    seq += 1
+                    return .turn(ChatTurnSnapshot(thread: key, turn: reply.turn, seq: seq, phase: phase, text: text,
+                                                  work: ChatWork(parts: parts, now: now), startedAt: reply.startedAt, done: done, ok: done))
+                }
+                for (parts, now) in zip(script, ["Thinking", "Reading 2 tasks", "Catching up on what changed"]) {
+                    continuation.yield(turn("working", parts: parts, now: now))
+                    // Under the five seconds without news after which the conversation opens a new watch.
+                    try? await Task.sleep(for: .milliseconds(DemoChatBook.longAnswer ? 4_500 : 1_400))
+                }
+                let work = script.last ?? []
                 let words = reply.text.split(separator: " ", omittingEmptySubsequences: false)
                 var shown = 0
                 while shown < words.count, !Task.isCancelled {
                     shown = min(words.count, shown + 3)
-                    seq += 1
-                    continuation.yield(.turn(ChatTurnSnapshot(thread: key, turn: reply.turn, seq: seq, phase: "writing",
-                                                              status: "Writing…", text: words.prefix(shown).joined(separator: " "),
-                                                              steps: [ChatStep(tools: tools)])))
+                    // The words travel once, as the record's own text.
+                    continuation.yield(turn("writing", text: words.prefix(shown).joined(separator: " "), parts: work + [.say(id: "s3", text: "")], now: nil))
                     try? await Task.sleep(for: .milliseconds(90))
                 }
+                guard !Task.isCancelled else { break }
                 await DemoChatBook.shared.finishReply(key)
-                seq += 1
-                continuation.yield(.turn(ChatTurnSnapshot(thread: key, turn: reply.turn, seq: seq, phase: "closed",
-                                                          text: reply.text, steps: [ChatStep(tools: tools)], done: true, ok: true)))
+                continuation.yield(turn("closed", parts: work + [.say(id: "s3", text: reply.text)], now: nil, done: true))
                 seq += 1
                 continuation.yield(.changed(thread: key, seq: seq))
             }

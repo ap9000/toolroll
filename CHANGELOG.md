@@ -6,6 +6,17 @@ tooling) go on the GitHub release, not here. Entries before 0.9.104 use the olde
 
 ## Unreleased
 
+## 0.9.207 — 2026-12-19
+
+The new Lead chat reaches your iPhone.
+
+### Changed
+- On iPhone, the Lead's answers read as plain text, with one live row that names what it's reading and for how long.
+  Finished work folds into one sentence you can open, and a step that failed stays in plain sight.
+
+### Fixed
+- Lead chat no longer counts one project as two when it reads it twice. Web, Mac and iPhone.
+
 ## 0.9.206 — 2026-12-19
 
 Your Lead says what it's checking, on the web and the Mac app. The iPhone app follows in its own update.

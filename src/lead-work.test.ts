@@ -62,6 +62,13 @@ describe("the words for work", () => {
     expect(phrase([task("Fix the login page"), task("Fix the login page")], "did")).toBe("Read “Fix the login page”");
     expect(phrase([task("A"), task("B"), answeredWords("queue", {})], "did")).toBe("Read 2 tasks, checked the queue");
     expect(phrase([callWords("get_task"), callWords("get_task")], "did")).toBe("Read 2 tasks");
+    // One project read twice is one project, also while the second read runs.
+    expect(phrase([answeredWords("get_project_context", {}, "Shop"), callWords("get_project_context", "Shop")], "doing")).toBe("Reading “Shop”");
+    expect(callWords("get_project_context", "/srv/[redacted]")).not.toHaveProperty("subject");
+    // A project with no name to show still counts once, and another one still counts as another.
+    const project = (thing: string) => ({ ...callWords("get_project_context"), thing });
+    expect(phrase([project("project 0"), project("project 0")], "did")).toBe("Read a project");
+    expect(phrase([project("project 0"), project("project 1")], "did")).toBe("Read 2 projects");
     expect(phrase([answeredWords("list_tasks", { tasks: Array.from({ length: 14 }, () => ({})) })], "did")).toBe("Looked through 14 tasks");
     // A list says what it lists before it answers, and plainly when it found nothing.
     expect(phrase([callWords("list_tasks")], "doing")).toBe("Looking through the tasks");

@@ -247,6 +247,123 @@ final class SmokeUITests: XCTestCase {
         XCTAssertTrue(composer.waitForExistence(timeout: 10))
     }
 
+    /// Demo Lead: a sent message goes to the top and stays put while the answer grows below it: one live row, a group that
+    /// opens in place and is still open once the answer is saved, and a failed step in plain sight.
+    func testDemoLeadAnswerShowsItsWork() throws {
+        try leadAnswer("lead-light", ["--scheme", "light"])
+    }
+
+    func testDemoLeadAnswerAtTheLargestText() throws {
+        try leadAnswer("lead-largest", ["--scheme", "dark", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityXXXL"])
+    }
+
+    /// A message sent while the lead works waits its turn and says so; Stop stays beside Send, and one live row stays last.
+    func testDemoLeadMessageSentMeanwhileWaits() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone layout") }
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "--lead-tab", "--lead-long-answer", "--scheme", "light", "--lead-send", "What is still open?"]
+        app.launch()
+        let elements = app.descendants(matching: .any)
+        let live = elements.matching(identifier: "lead.live")
+        XCTAssertTrue(live.firstMatch.waitForExistence(timeout: 20))
+        let composer = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
+        composer.tap()
+        composer.typeText("And the release?")
+        XCTAssertTrue(app.buttons["Stop"].exists, "Stop stays while the next message is written")
+        app.buttons["Queue message"].tap()
+        let waiting = elements.matching(NSPredicate(format: "label CONTAINS 'Waiting for this answer to finish'")).firstMatch
+        XCTAssertTrue(waiting.waitForExistence(timeout: 5))
+        keep(app, "lead-waiting")
+        XCTAssertEqual(live.count, 1)
+        XCTAssertGreaterThan(live.firstMatch.frame.minY, waiting.frame.minY)
+        XCTAssertTrue(waiting.waitForNonExistence(timeout: 30), "its turn comes")
+        keep(app, "lead-waiting-next")
+        XCTAssertEqual(live.count, 1)
+    }
+
+    private func leadAnswer(_ name: String, _ arguments: [String]) throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone layout") }
+        continueAfterFailure = false
+        let largest = name == "lead-largest"
+        let app = XCUIApplication()
+        app.launchArguments = ["--demo", "--lead-tab", "--lead-long-answer"] + arguments
+        app.launch()
+        let elements = app.descendants(matching: .any)
+        let labelled = { (text: String) in elements.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch }
+        let composer = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"]
+        XCTAssertTrue(composer.waitForExistence(timeout: 20))
+        let routine = app.buttons.matching(NSPredicate(format: "label CONTAINS 'Tidy the footer links'")).firstMatch
+        XCTAssertTrue(routine.waitForExistence(timeout: 10))
+        keep(app, "\(name)-1-routine")
+        routine.tap()
+        XCTAssertTrue(labelled("Its checks passed").waitForExistence(timeout: 5))
+        keep(app, "\(name)-2-routine-open")
+
+        composer.tap()
+        composer.typeText("What is still open?")
+        app.buttons["Send"].tap()
+        let live = elements.matching(identifier: "lead.live")
+        XCTAssertTrue(live.firstMatch.waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Stop"].exists)
+        XCTAssertTrue(app.buttons["Queue message"].exists)
+        let group = app.buttons["Read 2 tasks"]
+        XCTAssertTrue(group.waitForExistence(timeout: 15))
+        let asked = labelled("You said: What is still open?")
+        let top = asked.frame.minY
+        XCTAssertLessThan(top, app.frame.height / 4, "a sent message goes to the top")
+        keep(app, "\(name)-3-working")
+        XCTAssertFalse(app.buttons["New reply"].exists, "it follows the answer")
+        XCTAssertEqual(live.count, 1)
+        XCTAssertGreaterThan(live.firstMatch.frame.minY, group.frame.minY)
+        let line = group.frame.minY
+        group.tap()
+        XCTAssertTrue(labelled("ready to check").waitForExistence(timeout: 3))
+        keep(app, "\(name)-4-working-open")
+        if !largest { XCTAssertEqual(group.frame.minY, line, accuracy: 2, "a row opens in place") }
+        let reading = labelled("ready to check").frame.minY
+        XCTAssertTrue(live.firstMatch.waitForNonExistence(timeout: 30))
+        if largest {
+            // It no longer follows the end, so finishing leaves the words being read where they are.
+            XCTAssertEqual(labelled("ready to check").frame.minY, reading, accuracy: 2)
+            app.buttons["New reply"].tap()
+        }
+        XCTAssertFalse(app.buttons["Stop"].exists)
+        keep(app, "\(name)-5-finished")
+        let failed = labelled("Had trouble reading a task")
+        // Small drags up through the conversation, until a row's top is on screen.
+        func up(to element: XCUIElement) {
+            for _ in 0..<30 where !(element.exists && (100...500).contains(element.frame.minY)) {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35))
+                    .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)),
+                           withVelocity: .slow, thenHoldForDuration: 0.1)
+            }
+        }
+        if largest {
+            up(to: failed)
+            keep(app, "\(name)-6-failed-step")
+            XCTAssertTrue((100...500).contains(failed.frame.minY), "\(failed.frame)")
+            up(to: group)
+            keep(app, "\(name)-7-group-open")
+            XCTAssertTrue((100...500).contains(group.frame.minY), "\(group.frame)")
+        }
+        XCTAssertTrue(failed.exists, "a failed step shows without opening anything")
+        guard !largest else { return }
+        XCTAssertTrue(labelled("ready to check").exists, "the group is still open once the answer is saved")
+        // Taller than the screen by now, so it follows the end; closed and opened again, the row stays under the finger.
+        group.tap()
+        XCTAssertTrue(labelled("ready to check").waitForNonExistence(timeout: 3))
+        let closed = group.frame.minY
+        group.tap()
+        XCTAssertTrue(labelled("ready to check").waitForExistence(timeout: 3))
+        XCTAssertEqual(group.frame.minY, closed, accuracy: 2, "a row opens in place at the end too")
+        // Back to the start of the conversation: the list must settle all the way up (the next read waits for that).
+        let first = labelled("You said: What needs me")
+        up(to: first)
+        keep(app, "\(name)-6-start")
+        XCTAssertTrue((100...500).contains(first.frame.minY), "\(first.frame)")
+    }
+
     private func keep(_ app: XCUIApplication, _ name: String) {
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = name

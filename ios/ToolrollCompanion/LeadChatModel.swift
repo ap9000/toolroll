@@ -307,6 +307,31 @@ final class LeadChatModel {
     /// so composer keystrokes and streaming tokens never re-merge the full message list.
     private(set) var timeline: [ChatTimelineItem] = []
     private(set) var askedAtByMessageId: [Int: String] = [:]
+    /// The message that began the newest answer asked for from this phone, and when it was sent. The conversation keeps it
+    /// at the top with the answer growing below; one sent while an answer runs joins the end instead.
+    private(set) var asked: (key: String, at: Date)?
+    /// When the answer still waited for was asked, until the Mac says how it is doing: the live row counts from here.
+    var askedSince: Date? {
+        guard let asked else { return nil }
+        for item in timeline.reversed() {
+            switch item {
+            case .pending(let entry) where entry.key == asked.key:
+                switch entry.state {
+                case .sending: return entry.attempts <= 1 ? asked.at : nil
+                case .saved: return asked.at
+                case .notSent, .unconfirmed: return nil
+                }
+            case .message(let message) where message.key == asked.key:
+                return [.saved, .replying].contains(message.delivery?.state) ? asked.at : nil
+            case .message(let message) where message.role == .assistant && message.automatic != true:
+                return nil
+            default: continue
+            }
+        }
+        return nil
+    }
+    /// An answer is on its way: the live row and Stop are on screen.
+    var isWorking: Bool { !stale && (isStreaming || chat?.busy == true || askedSince != nil) }
     /// A refusal to show above the composer (cleared on the next edit or send).
     var notice: String?
     /// Cards currently being confirmed or dismissed on the Mac.
@@ -533,12 +558,20 @@ final class LeadChatModel {
         prewarmTask = nil
         guard let messages = chat?.messages, !messages.isEmpty else { return }
         let scope = thread.key
-        let entries: [(messageId: String, text: String)] = messages.reversed().compactMap { message in
-            guard message.role != .operatorRole, !message.text.isEmpty else { return nil }
-            return (messageId: "\(scope):m\(message.id)", text: message.text)
-        }
+        let entries = messages.reversed().flatMap { Self.proseOf($0, scope: scope) }
         guard !entries.isEmpty else { return }
         prewarmTask = ChatMarkdownCache.shared.prewarm(entries)
+    }
+
+    /// Every text of a lead message that is drawn as Markdown, under the key its row reads.
+    private static func proseOf(_ message: PhoneChatMessage, scope: String) -> [(messageId: String, text: String)] {
+        guard message.role != .operatorRole else { return [] }
+        let key = "\(scope):m\(message.id)"
+        let said = (message.work?.parts ?? []).compactMap { part -> (messageId: String, text: String)? in
+            if case .say(let id, let text) = part { return ("\(key):\(id)", text) }
+            return nil
+        }
+        return [(key, message.text)] + said
     }
 
     var recents: [ChatRecentThread] { book.recents.filter { $0.thread.taskId != nil } }
@@ -1394,6 +1427,12 @@ final class LeadChatModel {
         let number = readNumber, observed = stream.live
         do {
             let read = try await app.chatFetch(scope: bookIdentity) { try await $0.chatRead(thread: target) }
+            // The running answer's words are on screen: its saved copy is ready to draw before it takes their place.
+            if live != nil, let answer = read.messages.last(where: { $0.role == .assistant }) {
+                for one in Self.proseOf(answer, scope: target.key) {
+                    _ = await ChatMarkdownCache.shared.parseAndCache(messageId: one.messageId, text: one.text)
+                }
+            }
             guard readGate.admits(gen), !Task.isCancelled, number > appliedRead else { return }
             appliedRead = number
             apply(read, clear: stream.live == observed)
@@ -1423,7 +1462,9 @@ final class LeadChatModel {
         // Sends the conversation now shows are done; the Mac's copy carries their state from here.
         let settled = ChatTimeline.settled(chat: read, outbox: book.outbox)
         if !settled.isEmpty { book.outbox.removeAll { settled.contains($0.key) } }
-        if !read.busy && clear {
+        // A finished answer stays on screen until a read that holds it; then it goes even if the next one already runs.
+        let finished = stream.live?.done == true
+        if (clear && finished) || (!read.busy && (clear || finished)) {
             stream.clearLive()
             live = nil
         }
@@ -1578,7 +1619,8 @@ final class LeadChatModel {
             }
             replyTick += 1
         case .reread:
-            if let snapshot = stream.live { live = snapshot }
+            // Finished after a read already brought the saved answer: there is nothing left to keep on screen.
+            if let snapshot = stream.live, !(snapshot.done && live == nil) { live = snapshot }
             Task { [weak self] in
                 guard let self, self.visible, self.readGate.admits(gen) else { return }
                 await self.refresh(gen: gen)
@@ -1625,6 +1667,7 @@ final class LeadChatModel {
         ensureBook()
         let entry = ChatOutboxEntry(key: UUID().uuidString.lowercased(), threadKey: chat?.key ?? thread.key, text: text, createdAt: Date(),
                                     attachments: files.compactMap(\.uploaded))
+        if !isWorking { asked = (entry.key, entry.createdAt) }
         book.outbox.append(entry)
         book.setDraft("", for: thread.key)
         let sentIds = files.map(\.id)
@@ -1645,6 +1688,7 @@ final class LeadChatModel {
         ensureBook()
         let entry = ChatOutboxEntry(key: UUID().uuidString.lowercased(), threadKey: chat?.key ?? thread.key, text: option, createdAt: Date(), attachments: [])
         answeredAsks[entry.key] = ask.turn
+        if !isWorking { asked = (entry.key, entry.createdAt) }
         book.outbox.append(entry)
         notice = nil
         sentCount += 1
@@ -1660,6 +1704,7 @@ final class LeadChatModel {
         let old = book.outbox.remove(at: index)
         let entry = ChatOutboxEntry(key: UUID().uuidString.lowercased(), threadKey: old.threadKey, text: old.text, createdAt: Date(), attachments: old.attachments)
         answeredAsks[entry.key] = answeredAsks.removeValue(forKey: key)
+        if !isWorking { asked = (entry.key, entry.createdAt) }
         book.outbox.append(entry)
         sentCount += 1
         messageTick += 1

@@ -125,17 +125,19 @@ function plainSubject(value: unknown): string | null {
   return text.length > 80 ? `${text.slice(0, 79).trimEnd()}…` : text;
 }
 
-/** What one finished call says about itself. `subject` and `n` are absent when the result didn't give them. */
-export type LeadCallWords = { doing: string; did: string; one?: string; many?: string; n?: number; subject?: string; found?: string };
+/** What one finished call says about itself. `subject` and `n` are absent when the result didn't give them. `thing`:
+ * which one it was, for counting only and never shown, so an unnamed project read twice is still one project. */
+export type LeadCallWords = { doing: string; did: string; one?: string; many?: string; n?: number; subject?: string; found?: string; thing?: string };
 
 const UNKNOWN: Words = fixed("Looking into it", "Looked into it");
 const wordsFor = (tool: string): Words => Object.hasOwn(WORDS, tool) ? WORDS[tool as LeadToolName] : UNKNOWN;
 
-/** The words before a call has answered: never a subject, and a list says what it lists ("Looking through the tasks"). */
-export function callWords(tool: string): LeadCallWords {
-  const words = wordsFor(tool);
+/** The words before a call has answered; a list says what it lists ("Looking through the tasks"). `subject`: only a name
+ * the caller proved itself (the project's label), so two reads of one project are never "2 projects". */
+export function callWords(tool: string, subject?: string): LeadCallWords {
+  const words = wordsFor(tool), named = words.one === undefined ? null : plainSubject(subject);
   if (words.one !== undefined && words.count !== undefined) return { doing: `${words.doing} the ${words.many}`, did: `${words.did} the ${words.many}` };
-  return { doing: words.doing, did: words.did, ...(words.one === undefined ? {} : { one: words.one, many: words.many }) };
+  return { doing: words.doing, did: words.did, ...(words.one === undefined ? {} : { one: words.one, many: words.many }), ...(named === null ? {} : { subject: named }) };
 }
 
 /** The words once it succeeded, with what its own (checked and redacted) result named. `subject`: a name the caller
@@ -157,12 +159,13 @@ const amount = (n: number, one: string, many: string): string => n === 1 ? artic
 
 /** Several calls as one phrase: "Read 3 tasks, checked the queue" or "Reading “Fix the login page”". */
 export function phrase(calls: readonly LeadCallWords[], tense: "doing" | "did"): string {
-  const groups: { verb: string; one?: string; many?: string; n: number; names: Set<string>; unnamed: boolean }[] = [];
+  const groups: { verb: string; one?: string; many?: string; n: number; names: Set<string>; things: Set<string>; unnamed: boolean }[] = [];
   for (const call of calls) {
     let group = groups.find(one => one.verb === call[tense] && one.one === call.one);
-    if (group === undefined) groups.push(group = { verb: call[tense], n: 0, names: new Set(), unnamed: false, ...(call.one === undefined ? {} : { one: call.one, many: call.many! }) });
+    if (group === undefined) groups.push(group = { verb: call[tense], n: 0, names: new Set(), things: new Set(), unnamed: false, ...(call.one === undefined ? {} : { one: call.one, many: call.many! }) });
     // The same thing read twice is one thing.
-    if (call.subject !== undefined && group.names.has(call.subject)) continue;
+    if ((call.subject !== undefined && group.names.has(call.subject)) || (call.thing !== undefined && group.things.has(call.thing))) continue;
+    if (call.thing !== undefined) group.things.add(call.thing);
     if (call.subject === undefined) group.unnamed = true; else group.names.add(call.subject);
     group.n += call.n ?? 1;
   }
