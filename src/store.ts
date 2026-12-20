@@ -246,6 +246,10 @@ export function leadTimeoutNotice(keptProposals: boolean): string {
 /** What stands in the thread for an answer its person stopped after it had shown some work. */
 export const LEAD_STOPPED_NOTICE = "You stopped this answer.";
 
+/** `lead_queue.runner` prefixes for messages joined into a running turn: `join-pending:` until the step opens, then `join-sent:`. */
+export const LEAD_JOIN_PENDING_PREFIX = "join-pending:";
+export const LEAD_JOIN_SENT_PREFIX = "join-sent:";
+
 /** Whether a turn's proposals stand: it answered, or it stopped at its deadline after its completed tool calls proposed them. */
 export function leadTurnKeepsProposals(turn: { state: string; failureReason: string | null } | null): boolean {
   return turn !== null && (turn.state === "answered" || turn.state === "failed" && (turn.failureReason === "timeout" || turn.failureReason === "crashed"));
@@ -14095,8 +14099,37 @@ export class Store {
           this.appendLeadMessage({ thread: Number(before["thread"]), turn: id, role: "assistant", text: outcome.message.text, activity: outcome.message.activity, work: outcome.message.work ?? null }, now);
         }
       }
+      this.settleLeadQueueForTurn(id, outcome.state, outcome.failureReason ?? null, now);
       return true;
     });
+  }
+
+  /** Settle joined queue rows bound to this turn (and, on Stop, the opening row too so it never reads "Not sent").
+   * A message taken at a boundary before the step opened (`join-pending:`) goes back to waiting. */
+  private settleLeadQueueForTurn(turnId: number, state: "answered" | "failed", failureReason: string | null, now: Date): void {
+    const stamp = now.toISOString();
+    const unsent = this.getAll(
+      `SELECT message FROM lead_queue WHERE turn_id = ? AND status = 'answered' AND runner LIKE '${LEAD_JOIN_PENDING_PREFIX}%'`,
+      turnId,
+    );
+    for (const row of unsent) {
+      const message = Number(row["message"]);
+      const back = this.runSql(
+        `UPDATE lead_queue SET status = 'queued', turn_id = NULL, runner = NULL, claimed_at = NULL, settled_at = NULL, generation = generation + 1, revision = revision + 1, error = NULL
+         WHERE message = ? AND turn_id = ? AND status = 'answered' AND runner LIKE '${LEAD_JOIN_PENDING_PREFIX}%'`,
+        message, turnId,
+      );
+      if (Number(back.changes) === 1) {
+        this.runSql("UPDATE lead_message SET turn = NULL, pending = 1 WHERE id = ? AND turn = ? AND role = 'operator'", message, turnId);
+      }
+    }
+    if (state === "failed" && failureReason === "stopped") {
+      this.runSql(
+        `UPDATE lead_queue SET status = 'answered', error = NULL, revision = revision + 1, settled_at = ?
+         WHERE turn_id = ? AND status = 'running'`,
+        stamp, turnId,
+      );
+    }
   }
 
   /** v234: the rows a running turn has finished so far, so a restart doesn't lose them; only its own generation writes. */
@@ -14116,10 +14149,13 @@ export class Store {
       const rows = this.getAll("SELECT id, session, thread, work, reserved_microusd AS reserved FROM mate_turn WHERE approver = ? AND state IN ('queued','running') AND (?=0 OR NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread=mate_turn.thread)) AND (? IS NULL OR id=?)", approver, privateOnly ? 1 : 0, onlyTurn ?? null, onlyTurn ?? null);
       for (const row of rows) {
         const id = Number(row["id"]);
+        this.spendCache = null;
         this.runSql("UPDATE mate_turn SET state = 'failed', failure_reason = ?, generation = generation + 1, settled_microusd = ?, finished_at = ?, work = NULL WHERE id = ?", reason, Number(row["reserved"]), now.toISOString(), id);
         this.runSql("UPDATE lead_session SET spent_microusd = spent_microusd + ? WHERE id = ?", Number(row["reserved"]), Number(row["session"]));
         this.discardLeadProposals(id);
         this.discardLeadTurnEvidence(id);
+        this.dropLeadAsk(id);
+        this.settleLeadQueueForTurn(id, "failed", reason, now);
         // Their own Stop keeps what they were already shown. A revocation or a newer conversation keeps nothing.
         const shown = reason === "stopped" ? optStr(row["work"]) : null;
         if (shown?.includes('"parts":[{') === true) this.appendLeadMessage({ thread: Number(row["thread"]), turn: id, role: "assistant", text: LEAD_STOPPED_NOTICE, activity: null, work: shown }, now);
@@ -14148,6 +14184,7 @@ export class Store {
         this.runSql("UPDATE lead_session SET spent_microusd = spent_microusd + ? WHERE id = ?", spent, Number(row["session"]));
         const kept = this.keepTimedOutLeadProposals(id);
         this.discardLeadTurnEvidence(id);
+        this.settleLeadQueueForTurn(id, "failed", "crashed", now);
         const open = this.exists("SELECT 1 AS hit FROM lead_thread WHERE id = ? AND closed_at IS NULL", Number(row["thread"]));
         if (open) {
           const automatic = this.exists("SELECT 1 FROM lead_message WHERE turn=? AND role='operator' AND activity='Automatic update'", id);
