@@ -64,6 +64,8 @@ export type CompanionChatError = EngineError;
 export interface CompanionChatHandlers {
   chatRead: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => Promise<unknown> | unknown;
   chatReorder: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => boolean;
+  /** Removes the person's own message while it still waits: false once the lead has read it. */
+  chatQueuedRemove: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => boolean;
   chatStop: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => boolean;
   /** New conversation: this place's conversation moves to Earlier, words kept; the next message starts a fresh one. */
   chatNew: (principal: PairedDevicePrincipal, params: Record<string, unknown>) => { ok: true; past: number | null };
@@ -572,7 +574,9 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
     const keys = chatKeysOf(store.handle, principal.deviceId, thread.id);
     const files = filesOf(messages);
     const proposalById = new Map(proposals.map(p => [p.id, p] as const));
-    const phoneMessages: PhoneMessage[] = projected.messages.map(message => {
+    // A message removed while it waited has no words left: it leaves the conversation.
+    const removed = (id: number, text: string): boolean => text === "" && queued.get(id)?.status === "cancelled";
+    const phoneMessages: PhoneMessage[] = projected.messages.filter(message => !removed(message.id, message.text)).map(message => {
       const row = queued.get(message.id);
       const ahead = row !== undefined && queueRows.find(other => other.status === "queued" || other.status === "running") !== row;
       const key = keys.get(message.id);
@@ -1231,6 +1235,20 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
         const thread = store.liveLeadThreadFor(who.name, scope);
         return !!thread && who.acceptsHistory(thread.ceilingDigest) && sendProblem(who, scope) === null &&
           deps.queue.queue.reorder(who, thread.id, params["expected"], params["order"]);
+      });
+      if (ok) deps.onMutated?.();
+      return ok;
+    },
+    chatQueuedRemove: (principal, params) => {
+      onlyKeys(params, ["thread", "message"]);
+      const message = params["message"];
+      const ok = store.transact(() => {
+        admit(principal);
+        const who = approverOf(principal);
+        const { scope } = resolveThread(principal, threadParam(params));
+        const thread = store.liveLeadThreadFor(who.name, scope);
+        return typeof message === "number" && Number.isSafeInteger(message) && !!thread && who.acceptsHistory(thread.ceilingDigest) &&
+          deps.queue.queue.get(message)?.thread === thread.id && deps.queue.queue.remove(who.name, message, runtime.clock()) === "removed";
       });
       if (ok) deps.onMutated?.();
       return ok;

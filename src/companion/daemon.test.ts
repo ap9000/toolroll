@@ -187,6 +187,7 @@ describe("lead chat routes (ADR 0006)", () => {
   const chat = (over: Partial<CompanionChatHandlers> = {}): CompanionChatHandlers => ({
     chatRead: () => ({ v: 1, key: "lead", messages: [] }),
     chatReorder: () => false,
+    chatQueuedRemove: () => false,
     chatStop: () => false,
     chatNew: () => ({ ok: true, past: null }),
     chatSend: () => { throw new CompanionChatError("rate_limited", "You're sending quickly."); },

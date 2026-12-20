@@ -1663,6 +1663,20 @@ final class LeadChatModel {
         }
     }
 
+    /// Takes back a message the lead hasn't read yet.
+    func removeWaiting(_ message: Int) async {
+        guard let app else { return }
+        let scope = bookIdentity, target = thread
+        do {
+            let removed = try await app.chatFetch(scope: scope) { try await $0.chatQueuedRemove(thread: target, message: message) }
+            guard bookIdentity == scope, target == thread else { return }
+            if !removed { notice = "Already sent. The lead read it before it could be removed." }
+            await refresh()
+        } catch {
+            if bookIdentity == scope && target == thread { notice = "Couldn’t remove this message. Check your Mac and try again." }
+        }
+    }
+
     func stopTurn() async {
         guard canStopTurn, let app, let live else { return }
         let scope = bookIdentity, target = thread, turn = live.turn

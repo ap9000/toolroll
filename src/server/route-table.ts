@@ -166,6 +166,7 @@ const LOCAL_POSTS: Readonly<Record<string, LocalOwnerAct>> = Object.freeze({
   "engine.chat.thread-read": "mark-seen",
   "engine.chat.take-back": "lead-send",
   "engine.chat.reorder": "lead-send",
+  "engine.chat.queued-remove": "lead-send",
   "chat.queued-remove": "lead-send",
   "chat.mate-mint": "lead-send",
   "chat.mate-follow": "lead-send",
@@ -1205,6 +1206,7 @@ post("chat", "engine.chat.thread-read", "^\\/engine\\/chat\\/thread\\/[A-Za-z0-9
 post("chat", "engine.chat.tray-draft", "/engine/chat/tray/draft", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, ...anyApprover("Sign in as an approver to save an answer.", "/chat") });
 post("chat", "engine.chat.tray-draft-remove", "/engine/chat/tray/draft/remove", { callers: ["cookie", "bearer"], project: "none", limited: "unscoped", jsonBody: true, ...anyApprover("Sign in as an approver to save an answer.", "/chat") });
 post("chat", "engine.chat.reorder", "/engine/chat/reorder", { callers: ["cookie", "bearer"], project: "conversation", jsonBody: true, ...anyApprover("Sign in as an approver to message the Lead.", "/chat") });
+post("chat", "engine.chat.queued-remove", "/engine/chat/queued-remove", { callers: ["cookie", "bearer"], jsonBody: true, ...anyApprover("Sign in as an approver to message the Lead.", "/chat") });
 post("chat", "chat.file", "^\\/chat\\/file\\/[0-9a-f]{32}$", { scope: "step-up", sample: `/chat/file/${"a".repeat(32)}` });
 for (const one of ["prepare", "preview", "import", "save"]) post("flows", `recipes.${one}-send`, `/recipes/${one}`, { limited: "collection" });
 post("flows", "recipes.launch-send", "/recipes/launch", { limited: "collection" });

@@ -512,7 +512,9 @@ export function leadChatOf(input: LeadChatReadInput): LeadChat {
   }
 
   let pendingProposals = 0;
-  const messages: LeadChat["messages"] = displayLeadMessages(input.messages).map(m => {
+  // A message removed while it waited has no words left: it leaves the conversation.
+  const removed = new Set([...input.queue?.values() ?? []].filter(row => row.status === "cancelled").map(row => row.message));
+  const messages: LeadChat["messages"] = displayLeadMessages(input.messages.filter(m => m.text !== "" || !removed.has(m.id))).map(m => {
     const cards: LeadChatCard[] = m.role === "operator" || (m.turn === null && !m.carried)
       ? []
       : cardsFirst(proposalsFor(m, input.proposals)).map(p => {
@@ -562,7 +564,7 @@ export function leadChatOf(input: LeadChatReadInput): LeadChat {
         : row.status === "failed" ? "failed"
         : row.status === "uncertain" ? "uncertain"
         : null;
-      if (status === null) continue;
+      if (status === null || (status === "cancelled" && textById.get(row.message) === "")) continue;
       const detail = status === "queued"
         ? (row.error?.startsWith("Waiting: ") ? row.error.slice("Waiting: ".length) : input.pending !== null ? WILL_BE_READ_NEXT : WAITING_FOR_ANSWER)
         : status === "starting"

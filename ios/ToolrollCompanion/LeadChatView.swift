@@ -1026,6 +1026,7 @@ struct LeadChatView: View {
             canRetry: chat.canRetry,
             onEdit: { chat.edit($0) },
             onRemove: { chat.remove($0) },
+            onRemoveWaiting: { id in Task { await chat.removeWaiting(id) } },
             loader: chat.attachmentLoader,
             onOpenDiff: replyDiff,
             onOpenAttachment: { open($0) },

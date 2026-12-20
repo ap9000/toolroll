@@ -7063,6 +7063,13 @@ public final class WorkbenchStore {
         await refreshLeadChat()
     }
 
+    func removeQueuedLeadMessage(_ id: Int) async {
+        guard let client, !activeProfile.isDemo else { return }
+        do { try await client.removeQueuedLead(message: id) }
+        catch { notice = WorkbenchNotice(kind: .refusal, message: "Couldn’t remove this message. The Lead may have read it already.") }
+        await refreshLeadChat()
+    }
+
     public func takeBackLeadMessage(messageId: Int? = nil) async -> Bool {
         guard !isTakingBackLeadMessage else { return false }
         isTakingBackLeadMessage = true

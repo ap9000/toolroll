@@ -371,7 +371,8 @@ struct LeadTranscript: View {
                                     LeadOperatorBubble(
                                         text: waiting.message.text,
                                         wide: wide,
-                                        delivery: waiting.delivery
+                                        delivery: waiting.delivery,
+                                        onRemove: waiting.isPending || store.activeProfile.isDemo ? nil : { Task { await store.removeQueuedLeadMessage(waiting.message.id) } }
                                     )
                                     .accessibilityIdentifier("lead.waiting.\(waiting.id)")
                                 }

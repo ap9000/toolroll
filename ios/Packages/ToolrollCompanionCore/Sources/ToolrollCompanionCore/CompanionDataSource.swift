@@ -167,6 +167,8 @@ public protocol CompanionDataSource: Sendable {
 
     // MARK: Lead chat (chat.v1)
     func chatReorder(thread: ChatThread, expected: [Int], order: [Int]) async throws -> Bool
+    /// `chat.queued.remove`: the person's own message, while it still waits. False once the lead has read it.
+    func chatQueuedRemove(thread: ChatThread, message: Int) async throws -> Bool
     /// `chat.read`: one thread as the Mac shows it, bounded by size (older messages left out → `earlier`).
     func chatStop(thread: ChatThread, turn: Int) async throws -> Bool
     /// `chat.new` (chat.new.v1): this place's conversation moves to Earlier, words kept; the next message starts fresh.
@@ -356,6 +358,9 @@ public extension CompanionDataSource {
 public extension CompanionDataSource {
     func chatReorder(thread: ChatThread, expected: [Int], order: [Int]) async throws -> Bool {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to move messages.")
+    }
+    func chatQueuedRemove(thread: ChatThread, message: Int) async throws -> Bool {
+        throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Update Toolroll on your Mac to remove messages.")
     }
     func chatStop(thread: ChatThread, turn: Int) async throws -> Bool {
         throw CompanionRPCError(code: CompanionRPCError.unsupported, message: "Stop this turn on your Mac.")
@@ -1030,6 +1035,11 @@ public struct LiveCompanionSource: CompanionDataSource {
     public func chatReorder(thread: ChatThread, expected: [Int], order: [Int]) async throws -> Bool {
         struct Params: Encodable, Sendable { let thread: ChatThread; let expected: [Int]; let order: [Int] }
         return try await client.call("chat.reorder", params: Params(thread: thread, expected: expected, order: order))
+    }
+
+    public func chatQueuedRemove(thread: ChatThread, message: Int) async throws -> Bool {
+        struct Params: Encodable, Sendable { let thread: ChatThread; let message: Int }
+        return try await client.call("chat.queued.remove", params: Params(thread: thread, message: message))
     }
 
     public func chatStop(thread: ChatThread, turn: Int) async throws -> Bool {

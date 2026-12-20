@@ -182,7 +182,7 @@ const PAIRED_DEVICE_GATE2_ROUTES = new Set<string>([
 const PAIRED_DEVICE_CHAT_ROUTES = new Set<string>([
   "chat.read",
   "chat.send",
-  "chat.stop", "chat.reorder", "chat.new",
+  "chat.stop", "chat.reorder", "chat.queued.remove", "chat.new",
   "chat.card.confirm",
   "chat.card.dismiss",
   "chat.watch.subscribe",
@@ -1714,7 +1714,7 @@ export class CompanionDaemonEngine {
               "agents.check.v1": () => a.agents!.check(p, params),
             } : {}),
             "passkey.policy": () => a.passkeyPolicy(p, params),
-            "chat.read": () => c.chatRead(p, params), "chat.send": () => c.chatSend(p, params), "chat.stop": () => c.chatStop(p, params), "chat.new": () => c.chatNew(p, params), "team.leads.v1": () => c.teamLeads!(p, params), "team.lead.create.v1": () => c.teamLeadCreate!(p, params), "chat.reorder": () => c.chatReorder(p, params), "chat.card.confirm": () => c.chatCardConfirm(p, params),
+            "chat.read": () => c.chatRead(p, params), "chat.send": () => c.chatSend(p, params), "chat.stop": () => c.chatStop(p, params), "chat.new": () => c.chatNew(p, params), "team.leads.v1": () => c.teamLeads!(p, params), "team.lead.create.v1": () => c.teamLeadCreate!(p, params), "chat.reorder": () => c.chatReorder(p, params), "chat.queued.remove": () => c.chatQueuedRemove(p, params), "chat.card.confirm": () => c.chatCardConfirm(p, params),
             "chat.card.dismiss": () => c.chatCardDismiss(p, params), "chat.upload.begin": () => c.attachments!.uploadBegin(p, params),
             "chat.upload.part": () => c.attachments!.uploadPart(p, params), "chat.upload.finish": () => c.attachments!.uploadFinish(p, params),
             "chat.upload.cancel": () => c.attachments!.uploadCancel(p, params), "chat.attachment.read": () => c.attachments!.attachmentRead(p, params),

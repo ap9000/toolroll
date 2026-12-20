@@ -147,6 +147,15 @@ actor DemoChatBook {
         return taken
     }
 
+    /// Removes a message still waiting to join the running scripted reply.
+    func removeWaiting(_ thread: ChatThread, message: Int) -> Bool {
+        let key = thread.key
+        guard pendingJoins[key]?.contains(where: { $0.id == message }) == true else { return false }
+        pendingJoins[key]?.removeAll { $0.id == message }
+        threads[key]?.removeAll { $0.id == message }
+        return true
+    }
+
     /// Stops the running scripted reply, keeping every work row and sentence already shown followed by the stopped notice.
     func stop(_ thread: ChatThread, turn: Int) -> Bool {
         let key = thread.key
@@ -398,6 +407,11 @@ actor DemoChatBook {
 }
 
 extension DemoCompanionSource {
+    public func chatQueuedRemove(thread: ChatThread, message: Int) async throws -> Bool {
+        try await Task.sleep(for: .milliseconds(80))
+        return await DemoChatBook.shared.removeWaiting(thread, message: message)
+    }
+
     public func chatStop(thread: ChatThread, turn: Int) async throws -> Bool {
         try await Task.sleep(for: .milliseconds(80))
         return await DemoChatBook.shared.stop(thread, turn: turn)

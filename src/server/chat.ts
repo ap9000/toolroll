@@ -890,6 +890,21 @@ export function createChatHandlers(
     });
     respond(response, ok ? 200 : 409, "application/json", JSON.stringify({ ok, said: ok ? "Queue updated." : "The queue changed. Check the order and try again." }));
   }
+  /** Remove one's own waiting message from an app (the web's form is leadQueuedRemove): only in a conversation this
+   * person may still read, and only while it waits. */
+  async function removeQueuedLead({ who, response, posted, now }: HandlerContext): Promise<void> {
+    const body = readForm(posted, CONSOLE_FORMS.engineLeadQueuedRemove);
+    const message = Number(body.get("message"));
+    const outcome = store.transact(() => {
+      const principal = leadPrincipal(who);
+      const row = principal === null || !Number.isSafeInteger(message) ? null : runtime.personalQueue.queue.get(message);
+      const thread = row === null ? null : store.getLeadThread(row.thread);
+      if (principal === null || row === null || thread === null || thread.approver !== who.name || !principal.acceptsHistory(thread.ceilingDigest)) return "not-found";
+      return runtime.personalQueue.queue.remove(who.name, message, now);
+    });
+    respond(response, outcome === "removed" ? 200 : outcome === "started" ? 409 : 404, "application/json",
+      JSON.stringify({ ok: outcome === "removed", said: outcome === "removed" ? "Removed. It won't be sent." : outcome === "started" ? "Already sent: it started before it could be removed." : "That message isn't waiting." }));
+  }
   async function takeBackLead(ctx: HandlerContext, mode: { allowBearer: boolean }): Promise<void> {
     const { who, response, now, posted } = ctx;
     if (!mode.allowBearer && who.via !== "cookie") return refuse(response, who, 403, "the lead is a browser surface");
@@ -1891,6 +1906,7 @@ export function createChatHandlers(
     "engine.chat.ask-answer": engineChatAskAnswer,
     "engine.chat.ask-dismiss": engineChatAskDismiss,
     "engine.chat.reorder": reorderLead,
+    "engine.chat.queued-remove": removeQueuedLead,
     "engine.chat.take-back": engineChatTakeBack,
     "chat.file": chatFile,
   });

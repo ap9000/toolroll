@@ -66,7 +66,7 @@ test("every route row is marked for the local owner; an allow names one of its a
     "engine.canvas.capture=canvas-capture",
     // The Needs-you tray: answering or dismissing the lead's question and saving an answer are the owner's own messages (chat.ts re-checks the asked person).
     "engine.chat.ask-answer=lead-send", "engine.chat.ask-dismiss=lead-send",
-    "engine.chat.reorder=lead-send", "engine.chat.send=lead-send", "engine.chat.take-back=lead-send",
+    "engine.chat.queued-remove=lead-send", "engine.chat.reorder=lead-send", "engine.chat.send=lead-send", "engine.chat.take-back=lead-send",
     // Where the owner has read to in a thread (chat-thread.ts re-checks the thread's admission).
     "engine.chat.thread-read=mark-seen", "engine.chat.tray-draft-remove=lead-send", "engine.chat.tray-draft=lead-send",
     "engine.direct-chats.handoff=direct-chat-manage",

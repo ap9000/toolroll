@@ -215,6 +215,7 @@ struct LeadOperatorBubble: View {
     var isTakingBack: Bool = false
     var onTakeBack: (() -> Void)? = nil
     var onPreviewImage: (([ParsedMessageAttachment], Int) -> Void)? = nil
+    var onRemove: (() -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
@@ -266,6 +267,13 @@ struct LeadOperatorBubble: View {
                     Text(delivery.shown)
                         .multilineTextAlignment(.trailing)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let onRemove {
+                        Button("Remove", action: onRemove)
+                            .buttonStyle(.plain)
+                            .fontWeight(.medium)
+                            .padding(.leading, 4)
+                            .help("Remove this message before the Lead reads it")
+                    }
                 }
                 .font(.system(size: 11.5))
                 .foregroundStyle(delivery.isProblem ? ToolrollPalette.danger : ToolrollPalette.muted)

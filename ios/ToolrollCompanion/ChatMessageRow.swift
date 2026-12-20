@@ -20,6 +20,8 @@ struct ChatMessageRow: View {
     var canRetry = false
     let onEdit: (String) -> Void
     let onRemove: (String) -> Void
+    /// Takes back a message the lead has not read yet.
+    var onRemoveWaiting: ((Int) -> Void)? = nil
     let loader: ChatAttachmentLoader
     var onOpenDiff: ((String) -> Void)? = nil
     var onOpenAttachment: (PhoneChatAttachment) -> Void = { _ in }
@@ -77,7 +79,8 @@ struct ChatMessageRow: View {
                         ChatAttachmentGroup(attachments: message.attachments, loader: loader, alignment: .trailing, onOpen: onOpenAttachment)
                             .frame(maxWidth: .infinity, alignment: .trailing)
                     }
-                    OperatorBubble(text: message.text, status: liveRowFollows ? nil : DeliveryWords.of(message.delivery))
+                    OperatorBubble(text: message.text, status: liveRowFollows ? nil : DeliveryWords.of(message.delivery),
+                                   onRemove: message.delivery?.state == .waiting ? onRemoveWaiting.map { remove in { remove(message.id) } } : nil)
                         .contextMenu { if !message.text.isEmpty { textMenu(message.text) } }
                 }
             case .message(let message):
@@ -402,6 +405,7 @@ struct DeliveryWords: Equatable {
 struct OperatorBubble: View {
     let text: String
     let status: DeliveryWords?
+    var onRemove: (() -> Void)? = nil
     @Environment(\.self) private var env
 
     var body: some View {
@@ -424,6 +428,14 @@ struct OperatorBubble: View {
                     Text(status.shown)
                         .multilineTextAlignment(.trailing)
                         .fixedSize(horizontal: false, vertical: true)
+                    if let onRemove {
+                        // The words stay caption-sized; the target around them is 44 points tall.
+                        Button(action: onRemove) {
+                            Text("Remove").fontWeight(.semibold).padding(.leading, 7).padding(.vertical, 15).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .padding(.vertical, -15)
+                    }
                 }
                 .font(.caption)
                 .foregroundStyle(status.isProblem ? ToolrollTheme.danger : ToolrollTheme.muted)
@@ -434,6 +446,7 @@ struct OperatorBubble: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(text.isEmpty ? "You sent attachments" : "You said: \(text)")
         .accessibilityValue(status?.spoken ?? "")
+        .accessibilityActions { if let onRemove { Button("Remove", action: onRemove) } }
     }
 }
 
