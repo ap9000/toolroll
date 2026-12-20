@@ -2059,8 +2059,9 @@ await journey("lead", REAL_MODEL, "The lead answers a question about the project
   if (refreshed.status !== 200) throw new Error(`refreshing the project's code index answered ${refreshed.status}: ${refreshed.body.slice(0, 200)}`);
   // Asked in the project's own chat: the lead is told which project its tools read.
   const { text, calls } = await askLead("What does src/math.js export? One line.", page, { project: repo });
-  // What the lead's project search returned is the proof it read the file; its words must then name the export.
-  const searched = calls.filter(one => one.tool === "get_project_context");
+  // What the lead's project search, or the file it opened, returned is the proof it read the file; its words must then
+  // name the export.
+  const searched = calls.filter(one => ["get_project_context", "read_code", "search_code"].includes(one.tool));
   if (searched.length === 0) throw new Error(`the lead didn't search the project (it called ${JSON.stringify(calls.map(one => one.tool))}); it said: ${text.slice(0, 300)}`);
   const found = searched.find(one => one.ok && /src\/math\.js/.test(one.result ?? "") && /export const add/.test(one.result ?? ""));
   if (found === undefined) throw new Error(`the project search didn't return src/math.js's export: ${JSON.stringify(searched.map(one => ({ args: one.args, ok: one.ok, message: one.message, result: one.result?.slice(0, 200) })))}`);
