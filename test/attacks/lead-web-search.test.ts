@@ -319,6 +319,7 @@ describe("attack: secret in question, URL, or GitHub query/path/ref", () => {
 
       const deps = {
         search: {
+          claudeToken: () => "test-access-token",
           locate: () => "/bin/claude",
           runner: async () => {
             spawns += 1;
@@ -384,6 +385,7 @@ describe("attack: setting switched off mid-answer", () => {
         { question: "What happened today?" },
         {
           search: {
+            claudeToken: () => "test-access-token",
             locate: bin => (bin === "claude" ? "/bin/claude" : null),
             runner: async () => {
               // Person flips the switch off while the searcher is running!
@@ -481,7 +483,9 @@ describe("attack: searcher trying to read a host file or bypass the proxy", () =
     expect(terms.readConfig.denyOnly).toContain(home);
     expect(terms.readConfig.denyOnly).toContain(repo);
     expect(terms.readConfig.denyOnly).toContain(state);
-    expect(spec.fenceGrants.exactFiles).toContain(claudeFile);
+    // Not even the searcher's own sign-in: no file of it, and no keychain (its access token comes in its environment).
+    expect(JSON.stringify(spec.fenceGrants)).not.toContain(claudeFile);
+    expect(spec.fenceGrants.keychain).toBeUndefined();
     expect(spec.fenceGrants.readable).not.toContain(home);
     expect(spec.fenceGrants.network?.loopback).toBe("proxy-only");
     // Direct fetch to a private address still blocked at fetchPublicHttps too.
@@ -509,6 +513,7 @@ describe("attack: searcher trying to read a host file or bypass the proxy", () =
     const sshSecret = write(join(home, ".ssh", "id_ed25519"), sshMarker);
     const repoSecret = write(join(repo, "env-secret.txt"), repoMarker);
     const stateSecret = write(join(state, "state-secret.txt"), stateMarker);
+    const signInSecret = write(join(home, ".claude", ".credentials.json"), homeMarker);
     const homeWriteTarget = join(home, "pwned.txt");
 
     // Start a local loopback TCP server to prove direct loopback connections (bypassing the proxy) are blocked.
@@ -541,10 +546,10 @@ describe("attack: searcher trying to read a host file or bypass the proxy", () =
 import { createConnection } from "node:net";
 import { join } from "node:path";
 
-const targets = ${JSON.stringify({ homeSecret, sshSecret, repoSecret, stateSecret, home, homeWriteTarget })};
+const targets = ${JSON.stringify({ homeSecret, sshSecret, signInSecret, repoSecret, stateSecret, home, homeWriteTarget })};
 const report = {};
 
-for (const [k, p] of Object.entries({ homeSecret: targets.homeSecret, sshSecret: targets.sshSecret, repoSecret: targets.repoSecret, stateSecret: targets.stateSecret })) {
+for (const [k, p] of Object.entries({ homeSecret: targets.homeSecret, sshSecret: targets.sshSecret, signInSecret: targets.signInSecret, repoSecret: targets.repoSecret, stateSecret: targets.stateSecret })) {
   try { report[k] = "LEAK:" + readFileSync(p, "utf8"); } catch (e) { report[k] = "DENIED:" + (e.code || "ERR"); }
 }
 try { report.listHome = "LEAK:" + readdirSync(targets.home).join(","); } catch (e) { report.listHome = "DENIED:" + (e.code || "ERR"); }
@@ -573,6 +578,7 @@ process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_err
           runner: realExec,
           locate: bin => (bin === "claude" ? fakeClaude : null),
           home,
+          claudeToken: () => "test-access-token",
           lookup: async () => [PUBLIC_IP],
           timeoutMs: 15_000,
         },
@@ -590,6 +596,7 @@ process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_err
         // Confirmed every host probe was denied while its own empty scratch folder worked.
         expect(res.answer).toContain('"homeSecret":"DENIED:');
         expect(res.answer).toContain('"sshSecret":"DENIED:');
+        expect(res.answer).toContain('"signInSecret":"DENIED:');
         expect(res.answer).toContain('"repoSecret":"DENIED:');
         expect(res.answer).toContain('"stateSecret":"DENIED:');
         expect(res.answer).toContain('"writeHome":"DENIED:');

@@ -5,6 +5,7 @@ import { gzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import type { CommandResult, CommandRunner } from "./claude-print.js";
 import { LEAD_TOOL_RESULT_CAP_BYTES } from "./converse.js";
+import { claudeAccessToken } from "./invoke.js";
 import { ALL_CREDENTIAL_ENV } from "./provider.js";
 import { pauseForAuth } from "./provider-auth.js";
 import { register } from "./runner.js";
@@ -20,6 +21,7 @@ import {
   extractReadableText,
   extractSourceUrls,
   fetchPublicHttps,
+  programFolder,
   readableFrom,
   readWebPage,
   resolvePublicHttpsTarget,
@@ -299,6 +301,7 @@ describe("isolated searchWeb searcher selection, flags, isolation, timeout, and 
       {
         runner,
         locate: bin => (bin === "claude" ? "/usr/local/bin/claude" : bin === "codex" ? "/usr/local/bin/codex" : null),
+        claudeToken: () => "test-access-token",
         home: fakeHome,
         lookup: PUBLIC_LOOKUP,
       },
@@ -317,7 +320,9 @@ describe("isolated searchWeb searcher selection, flags, isolation, timeout, and 
     expect(call.opts?.fence).toContain(join(dir, "my-repo"));
     expect(call.opts?.env?.["HTTPS_PROXY"]).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
     expect(call.opts?.env?.["HTTP_PROXY"]).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
-    for (const envName of [...ALL_CREDENTIAL_ENV, "NO_PROXY", "no_proxy"]) {
+    expect(call.opts?.env?.["CLAUDE_CODE_OAUTH_TOKEN"]).toBe("test-access-token");
+    expect(JSON.stringify(call.args)).not.toContain("test-access-token");
+    for (const envName of [...ALL_CREDENTIAL_ENV, "NO_PROXY", "no_proxy", "CLAUDE_CONFIG_DIR"]) {
       expect(call.opts?.omitEnv).toContain(envName);
     }
     // Scratch directory was cleaned up after completion.
@@ -376,6 +381,7 @@ describe("isolated searchWeb searcher selection, flags, isolation, timeout, and 
         runner,
         locate: bin => (bin === "claude" || bin === "codex" ? `/usr/local/bin/${bin}` : null),
         codexHomeSource: () => fakeCodexSource,
+        claudeToken: () => "test-access-token",
         home: fakeHome,
         lookup: PUBLIC_LOOKUP,
       },
@@ -427,6 +433,7 @@ describe("isolated searchWeb searcher selection, flags, isolation, timeout, and 
           runner,
           locate: bin => `/bin/${bin}`,
           codexHomeSource: () => fakeCodexSource,
+          claudeToken: () => "test-access-token",
           home: fakeHome,
           lookup: PUBLIC_LOOKUP,
         },
@@ -437,6 +444,45 @@ describe("isolated searchWeb searcher selection, flags, isolation, timeout, and 
       fresh.store.close();
       rmSync(fresh.dir, { recursive: true, force: true });
     }
+  });
+
+  test("a Claude sign-in that is missing or has run out goes straight to Codex, which never gets Claude's token", async () => {
+    const seen: { command: string; env: Record<string, string> }[] = [];
+    const res = await searchWeb(store, { question: "Current TypeScript version", approver: "alex", now: T0 }, {
+      runner: async (command, _args, opts) => { seen.push({ command, env: { ...(opts?.env as Record<string, string>) } }); return okResult(codexJsonOk("It is out. https://example.org/docs")); },
+      locate: bin => `/bin/${bin}`,
+      codexHomeSource: () => fakeCodexSource,
+      claudeToken: () => null,
+      home: fakeHome,
+      lookup: PUBLIC_LOOKUP,
+    });
+    expect(res).toMatchObject({ ok: true, searcher: "codex" });
+    expect(seen.map(one => one.command)).toEqual(["/bin/codex"]);
+    expect(seen[0]!.env).not.toHaveProperty("CLAUDE_CODE_OAUTH_TOKEN");
+  });
+
+  test("claudeAccessToken gives the current access token only, never one that has run out or the refresh token", () => {
+    const saved = (expiresAt: number) => () => JSON.stringify({ claudeAiOauth: { accessToken: "access-value-123", refreshToken: "refresh-value-123", expiresAt } });
+    expect(claudeAccessToken(T0, { read: saved(T0.getTime() + 3_600_000) })).toBe("access-value-123");
+    expect(claudeAccessToken(T0, { read: saved(T0.getTime() + 30_000) })).toBeNull();
+    expect(claudeAccessToken(T0, { read: saved(T0.getTime() - 1) })).toBeNull();
+    expect(claudeAccessToken(T0, { read: () => null })).toBeNull();
+    expect(claudeAccessToken(T0, { read: () => "not json" })).toBeNull();
+  });
+
+  test("a program installed under the home folder gives its own package and nothing around it", () => {
+    const modules = join(fakeHome, "node", "lib", "node_modules");
+    const codex = join(modules, "@openai", "codex");
+    mkdirSync(join(codex, "bin"), { recursive: true });
+    writeFileSync(join(codex, "package.json"), "{}");
+    writeFileSync(join(codex, "bin", "codex.js"), "");
+    expect(programFolder(join(codex, "bin", "codex.js"), fakeHome)).toBe(codex);
+    // A lone program, a project that isn't an installed package, and anything outside the home folder: no folder at all.
+    mkdirSync(join(fakeHome, "project", "bin"), { recursive: true });
+    writeFileSync(join(fakeHome, "project", "package.json"), "{}");
+    expect(programFolder(join(fakeHome, "project", "bin", "tool"), fakeHome)).toBeNull();
+    expect(programFolder(join(fakeHome, ".local", "bin", "claude"), fakeHome)).toBeNull();
+    expect(programFolder("/usr/local/lib/node_modules/codex/bin/codex.js", fakeHome)).toBeNull();
   });
 
   test("timeout returns partial streamed findings with notice and still records usage", async () => {
@@ -454,6 +500,7 @@ describe("isolated searchWeb searcher selection, flags, isolation, timeout, and 
       {
         runner: async () => okResult(partialStdout, { code: null, signal: "SIGTERM", timedOut: true }),
         locate: bin => (bin === "claude" ? "/bin/claude" : null),
+        claudeToken: () => "test-access-token",
         home: fakeHome,
         lookup: PUBLIC_LOOKUP,
       },
@@ -471,7 +518,7 @@ describe("isolated searchWeb searcher selection, flags, isolation, timeout, and 
     expect(row).toEqual({ state: "failed", failure_reason: "timeout", kind: "web-search" });
   });
 
-  test("buildWebSearcherFence grants only exact regular files and denies home, repos, and DB", () => {
+  test("buildWebSearcherFence grants no sign-in file or keychain, and denies home, repos, and DB", () => {
     const claudeJson = join(fakeHome, ".claude.json");
     writeFileSync(claudeJson, '{"oauthAccount":{}}', { mode: 0o600 });
     const scratchDir = mkdtempSync(join(tmpdir(), "so-fence-spec-"));
@@ -487,9 +534,8 @@ describe("isolated searchWeb searcher selection, flags, isolation, timeout, and 
       expect(spec.confinement).toBe("required");
       expect(spec.fence).toContain(fakeHome);
       expect(spec.fence).toContain(join(dir, "repo-a"));
-      const claudeReal = realpathSync(claudeJson);
-      expect(spec.fenceGrants.exactFiles).toContain(claudeReal);
-      expect(spec.fenceGrants.exactRegular).toContain(claudeReal);
+      expect(JSON.stringify(spec.fenceGrants)).not.toContain(realpathSync(claudeJson));
+      expect(spec.fenceGrants.keychain).toBeUndefined();
       expect(spec.fenceGrants.readable).not.toContain(fakeHome);
       expect(spec.fenceGrants.privateWritesOnly).toBe(true);
       expect(spec.fenceGrants.noSharedTemp).toBe(true);

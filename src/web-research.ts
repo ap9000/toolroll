@@ -16,11 +16,11 @@
  */
 import { randomUUID } from "node:crypto";
 import { lookup as dnsLookup } from "node:dns/promises";
-import { chmodSync, lstatSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { request as httpsRequest } from "node:https";
 import { isIP } from "node:net";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { PassThrough, type Readable } from "node:stream";
 import { connect as tlsConnect } from "node:tls";
 import { createGunzip, createInflate } from "node:zlib";
@@ -32,6 +32,7 @@ import { LEAD_TOOL_RESULT_CAP_BYTES, strictJsonParse, subscriptionCredentialKey,
 import { hasDisguisedText, hasForbiddenControls } from "./decision.js";
 import { redactSecretLines, scanForSecrets } from "./evidence.js";
 import { run, terminateOwnedProcesses } from "./exec.js";
+import { claudeAccessToken } from "./invoke.js";
 import { ALL_CREDENTIAL_ENV } from "./provider.js";
 import { authPauseOf } from "./provider-auth.js";
 import { codexHomeDir, isolatedCodexHome, type CodexHome } from "./provider-home.js";
@@ -88,6 +89,10 @@ export const CODEX_WEB_SEARCH_ARGS: readonly string[] = Object.freeze([
   "-",
 ]);
 
+/** macOS's own file of public certificate authorities. Codex otherwise asks the keychain for them, which this fence
+ * denies, and then can't connect at all (measured, Codex 0.177.1). */
+const MAC_PUBLIC_AUTHORITIES = "/etc/ssl/cert.pem";
+
 const PROXY_BYPASS_ENV: readonly string[] = ["NO_PROXY", "no_proxy", "ALL_PROXY", "all_proxy"];
 const RATE_LIMIT_OUTPUT = /\b(?:rate[ -]?limit|usage[ -]?limit|too many requests|quota exceeded|429)\b/i;
 const SIGNED_OUT_OUTPUT = new RegExp(`${CLAUDE_SIGNED_OUT.source}|unauthorized|sign[ -]?in required|please run.*login`, "i");
@@ -100,7 +105,7 @@ function real(path: string): string {
 
 function inside(child: string, parent: string): boolean {
   const rel = relative(parent, child);
-  return rel !== "" && !rel.startsWith("..") && !rel.startsWith("/");
+  return rel !== "" && rel !== ".." && !rel.startsWith("../") && !isAbsolute(rel);
 }
 
 function regularFileAt(path: string): string | null {
@@ -111,6 +116,17 @@ function regularFileAt(path: string): string | null {
   } catch {
     return null;
   }
+}
+
+/** The installed package a program under the home folder loads the rest of itself from (`node_modules/@openai/codex`),
+ * never a wider folder: null for a program that is one file, or one that isn't in `node_modules`. */
+export function programFolder(program: string, home: string): string | null {
+  for (let folder = dirname(program); inside(folder, home); folder = dirname(folder)) {
+    const parent = dirname(folder);
+    const holder = parent.split("/").at(-1)?.startsWith("@") ? dirname(parent) : parent;
+    if (existsSync(join(folder, "package.json")) && holder.endsWith("/node_modules")) return folder;
+  }
+  return null;
 }
 
 function portOf(url: string): number {
@@ -618,8 +634,9 @@ export type WebSearcherFence = {
 
 /**
  * Build an OS fence for the isolated web searcher: denies Toolroll's state/database, the user's home folder, and
- * admitted project repos; grants only the empty private scratch folder (plus Codex's isolated CODEX_HOME copy),
- * Claude's exact sign-in file (never parent `home`), and network restricted to the public-web proxy port.
+ * admitted project repos; grants only the empty private scratch folder (plus Codex's isolated CODEX_HOME copy), the
+ * searcher's own program, and network restricted to the public-web proxy port. No sign-in file and no keychain: Claude
+ * gets its current access token in its environment (invoke.ts claudeAccessToken), Codex its own copy.
  */
 export function buildWebSearcherFence(options: {
   provider: WebSearcherId;
@@ -648,20 +665,13 @@ export function buildWebSearcherFence(options: {
     }
   }
 
-  // Exact regular files only — never grant parent `home` folder and never follow symlinks.
+  // The searcher's own program and Node, never the home folder around them, and never through a link.
   const exactFiles: string[] = [];
-  if (options.provider === "claude") {
-    const claudeAccount = regularFileAt(join(home, ".claude.json"));
-    if (claudeAccount !== null) exactFiles.push(claudeAccount);
-    if (process.platform === "linux") {
-      const claudeCreds = regularFileAt(join(home, ".claude", ".credentials.json"));
-      if (claudeCreds !== null) exactFiles.push(claudeCreds);
-    }
-  }
   if (options.binaryPath) {
     const binReal = regularFileAt(real(options.binaryPath));
     if (binReal !== null && inside(binReal, home)) exactFiles.push(binReal);
   }
+  const program = options.binaryPath ? programFolder(real(options.binaryPath), home) : null;
   const nodeReal = regularFileAt(real(process.execPath));
   if (nodeReal !== null && inside(nodeReal, home)) exactFiles.push(nodeReal);
 
@@ -670,14 +680,13 @@ export function buildWebSearcherFence(options: {
 
   const baseGrants: FenceGrants = {
     ...NO_GRANTS,
-    readable: [...exactFiles],
+    readable: [...exactFiles, ...(program === null ? [] : [program])],
     exactFiles: [...exactFiles],
     exactRegular: [...exactFiles],
     runFolders: ownFolders,
     writes: { subpaths: writeRoots, prefixes: [] },
     privateWritesOnly: true,
     noSharedTemp: true,
-    ...(options.provider === "claude" ? { keychain: true } : {}),
     network: {
       mode: "allowlist",
       proxyPort: options.proxyPort,
@@ -1023,6 +1032,8 @@ export type WebSearchDeps = {
   runner?: CommandRunner;
   locate?: (binary: string) => string | null;
   codexHomeSource?: () => string;
+  /** Claude's current access token, read outside the sandbox; null when there is none to use. */
+  claudeToken?: (now: Date) => string | null;
   lookup?: Lookup;
   startProxy?: (options: { lookup?: Lookup }) => Promise<ScoutProxy>;
   home?: string;
@@ -1102,6 +1113,12 @@ export async function searchWeb(store: Store, input: WebSearchInput, deps: WebSe
       const remainingMs = timeoutMs - (Date.now() - startedWall);
       if (remainingMs <= 100) break;
 
+      const claudeToken = provider === "claude" ? (deps.claudeToken ?? (now => claudeAccessToken(now)))(clock()) : null;
+      if (provider === "claude" && claudeToken === null) {
+        failures.push("claude: signed out, or its sign-in has to be renewed");
+        continue;
+      }
+
       const scratchDir = mkdtempSync(join(tmpdir(), "toolroll-web-search-"));
       let codexHome: CodexHome | null = null;
       const owner = `web-search:${randomUUID()}`;
@@ -1135,6 +1152,9 @@ export async function searchWeb(store: Store, input: WebSearchInput, deps: WebSe
         const env: Record<string, string> = {
           ...proxyEnv,
           ...(codexHome === null ? {} : { CODEX_HOME: codexHome.dir }),
+          ...(codexHome !== null && process.platform === "darwin" && existsSync(MAC_PUBLIC_AUTHORITIES)
+            ? { SSL_CERT_FILE: MAC_PUBLIC_AUTHORITIES, CODEX_CA_CERTIFICATE: MAC_PUBLIC_AUTHORITIES } : {}),
+          ...(claudeToken === null ? {} : { CLAUDE_CODE_OAUTH_TOKEN: claudeToken }),
         };
         const command = binaryPath ?? provider;
         const args = provider === "claude"
@@ -1150,7 +1170,7 @@ export async function searchWeb(store: Store, input: WebSearchInput, deps: WebSe
           ...(input.signal === undefined ? {} : { signal: input.signal }),
           maxBuffer: WEB_SEARCH_MAX_BUFFER_BYTES,
           env,
-          omitEnv: [...ALL_CREDENTIAL_ENV, ...PROXY_BYPASS_ENV.filter(name => !(name in env))],
+          omitEnv: [...ALL_CREDENTIAL_ENV, ...PROXY_BYPASS_ENV, "CLAUDE_CONFIG_DIR"].filter(name => !(name in env)),
           processGroup: true,
           owner,
           beforeSpawn: () => deps.stillAllowed?.() !== false && input.signal?.aborted !== true,

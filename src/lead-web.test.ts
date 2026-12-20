@@ -118,6 +118,7 @@ describe("Lead web search setting, tools, capabilities, contract, and work rows"
           called += 1;
           return { code: 0, signal: null, stdout: "", stderr: "", timedOut: false, notFound: false };
         },
+        claudeToken: () => "test-access-token",
         locate: () => "/bin/claude",
       },
       http: {
