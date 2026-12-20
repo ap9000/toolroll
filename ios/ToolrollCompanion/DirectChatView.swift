@@ -57,7 +57,7 @@ struct DirectChatView: View {
     @State private var busy = false
     @State private var readLifecycle = DirectChat.ReadLifecycle()
     @State private var focusRequest = 0
-    @State private var scrollFollow = ChatScrollFollowState()
+    @State private var scrollFollow = ChatScrollFollowModel()
     @State private var scrollThrottler = ChatScrollThrottler()
     @State private var userScrolling = false
     @State private var prewarmTask: Task<Void, Never>?
@@ -600,7 +600,7 @@ struct DirectChatView: View {
             }
             .defaultScrollAnchor(.bottom)
             .modifier(BottomTracker(
-                follow: $scrollFollow,
+                follow: Bindable(scrollFollow).state,
                 userScrolling: userScrolling,
                 coordinateSpaceName: "directChatScroll",
                 onCatchUp: {
@@ -619,7 +619,7 @@ struct DirectChatView: View {
                 if scrolling { scrollThrottler.cancel() }
             }
             .onChange(of: value.version) { _, _ in
-                guard scrollFollow.noteReplyUpdate(userScrolling: userScrolling) else {
+                guard scrollFollow.state.noteReplyUpdate(userScrolling: userScrolling) else {
                     scrollThrottler.cancel()
                     return
                 }
@@ -629,14 +629,14 @@ struct DirectChatView: View {
                 }
             }
             .onChange(of: sentTick) { _, _ in
-                guard scrollFollow.noteUserSend() else { return }
+                guard scrollFollow.state.noteUserSend() else { return }
                 scrollThrottler.reset()
                 proxy.scrollTo("end", anchor: .bottom)
             }
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 if scrollFollow.showsJumpButton {
                     JumpToLatestButton(newReply: scrollFollow.newReply) {
-                        scrollFollow.jumpToBottom()
+                        scrollFollow.state.jumpToBottom()
                         scrollThrottler.reset()
                         proxy.scrollTo("end", anchor: .bottom)
                     }

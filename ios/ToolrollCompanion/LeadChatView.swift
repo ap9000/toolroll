@@ -279,7 +279,7 @@ struct LeadChatView: View {
     @State private var screenID = UUID()
     @State private var toolbarHandoff = false
     @State private var handoffTask: String?
-    @State private var scrollFollow = LeadScrollFollow()
+    @State private var scrollFollow = ChatScrollFollowModel()
     @State private var scrollThrottler = ChatScrollThrottler()
     @State private var userScrolling = false
     @State private var folds = WorkFolds()
@@ -1279,10 +1279,10 @@ private enum LeadSpacing {
     static let end: CGFloat = 13
 }
 
-/// The follow state for the Lead conversation. It changes with every point scrolled, but only what the screen shows of it
-/// redraws the conversation.
+/// The follow state for a conversation (Lead and Direct Chat). It changes with every point scrolled, but only what the
+/// screen shows of it redraws the conversation: kept in `@State` itself, each scroll redrew the whole chat, which moved it again.
 @MainActor @Observable
-private final class LeadScrollFollow {
+final class ChatScrollFollowModel {
     @ObservationIgnored var state = ChatScrollFollowState() {
         didSet {
             if followingBottom != state.followingBottom { followingBottom = state.followingBottom }
