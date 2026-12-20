@@ -832,6 +832,7 @@ export function DirectChatDetailView({ view }: { view: BrowserDirectChatDetailVi
           <section className="card" data-turn={t.id}>
             <p><b>You</b> · <span className="k-note">{t.statusLabel}</span></p>
             <p className="pre-wrap">{t.userPrompt}</p>
+            {(t.searches ?? []).map((line, index) => <p key={index} className="k-note" data-direct-chat-search="">{line}</p>)}
             {t.assistantText.trim() !== "" && (
               <>
                 <p><b>{t.providerLabel ?? view.providerLabel}</b></p>

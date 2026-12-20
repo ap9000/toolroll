@@ -23,6 +23,15 @@ pub fn verb(kind: &str) -> &'static str {
     }
 }
 
+/// A step's own words: a search of the web says so, whatever kind it came as.
+pub fn step_verb(kind: &str, web_search: Option<bool>) -> &'static str {
+    if web_search == Some(true) {
+        "Searched the web for"
+    } else {
+        verb(kind)
+    }
+}
+
 struct Done<'a> {
     ok: Option<bool>,
     out: Option<&'a Vec<String>>,
@@ -91,6 +100,7 @@ fn record_lines(
                 id,
                 kind,
                 target,
+                web_search,
                 s,
                 ..
             } => {
@@ -122,7 +132,10 @@ fn record_lines(
                 if let Some(first) = answered.and_then(|d| d.out).and_then(|o| o.first()) {
                     tail.push(Span::styled(format!("  {}", clean(first)), dim()));
                 }
-                let what = format!("{} {}", verb(kind), target.as_deref().unwrap_or(""));
+                let what = match target.as_deref() {
+                    None if *web_search == Some(true) => "Searched the web".to_string(),
+                    said => format!("{} {}", step_verb(kind, *web_search), said.unwrap_or("")),
+                };
                 push_wrapped(
                     out,
                     prefix,
