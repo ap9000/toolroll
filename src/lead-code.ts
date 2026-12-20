@@ -905,7 +905,7 @@ async function leadSearchCode(
     "-n",
     "-I",
     "-z",
-    `--max-count=${CODE_LIMITS.searchMaxPerFile}`,
+    `--max-count=${CODE_LIMITS.searchMaxPerFile + 1}`,
     regex ? "-E" : "-F",
     "-e", args.text,
     pinned.commit,
@@ -957,6 +957,8 @@ async function leadSearchCode(
 
   const prefix = `${pinned.commit}:`;
   const rawMatches: { path: string; line: number; text: string }[] = [];
+  const perFileCount = new Map<string, number>();
+  const overflowedPerFile = new Set<string>();
   let capped = ran.overflowed;
   for (const row of ran.stdout.split("\n")) {
     if (row === "") continue;
@@ -971,10 +973,16 @@ async function leadSearchCode(
     if (!checked.ok || isSensitiveCodePath(checked.path) || scanForSecrets(checked.path).length > 0) continue;
     const lineNum = Number(row.slice(nul1 + 1, nul2));
     if (!Number.isSafeInteger(lineNum) || lineNum < 1) continue;
+    const fileSeen = perFileCount.get(checked.path) ?? 0;
+    if (fileSeen >= CODE_LIMITS.searchMaxPerFile) {
+      overflowedPerFile.add(checked.path);
+      continue;
+    }
     if (rawMatches.length >= CODE_LIMITS.searchMaxMatches) {
       capped = true;
       break;
     }
+    perFileCount.set(checked.path, fileSeen + 1);
     rawMatches.push({ path: checked.path, line: lineNum, text: row.slice(nul2 + 1).replace(/\r$/, "") });
   }
 
@@ -984,6 +992,9 @@ async function leadSearchCode(
     ? new Set<string>()
     : await regularPathsInCommit(project, pinned.commit, uniquePaths, gitOpts);
   if (regular === null) return { ok: false, message: "Could not verify matched files." };
+  if ([...overflowedPerFile].some(path => regular.has(path))) {
+    capped = true;
+  }
 
   let redacted = false;
   const cleanMatches: { path: string; line: number; text: string; cut?: true }[] = [];

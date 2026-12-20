@@ -333,4 +333,63 @@ describe("readPublicGitHub across all modes, auth-free policy, cache, rate limit
     expect(third.ok && third.data.cached).toBe(false);
     expect(fake.requests).toHaveLength(2);
   });
+
+  test("bounds stalled DNS lookups by the Stop signal and remaining timeout without calling transport", async () => {
+    let transportCalls = 0;
+    const neverLookup = () => new Promise<readonly string[]>(() => {});
+    const transport: PublicHttpsTransport = async () => {
+      transportCalls += 1;
+      return { statusCode: 200, headers: { "content-type": "application/json" }, body: readableFrom("[]"), destroy: () => {} };
+    };
+
+    // 1. Stop signal settles a stalled DNS lookup promptly.
+    const stop = new AbortController();
+    let lookupStarted = () => {};
+    const started = new Promise<void>(resolve => { lookupStarted = resolve; });
+    const stoppedRead = readPublicGitHub(
+      { repo: "octo/stalled", what: "commits" },
+      {
+        lookup: () => { lookupStarted(); return neverLookup(); },
+        transport,
+        signal: stop.signal,
+        timeoutMs: 10_000,
+      },
+    );
+    await started;
+    stop.abort();
+    const stopRace = await Promise.race([
+      stoppedRead,
+      new Promise<"hung">(resolve => { setTimeout(() => resolve("hung"), 500).unref(); }), // guard: bound cancellation wait
+    ]);
+    expect(stopRace).not.toBe("hung");
+    expect(stopRace).toMatchObject({ ok: false });
+
+    // 2. Remaining timeout settles a stalled DNS lookup promptly.
+    const timeoutRead = readPublicGitHub(
+      { repo: "octo/stalled-timeout", what: "commits" },
+      {
+        lookup: neverLookup,
+        transport,
+        timeoutMs: 500,
+      },
+    );
+    const timeoutRace = await Promise.race([
+      timeoutRead,
+      new Promise<"hung">(resolve => { setTimeout(() => resolve("hung"), 1500).unref(); }), // guard: bound DNS timeout ceiling
+    ]);
+    expect(timeoutRace).not.toBe("hung");
+    expect(timeoutRace).toMatchObject({ ok: false, message: expect.stringMatching(/timed out/i) });
+
+    // 3. Revoked access wording names access/reply, never "turned off".
+    const revoked = await readPublicGitHub(
+      { repo: "octo/revoked", what: "commits" },
+      { lookup: PUBLIC_LOOKUP, transport, stillAllowed: () => false },
+    );
+    expect(revoked).toMatchObject({ ok: false, revoked: true });
+    if (!revoked.ok) {
+      expect(revoked.message.toLowerCase()).not.toContain("turned off");
+      expect(revoked.message).toMatch(/access|ended/i);
+    }
+    expect(transportCalls).toBe(0);
+  });
 });

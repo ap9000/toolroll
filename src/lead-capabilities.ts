@@ -8,8 +8,6 @@
 import { isKeyedProvider } from "./acp-agents.js";
 import { projectBatchChecks } from "./batch-policy.js";
 import type { Store } from "./store.js";
-// Web
-import { leadWebSearchOn } from "./store.js";
 import type { ChatControl } from "./chat-controls.js";
 import { resolveRouteCandidates } from "./agentconfig.js";
 import { authPauseOf, messageCommand, providerName } from "./provider-auth.js";
@@ -204,15 +202,14 @@ function integrationCapabilities(list: readonly Integration[]): Capabilities["in
 }
 
 // Web
-function webSearchCapability(store: Store): Capability {
-  const on = leadWebSearchOn(store);
+function webSearchCapability(): Capability {
   return {
     name: "Search the web",
-    state: on ? "On" : "Off",
-    ok: on,
+    state: "On",
+    ok: true,
     lets: "search the public web, read public pages, and read public GitHub repositories",
-    next: on ? null : "Turn on Search the web in Settings → Lead.",
-    link: on ? null : "lead",
+    next: null,
+    link: null,
   };
 }
 
@@ -228,7 +225,7 @@ export function capabilitiesOf(store: Store, input: { repos: readonly string[]; 
     workers: workersOf(store, input.admitted, input.now),
     integrations: integrationCapabilities(input.integrations),
     // Web
-    webSearch: webSearchCapability(store),
+    webSearch: webSearchCapability(),
   };
 }
 

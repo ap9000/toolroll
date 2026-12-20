@@ -35,7 +35,7 @@ import { claudeSettingsSignIn, codexLoginBilling, livePlanLogin, PLAN_LOGIN_PROV
 import { liftAuthPause } from "./provider-auth.js";
 import { attestProvider, reportedVersion, type VersionProbe } from "./attest.js";
 import { resolveChildEnv, run as runCommand, runAcpSession, runClaudeStreamJsonl, runGeminiStreamJsonl, runOwnerTag, runStreamJsonl, streamsInput, type ExecResult } from "./exec.js";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { currentContainment } from "./containment.js";
 import { isDatabaseBusy, recordCheckStamp, recordRunAcpCapabilities, recordRunBillingBasis, recordRunCostUnknown, recordRunModelReported, type Store } from "./store.js";
@@ -55,7 +55,8 @@ import { childDatabaseEnv, isolatedChildDatabase, removeChildDatabase as removeA
 import { checkoutResourceEnv, readVerifiedCheckoutResources, trustedCheckoutDbDir } from "./checkout-resources.js";
 import { RunSignInError, noToolsArgs, prepareRunTools, relayToolAddresses, type ToolContainment, type ToolLaunchArgs } from "./project-tools.js";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import type { Runner } from "./worktree.js";
 import { basename, dirname, join } from "node:path";
@@ -2565,20 +2566,146 @@ export function readKeychainSecret(service: string, keychain?: string): string |
   return read.status === 0 && typeof read.stdout === "string" ? read.stdout.replace(/\n$/, "") : null;
 }
 
+/** Non-blocking keychain lookup bounded by `timeoutMs` and an optional Stop signal so slow keychain reads never freeze the event loop. */
+export async function readKeychainSecretAsync(
+  service: string,
+  options: { keychain?: string; timeoutMs?: number; signal?: AbortSignal; binary?: string } = {},
+): Promise<string | null> {
+  if (options.signal?.aborted === true) return null;
+  const rawTimeout = options.timeoutMs ?? 10_000;
+  if (rawTimeout <= 0) return null;
+  const timeoutMs = Math.min(10_000, Math.max(1, rawTimeout));
+  const args = [
+    "find-generic-password",
+    "-s",
+    service,
+    "-w",
+    ...(options.keychain === undefined ? [] : [options.keychain]),
+  ];
+  return await new Promise<string | null>(resolve => {
+    let settled = false;
+    let stdout = "";
+    let child: ReturnType<typeof spawn> | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (value: string | null): void => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      options.signal?.removeEventListener("abort", onAbort);
+      resolve(value);
+    };
+    const stopChild = (): void => {
+      try { child?.stdout?.destroy(); } catch { /* stream already closed */ }
+      try { child?.kill("SIGKILL"); } catch { /* process already exited */ }
+      finish(null);
+    };
+    const onAbort = (): void => stopChild();
+    timer = setTimeout(stopChild, timeoutMs);
+    timer.unref?.();
+    try {
+      child = spawn(options.binary ?? "/usr/bin/security", args, {
+        env: { PATH: "/usr/bin:/bin", HOME: homedir() },
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+    } catch {
+      finish(null);
+      return;
+    }
+    if (options.signal !== undefined) {
+      if (options.signal.aborted) {
+        stopChild();
+        return;
+      }
+      options.signal.addEventListener("abort", onAbort, { once: true });
+    }
+    child.stdout?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => {
+      if (stdout.length < 64 * 1024) stdout += chunk;
+    });
+    child.once("error", () => finish(null));
+    child.once("close", (code, sig) => {
+      if (code === 0 && sig === null && !settled) {
+        finish(stdout.replace(/\n$/, ""));
+      } else {
+        finish(null);
+      }
+    });
+  });
+}
+
+async function settleSecretRead(
+  read: () => string | null | Promise<string | null>,
+  options: { timeoutMs?: number; signal?: AbortSignal },
+): Promise<string | null> {
+  if (options.signal?.aborted === true) return null;
+  if (options.timeoutMs !== undefined && options.timeoutMs <= 0) return null;
+  return await new Promise<string | null>(resolve => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (value: string | null): void => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      options.signal?.removeEventListener("abort", onAbort);
+      resolve(value);
+    };
+    const onAbort = (): void => finish(null);
+    if (options.signal !== undefined) {
+      options.signal.addEventListener("abort", onAbort, { once: true });
+    }
+    if (options.timeoutMs !== undefined) {
+      timer = setTimeout(() => finish(null), Math.max(1, options.timeoutMs));
+      timer.unref?.();
+    }
+    Promise.resolve()
+      .then(() => read())
+      .then(
+        value => finish(typeof value === "string" ? value : null),
+        () => finish(null),
+      );
+  });
+}
+
 /**
  * Claude Code's current access token for a sandboxed launch that reaches neither the keychain nor the home folder (the
- * Lead's web search): read here, outside the sandbox, from where Claude keeps it (the keychain on a Mac, its
- * credentials file elsewhere). The launch gets no refresh token, so it can never renew the sign-in and lose it.
- * Null when there is none, or when it has expired or is about to.
+ * Lead's web search): read asynchronously here, outside the sandbox, from where Claude keeps it (the keychain on a Mac,
+ * its credentials file elsewhere), under the caller's deadline and Stop signal. The launch gets no refresh token, so it
+ * can never renew the sign-in and lose it. Null when there is none, or when it has expired or is about to.
  */
-export function claudeAccessToken(now: Date, options: { platform?: NodeJS.Platform; home?: string; read?: (service: string) => string | null } = {}): string | null {
+export async function claudeAccessToken(
+  now: Date,
+  options: {
+    platform?: NodeJS.Platform;
+    home?: string;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    binary?: string;
+    read?: (service: string, readOpts?: { timeoutMs?: number; signal?: AbortSignal }) => string | null | Promise<string | null>;
+  } = {},
+): Promise<string | null> {
+  if (options.signal?.aborted === true) return null;
+  if (options.timeoutMs !== undefined && options.timeoutMs <= 0) return null;
   const keychain = (options.platform ?? process.platform) === "darwin";
-  if (options.read === undefined && process.env["TOOLROLL_SECRET_STORE"] === "files") return null;
+  if (options.read === undefined && options.binary === undefined && process.env["TOOLROLL_SECRET_STORE"] === "files") return null;
   const entry = KEYCHAIN_SIGN_INS.find(one => one.env === "CLAUDE_CODE_OAUTH_TOKEN")!;
+  const readOpts = {
+    ...(options.timeoutMs === undefined ? {} : { timeoutMs: options.timeoutMs }),
+    ...(options.signal === undefined ? {} : { signal: options.signal }),
+  };
   let secret: string | null = null;
   try {
-    secret = keychain || options.read !== undefined ? (options.read ?? (service => readKeychainSecret(service)))(entry.service)
-      : readFileSync(join(options.home ?? homedir(), ".claude", ".credentials.json"), "utf8");
+    secret = await settleSecretRead(
+      () =>
+        options.read !== undefined
+          ? options.read(entry.service, readOpts)
+          : keychain || options.binary !== undefined
+            ? readKeychainSecretAsync(entry.service, { ...readOpts, ...(options.binary === undefined ? {} : { binary: options.binary }) })
+            : readFile(join(options.home ?? homedir(), ".claude", ".credentials.json"), {
+                encoding: "utf8",
+                ...(options.signal === undefined ? {} : { signal: options.signal }),
+              }),
+      readOpts,
+    );
     if (secret === null) return null;
     const expires = (JSON.parse(secret) as { claudeAiOauth?: { expiresAt?: unknown } }).claudeAiOauth?.expiresAt;
     if (typeof expires === "number" && expires <= now.getTime() + 90_000) return null;

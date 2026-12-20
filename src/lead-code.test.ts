@@ -479,6 +479,48 @@ describe("search_code", () => {
     expect(lines[1]).toContain("--threads=1");
     expect(lines[1]).not.toContain("--threads=4");
   });
+
+  test("reports truncated when a single file has more than searchMaxPerFile matches, not at the exact limit or in sensitive files", async () => {
+    const exactLines = Array.from({ length: CODE_LIMITS.searchMaxPerFile }, (_, i) => `const exact_${i} = "EXACT_LIMIT_TOKEN";`).join("\n");
+    const overLines = Array.from({ length: CODE_LIMITS.searchMaxPerFile + 5 }, (_, i) => `const over_${i} = "OVER_LIMIT_TOKEN";`).join("\n");
+    const secretLines = Array.from({ length: CODE_LIMITS.searchMaxPerFile + 5 }, (_, i) => `SECRET_LINE_${i}=SENSITIVE_OVER_TOKEN`).join("\n");
+    writeFileSync(join(repo, "src", "exact-limit.ts"), `${exactLines}\n`);
+    writeFileSync(join(repo, "src", "over-limit-a.ts"), `${overLines}\n`);
+    writeFileSync(join(repo, "src", "over-limit-b.ts"), `const b1 = "OVER_LIMIT_TOKEN";\nconst b2 = "OVER_LIMIT_TOKEN";\n`);
+    writeFileSync(join(repo, ".env.local"), `${secretLines}\n`);
+    writeFileSync(join(repo, "src", "visible-sibling.ts"), `const s1 = "SENSITIVE_OVER_TOKEN";\nconst s2 = "SENSITIVE_OVER_TOKEN";\n`);
+    git(repo, "add", "-A");
+    git(repo, "commit", "-qm", "add per-file limit fixtures");
+
+    const exact = await callCode("search_code", { repo: "r1", text: "EXACT_LIMIT_TOKEN" });
+    expect(exact.ok).toBe(true);
+    if (exact.ok) {
+      const body = exact.body as { total: number; truncated: boolean; matches: { path: string; line: number }[] };
+      expect(body.total).toBe(CODE_LIMITS.searchMaxPerFile);
+      expect(body.matches).toHaveLength(CODE_LIMITS.searchMaxPerFile);
+      expect(body.truncated).toBe(false);
+    }
+
+    const over = await callCode("search_code", { repo: "r1", text: "OVER_LIMIT_TOKEN" });
+    expect(over.ok).toBe(true);
+    if (over.ok) {
+      const body = over.body as { total: number; truncated: boolean; matches: { path: string; line: number }[] };
+      expect(body.truncated).toBe(true);
+      expect(body.total).toBe(CODE_LIMITS.searchMaxPerFile + 2);
+      expect(body.matches.filter(m => m.path === "src/over-limit-a.ts")).toHaveLength(CODE_LIMITS.searchMaxPerFile);
+      expect(body.matches.filter(m => m.path === "src/over-limit-b.ts")).toHaveLength(2);
+    }
+
+    // Extra matches inside a sensitive file must never leak via truncated: true.
+    const secret = await callCode("search_code", { repo: "r1", text: "SENSITIVE_OVER_TOKEN" });
+    expect(secret.ok).toBe(true);
+    if (secret.ok) {
+      const body = secret.body as { total: number; truncated: boolean; matches: { path: string }[] };
+      expect(body.total).toBe(2);
+      expect(body.matches.every(m => m.path === "src/visible-sibling.ts")).toBe(true);
+      expect(body.truncated).toBe(false);
+    }
+  });
 });
 
 describe("read_code", () => {

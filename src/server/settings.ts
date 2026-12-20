@@ -48,7 +48,6 @@ import { ALL_CREDENTIAL_ENV,MONEY_CAPABILITIES,validModelId,type ProviderId } fr
 import { CHAT_KEY_ENV, isSubscriptionChatProvider, priceOf } from "../converse.js";
 import { coordinatorAgentOf } from "../agent-handoff.js";
 import type { ChatProviderId, DirectChatProviderId } from "../store.js";
-import { leadWebSearchSetting, setLeadWebSearch } from "../store.js";
 import { updateChecksOff } from "../releases.js";
 import {
 authenticateAccount
@@ -1047,7 +1046,6 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     }));
     const modelsList = [...new Set(["default", ...(facts.liveModels ?? []).map(m => m.value), ...(facts.openrouterModels ?? []), ...(config === null ? [] : [config.model])])];
     const signedIn = runtime.localSignIn?.states.claude === "connected" ? "Claude Code" : runtime.localSignIn?.states.codex === "connected" ? "Codex" : null;
-    const webSearch = leadWebSearchSetting(store);
     return sendScreen(response, 200, settingsViewScreen("Lead", {
       kind: "settings-lead",
       data: {
@@ -1068,7 +1066,6 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
         saved: url.searchParams.get("saved"),
         about: aboutYouOf(store, who.name),
         quick: { on: leadQuickAnswersOn(store), model: leadModelName(quickLeadModel(store)), canChange: who.role === "approver" && store.isInstanceOperator(who.name) },
-        webSearch: { on: webSearch.enabled, canChange: who.role === "approver" && store.isInstanceOperator(who.name), updatedBy: webSearch.updatedBy, updatedAt: webSearch.updatedAt },
         // Two different OpenRouter keys saved (openrouter-key.ts): one line and a choice, for an instance operator.
         openrouterConflict: openRouterKeyConflict({ ...(options.configDir === undefined ? {} : { configDir: options.configDir }), home: providerHome }),
         compareEval: compareViewDataOf(loadCompareReports(compareReportsPath(store.databaseFile()))),
@@ -3767,22 +3764,10 @@ export function createSettingsHandlers(runtime: ServerRuntime) {
     if (!done.ok && done.password) return back("problem", done.problem);
     return done.ok ? back("said", "Saved. Tasks scoped from now on use it; tasks already approved keep the chain they were approved with.") : back("problem", `Nothing changed: ${done.problem}`);
   }
-  // Settings → Lead: quick answers or "Search the web" on or off (installation-wide; the route admits an instance operator only).
+  // Settings → Lead: quick answers on or off (installation-wide; the route admits an instance operator only).
   async function leadQuick(ctx: HandlerContext): Promise<void> {
     const { who, response, now, posted } = ctx;
     const body = readForm(posted, CONSOLE_FORMS.leadQuick);
-    if (body.sent.get("setting") === "web") {
-      if (who.via !== "cookie" || who.role !== "approver" || !store.isInstanceOperator(who.name)) {
-        return refuse(response, who, 403, "An installation approver can change Search the web.", "/settings/lead");
-      }
-      const values = body.getAll("enabled");
-      if (values.length !== 1 || (values[0] !== "on" && values[0] !== "off")) {
-        return refuse(response, who, 400, "Choose on or off.", "/settings/lead");
-      }
-      const done = setLeadWebSearch(store, values[0] === "on", who.name, now);
-      if (!done.ok) return refuse(response, who, 403, "An installation approver can change Search the web.", "/settings/lead");
-      return redirect(response, "/settings/lead?saved=web#lead-web");
-    }
     setLeadQuickAnswers(store, body.get("enabled") === "on", who.name, now);
     return redirect(response, "/settings/lead?saved=quick");
   }

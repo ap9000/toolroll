@@ -1,18 +1,16 @@
 /**
  * Lead web & public GitHub tool execution bridge (`search_web`, `read_web_page`, `read_github`).
  *
- * Enforces the "Search the web" setting at every boundary:
- * 1. Secret-checks arguments BEFORE anything leaves this machine.
- * 2. Checks `leadWebSearchOn(store)` BEFORE starting any searcher or network request.
- * 3. Re-checks `leadWebSearchOn(store)` during redirects / before spawn / right after completion,
- *    and again inside `handleLeadWebToolSync` (so switching the setting off mid-answer drops the
- *    in-flight result and blocks any subsequent call in the same reply).
- * 4. When off, returns a clear structured answer pointing the Lead to `show_control` (`lead`),
- *    so the Lead offers the switch instead of claiming it can't search.
+ * Enforces standing and safety checks at every boundary:
+ * 1. Verifies the caller still holds standing (`reproveApprover`) and the turn is still running
+ *    BEFORE starting any searcher or network request.
+ * 2. Secret-checks arguments BEFORE anything leaves this machine.
+ * 3. Re-checks caller standing and running turn state during redirects / before spawn / right after
+ *    completion, and again inside `handleLeadWebToolSync` (so revoking access or stopping the turn
+ *    mid-answer drops the in-flight result and blocks any subsequent call in the same reply).
  */
-import type { VerifiedApprover } from "./principal.js";
+import { reproveApprover, type VerifiedApprover } from "./principal.js";
 import type { Store } from "./store.js";
-import { leadWebSearchOn } from "./store.js";
 import {
   GITHUB_PUBLIC_WHAT,
   readPublicGitHub,
@@ -25,6 +23,7 @@ import {
   searchWeb,
   validatePublicHttpsUrl,
   validateSearchQuestion,
+  WEB_ACCESS_REVOKED_MESSAGE,
   type FetchPublicHttpsOptions,
   type WebSearchDeps,
 } from "./web-research.js";
@@ -42,6 +41,7 @@ export type LeadWebToolContext = {
   store: Store;
   who: VerifiedApprover;
   now: Date;
+  thread?: number;
   turn?: number;
   webResult?: LeadWebToolResult;
 };
@@ -53,26 +53,35 @@ export type LeadWebToolDeps = {
   signal?: AbortSignal;
 };
 
-/** Structured tool result when "Search the web" is off: instructs the Lead to offer Settings → Lead via show_control. */
-function webSearchOffBody() {
-  return {
-    enabled: false as const,
-    setting: "Search the web",
-    control: "lead" as const,
-    message:
-      'Search the web is turned off right now. A person can turn it on in Settings → Lead. Offer that switch with show_control (control: "lead") and never say you cannot search.',
-    notice: "No search or web request ran because Search the web is turned off.",
-  };
+/** Re-check the caller's standing (same check as lead-dispatch recheck) and that the turn/thread still stand. */
+export function leadWebStillAllowed(
+  ctx: Pick<LeadWebToolContext, "store" | "who" | "thread" | "turn">,
+  options: { expectedTurnGeneration?: number | null; signal?: AbortSignal } = {},
+): boolean {
+  if (options.signal?.aborted === true) return false;
+  if (!reproveApprover(ctx.store, ctx.who).ok) return false;
+  if (ctx.thread !== undefined && ctx.thread > 0) {
+    const liveThread = ctx.store.getLeadThread(ctx.thread);
+    if (liveThread === null || liveThread.closedAt !== null) return false;
+  }
+  if (ctx.turn !== undefined && ctx.turn > 0) {
+    const liveTurn = ctx.store.getLeadTurn(ctx.turn);
+    if (liveTurn === null || liveTurn.state !== "running") return false;
+    if (options.expectedTurnGeneration != null && liveTurn.generation !== options.expectedTurnGeneration) {
+      return false;
+    }
+    const liveSession = ctx.store.getLeadSession(liveTurn.session);
+    if (liveSession === null || liveSession.endedAt !== null) return false;
+  }
+  return true;
 }
 
 type SyncCheckResult =
   | { ok: false; message: string }
-  | { ok: true; off: true; body: ReturnType<typeof webSearchOffBody> }
-  | { ok: true; off: false; kind: "search_web"; question: string }
-  | { ok: true; off: false; kind: "read_web_page"; url: string }
+  | { ok: true; kind: "search_web"; question: string }
+  | { ok: true; kind: "read_web_page"; url: string }
   | {
       ok: true;
-      off: false;
       kind: "read_github";
       repo: string;
       what: GitHubPublicWhat;
@@ -82,23 +91,20 @@ type SyncCheckResult =
       page?: number;
     };
 
-/** Validate and secret-check input first, then check whether "Search the web" is currently on. */
-function checkLeadWebToolSync(
-  store: Pick<Store, "handle">,
+/** Validate and secret-check input BEFORE anything leaves this machine. */
+function checkLeadWebToolArgs(
   name: LeadWebToolName,
   args: Record<string, unknown>,
 ): SyncCheckResult {
   if (name === "search_web") {
     const checked = validateSearchQuestion(args["question"]);
     if (!checked.ok) return checked;
-    if (!leadWebSearchOn(store)) return { ok: true, off: true, body: webSearchOffBody() };
-    return { ok: true, off: false, kind: "search_web", question: checked.question };
+    return { ok: true, kind: "search_web", question: checked.question };
   }
   if (name === "read_web_page") {
     const checked = validatePublicHttpsUrl(args["url"]);
     if (!checked.ok) return checked;
-    if (!leadWebSearchOn(store)) return { ok: true, off: true, body: webSearchOffBody() };
-    return { ok: true, off: false, kind: "read_web_page", url: checked.url.href };
+    return { ok: true, kind: "read_web_page", url: checked.url.href };
   }
   const rawWhat = args["what"];
   const what = typeof rawWhat === "string" && (GITHUB_PUBLIC_WHAT as readonly string[]).includes(rawWhat)
@@ -116,10 +122,8 @@ function checkLeadWebToolSync(
     ...(typeof args["page"] === "number" ? { page: args["page"] } : {}),
   });
   if (!checked.ok) return checked;
-  if (!leadWebSearchOn(store)) return { ok: true, off: true, body: webSearchOffBody() };
   return {
     ok: true,
-    off: false,
     kind: "read_github",
     repo: checked.input.repo,
     what: checked.input.what,
@@ -132,26 +136,27 @@ function checkLeadWebToolSync(
 
 /**
  * Synchronous handler entry point called by `LEAD_TOOL_HANDLERS` inside `executeLeadTool`.
- * Re-validates secrets AND re-checks `leadWebSearchOn(ctx.store)` at the final gate even when
- * `ctx.webResult` was pre-computed asynchronously, so turning the setting off mid-answer always
- * drops the result before it can reach the model.
+ * Re-checks caller standing & running turn AND re-validates secrets at the final gate even when
+ * `ctx.webResult` was pre-computed asynchronously, so losing access or ending the turn mid-answer
+ * always drops the result before it can reach the model.
  */
 export function handleLeadWebToolSync(
   ctx: LeadWebToolContext,
   name: LeadWebToolName,
   args: Record<string, unknown>,
 ): LeadWebToolResult {
-  const checked = checkLeadWebToolSync(ctx.store, name, args);
+  if (!leadWebStillAllowed(ctx)) return { ok: false, message: WEB_ACCESS_REVOKED_MESSAGE };
+  const checked = checkLeadWebToolArgs(name, args);
   if (!checked.ok) return checked;
-  if (checked.off) return { ok: true, body: checked.body };
   if (ctx.webResult !== undefined) return ctx.webResult;
   return { ok: false, message: `${name} must run inside an active Lead turn.` };
 }
 
 /**
- * Async runner for `lead-dispatch.ts`: validates secrets, checks "Search the web" immediately before
- * and during execution, runs the isolated searcher / public page fetch / public GitHub read, and
- * re-checks "Search the web" right before returning so a mid-answer toggle drops the result.
+ * Async runner for `lead-dispatch.ts`: checks standing and turn state immediately before and during
+ * execution, validates secrets before anything leaves this machine, runs the isolated searcher /
+ * public page fetch / public GitHub read, and re-checks standing right before returning so a
+ * mid-answer access change or stopped turn drops the result.
  */
 export async function runLeadWebTool(
   ctx: LeadWebToolContext,
@@ -159,11 +164,17 @@ export async function runLeadWebTool(
   args: Record<string, unknown>,
   deps: LeadWebToolDeps = {},
 ): Promise<LeadWebToolResult> {
-  const checked = checkLeadWebToolSync(ctx.store, name, args);
-  if (!checked.ok) return checked;
-  if (checked.off) return { ok: true, body: checked.body };
+  const initialTurn = ctx.turn !== undefined && ctx.turn > 0 ? ctx.store.getLeadTurn(ctx.turn) : null;
+  const expectedTurnGeneration = initialTurn?.generation ?? null;
+  const stillAllowed = (): boolean =>
+    leadWebStillAllowed(ctx, {
+      expectedTurnGeneration,
+      ...(deps.signal === undefined ? {} : { signal: deps.signal }),
+    });
 
-  const stillAllowed = (): boolean => leadWebSearchOn(ctx.store);
+  if (!stillAllowed()) return { ok: false, message: WEB_ACCESS_REVOKED_MESSAGE };
+  const checked = checkLeadWebToolArgs(name, args);
+  if (!checked.ok) return checked;
 
   if (checked.kind === "search_web") {
     const found = await searchWeb(
@@ -179,7 +190,7 @@ export async function runLeadWebTool(
       { ...deps.search, stillAllowed },
     );
     if (!stillAllowed() || (!found.ok && found.revoked === true)) {
-      return { ok: true, body: webSearchOffBody() };
+      return { ok: false, message: WEB_ACCESS_REVOKED_MESSAGE };
     }
     if (!found.ok) return { ok: false, message: found.message };
     return {
@@ -205,7 +216,7 @@ export async function runLeadWebTool(
       stillAllowed,
     });
     if (!stillAllowed() || (!page.ok && page.revoked === true)) {
-      return { ok: true, body: webSearchOffBody() };
+      return { ok: false, message: WEB_ACCESS_REVOKED_MESSAGE };
     }
     if (!page.ok) return { ok: false, message: page.message };
     return {
@@ -241,7 +252,7 @@ export async function runLeadWebTool(
     },
   );
   if (!stillAllowed() || (!gh.ok && gh.revoked === true)) {
-    return { ok: true, body: webSearchOffBody() };
+    return { ok: false, message: WEB_ACCESS_REVOKED_MESSAGE };
   }
   if (!gh.ok) return { ok: false, message: gh.message };
   return {

@@ -142,7 +142,12 @@ export function createLeadDispatcher<Ended>(turn: LeadDispatchTurn<Ended>): Lead
     // The web and public GitHub: read outside the engine's own database, then the person's standing is proved again.
     let webResult: LeadToolResult | undefined;
     if (advertised.has(call.name) && isLeadWebTool(call.name)) {
-      webResult = await runLeadWebTool(toolContext(), call.name, call.args, turn.signal === undefined ? {} : { signal: turn.signal });
+      const webCtx = {
+        ...toolContext(),
+        ...(turn.thread > 0 ? { thread: turn.thread } : {}),
+        ...(turnId > 0 ? { turn: turnId } : {}),
+      };
+      webResult = await runLeadWebTool(webCtx, call.name, call.args, turn.signal === undefined ? {} : { signal: turn.signal });
       const changed = await turn.recheck();
       if (changed !== null) return { ended: changed };
     }
