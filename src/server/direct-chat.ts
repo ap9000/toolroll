@@ -32,7 +32,7 @@ const DIRECT_CHAT_HANDOFF_PATH = /^\/(?:api|engine)\/direct-chats\/([a-f0-9]{32}
 const ARTIFACT_PATH = /^\/engine\/direct-chats\/([a-f0-9]{32})\/artifacts\/([a-f0-9]{32})$/;
 const PAGE_PATH = /^\/direct-chats\/([a-f0-9]{32})(?:\/(ship-review|ship|reply))?$/;
 const HEX32 = /^[0-9a-f]{32}$/;
-const STATUS_WORDS: Record<string, string> = { completed: "Finished", failed: "Failed", interrupted: "Stopped", running: "Working", queued: "Waiting" };
+const STATUS_WORDS: Record<string, string> = { completed: "Finished", failed: "Failed", interrupted: "Stopped", stopped: "Stopped", running: "Working", queued: "Waiting" };
 const DIFF_SHOWN = 200_000;
 
 type CookieWho = Extract<Who, { via: "cookie" }>;
@@ -445,7 +445,20 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
     if (!gate.ok) return pageRefusal(ctx, gate.status, gate.error);
     const found = host.getThread(gate.who.name, PAGE_PATH.exec(ctx.url.pathname)?.[1] ?? "");
     if (found === null || !canReachThread(gate.who.name, found.thread)) return pageRefusal(ctx, 404, "That Direct Chat isn't here.");
-    const { thread, turns, diff, running, queuedSwitch, queuedFollowUp } = found;
+    const { thread, turns, attachments, diff, running, queuedSwitch, queuedFollowUp } = found;
+    const timelineOf = (turn: unknown): Array<{ kind: "text"; text: string } | { kind: "tool"; id: string }> | undefined => {
+      if (turn === null || typeof turn !== "object" || !("timeline" in turn)) return undefined;
+      const raw = (turn as { timeline?: unknown }).timeline;
+      if (!Array.isArray(raw)) return undefined;
+      const out: Array<{ kind: "text"; text: string } | { kind: "tool"; id: string }> = [];
+      for (const item of raw) {
+        if (item === null || typeof item !== "object") continue;
+        const entry = item as Record<string, unknown>;
+        if (entry["kind"] === "text" && typeof entry["text"] === "string") out.push({ kind: "text", text: entry["text"] });
+        else if (entry["kind"] === "tool" && typeof entry["id"] === "string") out.push({ kind: "tool", id: entry["id"] });
+      }
+      return out.length > 0 ? out : undefined;
+    };
     const providerLabel = directChatProviderLabel(thread.provider);
     const turnProviders: DirectChatProvider[] = Array.from({ length: turns.length }, () => thread.provider);
     let cursorProvider: DirectChatProvider = thread.provider;
@@ -491,22 +504,35 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
           effort: thread.effort,
           models,
           agents: directChatAgentsOf(runtime.localAgents, chatFacts(thread.repo)),
+          attachments: attachments.map(toArtifactView),
           queuedSwitch: queuedSwitch ? { provider: queuedSwitch.provider, pickerProvider: directChatPickerProvider(queuedSwitch.provider), providerLabel: directChatProviderLabel(queuedSwitch.provider), modelId: queuedSwitch.modelId, effort: queuedSwitch.effort, ...(queuedSwitch.held ? { held: queuedSwitch.held } : {}) } : null,
-          queuedFollowUp: queuedFollowUp ? { prompt: queuedFollowUp.prompt, queuedAt: queuedFollowUp.queuedAt, held: queuedFollowUp.held ?? null } : null,
+          queuedFollowUp: queuedFollowUp ? { requestId: queuedFollowUp.requestId, prompt: queuedFollowUp.prompt, queuedAt: queuedFollowUp.queuedAt, held: queuedFollowUp.held ?? null } : null,
           running,
           isLegacy: thread.isLegacy,
-          turns: turns.map((t, i) => ({
-            id: t.id,
-            statusLabel: STATUS_WORDS[t.status] ?? t.status,
-            requestId: t.requestId,
-            userPrompt: t.userPrompt,
-            assistantText: t.assistantText,
-            searches: t.tools.filter(one => one.name === WEB_SEARCH_TOOL_LABEL).map(one => toolActivity(one.name, one.detail)).slice(0, 20),
-            errorText: t.errorText,
-            providerLabel: directChatProviderLabel(turnProviders[i] ?? thread.provider),
-            switchedFromProvider: t.switchedFromProvider,
-            switchedFromLabel: t.switchedFromProvider ? directChatProviderLabel(t.switchedFromProvider) : null,
-          })),
+          turns: turns.map((t, i) => {
+            const timeline = timelineOf(t);
+            const turnProvider = turnProviders[i] ?? thread.provider;
+            return {
+              id: t.id,
+              status: t.status,
+              statusLabel: STATUS_WORDS[t.status] ?? t.status,
+              requestId: t.requestId,
+              userPrompt: t.userPrompt,
+              assistantText: t.assistantText,
+              searches: t.tools.filter(one => one.name === WEB_SEARCH_TOOL_LABEL).map(one => toolActivity(one.name, one.detail)).slice(0, 20),
+              tools: t.tools,
+              ...(timeline !== undefined ? { timeline } : {}),
+              artifacts: t.artifacts.map(toArtifactView),
+              liveActivity: t.status === "running" ? (host.progressOf(t.id)?.activity ?? null) : null,
+              createdAt: t.createdAt,
+              finishedAt: t.finishedAt,
+              errorText: t.errorText,
+              provider: turnProvider,
+              providerLabel: directChatProviderLabel(turnProvider),
+              switchedFromProvider: t.switchedFromProvider,
+              switchedFromLabel: t.switchedFromProvider ? directChatProviderLabel(t.switchedFromProvider) : null,
+            };
+          }),
           diff: { unread: diff.unread === true, changedFiles: diff.changedFiles, diffText, truncated },
           ships,
           reviewAgain: ctx.url.searchParams.get("review") === "again" && !running && diff.changedFiles.length > 0,
@@ -529,7 +555,9 @@ export function createDirectChatHandlers(runtime: ServerRuntime, deps: DirectCha
   async function pageShipReview(ctx: HandlerContext): Promise<void> {
     const a = admitPageThread(ctx, "read");
     if (!a) return;
-    const res = previewDirectChatShip(store, { stateRoot: host.stateRoot, owner: a.who.name, threadId: a.threadId, mode: undefined, title: undefined, goal: undefined });
+    const modeParam = ctx.posted.get("mode");
+    const mode: DirectChatShipMode | undefined = modeParam === "ship" || modeParam === "keep-branch" ? modeParam : undefined;
+    const res = previewDirectChatShip(store, { stateRoot: host.stateRoot, owner: a.who.name, threadId: a.threadId, mode, title: undefined, goal: undefined });
     if (!res.ok) return pageRefusal(ctx, res.status, res.error);
     const p = res.preview, local = a.who.authority === "local-owner";
     return runtime.sendScreen(ctx.response, 200, {

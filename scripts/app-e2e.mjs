@@ -51,7 +51,7 @@ const GROUPS = {
   memory: { journeys: 2, shared: 1, about: "A subagent that acts with a real tool: its memory, and the looser rule it suggests" },
   mail: { journeys: 2, about: "A real mail server: the email inbox and follow-ups (needs Docker)" },
   flows: { journeys: 5, about: "Code steps and schedules in flows, the live canvas, starter kits and one-click connections" },
-  "direct-chat": { journeys: 1, about: "The Direct Chat pickers on a laptop install, on desktop and phone, light and dark: every chat agent once with plain marks and fixes, one Gemini, long model names, an unready pick, a chat started and a refused model" },
+  "direct-chat": { journeys: 2, about: "The Direct Chat pickers on a laptop install, on desktop and phone, light and dark: every chat agent once with plain marks and fixes, one Gemini, long model names, an unready pick, a chat started and a refused model; sending a message with steps and markdown, stopping a working turn and continuing" },
   "easy-start": { journeys: 4, about: "A laptop install with no password: the welcome, a sample project and a starter approved with no password to Complete; a refused act, Set a password and on; a restart and Reconnect; a revision, long words and a failed build, on desktop and phone" },
   onboarding: { journeys: 4, about: "From an empty home folder: toolroll up opens Chat signed in with the lead on, a first task filed and followed to Ready, no agent shows the command and turns on by itself, the wrong-host page" },
   update: { journeys: 1, about: "Update with live run adoption: updates a scratch install while two builds run (same pids, 0 strikes, CLI and API agree), then a failed health check restores the previous version, which closes out both builds" },
@@ -5103,6 +5103,190 @@ await journey("direct-chat", SCRIPTED, "Direct Chat's pickers on a laptop instal
     if (/[{}[\]]|stderr|exit code|Error:|at \S+:\d+/.test(words)) throw new Error(`the refused turn shows internals: ${words}`);
     await pickerShots(on, "6-refused", { at: failed.first() });
     return { agents: expected, chat: thread };
+  } finally {
+    await install.stop();
+  }
+});
+
+/** Stand-in Claude CLI for the live Direct Chat journey: streams tool steps, markdown, edits a file, holds on a long turn until SIGTERM, and continues cleanly after Stop. */
+function liveDirectChatAgents({ bin }) {
+  const scriptSource = `#!${process.execPath}
+const fs = require("node:fs");
+const path = require("node:path");
+const args = process.argv.slice(2);
+if (args[0] === "--version" || args[0] === "-v") { console.log("2.1.99 (Claude Code)"); process.exit(0); }
+if (args[0] === "--help") { console.log("Usage: claude [options] (direct-chat live stand-in)\\n  --max-budget-usd <amount>"); process.exit(0); }
+if (args[0] === "auth") { console.log(JSON.stringify({ loggedIn: true, authMethod: "claude.ai", apiProvider: "firstParty", email: "journeys@example.invalid", subscriptionType: "max" })); process.exit(0); }
+if (args[0] === "mcp") { console.log("[]"); process.exit(0); }
+
+const say = obj => process.stdout.write(JSON.stringify(obj) + "\\n");
+const usage = { input_tokens: 1800, output_tokens: 420, cache_creation_input_tokens: 0, cache_read_input_tokens: 1200 };
+const session = "sess-direct-chat-live-1";
+
+function readPrompt() {
+  const dash = args.indexOf("--");
+  if (dash >= 0 && args[dash + 1] !== undefined) return args.slice(dash + 1).join(" ");
+  const pIdx = args.indexOf("-p");
+  if (pIdx >= 0 && args[pIdx + 1] && !args[pIdx + 1].startsWith("-")) return args[pIdx + 1];
+  try { return fs.readFileSync(0, "utf8"); } catch { return ""; }
+}
+
+const prompt = readPrompt();
+say({ type: "system", subtype: "init", session_id: session, cwd: process.cwd(), model: "claude-sonnet-5-5", tools: [], mcp_servers: [], permissionMode: "default" });
+
+if (prompt.includes("Run the long audit")) {
+  const readId = "toolu_long_read";
+  const bashId = "toolu_long_bash";
+  say({ type: "assistant", parent_tool_use_id: null, session_id: session, message: { id: "msg_l1", role: "assistant", content: [{ type: "tool_use", id: readId, name: "Read", input: { file_path: "README.md" } }] } });
+  say({ type: "user", parent_tool_use_id: null, session_id: session, message: { id: "msg_l2", role: "user", content: [{ type: "tool_result", tool_use_id: readId, content: "# Shop\\n", is_error: false }] } });
+  say({ type: "assistant", parent_tool_use_id: null, session_id: session, message: { id: "msg_l3", role: "assistant", content: [{ type: "tool_use", id: bashId, name: "Bash", input: { command: "npm run audit:full" } }] } });
+  say({ type: "stream_event", parent_tool_use_id: null, session_id: session, event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Checked README.md and started the full audit..." } } });
+  const stopNow = () => process.exit(143);
+  process.on("SIGTERM", stopNow);
+  process.on("SIGINT", stopNow);
+  setTimeout(() => process.exit(0), 60_000); // guard: bound safety ceiling if SIGTERM never arrives
+} else if (prompt.includes("Continue with a short summary")) {
+  const readId = "toolu_cont_read";
+  say({ type: "assistant", parent_tool_use_id: null, session_id: session, message: { id: "msg_c1", role: "assistant", content: [{ type: "tool_use", id: readId, name: "Read", input: { file_path: "README.md" } }] } });
+  say({ type: "user", parent_tool_use_id: null, session_id: session, message: { id: "msg_c2", role: "user", content: [{ type: "tool_result", tool_use_id: readId, content: "ok", is_error: false }] } });
+  const text = "Continued after stopping: **README.md** is ready to ship.";
+  say({ type: "assistant", parent_tool_use_id: null, session_id: session, message: { id: "msg_c3", role: "assistant", content: [{ type: "text", text }], usage } });
+  say({ type: "result", subtype: "success", is_error: false, duration_ms: 900, duration_api_ms: 800, num_turns: 1, result: text, session_id: session, total_cost_usd: 0.002, usage });
+} else {
+  const readId = "toolu_t1_read";
+  const bashId = "toolu_t1_bash";
+  const editId = "toolu_t1_edit";
+  say({ type: "assistant", parent_tool_use_id: null, session_id: session, message: { id: "msg_1", role: "assistant", content: [{ type: "tool_use", id: readId, name: "Read", input: { file_path: "src/price.js" } }] } });
+  say({ type: "user", parent_tool_use_id: null, session_id: session, message: { id: "msg_2", role: "user", content: [{ type: "tool_result", tool_use_id: readId, content: "export function priceWithDiscount() {}", is_error: false }] } });
+  say({ type: "assistant", parent_tool_use_id: null, session_id: session, message: { id: "msg_3", role: "assistant", content: [{ type: "tool_use", id: bashId, name: "Bash", input: { command: "npm test" } }] } });
+  say({ type: "user", parent_tool_use_id: null, session_id: session, message: { id: "msg_4", role: "user", content: [{ type: "tool_result", tool_use_id: bashId, content: "4 passed", is_error: false }] } });
+  try { fs.appendFileSync(path.join(process.cwd(), "README.md"), "\\nDiscount rounding verified.\\n"); } catch {}
+  say({ type: "assistant", parent_tool_use_id: null, session_id: session, message: { id: "msg_5", role: "assistant", content: [{ type: "tool_use", id: editId, name: "Edit", input: { file_path: "README.md" } }] } });
+  say({ type: "user", parent_tool_use_id: null, session_id: session, message: { id: "msg_6", role: "user", content: [{ type: "tool_result", tool_use_id: editId, content: "edited", is_error: false }] } });
+  const text = [
+    "## Discount check",
+    "",
+    "Reviewed README.md and verified the discount helper.",
+    "",
+    "| Case | Price | Discount | Total |",
+    "| --- | ---: | ---: | ---: |",
+    "| Standard | $100 | 15% | $85 |",
+    "| Cap | $50 | 0% | $50 |",
+    "",
+    "\`\`\`js",
+    "export function applyDiscount(price, pct) {",
+    "  return price * (1 - pct / 100);",
+    "}",
+    "\`\`\`",
+  ].join("\\n");
+  say({ type: "assistant", parent_tool_use_id: null, session_id: session, message: { id: "msg_7", role: "assistant", content: [{ type: "text", text }], usage } });
+  say({ type: "result", subtype: "success", is_error: false, duration_ms: 1400, duration_api_ms: 1200, num_turns: 1, result: text, session_id: session, total_cost_usd: 0.004, usage });
+}
+`;
+  writeFileSync(join(bin, "claude"), scriptSource);
+  chmodSync(join(bin, "claude"), 0o755);
+}
+
+await journey("direct-chat", SCRIPTED, "Direct Chat live turn: sending, seeing steps, stopping and continuing", [], async () => {
+  const install = await freshInstall("dc-live", { claude: false, laptop: true, agents: liveDirectChatAgents });
+  try {
+    const context = await w.browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+    const on = await context.newPage();
+    w.openPages.push(on);
+    on.on("pageerror", error => { if (!SKIPPED_FADE.test(String(error))) w.problems.push(`direct-chat live on ${on.url()}: ${String(error)}`); });
+    await on.goto(install.link);
+    await on.goto(`${install.base}/welcome`);
+    await waitFor(on.locator("[data-welcome]"), "the welcome", { timeoutMs: 30_000, seen: () => saysNow(on) });
+    await until("Claude Code signed in", async () => {
+      if (await on.locator('[data-agent="claude"][data-state="signed-in"]').count() === 1) return true;
+      const check = await on.request.post(`${install.base}/engine/agents/check`, {
+        form: { csrf: await csrfOf(on) },
+        headers: await keyedHeaders(on, { accept: "application/json", origin: install.base }),
+        maxRedirects: 0,
+      });
+      if (!check.ok()) throw new Error(`Check again returned HTTP ${check.status()}`);
+      await on.reload();
+      return await on.locator('[data-agent="claude"][data-state="signed-in"]').count() === 1;
+    }, { timeoutMs: 60_000, everyMs: 1000, seen: () => saysNow(on) });
+    const use = on.locator('[data-agent="claude"] button', { hasText: "Use this one" });
+    if (await use.count() > 0) await Promise.all([on.waitForNavigation(), use.click()]);
+    await Promise.all([on.waitForNavigation(), on.locator('form[action="/welcome/sample"] button').click()]);
+    await waitForSampleProject(on);
+
+    // 1. Send the first message from New chat and wait for live completion (no reload).
+    await on.goto(`${install.base}/direct-chats`);
+    await waitFor(on.locator("#dc-new-prompt"), "the new chat composer", { timeoutMs: 30_000, seen: () => saysNow(on) });
+    await until("Start with Claude ready", async () => on.locator("[data-direct-chat-new-composer] button[type=submit]").isEnabled(), { timeoutMs: 30_000, everyMs: 300 });
+    await on.fill("#dc-new-prompt", "Audit the discount math");
+    await Promise.all([on.waitForURL(/\/direct-chats\/[0-9a-f]{32}$/, { timeout: 60_000 }), on.locator("[data-direct-chat-new-composer] button[type=submit]").click()]);
+
+    // Rendered markdown arrives live without a page reload: heading, table, code block with Copy, inline code-style file link, folded steps.
+    const firstTurn = on.locator("[data-turn]").first();
+    await waitFor(firstTurn.locator("h2", { hasText: "Discount check" }), "the rendered markdown heading", { timeoutMs: 60_000, seen: () => saysNow(on) });
+    await waitFor(firstTurn.locator("table.dc-table"), "the rendered markdown table", { timeoutMs: 10_000 });
+    const tableText = await firstTurn.locator("table.dc-table").innerText();
+    if (!tableText.includes("Standard") || !tableText.includes("$85")) throw new Error(`table missing expected cells: ${tableText}`);
+    await waitFor(firstTurn.locator(".lc-code .lc-codecopy", { hasText: "Copy" }), "the code block copy button", { timeoutMs: 10_000 });
+
+    // Steps folded into one line once done; opening shows plain step rows in order.
+    const workSummary = firstTurn.locator("[data-direct-chat-work] summary").first();
+    await waitFor(workSummary, "the folded work summary", { timeoutMs: 10_000 });
+    const summaryText = (await workSummary.innerText()).replace(/\s+/g, " ").trim();
+    if (!/3 steps/.test(summaryText)) throw new Error(`unexpected work summary: ${summaryText}`);
+    await workSummary.click();
+    const stepRows = await firstTurn.locator("[data-direct-chat-work] [data-direct-chat-step]").allInnerTexts();
+    const joinedSteps = stepRows.join(" | ");
+    if (!joinedSteps.includes("Read src/price.js") || !joinedSteps.includes("Ran npm test") || !joinedSteps.includes("Edited README.md")) {
+      throw new Error(`expected step rows missing: ${joinedSteps}`);
+    }
+
+    // Changed file mentioned in the answer is an inline code-style link at text size, never a tall button, and opens the Changes panel.
+    const fileLink = firstTurn.locator("button.dc-file-link", { hasText: "README.md" }).first();
+    await waitFor(fileLink, "the inline changed-file link", { timeoutMs: 15_000 });
+    const linkBox = await fileLink.boundingBox();
+    if (linkBox === null || linkBox.height > 32) throw new Error(`inline file link looks like a tall button: ${JSON.stringify(linkBox)}`);
+    await fileLink.click();
+    await waitFor(on.locator('[data-direct-chat-changes-panel][data-open="1"]'), "the Changes side panel", { timeoutMs: 10_000 });
+    await waitFor(on.locator("[data-direct-chat-diff]"), "the diff inside Changes", { timeoutMs: 10_000 });
+    await on.locator('[data-direct-chat-changes-panel] button[aria-label="Close changes"]').click();
+
+    // 2. Send a long-running turn with Return, see open steps and live status without reloading, then Stop it.
+    await on.fill("#direct-chat-reply", "Run the long audit");
+    await Promise.all([on.waitForNavigation({ timeout: 30_000 }), on.locator("#direct-chat-reply").press("Enter")]);
+    const secondTurn = on.locator("[data-turn]").nth(1);
+    await waitFor(secondTurn.locator("[data-live-row]"), "the live working status row", { timeoutMs: 30_000, seen: () => saysNow(on) });
+    const liveStatus = (await secondTurn.locator("[data-live-status]").innerText()).trim();
+    if (!liveStatus || /working on it/i.test(liveStatus)) throw new Error(`live status should name real work, got: ${liveStatus}`);
+    await until("live open steps visible", async () => {
+      const workText = (await secondTurn.locator('[data-direct-chat-work="open"]').innerText().catch(() => "")).replace(/\s+/g, " ");
+      return workText.includes("Read README.md") && workText.includes("npm run audit:full");
+    }, { timeoutMs: 30_000, everyMs: 300 });
+    const stopBtn = on.locator("[data-direct-chat-stop]");
+    await waitFor(stopBtn, "the Stop button while working", { timeoutMs: 10_000 });
+    await stopBtn.click();
+
+    // Wait for stopped state without reload: keeps work and shows plain stopped notice.
+    await waitFor(secondTurn.locator("[data-stopped-answer]"), "the stopped turn notice", { timeoutMs: 30_000, seen: () => saysNow(on) });
+    const stoppedNotice = (await secondTurn.locator("[data-stopped-answer]").innerText()).trim();
+    if (!stoppedNotice.includes("You stopped this answer.")) throw new Error(`stopped notice reads: ${stoppedNotice}`);
+    await until("Stop replaced by Send once stopped", async () => await stopBtn.count() === 0, { timeoutMs: 15_000, everyMs: 250 });
+
+    // 3. Continue with a follow-up turn after stopping, live without reload.
+    await on.fill("#direct-chat-reply", "Continue with a short summary");
+    await Promise.all([on.waitForNavigation({ timeout: 30_000 }), on.locator("#direct-chat-reply").press("Enter")]);
+    const thirdTurn = on.locator("[data-turn]").nth(2);
+    await waitFor(thirdTurn.locator("strong", { hasText: "README.md" }), "the continued turn markdown answer", { timeoutMs: 60_000, seen: () => saysNow(on) });
+    const thirdWords = (await thirdTurn.innerText()).replace(/\s+/g, " ");
+    if (!thirdWords.includes("Continued after stopping:")) throw new Error(`continued answer missing words: ${thirdWords}`);
+
+    // Verify no horizontal overflow on desktop and phone.
+    for (const [width, height] of [[1440, 900], [390, 844]]) {
+      await on.setViewportSize({ width, height });
+      await settle(on);
+      const overflow = await on.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+      if (overflow > 1) throw new Error(`direct-chat live scrolled sideways by ${overflow}px at ${width} wide`);
+    }
+    return { turns: 3, stopped: true, continued: true };
   } finally {
     await install.stop();
   }
