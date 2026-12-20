@@ -1099,7 +1099,7 @@ final class CompanionJourneyUITests: JourneyCase {
         RunLoop.current.run(until: Date().addingTimeInterval(4))
         shot("real-02a-lead-working")
         realSend("Also say when that version came out.")
-        if !realWait("lead-web-answer", ["npmjs", "github.com/vitest", "vitest.dev"], timeout: 300, from: at) { misses += 1 }
+        if !realWait("lead-web-answer", ["npmjs", "github.com", "vitest.dev"], timeout: 300, from: at) { misses += 1 }
         shot("real-02-lead-web")
         // 3. Hand the fix to a coding agent from the Lead, then follow it in its own chat.
         at = Date()

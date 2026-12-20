@@ -68,6 +68,7 @@ type Call = { id: string; label: string; words: LeadCallWords; state: "running" 
  * so a later read of another thing can't be told from a second try: its trouble stays. */
 const sameStep = (failed: Call, worked: Call) => failed.label === worked.label && failedPhrase(failed.words) === failedPhrase(worked.words)
   && [failed.words, worked.words].every(one => (one.one === undefined || one.one === "card") && one.subject === undefined && one.thing === undefined);
+const WEB_READS = new Set(["web page", "GitHub page", "answer"]);
 type StepEntry = { kind: "step"; stepNo: number; raw: string; final: boolean; answer: boolean; calls: Call[]; reason?: "repair" | "shorten" };
 type MessageEntry = { kind: "message"; id: string; message: number; text: string };
 type Entry = StepEntry | MessageEntry;
@@ -220,6 +221,13 @@ export function createLeadWorkLog(shape: ShapeOptions = {}, seed?: LeadWorkSeed)
                 if (earlier.kind !== "step" || earlier === entry) continue;
                 const first = earlier.calls.find(one => one.state === "failed" && !one.putRight && sameStep(one, call));
                 if (first !== undefined) first.putRight = true;
+              }
+              // A page that wouldn't open (a site that blocks automated reads) is no news once another web read worked.
+              if (WEB_READS.has(call.words.one ?? "")) {
+                for (const any of entries) {
+                  if (any.kind !== "step") continue;
+                  for (const one of any.calls) if (one !== call && one.state === "failed" && one.words.one === "web page") one.putRight = true;
+                }
               }
               if (event.words !== undefined) call.words = event.words;
             }

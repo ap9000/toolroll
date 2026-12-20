@@ -128,6 +128,15 @@ describe("the work behind an answer", () => {
     two.step(); two.call("get_task", { title: "Mine" }); two.step(); two.say("Done.");
     expect(JSON.stringify(other.saved(1))).toContain("Had trouble reading a task");
   });
+  test("a web page that wouldn't open is no trouble once another web read worked; alone it still shows", () => {
+    const log = createLeadWorkLog(), go = drive(log);
+    go.step(); go.say("Looking at the npm page."); go.refuse("read_web_page", "The page answered 403.");
+    go.call("read_github", { repo: "vitest-dev/vitest", what: "releases" }); go.step(); go.say("5.1.2.");
+    expect(JSON.stringify(log.saved(1))).not.toContain("Had trouble");
+    const alone = createLeadWorkLog(), two = drive(alone);
+    two.step(); two.refuse("read_web_page", "The page answered 403."); two.step(); two.say("I couldn't open it.");
+    expect(JSON.stringify(alone.saved(1))).toContain("Had trouble reading a web page");
+  });
   test("narration that looks like a secret is never shown, whole or split across two sentences", () => {
     const secret = `sk-${"a1B2".repeat(12)}`;
     const whole = createLeadWorkLog(), one = drive(whole);
