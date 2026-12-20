@@ -60,7 +60,7 @@ import { browserFirstRunAgentsFromCache } from "../first-run-detect.js";
 import { leadBriefData } from '../lead-context.js';
 import { configureLeadFollow,leadFollowStartDefault,leadFollowStatus } from '../lead-follow.js';
 import { confirmCoordinatorProposal,confirmLeadProposal,dismissCoordinatorProposal,dismissLeadProposal } from "../lead-doors.js";
-import { abortRunningLeadTurn } from "../lead-join.js";
+import { abortRunningLeadTurn, flushRunningTurnWorkForStop } from "../lead-join.js";
 import type { LeadProgress } from "../lead-progress.js";
 import { createLeadWorkLog } from "../lead-work.js";
 import { createLiveReply } from "../live-reply.js";
@@ -854,10 +854,10 @@ export function createChatHandlers(
       const live = store.liveLeadTurnFor(who.name);
       if (live === null || (wanted !== null && (!Number.isInteger(wanted) || live.id !== wanted))) return false;
       const liveView = liveTurns.get(live.thread);
-      if (liveView !== undefined && liveView.turn === live.id && !liveView.automatic && liveView.work !== undefined) {
-        const checkpoint = liveView.work.checkpoint(now.getTime() - (liveView.startedAt ?? now.getTime()));
-        if (checkpoint.parts.length > 0) store.saveLeadTurnWork(live.id, live.generation, JSON.stringify(checkpoint));
-      }
+      const screenCheckpoint = liveView !== undefined && liveView.turn === live.id && !liveView.automatic && liveView.work !== undefined
+        ? liveView.work.checkpoint(now.getTime() - (liveView.startedAt ?? now.getTime()))
+        : null;
+      flushRunningTurnWorkForStop(store, live, now, screenCheckpoint);
       const ok = store.failLiveLeadTurnsFor(who.name, "stopped", now, true, live.id) === 1;
       if (ok) stoppedTurn = live;
       return ok;
@@ -940,11 +940,20 @@ export function createChatHandlers(
     if (!result.ok) {
       return respond(response, result.status, "application/json", JSON.stringify({ ok: false, said: result.reason, error: result.reason }));
     }
-    endLiveTurn(result.threadId, false);
-    const live = liveTurns.get(result.threadId);
-    if (live !== undefined) {
-      if (live.expiry) clearTimeout(live.expiry);
-      liveTurns.delete(result.threadId);
+    if (result.stoppedTurnId !== null) {
+      abortRunningLeadTurn(result.stoppedTurnId);
+      endLiveTurn(result.threadId, false);
+      const live = liveTurns.get(result.threadId);
+      if (live !== undefined) {
+        if (live.expiry) clearTimeout(live.expiry);
+        liveTurns.delete(result.threadId);
+      }
+    } else {
+      const live = liveTurns.get(result.threadId);
+      if (live !== undefined && live.done) {
+        if (live.expiry) clearTimeout(live.expiry);
+        liveTurns.delete(result.threadId);
+      }
     }
     runtime.personalQueue.kick();
     return respond(response, 200, "application/json", JSON.stringify({
@@ -1588,7 +1597,8 @@ export function createChatHandlers(
     const current = () => live.steps.at(-1) ?? (newStep(), live.steps.at(-1)!);
     const progress = (event: LeadProgress): void => {
       if (live.done) return;
-      live.turn ??= event.turn;
+      if (event.kind === "started") live.turn = event.turn;
+      else live.turn ??= event.turn;
       live.reply?.push(event);
       live.work?.push(event);
       if (event.kind === "step") newStep();

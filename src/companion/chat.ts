@@ -39,7 +39,8 @@ import { sharedActionPayload } from "../chat-actions.js";
 import { leadChatOf, phoneCardDisplay, type PhoneCardDisplay } from "../engine-chat.js";
 import { scanForSecrets } from "../evidence.js";
 import { leadNameOf } from "../lead-identity.js";
-import { abortRunningLeadTurn, livePersonalTurnFor, waitingDetailForRow } from "../lead-join.js";
+import { abortRunningLeadTurn, flushRunningTurnWorkForStop, livePersonalTurnFor, waitingDetailForRow } from "../lead-join.js";
+import { leadFailureText } from "../lead-failure-copy.js";
 import { fitWork, WAITING_FOR_ANSWER, type LeadWork } from "../lead-work.js";
 import { CARD_SUPERSEDED, confirmLeadProposal, dismissLeadProposal, phoneCardActOf, phoneCardSuperseded, phoneConfirmable, provedCardOf, settleProvedCard, type PhoneCardAct } from "../lead-doors.js";
 import { LEAD_MESSAGE_MAX_CHARS } from "../lead.js";
@@ -50,7 +51,7 @@ import { chatSnapshot } from "../server/live.js";
 import { chatRecovery, decisionsFor, type LiveTurn } from "../server/chat-projection.js";
 import type { ServerRuntime } from "../server/runtime.js";
 import type { DemoLead } from "../demo.js";
-import { LEAD_JOIN_PENDING_PREFIX, LEAD_JOIN_SENT_PREFIX, LEAD_THREAD, type LeadThread, type LeadThreadScope, type LeadTurn, type Store, type TaskFamily } from "../store.js";
+import { LEAD_JOIN_PENDING_PREFIX, LEAD_JOIN_SENT_PREFIX, LEAD_STOPPED_NOTICE, LEAD_THREAD, type LeadThread, type LeadThreadScope, type LeadTurn, type Store, type TaskFamily } from "../store.js";
 import { chatKeysOf, chatReceiptOf } from "./chat-origin.js";
 import type { PairedDevicePrincipal } from "./daemon.js";
 import { deviceAccountStands, getPairedDevice } from "./store.js";
@@ -141,12 +142,14 @@ const WATCH_STATUS_CHARS = 160;
 const WATCH_TEXT_CHARS = 40_000;
 /** A chat watch re-reads with no wake-up this often: only a missed signal waits for it. */
 /** The rows of one saved answer, and of the running one (lead-work.ts): the oldest go first. */
-const READ_WORK_BYTES = 8 * 1024, WATCH_WORK_BYTES = 16 * 1024;
+const READ_WORK_BYTES = 8 * 1024, READ_TRANSCRIPT_WORK_BYTES = 64 * 1024, WATCH_WORK_BYTES = 24 * 1024;
+const hasTranscriptParts = (work: LeadWork): boolean =>
+  work.parts.some(part => part.kind === "message" || (part.kind === "say" && part.answer === true));
 const CHAT_WATCH_SAFETY_NET_MS = 15_000;
 
 type ThreadAsked = { kind: "lead" } | { kind: "project"; project: string } | { kind: "task"; task: string };
 type ThreadResolved = { project?: { id: string; name: string }; scope: LeadThreadScope; key: string; family: TaskFamily | null };
-type Delivery = { state: "saved" | "waiting" | "replying" | "answered" | "not_sent" | "uncertain"; detail: string | null };
+type Delivery = { state: "saved" | "waiting" | "replying" | "answered" | "stopped" | "no_answer" | "not_sent" | "uncertain"; detail: string | null };
 
 const bytesOf = (value: unknown): number => Buffer.byteLength(JSON.stringify(value), "utf8");
 const clip = (text: string, chars: number): string => (text.length <= chars ? text : text.slice(0, chars));
@@ -213,8 +216,16 @@ function deliveryOf(
       return { state: "answered", detail: null };
     case "uncertain": return { state: "uncertain", detail: row.error ?? "Delivery could not be confirmed. Nothing was sent again." };
     default:
-      if (row.status === "failed" && row.turnId !== null && store.getLeadTurn(row.turnId)?.failureReason === "stopped") {
-        return { state: "answered", detail: null };
+      // "Not sent" is reserved strictly for messages that never reached a turn (`turnId === null`).
+      if (row.status === "failed" && row.turnId !== null) {
+        const turn = store.getLeadTurn(row.turnId);
+        if (turn?.failureReason === "stopped") {
+          return { state: "stopped", detail: row.error ?? LEAD_STOPPED_NOTICE };
+        }
+        return {
+          state: "no_answer",
+          detail: row.error ?? leadFailureText(turn?.failureReason ?? null, turn?.failureDetail ?? null),
+        };
       }
       return { state: "not_sent", detail: row.error ?? "It was not sent." };
   }
@@ -332,7 +343,7 @@ function boundedMessage(message: PhoneMessage): PhoneMessage {
     ...(message.automatic ? { automatic: true } : {}),
     ...(message.updateTitle ? { updateTitle: clip(message.updateTitle, READ_LIMITS.label) } : {}),
     ...(message.earlierUpdate ? { earlierUpdate: true } : {}),
-    ...(message.work === undefined ? {} : { work: fitWork(message.work, READ_WORK_BYTES) }),
+    ...(message.work === undefined ? {} : { work: fitWork(message.work, hasTranscriptParts(message.work) ? READ_TRANSCRIPT_WORK_BYTES : READ_WORK_BYTES) }),
     ...(message.details?.length ? { details: message.details.slice(-WATCH_STEPS * WATCH_TOOLS).map(line => clip(line, WATCH_LABEL_CHARS)) } : {}),
     createdAt: clip(message.createdAt, READ_LIMITS.createdAt), activity: message.activity === null ? null : clip(message.activity, READ_LIMITS.activity),
     ...(message.key === undefined ? {} : { key: clip(message.key, READ_LIMITS.key) }),
@@ -1265,10 +1276,10 @@ export function createCompanionChat(deps: CompanionChatDeps): CompanionChatHandl
           live.id !== params["turn"] || sendProblem(who, scope) !== null) return false;
         const now = runtime.clock();
         const liveView = deps.liveTurns.get(thread.id);
-        if (liveView !== undefined && liveView.turn === live.id && !liveView.automatic && liveView.work !== undefined) {
-          const checkpoint = liveView.work.checkpoint(now.getTime() - (liveView.startedAt ?? now.getTime()));
-          if (checkpoint.parts.length > 0) store.saveLeadTurnWork(live.id, live.generation, JSON.stringify(checkpoint));
-        }
+        const screenCheckpoint = liveView !== undefined && liveView.turn === live.id && !liveView.automatic && liveView.work !== undefined
+          ? liveView.work.checkpoint(now.getTime() - (liveView.startedAt ?? now.getTime()))
+          : null;
+        flushRunningTurnWorkForStop(store, live, now, screenCheckpoint);
         const ok = store.failLiveLeadTurnsFor(who.name, "stopped", now, true, live.id) === 1;
         if (ok) stoppedTurnId = live.id;
         return ok;
