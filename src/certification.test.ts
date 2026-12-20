@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -13,6 +13,8 @@ const NOW = new Date("2026-09-20T23:00:00Z"), HEAD = "a".repeat(40), REPO = "/re
 describe("certification follows the public Ready → Complete contract", () => {
   let store: Store, dir: string, db: string, token: string, run: number;
   beforeEach(() => {
+    // The lead's credential lives 90 days from NOW and is checked against the real clock: hold the date there.
+    vi.useFakeTimers({ toFake: ["Date"], now: NOW });
     dir = mkdtempSync(join(tmpdir(), "so-certification-")); db = join(dir, "orders.db"); store = openStore(db);
     const operator = addApprover(store, "operator", NOW); if (!operator.ok) throw Error("fixture operator"); token = operator.token;
     for (const phase of ["plan", "build"] as const) store.setPhaseConfig("installation", phase, "claude", "sonnet", "operator", NOW);
@@ -29,7 +31,7 @@ describe("certification follows the public Ready → Complete contract", () => {
     storeEvidence(store, join(dir, "evidence"), run, "check-log", "check.txt", Buffer.from("1 passed"), "npm test", NOW, { captureStatus: "ok" });
     sealVerificationReceipt(store, join(dir, "evidence"), run, HEAD, store.liveVerifyCommand(REPO)!, { configured: true, ran: true, exitCode: 0 }, NOW);
   });
-  afterEach(() => { store.close(); rmSync(dir, { recursive: true, force: true }); });
+  afterEach(() => { vi.useRealTimers(); store.close(); rmSync(dir, { recursive: true, force: true }); });
   async function cli(args: string[]) {
     const lines: string[] = [];
     const code = await main([...args, "--json"], line => lines.push(line), { operate: { databaseFile: db, now: NOW } });
