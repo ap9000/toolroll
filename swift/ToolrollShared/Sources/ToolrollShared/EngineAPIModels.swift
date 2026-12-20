@@ -17,7 +17,7 @@ extension OpenWireEnum {
 }
 
 public enum EngineContractDigest {
-    public static let engineContractDigest = "22adf364dfd721dbe3e2a94f09c6445860a05a4dd56327116bb8d0f59c25b0d4"
+    public static let engineContractDigest = "69154c57ec67aa3cb11695fb5b96689d805e8b8d1465ab092fcfff12b3fa29f4"
     public static let engineAPIVersion = 1
 }
 
@@ -2223,10 +2223,11 @@ public struct LeadWorkCall: Codable, Equatable, Sendable {
 
 public enum LeadWorkPart: Codable, Equatable, Sendable {
     case say(id: String, text: String)
+    case message(id: String, message: Int, text: String)
     case work(id: String, summary: String, calls: [LeadWorkCall])
     case other(String)
 
-    private enum CodingKeys: String, CodingKey { case kind, id, text, summary, calls }
+    private enum CodingKeys: String, CodingKey { case kind, id, text, message, summary, calls }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -2234,6 +2235,8 @@ public enum LeadWorkPart: Codable, Equatable, Sendable {
         switch kind {
         case "say":
             self = .say(id: try c.decode(String.self, forKey: .id), text: try c.decode(String.self, forKey: .text))
+        case "message":
+            self = .message(id: try c.decode(String.self, forKey: .id), message: try c.decode(Int.self, forKey: .message), text: try c.decode(String.self, forKey: .text))
         case "work":
             self = .work(id: try c.decode(String.self, forKey: .id), summary: try c.decode(String.self, forKey: .summary), calls: try c.decode([LeadWorkCall].self, forKey: .calls))
         default: self = .other(kind)
@@ -2246,6 +2249,11 @@ public enum LeadWorkPart: Codable, Equatable, Sendable {
         case .say(let id, let text):
             try c.encode("say", forKey: .kind)
             try c.encode(id, forKey: .id)
+            try c.encode(text, forKey: .text)
+        case .message(let id, let message, let text):
+            try c.encode("message", forKey: .kind)
+            try c.encode(id, forKey: .id)
+            try c.encode(message, forKey: .message)
             try c.encode(text, forKey: .text)
         case .work(let id, let summary, let calls):
             try c.encode("work", forKey: .kind)

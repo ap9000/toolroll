@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 pub const API_VERSION: u32 = 1;
 pub const CONTRACT_DIGEST: &str =
-    "22adf364dfd721dbe3e2a94f09c6445860a05a4dd56327116bb8d0f59c25b0d4";
+    "69154c57ec67aa3cb11695fb5b96689d805e8b8d1465ab092fcfff12b3fa29f4";
 pub const CONTRACT_RESPONSES: &[&str] = &[
     "agents",
     "approvalCard",
@@ -1252,6 +1252,11 @@ pub struct LeadWorkCall {
 pub enum LeadWorkPart {
     Say {
         id: String,
+        text: String,
+    },
+    Message {
+        id: String,
+        message: i64,
         text: String,
     },
     Work {

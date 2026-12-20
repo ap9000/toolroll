@@ -138,6 +138,9 @@ describe("the work behind an answer", () => {
     go.step(); go.say("Looking."); go.call("get_task", { title: "A", state: "done" }); go.step(); go.say("Done.");
     const saved = log.saved(900);
     expect(readLeadWork(JSON.stringify(saved))).toEqual(saved);
+    // A message that joined the answer keeps its place; one that names no message is left out, the rest stays.
+    const joined = { v: 1, ms: 5, parts: [{ kind: "message", id: "m7", message: 7, text: "Also check the logs" }, { kind: "message", id: "m8", text: "No number" }] };
+    expect(readLeadWork(joined)?.parts).toEqual([joined.parts[0]]);
     for (const bad of ["", "{", "null", "{\"v\":2}", null, undefined]) expect(readLeadWork(bad)).toBeNull();
   });
 });

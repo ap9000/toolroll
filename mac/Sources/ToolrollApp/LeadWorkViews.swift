@@ -71,7 +71,7 @@ struct LeadWorkParts: View {
                 LeadProse(text: text, size: proseSize)
             case .work(let id, let summary, let calls):
                 LeadWorkGroup(summary: summary, calls: calls, isOpen: memory.isOpen("\(answer)/\(id)"))
-            case .other:
+            case .message, .other:
                 EmptyView()
             }
         }

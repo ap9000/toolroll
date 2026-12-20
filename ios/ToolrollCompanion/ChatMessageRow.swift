@@ -699,7 +699,7 @@ private struct WorkParts: View {
                 .geometryGroup()
             case .work(let id, let summary, let calls):
                 WorkGroup(id: id, summary: summary, calls: calls)
-            case .other:
+            case .message, .other:
                 EmptyView()
             }
         }

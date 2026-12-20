@@ -33,7 +33,7 @@ extension LeadWork {
 public extension LeadWorkPart {
     var partId: String? {
         switch self {
-        case .say(let id, _), .work(let id, _, _): id
+        case .say(let id, _), .work(let id, _, _), .message(let id, _, _): id
         case .other: nil
         }
     }

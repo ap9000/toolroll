@@ -10,7 +10,10 @@ export type LeadWorkCall = { id: string; label: string; found?: string } & ({ st
 export type LeadWorkPart =
   | { kind: "say"; id: string; text: string }
   /** `summary`: the group in one sentence ("" when nothing in it worked: its failed calls speak for themselves). */
-  | { kind: "work"; id: string; summary: string; calls: LeadWorkCall[] };
+  | { kind: "work"; id: string; summary: string; calls: LeadWorkCall[] }
+  /** The person's message `message` joined the answer here, while it was being written. A surface that draws this leaves the
+   * message's own row out; one that doesn't know it still shows that row. */
+  | { kind: "message"; id: string; message: number; text: string };
 /** Saved with the answer. `ms`: how long it took. */
 export type LeadWork = { v: 1; ms: number; parts: LeadWorkPart[];
   /** A routine update Toolroll wrote without the lead: this one line stands for the message, whose words open under it. */
@@ -31,6 +34,7 @@ export function readLeadWork(value: unknown): LeadWork | null {
     if (typeof part !== "object" || part === null) return [];
     const one = part as Record<string, unknown>;
     if (one["kind"] === "say" && text(one["id"]) && text(one["text"])) return [{ kind: "say", id: one["id"], text: one["text"] }];
+    if (one["kind"] === "message") return text(one["id"]) && Number.isSafeInteger(one["message"]) && text(one["text"]) ? [{ kind: "message", id: one["id"], message: one["message"] as number, text: one["text"] }] : [];
     if (one["kind"] !== "work" || !text(one["id"]) || !text(one["summary"]) || !Array.isArray(one["calls"])) return [];
     const calls = one["calls"].flatMap((call): LeadWorkCall[] => {
       const c = call as Record<string, unknown> | null;
