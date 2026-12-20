@@ -531,8 +531,10 @@ struct ReplyText: View {
         return initialBlocks
     }
 
+    // While words stream in, bold, italics and code read as they will once settled (inline only: cheap per update; links
+    // never tappable). Unclosed marks stay as typed until their pair arrives.
     private var plainText: some View {
-        Text(verbatim: text)
+        Text(streaming ? CompanionText.inlineMarkdown(text) : AttributedString(text))
             .font(font)
             .foregroundStyle(ToolrollTheme.ink)
             .fixedSize(horizontal: false, vertical: true)

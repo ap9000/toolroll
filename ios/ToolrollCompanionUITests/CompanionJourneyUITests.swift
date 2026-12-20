@@ -1061,6 +1061,19 @@ final class CompanionJourneyUITests: JourneyCase {
         else { try? Data(line.utf8).write(to: url) }
     }
 
+    /// The chat's Stop button gone: the agent has finished.
+    private func realWaitDone(_ step: String, timeout: TimeInterval, from start: Date) -> Bool {
+        let stop = app.buttons["Stop"].firstMatch
+        _ = stop.waitForExistence(timeout: 5)
+        let deadline = start.addingTimeInterval(timeout)
+        while Date() < deadline {
+            if !stop.exists { realTime(step, Date().timeIntervalSince(start), ok: true); return true }
+            RunLoop.current.run(until: Date().addingTimeInterval(0.5))
+        }
+        realTime(step, timeout, ok: false); dump("real-\(step)"); shot("real-\(step)-missed")
+        return false
+    }
+
     private func realSend(_ text: String) {
         let field = app.textViews["Message"].exists ? app.textViews["Message"] : app.textFields["Message"].exists ? app.textFields["Message"] : app.descendants(matching: .any)["Message"].firstMatch
         XCTAssertTrue(field.waitForExistence(timeout: 20), "no composer")
@@ -1096,14 +1109,14 @@ final class CompanionJourneyUITests: JourneyCase {
         let start = button("Start chat")
         if start.waitForExistence(timeout: 10) { start.tap() }
         at = Date()
-        if !realWait("chat-first-words", ["Claude has your message", "Reading", "Read", "Running", "Ran"], timeout: 120, from: at) { misses += 1 }
+        if !realWait("chat-first-words", ["Claude has your message"], timeout: 120, from: at) { misses += 1 }
         shot("real-03b-chat-working")
-        if !realWait("chat-fix-done", ["Claude is finished", "pass"], timeout: 420, from: at) { misses += 1 }
+        if !realWaitDone("chat-fix-done", timeout: 420, from: at) { misses += 1 }
         shot("real-03c-chat-done")
         // 4. A follow-up in that chat, then a long job stopped, then picked up again.
         at = Date()
         realSend("In two sentences, what did you change and why?")
-        if !realWait("chat-follow-up", ["qty", "quantity"], timeout: 240, from: at) { misses += 1 }
+        if !realWait("chat-follow-up", ["qty", "quantity"], timeout: 240, from: at) || !realWaitDone("chat-follow-up-done", timeout: 240, from: at) { misses += 1 }
         shot("real-04-chat-follow-up")
         realSend("Go through every file in this project one at a time and write a long, detailed review of each.")
         RunLoop.current.run(until: Date().addingTimeInterval(10))
