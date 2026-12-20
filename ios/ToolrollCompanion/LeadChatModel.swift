@@ -4,6 +4,8 @@ import os
 import SwiftUI
 import UIKit
 import ToolrollCompanionCore
+import enum ToolrollShared.ChatReplyWords
+import enum ToolrollShared.LeadWorkPart
 
 enum RootTab: String, Hashable {
     case work = "For you"
@@ -295,8 +297,14 @@ final class LeadChatModel {
         didSet {
             let active = live != nil && live?.done != true
             if isStreaming != active { isStreaming = active }
+            let joined = Self.joinedParts(in: live)
+            if joined != liveJoinedParts {
+                liveJoinedParts = joined
+                rebuildTimeline()
+            }
         }
     }
+    @ObservationIgnored private var liveJoinedParts: [LeadWorkPart] = []
     /// True while a reply is actively streaming (`live != nil && live?.done != true`). Observed by chrome/tabs so
     /// per-token `live` updates don't invalidate views that only care whether streaming is active.
     private(set) var isStreaming = false
@@ -538,8 +546,15 @@ final class LeadChatModel {
     /// The keys this thread answers to (the one asked and, for a task, the Mac's root key).
     private var threadKeys: Set<String> { Set([thread.key, chat?.key].compactMap { $0 }) }
 
+    private static func joinedParts(in live: ChatTurnSnapshot?) -> [LeadWorkPart] {
+        (live?.workParts ?? []).filter {
+            if case .message = $0 { return true }
+            return false
+        }
+    }
+
     private func rebuildTimeline() {
-        let next = ChatTimeline.merge(chat: chat, outbox: book.outbox, threadKeys: threadKeys)
+        let next = ChatTimeline.merge(chat: chat, outbox: book.outbox, threadKeys: threadKeys, live: live)
         if next != timeline { timeline = next }
         var asked: [Int: String] = [:]
         var lastAsked: String?
@@ -571,7 +586,8 @@ final class LeadChatModel {
             if case .say(let id, let text) = part { return ("\(key):\(id)", text) }
             return nil
         }
-        return [(key, message.text)] + said
+        let body = ChatReplyWords.splitStoppedNotice(message.text).body
+        return (body.isEmpty ? [] : [(key, body)]) + said
     }
 
     var recents: [ChatRecentThread] { book.recents.filter { $0.thread.taskId != nil } }
@@ -1678,7 +1694,6 @@ final class LeadChatModel {
         sentCount += 1
         messageTick += 1
         flushSave()
-        replyTick += 1
         Task { await deliver(entry.key) }
     }
 
@@ -1694,7 +1709,6 @@ final class LeadChatModel {
         sentCount += 1
         messageTick += 1
         flushSave()
-        replyTick += 1
         Task { await deliver(entry.key) }
     }
 

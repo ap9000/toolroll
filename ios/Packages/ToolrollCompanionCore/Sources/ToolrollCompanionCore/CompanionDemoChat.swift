@@ -9,6 +9,11 @@ actor DemoChatBook {
     private var threads: [String: [PhoneChatMessage]] = [:]
     /// The answers still to write, oldest first: the first one runs, the others wait for it.
     private var replies: [String: [(turn: Int, text: String, asked: Int, startedAt: Double)]] = [:]
+    /// Messages sent while a reply is running that will join at the next step boundary.
+    private var pendingJoins: [String: [(id: Int, text: String)]] = [:]
+    /// Parts already shown for the running reply on each thread, so Stop keeps what was shown.
+    private var activeParts: [String: [LeadWorkPart]] = [:]
+    private var stoppedTurns: Set<Int> = []
     private var keys: [String: Int] = [:]
     private var nextId = 100
     private var nextTurn = 1
@@ -44,8 +49,9 @@ actor DemoChatBook {
             return PhoneChat(key: key, thread: PhoneChatThreadInfo(kind: "past", title: past.conversation.place ?? "Earlier conversation", id: id, endedAt: past.endedAt),
                              leadName: "Lead", canSend: false, messages: past.messages, conversations: conversations)
         }
+        let waiting = (pendingJoins[key] ?? []).map(\.id) + (replies[key]?.dropFirst().map(\.asked) ?? [])
         return PhoneChat(key: key, thread: info, leadName: "Lead", canSend: true, busy: replies[key] != nil,
-                         messages: messages(for: key), conversations: conversations)
+                         messages: messages(for: key), waiting: waiting.isEmpty ? nil : waiting, conversations: conversations)
     }
 
     /// New Conversation: this thread's words move to Earlier (when it has any) and it starts empty.
@@ -87,14 +93,27 @@ actor DemoChatBook {
         let id = nextId
         nextId += 1
         keys[idempotencyKey] = id
-        let delivery = replies[key] == nil ? ChatDelivery(state: .saved)
-            : ChatDelivery(state: .waiting, detail: "Waiting for this answer to finish")
+        let shownAttachments = attached.filter { $0.kind != "page" }
+        let busy = replies[key] != nil
+        let joinsCurrent = busy && shownAttachments.isEmpty
+        let delivery: ChatDelivery
+        if !busy {
+            delivery = ChatDelivery(state: .saved)
+        } else if joinsCurrent {
+            delivery = ChatDelivery(state: .waiting, detail: "Will be read next")
+        } else {
+            delivery = ChatDelivery(state: .waiting, detail: "Waiting for this answer (has files)")
+        }
         list.append(PhoneChatMessage(id: id, role: .operatorRole, text: trimmed, createdAt: Self.now(), key: idempotencyKey,
-                                     delivery: delivery, attachments: attached.filter { $0.kind != "page" }))
+                                     delivery: delivery, attachments: shownAttachments))
         threads[key] = list
-        replies[key, default: []].append((nextTurn, Self.reply(to: trimmed, thread: thread, attachments: attached.filter { $0.kind != "page" }),
-                                          id, Date().timeIntervalSince1970 * 1000))
-        nextTurn += 1
+        if joinsCurrent {
+            pendingJoins[key, default: []].append((id: id, text: trimmed))
+        } else {
+            replies[key, default: []].append((nextTurn, Self.reply(to: trimmed, thread: thread, attachments: shownAttachments),
+                                              id, Date().timeIntervalSince1970 * 1000))
+            nextTurn += 1
+        }
         return ChatSendResult(message: id, key: idempotencyKey, delivery: delivery)
     }
 
@@ -103,11 +122,65 @@ actor DemoChatBook {
         replies[key]?.first.map { ($0.turn, $0.text, $0.startedAt) }
     }
 
+    func recordActiveParts(_ key: String, turn: Int, parts: [LeadWorkPart]) {
+        guard replies[key]?.first?.turn == turn else { return }
+        activeParts[key] = parts
+    }
+
+    func isStopped(_ turn: Int) -> Bool {
+        stoppedTurns.contains(turn)
+    }
+
+    /// Takes any waiting joinable messages at a step boundary and marks them answered by the running turn.
+    func takeJoins(_ key: String, turn: Int) -> [(id: Int, text: String)] {
+        guard replies[key]?.first?.turn == turn, !stoppedTurns.contains(turn) else { return [] }
+        let taken = pendingJoins.removeValue(forKey: key) ?? []
+        guard !taken.isEmpty else { return [] }
+        let takenIDs = Set(taken.map(\.id))
+        var list = messages(for: key)
+        list = list.map { message in
+            guard takenIDs.contains(message.id) else { return message }
+            return PhoneChatMessage(id: message.id, role: message.role, text: message.text, createdAt: message.createdAt, key: message.key,
+                                    delivery: ChatDelivery(state: .answered), attachments: message.attachments)
+        }
+        threads[key] = list
+        return taken
+    }
+
+    /// Stops the running scripted reply, keeping every work row and sentence already shown followed by the stopped notice.
+    func stop(_ thread: ChatThread, turn: Int) -> Bool {
+        let key = thread.key
+        guard var queue = replies[key], let reply = queue.first, reply.turn == turn else { return false }
+        stoppedTurns.insert(turn)
+        let now = Date().timeIntervalSince1970 * 1000
+        let keptParts = activeParts.removeValue(forKey: key) ?? []
+        queue.removeFirst()
+        let remainingJoins = pendingJoins.removeValue(forKey: key) ?? []
+        for waiting in remainingJoins {
+            queue.append((nextTurn, Self.reply(to: waiting.text, thread: thread), waiting.id, now))
+            nextTurn += 1
+        }
+        if !queue.isEmpty { queue[0].startedAt = now }
+        replies[key] = queue.isEmpty ? nil : queue
+        var list = messages(for: key)
+        list = list.map { message in
+            guard message.id == reply.asked || message.id == queue.first?.asked else { return message }
+            return PhoneChatMessage(id: message.id, role: message.role, text: message.text, createdAt: message.createdAt, key: message.key,
+                                    delivery: ChatDelivery(state: message.id == reply.asked ? .answered : .saved), attachments: message.attachments)
+        }
+        list.append(PhoneChatMessage(id: nextId, role: .assistant, text: ChatReplyWords.stoppedNotice, createdAt: Self.now(),
+                                     work: ChatWork(ms: max(1_000, now - reply.startedAt), parts: keptParts)))
+        nextId += 1
+        threads[key] = list
+        return true
+    }
+
     /// The scripted reply finished: it joins the conversation, the asking message reads as answered, and the next one
     /// waiting starts.
-    func finishReply(_ key: String) {
-        guard var queue = replies[key], let reply = queue.first else { return }
+    func finishReply(_ key: String, turn: Int, parts: [LeadWorkPart]) {
+        guard !stoppedTurns.contains(turn), var queue = replies[key], let reply = queue.first, reply.turn == turn else { return }
         let now = Date().timeIntervalSince1970 * 1000
+        activeParts.removeValue(forKey: key)
         queue.removeFirst()
         if !queue.isEmpty { queue[0].startedAt = now }
         replies[key] = queue.isEmpty ? nil : queue
@@ -118,7 +191,7 @@ actor DemoChatBook {
                                     delivery: ChatDelivery(state: message.id == reply.asked ? .answered : .saved), attachments: message.attachments)
         }
         list.append(PhoneChatMessage(id: nextId, role: .assistant, text: reply.text, createdAt: Self.now(),
-                                     work: ChatWork(ms: now - reply.startedAt, parts: Self.workScript(reply.turn).last ?? [])))
+                                     work: ChatWork(ms: now - reply.startedAt, parts: parts)))
         nextId += 1
         threads[key] = list
     }
@@ -237,6 +310,7 @@ actor DemoChatBook {
 
     private static func leadSeed() -> [PhoneChatMessage] {
         let earlier = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-3_600))
+        let mid = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-3_570))
         let later = ISO8601DateFormatter().string(from: Date().addingTimeInterval(-3_540))
         return [
             PhoneChatMessage(id: 1, role: .operatorRole, text: "What needs me this morning?", createdAt: earlier,
@@ -263,6 +337,43 @@ actor DemoChatBook {
                                   canConfirm: true, actionLabel: "Create task"),
                 ]
             ),
+            PhoneChatMessage(id: 6, role: .operatorRole, text: "Compare how T3 Code and Orca handle follow-up messages while a reply runs.", createdAt: mid,
+                             delivery: ChatDelivery(state: .answered)),
+            PhoneChatMessage(
+                id: 7, role: .assistant,
+                text: ChatReplyWords.stoppedNotice,
+                createdAt: mid,
+                work: ChatWork(ms: 18_400, parts: [
+                    .say(id: "stop-s1", text: "Checking Toolroll's notes and recent work on follow-up messages."),
+                    .work(id: "stop-w1", summary: "Searched past decisions, read “standing-orders”, checked recent tasks", calls: [
+                        LeadWorkCall(id: "stop-c1", label: "Searched past decisions for follow-up steering and queue ordering", found: "2 notes", state: "succeeded"),
+                        LeadWorkCall(id: "stop-c2", label: "Read “standing-orders” project notes and chat design docs", found: "checked", state: "succeeded"),
+                        LeadWorkCall(id: "stop-c3", label: "Checked recent tasks for lead queue handling and stop behavior", found: "3 tasks", state: "succeeded"),
+                    ]),
+                ])
+            ),
+            PhoneChatMessage(id: 8, role: .operatorRole, text: "What are the next key improvements for Toolroll?", createdAt: mid,
+                             delivery: ChatDelivery(state: .answered)),
+            PhoneChatMessage(id: 9, role: .operatorRole, text: "Also check the recent GitHub commits for those projects.", createdAt: mid,
+                             delivery: ChatDelivery(state: .answered)),
+            PhoneChatMessage(
+                id: 10, role: .assistant,
+                text: "Three improvements stand out:\n\n1. Let follow-up messages join a running answer at the next step.\n2. Keep work done before Stop.\n3. Add web and GitHub search for the Lead.",
+                createdAt: later,
+                work: ChatWork(ms: 26_300, parts: [
+                    .say(id: "join-s1", text: "Checking Toolroll's notes and open work first."),
+                    .work(id: "join-w1", summary: "Read project notes, checked 2 tasks", calls: [
+                        LeadWorkCall(id: "join-c1", label: "Read “standing-orders” notes", found: "found Orca note", state: "succeeded"),
+                        LeadWorkCall(id: "join-c2", label: "Checked open tasks for chat improvements", found: "2 tasks", state: "succeeded"),
+                    ]),
+                    .message(id: "m9", message: 9, text: "Also check the recent GitHub commits for those projects."),
+                    .say(id: "join-s2", text: "Got it — checking recent GitHub commits now too."),
+                    .work(id: "join-w2", summary: "Searched GitHub commits for T3 Code and Orca, read latest releases and steering notes", calls: [
+                        LeadWorkCall(id: "join-c3", label: "Searched GitHub commits for T3 Code steering and mid-turn input", found: "14 recent commits", state: "succeeded"),
+                        LeadWorkCall(id: "join-c4", label: "Searched GitHub releases for Orca follow-up routing and batching", found: "latest release notes", state: "succeeded"),
+                    ]),
+                ])
+            ),
             PhoneChatMessage(id: 3, role: .operatorRole, text: "Stop the live-output build for now, I want to look at it first.", createdAt: later,
                              delivery: ChatDelivery(state: .answered)),
             PhoneChatMessage(
@@ -287,6 +398,11 @@ actor DemoChatBook {
 }
 
 extension DemoCompanionSource {
+    public func chatStop(thread: ChatThread, turn: Int) async throws -> Bool {
+        try await Task.sleep(for: .milliseconds(80))
+        return await DemoChatBook.shared.stop(thread, turn: turn)
+    }
+
     public func chatRead(thread: ChatThread) async throws -> PhoneChat {
         try await Task.sleep(for: .milliseconds(150))
         return try await DemoChatBook.shared.read(thread)
@@ -352,28 +468,82 @@ extension DemoCompanionSource {
                 try? await Task.sleep(for: .milliseconds(200))
                 guard let reply = await DemoChatBook.shared.pendingReply(key) else { continue }
                 let script = DemoChatBook.workScript(reply.turn)
-                func turn(_ phase: String, text: String = "", parts: [LeadWorkPart], now: String?, done: Bool = false) -> ChatWatchRecord {
+                func turn(_ phase: String, text: String = "", parts: [LeadWorkPart], now: String?, done: Bool = false, ok: Bool = false) -> ChatWatchRecord {
                     seq += 1
                     return .turn(ChatTurnSnapshot(thread: key, turn: reply.turn, seq: seq, phase: phase, text: text,
-                                                  work: ChatWork(parts: parts, now: now), startedAt: reply.startedAt, done: done, ok: done))
+                                                  work: ChatWork(parts: parts, now: now), startedAt: reply.startedAt, done: done, ok: ok))
                 }
-                for (parts, now) in zip(script, ["Thinking", "Reading 2 tasks", "Catching up on what changed"]) {
-                    continuation.yield(turn("working", parts: parts, now: now))
-                    // Under the five seconds without news after which the conversation opens a new watch.
-                    try? await Task.sleep(for: .milliseconds(DemoChatBook.longAnswer ? 4_500 : 1_400))
+                var joinedParts: [LeadWorkPart] = []
+                var currentParts: [LeadWorkPart] = []
+                var stopped = false
+                let stepNows = ["Thinking", "Reading 2 tasks", "Catching up on what changed"]
+                for (index, nowLabel) in stepNows.enumerated() {
+                    if await DemoChatBook.shared.isStopped(reply.turn) { stopped = true; break }
+                    let stepBase = index < script.count ? script[index] : (script.last ?? [])
+                    let newJoins = index > 0 ? await DemoChatBook.shared.takeJoins(key, turn: reply.turn) : []
+                    for join in newJoins {
+                        joinedParts.append(.message(id: "m\(join.id)", message: join.id, text: join.text))
+                        joinedParts.append(.say(id: "j\(join.id)", text: "Got it — including that in this check too."))
+                    }
+                    // Keep the first step's parts before any joined message, and later work after it.
+                    if joinedParts.isEmpty {
+                        currentParts = stepBase
+                    } else {
+                        let beforeCount = min(2, stepBase.count)
+                        currentParts = Array(stepBase.prefix(beforeCount)) + joinedParts + Array(stepBase.dropFirst(beforeCount))
+                    }
+                    await DemoChatBook.shared.recordActiveParts(key, turn: reply.turn, parts: currentParts)
+                    continuation.yield(turn("working", parts: currentParts, now: nowLabel))
+                    // Sleep in short slices so Stop responds promptly without waiting a whole step.
+                    let stepMs = DemoChatBook.longAnswer ? 4_500 : 1_400
+                    for _ in 0..<(stepMs / 100) {
+                        try? await Task.sleep(for: .milliseconds(100))
+                        if Task.isCancelled { break }
+                        if await DemoChatBook.shared.isStopped(reply.turn) { stopped = true; break }
+                    }
+                    if Task.isCancelled || stopped { break }
                 }
-                let work = script.last ?? []
+                if stopped {
+                    continuation.yield(turn("closed", parts: currentParts, now: nil, done: true, ok: false))
+                    seq += 1
+                    continuation.yield(.changed(thread: key, seq: seq))
+                    continue
+                }
+                guard !Task.isCancelled else { break }
+                let finalBase = script.last ?? []
+                let lateJoins = await DemoChatBook.shared.takeJoins(key, turn: reply.turn)
+                for join in lateJoins {
+                    joinedParts.append(.message(id: "m\(join.id)", message: join.id, text: join.text))
+                    joinedParts.append(.say(id: "j\(join.id)", text: "Got it — including that in this answer too."))
+                }
+                let work: [LeadWorkPart]
+                if joinedParts.isEmpty {
+                    work = finalBase
+                } else {
+                    let beforeCount = min(2, finalBase.count)
+                    work = Array(finalBase.prefix(beforeCount)) + joinedParts + Array(finalBase.dropFirst(beforeCount))
+                }
+                await DemoChatBook.shared.recordActiveParts(key, turn: reply.turn, parts: work)
                 let words = reply.text.split(separator: " ", omittingEmptySubsequences: false)
                 var shown = 0
                 while shown < words.count, !Task.isCancelled {
+                    if await DemoChatBook.shared.isStopped(reply.turn) { stopped = true; break }
                     shown = min(words.count, shown + 3)
+                    let partial = words.prefix(shown).joined(separator: " ")
+                    await DemoChatBook.shared.recordActiveParts(key, turn: reply.turn, parts: work + [.say(id: "s3", text: partial)])
                     // The words travel once, as the record's own text.
-                    continuation.yield(turn("writing", text: words.prefix(shown).joined(separator: " "), parts: work + [.say(id: "s3", text: "")], now: nil))
+                    continuation.yield(turn("writing", text: partial, parts: work + [.say(id: "s3", text: "")], now: nil))
                     try? await Task.sleep(for: .milliseconds(90))
                 }
+                if stopped {
+                    continuation.yield(turn("closed", parts: work, now: nil, done: true, ok: false))
+                    seq += 1
+                    continuation.yield(.changed(thread: key, seq: seq))
+                    continue
+                }
                 guard !Task.isCancelled else { break }
-                await DemoChatBook.shared.finishReply(key)
-                continuation.yield(turn("closed", parts: work + [.say(id: "s3", text: reply.text)], now: nil, done: true))
+                await DemoChatBook.shared.finishReply(key, turn: reply.turn, parts: work)
+                continuation.yield(turn("closed", parts: work + [.say(id: "s3", text: reply.text)], now: nil, done: true, ok: true))
                 seq += 1
                 continuation.yield(.changed(thread: key, seq: seq))
             }

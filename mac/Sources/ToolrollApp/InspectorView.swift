@@ -1038,7 +1038,6 @@ private struct LeadThreadView: View {
                 if store.leadChat.canSend || store.activeProfile.isDemo, let problem = draft.problem {
                     Text(verbatim: problem).font(.callout).foregroundStyle(ToolrollPalette.danger)
                 }
-                ForEach(store.leadChat.queued.filter { $0.status == "queued" }) { LeadWaitingMessage(message: $0) }
                 if !draft.attachments.isEmpty {
                     ComposerAttachmentStrip(attachments: draft.attachments) { removedId in
                         draft.attachments.removeAll { $0.id == removedId }

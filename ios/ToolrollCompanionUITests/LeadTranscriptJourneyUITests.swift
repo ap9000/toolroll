@@ -1,0 +1,192 @@
+import XCTest
+
+/// Verifies Lead transcript improvements in light and dark mode on the demo conversation:
+/// joined mid-answer messages, waiting messages after the live row, stopped answers keeping work,
+/// opened long work rows, "New reply" clear of text with a 44 pt target, and readable top fade.
+@MainActor
+final class LeadTranscriptJourneyUITests: JourneyCase {
+    private func messageField() -> XCUIElement {
+        let textView = app.textViews["Message"]
+        if textView.exists { return textView }
+        let textField = app.textFields["Message"]
+        if textField.exists { return textField }
+        return app.descendants(matching: .any)["Message"].firstMatch
+    }
+
+    private func sendInComposer(_ text: String, buttonLabel: String? = nil) {
+        let field = messageField()
+        XCTAssertTrue(field.waitForExistence(timeout: 15), "Lead composer field missing")
+        field.tap()
+        field.typeText(text)
+        let sendButton: XCUIElement
+        if let buttonLabel {
+            sendButton = app.buttons[buttonLabel].firstMatch
+            XCTAssertTrue(sendButton.waitForExistence(timeout: 10), "Send button “\(buttonLabel)” missing")
+        } else {
+            let queueButton = app.buttons["Queue message"].firstMatch
+            let plainSend = app.buttons["Send"].firstMatch
+            if queueButton.waitForExistence(timeout: 2) {
+                sendButton = queueButton
+            } else {
+                XCTAssertTrue(plainSend.waitForExistence(timeout: 10), "Send button missing after typing")
+                sendButton = plainSend
+            }
+        }
+        sendButton.tap()
+    }
+
+    private func scrollIntoView(_ element: XCUIElement, targetY: CGFloat? = nil) {
+        let window = app.windows.firstMatch.frame
+        let top = max(app.navigationBars.firstMatch.frame.maxY, window.minY + 120) + 20
+        let bottom = window.maxY - 220
+        let middle = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        for _ in 0..<24 {
+            let frame = element.frame
+            if let targetY {
+                let delta = targetY - frame.minY
+                if abs(delta) < 48 { return }
+                let step = min(220, max(70, abs(delta) * 0.75))
+                let dragY: CGFloat = delta > 0 ? step : -step
+                middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: dragY)))
+            } else {
+                if frame.minY >= top && frame.maxY <= bottom { return }
+                let dragY: CGFloat = frame.minY < top ? 200 : -200
+                middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: dragY)))
+            }
+        }
+    }
+
+    private func runDemoJourney(mode: String) {
+        let device = XCUIDevice.shared
+        let saved = device.appearance
+        defer { device.appearance = saved }
+        device.appearance = mode == "dark" ? .dark : .light
+
+        launch(["--demo", "--lead-tab", "--lead-long-answer", "--scheme", mode])
+        XCTAssertTrue(messageField().waitForExistence(timeout: 20), "\(mode): Lead tab never loaded")
+
+        // 1. Inspect the joined mid-answer bubble and stopped answer with work in the demo seed.
+        let joinedContainer = app.descendants(matching: .any)["chat.joined.9"].firstMatch
+        XCTAssertTrue(joinedContainer.waitForExistence(timeout: 10), "\(mode): joined mid-answer container missing")
+        let joinedTextCount = app.staticTexts.matching(
+            NSPredicate(format: "label == %@", "Also check the recent GitHub commits for those projects.")
+        ).count
+        XCTAssertEqual(joinedTextCount, 1, "\(mode): joined message must appear once, never duplicated")
+
+        let stoppedNotice = app.staticTexts["chat.stoppedNotice"].firstMatch
+        XCTAssertTrue(stoppedNotice.waitForExistence(timeout: 10), "\(mode): stopped answer notice missing")
+        XCTAssertEqual(stoppedNotice.label, "You stopped this answer.")
+        XCTAssertFalse(element(containing: "Not sent").exists, "\(mode): stopped answer must never say Not sent")
+
+        // Frame stopped answer + joined mid-answer together on screen.
+        scrollIntoView(stoppedNotice, targetY: 235)
+        shot("lead-joined-stopped-\(mode)")
+
+        // 2. Open the long folded work row and verify every step is shown in full.
+        let longRow = app.buttons.matching(
+            NSPredicate(format: "label CONTAINS %@", "Searched GitHub commits for T3 Code and Orca")
+        ).firstMatch
+        XCTAssertTrue(longRow.waitForExistence(timeout: 10), "\(mode): long work row missing")
+        scrollIntoView(longRow, targetY: 320)
+        longRow.tap()
+        waitFor("Searched GitHub commits for T3 Code steering and mid-turn input")
+        waitFor("14 recent commits")
+        waitFor("Searched GitHub releases for Orca follow-up routing and batching")
+        shot("lead-work-opened-\(mode)")
+
+        // Return to the end via the jump button (proving it appears when off screen and has >= 44 pt target).
+        let jumpButton = app.buttons["chat.jumpToLatest"].firstMatch
+        XCTAssertTrue(jumpButton.waitForExistence(timeout: 10), "\(mode): jump button should show while scrolled up")
+        XCTAssertGreaterThanOrEqual(jumpButton.frame.height, 44, "\(mode): jump button height must be at least 44 pt")
+        XCTAssertGreaterThanOrEqual(jumpButton.frame.width, 44, "\(mode): jump button width must be at least 44 pt")
+        jumpButton.tap()
+        XCTAssertTrue(jumpButton.waitForNonExistence(timeout: 10), "\(mode): jump button should hide at the end")
+
+        // 3. Send a message to start a slow demo answer, then send a follow-up while it works.
+        sendInComposer("Check what blocks the release.", buttonLabel: "Send")
+        let liveRow = app.descendants(matching: .any)["lead.live"].firstMatch
+        XCTAssertTrue(liveRow.waitForExistence(timeout: 15), "\(mode): live row never appeared")
+
+        sendInComposer("Check recent GitHub commits too.", buttonLabel: "Queue message")
+        let waitingLabel = waitFor("Will be read next", timeout: 15)
+        XCTAssertGreaterThanOrEqual(waitingLabel.frame.minY, liveRow.frame.maxY - 2,
+                                    "\(mode): waiting message must sit after the live row")
+        shot("lead-waiting-\(mode)")
+
+        // 4. Wait for the next step boundary: the waiting message joins in place and is never duplicated.
+        waitGone("Will be read next", timeout: 15)
+        waitFor("Check recent GitHub commits too.", timeout: 10)
+        let liveJoinedCount = app.staticTexts.matching(
+            NSPredicate(format: "label == %@", "Check recent GitHub commits too.")
+        ).count
+        XCTAssertEqual(liveJoinedCount, 1, "\(mode): live joined message must appear once")
+        shot("lead-live-joined-\(mode)")
+
+        // 5. Scroll up while the answer runs (or start a second slow answer if it finished) to capture "New reply"
+        // clear of text and a bubble near the top toolbar, and verify sending while scrolled up stays put.
+        if !liveRow.exists {
+            sendInComposer("Summarize all recent chat fixes.", buttonLabel: "Send")
+            XCTAssertTrue(liveRow.waitForExistence(timeout: 15), "\(mode): second live row never appeared")
+        }
+        let middle = app.windows.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.45))
+        middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: 300)))
+        middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: 0, dy: 300)))
+        XCTAssertTrue(jumpButton.waitForExistence(timeout: 15), "\(mode): New reply / jump button never appeared")
+        XCTAssertGreaterThanOrEqual(jumpButton.frame.height, 44, "\(mode): New reply height must be at least 44 pt")
+        XCTAssertGreaterThanOrEqual(jumpButton.frame.width, 44, "\(mode): New reply width must be at least 44 pt")
+
+        // Sending while scrolled up must NOT yank the reader away from what they were reading.
+        sendInComposer("One quick note while reading.")
+        XCTAssertTrue(jumpButton.exists, "\(mode): sending while scrolled up must keep the reader in place")
+        // Wait for live update to turn the button into "New reply" if it hasn't yet.
+        _ = app.buttons["New reply"].waitForExistence(timeout: 6)
+        shot("lead-new-reply-\(mode)")
+
+        // 6. Stop while a reply has work rows and words, then verify kept work + "You stopped this answer." (no "Not sent").
+        if jumpButton.exists && jumpButton.isHittable {
+            jumpButton.tap()
+        }
+        // Let any earlier reply from step 5 finish so we start a clean turn and stop it mid-work.
+        if liveRow.exists {
+            _ = liveRow.waitForNonExistence(timeout: 25)
+        }
+        let beforeReadRows = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Read 2 tasks")).count
+        let beforeStoppedNotices = app.staticTexts.matching(identifier: "chat.stoppedNotice").count
+        sendInComposer("Draft a follow-up summary of open work.", buttonLabel: "Send")
+        XCTAssertTrue(liveRow.waitForExistence(timeout: 15), "\(mode): live row for stop test never appeared")
+        // Wait until this live answer itself has emitted its completed work row ("Read 2 tasks") before stopping.
+        let workDeadline = Date().addingTimeInterval(25)
+        while Date() < workDeadline && app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Read 2 tasks")).count <= beforeReadRows {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.25))
+        }
+        XCTAssertGreaterThan(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Read 2 tasks")).count, beforeReadRows,
+                             "\(mode): live work row never appeared before Stop")
+        let stopButton = app.buttons["Stop"].firstMatch
+        XCTAssertTrue(stopButton.waitForExistence(timeout: 5), "\(mode): Stop button missing while working")
+        stopButton.tap()
+        XCTAssertTrue(liveRow.waitForNonExistence(timeout: 15), "\(mode): live row did not stop")
+        if jumpButton.exists && jumpButton.isHittable {
+            jumpButton.tap()
+        }
+        let stoppedDeadline = Date().addingTimeInterval(15)
+        while Date() < stoppedDeadline && app.staticTexts.matching(identifier: "chat.stoppedNotice").count <= beforeStoppedNotices {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        }
+        XCTAssertGreaterThan(app.staticTexts.matching(identifier: "chat.stoppedNotice").count, beforeStoppedNotices,
+                             "\(mode): stopped answer notice did not appear after Stop")
+        XCTAssertGreaterThan(app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Read 2 tasks")).count, beforeReadRows,
+                             "\(mode): Stop must keep the work row done before stopping")
+        XCTAssertFalse(element(containing: "Not sent").exists, "\(mode): Stop must never show Not sent")
+        shot("lead-stopped-live-\(mode)")
+    }
+
+    func testLeadTranscriptLight() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone transcript journey") }
+        runDemoJourney(mode: "light")
+    }
+
+    func testLeadTranscriptDark() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("iPhone transcript journey") }
+        runDemoJourney(mode: "dark")
+    }
+}
