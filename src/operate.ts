@@ -3934,6 +3934,7 @@ async function tickCommand(
         failure: scouted.kind,
         ...(scouted.kind === "malformed" ? { malformed: scouted.reason === "malformed-decision" ? ("decision" as const) : ("report" as const) } : {}),
         message: scouted.message,
+        ...(scouted.reason === "tool-denied" ? { code: "tool-denied" } : {}),
         now: clock(),
       });
       if (!sealedFailure.ok && sealedFailure.reason === "stopped") {
@@ -20040,7 +20041,7 @@ export async function adoptStartupRunsForRepo(
           finalize(store, row.lease_id, {
             kind: "plan-failure", runId, taskId: row.task_id,
             failure: outcome.kind === "malformed" ? "malformed" : "failure",
-            message: outcome.message, now: args.clock(),
+            message: outcome.message, code: outcome.reason, now: args.clock(),
           });
         }
       } else if (row.role === "reviewer") {

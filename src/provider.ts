@@ -25,7 +25,7 @@ import { claudeFenceSettings, codexFenceArgv, type FenceGrants, type FenceMethod
 import { claudeSteerHooks } from "./steer-mailbox.js";
 import { claudeBudgetHook, type AgentBudgetClock } from "./agent-limits.js";
 import { type ExecResult, type RunOptions } from "./exec.js";
-import { runStreamJsonl, runClaudeStreamJsonl, runGeminiStreamJsonl, runAcpSession, CLAUDE_COST_UNKNOWN } from "./exec.js";
+import { runStreamJsonl, runClaudeStreamJsonl, runGeminiStreamJsonl, runAcpSession, CLAUDE_COST_UNKNOWN, GEMINI_DENIED_TYPE, geminiStderrDenial } from "./exec.js";
 import { scanForSecrets } from "./evidence.js";
 import { FINDINGS_MODEL_SCHEMA, INVARIANTS_MODEL_SCHEMA, RESOLUTIONS_MODEL_SCHEMA } from "./contracts/review-findings.js";
 import { HARNESS_PROBLEMS_MODEL_SCHEMA } from "./contracts/harness-problem.js";
@@ -222,6 +222,11 @@ export type ParsedEnvelope = {
   structuralTerminal: import("./exhaustion.js").StructuralTerminal | null;
   /** What an ACP agent itself reported it used — kept on the run, never priced. Absent for every other dialect. */
   agentReportedUsage?: string | null;
+  /**
+   * Tools the harness's own policy refused during the turn (Gemini's policy_violation, an ACP permission request
+   * refused), named when it said which. Any one means the work stopped short, whatever the exit code (softDenial).
+   */
+  deniedTools?: string[];
   /** v140: the exact model the provider itself reported for this turn (Claude: its session's init, or a buffered
    * result's one `modelUsage` model). Absent or null: not reported — every other dialect today. */
   modelReported?: string | null;
@@ -1033,6 +1038,7 @@ function geminiParse(stdout: string): ParsedEnvelope {
   let usageRaw: string | null = null;
   let resultStatus: string | null = null;
   let diagnostic: string | null = null;
+  const deniedTools: string[] = [];
   for (const line of stdout.split("\n")) {
     if (line.trim() === "") continue;
     let event: Record<string, unknown>;
@@ -1053,6 +1059,8 @@ function geminiParse(stdout: string): ParsedEnvelope {
     } else if (type === "synthetic_message") {
       const content = event["content"];
       if (typeof content === "string") finalMessage = content;
+    } else if (type === GEMINI_DENIED_TYPE && Array.isArray(event["tools"])) {
+      for (const tool of event["tools"]) if (typeof tool === "string" && deniedTools.length < DENIED_TOOLS_CAP) deniedTools.push(tool);
     } else if (type === "result") {
       resultStatus = String(event["status"] ?? "");
       const stats = event["stats"] as Record<string, unknown> | undefined;
@@ -1101,7 +1109,39 @@ function geminiParse(stdout: string): ParsedEnvelope {
       resultStatus === null || resultStatus === "success"
         ? null
         : { failed: true, text: diagnostic, code: String(resultStatus).slice(0, 128) },
+    deniedTools,
   };
+}
+
+const DENIED_TOOLS_CAP = 8;
+
+/** A refused tool's name as a person reads it. The agent wrote it, and an ACP title can be a whole command whose
+ * arguments carry credentials, so only its first word (the tool or program) shows: control, direction-changing
+ * characters and quotes go first, the whole title is scanned before anything is cut, and a title that looks like it
+ * holds a secret, or a first word that could, is "a tool". */
+const CREDENTIAL_WORDS = /bearer|authorization|passw(?:or)?d|secret|token|api[_-]?key|private[_-]?key/i;
+function deniedToolName(raw: string): string {
+  const plain = raw.replace(/[\u0000-\u001F\u007F-\u009F\u2028\u2029\u200E\u200F\u202A-\u202E\u2066-\u2069"]+/g, " ").replace(/\s+/g, " ").trim();
+  if (plain === "" || scanForSecrets(plain).length > 0 || CREDENTIAL_WORDS.test(plain)) return "a tool";
+  const word = plain.split(" ")[0]!;
+  if (/[:@=]/.test(word)) return "a tool";
+  return word.length > 60 ? `${word.slice(0, 59)}…` : word;
+}
+
+/**
+ * What a turn's harness refused it, as the words a failed build shows: the structural record (Gemini's
+ * policy_violation, a refused ACP permission request) and, for Gemini, its stderr refusal line. Null when nothing was
+ * refused. A refused tool means the work stopped short even on exit 0, so the gateway never counts that turn as done.
+ */
+export function softDenial(provider: string, envelope: Pick<ParsedEnvelope, "deniedTools">, stderr: string): string | null {
+  const tools = [...(envelope.deniedTools ?? [])];
+  // The Gemini runner already reads its stderr line by line; this covers a runner that hands back stderr whole.
+  // An unfinished last line (the cap may have cut it) is never read: only whole lines count.
+  if (provider === "gemini") for (const line of stderr.split("\n").slice(0, -1)) { const tool = geminiStderrDenial(line); if (tool !== null) tools.push(tool); }
+  if (tools.length === 0) return null;
+  const named = [...new Set(tools.filter(tool => tool !== "a tool").map(deniedToolName))].filter(tool => tool !== "a tool").slice(0, 4);
+  const what = named.length === 0 ? "a tool it needed" : named.map(tool => `"${tool}"`).join(", ");
+  return `The agent's own settings blocked ${what}, so the build failed before the work was done. Allow that in the agent's settings, or give the task to an agent that can use it, then retry.`;
 }
 
 /** Truncate to a UTF-8 byte budget without splitting a code point. */
@@ -1169,6 +1209,7 @@ function acpEnvelope(stdout: string): ParsedEnvelope {
     diagnostic: read.diagnostic === null ? null : safeDiagnostic(read.diagnostic),
     structuralTerminal: read.terminal === null ? null : { failed: true, text: read.terminal.text === null ? null : safeDiagnostic(read.terminal.text), code: read.terminal.code.slice(0, 128) },
     agentReportedUsage: read.reportedUsage,
+    deniedTools: read.denied.map(tool => tool ?? "a tool"),
     acp: { offered: read.offered, exit: read.exit, agent: read.agent, stop: read.stop, protocolError: read.protocolError, loadSession: read.loadSession, sessionLoaded: read.sessionLoaded, promptSent: read.promptSent, failureKind: read.failureKind, diagnostic: read.diagnostic === null ? null : safeDiagnostic(read.diagnostic) },
   };
 }

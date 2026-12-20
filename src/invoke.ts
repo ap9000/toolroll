@@ -23,7 +23,7 @@ import { tempEnv } from "./temp-env.js";
 import { takeEvalDispatch } from "./eval-gate.js";
 import { leadTokenEnvNames, TELEGRAM_TOKEN_ENVS, withoutLeadTokenEnv } from "./names.js";
 import { launchSettingsGrants, removeLaunchSettings, settingsNeedFile, writeLaunchSettings } from "./launch-settings.js";
-import { adapterFor, auditOf, claudePluginEnv, claudeSettingsCarryFence, claudeSettingsJson, isolationUnsupported, resolvedEffort, ALL_CREDENTIAL_ENV, type AgentSpec, type Invocation, type ProviderRunner, type AgentEnding } from "./provider.js";
+import { adapterFor, auditOf, claudePluginEnv, claudeSettingsCarryFence, claudeSettingsJson, isolationUnsupported, resolvedEffort, softDenial, ALL_CREDENTIAL_ENV, type AgentSpec, type Invocation, type ProviderRunner, type AgentEnding } from "./provider.js";
 import { readProviderKey, readAuthModeStrict, PROVIDER_KEY_ENV, OWN_KEY_ENV, type AuthMode } from "./keys.js";
 import { ACP_AGENTS, isAcpProvider, isKeyedProvider, type AcpProviderId } from "./acp-agents.js";
 import { isolatedPiHome, piCredentialSnapshot, piModelProblem, piSnapshotBilling, type PiHome } from "./pi-build.js";
@@ -34,7 +34,7 @@ import { chainCustodyProblem, closeWalkSignedOut, pinnedEntryOf } from "./fallba
 import { claudeSettingsSignIn, codexLoginBilling, livePlanLogin, PLAN_LOGIN_PROVABLE } from "./plan-login.js";
 import { liftAuthPause } from "./provider-auth.js";
 import { attestProvider, reportedVersion, type VersionProbe } from "./attest.js";
-import { resolveChildEnv, run as runCommand, runAcpSession, runClaudeStreamJsonl, runGeminiStreamJsonl, runOwnerTag, runStreamJsonl, streamsInput, type ExecResult } from "./exec.js";
+import { resolveChildEnv, STREAM_OVERFLOW_CODE, run as runCommand, runAcpSession, runClaudeStreamJsonl, runGeminiStreamJsonl, runOwnerTag, runStreamJsonl, streamsInput, type ExecResult } from "./exec.js";
 import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { currentContainment } from "./containment.js";
@@ -175,7 +175,7 @@ export type InvokeResult =
   | { kind: "ran"; outcome: AgentOutcome }
   | {
       kind: "refused";
-      reason: "provider-unattested" | "provider-protocol" | "runner-custody" | "auth-mode" | "route-authority" | "stopped" | "containment" | "protected-storage";
+      reason: "provider-unattested" | "provider-protocol" | "tool-denied" | "runner-custody" | "auth-mode" | "route-authority" | "stopped" | "containment" | "protected-storage";
       providerVersion: string | null;
       diagnostic: string | null;
       /** Bounded agent reply when a spawned turn later failed a protocol
@@ -570,6 +570,14 @@ export async function invokeAgent(
     }
     if (adoptSessionProblem !== null) {
       return { kind: "refused", reason: "provider-protocol", providerVersion: adoptInv?.providerVersion ?? null, diagnostic: adoptSessionProblem, finalMessage: adoptEnvelope.finalMessage };
+    }
+    // On any exit: a blocked tool is what ended it, whatever code the harness chose to exit with.
+    const adoptDenied = softDenial(spec.provider, adoptEnvelope, adoptResult.stderr);
+    if (adoptDenied !== null) {
+      return { kind: "refused", reason: "tool-denied", providerVersion: adoptInv?.providerVersion ?? null, diagnostic: adoptDenied, finalMessage: adoptEnvelope.finalMessage };
+    }
+    if (spec.provider === "gemini" && adoptResult.code !== 0 && adoptEnvelope.structuralTerminal?.code === STREAM_OVERFLOW_CODE) {
+      return { kind: "refused", reason: "provider-protocol", providerVersion: adoptInv?.providerVersion ?? null, diagnostic: "the provider wrote an event too large to read", finalMessage: adoptEnvelope.finalMessage };
     }
     if (adoptResult.code === 0 && adoptEnvelope.structuralTerminal?.failed === true) {
       return { kind: "refused", reason: "provider-protocol", providerVersion: adoptInv?.providerVersion ?? null, diagnostic: "the provider reported a failed terminal despite exiting with code 0", finalMessage: adoptEnvelope.finalMessage };
@@ -1849,6 +1857,33 @@ export async function invokeAgent(
       reason: "provider-protocol",
       providerVersion: attested === null ? null : attested.version,
       diagnostic: sessionIdentityProblem,
+      finalMessage: envelope.finalMessage,
+      ...(envelope.acp === undefined ? {} : { acp: { ...envelope.acp, ...(acpIsolation === null ? {} : { isolation: acpIsolation }) } }),
+    };
+  }
+
+  // A tool the harness's own policy refused (softDenial): exit 0 is the agent giving up politely, never done; on any
+  // other exit the blocked tool is still what ended it, and is said as that.
+  const denied = softDenial(spec.provider, envelope, result.stderr);
+  if (denied !== null) {
+    return {
+      kind: "refused",
+      reason: "tool-denied",
+      providerVersion: attested === null ? null : attested.version,
+      diagnostic: denied,
+      finalMessage: envelope.finalMessage,
+      ...(envelope.acp === undefined ? {} : { acp: { ...envelope.acp, ...(acpIsolation === null ? {} : { isolation: acpIsolation }) } }),
+    };
+  }
+
+  // A Gemini event too large to read (exec.ts overflow) may have been a refused tool. Exit 0 is refused just below;
+  // on any other exit the turn is unreadable too, so a repair road never takes its handoff.
+  if (spec.provider === "gemini" && result.code !== 0 && envelope.structuralTerminal?.code === STREAM_OVERFLOW_CODE) {
+    return {
+      kind: "refused",
+      reason: "provider-protocol",
+      providerVersion: attested === null ? null : attested.version,
+      diagnostic: "the provider wrote an event too large to read",
       finalMessage: envelope.finalMessage,
       ...(envelope.acp === undefined ? {} : { acp: { ...envelope.acp, ...(acpIsolation === null ? {} : { isolation: acpIsolation }) } }),
     };
