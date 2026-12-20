@@ -16,6 +16,7 @@ import { readAuthMode, SUBSCRIPTION_CAPABLE, type AuthMode } from "./keys.js";
 import { DEFAULT_LIVENESS_MS } from "./runner.js";
 import { projectToolsOf, secretsSetFor, toolStanding } from "./project-tools.js";
 import { conversationSkills } from "./project-skills.js";
+import { asReadOnlyRequest } from "./read-only-request.js";
 import { CHECK_LEVEL_WORDS, liveQuickCommand, projectCheckLevel } from "./check-levels.js";
 import { STATE_WORDS, type Integration } from "./integrations.js";
 
@@ -130,7 +131,10 @@ function lastSkillTest(store: Store, repo: string, sha: string): "passed" | "fai
 
 function skillsOf(store: Store, repo: string, actor: string): Capability[] {
   let skills: ReturnType<typeof conversationSkills>["skills"];
-  try { skills = conversationSkills(store, repo, actor).skills; } catch { return []; }
+  // Every message lists these for every project, so it reads as a page visit does: from the folder, starting no git. A
+  // project whose folder can't be read that way is asked with git.
+  const read = () => conversationSkills(store, repo, actor).skills;
+  try { skills = asReadOnlyRequest(read); } catch { try { skills = read(); } catch { return []; } }
   return skills.filter(one => one.enabled).slice(0, MAX_LISTED).map(skill => {
     const lets = `builds in this project are given the ${skill.name} skill${skill.description ? ` (${skill.description.slice(0, 120)})` : ""}`;
     const test = lastSkillTest(store, repo, skill.sha);

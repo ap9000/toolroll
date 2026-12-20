@@ -129,7 +129,7 @@ export function takeBackLeadMessage(
         if (state === "queued" || state === "running") {
           const reserved = Number(turnRow.reserved_microusd ?? 0);
           db.prepare(
-            "UPDATE mate_turn SET state = 'failed', failure_reason = 'taken-back', generation = generation + 1, settled_microusd = ?, finished_at = ? WHERE id = ? AND state IN ('queued','running')",
+            "UPDATE mate_turn SET state = 'failed', failure_reason = 'taken-back', generation = generation + 1, settled_microusd = ?, finished_at = ?, work = NULL WHERE id = ? AND state IN ('queued','running')",
           ).run(reserved, stamp, turnId);
           if (reserved > 0) {
             db.prepare("UPDATE lead_session SET spent_microusd = spent_microusd + ? WHERE id = ?").run(reserved, Number(turnRow.session));

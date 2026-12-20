@@ -117,7 +117,7 @@ export function cancelPhoneWork(store: Store, which: { deviceId: string } | { al
       const live = store.handle.prepare("SELECT session, reserved_microusd AS reserved FROM mate_turn WHERE id = ? AND state IN ('queued','running')").get(turn);
       if (live !== undefined) {
         // As failLiveLeadTurnsFor does for an approver's turns: charged its whole reservation, generation moved.
-        store.handle.prepare("UPDATE mate_turn SET state = 'failed', failure_reason = 'revoked', generation = generation + 1, settled_microusd = ?, finished_at = ? WHERE id = ?")
+        store.handle.prepare("UPDATE mate_turn SET state = 'failed', failure_reason = 'revoked', generation = generation + 1, settled_microusd = ?, finished_at = ?, work = NULL WHERE id = ?")
           .run(Number(live["reserved"]), stamp, turn);
         store.handle.prepare("UPDATE lead_session SET spent_microusd = spent_microusd + ? WHERE id = ?").run(Number(live["reserved"]), Number(live["session"]));
         store.discardLeadProposals(turn);

@@ -243,6 +243,9 @@ export function leadTimeoutNotice(keptProposals: boolean): string {
   return "The reply took too long and was stopped. " + (keptProposals ? "Review the proposals below." : "Send your message again.");
 }
 
+/** What stands in the thread for an answer its person stopped after it had shown some work. */
+export const LEAD_STOPPED_NOTICE = "You stopped this answer.";
+
 /** Whether a turn's proposals stand: it answered, or it stopped at its deadline after its completed tool calls proposed them. */
 export function leadTurnKeepsProposals(turn: { state: string; failureReason: string | null } | null): boolean {
   return turn !== null && (turn.state === "answered" || turn.state === "failed" && (turn.failureReason === "timeout" || turn.failureReason === "crashed"));
@@ -14110,13 +14113,16 @@ export class Store {
    * generation moved so the returning loop's terminal CAS loses. */
   failLiveLeadTurnsFor(approver: string, reason: string, now: Date, privateOnly = false, onlyTurn?: number): number {
     return this.transact(() => {
-      const rows = this.getAll("SELECT id, session, reserved_microusd AS reserved FROM mate_turn WHERE approver = ? AND state IN ('queued','running') AND (?=0 OR NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread=mate_turn.thread)) AND (? IS NULL OR id=?)", approver, privateOnly ? 1 : 0, onlyTurn ?? null, onlyTurn ?? null);
+      const rows = this.getAll("SELECT id, session, thread, work, reserved_microusd AS reserved FROM mate_turn WHERE approver = ? AND state IN ('queued','running') AND (?=0 OR NOT EXISTS (SELECT 1 FROM team_conversation tc WHERE tc.thread=mate_turn.thread)) AND (? IS NULL OR id=?)", approver, privateOnly ? 1 : 0, onlyTurn ?? null, onlyTurn ?? null);
       for (const row of rows) {
         const id = Number(row["id"]);
-        this.runSql("UPDATE mate_turn SET state = 'failed', failure_reason = ?, generation = generation + 1, settled_microusd = ?, finished_at = ? WHERE id = ?", reason, Number(row["reserved"]), now.toISOString(), id);
+        this.runSql("UPDATE mate_turn SET state = 'failed', failure_reason = ?, generation = generation + 1, settled_microusd = ?, finished_at = ?, work = NULL WHERE id = ?", reason, Number(row["reserved"]), now.toISOString(), id);
         this.runSql("UPDATE lead_session SET spent_microusd = spent_microusd + ? WHERE id = ?", Number(row["reserved"]), Number(row["session"]));
         this.discardLeadProposals(id);
         this.discardLeadTurnEvidence(id);
+        // Their own Stop keeps what they were already shown. A revocation or a newer conversation keeps nothing.
+        const shown = reason === "stopped" ? optStr(row["work"]) : null;
+        if (shown?.includes('"parts":[{') === true) this.appendLeadMessage({ thread: Number(row["thread"]), turn: id, role: "assistant", text: LEAD_STOPPED_NOTICE, activity: null, work: shown }, now);
       }
       return rows.length;
     });

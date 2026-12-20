@@ -23,6 +23,31 @@ function drive(log: LeadWorkLog) {
   };
 }
 
+describe("a long group", () => {
+  test("is cut to fit, and the steps that failed are never what goes", () => {
+    const log = createLeadWorkLog(), run = drive(log);
+    run.step();
+    for (let at = 0; at < 45; at++) run.call("get_task", { title: `Task ${at}` });
+    run.refuse("get_diff", "That file isn't there.");
+    run.step(); run.say("Done.");
+    const work = log.saved(1_000).parts.find(part => part.kind === "work")!;
+    expect(work.kind === "work" && work.calls).toHaveLength(30);
+    expect(work.kind === "work" && work.calls.at(-1)).toMatchObject({ state: "failed", reason: "That file isn't there." });
+  });
+});
+
+describe("a group with more failures than it shows steps", () => {
+  test("keeps every failure, to the last", () => {
+    const log = createLeadWorkLog(), run = drive(log);
+    run.step();
+    for (let at = 0; at < 31; at++) run.refuse("get_diff", `Reason ${at}.`);
+    run.step(); run.say("Done.");
+    const work = log.saved(1_000).parts.find(part => part.kind === "work")!;
+    expect(work.kind === "work" && work.calls).toHaveLength(31);
+    expect(work.kind === "work" && work.calls.at(-1)).toMatchObject({ reason: "Reason 30." });
+  });
+});
+
 describe("the words for work", () => {
   test("every lead tool has its own words, and none is the old empty one", () => {
     for (const name of Object.keys(LEAD_TOOL_INPUTS)) {

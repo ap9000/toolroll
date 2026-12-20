@@ -706,13 +706,14 @@ describe("the queued phone turn (F2, F3)", () => {
     const sent = send(chat, phone, "hold t-1", KEY(1));
     const runtime = runtimeWith(async () => {
       if (how === "record") revokePairedDeviceRecord(store.handle, "dev-a", clock(), "removed");
-      else { revokePairedDeviceRecord(store.handle, "dev-a", clock(), "removed"); cancelPhoneWork(store, { deviceId: "dev-a" }, PHONE_ORIGIN_GONE, clock()); }
+      else { store.handle.prepare("UPDATE mate_turn SET work = '{}' WHERE state = 'running'").run(); revokePairedDeviceRecord(store.handle, "dev-a", clock(), "removed"); cancelPhoneWork(store, { deviceId: "dev-a" }, PHONE_ORIGIN_GONE, clock()); }
       return answer("", [{ id: "c1", name: "propose_hold", args: { task: "t-1", reason: "later" } }]);
     });
     await runtime.drain();
     expect(store.handle.prepare("SELECT count(*) AS n FROM lead_proposal").get()!["n"]).toBe(0);
     expect(store.activeHolds(store.lookupRef("t-1")!.id, clock())).toEqual([]);
     expect(queue.get(sent.message)?.status).toBe("failed");
+    if (how === "cancel") expect(store.handle.prepare("SELECT work FROM mate_turn").all()).toEqual([{ work: null }]);
     await runtime.close();
   });
 

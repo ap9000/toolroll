@@ -12,7 +12,7 @@ enum LeadWorkFixtures {
             LeadWorkCall(id: "c2", label: "Read “Retry failed payments”", found: "building", state: "succeeded"),
             LeadWorkCall(id: "c3", label: "Read “Update the receipt email”", found: "finished", state: "succeeded"),
             LeadWorkCall(id: "c4", label: "Checked the queue", state: "succeeded"),
-            LeadWorkCall(id: "c5", label: "Had trouble reading “Old import job”", state: "failed", reason: "That task isn't available in your projects."),
+            LeadWorkCall(id: "c5", label: "Had trouble reading a task", state: "failed", reason: "That task isn't available in your projects."),
         ]),
     ]
     static let answer = LeadMessage(

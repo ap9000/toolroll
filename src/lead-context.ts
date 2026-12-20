@@ -226,6 +226,7 @@ export function leadContextData(store: Store, repos: readonly string[], now: Dat
   const shown = repos.slice(0, LEAD_CONTEXT_COUNTS.projects);
   const projects = shown.map((repo, index) => ({ repo: `r${index + 1}`, name: name(repo, index),
     decisions: (known.get(repo)?.decisions ?? activeDecisionsOf(store, repo)).map(one => ({ id: one.id, title: one.claim, why: one.why })) }));
+  const moreProjects = repos.slice(shown.length, shown.length + LEAD_CONTEXT_COUNTS.moreProjects).map((repo, index) => `r${shown.length + index + 1} ${name(repo, shown.length + index)}`);
   const knowledge = brief.projects.map(one => ({ repo: repoId(one.repo),
     status: one.knowledge.status, revision: one.knowledge.revision, instructions: one.knowledge.instructions,
     sources: one.knowledge.sources.map(source => ({ id: source.id, title: source.title })) }));
@@ -272,6 +273,7 @@ export function leadContextData(store: Store, repos: readonly string[], now: Dat
     needsYou: tasks.filter(needs).map(task),
     ...(options.owner === undefined || options.thread === undefined ? {} : followThrough(store, options.owner, options.thread)),
     projects,
+    ...(moreProjects.length === 0 ? {} : { moreProjects }),
     rest: { tasks: tasks.filter(one => !needs(one)).map(task), knowledge },
     capabilities,
     ...(memoryHits.length === 0 ? {} : { memoryHits }),
@@ -288,6 +290,7 @@ export function leadContextData(store: Store, repos: readonly string[], now: Dat
   // The name the owner gave their lead is theirs to say, even when it matches an account name.
   data.me.name = options.leadName ?? identity.name;
   data.projects.forEach((one, index) => { one.name = projects[index]!.name; });
+  if (moreProjects.length > 0) data.moreProjects = [...moreProjects];
   // Least important first: the rest's knowledge, then its tasks, then the people index (team chats, subagents,
   // then people), then each project's oldest decision, then the last Needs you. Who the lead is, who it is talking
   // to, what it knows about them and the channel always stay.
@@ -304,6 +307,7 @@ export function leadContextData(store: Store, repos: readonly string[], now: Dat
     if (data.needsYou.pop() !== undefined) { data.omissions.assignments++; return true; }
     if (data.capabilities !== undefined) { delete data.capabilities; return true; }
     if (data.omissions.notes.pop() !== undefined) return true;
+    if (data.moreProjects !== undefined) { data.moreProjects.pop(); if (data.moreProjects.length === 0) delete data.moreProjects; return true; }
     return data.projects.pop() !== undefined;
   };
   let canonicalData = canonicalizeLeadBundle(data);
@@ -356,6 +360,7 @@ export type LeadContextDelta = {
     updated?: LeadContextProjectDelta[];
     removed?: string[];
   };
+  moreProjects?: LeadContextStringSetDelta;
   rest?: {
     tasks?: LeadContextListDelta<LeadContextBundle['rest']['tasks'][number], string>;
     knowledge?: LeadContextListDelta<LeadContextBundle['rest']['knowledge'][number], string>;
@@ -465,6 +470,9 @@ export function leadContextDelta(
   }
 
   if (deterministicJson(prev.channel) !== deterministicJson(cur.channel)) { delta.channel = cur.channel; changed = true; }
+
+  const moreProjects = diffStringSet(prev.moreProjects ?? [], cur.moreProjects ?? []);
+  if (moreProjects !== null) { delta.moreProjects = moreProjects; changed = true; }
 
   const needsYou = diffByKey(prev.needsYou, cur.needsYou, item => item.id, lex);
   if (needsYou !== null) { delta.needsYou = needsYou; changed = true; }

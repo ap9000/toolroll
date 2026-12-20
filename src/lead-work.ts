@@ -17,6 +17,11 @@ export * from "./lead-work-read.js";
 
 const SAY_CHARS = 2_000, MAX_PARTS = 60, MAX_CALLS = 30;
 const LEAD_WORK_BYTES = 48 * 1024;
+/** A long group is cut to fit, but never a step that failed: the person must see that one. */
+function fitting(calls: readonly Call[]): readonly Call[] {
+  let room = Math.max(0, MAX_CALLS - calls.filter(call => call.state === "failed").length);
+  return calls.length <= MAX_CALLS ? calls : calls.filter(call => call.state === "failed" || room-- > 0);
+}
 
 type Call = { id: string; words: LeadCallWords; state: "running" | "succeeded" | "failed"; reason?: string };
 type Step = { raw: string; final: boolean; calls: Call[]; reason?: "repair" | "shorten" };
@@ -35,7 +40,7 @@ export function createLeadWorkLog(shape: ShapeOptions = {}): LeadWorkLog {
   const current = (): Step => steps.at(-1) ?? (steps.push({ raw: "", final: false, calls: [] }), steps.at(-1)!);
   const workPart = (id: string, calls: readonly Call[]): Extract<LeadWorkPart, { kind: "work" }> => ({
     kind: "work", id, summary: phrase(calls.filter(call => call.state === "succeeded").map(call => call.words), "did"),
-    calls: calls.slice(0, MAX_CALLS).map(call => ({
+    calls: fitting(calls).map(call => ({
       id: call.id, label: call.state === "failed" ? failedPhrase(call.words) : phrase([call.words], call.state === "running" ? "doing" : "did"),
       ...(call.words.found === undefined || call.state !== "succeeded" ? {} : { found: call.words.found }),
       ...(call.state === "failed" ? { state: "failed" as const, reason: call.reason === undefined || call.reason.startsWith("That step didn't work") ? CARRIED_ON : call.reason } : { state: call.state }),
