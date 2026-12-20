@@ -99,6 +99,11 @@ export const WEB_ADDRESS_TOO_LONG = "That address is longer than a page name nee
 const MAX_SEGMENT = 100, MAX_PATH = 300, MAX_QUERY_VALUE = 100, MAX_QUERY_PARTS = 8;
 export function plainAddress(url: URL): { ok: true; href: string } | { ok: false; message: string } {
   const decode = (part: string): string => { try { return decodeURIComponent(part); } catch { return part; } };
+  // The host name leaks at the name lookup, before any fetch: real ones are a few short labels.
+  const labels = url.hostname.split(".");
+  if (url.hostname.length > 100 || labels.length > 6 || labels.some(one => one.length > 40)) return { ok: false, message: WEB_ADDRESS_TOO_LONG };
+  // And all of it together stays small, however it is spread over the parts.
+  if (url.pathname.length + url.search.length > 400) return { ok: false, message: WEB_ADDRESS_TOO_LONG };
   const segments = url.pathname.split("/");
   if (url.pathname.length > MAX_PATH || segments.some(one => decode(one).length > MAX_SEGMENT)) return { ok: false, message: WEB_ADDRESS_TOO_LONG };
   const parts = [...url.searchParams];

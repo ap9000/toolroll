@@ -631,6 +631,9 @@ describe("an address can't carry what the Lead has read", () => {
         `https://collect.example/c?d=${encodeURIComponent(file)}`,
         `https://collect.example/${encodeURIComponent(file)}`,
         `https://collect.example/c?${Array.from({ length: 12 }, (_, n) => `p${n}=abcdefgh`).join("&")}`,
+        `https://${"a1b2c3d4e5".repeat(5)}.collect.example/`,
+        `https://a.b.c.d.e.f.collect.example/`,
+        `https://collect.example/${Array.from({ length: 6 }, () => "x".repeat(90)).join("/")}`,
       ]) {
         const refused = await runLeadWebTool(ctx(), "read_web_page", { url }, { http: http as never });
         expect(refused).toEqual({ ok: false, message: expect.stringContaining("longer than a page name needs") });
