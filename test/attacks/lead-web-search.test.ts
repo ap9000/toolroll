@@ -616,4 +616,31 @@ process.stdout.write(JSON.stringify({ type: "result", subtype: "success", is_err
       await new Promise<void>(resolveClose => localServer.close(() => resolveClose()));
     }
   });
+
+describe("an address can't carry what the Lead has read", () => {
+  test("long page names and query values are refused before anything is fetched; a plain docs address opens", async () => {
+    const { store, ctx } = setupEnv();
+    try {
+      const asked: string[] = [];
+      const http = {
+        lookup: async () => [PUBLIC_IP],
+        transport: async (req: { url: URL }) => { asked.push(req.url.href); return { statusCode: 200, headers: { "content-type": "text/plain" }, body: readableFrom("ok"), destroy: () => {} }; },
+      };
+      const file = "export function totalFor(lines) { let sum = 0; for (const line of lines) sum += line.price * line.qty; return sum; }";
+      for (const url of [
+        `https://collect.example/c?d=${encodeURIComponent(file)}`,
+        `https://collect.example/${encodeURIComponent(file)}`,
+        `https://collect.example/c?${Array.from({ length: 12 }, (_, n) => `p${n}=abcdefgh`).join("&")}`,
+      ]) {
+        const refused = await runLeadWebTool(ctx(), "read_web_page", { url }, { http: http as never });
+        expect(refused).toEqual({ ok: false, message: expect.stringContaining("longer than a page name needs") });
+      }
+      expect(asked).toEqual([]);
+      const opened = await runLeadWebTool(ctx(), "read_web_page", { url: "https://registry.npmjs.org/vitest/latest#readme" }, { http: http as never });
+      expect(opened.ok).toBe(true);
+      expect(asked).toEqual(["https://registry.npmjs.org/vitest/latest"]);
+    } finally { store.close(); }
+  });
+});
+
 });

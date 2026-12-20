@@ -619,15 +619,30 @@ function decodeHtmlEntities(text: string): string {
 }
 
 /** Turn HTML (or plain text / JSON / Markdown) into clean readable text and optional page title. */
+/** How deep a JSON text nests, read once without parsing (strings skipped). */
+function jsonDepth(text: string): number {
+  let depth = 0, deepest = 0, inString = false;
+  for (let at = 0; at < text.length; at++) {
+    const char = text.charCodeAt(at);
+    if (inString) { if (char === 92) at++; else if (char === 34) inString = false; continue; }
+    if (char === 34) inString = true;
+    else if (char === 91 || char === 123) { depth++; if (depth > deepest) { deepest = depth; if (deepest > 64) return deepest; } }
+    else if (char === 93 || char === 125) depth--;
+  }
+  return deepest;
+}
+
 export function extractReadableText(rawText: string, mime: string): { title: string | null; text: string } {
   // JSON one field per line: one line per field is checked for secrets, so a minified answer (npm's registry) isn't
   // blacked out whole when the check reads across two of its fields.
   if (mime === "application/json" || mime.endsWith("+json")) {
-    // No indent: deep nesting can't multiply the size, and a layout past 3× the page is read as it came.
-    try {
-      const laid = JSON.stringify(JSON.parse(rawText), null, "\u0000").replace(/\n\u0000+/g, "\n");
-      if (laid.length <= rawText.length * 3) return { title: null, text: laid };
-    } catch { /* not JSON after all: read as text */ }
+    // No indent: deep nesting can't multiply the size, and a layout past 3× the page (or deeper than 64) is read as it came.
+    if (jsonDepth(rawText) <= 64) {
+      try {
+        const laid = JSON.stringify(JSON.parse(rawText), null, "\u0000").replace(/\n\u0000+/g, "\n");
+        if (laid.length <= rawText.length * 3) return { title: null, text: laid };
+      } catch { /* not JSON after all: read as text */ }
+    }
   }
   if (mime === "text/html" || mime === "application/xhtml+xml") {
     const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(rawText);

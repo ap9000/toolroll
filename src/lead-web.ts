@@ -92,6 +92,24 @@ type SyncCheckResult =
     };
 
 /** Validate and secret-check input BEFORE anything leaves this machine. */
+/** Web search is always on, so the address itself is the one way out for what the Lead has read: a page could ask it to
+ * open `https://x.example/?d=<a file>`. Page names and query values are short; anything long enough to carry project
+ * text is refused, and the part after # (never sent) is dropped. */
+export const WEB_ADDRESS_TOO_LONG = "That address is longer than a page name needs, so it wasn't opened. Search for the page and open a link from the results, or use its short address.";
+const MAX_SEGMENT = 100, MAX_PATH = 300, MAX_QUERY_VALUE = 100, MAX_QUERY_PARTS = 8;
+export function plainAddress(url: URL): { ok: true; href: string } | { ok: false; message: string } {
+  const decode = (part: string): string => { try { return decodeURIComponent(part); } catch { return part; } };
+  const segments = url.pathname.split("/");
+  if (url.pathname.length > MAX_PATH || segments.some(one => decode(one).length > MAX_SEGMENT)) return { ok: false, message: WEB_ADDRESS_TOO_LONG };
+  const parts = [...url.searchParams];
+  if (parts.length > MAX_QUERY_PARTS || parts.some(([key, value]) => key.length > MAX_QUERY_VALUE || value.length > MAX_QUERY_VALUE)) {
+    return { ok: false, message: WEB_ADDRESS_TOO_LONG };
+  }
+  const bare = new URL(url.href);
+  bare.hash = "";
+  return { ok: true, href: bare.href };
+}
+
 function checkLeadWebToolArgs(
   name: LeadWebToolName,
   args: Record<string, unknown>,
@@ -104,7 +122,9 @@ function checkLeadWebToolArgs(
   if (name === "read_web_page") {
     const checked = validatePublicHttpsUrl(args["url"]);
     if (!checked.ok) return checked;
-    return { ok: true, kind: "read_web_page", url: checked.url.href };
+    const plain = plainAddress(checked.url);
+    if (!plain.ok) return plain;
+    return { ok: true, kind: "read_web_page", url: plain.href };
   }
   const rawWhat = args["what"];
   const what = typeof rawWhat === "string" && (GITHUB_PUBLIC_WHAT as readonly string[]).includes(rawWhat)
