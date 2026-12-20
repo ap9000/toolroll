@@ -623,7 +623,11 @@ export function extractReadableText(rawText: string, mime: string): { title: str
   // JSON one field per line: one line per field is checked for secrets, so a minified answer (npm's registry) isn't
   // blacked out whole when the check reads across two of its fields.
   if (mime === "application/json" || mime.endsWith("+json")) {
-    try { return { title: null, text: JSON.stringify(JSON.parse(rawText), null, 1) }; } catch { /* not JSON after all: read as text */ }
+    // No indent: deep nesting can't multiply the size, and a layout past 3× the page is read as it came.
+    try {
+      const laid = JSON.stringify(JSON.parse(rawText), null, "\u0000").replace(/\n\u0000+/g, "\n");
+      if (laid.length <= rawText.length * 3) return { title: null, text: laid };
+    } catch { /* not JSON after all: read as text */ }
   }
   if (mime === "text/html" || mime === "application/xhtml+xml") {
     const titleMatch = /<title\b[^>]*>([\s\S]*?)<\/title>/i.exec(rawText);

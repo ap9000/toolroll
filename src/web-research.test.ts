@@ -130,7 +130,9 @@ describe("web-research validation and public page reading", () => {
     const secret = JSON.stringify({ version: "1.0.0", token: `ghp_${"aB3dE5fG7hJ9kL1mN3pQ5rS7tU9vW1xY3zA5"}` });
     const checked = wrapUntrustedText(extractReadableText(secret, "application/json").text);
     expect(checked.text).toContain("1.0.0");
-    expect(checked.text).not.toContain("ghp_");
+    expect(checked.text).not.toContain("ghp_");    // Deep nesting is laid out without indent, so it can't grow past the page's own size several times over.
+    const deep = "[".repeat(20_000) + "]".repeat(20_000);
+    expect(extractReadableText(deep, "application/json").text.length).toBeLessThanOrEqual(deep.length * 3);
   });
   test("readWebPage converts HTML to fenced readable text, strips scripts, redacts secrets, and strips auth/cookie headers", async () => {
     const seenHeaders: Record<string, string>[] = [];
